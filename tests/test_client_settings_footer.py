@@ -101,7 +101,6 @@ def _run_node(script: str):
 def test_department_settings_footer_status_lifecycle_and_no_leak(client_modules):
     app_src = (client_modules / 'app.js').read_text(encoding='utf-8')
     dept_fn = cut(app_src, r'\n(async function departmentSettingsPage\(target, mySerial\) \{.*?\n\})\n')
-    rules_fn = cut(app_src, r'\n(function ruleCataloguePanel\(saved\) \{.*?\n\})\n')
     where_fn = cut(app_src, r'\n(function whereaboutsPanel\(saved, onDirty\) \{.*?\n\})\n')
 
     script = FOOTER_DOM + f"""
@@ -184,7 +183,6 @@ const may = () => true;
 const kindLabel = () => 'Department settings';
 const couldntLoad = what => 'Could not load ' + what + '.';
 const sessionChanged = () => false;
-const ruleCatalogueOn = () => false;
 const alive = n => n.isConnected;
 const setLeaveCheck = (_serial, fn) => {{ leaveCheck = fn; }};
 const undoInPlace = () => {{}};
@@ -202,7 +200,6 @@ const brandingPanel = async () => el('section', {{class: 'panel'}}, el('h3', {{}
 const sessionsPanel = () => el('section', {{class: 'panel'}}, el('h3', {{}}, 'Sign-in sessions'));
 
 {dept_fn}
-{rules_fn}
 {where_fn}
 
 const mountPage = async () => {{

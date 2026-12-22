@@ -73,7 +73,6 @@ const find = () => undefined;
 let catalogueDirty = 0;
 const ensureCatalogues = async () => {{ catalogueCalls++; }};
 const loadRetired = async () => {{ retiredCalls++; return []; }};
-const ruleCatalogueOn = () => true;
 const catalogueEntryOf = () => undefined;
 const labelOf = () => '';
 const ruleSheet = () => {{}};

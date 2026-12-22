@@ -12,7 +12,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -59,10 +59,10 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
+import {UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
-import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
+import {setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
 import {setRuleNumber} from './bulk_rule.js';
 import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
@@ -73,7 +73,7 @@ import {selectionBar} from './selection_bar.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
-import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
+import {RULE_NUMBER_FIELD,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession,DutyRevisions} from './types.js';
 import {fillOptions} from './candidates.js';
@@ -107,14 +107,14 @@ import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedO
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
 import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
 import {COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,COVER_ALERT_LEAD_TIMES,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS} from './generated.js';
-import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
+import type {AuthConfig,DraftEditDelta,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
-import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
+import {allLimits,levelBadge,copyNumbers,numbersBlock,perWords,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
 import {fairnessPage,resetFairness,restoreFairnessViews,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
 import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
-import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
+import {conditionBuilder,conditionsText,conditionsSummary,scopeAsConditions,supervisorConditions,isTyped,typedFields,forgetResolved} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
@@ -143,7 +143,7 @@ import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
-import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies,catalogueSays,moreActions} from './rule_catalogue.js';
+import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
@@ -156,16 +156,14 @@ import {awayOf} from './rota_availability.js';
 import {menu,menuSource,opens,type MenuEntry as DomMenuEntry} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
-import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
+import {type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
 import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
 import {SAFETY_DECIDED,UNDECIDED,BASELINE_SOURCES,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
-import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
 import {personRules,sessionCheck} from './rule_answers.js';
 import type {Entry as RuleEntry} from './rule_catalogue.js';
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
-import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet,releaseHold} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
@@ -500,10 +498,10 @@ function afterWired(n:HTMLElement,go:()=>void){
   requestAnimationFrame(()=>{if(!done)limit=window.setTimeout(()=>{watch.disconnect();notify('Couldn’t open the rule.','error');},SLOW_AFTER);});
 }
 /** FE-PERF (scale): a Rules list address starts the page's own reads at boot beside the lists (rule_catalogue.ts
- *  readRulesAhead), not after them. Only where the first draw is that list (allowed, not desktop-only, the rule catalogue
- *  on, no ?source= that may open a rule instead); taken by the next draw, whichever page it is, so never kept for later. */
+ *  readRulesAhead), not after them. Only where the first draw is that list (allowed, not desktop-only,
+ *  no ?source= that may open a rule instead); taken by the next draw, whichever page it is, so never kept for later. */
 let rulesAhead:ReturnType<typeof readRulesAhead>|null=null;
-const rulesListFirst=()=>view==='rules'&&!routeParts.length&&!routeQuery.has('source')&&ruleCatalogueOn()&&allowed(view)&&(!phoneLite()||fitsPhone(view,routeParts,routeQuery));
+const rulesListFirst=()=>view==='rules'&&!routeParts.length&&!routeQuery.has('source')&&allowed(view)&&(!phoneLite()||fitsPhone(view,routeParts,routeQuery));
 /** A rota's days in view: compact detail, then every page of its sessions and findings there. A rota that changes while
  *  the pages are read is read whole instead, as is a window longer than the server's read limit (server configuration
  *  the client never sees, WORKSPACE_READ_WINDOW). */
@@ -754,12 +752,6 @@ function patchDraft(r:Row,kind:string):boolean{
 }
 // People: work contacts from /api/directory for roles without the catalogues (staff); the open person's side panel.
 let directoryRows:Row[]|null=null,personPanel:{id:string;redraw:()=>void}|null=null;
-// Rules just proposed: the next Rules page brings them into view (scrolled to, highlighted, focused).
-let revealRules:string[]=[],revealAgain=0;
-window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail;
-  if(['policy.create','policy.group'].includes(d?.kind))revealRules=[d.result?.record,...(d.result?.records||[])].filter(Boolean).map((r:Row)=>r.id);});
-/** The Rules page's open saved view (table_view 'rules'), kept for this visit like rulesView. */
-let rulesSavedId='',rulesPreset='';
 /** D22: what a group run established about the other groups' plan (P2-BE `completion.status`), said as it is: a plan
  *  shown possible, shown impossible, not established, or not checked. Never "fine" by default. */
 function completionLine(job:Row):HTMLElement|string{
@@ -795,7 +787,6 @@ function groupScopeButton(rota:string,p:PlanningContext){
         renderPage();}});});
   return b;
 }
-let rulesView={query:'',search_options:undefined as SearchOptions|undefined,status:'',date:'',offset:0,topics:[] as string[],severity:[] as string[],who:null as Conditions|null,collapsed:[] as string[],more:[] as string[],group:'topic',sort:null as SortValue};
 /** The planner's bulk session selection, with one change point: any add, delete or clear (a box, Clear, Select all, a
  *  range, a bulk action, a draft switch) tells the rules panel once per task, so the panel follows the set (maintenance). */
 class TickedSet extends Set<string>{
@@ -843,7 +834,7 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
   // Staff open their own hours & fairness directly on a phone (no team tabs); department-wide Insights (fairness.read_team)
   // and desktop-only tabs (Workload, Exports) keep the desktop notice (PAGE_TABS `phone`).
   insights:{title:'Insights',phone:parts=>!may('fairness.read_team')&&tabsFor('insights').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD],live:['publication','workspace','people','rules','settings','availability','requests','access']},
-  rules:{title:'Rules',roles:[CAPABILITY.RULES_PAGE],live:['rules','catalogue','people','workspace']},
+  rules:{title:'Rules',roles:[CAPABILITY.RULES_READ],live:['rules','catalogue','people','workspace']},
   // Admins and coordinators, plus whoever holds a section's own permission (an operator's GitHub/AI provider): AO-001.
   configuration:{title:'Configuration',roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,...Object.values(SECTION_PERMISSION)],live:['catalogue','settings','people','rules','access']},
   // Review routes (deciding proposals) on a phone; People & roles and Role history stay on the desktop (PAGE_TABS `phone`).
@@ -1028,7 +1019,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   retiredRules=null;effectiveSources={};retiredVisit++;
   dutyRevisions=latestDuties([]);
   forgetSchedule();scheduleExport=null;scheduleSettings=null;exportRota=null;exportSessions=[];plannerTargets=null;wholeSeen.clear();lastJobs=null;proposal=null;importTab='staff';schedulingSettings=freshScheduling();schedulingByRota.clear();
-  rulesView={query:'',search_options:undefined,status:'',date:'',offset:0,topics:[],severity:[],who:null,collapsed:[],more:[],group:'topic',sort:null};rulesSavedId='';rulesPreset='';resetFairness();
+  resetFairness();
   auditFilter='';auditSearch='';auditFrom='';auditTo='';auditPerson='';auditOptions=undefined;auditViewId='';auditPreset='';auditConditions=null;auditOffset=0;auditGroup=AUDIT_GROUP_DEFAULT;auditSort=null;auditThenSort=[];auditHidden=[];auditWrap=[];
   plannerViewId='';plannerPreset='';
   retiredRules=null;retiredVisit++;ruleDetailView.clear();
@@ -1455,8 +1446,6 @@ function aboutDialog(){
   });
   dialog.classList.add('about-dialog');
 }
-// The rule catalogue (admin flag, off by default) is the Rules page; whoever the server lets read rules may read it.
-const ruleCatalogueOn=()=>!!(me?.department as Row|undefined)?.display_settings?.rule_catalogue;
 function applyDisplay(){
   feedReaderStale=false;  // the account was read again
   if(feedVisit&&!feedVisit.current())forgetFeedVisit();  // a reader change ends the visit even when Exports has no panel
@@ -1464,7 +1453,7 @@ function applyDisplay(){
   if(me){
     if(allowed('schedule'))reconcileOfflineDuties(me);else clearOfflineDuties();
     setTableAccount(me.identity_id,me.department.id);setWeekStart(me.organisation.week_start,me.organisation.timezone);setWeekend((me.department as Row|undefined)?.weekend_days);setLeaveDisplay((me.department as Row|undefined)?.leave_reason_display,me.person_id);if(!catalogues.assignment_types)setTypeColours(me.duty_types||[]);}const d=(me?.department as Row|undefined)?.display_settings||{};
-  Object.assign(paths.rules,{title:'Rules',roles:[ruleCatalogueOn()?CAPABILITY.RULES_READ:CAPABILITY.RULES_PAGE]});/* B128: the contract's role lists, never a copy */setDepartmentNames(d.names_default);setDepartmentProperties(d.person_labels_enabled===true&&Array.isArray(d.properties)&&d.properties.length?d.properties as ViewProperty[]:null);codeRules.ignoreAl=d.ignore_al_prefix!==false;codeRules.unique=d.avoid_duplicate_codes!==false;
+  setDepartmentNames(d.names_default);setDepartmentProperties(d.person_labels_enabled===true&&Array.isArray(d.properties)&&d.properties.length?d.properties as ViewProperty[]:null);codeRules.ignoreAl=d.ignore_al_prefix!==false;codeRules.unique=d.avoid_duplicate_codes!==false;
   // The department's title and particle lists (D75, display settings), else the contract's defaults.
   codeRules.titles=[...(Array.isArray(d.honorifics)?d.honorifics as string[]:HONORIFIC_DEFAULTS)];codeRules.particles=[...(Array.isArray(d.name_particles)?d.name_particles as string[]:NAME_PARTICLE_DEFAULTS)];forgetNames();}
 /** Names of pages that were merged, so Ctrl K still finds them. */
@@ -1536,7 +1525,7 @@ function commandItems(rotas:Row[]=[],people:Row[]=holdsLists(catalogues)?rows('p
     hint:[kindLabel(kind),row.description||'',row.active===false?'Inactive':'',row.starts_on?formatDate(row.starts_on):''].filter(Boolean).join(' · '),icon:navIcons[page]||'grid',
     keywords:[kindLabel(kind),row.description||'',kind==='services'?'clinic':''].join(' '),run:()=>navigate(routeHash(page,[addressOf(kind)],{open:row.id}))});
   // Rule lines carry who-conditions and notes: listed only where the Rules page is (rules.read, applyDisplay).
-  if(inPalette('rules')&&ruleCatalogueOn()){
+  if(inPalette('rules')){
     const seen=new Set<string>();
     for(const policy of rows('policies')){const rule=policy.definition?.rule;
       if(policy.status!=='active'||rule?.kind!=='catalogue'||seen.has(rule.id))continue;seen.add(rule.id);
@@ -2487,7 +2476,7 @@ function revealConfigNav(scope:ParentNode|null,keepScroll=false){
 let latestRender:Promise<void>=Promise.resolve();
 function renderPage(live=false,readsBefore?:number){retireManualPress();noteVisit();return latestRender=drawPage(live,readsBefore);}
 async function drawPage(live=false,readsBefore?:number){
-  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;pendingLeave=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
+  if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;pendingLeave=null;if(view!=='rules'){draftChoice=null;draftMaps=new Map();}
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage)configNavScroll=null;
   if(changedPage||view!=='rules'||routeParts.length)rulesSource.workspace='';
@@ -2645,9 +2634,9 @@ async function drawPage(live=false,readsBefore?:number){
       // SW3-B-14: a catalogue rule's ?source= (Home › Rule change › Review) opens its rule page, where the proposal is,
       // without drawing the whole Rules list first (minutes under load) only to move away from it.
       const sourceId=!routeParts.length&&!routeQuery.has('exception')?routeQuery.get('source')||'':'';
-      let source=sourceId&&ruleCatalogueOn()?find('policies',sourceId):undefined;
-      if(sourceId&&!source&&ruleCatalogueOn()){catalogueDirty++;await ensureCatalogues();source=find('policies',sourceId);}
-      const entry=source&&source.status!=='retired'?catalogueEntryOf(source.definition?.rule):undefined;
+      let source=sourceId?find('policies',sourceId):undefined;
+      if(sourceId&&!source){catalogueDirty++;await ensureCatalogues();source=find('policies',sourceId);}
+      const entry=source&&source.status!=='retired'&&!source.definition?.workspace_id?catalogueEntryOf(source.definition?.rule):undefined;
       if(entry){
         const opts=sourceQueryOpts();
         const lines=(source?.definition?.rule?.lines||[]) as Row[];
@@ -2657,11 +2646,13 @@ async function drawPage(live=false,readsBefore?:number){
           :opts.lineId?`rules/${encodeURIComponent(entry.id)}/${encodeURIComponent(opts.lineId)}`
           :`rules/${encodeURIComponent(entry.id)}`);
       }
-      if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?(id,entries)=>whichRuleDialog(id||'',entries):undefined,exceptions:exceptionsPanel,
-        staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},
+      if(!routeParts.length){draftChoice=null;draftMaps=new Map();reachNow=null;}  // a visit to the list reads them again
+      await ruleCataloguePage(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?(id,entries)=>whichRuleDialog(id||'',entries):undefined,exceptions:exceptionsPanel,
+        staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:(p,sheet)=>{void openRuleSource(p.id,{sheet});},retired:loadRetired,
+        overtimeOff:{of:p=>problemsOf(p,limitsInForce()),fix:may('rule.propose')?list=>void fixOvertime(list):undefined},
         resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
         openLine:openRuleRow,inDraft:draftHealth,ahead:rulesRead,
-        source:rulesSource,frame:()=>{if(t.isConnected){liftHeader(t);liftFooterStatus(t);closeOrphanPopover();}}});else{if(routeQuery.get('status')==='waiting'){rulesView.status='proposed';rulesSavedId='';rulesPreset='';}await rulesPage(t);}
+        source:rulesSource,frame:()=>{if(t.isConnected){liftHeader(t);liftFooterStatus(t);closeOrphanPopover();}}});
       // Needs you › Rule exception links the record itself (home.py: ?source=<rule>&exception=<id>).
       if(routeQuery.has('exception'))exceptionsPanel(routeQuery.get('exception')!);
       else if(routeQuery.has('source'))await openRuleSource(routeQuery.get('source')!,sourceQueryOpts());
@@ -8022,28 +8013,20 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   const independentSaved=async(result:Row)=>{if(result.department){me!.department=dept=result.department;deptBase=drawnBase(dept);}
     if(result.sessions)access.sessions=result.sessions;applyDisplay();
     markSettingsSaved(savedKey(dept,org),dept.updated_at||org.updated_at);
-    const nextSessions=access.sessions?sessionsPanel(dept,access.sessions,independentSaved):unreadSessions(),nextRules=ruleCataloguePanel(independentSaved);
-    sessions.replaceWith(nextSessions);sessions=nextSessions;rules.replaceWith(nextRules);rules=nextRules;
+    const nextSessions=access.sessions?sessionsPanel(dept,access.sessions,independentSaved):unreadSessions();
+    sessions.replaceWith(nextSessions);sessions=nextSessions;
     const nextWhere=whereaboutsPanel(independentSaved,paintFooter);whereabouts!.replaceWith(nextWhere);whereabouts=nextWhere;paintFooter();};
   const unreadSessions=():HTMLElement=>{const retry=()=>void get<Row>('/api/access').then(next=>{access.sessions=next.sessions;accessUnread='';
       const panel=sessionsPanel(dept,access.sessions,independentSaved);sessions.replaceWith(panel);sessions=panel;},
       e=>{if(sessionChanged(e))return;accessUnread=(e as Error).message;const panel=unreadSessions();sessions.replaceWith(panel);sessions=panel;});
     return el('section',{class:'panel'},sectionHead('Sign-in sessions',''),readFailed('the sign-in session settings',new Error(accessUnread),retry));};
-  let sessions=accessUnread?unreadSessions():sessionsPanel(dept,access.sessions,independentSaved),rules=ruleCataloguePanel(independentSaved),branding=brandingInit;whereabouts=whereaboutsPanel(independentSaved,paintFooter);
+  let sessions=accessUnread?unreadSessions():sessionsPanel(dept,access.sessions,independentSaved),branding=brandingInit;whereabouts=whereaboutsPanel(independentSaved,paintFooter);
   undoInPlace(async done=>{if(!form.isConnected||done.some(d=>!['department.sessions','department.display','department.display.restore','branding.undo'].includes(d.kind)))return false;
     for(const d of done){if(d.kind==='branding.undo'){const next=await brandingPanel();if(alive(branding)){branding.replaceWith(next);branding=next;}}else await independentSaved(d.result);}return true;});
   paintFooter();
   // Keep the department form's save bar inside its own panel so no neighbouring card's Save sits closer to General fields.
-  target.append(sectionHead(kindLabel('department'),''),conflict,el('section',{class:'panel'},form,saveBar(save,discardSettings)),branding,sessions,rules,whereabouts,footerStatus(footText));
+  target.append(sectionHead(kindLabel('department'),''),conflict,el('section',{class:'panel'},form,saveBar(save,discardSettings)),branding,sessions,whereabouts,footerStatus(footText));
 
-}
-/** The Rules page as the rule catalogue (off until it is proven on this department's rules): saved on its own. */
-function ruleCataloguePanel(saved:(result:Row)=>Promise<void>){
-  const on=ruleCatalogueOn(),box=check('Show the Rules page as the rule catalogue',on,'One rule per idea, with lines for who, where and when. Rules not in the catalogue keep applying as they are.');
-  box.input.addEventListener('change',()=>{const want=box.input.checked;box.input.checked=on;
-    confirmAction(want?'Show the rule catalogue':'Show the current Rules page',want?'Everyone who opens Rules sees the catalogue. Nothing about the rules in force changes.':'Rules shows the current page again. Catalogue rules keep applying.',async reason=>{
-      const d=me!.department as Row,result=await command('department.display',{rule_catalogue:want,reason},d.id,d.revision);notify(want?'The Rules page now shows the rule catalogue.':'The Rules page shows the current page again.');await saved(result);},'Save');});
-  return el('section',{class:'panel'},el('h3',{},'Rules page'),el('div',{class:'switch-group'},box.wrap));
 }
 /** People › Where is everyone: which areas a month's "worked in" names (a versioned display setting, with Undo).
  *  Defaults and limits are the contract's (WhereaboutsSettings). */
@@ -8517,14 +8500,6 @@ function peopleBulkActions(ids:string[]):BulkAction[]{
   ];
   return actions;
 }
-// One rule, many lines: copies that differ only by who, when, which days or the number (imported per-person,
-// per-week or per-weekday copies) read as one rule. The name without people or dates joins them.
-function ruleStemFor(p:Row,people:Map<string,string>){
-  const sc=p.definition?.scope||{};let n=String(p.name);
-  for(const id of [sc.person_id,...(sc.person_ids||[])].filter(Boolean)){const who=people.get(id);if(who)n=n.split(who).join('');}
-  const parts=n.replace(/\d{4}-\d{2}(-\d{2})?/g,'').split(/\s+[·\-–]\s+|^\s*[·\-–]\s*|\s*[·\-–]\s*$/).map(x=>x.trim()).filter(Boolean);
-  const out=parts.join(' · ');return out?out[0].toUpperCase()+out.slice(1):String(p.name);}
-const ruleFamilyFor=(p:Row,people:Map<string,string>)=>`${p.definition.rule.kind}|${ruleStemFor(p,people).toLocaleLowerCase()}`;
 /** A work phone as a dial link; several office extensions stay separate links (never one long number). */
 const dial=(value:unknown)=>{const v=String(value||'').trim();return v?el('a',{href:'tel:'+v.replace(/[^+\d]/g,'')},v):el('span',{class:'muted'},'—');};
 const extensions=(value:unknown)=>{const parts=String(value||'').split(/\s*[-,;/]\s*/).filter(Boolean);return parts.length?el('span',{},...parts.map((n,i)=>el('span',{},i?' / ':'',dial(n)))):dial('');};
@@ -8986,11 +8961,6 @@ function plannerShortcuts(data:WorkspaceData,t:MenuTarget,draft:boolean):MenuEnt
   }
   return [...selectAll,...out];
 }
-/** Colour a scope chip with the colour of the record it names (duty types keep their own colour). */
-const tinted=(b:HTMLElement,kind:string,id:string)=>{if(!['categories','services','assignment_types','people'].includes(kind))return b;const row=rows(kind).find(r=>r.id===id);
-  b.classList.add('duty-'+(kind==='assignment_types'?typeColour(id):kind==='categories'?rankColour(id):colourOf(row,id)));b.setAttribute('data-lg-self','');return b;};  // the chip's words name it
-// The chip's name lists everyone, so its "+N" only shows.
-const listChip=(label:string,names:string[])=>{const b=badge(`${label}: ${names.slice(0,2).join(', ')}`);if(names.length>2)b.append(' ',overflowMore(names.length-2,label,{as:'hidden',cls:''}));b.setAttribute('data-tip',names.join(', '));b.setAttribute('aria-label',`${label}: ${names.join(', ')}`);return b;};
 /** The number each rule kind is about (what a line of the rule changes): one list in forms.ts (RULE_NUMBER_FIELD). */
 const VALUE_KEY:Record<string,string>=Object.fromEntries(Object.entries(RULE_NUMBER_FIELD).map(([k,[f]])=>[k,f]));
 const VALUE_LABEL:Record<string,string>=Object.fromEntries(Object.entries(RULE_NUMBER_FIELD).map(([k,[,l]])=>[k,l]));
@@ -9032,9 +9002,10 @@ function openFactSheet(fact:Row,opts:{requestedRevision?:number|null;revisionMis
       }
     }});
 }
-/** Findings keep their approved source identity; its reviewed destination is navigation metadata only. */
-async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean})):Promise<boolean>{
-  const opts:RuleSourceTarget&{quiet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
+/** Findings keep their approved source identity; its reviewed destination is navigation metadata only. `sheet`: the
+ *  rule's details, for one the Rules list has no page for. */
+async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean;sheet?:boolean})):Promise<boolean>{
+  const opts:RuleSourceTarget&{quiet?:boolean;sheet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
   type FactOpenOutcome='opened'|'not_found'|'handled';
   const openFact=async():Promise<FactOpenOutcome>=>{
     const handleFact=(fact:Row,personId?:string):FactOpenOutcome=>{
@@ -9104,7 +9075,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
   if(!policy?.definition){if(!opts.quiet)notify('This rule is no longer available. Refresh to see its source.','warning');return false;}
   // A catalogue rule in force opens as its catalogue rule page (rules/<entry>[/<lineId>]), where its lines, checks and history are;
   // the finding, fix panel and Resolve issues name it by policy id, which is not a catalogue address.
-  const entry=policy.status!=='retired'&&ruleCatalogueOn()?catalogueEntryOf(policy.definition.rule):undefined;
+  const entry=policy.status!=='retired'&&!opts.sheet&&!policy.definition.workspace_id?catalogueEntryOf(policy.definition.rule):undefined;
   if(entry){
     const lines=(policy.definition.rule.lines||[]) as Row[];
     const revisionMismatch=opts.revision!=null&&policy.revision!=null&&policy.revision!==opts.revision;
@@ -9147,7 +9118,6 @@ function rulePanels(key:string,details:HTMLElement|(()=>HTMLElement),history:()=
     ruleDetailView.get(key)||'details',v=>ruleDetailView.set(key,v),{activation:'auto',cls:'rule-tabs rule-detail-tabs',panelsCls:'rule-detail-panels'});
   return el('div',{class:'rule-detail'},...set.children);
 }
-const personIds=(scope:Row)=>scope?.person_ids?.length?scope.person_ids as string[]:scope?.person_id?[scope.person_id as string]:[];
 /** Limits overtime can depend on (mandatory maximum quotas, next-day combinations, weekends in a row). */
 const isCap=(p:Row)=>p.status==='active'&&p.active!==false&&p.definition?.severity==='mandatory'&&(p.definition.rule.kind==='block_quota'&&['maximum','range'].includes(p.definition.rule.comparison)||['forbidden_transition','max_consecutive_weekends'].includes(p.definition.rule.kind));
 /** The limits in force now: active ones, and the rules an active one replaced or was grouped from (fallback when server lineage is absent). */
@@ -9158,26 +9128,6 @@ function problemsOf(p:Row,inForce:Set<string>):string[]{
   const off=Array.isArray(p.overtime_missing_limits)?p.overtime_missing_limits:(r?.required_policy_ids||[]).filter((id:string)=>!inForce.has(id));
   return p.status==='active'&&r?.kind==='allocation_overtime'&&off.length?['Overtime switched off: the limits it needs are no longer in force.']:[];
 }
-/** The values a rule names for a field (its conditions' “is any of” lines, its older flat fields and its lines). */
-function mentions(p:Row,field:string):string[]{
-  const d=p.definition,out:string[]=[];
-  const walk=(t:any)=>{for(const c of t?.conditions||[]){if('conditions' in c)walk(c);else if(!negativeOp(c.op)&&c.field===field)out.push(...literalValues(c));}};
-  walk(scopeAsConditions(d.scope||{}));
-  for(const l of d.per_person||[]){
-    if(field==='person_ids'&&l.person_id)out.push(l.person_id);if(field==='programme_ids'&&l.programme_id)out.push(l.programme_id);
-    if(field==='service_ids')out.push(...(l.service_ids||[]));if(field==='assignment_type_ids')out.push(...(l.assignment_type_ids||[]));}
-  if(field==='person_ids')out.push(...(d.rule.person_ids||[]));
-  return out;
-}
-/** A “Who” filter (the SSOT condition tree) against what a rule names: “Person is any of Kopofiku” keeps rules naming Kopofiku. */
-function namesMatch(p:Row,tree:any):boolean{
-  return !tree?.conditions?.length||treeMatches(tree,c=>lineMatches(c,mentions(p,c.field)));
-}
-/** The numbers a rule uses: its own (unless every line has one) and each line's. */
-function numbersOf(p:Row,key:string){
-  const d=p.definition,lines:Row[]=d.per_person||[];
-  return [...(!d.listed_only||lines.some(l=>l.amount==null)?[Number(d.rule[key])]:[]),...lines.filter(l=>l.amount!=null).map(l=>Number(l.amount))].filter(v=>!Number.isNaN(v));
-}
 /** A rule's conditions in plain words ("Rank is any of R1, R2 · except Consultants"); '' when it has none. */
 // SW3-D-04: values read through the one reference resolver (namer), so a tag reads as its #name, never its id.
 const conditionWords=(scope:Record<string,any>)=>conditionsText(scope?.conditions,namer(ctx()).label);
@@ -9185,27 +9135,6 @@ const conditionWords=(scope:Record<string,any>)=>conditionsText(scope?.condition
  *  Review reviewed. */
 const scopeLine=(scope:Record<string,any>|null|undefined)=>{const full=conditionWords(scope||{});
   return el('span',{class:'run-scope',...(full?{'data-tip':full}:{})},conditionsSummary(scope?.conditions,namer(ctx()).label)||'Everyone');};
-/** Who and when a line applies to, ignoring its number and dates: lines with the same key replace each other. */
-const targetKey=(scope:Row)=>JSON.stringify([personIds(scope).slice().sort(),[...(scope.category_ids||[]),...(scope.category_id?[scope.category_id]:[])].sort(),
-  [...(scope.tags||[])].map((t:string)=>t.toLowerCase()).sort(),[...(scope.capability_ids||[])].sort(),scope.programme_id||'',scope.rotation_type_id||'',scope.assignment_type_id||'',
-  [...(scope.service_ids||[]),...(scope.service_id?[scope.service_id]:[])].sort(),scope.location_id||'',[...(scope.weekdays||[0,1,2,3,4,5,6])].sort(),scope.start_time||'00:00',scope.end_time||'24:00',scope.conditions||null]);
-const daysOf=(scope:Row)=>{const d:number[]=scope?.weekdays||[0,1,2,3,4,5,6];return d.length===7?'Every day':weekdayNames(d,true);};
-/** Chips for who and where a rule (or one line of it) applies. */
-function scopeChips(scope:Row):HTMLElement[]{
-  const chips=[['person_id','people','Person'],['category_id','categories','Rank'],['programme_id','programmes','Programme'],['rotation_type_id','rotation_types','Rotation type'],
-    ['assignment_type_id','assignment_types','Duty type'],['service_id','services','Service'],['location_id','locations','Location']]
-    .filter(([key])=>scope[key]).map(([key,kind,label])=>tinted(badge(label+': '+name(kind,scope[key])),kind,scope[key]));
-  if(scope.person_ids?.length)chips.push(tinted(listChip(scope.person_ids.length===1?'Person':`${scope.person_ids.length} people`,scope.person_ids.map((id:string)=>name('people',id))),'people',scope.person_ids[0]));
-  if(scope.tags?.length)chips.push(listChip(scope.tags.length===1?'Tag':'Tags',scope.tags));
-  if(scope.capability_ids?.length)chips.push(listChip('Skills',scope.capability_ids.map((id:string)=>name('capabilities',id))));
-  if(scope.category_ids?.length){const c=listChip('Ranks',scope.category_ids.map((id:string)=>name('categories',id)));chips.push(scope.category_ids.length===1?tinted(c,'categories',scope.category_ids[0]):c);}  // several ranks: no one rank's tint
-  if(scope.service_ids?.length)chips.push(tinted(listChip('Clinics',scope.service_ids.map((id:string)=>name('services',id))),'services',scope.service_ids[0]));
-  if(conditionWords(scope))chips.push(badge(conditionWords(scope)));
-  if((scope.weekdays||[0,1,2,3,4,5,6]).length<7)chips.push(badge(daysOf(scope)));
-  if(scope.start_time&&scope.start_time!=='00:00'||scope.end_time&&scope.end_time!=='24:00')chips.push(badge((scope.start_time||'00:00')+'–'+(scope.end_time||'24:00')));
-  if(!chips.length)chips.push(badge('Everyone · all duties'));
-  return chips;
-}
 /** One plain sentence for what a rule asks (rule_view.ts ruleSentence, with this page's names). */
 const ruleSentence=(rule:Row,definition?:Row)=>sentenceOf(rule,definition,name);
 /** A quota's facts as labelled values: its limits (minimum, maximum, target) in one row, what it counts and its period. */
@@ -9222,7 +9151,6 @@ function quotaFacts(rule:Row):[string,Child][]{
 const approvalPending=(a:Row|undefined)=>pendingApproval(a,me?.identity_id);
 const ruleState=(p:Row)=>p.status==='proposed'?statusLabel('proposed'):p.status==='active'?'Active':p.approved_by?'Retired':'Declined';
 const ruleDateParts=(p:Row)=>[formatDate(p.starts_on),p.ends_on?formatDate(lastIncludedDate(p.ends_on)):'no end'];
-const ruleDates=(p:Row)=>ruleDateParts(p).join(' – ');
 const ruleDatesNode=(p:Row)=>dateUnits(ruleDateParts(p).map((part,i)=>(i?'– ':'')+part),'rule-valid');
 /** A draft's rule map, once per Rules visit. */
 let draftMaps=new Map<string,Promise<RuleMap>>();
@@ -9251,8 +9179,9 @@ const currentDrafts=()=>draftChoice||=(permits(CAPABILITY.COORDINATOR,CAPABILITY
   ];
   // Chosen by order alone; no draft's rule map is read to choose (a rule page reads none until asked).
   return {drafts,chosen:order[0].id};}).catch(()=>null):Promise.resolve(null));
-/** People each rule reaches today (GET /api/policies/reach), kept between draws of the Rules page. */
-let reachNow:Record<string,number>={};
+/** People each rule reaches today (GET /api/policies/reach), read once per Rules visit when a rule's details ask. */
+let reachNow:Promise<Record<string,number>>|null=null;
+const reachToday=()=>reachNow||=get<{reach:Record<string,number>}>('/api/policies/reach').then(r=>r.reach).catch(():Record<string,number>=>({}));
 /** A section of the rule sheet: its heading, an optional action, then its content. */
 const sheetSection=(title:string,action:Child,...content:Child[])=>el('section',{class:'rl-sec','aria-label':title},el('div',{class:'rl-sec-head'},el('h3',{},title),action),...content);
 /** One rule's sheet: Details (who and when, numbers, exceptions, how it fares in the current draft, facts), History
@@ -9271,7 +9200,7 @@ function draftHealth(policy:Row):HTMLElement{
     button('Show effect',()=>inDraft(found),'secondary small',{'aria-label':`Show effect in ${labelOf(draftOf(found))}`})));
   const inDraft=(found:{drafts:Row[];chosen:string})=>{
     swap(sheetSection('In '+labelOf(draftOf(found)),'',skeleton('lines',`Loading ${labelOf(draftOf(found))} effect…`)));
-    void draftMap(found.chosen).then(map=>{
+    void Promise.all([draftMap(found.chosen),reachToday()]).then(([map,reach])=>{
     const entry=map.rules.find(r=>r.id===policy.id),draft=draftOf(found);
     // A failure is drawn in this section (never a page refresh: a lasting 500 would refresh for good).
     const updateDrift=(n:HTMLElement|null)=>{if(draft.id!==found.chosen)return;const actions=health.querySelector('.rl-sec-actions');
@@ -9283,8 +9212,8 @@ function draftHealth(policy:Row):HTMLElement{
     const pick=found.drafts.length>1?select('Draft',found.drafts.map(w=>({value:w.id,label:labelOf(w)})),found.chosen):null;
     pick?.wrap.classList.add('rl-draft-pick');pick?.input.setAttribute('data-lookup','');  // a view choice: not an unsaved change
     pick?.input.addEventListener('change',()=>{found.chosen=pick.input.value;inDraft(found);});
-    const next=sheetSection('In '+labelOf(draft),el('div',{class:'rl-sec-actions'},driftAction,pick?.wrap||'',showOnPlanner([policy],true)||''),
-      !map.shifts.length?el('p',{class:'hint'},'No duties yet.'):entry?healthStrip(entry,map.days,map.fresh,reachNow[policy.id]??null):el('p',{class:'hint'},'This rule is not checked in this draft.'));
+    const next=sheetSection('In '+labelOf(draft),el('div',{class:'rl-sec-actions'},driftAction,pick?.wrap||'',showOnPlanner(policy)||''),
+      !map.shifts.length?el('p',{class:'hint'},'No duties yet.'):entry?healthStrip(entry,map.days,map.fresh,reach[policy.id]??null):el('p',{class:'hint'},'This rule is not checked in this draft.'));
     swap(next);}).catch(e=>{
       // A failure stays in this section with the shared failure note and its Retry (the failed read is not kept).
       draftMaps.delete(found.chosen);
@@ -9295,11 +9224,11 @@ function draftHealth(policy:Row):HTMLElement{
   if(policy.status==='active'&&policy.active!==false)void currentDrafts().then(found=>{if(found)whenPageMounts(health,()=>offer(found));});
   return health;
 }
-function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),review?:()=>unknown,position?:PanelPosition){
+function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),review?:()=>unknown){
   const definition=policy.definition,rule=definition.rule,scope=definition.scope||{};
   const catalogueEntry=rule.kind==='catalogue'?catalogueEntryOf(rule):undefined;
   const canEdit=policy.status!=='retired'&&may('rule.propose')&&!catalogueEntry;
-  rulePanel([policy],title,labelOf(policy),position,({body,close})=>{
+  rulePanel(policy,title,labelOf(policy),({body,close})=>{
     const change=()=>ruleChangeForm(ctx(),policy);
     const edit=()=>canEdit?compact(button('Edit',change,'ghost small'),'edit'):'';
     const buildDetails=()=>{
@@ -9319,7 +9248,7 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     if(['maximum_participants','supervision_limit'].includes(rule.kind)&&rule.overflow_maximum)notes.push(note(`Up to ${rule.overflow_maximum} extra places${rule.kind==='supervision_limit'?' per supervisor':''} for ${rule.overflow_category_ids.map((id:string)=>name('categories',id)).join(', ')}. Normal places are attempted first; overflow is flagged for review.`));
     if(rule.kind==='minimum_cover'&&rule.when_person_ids?.length)notes.push(note('Required when any of these employees is assigned: '+rule.when_person_ids.map((id:string)=>name('people',id)).join(', ')+'. They do not count toward this minimum.'));
     // Balancing on an allocation preference is superseded by Balance goals: offer the same intent as a goal (the server
-    // maps it, as Group similar rules does; activating the goal retires this preference).
+    // maps it; activating the goal retires this preference).
     if(rule.kind==='allocation_preference'&&rule.balance_by&&rule.balance_by!=='none'&&policy.status==='active'&&may('rule.propose'))
       notes.push(el('p',{class:'hint'},'Balancing now lives in Balance goals, which also count history from published rotas. ',button('Convert to Balance goal…',()=>convertToGoal(policy),'secondary small')));
     if(rule.kind==='allocation_overtime'&&rule.required_policy_ids?.length){
@@ -9403,16 +9332,15 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     body.append(rulePanels(policy.id,buildDetails,()=>historySection(policy),()=>ruleFacts([['Policy owner',policy.owner||'Not recorded'],['Source or decision',policy.source||'Not recorded']])),foot);
   });
 }
-/** A rule's row in the Rules list (the open rule's outline, and its place for ↑ ↓). */
-const ruleMark=(ids:string)=>`.rl-row[data-rule-ids="${CSS.escape(ids)}"]`;
+/** A rule's place in the Rules list's group outside the catalogue (the open rule's outline). */
+const ruleMark=(id:string)=>`[data-kept-rule~="${CSS.escape(id)}"]`;
 /** A rule's docked side panel (beside the Rules list, or the Schedule's Why): its heading line says classification,
  *  state and the rule's own name; the rule's row is outlined in the list. */
-function rulePanel(family:Row[],title:string,ruleName:string,position:PanelPosition|undefined,build:(d:Dock)=>void){
-  const policy=family[0],d=policy.definition,state=family.length>1?plural(family.length,'copy','copies'):policy.status==='active'?`Effective from ${formatDate(policy.starts_on)}`:ruleState(policy);
-  const ids=family.map(p=>p.id).join(' ');
-  dockPanel({key:'rule',className:'rule-sheet',title,width:600,position,mark:ruleMark(ids),
+function rulePanel(policy:Row,title:string,ruleName:string,build:(d:Dock)=>void){
+  const d=policy.definition,state=policy.status==='active'?`Effective from ${formatDate(policy.starts_on)}`:ruleState(policy);
+  dockPanel({key:'rule',className:'rule-sheet',title,width:600,mark:ruleMark(policy.id),
     sub:el('span',{class:'rl-meta'},levelBadge((policy.effective_severity??d.severity)==='mandatory'?'mandatory':d.strength||'medium',policy.severity_reason),el('span',{},state),el('span',{'aria-hidden':'true'},'·'),el('span',{},ruleName)),
-    build:dock=>{dock.panel.dataset.ruleIds=ids;build(dock);}});
+    build:dock=>{dock.panel.dataset.ruleIds=policy.id;build(dock);}});
 }
 /** Close the rule panel when it shows one of these rules (a newer proposal replaced it, or the reader left for the Schedule). */
 const closeRulePanel=(id?:string)=>{if(document.querySelector(id?`.dock-panel.rule-sheet[data-rule-ids~="${CSS.escape(id)}"]`:'.dock-panel.rule-sheet'))closeDock();};
@@ -9445,7 +9373,7 @@ function linesTable(policy:Row):HTMLElement{
     ...(used(l=>l.starts_on||l.ends_on)?[['Dates',(l:Row)=>dates(l).join(' '),undefined,(l:Row)=>dateUnits(dates(l))] as LineCol]:[]),
     // Columns in the line editor's order: ranks, days, hours, clinics, duty types.
     ...(used(l=>l.category_ids)?[['Ranks',(l:Row)=>names('categories',l.category_ids)||'Any'] as LineCol]:[]),
-    ...(used(l=>l.weekdays)?[['Days',(l:Row)=>daysOf(l)] as LineCol]:[]),
+    ...(used(l=>l.weekdays)?[['Days',(l:Row)=>(l.weekdays?.length??7)===7?'Every day':weekdayNames(l.weekdays,true)] as LineCol]:[]),
     ...(used(l=>l.start_time)?[['Hours',(l:Row)=>l.start_time?`${l.start_time}–${l.end_time}`:'All day'] as LineCol]:[]),
     ...(used(l=>l.service_ids)?[['Clinics',(l:Row)=>names('services',l.service_ids)||'Any'] as LineCol]:[]),
     ...(used(l=>l.assignment_type_ids)?[['Duty types',(l:Row)=>names('assignment_types',l.assignment_type_ids)||'Any'] as LineCol]:[]),
@@ -9567,7 +9495,7 @@ async function fixOvertime(list:Row[]){
   const ready=found.filter(x=>x.c),stuck=found.filter(x=>!x.c);
   // Why the server has no switch-on for an offer, in plain words.
   const why=(p:Row)=>preview.groups.some(g=>g.payload&&g.rule_ids.includes(p.id))
-    ?`${labelOf(p)} can become one rule with similar offers first: use Group similar rules, then switch the grouped rule back on.`
+    ?`${labelOf(p)} is one of several offers that say the same, so it can’t be switched back on by itself. Propose the limits it needs again, or retire these offers and add one for everyone they cover.`
     :`${labelOf(p)} can’t be switched back on yet: no rule in force checks as much as the retired limits it needs. Propose those limits again first.`;
   if(!ready.length){notify(list.length===1?why(list[0]):`None of these ${list.length} offers can be switched back on yet: no rule in force checks as much as the retired limits they need.`,'info');return;}
   const intro=el('div',{class:'change-list span-2'},...ready.map(({p,c})=>changeSummary(ready.length>1?labelOf(p):'',c!)),
@@ -9595,7 +9523,7 @@ async function convertToGoal(policy:Row){
   const preview=await get<{groups:Row[];changes:Row[]}>('/api/policies/groups');
   const change=preview.changes.find(c=>c.shape==='goal'&&c.rule_ids[0]===policy.id);
   if(!change){notify(preview.groups.some(g=>g.payload&&g.rule_ids.includes(policy.id))
-    ?'This preference can become one rule with similar preferences first: use Group similar rules, then convert the grouped rule.'
+    ?'Several preferences say the same as this one, so it can’t be converted by itself. Add one Balance goal for everyone they cover, then retire them.'
     :'This preference can’t become a Balance goal as it is: it also sets a priority, supervisors, hours or places, or its days aren’t a weekend. Propose a Balance goal with Propose rule instead.','info');return;}
   const payload=change.payload,edit=button('Edit before proposing…',()=>{
     edit.closest('dialog')?.close();
@@ -9604,29 +9532,6 @@ async function convertToGoal(policy:Row){
   confirmAction('Convert to Balance goal','Auto-schedule then aims for a fair share instead. Proposed as a new rule: nothing changes until an approver activates it, which retires this preference; retiring the goal brings it back.',
     reason=>proposeChanges({changes:[[policy.id]],reason},'Balance goal proposed. The preference applies until an approver activates the goal.'),'Propose Balance goal',
     el('div',{class:'change-list span-2'},changeSummary('',change),el('div',{class:'actions'},edit)));
-}
-/** The lines of an older rule family (copies that differ by who, when or the number): select to activate, decline or retire. */
-function ruleLinesTable(lines:Row[],key:string|undefined,bulk:(picked:Row[])=>BulkAction[]){
-  const who=(r:Row)=>{const s=r.definition.scope;return [...personIds(s).map(id=>name('people',id)),...(s.tags||[]).map((t:string)=>'Tag: '+t),...(s.capability_ids||[]).map((id:string)=>name('capabilities',id)),
-    ...[...(s.category_ids||[]),...(s.category_id?[s.category_id]:[])].map((id:string)=>name('categories',id)),...(s.programme_id?[name('programmes',s.programme_id)]:[]),...(conditionWords(s)?[conditionWords(s)]:[])];};
-  const stage=(r:Row):[string,Tone]=>[ruleState(r),r.status==='proposed'?'warn':r.status==='active'?'ok':'neutral'];
-  // What every line shares (e.g. the clinics) is said once above the table; the rows show only what differs.
-  const keys=[...new Set(lines.flatMap(r=>Object.keys(r.definition.scope||{})))];
-  const same=keys.filter(k=>k!=='weekdays'&&lines.every(r=>JSON.stringify(r.definition.scope?.[k]??null)===JSON.stringify(lines[0].definition.scope?.[k]??null)));
-  const own=(r:Row)=><Row>Object.fromEntries(Object.entries(r.definition.scope||{}).filter(([k])=>!same.includes(k)));
-  const shared=scopeChips(<Row>Object.fromEntries(same.map(k=>[k,lines[0].definition.scope[k]]))).filter(c=>c.textContent!=='Everyone · all duties');
-  const table=dataTable<Row>({id:'rule-lines',noun:['line','lines'],rows:lines,rowId:r=>r.id,pageSize:25,
-    searchLabel:'Search lines',searchPlaceholder:'Person, rank or tag',
-    columns:[
-      {key:'who',label:'Applies to',text:r=>who(r).join(' '),facet:r=>who(r).length?who(r):['Everyone'],cell:r=>pillList(scopeChips(own(r)),{label:'scope'})},
-      {key:'dates',label:'Dates',sort:r=>String(r.starts_on),cell:r=>ruleDatesNode(r)},
-      {key:'days',label:'Days',facet:r=>daysOf(r.definition.scope),cell:r=>daysOf(r.definition.scope)},
-      ...(key?[{key:'value',label:VALUE_LABEL[lines[0].definition.rule.kind]||'Value',num:true,sort:(r:Row)=>Number(r.definition.rule[key]),facet:(r:Row)=>String(r.definition.rule[key]),cell:(r:Row)=>el('span',{class:'mono'},String(r.definition.rule[key]))}]:[]),
-      {key:'status',label:'Status',facet:r=>stage(r)[0],cell:r=>badge(...stage(r))},
-    ],
-    bulk:ids=>bulk(lines.filter(r=>ids.includes(r.id))),
-  }).root;
-  return shared.length?el('div',{},el('div',{class:'rule-scope rule-shared'},el('span',{class:'muted'},'Every line:'),...shared),table):table;
 }
 /** Propose a new version of a line (it replaces the line once approved); a line still waiting is withdrawn instead of kept twice. */
 async function proposeLine(line:Row,change:(definition:Row)=>void,dates?:{starts_on:string;ends_on:string|null},title=line.name){
@@ -9681,121 +9586,17 @@ function ruleChangeForm(c:Context,policy:Row,at?:number,prefill?:number){
   if(at!==undefined){[...dialog.querySelectorAll<HTMLButtonElement>('.stepper .step-link')].find(b=>b.textContent?.includes('Lines'))?.click();
     dialog.querySelector('.rl-exc.open,.pp-editor')?.scrollIntoView({block:'center'});}  // all on one page: scrolled to
 }
-/** Similar rules (the same rule for different people, programmes, clinics or back-to-back dates) become one rule with
- *  lines each. Previewed first; nothing applies until an approver activates each new rule, and retiring it brings the
- *  old rules back. Protected academic time is linked to the academic calendar at the same time. */
-async function groupRulesDialog(focus:string[]=[]){
-  const preview=await get<{groups:Row[];changes:Row[];rules:number;active:number;after:number}>('/api/policies/groups');
-  const groups=preview.groups.filter(g=>g.payload),problems=preview.groups.filter((g):g is Row&RuleGroupProblem=>typeof g.problem==='string');
-  // Ended rules are never proposed: an approver retires them (with the ended reason). The rest are proposed changes.
-  // Ended rules and exact copies of another rule are never proposed: an approver retires them. The rest are proposed changes.
-  const ended:Row[]=(preview.changes||[]).filter(c=>c.retire),changes:Row[]=(preview.changes||[]).filter(c=>!c.retire);
-  if(!groups.length&&!changes.length&&!ended.length){notify(problems.length?`Similar rules found, but they cannot become one rule yet: ${problems[0].name} (${problems[0].problem}).`:'No similar rules to group. Each rule already says something different.','info');return;}
-  const shapeWords:Record<string,string>={series:'back-to-back periods become one',places:'clinics become lines',protect:'protected time',
-    range:'an at-least and an at-most become one range',supervision:'one table of supervisors',companions:'a line per person on duty',order:'joins the allocation order'};
-  const changeTitles:Record<string,string>={goal:'Balance goal',overtime:'Switch overtime back on',companions:'Cover while someone is on duty',order:'Join the allocation order',ceiling:'Join the weekly ceiling'};
-  const canRetire=may('policy.retire'),canGroup=may('rule.propose');
-  /** Ended rules, and copies of another rule (one row per rule kept, retiring all its copies), each row with its own
-   *  Retire (approvers; acts at once, D42) and Undo in the row (a toast would sit behind this dialog), or a note that
-   *  an approver retires them. */
-  const retireSection=(rowsOf:Row[][],title:string,why:string,head:(chs:Row[])=>string,summary:(chs:Row[])=>Row,prefix:(ch:Row)=>string,reasonOf:()=>string)=>el('section',{class:'span-2 group-changes group-ended','aria-label':title},el('h3',{},`${title} · ${rowsOf.reduce((n,r)=>n+r.length,0)}`),
-    el('p',{class:'hint'},canRetire?`${why} Retire each one here; Restore in History brings it back.`:`${why} An approver retires them; they are not proposed.`),
-    el('div',{class:'group-list'},...rowsOf.map(chs=>{
-      const name=head(chs),cell=el('span',{class:'row-buttons'});
-      let current=chs.map(ch=>rows('policies').find(p=>p.id===ch.rule_ids[0])).filter(Boolean) as Row[];
-      let replies:Row[]=[];
-      // Each rule's reply; what still waits for other approvers (nothing changed yet), or ''.
-      const each=async(kind:string,reason:(i:number)=>string)=>{const next:Row[]=[];replies=[];
-        for(const [i,p] of current.entries()){const r=await command<{record:Row;approval?:Row}>(kind,{reason:reason(i)},p.id,p.revision);next.push(r.record);replies.push(r as unknown as Row);}current=next;
-        takeUndo();  // the row's own Undo restores them: no second one in a message
-        return approvalPending(awaitingApproval(replies)[0]?.approval);};
-      // Waiting for more approvers: the rules stay as they were (`retired`); Undo withdraws the approvals just given.
-      const wait=(waiting:string,retired:boolean)=>{cell.replaceChildren(badge('Waiting for approval','warn'),el('small',{class:'hint'},waiting),
-          button('Undo',async()=>{await withdrawApprovals(replies);paint(retired);announce(`${name}: approval withdrawn.`);},'ghost small',{'aria-label':`Withdraw approval for ${name}`}));
-        announce(`${name}: ${waiting}.`);};
-      const paint=(retired:boolean)=>cell.replaceChildren(...(retired?[badge('Retired','neutral'),button('Undo',async()=>{
-          const waiting=await each('policy.restore',()=>'Undo');if(waiting){wait(waiting,true);return;}
-          paint(false);announce(`${name}: restored.`);await refresh();},'ghost small',{'aria-label':`Undo retiring ${name}`})]
-        :[button('Retire',async()=>{
-          const waiting=await each('policy.retire',i=>`${prefix(chs[i])}: ${reasonOf()}`.slice(0,500));if(waiting){wait(waiting,false);return;}
-          paint(true);announce(`${name}: retired.`);await refresh();},'secondary small',{'aria-label':`Retire ${name}`})]));
-      if(canRetire&&current.length===chs.length)paint(false);
-      return el('div',{class:'group-row change-row'},el('div',{class:'group-ended-head'},el('strong',{},name),cell),changeSummary('',summary(chs)));})));
-  const copies=ended.filter(c=>c.shape==='duplicate'),past=ended.filter(c=>c.shape!=='duplicate');
-  const byKept=[...copies.reduce((m,c)=>m.set(c.kept_id,[...(m.get(c.kept_id)||[]),c]),new Map<string,Row[]>()).values()];
-  const retireSections=(reasonOf:()=>string)=>[
-    ...(byKept.length?[retireSection(byKept,'Duplicate rules','Exact copies of another rule in force: every break was reported once per copy.',
-      chs=>chs.length===1?String(chs[0].name):`${chs.length} copies of ${chs[0].kept_name}`,
-      chs=>chs.length===1?chs[0]:{...chs[0],was:`${chs.length+1} rules say exactly the same (${chs.slice(0,3).map(c=>c.name).join(', ')}${chs.length>3?` and ${chs.length-3} more`:''}): a break is reported ${chs.length+1} times`,
-        now:`Retired: ${chs[0].kept_name} checks exactly the same (Restore in History brings them back)`},
-      ch=>`Duplicate of ${ch.kept_name}`.slice(0,300),reasonOf)]:[]),
-    ...(past.length?[retireSection(past.map(c=>[c]),'Ended rules','Their dates are past and no rota covers them.',chs=>String(chs[0].name),chs=>chs[0],()=>ENDED_REASON,reasonOf)]:[])];
-  // Nothing to propose (or no right to): the ended rules only.
-  if(!canGroup||!groups.length&&!changes.length){
-    if(!ended.length){notify('Nothing here for you: a coordinator proposes grouped rules and changes.','info');return;}
-    showDialog('Group similar rules','Rules that have ended or copy another rule. Retiring one is recorded, and Restore in History brings it back.',body=>{
-      body.append(...retireSections(()=>'Retired from Group similar rules'),...(groups.length||changes.length?[note(`${plural(groups.length+changes.length,'group or change','groups or changes')} can be proposed by a coordinator.`)]:[]));});
-    return;}
-  const range=(g:Row)=>!g.amounts?'':g.amounts[0]===g.amounts[1]?String(g.amounts[0]):`${g.amounts[0]}–${g.amounts[1]}`;
-  formDialog('Group similar rules','Rules that say the same thing for different people, programmes, clinics or dates become one rule with lines. Nothing changes until an approver activates each new rule, which retires the rules it replaces. Retiring the new rule brings them back.',form=>{
-    const picks=groups.map(g=>{
-      const facts=[g.shape.split('+').map((s:string)=>shapeWords[s]||'').filter(Boolean).join(', '),g.people?plural(g.people,'person','people'):'',g.lines&&g.lines!==g.people?plural(g.lines,'line'):'',
-        range(g)?`${VALUE_LABEL[g.kind]||'Number'} ${range(g)}`:'',`${formatDate(g.starts_on)} – ${g.ends_on?formatDate(lastIncludedDate(g.ends_on)):'no end'}`,
-        g.calendar?`Academic calendar: ${g.calendar.name}${g.calendar.entry_id?'':' (added to the calendar)'}`:''].filter(Boolean).join(' · ');
-      const c=check(g.shape==='protect'?`${g.name}: link to the academic calendar`:`${g.name}: ${plural(g.rule_ids.length,'rule')} into one`,!focus.length||g.rule_ids.some((id:string)=>focus.includes(id)),facts);
-      if(g.switched_off)c.wrap.querySelector('.check-text')?.append(badge('Overtime switched off now: the limits it needs are no longer in force','warn','group-off'));
-      c.wrap.classList.add('group-pick');c.input.addEventListener('change',count);
-      // The new rule's name, editable in place (sent only when changed).
-      const proposed=String(g.payload.name||g.name),rename=g.shape==='protect'?null:el('input',{type:'text',class:'group-name',value:proposed,maxLength:160,required:true,'aria-label':`Name of the new rule for ${g.name}`}) as HTMLInputElement|null;
-      const row=el('div',{class:'group-row'},c.wrap,rename?el('label',{class:'group-name-field'},el('span',{class:'change-label'},'Name'),rename):'');
-      return {g,c,row,rename,proposed};});
-    const changePicks=changes.map(ch=>{
-      const c=check(`${changeTitles[ch.shape]||'Change'}: ${ch.name}`,false);
-      c.wrap.classList.add('group-pick');
-      // A change may propose more than one rule (e.g. a Balance goal beside the order): say how many.
-      const more=ch.extra?.length?el('p',{class:'muted change-count'},`${plural(ch.rule_ids.length,'rule')} → ${1+ch.extra.length}`):'';
-      return {ch,c,row:el('div',{class:'group-row change-row'},c.wrap,changeSummary('',ch),more)};});
-    const counter=el('p',{class:'group-count',role:'status','aria-live':'polite'});
-    function count(){for(const p of picks)if(p.rename)p.rename.disabled=!p.c.input.checked;
-      const chosen=picks.filter(p=>p.c.input.checked&&p.g.shape!=='protect');
-      const rules=chosen.reduce((n,p)=>n+p.g.rule_ids.length,0);
-      counter.replaceChildren(el('strong',{},`${plural(rules,'rule')} → ${plural(chosen.length,'rule')}`),el('span',{class:'muted'},` · ${preview.active} active rules become ${preview.active-rules+chosen.length}`));
-      toggle.textContent=picks.every(p=>p.c.input.checked)?'Clear all':'Select all';}
-    const toggle=el('button',{type:'button',class:'button ghost small'},'Clear all') as HTMLButtonElement;
-    toggle.addEventListener('click',()=>{const on=!picks.every(p=>p.c.input.checked);for(const p of picks)p.c.input.checked=on;count();form.dispatchEvent(new Event('change',{bubbles:true}));});
-    const find=panelSearch('Find a group',`Search ${plural(groups.length,'group')}`,text=>{const q=text.toLocaleLowerCase();for(const p of picks)p.row.hidden=!!q&&!String(p.g.name).toLocaleLowerCase().includes(q);},'group-search');
-    find.hidden=groups.length<=8;
-    const link=check('Link protected time to the academic calendar',true,'Protected academic days become entries on each programme’s academic calendar, so the rule follows the calendar.');
-    const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=400;
-    form.append(...(groups.length?[el('div',{class:'span-2 group-head'},counter,el('span',{class:'grow'}),find,toggle),el('div',{class:'span-2 group-list'},...picks.map(p=>p.row))]:[]),
-      ...(groups.some(g=>g.calendar)?[link.wrap]:[]),
-      ...(changes.length?[el('section',{class:'span-2 group-changes','aria-label':'Changes that are not identical'},el('h3',{},'Changes that are not identical'),
-        el('p',{class:'hint'},'These change what auto-schedule does, so each is proposed only when you tick it. Like a group, nothing changes until an approver activates it, and retiring the new rule brings the old one back.'),
-        el('div',{class:'group-list'},...changePicks.map(p=>p.row)))]:[]),
-      ...retireSections(()=>reason.input.value.trim().length>=3?reason.input.value.trim():'Retired from Group similar rules'),
-      ...(problems.length?[el('section',{class:'span-2 group-problems','aria-label':'Similar rules kept apart'},el('h3',{},`Kept apart · ${problems.length}`),
-        el('ul',{},...problems.map(g=>el('li',{},el('strong',{},g.name),`: ${plural(g.rule_ids.length,'rule')} · ${g.problem}`))))]:[]),reason.wrap);
-    count();
-    return async()=>{
-      const chosen=picks.filter(p=>p.c.input.checked),ticked=changePicks.filter(p=>p.c.input.checked);
-      if(!chosen.length&&!ticked.length)throw new Error(changes.length?'Choose at least one group or change.':'Choose at least one group.');
-      const names=Object.fromEntries(chosen.filter(p=>p.rename&&p.rename.value.trim()&&p.rename.value.trim()!==p.proposed).map(p=>[p.g.rule_ids[0],p.rename!.value.trim()]));
-      await proposeChanges({groups:chosen.map(p=>p.g.rule_ids),changes:ticked.map(p=>p.ch.rule_ids),names,reason:reason.input.value,link_calendar:link.input.checked});
-    };
-  },'Propose grouped rules');
-}
 /** What holds for a person on a day, in the rules' own words, and whether they can work one session. */
 function whichRuleDialog(personId='',entries?:readonly RuleEntry[]){
   showDialog('Which rule applies?','Choose a person and a day to see what must hold for them, what is only preferred, and whether they can work a session.',body=>body.append(whichRuleLookup(personId,true,entries)));
 }
 /** A rule's reach on the planner: opens the planner with everything the rule applies to highlighted. */
-function showOnPlanner(family:Row[],labelled=false){
-  const live=family.find(p=>p.status==='active');
-  if(!live||!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR))return null;
-  const go=()=>{closeRulePanel();highlightRule(live.id);navigate('schedule');};
-  return labelled?compact(button('Show on schedule',go,'ghost small'),'calendar'):iconButton('Show on the schedule','calendar',go,{class:'bare rule-on-planner','data-tip':'Show on the schedule'});
+function showOnPlanner(rule:Row){
+  if(rule.status!=='active'||!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR))return null;
+  const go=()=>{closeRulePanel();highlightRule(rule.id);navigate('schedule');};
+  return compact(button('Show on schedule',go,'ghost small'),'calendar');
 }
-/** The same dated exception list in legacy Rules and the catalogue's on-demand panel. */
+/** The dated exceptions: Rules › Exceptions, and a person's own. */
 function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,linked?:string):HTMLElement{
   const excStage=(st:string):[string,Tone]=>[({proposed:statusLabel('proposed'),active:'Approved',approved:'Approved',retired:'Ended',ended:'Ended',withdrawn:'Withdrawn'} as Record<string,string>)[st]||st,statusTone(st)];
   const list=rows('exceptions').filter(r=>!personId||r.person_id===personId),rule=(r:Row)=>labelOf(referencePolicy(r.policy_id));
@@ -9855,344 +9656,6 @@ function exceptionsPanel(linked?:string){
     if(permits(CAPABILITY.COORDINATOR)){body.append(request);void loadRetired().then(()=>{request.hidden=!referenceContext().catalogues.policies.some(r=>r.status==='active'&&allowsException(r));}).catch(e=>reportError(e));}
     body.append(exceptionsTable(changed,undefined,linked));
   }});
-}
-async function rulesPage(target:HTMLElement){
-  retiredRules=null;retiredVisit++;draftChoice=null;draftMaps=new Map();
-  void get<{reach:Record<string,number>}>('/api/policies/reach').then(r=>{reachNow=r.reach;
-    for(const n of target.querySelectorAll<HTMLElement>('.rl-count[data-reach]')){const v=reachNow[n.dataset.reach!];n.textContent=v==null?'':` · ${plural(v,'person','people')}`;}}).catch(()=>{});
-  const canPropose=may('rule.propose'),policies=rows('policies'),all=policies.filter(p=>p.definition);
-  // Retired versions are history outside the catalogue (21e096a0d): with no current rule, one row says whether any exist.
-  const none=!policies.length&&!await get<{policies:Row[]}>('/api/policies?status=retired&limit=1').then(r=>r.policies.length,()=>0);
-  const people=new Map(rows('people').map(p=>[p.id,String(p.display_name||'')]));
-  const ruleStem=(p:Row)=>ruleStemFor(p,people);
-  // A grouped rule, or one with lines, is one rule. Older separate copies of one rule (imported per person, per week or
-  // per weekday) still collapse into one family with a table of its copies.
-  const familyKey=(p:Row)=>p.definition.listed_only||p.definition.merged_ids?.length||p.definition.per_person?.length?'id:'+p.id:ruleFamilyFor(p,people);
-  const families=(list:Row[])=>{const m=new Map<string,Row[]>();for(const p of list){const k=familyKey(p),group=m.get(k);if(group)group.push(p);else m.set(k,[p]);}return [...m.values()];};
-  const inForce=limitsInForce(),problems=new Map(all.map(p=>[p.id,problemsOf(p,inForce)]));
-  const needs=(p:Row)=>p.status==='proposed'||!!problems.get(p.id)?.length;
-  const current=families(all.filter(p=>p.status!=='retired')),attention=current.filter(f=>f.some(needs));
-  const switchedOff=all.filter(p=>problems.get(p.id)?.length);
-  const pendingExceptions=rows('exceptions').filter(r=>r.status==='proposed').length;
-  // Retired versions are history: never counted here. One primary action: Add rule.
-  target.append(sectionHead('Rules',current.length?`${plural(current.length,'rule')}${attention.length?` · ${attention.length} ${attention.length===1?'needs':'need'} attention`:''}`:'Rules apply once an approver activates them.',
-    // One primary action; the question everyone asks beside it; the rest in one ⋯ menu that says what waits.
-    canLookupRules()&&all.length?compact(button('Which rule applies?',()=>whichRuleDialog(),'secondary'),'search'):null,
-    moreActions('More rule actions',[
-      // Exceptions are one counted control (as in the catalogue), not a section under the list: the panel holds the
-      // collection, its approvals and Request exception.
-      compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',()=>exceptionsPanel(),'secondary'),'shield'),
-      (canPropose||permits(CAPABILITY.APPROVER))&&all.length?compact(button('Group similar rules',()=>groupRulesDialog(),'secondary'),'layers'):null,
-      permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?compact(button('Duty staffing approvals',()=>dutyStaffingReviews(ctx()),'secondary'),'clock'):null],pendingExceptions),
-    canPropose?button('Add rule',()=>policyForm(ctx()),'primary'):null));
-  if(none&&!canPropose)target.append(empty('No rules yet','Coordinators add rules; they appear here for you to approve before they apply.',null,'rules'));
-  else if(none){
-    // First rules: the common ones one click away (each still goes through approval).
-    const starters=['min_rest','max_hours','max_consecutive_days','minimum_cover','max_consecutive_weekends','block_quota','balance_goal','run_length','days_off_run'];
-    target.append(el('section',{class:'panel rule-starters'},el('h3',{},'Start with a common rule'),el('p',{class:'muted'},'Basic staffing and overlap checks always apply. Add the rules your department follows; an approver activates each one.'),
-      el('div',{class:'rule-card-grid'},...RULE_KINDS.filter(k=>starters.includes(k[0])).map(([kind,title,desc,eg])=>{const b=el('button',{type:'button',class:'rule-card starter'},el('span',{class:'rule-card-text'},el('strong',{},title),el('span',{},desc),el('small',{},'e.g. '+eg)));
-        b.addEventListener('click',()=>policyForm(ctx(),'',{kind}));return b;})),
-      button('See every rule type',()=>policyForm(ctx()),'ghost')));
-  }
-  const search={input:{value:rulesView.query}};  // the shared toolbar's search box writes here
-  // The status strip is the Saved views' built-in views, each with its count.
-  const TABS:[string,string][]=[['','Current'],['attention','Needs attention'],['proposed',statusLabel('proposed')],['retired','History']];
-  const state={input:{value:TABS.some(([v])=>v===rulesView.status)?rulesView.status:''}};
-  const statusPanelId='rule-status-panel';
-  const tabCount=(value:string)=>value==='retired'?(retiredRules?families(retiredRules).length:null):value==='attention'?attention.length:value?families(all.filter(p=>p.status===value)).length:current.length;
-  const effective=field('Effective on','date',rulesView.date);
-  const list=el('div',{id:statusPanelId,role:'region','aria-label':'Current'}),summary=el('p',{class:'rule-summary',role:'status','aria-live':'polite'});
-  // Topic, severity and who/where filters (the same picker and condition builder as every list and rule form).
-  const topicNames=[...RULE_TOPICS.map(t=>t.name),'Other rules'];
-  const filterCount=()=>rulesView.topics.length+rulesView.severity.length+(rulesView.who?1:0);
-  // Named views on the server (table_view 'rules'): the status view, filters, grouping and sort; never the search or date.
-  type RulesSaved={filters:Record<string,string[]>;conditions:Conditions|null;group:string;sort:SortValue};
-  const definition=():RulesSaved=>({filters:{...(state.input.value?{status:[state.input.value]}:{}),...(rulesView.topics.length?{topic:rulesView.topics}:{}),...(rulesView.severity.length?{severity:rulesView.severity}:{})},
-    conditions:rulesView.who,group:rulesView.group,sort:rulesView.sort});
-  const same=(d:RulesSaved)=>{const n=definition();return JSON.stringify([d.filters||{},d.conditions||null,d.group??'',d.sort||null])===JSON.stringify([n.filters,n.conditions||null,n.group,n.sort||null]);};
-  const dirty=(d:RulesSaved)=>!same(d);
-  const applyView=(d:RulesSaved|null)=>{const f=d?.filters||{};state.input.value=TABS.some(([v])=>v===f.status?.[0])?f.status![0]:'';
-    rulesView={...rulesView,topics:f.topic||[],severity:f.severity||[],who:d?.conditions||null,group:d?d.group??'':'topic',sort:d?.sort||null};};
-  let savedRules:SavedView<RulesSaved>[]=[],rulesViewId=rulesSavedId,rulesViewsError:unknown=null;
-  const openView=(id:string)=>{rulesViewId=rulesSavedId=id;if(id)rulesPreset='';};
-  const loadRulesViews=()=>{void readViews<RulesSaved>('rules',savedRules).then(outcome=>{
-    if(outcome.status==='unavailable'){rulesViewsError=outcome.error;if(alive(toolbar.root))toolbar.sync();return;}
-    rulesViewsError=null;savedRules=outcome.data;const open=openingView('rules',savedRules);
-    if(open!==undefined&&((open?.id||'')!==rulesViewId||!open&&!!rulesPreset)){openView(open?.id||'');rulesPreset='';applyView(open?open.definition:null);renderRules();return;}
-    if(rulesViewId&&!savedRules.some(x=>x.id===rulesViewId))openView('');if(alive(toolbar.root))toolbar.sync();
-  }).catch(e=>{if(!sessionChanged(e))throw e;});};
-  loadRulesViews();
-  const needWords=()=>`${attention.length} ${attention.length===1?'needs':'need'} attention`;
-  const rulesToday=departmentToday(),rulesRecentCutoff=addDays(rulesToday,-30);
-  const ruleMatchesPreset=(p:Row,presetName:string):boolean=>{
-    if(p.status!=='active')return false;
-    const sev=p.effective_severity??p.definition.severity;
-    if(presetName==='Mandatory safety rules')return sev==='mandatory'&&safetyRule(p.definition.rule);
-    if(presetName==='Advisory and cover targets'){
-      if(sev==='advisory')return true;
-      const r=p.definition.rule;
-      return r.kind==='minimum_cover'||r.kind==='block_quota'&&r.comparison==='target'||!!(r.lines as Row[]|undefined)?.some(l=>l.numbers?.target?.value!=null);
-    }
-    if(presetName==='Self-approved and recently changed'){
-      return p.self_approved===true||(!!p.approved_by&&p.approved_by===p.created_by)||String(p.updated_at||p.created_at||'').slice(0,10)>=rulesRecentCutoff;
-    }
-    return true;
-  };
-  const applyRulePreset=(label:string)=>{openView('');rulesPreset=label;state.input.value='';
-    rulesView={...rulesView,topics:[],severity:[],who:null,group:'topic',sort:null};renderRules();};
-  const builtins=()=>[
-    ...TABS.map(([value,label])=>{const n=tabCount(value);return {label,count:n===null?undefined:n,on:!rulesPreset&&state.input.value===value,
-      warn:value==='attention'&&attention.length?needWords():undefined,apply:()=>{openView('');rulesPreset='';state.input.value=value;renderRules();}};}),
-    ...(['Mandatory safety rules','Advisory and cover targets','Self-approved and recently changed'] as const).map(label=>({
-      label,count:families(all.filter(p=>ruleMatchesPreset(p,label))).length,on:rulesPreset===label,apply:()=>applyRulePreset(label)})),
-  ];
-  // The shared collection toolbar (table_view.ts), in its one order: Saved views (the status views first) → Effective on
-  // (page scope) → Search → Filter → Group → Sort. Rules have one layout, so there are no View settings.
-  const toolbar=collectionToolbar({label:'Rules',key:'rules',period:[effective.wrap],
-    saved:{name:()=>savedRules.find(x=>x.id===rulesViewId)?.name||rulesPreset,defaultName:()=>rulesPreset||TABS.find(([v])=>v===state.input.value)![1],
-      dirty:()=>{const a=savedRules.find(x=>x.id===rulesViewId);return !!a&&dirty(a.definition);},
-      warn:()=>attention.length&&state.input.value!=='attention'?needWords():'',
-      unavailable:()=>rulesViewsError?{error:rulesViewsError,retry:loadRulesViews}:null,
-      items:close=>savedViewItems<RulesSaved>({key:'rules',noun:'rules',saved:savedRules,activeId:rulesViewId,current:definition,dirty,builtins:builtins(),close,
-        apply:v=>{openView(v?.id||'');rulesPreset='';applyView(v?v.definition:null);renderRules();},
-        done:(next,id)=>{savedRules=next;rulesViewsError=null;openView(id);toolbar.sync();},
-        reset:()=>{rulesPreset='';applyView({filters:state.input.value?{status:[state.input.value]}:{},conditions:null,group:'topic',sort:null});renderRules();}})},
-    search:{value:rulesView.query,label:'Find rules',placeholder:'Rule, person or clinic',onInput:q=>{search.input.value=q;},apply:()=>renderRules(),
-      options:{value:()=>rulesView.search_options,set:o=>{rulesView={...rulesView,search_options:o};},can:serverCapability('policies')!}},
-    filter:{count:filterCount,clear:()=>{rulesView={...rulesView,topics:[],severity:[],who:null};renderRules();},
-      // Active filters live inside Filter (its label and popover), never in a chip row.
-      active:()=>{const whoText=conditionsText(rulesView.who,namer(ctx()).label);
-        return [...rulesView.topics.map(t=>({name:'Topic',value:t,remove:()=>{rulesView.topics=rulesView.topics.filter(x=>x!==t);renderRules();}})),
-          ...rulesView.severity.map(v=>({name:'Severity',value:v[0].toUpperCase()+v.slice(1),remove:()=>{rulesView.severity=rulesView.severity.filter(x=>x!==v);renderRules();}})),
-          ...(whoText?[{name:'Names',value:whoText,remove:()=>{rulesView.who=null;renderRules();}}]:[])];},
-      build:(panel,changed)=>{panel.classList.add('rule-filter-pop');const refilter=()=>{renderRules();changed();};
-    // Names only: a date set (and its entries) is when a rule applies, not a name it mentions.
-    const who=conditionBuilder(ruleConditionFields(ctx()).filter(f=>f.key!=='date_set_ids'&&f.key!=='date'),rulesView.who);
-    who.root.addEventListener('change',()=>{rulesView.who=who.read();refilter();});
-    panel.append(el('div',{class:'rule-filter-row'},
-      el('div',{},el('div',{class:'dt-pop-label'},'Topic'),multiPick('Topic',topicNames.map(t=>({value:t,label:t})),rulesView.topics,v=>{rulesView.topics=v;refilter();},'Any topic').wrap),
-      el('div',{},el('div',{class:'dt-pop-label'},'Severity'),multiPick('Severity',[{value:'mandatory',label:'Mandatory'},{value:'advisory',label:'Advisory'}],rulesView.severity,v=>{rulesView.severity=v;refilter();},'Any').wrap)),
-      el('div',{class:'dt-pop-label'},'Names'),el('p',{class:'hint'},'Rules that name these people, ranks, programmes, clinics or duty types in their conditions or lines.'),who.root);
-  }},
-    group:{options:[{key:'topic',label:'Topic'},{key:'severity',label:'Mandatory or advisory'}],value:()=>rulesView.group,set:k=>{rulesView.group=k;renderRules();},active:()=>rulesView.group!=='topic',defaultKey:'topic'},
-    sort:{options:[{key:'name',label:'Name'},{key:'people',label:'People reached'},{key:'start',label:'Start date'}],value:()=>rulesView.sort,set:v=>{rulesView.sort=v;renderRules();},active:()=>!!rulesView.sort}});
-  // Older copies of the same family this proposal would duplicate (the approver chooses to retire them). The rule a
-  // new version replaces, and the rules grouped into it, are retired by the server anyway: they are not choices.
-  // A newly proposed quota can also select an overlapping active combined policy (with per_person/merged lines) of the same kind/metric/comparison.
-  const quotaOverlapsCombined=(proposed:Row,active:Row)=>{
-    const pr=proposed.definition?.rule,ar=active.definition?.rule;
-    if(!pr||!ar||pr.kind!=='block_quota'||ar.kind!=='block_quota')return false;
-    if(!(active.definition.listed_only||active.definition.merged_ids?.length||active.definition.per_person?.length))return false;
-    return pr.metric===ar.metric&&pr.comparison===ar.comparison;
-  };
-  const replacesFor=(p:Row)=>p.status!=='proposed'?[]:all.filter(o=>o.status==='active'&&o.id!==p.id&&o.id!==p.definition.replaces_id&&!(p.definition.merged_ids||[]).includes(o.id)
-    &&o.starts_on<(p.ends_on||'9999-12-31')&&(!o.ends_on||o.ends_on>p.starts_on)
-    &&((familyKey(o)===familyKey(p)&&targetKey(o.definition.scope)===targetKey(p.definition.scope))||quotaOverlapsCombined(p,o)));
-  const retireOrDecline=(picked:Row[]):BulkAction[]=>{
-    const proposed=picked.filter(p=>p.status==='proposed'),active=picked.filter(p=>p.status==='active'),off=picked.filter(p=>problems.get(p.id)?.length);
-    const activatable=proposed.filter(p=>mayDecide(me!,'rule.activate',p.created_by===me!.identity_id));
-    return [...(activatable.length&&may('policy.activate')?[{label:`Activate ${activatable.length}`,icon:'check' as const,run:(_:string[],d:()=>void)=>{d();void ruleReview(activatable.length===1?activatable[0]:activatable,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),true,refresh,name,zone(),false,activatable.flatMap(replacesFor),ruleStem(activatable[0]),'',ctx());}}]:[]),
-      ...(off.length&&canPropose?[{label:`Switch ${off.length} overtime back on`,icon:'check' as const,run:(_:string[],d:()=>void)=>{d();void fixOvertime(off);}}]:[]),
-      ...(proposed.length?[{label:`Decline ${proposed.length} proposed`,icon:'close' as const,danger:true,run:(_:string[],d:()=>void)=>confirmAction(`Decline ${plural(proposed.length,'proposed rule')}`,'They never apply. Each stays in History.',async reason=>{await runBulk({collection:'policies',noun:['rule','rules'],destructive:true,verb:'Decline',message:n=>`${plural(n,'rule')} declined.`,onDone:async()=>{d();await refresh();},
-        body:{item_kind:'policy.decline',items:proposed.map(p=>({target_id:p.id,expected_revision:p.revision})),reason}});},'Decline rules')}]:[]),
-      ...(active.length&&may('policy.retire')?[{label:`Retire ${active.length} active`,icon:'lock' as const,danger:true,run:(_:string[],d:()=>void)=>confirmAction(`Retire ${plural(active.length,'active rule')}`,`${active.some(safetyRetirement)?SAFETY_RETIREMENT_NOTICE+' ':''}They stop applying to rotas being planned. Published rotas keep the rules they were approved under.`,async reason=>{await runBulk({collection:'policies',noun:['rule','rules'],destructive:true,verb:'Retire',message:n=>`${plural(n,'rule')} retired.`,onDone:async()=>{d();await refresh();},
-        body:{item_kind:'policy.retire',items:active.map(p=>({target_id:p.id,expected_revision:p.revision})),reason}});},'Retire rules')}]:[])];
-  };
-  // Select rules (every line of each) to activate, decline or retire together.
-  const pool=()=>[...all,...(retiredRules||[])];
-  const ruleBulk=may('policy.decline')?bulkSelection(['rule','rules'],ids=>retireOrDecline(pool().filter(p=>ids.includes(p.id)))):null;
-  const textOf=(policy:Row)=>{
-    const scope=policy.definition.scope;
-    const labels=[['person_id','people'],['category_id','categories'],['programme_id','programmes'],['rotation_type_id','rotation_types'],['assignment_type_id','assignment_types'],['service_id','services'],['location_id','locations']].map(([key,kind])=>scope[key]?name(kind,scope[key]):'');
-    labels.push(...(scope.person_ids||[]).map((id:string)=>name('people',id)),...(scope.category_ids||[]).map((id:string)=>name('categories',id)),...(scope.service_ids||[]).map((id:string)=>name('services',id)),...(scope.capability_ids||[]).map((id:string)=>name('capabilities',id)),...(scope.tags||[]),conditionWords(scope));
-    for(const l of policy.definition.per_person||[])labels.push(l.person_id?name('people',l.person_id):'',l.programme_id?name('programmes',l.programme_id):'',...(l.service_ids||[]).map((id:string)=>name('services',id)));
-    return [policy.name,policy.owner,policy.source,policy.definition.rule.kind.replaceAll('_',' '),ruleTopic(policy.definition.rule).name,...labels].join(' ').toLocaleLowerCase();
-  };
-  const texts=new Map<string,string>();const text=(p:Row)=>{let t=texts.get(p.id);if(t===undefined){t=textOf(p);texts.set(p.id,t);}return t;};
-  // With search options: a rule's own words, and apart each record its scope names (by name, and by id for a picked one;
-  // a tag by id or name). Never who the rule binds.
-  const tagIds=new Map(rows('tags').map(t=>[String(t.name).toLowerCase(),t.id as string]));
-  const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
-  const SCOPE_KEYS:[string,string][]=[['person_id','people'],['category_id','categories'],['programme_id','programmes'],['rotation_type_id','rotation_types'],['assignment_type_id','assignment_types'],['service_id','services'],['location_id','locations'],
-    ['person_ids','people'],['category_ids','categories'],['service_ids','services'],['capability_ids','capabilities']];
-  const policyRefs=(p:Row):[string,string][]=>{const scope=p.definition.scope||{};
-    return [...SCOPE_KEYS.flatMap(([key,kind])=>[scope[key]].flat().filter(Boolean).map((id:string):[string,string]=>[kind,id])),...(scope.tags||[]).map((t:string):[string,string]=>['tags',t]),
-      ...operands(scope.conditions).map(x=>[RULE_FIELDS.find(f=>f.key===x.field)?.kind||(x.field==='tags'?'tags':''),x.value] as [string,string]),
-      ...(p.definition.per_person||[]).flatMap((l:Row)=>[...(l.person_id?[['people',l.person_id]]:[]),...(l.programme_id?[['programmes',l.programme_id]]:[]),...(l.service_ids||[]).map((id:string)=>['services',id])] as [string,string][])];};
-  const policyRecord=(p:Row)=>({own:()=>[p.name,p.owner,p.source,p.definition.rule.kind.replaceAll('_',' '),ruleTopic(p.definition.rule).name],id:p.id,
-    related:()=>policyRefs(p).map(([kind,id])=>kind==='tags'?id.replace(/^#/,''):kind?name(kind,id):id),
-    refs:()=>policyRefs(p).flatMap(([kind,id])=>kind==='tags'?[id,tagIds.get(id.replace(/^#/,'').toLowerCase())||'']:[id])});
-  const SECTION_PAGE=50;
-  const legendKey=legend('Key');legendKey.root.classList.add('rl-legend');
-  const MARKS_TEXT:Record<string,string>={attn:'Needs attention',prop:'Waiting for approval',mand:'Mandatory',adv:'Advisory'};
-  const markEl=(kind:string,tip=MARKS_TEXT[kind])=>el('span',{class:'rl-mark '+kind,title:tip},el('span',{class:'sr-only'},MARKS_TEXT[kind]),
-    kind==='mand'?icon('shield'):kind==='prop'?icon('clock'):kind==='attn'?icon('alert'):el('span',{'aria-hidden':'true'}));
-  /** Where a rule is in the list as filtered and sorted (open groups, including rules behind "Show N more"): ↑ ↓ in its
-   *  side panel open the rule above or below, drawing more of its group first when needed. */
-  let ruleOrder:{ids:string;group:string}[]=[];
-  const rulePosition=(family:Row[]|string):PanelPosition|undefined=>{
-    const ids=typeof family==='string'?family:family.map(p=>p.id).join(' '),order=ruleOrder,i=order.findIndex(x=>x.ids===ids);
-    return i<0?undefined:{index:i,total:order.length,noun:'rule',go:j=>{const x=ruleOrder[j];if(!x)return;
-      if(!list.querySelector(ruleMark(x.ids))){rulesView.more=[...rulesView.more,x.group];renderRules();}
-      list.querySelector(ruleMark(x.ids))?.querySelector<HTMLElement>('.rl-text')?.click();}};};
-  /** One rule (or an older family of copies) as a row: one mark, what it asks in a sentence, where and its name, its
-   *  numbers, who it reaches; the row opens its sheet. */
-  const pillSigns=(p:string)=>({min:/≥| – /.test(p),max:/≤| – /.test(p),target:/→/.test(p)});
-  const ruleRow=(family:Row[],sizes:Map<string,number>,pillKey:[string,string]|null)=>{
-    const policy=family[0],single=family.length===1,rule=policy.definition.rule;
-    const lineOf=single&&(sizes.get(familyKey(policy))||0)>1;
-    const ruleName=single&&!lineOf?labelOf(policy):ruleStem(policy);
-    // A rule whose lines use different numbers reads as a range ("Aim for 6–8 session units each week").
-    const key=VALUE_KEY[rule.kind],values=key?family.flatMap(p=>numbersOf(p,key)):[];
-    const lo=Math.min(...values),hi=Math.max(...values);
-    const shapes=new Map<string,number>();for(const p of family){const k=JSON.stringify({...p.definition.rule,...(key?{[key]:0}:{}),starts_on:0,ends_on:0});shapes.set(k,(shapes.get(k)||0)+1);}
-    const common=family.find(p=>JSON.stringify({...p.definition.rule,...(key?{[key]:0}:{}),starts_on:0,ends_on:0})===[...shapes].sort((a,b)=>b[1]-a[1])[0][0])!.definition.rule;
-    const scope=policy.definition.scope||{},sameScope=family.every(p=>JSON.stringify(p.definition.scope||{})===JSON.stringify(scope));
-    const plain=ruleSentence(values.length?{...common,[key!]:lo===hi?lo:`${lo}–${hi}`}:common,single?policy.definition:sameScope?{scope}:undefined)+(shapes.size>1?' Some lines differ.':'');
-    // A catalogue rule is titled by its catalogue entry; what the entry is for leads the line below.
-    const entry=catalogueEntryOf(rule),title=entry?.name||plain.replace(/\.$/,'');
-    const trouble=family.flatMap(p=>problems.get(p.id)||[]);
-    const waiting=family.filter(p=>p.status==='proposed'),live=family.filter(p=>p.status!=='retired');
-    const mark=trouble.length?'attn':waiting.length?'prop':(policy.effective_severity??policy.definition.severity)==='mandatory'?'mand':'adv';
-    const keyMark=markEl(mark);keyMark.querySelector('.sr-only')!.remove();keyMark.removeAttribute('title');keyMark.setAttribute('aria-hidden','true');
-    const merged=(policy.definition.merged_ids||[]).length,previousVersion=policy.definition.replaces_id?pool().find(p=>p.id===policy.definition.replaces_id):undefined;
-    // Retired and declined rules say so (History); a rule simply in force or waiting says nothing more (its mark does).
-    const states=[...new Set(family.map(ruleState))].filter(s=>s==='Retired'||s==='Declined');
-    const sub=[entry?catalogueSays(ctx(),policy)||plain.replace(/\.$/,''):'',sameScope?whereShort(scope,rule,name):'Scope varies',...(single?[lineOf?ruleDates(policy):'',policy.status==='proposed'&&merged?`Replaces ${plural(merged,'rule')}`:'',
-        policy.status==='proposed'&&previousVersion?`New version of ${labelOf(previousVersion)}`:'']
-      :[plural(family.length,'copy','copies'),`${formatDate(policy.starts_on)} – ${family.some(p=>!p.ends_on)?'no end':formatDate(lastIncludedDate(family.reduce((m,p)=>p.ends_on>m?p.ends_on:m,'')))}`]),
-      policy.definition.workspace_id?'One rota only':'',policy.definition.calendar_entry_id?'Protected time':'',ruleName===title?'':ruleName].filter(Boolean).join(' · ');
-    const review=waiting.length&&may('policy.activate')?()=>ruleReview(single?policy:waiting,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),mayDecide(me!,'rule.activate',waiting.some(p=>p.created_by===me!.identity_id)),refresh,name,zone(),false,waiting.flatMap(replacesFor),ruleName,plain,ctx()):undefined;
-    const open=()=>single?ruleSheet(policy,title,inForce,review,rulePosition(family)):familySheet(family,title,ruleName,rulePosition(family));
-    const text=el('button',{type:'button',class:'rl-text'},el('strong',{},title),el('span',{},...states.map(s=>badge(single?s:`${family.filter(p=>ruleState(p)===s).length} ${s.toLowerCase()}`,'neutral','rl-state')),sub));
-    text.addEventListener('click',open);
-    // The pill spans the rule and its lines (copies): "1–2" when they differ.
-    const pill=limitPill(family.flatMap(p=>allLimits(p.definition)));
-    const counted=live[0]?.id,people=counted!==undefined&&counted in reachNow?reachNow[counted]:null;
-    // Only the names truncate (all of them in the tooltip and for screen readers); the count always shows.
-    const whoAll=whoShort(scope,name,Infinity);
-    const who=el('span',{class:'rl-who'},el('span',{class:'rl-who-text',title:whoAll},el('span',{'aria-hidden':'true'},whoShort(scope,name)),el('span',{class:'sr-only'},whoAll)),
-      ...(counted?[el('span',{class:'rl-count','data-reach':counted},people==null?'':` · ${plural(people,'person','people')}`)]:[]));
-    const pick=ruleBulk?(()=>{const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':'Select '+ruleName,checked:family.every(v=>ruleBulk.selected.has(v.id))}) as HTMLInputElement;
-      b.addEventListener('change',()=>{for(const v of family)b.checked?ruleBulk.selected.add(v.id):ruleBulk.selected.delete(v.id);ruleBulk.show([]);});return checkTarget(b);})():el('span');
-    const primary=review?button(single?'Review':`Review ${waiting.length}`,review,'primary small')
-      :trouble.length&&canPropose?button('Switch back on…',()=>fixOvertime(family.filter(p=>problems.get(p.id)?.length)),'secondary small'):null;
-    const toCheck=single?[policy]:live.slice(0,100);
-    const more:HTMLButtonElement=opens(iconButton('More for '+ruleName,'dots',()=>menu(more,'More for '+ruleName,[
-      {label:'Open details',icon:'rules',run:open},
-      ...(live.length&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?[{label:TERMS.checkRuleAgainstRotas,icon:'shield' as const,run:()=>void ruleReview(single?policy:toCheck,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),permits(CAPABILITY.APPROVER)&&mayDecide(me!,'rule.activate',toCheck.some(p=>p.status==='proposed'&&p.created_by===me!.identity_id)),refresh,name,zone(),false,[],ruleName,plain,ctx())}]:[]),
-      ...(single&&policy.status!=='retired'&&canPropose?[{label:'Change…',icon:'edit' as const,run:()=>ruleChangeForm(ctx(),policy)}]:[])]),{class:'bare','data-tip':'More'}),'menu');
-    // The row's mark and numbers pill are drawn as their key entries (dom.ts legend; every mark has one).
-    const signs=pillSigns(pill),pillNode=pill?Object.assign(numbersEl([{text:pill}]),{title:pill}):null;
-    return el('section',{class:'rule-item rl-row','data-rule-ids':family.map(p=>p.id).join(' '),tabindex:'-1'},pick,
-      legendKey.mark(markEl(mark,trouble[0]||MARKS_TEXT[mark]),'mark:'+mark,keyMark,MARKS_TEXT[mark],['attn','prop','mand','adv'].indexOf(mark)),text,
-      pillNode?(pillKey&&(signs.min||signs.max||signs.target)?legendKey.mark(pillNode,'pill',numbersEl([{text:pillKey[0]}]),pillKey[1],4):pillNode):el('span'),who,el('div',{class:'rl-actions'},primary,showOnPlanner(family),more));
-  };
-  /** An older family of copies (the same rule for different people or dates): its copies in a table. */
-  const familySheet=(family:Row[],title:string,ruleName:string,position?:PanelPosition)=>{
-    const policy=family[0],key=VALUE_KEY[policy.definition.rule.kind];
-    rulePanel(family,title,ruleName,position,({body})=>{
-      const content=el('div',{class:'rule-detail-content'},ruleFacts([['Classification',levelBadge(policy.effective_severity??policy.definition.severity,policy.severity_reason)],['Exception requests',allowsException(policy)?'Allowed with approval':'Not allowed']]));
-      const groupable=LINE_KINDS.includes(policy.definition.rule.kind)&&family.filter(p=>p.status==='active').length>1;
-      content.append(ruleLinesTable(family,key,retireOrDecline),
-        ...(canPropose&&groupable?[el('div',{class:'actions'},el('span',{class:'muted'},'These copies say the same thing for different people or dates.'),
-          button('Make one rule with lines',()=>groupRulesDialog(family.map(p=>p.id)),'secondary small'))]:[]));
-      body.append(rulePanels(familyKey(policy),content,()=>el('div',{},...family.map(p=>el('section',{},el('h4',{},labelOf(p)),historySection(p)))),
-        ()=>el('div',{},...family.map(p=>el('section',{},el('h4',{},labelOf(p)),ruleFacts([['Policy owner',p.owner||'Not recorded'],['Source or decision',p.source||'Not recorded'],['Effective',ruleDatesNode(p)]]))))));
-    });
-  };
-  const renderRules=()=>{
-    const query=search.input.value.trim().toLocaleLowerCase(),day=dateValue(effective.input),status=state.input.value;
-    legendKey.clear();
-    list.setAttribute('aria-label',TABS.find(([v])=>v===status)![1]);  // the region is named after the status view shown
-    rulesView={...rulesView,query:search.input.value,status,date:day};
-    toolbar.sync();
-    if(banner)banner.hidden=status==='attention';
-    if(status==='retired'&&!retiredRules){
-      list.replaceChildren(skeleton('table','Loading history…'));summary.textContent='';
-      void loadRetired().then(()=>{if(alive(list)){toolbar.sync();if(state.input.value==='retired')renderRules();}}).catch(e=>{
-        if(alive(list)&&state.input.value==='retired'&&!sessionChanged(e))list.replaceChildren(note((e as Error).message,'error',e),button('Retry loading history',renderRules,'secondary small'));
-      });return;}
-    const optioned=rulesView.search_options&&recordMatcher(search.input.value,rulesView.search_options);
-    const lines=pool().filter(p=>(!rulesPreset||ruleMatchesPreset(p,rulesPreset))&&(status==='attention'?needs(p):status?p.status===status:p.status!=='retired')&&(!day||p.starts_on<=day&&(!p.ends_on||day<p.ends_on))&&(rulesView.search_options?!optioned||optioned(policyRecord(p)):!query||text(p).includes(query))
-      &&(!rulesView.topics.length||rulesView.topics.includes(ruleTopic(p.definition.rule).name))&&(!rulesView.severity.length||rulesView.severity.includes(p.effective_severity??p.definition.severity))&&namesMatch(p,rulesView.who));
-    // Rules that have several lines anywhere (e.g. one waiting, the rest active): a lone line still reads as a line of that rule.
-    const sizes=new Map<string,number>();for(const p of pool())if(status==='retired'?p.status==='retired':p.status!=='retired'){const k=familyKey(p);sizes.set(k,(sizes.get(k)||0)+1);}
-    const entries=families(lines).map(f=>f.sort((a,b)=>String(a.starts_on).localeCompare(String(b.starts_on))));
-    list.replaceChildren();toolbar.shown(entries.length,undefined,['rule','rules']);
-    const filtered=!!(query||rulesView.search_options?.reference||day||filterCount());
-    summary.textContent=!entries.length?'':status===''&&!filtered?`${plural(entries.length,'rule')}${attention.length?` · ${attention.length} ${attention.length===1?'needs':'need'} attention`:''}`
-      :status==='retired'?plural(entries.length,'rule in history','rules in history'):plural(entries.length,'matching rule');
-    if(!entries.length){list.append(status==='attention'&&!filtered?empty('Nothing needs attention','No rules are waiting for approval or have unresolved overtime settings.',null,'check')
-      :status==='proposed'&&!filtered?empty('Nothing waiting for approval','Proposed rules and changes wait here until a different person approves them.',null,'check')
-      :status==='retired'&&!filtered?empty('No history yet','Retired and declined rules appear here.',null,'history')
-      :status===''&&!filtered?empty('No current rules','Retired and declined rules remain in History.',null,'rules')
-      :empty('No matching rules','Change the search, the filters or the effective date.',null,'search'));return;}
-    // Groups (topic by default: one definition, RULE_TOPICS; or mandatory/advisory; or none), each collapsible with its
-    // count and what waits in it; big groups show 50 at a time. Within a group: by name, people reached or start date.
-    const groupOf=(f:Row[]):string=>rulesView.group==='severity'?((f[0].effective_severity??f[0].definition.severity)==='mandatory'?'Mandatory':'Advisory'):rulesView.group==='topic'?ruleTopic(f[0].definition.rule).name:'';
-    const groupNames=rulesView.group==='severity'?['Mandatory','Advisory']:rulesView.group==='topic'?topicNames:[''];
-    const byGroup=new Map<string,Row[][]>(groupNames.map(t=>[t,[]]));
-    for(const f of entries)byGroup.get(groupOf(f))!.push(f);
-    const [sortKey,direction]=rulesView.sort||['name','asc'];ruleOrder=[];
-    const sortValue=(f:Row[]):string|number=>sortKey==='people'?(reachNow[f[0].id]??-1):sortKey==='start'?String(f[0].starts_on):ruleStem(f[0]);
-    let hasMin=false,hasMax=false,hasTarget=false;
-    for(const [groupName,fams] of byGroup){
-      if(!fams.length||(groupName&&rulesView.collapsed.includes(groupName)))continue;
-      for(const f of fams){const s=pillSigns(limitPill(f.flatMap(p=>allLimits(p.definition))));hasMin||=s.min;hasMax||=s.max;hasTarget||=s.target;}
-    }
-    const pillKey:[string,string]|null=hasMin&&hasMax&&hasTarget?['≥ 2','Minimum · ≤ maximum · → target']
-      :hasMin?['≥ 2',[ 'Minimum',hasMax?'≤ maximum':'',hasTarget?'→ target':''].filter(Boolean).join(' · ')]
-      :hasMax?['≤ 2',hasTarget?'Maximum · → target':'Maximum']
-      :hasTarget?['→ 2','Target']:null;
-    for(const [groupName,fams] of byGroup){
-      if(!fams.length)continue;
-      fams.sort((a,b)=>{const x=sortValue(a),y=sortValue(b),c=typeof x==='number'&&typeof y==='number'?x-y:String(x).localeCompare(String(y));return (direction==='desc'?-c:c)||ruleStem(a[0]).localeCompare(ruleStem(b[0]));});
-      if(!groupName||!rulesView.collapsed.includes(groupName))ruleOrder.push(...fams.map(f=>({ids:f.map(p=>p.id).join(' '),group:groupName})));
-      const fill=(body:HTMLElement)=>{const shown=rulesView.more.includes(groupName)?fams:fams.slice(0,SECTION_PAGE);
-        body.replaceChildren(...shown.map(f=>ruleRow(f,sizes,pillKey)),...(shown.length<fams.length?[button(`Show ${fams.length-shown.length} more`,()=>{rulesView.more=[...rulesView.more,groupName];fill(body);},'ghost small')]:[]));};
-      if(!groupName){const body=el('div',{class:'rule-group-body'});fill(body);list.append(el('section',{class:'rule-group','aria-label':'Rules'},body));continue;}
-      const topic=RULE_TOPICS.find(t=>t.name===groupName),open=!rulesView.collapsed.includes(groupName);
-      const waiting=fams.filter(f=>f.some(p=>p.status==='proposed')).length,off=fams.filter(f=>f.some(p=>problems.get(p.id)?.length)).length;
-      const meta=[off?`${off} ${off===1?'needs':'need'} attention`:'',waiting?`${waiting} waiting for approval`:''].filter(Boolean).join(' · ');
-      const id='rule-topic-'+groupNames.indexOf(groupName),body=el('div',{id,class:'rule-group-body',hidden:!open});
-      const square=el('span',{class:'rule-group-icon duty-'+(topic?.hue||(groupName==='Mandatory'?'indigo':groupName==='Advisory'?'teal':'slate')),'aria-hidden':'true'},
-        icon(topic?.icon||(groupName==='Mandatory'?'shield':groupName==='Advisory'?'sparkle':'rules')));
-      // The square's hue and icon mean the group named beside it: the head's own words are its key.
-      const head=groupToggle(el('span',{class:'rule-group-name'},groupName),fams.length,open,now=>{body.hidden=!now;if(now&&!body.childElementCount)fill(body);
-        rulesView.collapsed=now?rulesView.collapsed.filter(t=>t!==groupName):[...rulesView.collapsed,groupName];},
-        {cls:'rule-group-toggle',lead:square,extra:meta&&status!=='retired'?[el('span',{class:'rl-group-meta'},meta)]:[],attrs:{'aria-controls':id,'data-lg-self':''}});
-      if(open)fill(body);
-      list.append(el('section',{class:'rule-group','aria-label':groupName},el('h2',{class:'rule-group-head'},head),body));
-    }
-    markOpen(list,false,m=>{const x=ruleOrder.find(r=>ruleMark(r.ids)===m);return x&&rulePosition(x.ids);});
-  };
-  effective.input.addEventListener('change',()=>renderRules());effective.wrap.classList.add('rule-date','labelled');
-  /** A rule just proposed is brought into view: when the tab, a filter, a closed topic or the 50-row page hides it,
-   *  they are cleared for it (once) and the page drawn again; then it is scrolled to, highlighted and focused. */
-  function revealProposed(){
-    const ids=revealRules;if(!ids.length)return;
-    const row=list.querySelector<HTMLElement>(ids.map(id=>`[data-rule-ids~="${CSS.escape(id)}"]`).join(','));
-    const p=all.find(x=>ids.includes(x.id));
-    if(!row){revealRules=[];if(!p)return;const topic=ruleTopic(p.definition.rule).name;
-      rulesView={...rulesView,query:'',search_options:undefined,status:'',date:'',topics:[],severity:[],who:null,collapsed:rulesView.collapsed.filter(t=>t!==topic),more:[...rulesView.more,topic]};
-      revealRules=ids;revealAgain++;if(revealAgain<2)queueMicrotask(()=>void renderPage());else revealRules=[];return;}
-    revealRules=[];revealAgain=0;
-    let frames=0;
-    const show=()=>{if(!row.isConnected){if(++frames<120)requestAnimationFrame(show);return;}
-      row.scrollIntoView({block:'center'});row.classList.add('rule-new');row.focus({preventScroll:true});
-      window.setTimeout(()=>row.classList.remove('rule-new'),4000);};
-    requestAnimationFrame(show);
-  }
-  const goAttention=()=>{openView('');state.input.value='attention';renderRules();};
-  // The Needs attention tab, the section badges and the footer already count what needs attention; the banner only
-  // appears for the one action they lack: switching several overtime offers back on at once.
-  const banner=switchedOff.length>1&&canPropose?el('div',{class:'rule-banner',role:'status'},
-    el('span',{},`${plural(switchedOff.length,'overtime offer')} switched off.`),
-    el('span',{class:'rule-banner-actions'},button('Switch overtime back on…',()=>fixOvertime(switchedOff),'secondary small'),button('Review',goAttention,'secondary small'))):null;
-  // The count of matching rules is the page's status (footer).
-  target.append(footerStatus(summary));
-  if(!none){toolbar.root.classList.add('rule-toolbar');target.append(toolbar.root,banner||'',list,legendKey.root,ruleBulk?.bar||'');renderRules();revealProposed();}
 }
 
 let reportGrouping='';
@@ -11724,7 +11187,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   const presetId='preset-label-'+w.id,weights=el('p',{class:'hint auto-weights'}),fairnessHelpId=presetId+'-help';
   const fairShare=RULE_CATALOGUE_V2.find(e=>e.id==='fair_share')!;
   const fairnessHelp=el('p',{class:'hint',id:fairnessHelpId},`${SCORE_WEIGHT_LABELS.fairness} balances duties only where a `,
-    allowed('rules')&&ruleCatalogueOn()?el('a',{href:routeHash('rules',[fairShare.id]),class:'link-button'},fairShare.name):fairShare.name,
+    allowed('rules')?el('a',{href:routeHash('rules',[fairShare.id]),class:'link-button'},fairShare.name):fairShare.name,
     ' rule applies.');
   const presets=el('div',{class:'segmented auto-presets',role:'radiogroup','aria-labelledby':presetId,'aria-describedby':fairnessHelpId},...PRESETS.map(p=>{
     const b=el('button',{type:'button',role:'radio','data-preset':p.key},p.label);

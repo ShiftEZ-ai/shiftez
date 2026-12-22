@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held, open_rule  # noqa: F401
 from .test_rule_templates import propose, activate
 from .rules_support import rule_action, rule_row
 
@@ -409,7 +409,7 @@ def test_rules_page_show_on_planner(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
     try:
         navigate(page, 'rules')
-        page.locator('.rule-item').filter(has_text='Review clinic hours').get_by_role('button', name='Show on the schedule').click()
+        open_rule(page, 'Review clinic hours').get_by_role('button', name='Show on the schedule').click()
         expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
         expect(page.get_by_role('dialog', name='Rules in this rota')).to_be_visible()
     finally:

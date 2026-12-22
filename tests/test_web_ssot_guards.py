@@ -64,10 +64,9 @@ def test_rank_hues_come_only_from_rank_colour():
 # `data-lg-self` exempts a mark from the key. tests/legend_guard.py allows it only on an element whose own visible words
 # are its whole meaning: a chip naming its value (a #tag, a rank: `tag-chip`, `role-chip`, `.rp`, the tinted scope chip)
 # and the Rotation board's palette; never a band, row head or pattern, which go through the view's key (`key.mark`).
-SELF_NAMING = ('tag-chip', 'role-chip', '`rp ', 'rp pick-chip', 'rb-palette', 'const tinted=', 'chipsOf=')
+SELF_NAMING = ('tag-chip', 'role-chip', '`rp ', 'rp pick-chip', 'rb-palette', 'chipsOf=')
 # Ratchet: existing exemptions may only shrink.
 SELF_RATCHET = {
-    'app.ts': 1,            # Rules list group toggle (rule-group-toggle)
     'schedule.ts': 1,       # Year view's invisible placeholder dot
     'schedule_grid.ts': 1,  # Schedule grid duty-type row head band: should be key.mark (lane: grid)
     'planner_week.ts': 1,   # Week/Month neutral group head (headHue)

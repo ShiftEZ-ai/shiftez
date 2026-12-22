@@ -17,7 +17,7 @@ from apps.worker.main import process_one
 from packages.contracts.schemas import Command
 from packages.domain.cp_sat import generate
 from .browser_seed import seeded
-from .test_browser import auto_result, wait_run_created, row_action, route_fetch, browser, live_server, navigate, open_rota, open_rule, open_scheduling, planner_tool, sign_in  # noqa: F401
+from .test_browser import auto_result, wait_run_created, row_action, route_fetch, browser, live_server, navigate, open_rota, open_rule, open_scheduling, planner_tool, sign_in, waiting_rule  # noqa: F401
 from .test_browser_cp_sat import cp_server, _joins, _check_after_apply  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, rules_action, set_numbers, shot
 from .rules_support import rule_action, rule_row
@@ -364,8 +364,7 @@ def test_rule_what_if_edits_the_visible_condition_tree_without_hidden_original_s
     before = h.snapshot(workspace)
     context, page = sign_in(browser, cp_server, 'coordinator', route='rules')
     try:
-        page.locator('.rule-item').filter(has_text=policy['name']).locator('.rl-actions [aria-label^="More for"]').click()
-        page.get_by_role('menuitem', name='Check rule against rotas', exact=True).click()
+        waiting_rule(page, policy['id']).get_by_role('button', name=policy['name'], exact=True).click()
         page.get_by_role('button', name='Check a change', exact=True).click()
         trial = page.get_by_role('dialog', name='Check a change to ' + policy['name'], exact=True)
         builder = trial.locator('.cond-root')

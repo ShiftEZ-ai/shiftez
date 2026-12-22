@@ -8,7 +8,6 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, sign_in, navigate, fonts_ready, no_opening_hours  # noqa: F401
 from .test_browser import wait_held, whole_list, choose
 from .test_browser_overflow import adversarial, ARABIC, LONG
-from .rules_support import rule_status
 
 pytestmark = pytest.mark.browser
 
@@ -20,22 +19,10 @@ def test_coordinator_desktop_rules_requests_coverage_setup_and_people(browser, l
     try:
         navigate(page, 'rules')
         main = page.locator('#main')
-        # The seeded Fair share catalogue rule (migration 0109) is titled and summarised by its catalogue entry,
-        # in the topic its numbers belong to (never "catalogue" under Other rules).
-        row = main.locator('.rl-row').filter(has_text='Fair share')
-        expect(row.locator('.rl-text strong')).to_have_text('Fair share')
-        expect(row).to_contain_text('share workload over this rota')
-        expect(main.locator('.rl-text strong').filter(has_text=re.compile(r'^catalogue$'))).to_have_count(0)
-        body = row.evaluate("r => r.closest('.rule-group-body').id")
-        expect(main.locator(f'[aria-controls="{body}"] .rule-group-name')).to_have_text('Targets & commitments')
-        expect(main.locator('.rule-group-name').filter(has_text='Other rules')).to_have_count(0)
-        row.locator('.rl-text').click()
-        expect(page.locator('.dock-panel')).to_contain_text('Fair share')
-        page.keyboard.press('Escape')
-        # Nothing waiting and no filter: says so, not "No matching rules".
-        rule_status(page, 'Waiting for approval')
-        expect(main.get_by_role('heading', name='Nothing waiting for approval', exact=True)).to_be_visible()
-        expect(main.get_by_text('No matching rules')).to_have_count(0)
+        # The seeded Fair share catalogue rule (migration 0109) is titled and summarised by its catalogue entry.
+        row = main.locator('.rt-item[data-rule="fair_share"]')
+        expect(row).to_contain_text('Fair share')
+        expect(main.get_by_text('catalogue', exact=True)).to_have_count(0)
 
         # Requests: grouped by Status omits the repeated Status column; ungrouped, each status pill stays on one line beside a very long name.
         navigate(page, 'requests')

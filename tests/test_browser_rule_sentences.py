@@ -1,5 +1,5 @@
 """The one sentence builder for rules (rule_view.ts ruleSentence: the Rules row, the sheet title, the schedule's rule panel,
-history) and the value pill and numbers across a rule and its lines (limitPill, numbersBlock), run in the real client."""
+history) and the numbers across a rule and its lines (numbersBlock), run in the real client."""
 import pytest
 
 from .test_browser import browser, live_server, sign_in  # noqa: F401
@@ -90,29 +90,9 @@ def test_one_short_sentence_per_rule_kind(browser, live_server):
         context.close()
 
 
-def test_value_pill_and_numbers_span_the_rule_and_its_lines(browser, live_server):
+def test_numbers_span_the_rule_and_its_lines(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        def pill(*definitions):
-            return run(page, 'return m.limitPill(arg.flatMap(d => m.allLimits(d)));', list(definitions))
-        assert pill({'rule': {'kind': 'minimum_cover', 'minimum': 2}}) == '≥ 2'
-        # Lines with other numbers: the range across the rule and its lines, never just the rule's own number.
-        assert pill({'rule': {'kind': 'minimum_cover', 'minimum': 1}, 'per_person': [{'person_id': 'p-a', 'amount': 2}]}) == '≥ 1–2'
-        assert pill({'rule': {'kind': 'maximum_participants', 'maximum': 0}, 'per_person': [{'category_ids': ['c-r1'], 'amount': 3}, {'category_ids': ['c-r2'], 'amount': 2}]}) == '≤ 0–3'
-        # A rule that applies only through its lines, each with its own number: just theirs.
-        assert pill({'rule': {'kind': 'max_duties', 'maximum': 5}, 'listed_only': True, 'per_person': [{'programme_id': 'x', 'amount': 4}]}) == '≤ 4 duties'
-        assert pill({'rule': {'kind': 'max_hours', 'hours': 6}}) == '≤ 6 h'
-        assert pill({'rule': {'kind': 'min_rest', 'hours': 11}}) == '≥ 11 h'
-        assert pill({'rule': {'kind': 'max_consecutive_days', 'maximum': 6}}) == '≤ 6 days'
-        quota = {'kind': 'block_quota', 'metric': 'duties', 'window_alignment': 'calendar_week'}
-        assert pill({'rule': {**quota, 'comparison': 'range', 'amount': 2, 'maximum_amount': 6, 'target_amount': 4}}) == '2 – 6 → 4 duties'
-        assert pill({'rule': {**quota, 'comparison': 'minimum', 'amount': 2, 'target_amount': 3}}) == '≥ 2 → 3 duties'
-        assert pill({'rule': {**quota, 'comparison': 'maximum', 'amount': 6, 'target_amount': 4}}) == '≤ 6 → 4 duties'
-        assert pill({'rule': {**quota, 'comparison': 'target', 'amount': 3}}) == '→ 3 duties'
-        assert pill({'rule': {**quota, 'comparison': 'target', 'amount': 1}, 'per_person': [{'person_id': 'p-a', 'amount': 2}]}) == '→ 1–2 duties'
-        assert pill({'rule': {'kind': 'run_length', 'minimum': 2}}) == ''
-        # Copies of one rule (an older family) read as one range too.
-        assert pill({'rule': {'kind': 'max_duties', 'maximum': 4}}, {'rule': {'kind': 'max_duties', 'maximum': 6}}) == '≤ 4–6 duties'
         # The sheet's numbers: a rule whose own maximum is 0 and whose lines carry up to 3 shows 0–3, varying by line.
         numbers = run(page, """const b = m.numbersBlock(m.allLimits(arg), 'per session');
           return {bar: b.querySelector('.rl-range')?.getAttribute('aria-label') ?? null, ticks: [...b.querySelectorAll('.rl-tick-label')].map(t => t.textContent),

@@ -21,7 +21,7 @@ def test_rules_and_planner_load_with_catalogue_rules_in_force(browser, live_serv
     context, page = sign_in(browser, live_server, 'coordinator')
     page.on('pageerror', lambda error: errors.append(str(error)))
     navigate(page, 'rules')
-    expect(page.locator('.rule-item').filter(has_text='Duties per week').first).to_be_visible()
+    expect(page.locator('.rt-item[data-rule="duties_per_week"]')).to_be_visible()
     navigate(page, f"planner?workspace={w['id']}")
     expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
     context.close()

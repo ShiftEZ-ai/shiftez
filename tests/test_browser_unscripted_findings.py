@@ -112,38 +112,6 @@ def test_rule_line_picker_wraps_chips_and_omits_repeated_person_suffix(browser, 
         context.close()
 
 
-def test_rules_legend_only_shows_symbols_actually_rendered(browser, live_server, h):
-    # Remove any seeded policies and create only a restriction rule (no min, max, or target symbols at all).
-    for p in h.get('coordinator', '/api/catalogues')['policies']:
-        if p['status'] == 'active':
-            h.command('approver', 'policy.retire', {'reason': 'Clean legend test'}, target=p['id'],
-                      revision=p['revision'])
-    h.policy({'kind': 'restriction', 'weekdays': [4], 'start_time': '08:00', 'end_time': '12:00'})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
-    try:
-        navigate(page, 'rules')
-        legend = page.locator('.rl-legend')
-        expect(legend).to_be_visible()
-        expect(legend).not_to_contain_text('Minimum')
-        expect(legend).not_to_contain_text('maximum')
-        expect(legend).not_to_contain_text('target')
-    finally:
-        context.close()
-
-    # Adding a min_rest rule (uses ≥ only, no ≤ or →) shows Minimum only, never ≤ maximum or → target.
-    h.policy({'kind': 'min_rest', 'hours': 11})
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
-    try:
-        navigate(page, 'rules')
-        legend = page.locator('.rl-legend')
-        expect(legend).to_be_visible()
-        expect(legend).to_contain_text('Minimum')
-        expect(legend).not_to_contain_text('maximum')
-        expect(legend).not_to_contain_text('target')
-    finally:
-        context.close()
-
-
 def test_autoschedule_toast_does_not_overlap_stacked_panel(browser, live_server, h):
     w = h.workspace('Toast overlap draft')
     h.shift(w, people=[])

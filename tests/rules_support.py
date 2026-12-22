@@ -1,15 +1,15 @@
-"""Browser helpers for the Rules page (the legacy list): its status views live in the shared Saved views menu."""
+"""Browser helpers for rules: retired older rules on the Rules page, and a rule's row in a rules panel."""
 import re
 from playwright.sync_api import expect
-from .test_browser import toolbar, close_popover
 
 
-def rule_status(page, label):
-    """Show one status view (Current, Needs attention, Waiting for approval, History) from the Rules toolbar's Saved views."""
-    bar = page.locator('.rule-toolbar')
-    toolbar(bar, 'Saved views').get_by_role('menuitemradio', name=re.compile('^' + re.escape(label) + r'\b')).first.click()
-    close_popover(page)
-    expect(bar.locator('button.dt-saved')).to_have_attribute('aria-label', re.compile(rf'^Saved views: {re.escape(label)}\b'))
+def retired_rules(page):
+    """⋯ › Retired older rules: retired and declined rules without a page of their own; each name opens its details."""
+    page.get_by_role('button', name=re.compile('^More rule actions')).click()
+    page.get_by_role('menuitem', name='Retired older rules', exact=True).click()
+    panel = page.get_by_role('region', name='Retired older rules', exact=True)
+    expect(panel).to_be_visible()
+    return panel
 
 
 def rule_row(scope, name):

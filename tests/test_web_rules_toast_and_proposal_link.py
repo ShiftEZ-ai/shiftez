@@ -314,7 +314,7 @@ def test_rule_proposal_submission_toasts_name_rule_and_link_to_proposal(client_m
     assert 'Proposed; ${r.name} applies once another authorised person approves it.' in score
 
     # Opening #rules?source=<fresh_proposal_id> refreshes stale catalogues before concluding it is missing.
-    assert 'if (sourceId && !source && ruleCatalogueOn())' in app
+    assert 'if (sourceId && !source)' in app
     assert 'catalogueDirty++;' in app
 
 

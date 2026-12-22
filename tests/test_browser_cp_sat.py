@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import pytest
 from playwright.sync_api import expect
-from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover
+from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover, waiting_rule
 from apps.api.main import create_app
 from apps.worker.main import process_one
 from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
@@ -611,8 +611,7 @@ def test_rule_what_if_keeps_saved_limit_and_assignments_unchanged(browser, cp_se
     before = h.snapshot(workspace)
     context, page = sign_in(browser, cp_server, 'coordinator')
     navigate(page, 'rules')
-    page.locator('.rule-item').filter(has_text=policy['name']).locator('.rl-actions [aria-label^="More for"]').click()  # the row's More menu
-    page.get_by_role('menuitem', name='Check rule against rotas', exact=True).click()
+    waiting_rule(page, policy['id']).get_by_role('button', name=policy['name'], exact=True).click()
     page.get_by_role('button', name='Check a change', exact=True).click()
     if change == 'hours':
         page.get_by_label('Hours', exact=True).fill('4')
@@ -671,8 +670,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
         'starts_on': '2026-01-01', 'definition': {'rule': {'kind': 'restriction', 'weekdays': [6] if blocks else [0]}}})['record']
     context, page = sign_in(browser, cp_server, 'coordinator')
     navigate(page, 'rules')
-    page.locator('.rule-item').filter(has_text=policy['name']).locator('.rl-actions [aria-label^="More for"]').click()  # the row's More menu
-    page.get_by_role('menuitem', name='Check rule against rotas', exact=True).click()
+    waiting_rule(page, policy['id']).get_by_role('button', name=policy['name'], exact=True).click()
     page.get_by_role('button', name='Check all affected rotas', exact=True).click()
     expect(page.get_by_role('cell', name='Waiting to check', exact=True)).to_be_visible()
     job = h.get('coordinator', '/api/jobs')['jobs'][0]
@@ -698,7 +696,7 @@ def test_rule_review_checks_and_independent_activation(browser, cp_server, h, bl
     context.close()
     context, page = sign_in(browser, cp_server, 'approver')
     navigate(page, 'rules')
-    page.get_by_role('button', name='Review', exact=True).click()
+    waiting_rule(page, policy['id']).get_by_role('button', name=policy['name'], exact=True).click()
     expect(page.get_by_role('cell', name=outcome, exact=True)).to_be_visible()
     page.get_by_label('Use completed checks for approval', exact=True).check()
     if not blocks:

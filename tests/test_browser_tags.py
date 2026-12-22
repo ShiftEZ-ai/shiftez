@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_config, condition, pick  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_config, condition, pick, add_older_rule  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -91,9 +91,7 @@ def test_tag_chips_show_on_lists_and_rules_can_pick_a_tag(browser, live_server, 
         expect(chip).to_be_visible()
         chip.hover()
         expect(page.locator('.hovercard')).to_contain_text('Review clinic')  # hovering lists its members
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Minimum rest', exact=True).check()
         condition(form, 'Clinic', ['#Weekend_cover'])
         expect(form.locator('.scope-summary')).to_contain_text('#Weekend_cover')

@@ -8,7 +8,8 @@ from apps.api.serialization import record
 from packages.contracts import schemas as s
 from .common import expected, history, scoped
 
-# A department created before the catalogue became the default stores no value: it shows the current Rules page.
+# No effect now (there is one Rules page). A department that never stored the value keeps it off when another setting is
+# saved, so a rollback to a release that reads it shows the page it had.
 STORED_BEFORE_DEFAULTS = {'rule_catalogue': False}
 
 

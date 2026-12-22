@@ -30,7 +30,7 @@ LEGACY_CLIENT_PREFIX = re.compile(r"[a-z][a-z0-9_-]{1,31}")
 
 
 def new_department_display_settings() -> dict[str, bool]:
-    """A new department stores the default Rules page; departments created before it store none and keep theirs."""
+    """What a new department stores. The value has no effect now; it is kept so a rollback shows the same Rules page."""
     return {"rule_catalogue": DisplaySettingsInput.model_fields["rule_catalogue"].default}
 
 

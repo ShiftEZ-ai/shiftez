@@ -3,7 +3,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import form_submit, add_filter, browser, live_server, sign_in, navigate, condition, open_config  # noqa: F401
+from .test_browser import form_submit, add_filter, browser, live_server, sign_in, navigate, condition, open_config, add_older_rule  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -12,9 +12,7 @@ pytestmark = pytest.mark.browser
 def test_rule_review_keeps_named_people_exclusions_and_nested_groups_after_edit(browser, live_server, h, viewport):
     context, page = sign_in(browser, live_server, 'coordinator', viewport)
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Add rule')
+        dialog = add_older_rule(page)
         dialog.get_by_role('radio', name='Maximum hours', exact=True).check()
         scope = dialog.locator('.scope-who-what')
         condition(scope, 'Person', ['Staff 01(test)'])

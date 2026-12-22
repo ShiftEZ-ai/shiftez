@@ -25,7 +25,6 @@ SAVE = re.compile(r"\bcommand(?:<[^>]*>)?\(\s*'([\w.]+)'\s*,\s*\{\s*(\w+)?")
 
 # (command kind, first payload field): saves whose payload holds no value drawn earlier.
 ALLOWED = {
-    ("department.display", "rule_catalogue"): "one switch, the value just chosen; the server merges by field",
     ("department.display", "person_labels_enabled"): "one switch, the value just chosen; the server merges by field",
     ("department.display.restore", "version_id"): "restores a named version; no drawn values",
 }

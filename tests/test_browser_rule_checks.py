@@ -1,9 +1,10 @@
 import copy
 from dataclasses import replace
 
+import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, open_scheduling, open_rota
+from .test_browser import browser, live_server, sign_in, navigate, open_scheduling, open_rota, add_older_rule, review_rule, outside_rule
 
 pytestmark = pytest.mark.browser
 
@@ -35,9 +36,7 @@ def test_rule_editor_checks_before_save_and_recovers_after_correction(browser, l
     from packages.domain import solver_rules
     monkeypatch.setattr(solver_rules, "SUPPORTED_RULES", solver_rules.SUPPORTED_RULES - {"max_hours"})
     context, page = sign_in(browser, live_server, 'coordinator')
-    navigate(page, 'rules')
-    page.get_by_role('button', name='Add rule', exact=True).click()
-    dialog = page.get_by_role('dialog')
+    dialog = add_older_rule(page)
     expect(dialog.get_by_role('radio', name='Maximum hours', exact=True)).to_have_count(0)
     dialog.get_by_label('Rule title', exact=True).fill('FM clinic balancing')
     dialog.get_by_label('Policy owner', exact=True).fill('FM coordinator')
@@ -63,9 +62,7 @@ def test_unsaved_fm_rule_is_checked_through_editor_without_saving(browser, live_
     w = h.shift(h.workspace('FM clinic draft'), people=[])['workspace']
     before = h.snapshot(w)
     context, page = sign_in(browser, live_server, 'coordinator')
-    navigate(page, 'rules')
-    page.get_by_role('button', name='Add rule', exact=True).click()
-    editor = page.get_by_role('dialog', name='Add rule', exact=True)
+    editor = add_older_rule(page)
     editor.get_by_label('Rule title', exact=True).fill('FM protected clinic day')
     editor.get_by_label('Policy owner', exact=True).fill('FM coordinator')
     editor.get_by_label('Source or departmental decision', exact=True).fill('Unsaved rule browser trial')
@@ -122,9 +119,6 @@ def test_rule_activation_acknowledges_only_new_problems(browser, checked_rule_se
     adds_problem = outcome == 'added'
     incomplete = outcome in ('incomplete', 'incomplete-advisory')
     needs_acknowledgement = outcome != 'unchanged'
-    department = h.get('admin', '/api/me')['department']
-    h.command('admin', 'department.display', {'rule_catalogue': False,
-        'reason': 'Standalone rule review regression'}, department['id'], department['revision'])
     typ = h.configure('assignment_types', {'name': 'Existing staffing shortage', 'starts_on': '2020-01-01',
         'definition': {'requirements': [{'minimum': 20, 'maximum': 20}]}})['record']['id']
     workspace = h.shift(h.workspace('Existing shortage review'), typ=typ, people=[])['workspace']
@@ -142,10 +136,7 @@ def test_rule_activation_acknowledges_only_new_problems(browser, checked_rule_se
     context, page = sign_in(browser, checked_rule_server, 'approver',
         viewport={'width': width, 'height': 900}, color_scheme=color_scheme)
     try:
-        navigate(page, 'rules')
-        row = page.locator(f'[data-rule-ids~="{proposal["id"]}"]')
-        row.get_by_role('button', name='Review', exact=True).click()
-        review = page.get_by_role('dialog', name='Review ' + title, exact=True)
+        review = review_rule(page, proposal['id'])
         expect(review.get_by_text('Not checked', exact=True)).to_be_visible()
         review.get_by_role('button', name='Check rota', exact=True).click()
         expect(review.get_by_text('Waiting to check', exact=True)).to_be_visible()
@@ -229,7 +220,8 @@ def test_rule_activation_acknowledges_only_new_problems(browser, checked_rule_se
         assert h.detail(workspace)['shifts'] == before
         page.reload()
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'rules')
-        expect(row).to_be_visible()
-        expect(row.get_by_role('button', name='Review', exact=True)).to_have_count(0)
+        navigate(page, 'rules')
+        expect(outside_rule(page, title)).to_have_count(1)
+        expect(page.get_by_role('button', name=re.compile(r'^Waiting for approval [1-9]'))).to_have_count(0)
     finally:
         context.close()

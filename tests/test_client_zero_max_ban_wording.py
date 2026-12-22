@@ -89,19 +89,6 @@ def test_rule_view_zero_max_sentences_pills_ranges_and_non_zero_caps(client_modu
           max_hours_pos: view.ruleSentence({kind:'max_hours',hours:12,window:'day'},{scope:{}},name),
         };
 
-        const pills = {
-          zero_people: view.limitPill(view.allLimits({rule:{kind:'maximum_participants',maximum:0}})),
-          zero_duties: view.limitPill(view.allLimits({rule:{kind:'max_duties',maximum:0}})),
-          zero_hours: view.limitPill(view.allLimits({rule:{kind:'max_hours',hours:0}})),
-          zero_days: view.limitPill(view.allLimits({rule:{kind:'max_consecutive_days',maximum:0}})),
-          zero_weekends: view.limitPill(view.allLimits({rule:{kind:'max_consecutive_weekends',maximum:0}})),
-          zero_quota_units: view.limitPill(view.allLimits({rule:{kind:'block_quota',metric:'session_units',comparison:'maximum',amount:0}})),
-          zero_quota_range: view.limitPill(view.allLimits({rule:{kind:'block_quota',metric:'duties',comparison:'range',amount:0,maximum_amount:0,target_amount:0}})),
-          span_zero_to_three: view.limitPill(view.allLimits({rule:{kind:'maximum_participants',maximum:0},per_person:[{category_ids:['c-a'],amount:3}]})),
-          max_one_weekend: view.limitPill(view.allLimits({rule:{kind:'max_consecutive_weekends',maximum:1}})),
-          range_one_two: view.limitPill(view.allLimits({rule:{kind:'block_quota',metric:'duties',comparison:'range',amount:1,maximum_amount:2}})),
-        };
-
         const ranges = {
           zero_mand: view.partsText(view.rangeParts(null,{text:'0',level:'mandatory'},null)),
           zero_mand_unit: view.partsText(view.rangeParts(null,{text:'0',level:'mandatory'},null),'people'),
@@ -128,7 +115,7 @@ def test_rule_view_zero_max_sentences_pills_ranges_and_non_zero_caps(client_modu
           positive: findings.causeText({cause:{code:'above_limit',required:2,actual:3}}),
         };
 
-        console.log(JSON.stringify({zeroSentences,nonZeroSentences,pills,ranges,cause}));
+        console.log(JSON.stringify({zeroSentences,nonZeroSentences,ranges,cause}));
         """,
     )
 
@@ -158,19 +145,6 @@ def test_rule_view_zero_max_sentences_pills_ranges_and_non_zero_caps(client_modu
         'max_range_str': 'At most 0–3 people at Clinic A per session.',
         'quota_range': 'Between 1 and 2 duties each week.',
         'max_hours_pos': 'At most 12 hours per day.',
-    }
-
-    assert got['pills'] == {
-        'zero_people': 'No people',
-        'zero_duties': 'No duties',
-        'zero_hours': 'No hours',
-        'zero_days': 'No days',
-        'zero_weekends': 'No weekends',
-        'zero_quota_units': 'No session units',
-        'zero_quota_range': 'No duties',
-        'span_zero_to_three': '≤ 0–3',
-        'max_one_weekend': '≤ 1 weekend',
-        'range_one_two': '1 – 2 duties',
     }
 
     assert got['ranges'] == {

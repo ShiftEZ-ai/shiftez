@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .governance_support import developer
-from .test_browser import browser, live_server, sign_in, navigate, open_scheduling, pick_view, show_names, open_session, planner_filter, toolbar, close_popover, open_config, open_rota, view_settings, no_opening_hours, wait_run_created  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_scheduling, pick_view, show_names, open_session, planner_filter, toolbar, close_popover, open_config, open_rota, view_settings, no_opening_hours, wait_run_created, add_older_rule  # noqa: F401
 from .rules_support import rule_row
 
 pytestmark = pytest.mark.browser
@@ -320,9 +320,7 @@ def test_a_saved_steps_preference_still_shows_all_on_one_page(browser, live_serv
     try:
         page.evaluate("localStorage.setItem('rota.prefs', JSON.stringify({forms:'steps'}))")
         page.reload()
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Add rule')
+        dialog = add_older_rule(page)
         dialog.get_by_role('radio', name=re.compile('^Minimum rest')).check()
         expect(dialog.get_by_label('Rule title', exact=True)).to_be_visible()
         expect(dialog.get_by_role('button', name='Propose rule')).to_be_visible()
@@ -484,9 +482,7 @@ def test_planner_shortcuts_open_the_canonical_forms_prefilled(browser, live_serv
 def test_rule_line_keeps_the_last_included_day_and_saves_exclusive_end(browser, live_server, h, width):
     context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Add rule', exact=True)
+        dialog = add_older_rule(page)
         dialog.get_by_role('radio', name='Maximum number of duties', exact=True).check()
         dialog.get_by_role('button', name='Add a person', exact=True).click()
         row = dialog.locator('.pp-row')

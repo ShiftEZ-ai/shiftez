@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 from packages.contracts.schemas import ROLE_LABELS
 from .test_browser import (
+    add_older_rule,
     open_add_session, add_filter, auto_setup, browser, condition, decide, live_server, navigate, new_draft, open_rota,
     open_scheduling, pick, save_dialog, sign_in, wait_run_created,
 )
@@ -96,9 +97,7 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
 
         coordinator_context, coordinator = sign_in(browser, cp_server, 'coordinator')
         contexts.callback(coordinator_context.close)
-        navigate(coordinator, 'rules')
-        coordinator.get_by_role('button', name='Add rule', exact=True).click()
-        form = coordinator.get_by_role('dialog', name='Add rule', exact=True)
+        form = add_older_rule(coordinator)
         form.get_by_label('Rule title', exact=True).fill(rule)
         form.get_by_label('Source or departmental decision', exact=True).fill('Protected time agreed for this rota')
         form.get_by_role('radio', name='Time restriction', exact=True).check()
@@ -108,7 +107,8 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
         expect(coordinator.get_by_text('Rule proposed. It applies once an approver activates it.', exact=True)).to_be_visible()
 
         navigate(approver, 'rules')
-        approver.get_by_role('button', name=re.compile(r'^Review(?: 1)?$')).click()
+        approver.get_by_role('button', name='Waiting for approval 1', exact=True).click()
+        approver.locator('[data-older-rule]').get_by_role('button', name=rule, exact=True).click()
         review = approver.get_by_role('dialog', name='Review ' + rule, exact=True)
         review.get_by_label('Reason', exact=True).fill('Independent restriction review')
         review.get_by_role('button', name='Activate', exact=True).click()

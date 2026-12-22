@@ -1,17 +1,16 @@
 """QA stream B2 (Rules & configuration): Fairness re-reads only the sections a Measure or Group change affects; exact
-duplicate rules are retired from Group similar rules; Undo after proposing and after activating a rule (governed:
-withdraw, retire-and-restore) and after removing a line; a proposed rule is brought into view; the settings save bar
+rules that say the same are retired together; Undo after proposing and after activating a rule (governed:
+withdraw, retire-and-restore) and after removing a line; the settings save bar
 on a phone; a save, and a live rule change, reload only the lists they changed."""
 import re
 
 import pytest
 from playwright.sync_api import expect
 
-from .governance_support import identity, retirement_vote
-from .test_browser import PAGE_LOAD_MS, route_fetch, browser, live_server, sign_in, navigate, open_config, save_dialog, open_rule  # noqa: F401
+from .governance_support import identity
+from .test_browser import PAGE_LOAD_MS, route_fetch, browser, live_server, sign_in, navigate, open_config, save_dialog, open_rule, outside_rule, add_older_rule, review_rule  # noqa: F401
 from .test_browser_fairness_dashboard import october, group_by, section, published_month
 from .test_browser_live_scopes import RECORD_PULSES, command
-from .test_browser_rule_catalogue import rules_action
 from .test_rule_templates import activate, propose
 
 pytestmark = pytest.mark.browser
@@ -51,62 +50,42 @@ def test_fairness_measure_and_group_changes_reload_only_what_depends_on_them(bro
         context.close()
 
 
-def test_duplicate_rules_are_retired_from_group_similar_rules_with_undo(browser, live_server, h):
-    first = activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties'))
-    copies = [activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name=f'Rest (imported copy {i})')) for i in (1, 2)]
-    for copy in copies:
-        retirement_vote(h, copy, 'Duplicate of Rest between duties: Retired from Group similar rules')
+def test_rules_that_say_the_same_are_retired_together_with_undo(browser, live_server, h):
+    copies = [activate(h, propose(h, {'kind': 'max_duties', 'maximum': 5}, name=f'Duty limit (imported copy {i})')) for i in (1, 2, 3)]
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        rules_action(page, 'Group similar rules')
-        section_ = page.get_by_role('dialog', name='Group similar rules').get_by_role('region', name='Duplicate rules')
-        expect(section_).to_contain_text('An approver retires them')
-        expect(section_.get_by_role('button', name=re.compile('^Retire'))).to_have_count(0)
+        same = outside_rule(page, 'Duty limit (imported copy 1)')
+        expect(same).to_contain_text('Duty limit (imported copy 3)')  # said once, with every name
+        expect(same.get_by_role('button', name=re.compile('^Retire'))).to_have_count(0)  # an approver retires them
     finally:
         context.close()
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
-        rules_action(page, 'Group similar rules')
-        section_ = page.get_by_role('dialog', name='Group similar rules').get_by_role('region', name='Duplicate rules')
-        # One row per rule kept, retiring all its copies.
-        name = '2 copies of Rest between duties'
-        expect(section_.locator('.group-row')).to_have_count(1)
-        expect(section_.locator('.change-summary')).to_contain_text('3 rules say exactly the same')
-        sent = []
-        page.on('request', lambda r: sent.append(r.post_data_json) if r.url.endswith('/api/commands') and r.method == 'POST' else None)
-        section_.get_by_role('button', name='Retire ' + name).click()  # D42: reversible, acts at once with Undo
-        expect(section_.locator('.badge', has_text='Retired')).to_be_visible()
-        assert [b['kind'] for b in sent] == ['policy.retire'] * 2
-        assert all(b['payload']['reason'].startswith('Duplicate of Rest between duties: ') for b in sent)
-        now = policies(h)
-        assert [now[c['id']]['status'] for c in copies] == ['retired'] * 2 and now[first['id']]['status'] == 'active'
-        section_.get_by_role('button', name='Undo retiring ' + name).click()
-        expect(section_.get_by_role('button', name='Retire ' + name)).to_be_visible()
-        assert [policies(h)[c['id']]['status'] for c in copies] == ['active'] * 2
+        outside_rule(page, 'Duty limit (imported copy 1)').get_by_role('button', name='Retire these 3…', exact=True).click()
+        dialog = page.get_by_role('dialog')
+        dialog.get_by_label('Reason', exact=True).fill('Imported twice')
+        dialog.locator('button[type=submit]').click()
+        apply = page.locator('.dock-panel.bulk-panel .bulk-foot .button.primary')  # one bulk change: Preview, then confirm
+        apply.click(); apply.click()
+        expect(page.locator('.toast').filter(has_text='retired')).to_be_visible()
+        assert [policies(h)[c['id']]['status'] for c in copies] == ['retired'] * 3
+        page.locator('.toast').filter(has_text='retired').get_by_role('button', name='Undo').click()
+        expect(outside_rule(page, 'Duty limit (imported copy 1)')).to_have_count(1)
+        assert [policies(h)[c['id']]['status'] for c in copies] == ['active'] * 3
     finally:
         context.close()
 
 
-def test_a_proposed_rule_comes_into_view_and_undo_withdraws_it(browser, live_server, h):
-    for i in range(30):  # enough rules that the new one starts below the fold
-        activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name=f'Rest rule {i:02}'))
+def test_undo_withdraws_a_rule_just_proposed(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_label('Find rules', exact=True).fill('Rest rule 0')  # a filter that hides the new rule
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_label('Rule title', exact=True).fill('Zz newest weekly limit')
         form.get_by_label('Source or departmental decision', exact=True).fill('Constructed browser test')
         form.get_by_role('radio', name='Days in a row', exact=True).check()
         save_dialog(form, 'Propose rule')
-        row = page.locator('.rule-item').filter(has_text='Zz newest weekly limit')
-        expect(row).to_be_focused()
-        expect(row).to_have_class(re.compile('rule-new'))
-        expect(row).to_be_in_viewport()
-        expect(page.get_by_label('Find rules', exact=True)).to_have_value('')  # cleared to show it
         made = next(p for p in policies(h).values() if p['name'] == 'Zz newest weekly limit')
         assert made['status'] == 'proposed'
         page.locator('.toast').filter(has_text='Rule proposed.').get_by_role('button', name='Undo').click()
@@ -121,9 +100,7 @@ def test_activation_undo_retires_the_rule_and_restores_the_version_it_replaced(b
     new = propose(h, {'kind': 'min_rest', 'hours': 12}, name='Rest', replaces_id=old['id'])
     context, page = sign_in(browser, live_server, 'approver')
     try:
-        navigate(page, 'rules')
-        page.locator('.rule-item').filter(has_text='Rest').get_by_role('button', name=re.compile('^Review')).click()
-        dialog = page.get_by_role('dialog')
+        dialog = review_rule(page, new['id'])
         dialog.get_by_label('Reason', exact=True).fill('Independent review')
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST') as response:
             dialog.get_by_role('button', name='Activate', exact=True).click()
@@ -218,15 +195,15 @@ def test_a_rule_save_reloads_only_the_lists_it_changed(browser, live_server, h):
         navigate(page, 'rules')
         asked = []
         page.on('request', lambda r: asked.append(r.url.split('/api/')[-1]) if '/api/' in r.url else None)
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
+        asked.clear()
         form.get_by_label('Rule title', exact=True).fill('Targeted refresh rule')
         form.get_by_label('Source or departmental decision', exact=True).fill('Constructed browser test')
         form.get_by_role('radio', name='Minimum rest', exact=True).check()
         with page.expect_response(lambda r: '/api/catalogues?known=' in r.url) as delta:
             save_dialog(form, 'Propose rule')
         assert set(delta.value.json()) == {'policies', '_versions'}  # only the rules came back
-        expect(page.locator('.rule-item').filter(has_text='Targeted refresh rule')).to_be_visible()
+        expect(page.locator('.toast').filter(has_text='Rule proposed.')).to_be_visible()
         assert 'catalogues' not in asked, asked  # never the whole set again
         assert not [u for u in asked if u.startswith(('workspaces?limit=50', 'swaps?', 'requests?'))], asked  # counts a rule can't change (unread: the live pulse)
         assert not [u for u in asked if u.startswith('table-views')], asked  # saved views are read once per list

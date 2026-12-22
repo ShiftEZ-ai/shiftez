@@ -1,15 +1,14 @@
-"""Rules made simple: one row per rule grouped by topic, a count that never includes retired versions, History, filters,
-a grouped rule's lines edited in place (proposed, with Undo), Group similar rules end to end, overtime switched off
-by retired limits, phone width, and the planner showing a grouped rule as one row with each person's number."""
+"""Older rules made simple: a grouped rule read as one and what retiring it restores, its lines edited in place (proposed, with
+Undo), overtime switched off by retired limits, phone width, and the planner showing a grouped rule as one row with each
+person's number."""
 import re
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, planner_tool, open_rule, draft_chip  # noqa: F401
+from .test_browser import browser, live_server, sign_in, planner_tool, open_rule, outside_rule, draft_chip  # noqa: F401
 from .test_browser_rules_in_planner import open_planner, MON
-from .test_browser_rule_catalogue import rules_action
 from .test_rule_templates import propose, activate
-from .rules_support import rule_row, rule_status
+from .rules_support import retired_rules, rule_row
 
 pytestmark = pytest.mark.browser
 
@@ -30,82 +29,19 @@ def policies(h, status=None):
     return [p for p in rows if status is None or p['status'] == status]
 
 
-def test_in_force_topics_count_history_and_filters(browser, live_server, h):
-    activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties'))
-    activate(h, propose(h, {'kind': 'minimum_cover', 'minimum': 2}, {'service_ids': [h.seed['services'][0]]}, name='Clinic cover'))
-    old = activate(h, propose(h, {'kind': 'max_hours', 'hours': 50, 'window': 'week'}, name='Old weekly hours'))
-    h.command('approver', 'policy.retire', {'reason': 'No longer used'}, old['id'], old['revision'])
-    propose(h, {'kind': 'run_length', 'minimum': 2, 'maximum': 5}, severity='advisory', name='Runs of days')
-    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
-    try:
-        # Four rules (three in force including seeded Fair share, one waiting); retired versions never count.
-        expect(page.locator('.rule-summary')).to_have_text('4 rules · 1 needs attention')
-        heads = page.locator('.rule-group-name')
-        expect(heads).to_have_text(['Staffing & cover', 'Limits & rest', 'Targets & commitments', 'Preferences & fairness'])
-        waiting = page.locator('.rule-item').filter(has_text='Runs of days')
-        expect(waiting.locator('.rl-mark')).to_have_text('Waiting for approval')
-        sheet = open_rule(page, 'Runs of days')
-        expect(sheet.locator('.rl-meta')).to_contain_text('Advisory')
-        page.keyboard.press('Escape')
-        expect(sheet).to_have_count(0)
-        expect(page.locator('.rule-item').filter(has_text='Old weekly hours')).to_have_count(0)
-        # History holds retired versions only.
-        rule_status(page, 'History')
-        expect(page.locator('.rule-item')).to_have_count(1)
-        expect(page.locator('.rule-item').filter(has_text='Old weekly hours').locator('.rl-state')).to_have_text('Retired')
-        rule_status(page, 'Current')
-        # Filters: topic (multi-select with search) and who/where (the condition builder).
-        page.locator('.rule-toolbar').get_by_role('button', name='Filter', exact=True).click()
-        page.get_by_role('button', name=re.compile('^Topic')).click()
-        page.locator('.picker').get_by_label('Staffing & cover', exact=True).check()
-        page.keyboard.press('Escape')
-        expect(page.locator('.rule-item')).to_have_count(1)
-        # The shared toolbar shows the active filter on its button, with a count.
-        expect(page.locator('.rule-toolbar').get_by_role('button', name='Filter: Staffing & cover (1 active)', exact=True)).to_be_visible()
-        # Active filters live inside Filter (no chip row), each with its ×.
-        expect(page.locator('.dt-chips')).to_have_count(0)
-        page.get_by_role('dialog', name='Filter').get_by_role('button', name='Remove filter Topic: Staffing & cover').click()
-        page.keyboard.press('Escape')
-        expect(page.locator('.rule-item')).to_have_count(4)
-        page.get_by_label('Find rules', exact=True).fill('rest')
-        expect(page.locator('.rule-item')).to_have_count(1)
-    finally:
-        context.close()
-
-
-def test_group_similar_rules_propose_approve_history_and_retire_restores(browser, live_server, h):
+def test_retiring_a_grouped_rule_restores_the_rules_it_replaced(browser, live_server, h):
     old = copies(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
-    try:
-        expect(page.locator('.rule-item').filter(has_text='Duty cap')).to_contain_text('3 copies')
-        rules_action(page, 'Group similar rules')
-        form = page.get_by_role('dialog', name='Group similar rules')
-        expect(form).to_contain_text('Nothing changes until an approver activates each new rule')
-        expect(form.get_by_role('checkbox', name='Duty cap: 3 rules into one')).to_be_checked()
-        expect(form.locator('.group-count')).to_contain_text('3 rules → 1 rule')
-        form.get_by_label('Reason', exact=True).fill('One rule with lines')
-        form.get_by_role('button', name='Propose grouped rules').click()
-        expect(page.get_by_text('1 rule proposed in place of 3', exact=False)).to_be_visible()
-        grouped = next(p for p in policies(h, 'proposed') if p['definition'].get('merged_ids'))
-        assert grouped['definition']['listed_only'] and len(grouped['definition']['per_person']) == 3
-        expect(page.locator('.rule-item').filter(has_text='Replaces 3 rules')).to_be_visible()
-    finally:
-        context.close()
+    [grouped] = h.command('coordinator', 'policy.group', {'groups': [[p['id'] for p in old]], 'reason': 'One rule with lines'})['records']
+    assert grouped['definition']['listed_only'] and len(grouped['definition']['per_person']) == 3
     activate(h, grouped)
     context, page = sign_in(browser, live_server, 'approver', route='rules')
     try:
-        # One rule, read as one: a range and who it reaches; the old copies are only in History.
-        expect(page.locator('.rule-item')).to_have_count(2)  # grouped Duty cap plus seeded Fair share
-        item = page.locator('.rule-item').filter(has_text='Duty cap')
-        expect(item).to_have_count(1)
-        expect(item).to_contain_text('At most 4–6 duties per week')
-        expect(item).to_contain_text('3 people')
-        expect(page.locator('.rule-summary')).to_have_text('2 rules')
-        rule_status(page, 'History')
-        expect(page.locator('.rule-item').filter(has_text='Duty cap')).to_contain_text('3 retired')
-        rule_status(page, 'Current')
-        item.locator('.rl-text').click()
-        sheet = page.locator('.dock-panel.rule-sheet')
+        # One rule, read as one: a range; the old copies are only among the retired ones.
+        expect(outside_rule(page, 'Duty cap')).to_contain_text('At most 4–6 duties per week')
+        expect(page.locator('.rt-out-one')).to_have_count(1)
+        expect(retired_rules(page).get_by_role('button', name=re.compile('Duty cap$'))).to_have_count(3)
+        page.keyboard.press('Escape')
+        sheet = open_rule(page, 'Duty cap')
         sheet.get_by_role('tab', name='History', exact=True).click()
         expect(sheet.locator('.rule-history')).to_contain_text('Duty cap')
         sheet.get_by_role('tab', name='Details', exact=True).click()
@@ -117,7 +53,8 @@ def test_group_similar_rules_propose_approve_history_and_retire_restores(browser
         expect(page.get_by_text('Rule retired. The 3 rules it replaced apply again, as they were approved: ')).to_be_visible()
         expect(sheet).to_have_count(0)
         assert {p['id'] for p in policies(h, 'active')} >= {p['id'] for p in old}
-        expect(page.locator('.rule-item').filter(has_text='Duty cap')).to_contain_text('3 copies')
+        for name in names(h).values():
+            expect(outside_rule(page, f'{name} – Duty cap')).to_have_count(1)
     finally:
         context.close()
 
@@ -129,7 +66,7 @@ def test_lines_are_edited_in_place_as_a_proposal_with_undo(browser, live_server,
                                per_person=[{'person_id': a, 'amount': 3}, {'person_id': b}]))
     context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        item = page.locator('.rule-item').filter(has_text='Weekly duties')
+        item = outside_rule(page, 'Weekly duties')
         expect(item).to_contain_text('At most 3–5 duties per week')
         sheet = open_rule(page, 'Weekly duties')
         expect(sheet.locator('.rule-lines')).to_have_count(0)
@@ -166,9 +103,9 @@ def test_overtime_switched_off_needs_attention_and_points_at_the_limits_in_force
                                        'starts_on': '2026-01-04', 'ends_on': '2026-07-05'}, name='Overtime ceiling', replaces_id=cap['id']))
     context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        item = page.locator('.rule-item').filter(has_text='Overtime for nights')
+        item = outside_rule(page, 'Overtime for nights')
         expect(item).to_be_visible()
-        expect(item.locator('.rl-mark')).not_to_have_text('Needs attention')
+        expect(item).not_to_contain_text('Overtime switched off')
         expect(item.get_by_role('button', name='Switch back on…')).to_have_count(0)
 
         # Retiring the active cap with no approved replacement switches the offer off; a separate cap in force can replace it.
@@ -176,11 +113,9 @@ def test_overtime_switched_off_needs_attention_and_points_at_the_limits_in_force
         new = activate(h, propose(h, {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 4, 'overtime': 'only',
                                       'starts_on': '2026-01-04', 'ends_on': '2026-07-05'}, name='Overtime ceiling'))
         page.reload()
-        item = page.locator('.rule-item').filter(has_text='Overtime for nights')
-        expect(item.locator('.rl-mark')).to_have_text('Needs attention')
-        expect(item.locator('.rl-mark')).to_have_attribute('title', 'Overtime switched off: the limits it needs are no longer in force.')
-        rule_status(page, 'Needs attention')
-        expect(page.locator('.rule-item')).to_have_count(1)
+        item = outside_rule(page, 'Overtime for nights')
+        expect(item.locator('.badge', has_text='Overtime switched off')).to_have_attribute('data-tip', 'Overtime switched off: the limits it needs are no longer in force.')
+        expect(page.get_by_role('button', name=re.compile(r'^Needs attention [1-9]\d*$'))).to_be_visible()  # counted there too
         item.get_by_role('button', name='Switch back on…').click()
         # The server's mapping, in words: what it was, what it will be, and the limits in force it keeps to.
         form = page.get_by_role('dialog', name='Switch overtime back on')
@@ -201,7 +136,7 @@ def test_rules_page_fits_a_phone(browser, live_server, h):
     activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties'))
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844}, route='rules')
     try:
-        sheet = open_rule(page, 'Duty cap')
+        sheet = open_rule(page, f"{names(h)[h.seed['people'][0]]} – Duty cap")
         expect(sheet.get_by_role('tablist', name='Rule information')).to_be_visible()
         assert page.evaluate('document.scrollingElement.scrollWidth <= innerWidth')
     finally:
@@ -254,7 +189,7 @@ def test_allocation_order_reads_first_to_last_and_moving_a_line_proposes_a_new_v
     svc, typ = catalogue_names(h, 'services'), catalogue_names(h, 'assignment_types')[h.seed['type']]
     context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        item = page.locator('.rule-item').filter(has_text='Session order')
+        item = outside_rule(page, 'Session order')
         expect(item).to_contain_text(f'Fills sessions in this order: {svc[s0]} → {svc[s1]} → {typ}')
         box = open_rule(page, 'Session order').locator('.rule-lines')
         expect(box.locator('h4')).to_have_text('Fills 3 lines in order')
@@ -374,10 +309,9 @@ def test_a_declined_proposal_reads_declined_not_retired(browser, live_server, h)
     h.command('approver', 'policy.decline', {'reason': 'Not agreed'}, waiting['id'], waiting['revision'])
     context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        rule_status(page, 'History')
-        item = page.locator('.rule-item').filter(has_text='Weekly hours idea')
-        expect(item.locator('.rl-state')).to_have_text('Declined')
-        expect(page.locator('.rule-summary')).to_have_text('1 rule in history')
+        row = retired_rules(page).locator('tbody tr').filter(has_text='Weekly hours idea')
+        expect(row).to_contain_text('Declined')
+        expect(row).not_to_contain_text('Retired')
     finally:
         context.close()
 
@@ -385,33 +319,6 @@ def test_a_declined_proposal_reads_declined_not_retired(browser, live_server, h)
 def balancing(h, name='Fair spread'):
     return activate(h, propose(h, {'kind': 'allocation_preference', 'priority': 0, 'balance_by': 'duties', 'balance_window': 'rolling',
                                    'balance_window_days': 14}, severity='advisory', name=name))
-
-
-def test_group_dialog_renames_a_group_and_proposes_a_goal_only_when_ticked(browser, live_server, h):
-    copies(h)
-    preference = balancing(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route='rules')
-    try:
-        rules_action(page, 'Group similar rules')
-        form = page.get_by_role('dialog', name='Group similar rules')
-        form.get_by_label('Name of the new rule for Duty cap').fill('Weekly duty cap')
-        changes = form.locator('.group-changes')
-        expect(changes).to_contain_text('Changes that are not identical')
-        expect(changes).to_contain_text('proposed only when you tick it')
-        goal = changes.get_by_role('checkbox', name='Balance goal: Fair spread')
-        expect(goal).not_to_be_checked()
-        expect(changes.locator('.change-summary')).to_contain_text('Was')
-        expect(changes.locator('.change-summary')).to_contain_text('Now')
-        goal.check()
-        expect(form.locator('.group-count')).to_contain_text('3 rules → 1 rule')  # a change is not a group
-        form.get_by_label('Reason', exact=True).fill('One rule with lines, and fair shares as a goal')
-        form.get_by_role('button', name='Propose grouped rules').click()
-        expect(page.get_by_text('2 rules proposed in place of 4', exact=False)).to_be_visible()
-        proposed = policies(h, 'proposed')
-        assert any(p['name'] == 'Weekly duty cap' and len(p['definition']['merged_ids']) == 3 for p in proposed)
-        assert any(p['kind'] == 'balance_goal' and p['definition']['merged_ids'] == [preference['id']] for p in proposed)
-    finally:
-        context.close()
 
 
 def test_convert_to_balance_goal_shows_was_and_now_and_undo_withdraws_it(browser, live_server, h):
@@ -434,10 +341,8 @@ def test_convert_to_balance_goal_shows_was_and_now_and_undo_withdraws_it(browser
         context.close()
 
 
-def test_order_editor_and_group_changes_fit_a_phone(browser, live_server, h):
+def test_order_editor_fits_a_phone(browser, live_server, h):
     order_rule(h)
-    copies(h)
-    balancing(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 375, 'height': 812}, route='rules')
     try:
         item = open_rule(page, 'Session order')
@@ -448,11 +353,6 @@ def test_order_editor_and_group_changes_fit_a_phone(browser, live_server, h):
         item.get_by_role('button', name='Discard?').click()
         page.keyboard.press('Escape')
         expect(item).to_have_count(0)
-        rules_action(page, 'Group similar rules')
-        form = page.get_by_role('dialog', name='Group similar rules')
-        expect(form.locator('.group-changes')).to_be_visible()
-        assert form.evaluate('d => d.scrollWidth <= d.clientWidth')
-        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         context.close()
 

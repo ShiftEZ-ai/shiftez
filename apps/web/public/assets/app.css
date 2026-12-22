@@ -1759,69 +1759,15 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .catalogue-table>.ct-row>.notice{grid-column:1/-1}
 @media(max-width:900px){.catalogue-table{grid-template-columns:1fr auto}.ct-row>*:not(.ct-main):not(.ct-actions){display:none}}
 /* rules list */
-.rule-toolbar{display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap;margin:var(--space-1-5) 0 var(--space-3)}
-.rule-toolbar .field:has(>input[type=search]){min-width:min(290px,100%)}
 .rule-tabs{display:flex;gap:var(--space-0-5);padding:calc(var(--space-1) - var(--space-px));border-radius:calc(var(--radius-md) + var(--radius-2xs) / 2);background:var(--sub);border:1px solid var(--control-line)}
 .rule-tabs [role=tab]{display:flex;align-items:center;gap:var(--space-1-5);height:28px;padding:0 var(--space-2-5);border:0;border-radius:var(--radius-sm);background:transparent;color:var(--muted);font:inherit;font-size:var(--text-sm);font-weight:600;cursor:pointer;white-space:nowrap;flex-shrink:0}  /* a tab keeps its label's width (the phone 44px min-width would let it shrink); the row scrolls */
 .rule-tabs [role=tab][aria-selected=true]{background:var(--surface);color:var(--ink);box-shadow:inset 0 0 0 1px var(--control-line),var(--sh-sm)}
 .tab-count{font-size:var(--text-2xs);font-weight:600;padding:0 var(--space-1-5);border-radius:var(--r-full);background:var(--line);color:var(--ink-2)}
 .rule-tabs [aria-selected=true] .tab-count{background:var(--accent-soft);color:var(--accent-text)}
-.rule-date{flex-direction:row;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
-.rule-date label{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted);font-weight:500;white-space:nowrap}
-.rule-date{max-width:100%}.rule-date input{height:32px;min-height:32px;padding:0 var(--space-2);font-size:var(--text-sm);min-width:0}
-.rule-banner{display:flex;align-items:center;gap:var(--space-2-5);padding:var(--space-2-5) var(--space-3-5);margin-bottom:var(--space-3);border-radius:var(--r-lg);background:var(--warn-soft);border:1px solid var(--warn-line);color:var(--warn-text);font-size:var(--text-sm)}
-.rule-banner>span:nth-child(2){flex:1}
-.rule-banner-count{min-width:22px;height:22px;border-radius:var(--r-full);background:var(--warn-soft);color:var(--warn-text);font-size:var(--text-xs);font-weight:700;display:grid;place-items:center}
-[aria-label="Matching rules"]{display:flex;flex-direction:column}
-.rule-actions{display:flex;align-items:center;gap:var(--space-1);justify-content:flex-end}
-/* Rules: topic sections (collapsible, with counts) holding compact rule rows. */
-.rule-group{margin-top:var(--space-3-5)}
-.rule-group-head{margin:0 0 var(--space-1-5);font-size:var(--text-base)}
-.rule-group-toggle{display:flex;align-items:center;gap:var(--space-2);width:100%;min-height:36px;padding:var(--space-1) var(--space-1-5);border:0;border-radius:var(--r);background:transparent;color:var(--ink);font:inherit;font-weight:600;text-align:start;cursor:pointer}
-.rule-group-toggle:hover{background:var(--subtle)}
-.rule-group-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.rule-group-toggle>.icon:first-child{width:14px;height:14px;color:var(--muted)}
-.rule-group-icon{width:24px;height:24px;border-radius:calc((var(--radius-sm) + var(--radius-md)) / 2);background:var(--accent-soft);color:var(--accent-text);display:grid;place-items:center}
-.rule-group-icon .icon{width:14px;height:14px}
-.rule-group-body{border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:hidden;
-  display:grid;grid-template-columns:auto 22px minmax(0,1fr) 140px minmax(140px,210px) auto}
-.rule-group-body>.button{margin:var(--space-1-5) var(--space-2-5);grid-column:1/-1;justify-self:start}
-.rule-item+.rule-item{border-top:1px solid var(--line)}
-.rule-item:hover{background:var(--subtle)}
-.rule-group-icon[class*=duty-]{background:var(--duty-bg);color:var(--duty-ink)}
-.rl-group-meta{font-size:var(--text-xs);font-weight:500;color:var(--muted)}
-/* A rule row: select · one mark · sentence and where · value pill · who · actions (shown on hover or focus). The rows of
-   a group share its columns (subgrid), so pills and who line up whatever each row's actions are. */
-.rl-row{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;gap:var(--space-1) var(--space-3);padding:var(--space-2) var(--space-3)}
-.rl-row>*{min-width:0}
-/* relative: its hidden name (.sr-only) stays inside the scrolling page, not stretching the document (as .rl-who-text) */
-.rl-mark{position:relative;width:20px;height:20px;border-radius:var(--r-full);display:grid;place-items:center;color:var(--ink-2)}
-.rl-mark .icon{width:16px;height:16px}
-.rl-mark.adv>span[aria-hidden]{width:8px;height:8px;border-radius:var(--r-full);border:2px solid var(--muted)}
-.rl-mark.prop{color:var(--warn-text);background:var(--warn-soft)}
-.rl-mark.attn{color:var(--err-text);background:var(--err-soft)}
-.rl-text{display:flex;flex-direction:column;gap:var(--space-px);padding:var(--space-0-5) 0;border:0;background:none;color:var(--ink);font:inherit;text-align:start;cursor:pointer;border-radius:var(--r-sm)}
-.rl-text>strong{font-size:calc((var(--text-sm) + var(--text-base)) / 2);font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.rl-text>span{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted);line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rl-text:hover>strong{text-decoration:underline;text-underline-offset:2px}
-.rl-text:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.rl-state{margin-right:var(--space-1-5);font-size:var(--text-2xs);height:18px}
 /* Rule numbers, one style everywhere: plain text in the UI font, tabular numerals, 500. */
 .rule-num{font-family:var(--font);font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--ink)}
 .rule-num.muted{color:var(--muted)}
-.rl-row>.rule-num{justify-self:start;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-.rl-who{display:flex;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted);white-space:nowrap}
-.rl-who-text{position:relative;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.rl-count{flex:none;color:var(--ink-2);font-weight:600;white-space:pre}
-.rl-actions{display:flex;align-items:center;gap:var(--space-1);justify-content:flex-end}
-@media(hover:hover){.rl-actions>.icon-button{opacity:0}.rl-row:hover .rl-actions>.icon-button,.rl-row:focus-within .rl-actions>.icon-button{opacity:1}}
-.rl-legend{border-top:0;padding:var(--space-2) var(--space-0-5)}
-.rl-legend .rl-mark{width:16px;height:16px}.rl-legend .rl-mark .icon{width:12px;height:12px}
-@container work (min-width:721px){.rl-legend{position:sticky;bottom:0;z-index:3;background:var(--bg)}}
-@container work (max-width:720px){.rule-group-body{display:block}.rl-row{grid-template-columns:auto 22px auto minmax(0,1fr) auto;grid-template-areas:"c m t t a" ". . v w w";padding:var(--space-2-5) var(--space-3)}
-  .rl-row>:nth-child(1){grid-area:c}.rl-row>:nth-child(2){grid-area:m}.rl-row>:nth-child(3){grid-area:t}.rl-row>:nth-child(4){grid-area:v}
-  .rl-row>:nth-child(5){grid-area:w}.rl-row>:nth-child(6){grid-area:a}
-  .rl-text>span,.rl-row>.rl-who{white-space:normal}.rl-who{flex-wrap:wrap}.rl-text>strong{-webkit-line-clamp:3}}
+
 /* The rule sheet: a wide side sheet with sections, a range bar, exceptions, the draft's days and its actions. */
 .rl-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);margin-top:var(--space-1-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted)}
 .rule-sheet .dialog-body{display:flex;flex-direction:column;gap:var(--space-3);padding-bottom:0}
@@ -1926,9 +1872,6 @@ tr.dt-linked>td{background:var(--accent-soft)}
 html:has(dialog:modal) .page.page-contained{overflow-y:hidden}
 .rule-text h3{margin:0;font-size:calc((var(--text-sm) + var(--text-base)) / 2);font-weight:600}
 .rule-text p{margin:var(--space-px) 0 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted);line-height:1.45}
-.rule-scope{display:flex;flex-wrap:wrap;gap:var(--space-1);margin-top:calc(var(--space-1-5) - var(--space-px))}
-.rule-title-row{display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--space-1) - var(--space-px)) var(--space-2)}.rule-title-row>.rule-scope{margin-top:0}
-.rule-scope .badge{font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);max-width:100%;white-space:normal;text-align:left;line-height:1.35;height:auto}
 .quota-limits{border:0;margin:0;padding:0;min-width:0}
 .quota-limits>legend{font-weight:600;font-size:var(--text-sm);margin-bottom:var(--space-1-5)}
 .quota-limit-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-3)}
@@ -2326,11 +2269,6 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .ops-subhead{margin:var(--space-3) 0 var(--space-1-5);font-size:var(--text-sm);font-weight:600}
 .ops-subhead:first-of-type{margin-top:var(--space-2)}
 .ops-status-pre{margin:0;padding:var(--space-3);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--sub);color:var(--ink);font-family:var(--mono);font-size:var(--text-xs);white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto}
-.rule-starters h3{margin:0 0 var(--space-1);font-size:var(--text-md)}
-.rule-starters>.rule-card-grid{margin:var(--space-3-5) 0 var(--space-2-5)}
-.rule-card.starter{text-align:left;font:inherit;cursor:pointer;background:var(--surface)}
-.rule-card.starter:hover{border-color:var(--accent);box-shadow:var(--sh-sm)}
-.rule-starters>.rule-card-grid{grid-template-columns:repeat(3,minmax(0,1fr))}@media(max-width:900px){.rule-starters>.rule-card-grid{grid-template-columns:1fr}}
 .route-default-head{display:flex;align-items:center;gap:var(--space-2-5);margin-bottom:var(--space-3)}.route-default .muted{margin:var(--space-2-5) 0 0}.route-arrow{color:var(--muted)}
 /* Review routes on a phone (maintenance): deciding a route is an approval; its buttons are 44px touch targets. */
 @media(max-width:720px){.route-card .actions{flex-wrap:wrap}.route-card .actions .button{min-height:44px}.route-steps{margin:var(--space-2) 0}}
@@ -2558,8 +2496,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-column-cell,.dt-table td[data-col]:not(.dt-wrap){white-space:nowrap}
 .dt-column-cell.dt-wrap{white-space:normal;overflow-wrap:break-word}
 .dt-table td.dt-wrap :is(.badge,.link-button){white-space:normal}  /* a wrapped column wraps its badge or link too */
-.dt-wrap .rule-scope{min-inline-size:240px}
-.plain-table tr:has(.dt-wrap .rule-scope)>td{vertical-align:top}
 .dt-column-cell.dt-wrap :is(.truncate,.badge,.rp){white-space:normal;overflow-wrap:break-word;height:auto}
 .dt-column-cell:not(.dt-wrap) :is(.truncate,.badge,.rp){white-space:nowrap}
 .dt-table td{padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--line-soft);font-size:var(--text-sm)}
@@ -2811,7 +2747,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .pick-button>.pick-values+.icon{margin-left:0}
 .rp[class*=duty-]{background:var(--duty-bg);color:var(--duty-ink);border-color:var(--duty)}
 /* Rule rows with a bulk-select checkbox get their own narrow first column */
-.rule-banner-count{flex:none;padding:0 calc(var(--space-2) - var(--space-px));width:auto}
 /* A run's problems (runIssues): issue cards grouped by kind, each kind with its count. */
 .run-issues{display:flex;flex-direction:column;gap:var(--space-2);margin:var(--space-1) 0 var(--space-2)}
 .run-kind h4{display:flex;align-items:center;gap:var(--space-1-5);margin:var(--space-1) 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;color:var(--ink-2)}
@@ -2846,9 +2781,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .pp-row{display:grid;grid-template-columns:minmax(160px,2fr) minmax(90px,1fr) minmax(130px,1fr) minmax(130px,1fr) auto;gap:var(--space-2);align-items:end}
 @media (max-width:700px){.pp-row{grid-template-columns:1fr 1fr}.pp-row>.field:first-child{grid-column:1/-1}}
 .rule-help{margin:0 0 var(--space-1-5)}
-.dt .rule-scope,.rule-shared{justify-content:flex-start;max-width:none}
-.rule-shared{margin:var(--space-2-5) 0 0;align-items:center}
-.rule-shared>.muted{font-size:var(--text-xs);margin-right:var(--space-1)}
 /* Resolve mode */
 .resolve-bar{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2) var(--space-3-5);background:var(--accent-soft);border-bottom:1px solid var(--line);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .resolve-count{font-weight:600;white-space:nowrap}
@@ -3590,7 +3522,6 @@ th>.rk-mark,.ag-head>.rk-mark,.pg-day>.rk-mark{margin-left:var(--space-1-5)}
 .wk-group-head>.wk-toggle{flex:1;min-width:0}
 .wk-group-head:hover .rk-pin-btn,.wk-group-head:focus-within .rk-pin-btn{opacity:1}
 @media (hover:none){.rk-pin-btn{opacity:1}}
-.rule-on-planner svg{width:16px;height:16px}
 
 /* Rule highlight: what the rule applies to stays sharp and ringed; everything else steps back. */
 /* A dimmed place is still read: it names a person, a duty or a day (DL-070). Its words turn --muted on a neutral fill
@@ -3894,17 +3825,9 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .rule-sev.advisory{border-style:dashed;color:var(--muted)}
 .rule-problem{display:flex;align-items:center;gap:var(--space-1-5);margin-top:var(--space-1);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;color:var(--warn-text)}
 .rule-problem svg{width:14px;height:14px;flex:none}
-.rule-banner-actions{display:flex;gap:var(--space-1-5);flex-wrap:wrap}
 .rule-tabs [role=tab] svg{width:14px;height:14px}
 .rule-tabs [role=tab].attention .tab-count{background:var(--warn-soft);color:var(--warn-text)}
-.rule-summary{margin:0 0 var(--space-1);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted)}
-.rule-summary:empty{display:none}
 .rule-chips{margin:calc(-1 * var(--space-1)) 0 var(--space-2-5)}
-.rule-toolbar .dt-tool.on{color:var(--accent-text);border-color:var(--accent);background:var(--accent-soft)}
-.popover.rule-filter-pop{width:min(600px,calc(100vw - 32px));max-width:none;max-height:min(560px,80vh)}
-.rule-filter-pop .cond-line{flex-wrap:wrap}
-.rule-filter-row{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2-5);margin-bottom:var(--space-1-5)}
-.rule-filter-pop .hint{margin:0 0 var(--space-1-5);font-size:var(--text-xs)}
 .rule-history>summary,.rule-detail>details>summary{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .rule-history-body{display:flex;flex-direction:column;gap:var(--space-2);margin-top:var(--space-2)}
 /* The one line editor: a dense grid, column titles once, labels kept for screen readers. */
@@ -3930,24 +3853,9 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @media (max-width:700px){.pp-grid,.pp-rows{display:flex;flex-direction:column}.pp-rows{gap:var(--space-2)}.pp-row{grid-template-columns:1fr 1fr;grid-column:auto;padding:var(--space-2);border:1px solid var(--line);border-radius:var(--r);background:var(--surface);min-width:0}
   .pp-row>:first-child{grid-column:1/-1}.pp-row>.icon-button{justify-self:end;grid-column:2}.pp-head{display:none}
   .pp-row .field>label{position:static;width:auto;height:auto;clip-path:none;font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted)}.pp-grid{overflow:visible}}
-/* Group similar rules */
-.group-head{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
-.group-count{margin:0;font-size:var(--text-base)}
-.group-search{height:30px;font-size:var(--text-sm);max-width:220px}
-.group-list{display:flex;flex-direction:column;max-height:min(46vh,440px);overflow:auto;border:1px solid var(--line);border-radius:var(--r-lg)}
-.group-list .group-row{padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--line-soft,var(--line));display:flex;flex-direction:column;gap:var(--space-1-5)}
-.group-list .group-row:last-child{border-bottom:0}
-.group-list .group-row[hidden]{display:none}
-.group-list .group-pick{margin:0}
-/* Bare inputs outside a .field (searches, a group's new name): the field look, in light and dark. */
-:is(.group-search,.pp-search,.group-name){min-width:0;padding:0 var(--space-2);border:1px solid var(--control-line);border-radius:var(--r-sm);background:var(--surface);color:var(--ink);font:inherit;font-size:var(--text-sm)}
-:is(.group-search,.pp-search,.group-name):focus{outline:2px solid transparent;outline-offset:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
-.group-name-field{display:flex;align-items:center;gap:var(--space-1-5);margin-left:calc(var(--space-6) + var(--space-0-5));max-width:min(460px,calc(100% - 26px))}
-.group-name-field .change-label{min-width:0}
-.group-name{height:30px;flex:1}
-.group-off{margin-top:var(--space-1);white-space:normal;height:auto}
-.group-changes h3{margin:var(--space-1) 0 var(--space-0-5);font-size:var(--text-base)}
-.group-changes .group-list{max-height:min(36vh,340px)}
+/* A bare search outside a .field: the field look, in light and dark. */
+.pp-search{min-width:0;padding:0 var(--space-2);border:1px solid var(--control-line);border-radius:var(--r-sm);background:var(--surface);color:var(--ink);font:inherit;font-size:var(--text-sm)}
+.pp-search:focus{outline:2px solid transparent;outline-offset:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 .change-list{display:flex;flex-direction:column;gap:var(--space-2)}
 .change-summary{display:flex;flex-direction:column;gap:var(--space-0-5);font-size:var(--text-sm);min-width:0}
 .group-row .change-summary{margin-left:calc(var(--space-6) + var(--space-0-5))}
@@ -3955,11 +3863,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Was / Now: the words hang beside their label when they wrap. */
 .change-summary p:has(>.change-label){display:grid;grid-template-columns:40px 1fr;gap:var(--space-1-5);align-items:baseline}
 .change-summary p>.change-label{margin:0}
-/* Ended rules: the name and its Retire on one line, Was / Now under it. A change proposing several rules says how many. */
-.group-ended-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);min-width:0}
-.group-ended-head>strong{overflow-wrap:anywhere;font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
-.group-ended .change-summary{margin-left:0}
-.change-count{margin:0 0 0 calc(var(--space-6) + var(--space-0-5));font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .row-buttons{display:inline-flex;gap:var(--space-1);flex-wrap:wrap;justify-content:flex-end}
 .change-label{display:inline-block;min-width:40px;margin-right:var(--space-1-5);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.02em}
 .pp-rank{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted);text-align:center}
@@ -3967,9 +3870,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Phone: an order line's place is a small heading above a full-width person; pickers show their label like fields do. */
 @media (max-width:700px){.pp-row>.pp-rank{text-align:left;font-weight:600}.pp-row>.pp-rank+.field{grid-column:1/-1}.pp-row>.pp-order{grid-column:1/-1;justify-self:end}
   .pp-row .pp-multi{align-self:end}.pp-row .pp-multi>.sr-only{position:static;width:auto;height:auto;clip-path:none;font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted)}}
-.group-problems h3{margin:0;font-size:var(--text-sm)}
-.group-problems ul{margin:var(--space-1-5) 0 0;padding-left:var(--space-4-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
-@media (max-width:720px){.rule-filter-row{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:no-preference){.rule-detail:not([hidden]){animation:rule-open .16s cubic-bezier(.16,1,.3,1)}}
 @keyframes rule-open{from{opacity:0;transform:translateY(-3px)}}
 
@@ -4115,9 +4015,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
   .home-hero h2{font-size:calc((var(--text-xl) + var(--text-2xl)) / 2)}
 }
 /* End Home */
-/* A rule just proposed: brought into view and marked for a moment (app.ts revealProposed). */
-.rule-item.rule-new{background:var(--accent-soft);transition:background 1.2s ease-out}
-.rule-item:focus{outline:none}.rule-item:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 /* A settings page's save bar (dom.ts saveBar): pinned above the status footer while there are unsaved changes. */
 .save-bar{align-items:center;margin-top:var(--space-4);padding-inline:var(--space-3);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-md);z-index:20}
 .save-bar[hidden]{display:none}
@@ -4928,6 +4825,16 @@ mark.rs-hit{padding:0 var(--space-px);border-radius:var(--radius-2xs);background
 .rt-lhead{align-items:center;min-height:28px;padding:var(--space-0-5) var(--space-4) var(--space-0-5) var(--space-2);border-bottom:1px solid var(--line);font-size:var(--text-xs);font-weight:550;color:var(--muted)}
 .rt-qhead{display:flex;align-items:center;gap:var(--space-2-5);min-height:28px;padding:0 var(--space-3) 0 var(--space-2);background:var(--sub);border-bottom:1px solid var(--line)}
 .rt-qhead h3{margin:0;font-size:var(--text-sm);font-weight:650;color:var(--ink)}
+.rt-out .rt-qhead{padding-block:var(--space-0-5)}
+.rt-out-first{display:flex;align-items:center;gap:var(--space-1-5);min-width:0;color:var(--ink-2)}
+.rt-out-first>:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rt-out-one{display:grid;gap:var(--space-0-5);padding:var(--space-2) 0;border-top:1px solid var(--line-soft)}
+.rt-out-one:first-child{border-top:0}
+.rt-out-say{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);max-width:110ch;font-size:var(--text-base);line-height:1.45;color:var(--ink);overflow-wrap:anywhere}
+.rt-out-say .muted{font-size:var(--text-xs)}
+.rt-out-names{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-3);font-size:var(--text-sm);overflow-wrap:anywhere}
+.rt-out-names .rt-rule-link{font-weight:400}
+.rt-out-left{margin:0;padding:var(--space-2) var(--space-3);font-size:var(--text-sm)}
 .rt-lhead .rg-say{min-height:24px;font-size:inherit;color:inherit}
 .rt-lhead>:first-child,.rt-qhead>:first-child{width:24px;display:inline-flex;align-items:center;justify-content:center}
 .rt-list{list-style:none;margin:0;padding:0}
@@ -7363,8 +7270,8 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .nav-group-label{color:CanvasText;opacity:1}
   .shell[data-nav=rail] .sidebar:not(.peek) .nav-group-label{color:CanvasText;opacity:1;padding:0 var(--space-0-5) var(--space-1-5);margin:0;overflow:hidden;text-overflow:ellipsis;background:none;border-bottom:1px solid CanvasText}
   :is(.shell[data-nav=pinned] .sidebar,.sidebar.peek,.sidebar.navigation-open) .nav-group-label{color:CanvasText;opacity:1;padding:0 var(--space-2-5) var(--space-1-5);border-bottom:0}
-  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle){color:ButtonText;opacity:1}
-  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle)[aria-expanded=false]{border-bottom:1px solid CanvasText}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.tl-gtoggle,.picker-group-toggle){color:ButtonText;opacity:1}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.tl-gtoggle,.picker-group-toggle)[aria-expanded=false]{border-bottom:1px solid CanvasText}
   .gt-count{border:1px solid ButtonText;color:ButtonText}
 
   /* Current page, tab and step markers: dashed outline, separate from the solid offset focus outline. */

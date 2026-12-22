@@ -16,7 +16,7 @@ from playwright.sync_api import Error as PlaywrightError, expect
 from packages.contracts.schemas import ROLE_LABELS, ROLE_NAMES, RoleName
 from packages.domain.time import aware, now
 from .test_announcement_receipts import receipts
-from .test_browser import decide, expect_loaded, navigate, open_rota, open_scheduling, save_dialog, sign_in
+from .test_browser import add_older_rule, decide, expect_loaded, navigate, open_rota, open_scheduling, save_dialog, sign_in
 from .test_browser_fairness_dashboard import section
 from .test_browser_operator_governance_actions import command_response
 from .test_browser_person_card import open_card
@@ -306,9 +306,7 @@ def approve_request(run):
 def propose_rule(run):
     run.rule_name = "Verification consecutive days " + run.token
     page = run.page
-    navigate(page, "rules")
-    page.get_by_role("button", name="Add rule", exact=True).click()
-    form = page.get_by_role("dialog")
+    form = add_older_rule(page)
     form.get_by_label("Rule title", exact=True).fill(run.rule_name)
     form.get_by_label("Source or departmental decision", exact=True).fill(REASON)
     form.get_by_role("radio", name="Days in a row", exact=True).check()
@@ -323,8 +321,8 @@ def activate_rule(run):
             "The author and approver must be different accounts")
     page = run.page
     navigate(page, "rules")
-    row = page.locator(".rule-item").filter(has_text=run.rule_name)
-    row.get_by_role("button", name=re.compile("^Review")).click()
+    page.get_by_role("button", name=re.compile(r"^Waiting for approval [0-9]+$")).click()
+    page.locator(f'[data-older-rule="{run.rule_id}"]').get_by_role("button", name=run.rule_name, exact=True).click()
     form = page.get_by_role("dialog", name="Review " + run.rule_name, exact=True)
     form.get_by_label("Reason", exact=True).fill(REASON)
     run.commit("policy.activate", lambda: form.get_by_role("button", name="Activate", exact=True).click())

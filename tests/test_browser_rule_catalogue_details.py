@@ -153,20 +153,6 @@ def test_review_warns_before_approving_reduced_safety_protection(browser, live_s
     assert entry(h, key)['rule']['definition']['rule']['lines'][0]['numbers']['min']['value'] == 9
 
 
-def test_rule_numbers_say_one_weekend_and_two_weekends(browser, live_server, h):
-    """U-26: a unit word agrees with its number (rule_view.ts limitPill, the legacy list's numbers)."""
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        said = page.evaluate("""async () => {const {limitPill}=await window.importBundle('rule_view.js');
-            return [limitPill([{min:null,max:1,target:null,unit:'weekends'}]),limitPill([{min:null,max:2,target:null,unit:'weekends'}]),
-                    limitPill([{min:null,max:1,target:null,unit:'weekends'},{min:null,max:2,target:null,unit:'weekends'}]),
-                    limitPill([{min:null,max:1,target:null,unit:'duties'}]),limitPill([{min:null,max:1,target:null,unit:'session units'}])];}""")
-        # The singular of "duties" is "duty", not "dutie".
-        assert said == ['≤ 1 weekend', '≤ 2 weekends', '≤ 1–2 weekends', '≤ 1 duty', '≤ 1 session unit'], said
-    finally:
-        context.close()
-
-
 def test_rules_controls_are_at_least_24_px(browser, live_server, h):
     """U-28 (WCAG 2.2 SC 2.5.8): the open toggles and the rule's ⓘ are 24 × 24 targets, not only by spacing."""
     flag(h)

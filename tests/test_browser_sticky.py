@@ -19,7 +19,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 
-from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, pick_calendar_layout, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_app, open_rota, pick_view, pick_calendar_layout, new_context, planner_tool, retained_grid_scroll_listeners, SCHEDULE_VIEWS, add_older_rule  # noqa: F401
 from .test_browser_overflow import adversarial, crawl, surfaces, settle, wait_for_checks
 
 pytestmark = pytest.mark.browser
@@ -166,9 +166,7 @@ def schedule(page, guard, w, *, open_first=True):
     expect(page.locator('.dock-panel')).to_have_count(0)
     # A modal form step by step (its stepper over the scrolling body), on a short window so the body scrolls.
     page.evaluate("localStorage.setItem('rota.prefs', JSON.stringify({forms:'steps'}))")
-    navigate(page, 'rules')
-    page.get_by_role('button', name='Add rule', exact=True).click()
-    dialog = page.get_by_role('dialog', name='Add rule')
+    dialog = add_older_rule(page)
     expect(dialog.locator('.stepper-head')).to_be_visible()
     guard.check('add rule dialog, step by step', height=420)
     page.evaluate("localStorage.setItem('rota.prefs', JSON.stringify({forms:'all'}))")

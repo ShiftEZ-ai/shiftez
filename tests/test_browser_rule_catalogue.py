@@ -16,7 +16,7 @@ from apps.api.db import transaction
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, toolbar, COUNT_WORK  # noqa: F401
+from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, toolbar, COUNT_WORK, outside_rule  # noqa: F401
 from .test_browser_kept_reads import FRAMES, live_pulse, rebuild
 from .rules_support import rules_by_family
 from .test_rule_catalogue_conflicts import tag_people
@@ -194,27 +194,6 @@ def _flag_captured_rules(h, legacy_rule):
     return legacy, weekly_rule, inherited_id, draft
 
 
-def test_the_admin_setting_switches_the_rules_page(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'admin', route='rules')
-    try:
-        expect(page.locator('#main .rule-item, #main .empty-state').first).to_be_visible()  # the current page while off
-        open_config(page, 'Department settings')
-        page.get_by_label('Show the Rules page as the rule catalogue').click()
-        dialog = page.get_by_role('dialog')
-        dialog.get_by_label('Reason', exact=True).fill('Trial the catalogue')
-        dialog.get_by_role('button', name='Save', exact=True).click()
-        expect(page.get_by_text('The Rules page now shows the rule catalogue.')).to_be_visible()
-        navigate(page, 'rules')
-        expect(page.locator('.topbar h1')).to_have_text('Rules')
-        # The seeded Fair share rule is visible; unused rule types wait under Filter and + Add rule.
-        expect(page.locator('#main li.rt-item')).to_have_count(1)
-        expect(page.locator('#main li.rt-item')).to_contain_text('Fair share')
-        expect(page.get_by_role('button', name='Add rule', exact=True).first).to_be_visible()
-    finally:
-        context.close()
-    assert h.get('staff', '/api/me')['department']['display_settings']['rule_catalogue'] is True
-
-
 def test_department_settings_waits_for_branding_before_mounting_rules_switch(browser, live_server, h):
     """Issue 2580: Name and logo (and its manifest preview) settle before Department settings mounts, so late
     branding growth never shifts the Rules switch or Session settings button out from under a click."""
@@ -277,18 +256,14 @@ def test_department_settings_handles_manifest_failure_and_navigation_away(browse
     context, page = sign_in(browser, live_server, 'admin')
     held_manifest = []
     try:
-        # 1. A failed manifest read still lets Department settings mount and the Rules switch open its confirmation dialog.
+        # 1. A failed manifest read still lets Department settings mount with every section.
         page.route('**/manifest.webmanifest*', lambda route: (
             route.fulfill(status=500, json={'error': {'message': 'Manifest unavailable'}})
             if route.request.resource_type == 'fetch' else route.continue_()))
         open_config(page, 'Department settings')
         expect(page.locator('#main .brand-settings .brand-facts')).to_be_visible()
         expect(page.locator('#main .brand-installed .icon-previews')).to_have_count(0)
-        page.get_by_label('Show the Rules page as the rule catalogue').click()
-        dialog = page.get_by_role('dialog')
-        expect(dialog.get_by_label('Reason', exact=True)).to_be_visible()
-        dialog.get_by_role('button', name='Cancel', exact=True).click()
-        expect(dialog).to_have_count(0)
+        expect(page.get_by_role('heading', name='Where is everyone', exact=True)).to_be_visible()
 
         # 2. Navigating to another page while the manifest read is in flight aborts the read and clears .top-progress.
         page.unroute('**/manifest.webmanifest*')
@@ -301,7 +276,7 @@ def test_department_settings_handles_manifest_failure_and_navigation_away(browse
             navigate(page, 'rules')
         held_manifest.clear()
         expect(page.locator('.top-progress.on')).to_have_count(0)
-        expect(page.locator('#main .rule-item, #main .empty-state').first).to_be_visible()
+        expect(page.locator('#main .rt-item').first).to_be_visible()
 
         # 3. Switching to another Configuration section while the manifest read is in flight does not clobber leaveCheck.
         navigate(page, 'configuration/setup')
@@ -672,21 +647,14 @@ def test_long_lists_show_their_first_items_and_the_rest_on_request(browser, live
     context, page = sign_in(browser, live_server, 'admin', route='rules')
     try:
         expect(page.locator('#main .rc-kept')).to_have_count(0)
-        rules_action(page, 'Other department rules (60)')
-        kept = page.get_by_role('region', name='Other department rules', exact=True)
-        seen = set()
-        for _ in range(60):  # bounded if a paging regression repeats a page
-            seen.update(kept.locator('[data-row]').evaluate_all('(rows) => rows.map(r => r.dataset.row)'))
-            next_page = kept.get_by_role('button', name='Next page', exact=True)
-            if not next_page.count() or not next_page.is_enabled():
-                break
-            next_page.click()
+        kept = page.locator('.rt-out')
+        expect(kept.locator('.dt-group-count')).to_have_text('60')
+        expect(outside_rule(page, 'Old rest rule 59')).to_have_count(1)  # one entry: they say the same
+        seen = set(' '.join(kept.locator('.rt-out-one').evaluate_all('(all) => all.map(x => x.dataset.keptRule)')).split())
         expected = {p['id'] for p in h.get('admin', '/api/catalogues')['policies'] if p['name'].startswith('Old rest rule ')}
         assert len(expected) == 60 and seen == expected
-        kept.get_by_role('searchbox', name='Search other department rules', exact=True).fill('Old rest rule 59')
-        expect(kept.locator('[data-row]')).to_have_count(1)
-        expect(kept).to_contain_text('Old rest rule 59')
-        kept.get_by_role('button', name='Close panel', exact=True).click()
+        page.get_by_role('searchbox', name='Search rules').fill('Old rest rule 59')
+        expect(kept.locator('.rt-rule-link')).to_have_text(['Old rest rule 59'])
         navigate(page, 'rules/duties_per_week')
         waiting = page.locator('.rc-waiting')
         expect(waiting.locator('tr.rc-prop-added')).to_have_count(20)

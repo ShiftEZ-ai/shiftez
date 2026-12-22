@@ -38,6 +38,8 @@ const CONVERSIONS:KeptReadOptions={scopes:['rules','catalogue','settings','acces
 const keptGet=<T>(url:string,read:typeof get=get)=>keptRead(url,()=>read<T>(url),CONVERSIONS).p;
 /** The department's simplifications (`history`: withdrawn and undone ones too). */
 export const conversions=(history=true,read:typeof get=get)=>keptGet<{records:Row[]}>('/api/rules/catalogue/conversions'+(history?'?include_history=true':''),read);
+/** Whether this department's older rules can still be moved into the catalogue, and this reader may look at how. */
+export const maySimplify=(ctx:Context)=>catalogueVersion(ctx)===1&&PREVIEW.some(key=>ctx.permits(key));
 /** Who reads them: the header button's readers. */
 export const readsSimplify=(ctx:Context)=>READ.some(key=>ctx.permits(key));
 /** One simplification with its plan and proof. */
@@ -49,7 +51,7 @@ export const conversion=(id:string)=>keptGet<{record:Row}>('/api/rules/catalogue
 export function simplifyButton(ctx:Context,refresh:()=>Promise<void>,o:Partial<Options>={}):(HTMLElement&{drafting:(on:boolean)=>void})|null{
   go=o;
   if(!readsSimplify(ctx))return null;
-  let shown=catalogueVersion(ctx)===1&&PREVIEW.some(key=>ctx.permits(key)),drafting=false;
+  let shown=maySimplify(ctx),drafting=false;
   const b=compact(button('Simplify rules',()=>simplifyPanel(ctx,refresh),'secondary'),'sparkle'),sync=()=>{b.hidden=!shown||drafting;};sync();
   void conversions().then(r=>{
     if(r.records.some(x=>x.status==='proposed'))relabel(b,'Simplify rules · waiting for approval');shown||=r.records.length>0;sync();}).catch(()=>undefined);

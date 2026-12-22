@@ -810,7 +810,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   ...Object.fromEntries(['branding.update','branding.undo'].map(k=>[k,(_:unknown,x:any)=>({said:k==='branding.update'?'Name and logo saved':'Name and logo restored',
     undo:x?.can_undo&&x.branding?[{kind:'branding.undo',payload:{reason:'Undo'},expected_revision:x.branding.revision}]:[]})])),
   // The server's restore of the version before (department.display.restore): `previous` lists only the settings that
-  // were stored, so re-sending it left a setting still at its default (names_default, rule_catalogue) at the new value.
+  // were stored, so re-sending it left a setting still at its default (names_default) at the new value.
   'department.display':(_,x)=>({said:'Display settings saved',undo:served(x).length?served(x):x?.previous?back('department.display',{...x.previous,reason:'Undo'},x.department):[]}),
   'department.display.restore':(_,x)=>({said:'Display settings restored',undo:served(x)}),
   // Feedback triage: the previous status, link, version and note come back (refused once the report changed again).
@@ -860,7 +860,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
   'rule.propose':(_,x)=>x?.staffing_proposal?staffingProposalUndo(x)
     :({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
-  // Only a catalogue rule's: the legacy Rules page sends declines inside its own flows (a corrected proposal, its own
+  // Only a catalogue rule's: an older rule's decline is sent inside its own flow (a corrected proposal, its own
   // Undo), where a decline ends the undo batch rather than offering a second Undo.
   'policy.decline':(p,x)=>({said:p?.reason===WITHDRAWN?'Proposal withdrawn':'Proposal declined',done:'The proposal is waiting for approval again.',undo:x?.record?.kind==='catalogue'?back('policy.restore_proposal',{reason:'Undo'},x.record):[]}),
   // Simplify rules: one department proposal is withdrawn; its activation is undone (the previous rules apply again).

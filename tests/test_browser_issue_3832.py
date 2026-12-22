@@ -3,7 +3,7 @@
 1. Recurring group clinic: covered usual-clinician absence vs mandatory headcount/qualification gaps
    and advisory companion gaps across Week grid, List, Session details, and CSV exports.
 2. Pending review links for personal workload quota (#requests?open=...) and combined department rule
-   (#rules?source=...) in both classic and modern Rules layouts.
+   (#rules?source=...) on the one Rules page.
 3. Large searchable multiselect picker (200+ people, 25+ clinics) under delayed check/reach renders.
 4. Verified empty eligible window (zero result, no breach) vs missing schedule data (actionable
    per-rule/date-range diagnostic in Fix list and worker refusal to drop the mandatory obligation).
@@ -197,12 +197,12 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
     assert not errors, errors
 
 
-@pytest.mark.parametrize('modern', [False, True], ids=['classic', 'modern'])
-def test_pending_review_links_in_classic_and_modern_layouts(browser, live_server, h, modern):
+@pytest.mark.parametrize('stored', [False, True], ids=['old switch off', 'old switch on'])
+def test_pending_review_links_open_the_one_rules_page(browser, live_server, h, stored):
     department = h.get('admin', '/api/me')['department']
     h.command('admin', 'department.display', {
-        'rule_catalogue': modern,
-        'reason': 'Synthetic layout toggle for review link verification',
+        'rule_catalogue': stored,  # an older department's stored value: no effect
+        'reason': 'Synthetic stored value for review link verification',
     }, department['id'], department['revision'])
     use_checked_activation(h)
 
@@ -250,14 +250,9 @@ def test_pending_review_links_in_classic_and_modern_layouts(browser, live_server
         expect(coord_fact.get_by_role('button', name='Approve', exact=True)).to_have_count(0)
 
         navigate(coord_page, f"rules?source={pending_rule['id']}")
-        if modern:
-            expect(coord_page).to_have_url(re.compile(r'#rules/duties_per_week'))
-            expect(coord_page.locator('.rc-waiting')).to_contain_text('waiting for approval')
-            expect(coord_page.locator('.rc-waiting').get_by_role('button', name='Approve and activate')).to_have_count(0)
-        else:
-            coord_sheet = coord_page.locator('.dock-panel.rule-sheet')
-            expect(coord_sheet).to_contain_text('You proposed this change; another approver decides.')
-            expect(coord_sheet.get_by_role('button', name='Review…', exact=True)).to_have_count(0)
+        expect(coord_page).to_have_url(re.compile(r'#rules/duties_per_week'))
+        expect(coord_page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        expect(coord_page.locator('.rc-waiting').get_by_role('button', name='Approve and activate')).to_have_count(0)
 
         # Authorized approver: personal workload quota review link (#requests?open=...).
         navigate(page, f"requests?open={pending_fact['id']}")
@@ -293,42 +288,22 @@ def test_pending_review_links_in_classic_and_modern_layouts(browser, live_server
 
         # Authorized approver: combined department rule review link (#rules?source=...).
         navigate(page, f"rules?source={pending_rule['id']}")
-        if modern:
-            expect(page).to_have_url(re.compile(r'#rules/duties_per_week'))
-            banner = page.locator('.rc-waiting')
-            expect(banner).to_contain_text('Staff 01(test)')
-            expect(banner).to_contain_text('4')
-            expect(banner).to_contain_text('3')
-            banner.get_by_role('button', name=re.compile(r'Review')).click()
-            prop = page.locator('.rc-line-panel')
-            expect(prop).to_contain_text('Staff 01(test)')
-            expect(prop).to_contain_text(draft['name'], timeout=15000)
-            with page.expect_response(lambda r: '/api/commands' in r.url and r.status == 200):
-                prop.get_by_role('button', name='Check', exact=True).click()
-            assert process_one(h.app.state.engine)
-            expect(prop).to_contain_text(re.compile(r'No change|No new|Works with|Ready'), timeout=15000)
-            prop.get_by_label('Use completed checks for approval', exact=True).check()
-            prop.get_by_role('button', name='Approve and activate', exact=True).click()
-            expect(prop).not_to_be_visible(timeout=15000)
-        else:
-            sheet = page.locator('.dock-panel.rule-sheet')
-            expect(sheet).to_contain_text('Proposed changes')
-            expect(sheet).to_contain_text('Staff 01(test)')
-            expect(sheet).to_contain_text('4')
-            expect(sheet).to_contain_text('3')
-            expect(sheet).to_contain_text('Effective')
-            sheet.get_by_role('button', name='Review…', exact=True).click()
-            dlg = page.get_by_role('dialog', name=re.compile(r'^Review '))
-            expect(dlg).to_contain_text(draft['name'])
-            dlg.get_by_role('button', name='Check rota', exact=True).click()
-            expect(dlg).to_contain_text('Waiting to check', timeout=15000)
-            assert process_one(h.app.state.engine)
-            dlg.get_by_role('button', name='Refresh checks', exact=True).click()
-            expect(dlg).to_contain_text('Works with this rule', timeout=15000)
-            dlg.get_by_label('Use completed checks for approval', exact=True).check()
-            dlg.get_by_label('Reason', exact=True).fill('Approved combined rule in classic layout')
-            dlg.get_by_role('button', name='Activate', exact=True).click()
-            expect(dlg).not_to_be_visible(timeout=15000)
+        expect(page).to_have_url(re.compile(r'#rules/duties_per_week'))
+        banner = page.locator('.rc-waiting')
+        expect(banner).to_contain_text('Staff 01(test)')
+        expect(banner).to_contain_text('4')
+        expect(banner).to_contain_text('3')
+        banner.get_by_role('button', name=re.compile(r'Review')).click()
+        prop = page.locator('.rc-line-panel')
+        expect(prop).to_contain_text('Staff 01(test)')
+        expect(prop).to_contain_text(draft['name'], timeout=15000)
+        with page.expect_response(lambda r: '/api/commands' in r.url and r.status == 200):
+            prop.get_by_role('button', name='Check', exact=True).click()
+        assert process_one(h.app.state.engine)
+        expect(prop).to_contain_text(re.compile(r'No change|No new|Works with|Ready'), timeout=15000)
+        prop.get_by_label('Use completed checks for approval', exact=True).check()
+        prop.get_by_role('button', name='Approve and activate', exact=True).click()
+        expect(prop).not_to_be_visible(timeout=15000)
 
         # Reload confirms combined rule approval stands; declined and nonexistent links fail explicitly.
         restart_app(page)
@@ -355,13 +330,7 @@ def test_pending_review_links_in_classic_and_modern_layouts(browser, live_server
     assert not errors, errors
 
 
-def test_classic_rule_sheet_diff_settings_only_and_changed_unit(browser, live_server, h):
-    department = h.get('admin', '/api/me')['department']
-    h.command('admin', 'department.display', {
-        'rule_catalogue': False,
-        'reason': 'Use classic Rules layout to verify ruleSheet settings-only and changed-unit diffs',
-    }, department['id'], department['revision'])
-
+def test_a_waiting_change_says_settings_only_and_changed_unit(browser, live_server, h):
     base_line = api_line(numbers={'target': {'value': 2, 'level': 'medium'}})
     active_rule = approve_policy(h, propose_policy(
         h, 'fair_share', [base_line],
@@ -380,10 +349,8 @@ def test_classic_rule_sheet_diff_settings_only_and_changed_unit(browser, live_se
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
         navigate(page, f"rules?source={settings_only['id']}")
-        sheet = page.locator('.dock-panel.rule-sheet')
-        proposed_sec = sheet.locator('section.rl-sec', has_text='Proposed changes')
+        proposed_sec = page.locator('.rc-waiting')
         expect(proposed_sec).to_be_visible()
-        expect(proposed_sec.locator('table.rc-settings-diff')).to_be_visible()
         expect(proposed_sec).to_contain_text(re.compile(r'month', re.I))
         expect(proposed_sec).to_contain_text(re.compile(r'quarter', re.I))
         expect(proposed_sec).not_to_contain_text('No line changed')
@@ -401,9 +368,8 @@ def test_classic_rule_sheet_diff_settings_only_and_changed_unit(browser, live_se
         )['record']
         restart_app(page)
         navigate(page, f"rules?source={changed_unit['id']}")
-        sheet = page.locator('.dock-panel.rule-sheet')
-        proposed_sec = sheet.locator('section.rl-sec', has_text='Proposed changes')
-        expect(proposed_sec.locator('table.rc-settings-diff')).to_be_visible()
+        proposed_sec = page.locator('.rc-waiting')
+        expect(proposed_sec).to_be_visible()
         expect(proposed_sec).to_contain_text('Duties')
         expect(proposed_sec).to_contain_text('Hours')
         expect(proposed_sec).to_contain_text('→ 2 duties')

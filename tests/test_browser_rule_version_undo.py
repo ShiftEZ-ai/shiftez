@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, navigate, open_rule, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import rule_action
 from .test_rule_version_retire_undo import in_force, versions
-from .rules_support import rule_status
+from .rules_support import retired_rules
 from .test_browser_autoschedule_budget import confirm
 from .test_bulk_inverse_gates import generations
 from .test_bulk import REASON
@@ -90,8 +90,8 @@ def check_restore_undo(browser, request, h, *, rollback=None):
             if r.method == 'POST' and r.url.endswith('/api/commands') else None)
     try:
         navigate(page, 'rules')
-        rule_status(page, 'History')
-        open_rule(page, group['name']).get_by_role('button', name='Restore…', exact=True).click()
+        retired_rules(page).get_by_role('button', name=group['name'], exact=True).click()
+        page.locator('.dock-panel.rule-sheet').get_by_role('button', name='Restore…', exact=True).click()
         confirm(page, 'Restore rule', 'Restore rule', 'Back to the grouped rule')
         toast = page.locator('.toast').filter(has_text='Rule restored.')
         expect(toast).to_contain_text('the 2 versions it replaced are retired again')

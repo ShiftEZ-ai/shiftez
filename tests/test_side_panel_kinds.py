@@ -12,7 +12,7 @@ NOT_PANELS = {'sidebar', 'setup-aside', 'rb-palette'}
 KINDS = {
     # docked item and task panels (dockPanel)
     'person', 'request', 'tag', 'rule', 'rule-line', 'rule-choose', 'session-details', 'session-edit', 'rota-targets', 'fairness-drill',
-    'staffing', 'staff-import', 'staff-onboarding', 'other-department-rules', 'pending-rules', 'rule-exceptions',
+    'staffing', 'staff-import', 'staff-onboarding', 'other-department-rules', 'pending-rules', 'retired-rules', 'rule-exceptions',
     'calendar-protection', 'simplify-rules', 'feedback', 'rotation', 'trainee', 'date-set-dates', 'bulk-change',
     'timeline-item', 'report-duties', 'fix-list', 'close-away', 'draft-config',
     # lists and drill-downs moved out of modal dialogs (C26)
@@ -63,7 +63,6 @@ DIALOGS = {
     ('app.ts', "'Calendar subscripti"),  # the subscription panel's small form (one button, its link), as on Exports
     ('app.ts', 'actionLabel(c),c.sen'),
     ('app.ts', "'What this rule chan"),
-    ('app.ts', "'Group similar rules"),  # a governed proposal form (LEAD-UIUX, C26)
     ('app.ts', "'Which rule applies?"),  # a list: waits for wave-1 audit-words (C26)
     ('app.ts', "'Import source evide"),
     ('app.ts', "(result.kind==='vali"),

@@ -10,7 +10,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .governance_support import developer
-from .test_browser import browser, live_server, sign_in, navigate, open_rule  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_rule, outside_rule, add_older_rule, review_rule  # noqa: F401
 from .test_rule_templates import propose, activate
 
 pytestmark = pytest.mark.browser
@@ -91,18 +91,14 @@ def test_unsaved_settings_ask_once_before_leaving(browser, live_server, h):
         context.close()
 
 
-def test_rule_rows_are_compact_and_attention_is_not_repeated_in_a_banner(browser, live_server, h):
+def test_an_older_rule_without_lines_says_so_only_to_those_who_can_add_one(browser, live_server, h):
     activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties'))
-    propose(h, {'kind': 'max_consecutive_days', 'maximum': 6}, name='Days in a row')  # waiting: needs attention
+    propose(h, {'kind': 'max_consecutive_days', 'maximum': 6}, name='Days in a row')
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        item = page.locator('.rule-item').filter(has_text='Rest between duties')
-        expect(item.locator('.rl-text')).to_contain_text('Rest between duties')
-        expect(item.locator('.rl-mark')).to_have_text('Mandatory')  # one mark beside the sentence
-        expect(page.locator('.rule-banner')).to_have_count(0)  # Saved views, the section badge and the footer say it
-        expect(page.locator('.rule-toolbar button.dt-saved')).to_have_attribute('aria-label', re.compile(r', 1 needs attention$'))
-        expect(page.locator('.app-footer')).to_contain_text('1 needs attention')
+        expect(outside_rule(page, 'Rest between duties')).to_contain_text('11 hours')
+        expect(page.get_by_role('button', name='Waiting for approval 1', exact=True)).to_be_visible()  # said once, by its tab
         lines = open_rule(page, 'Rest between duties').locator('.rl-sec').filter(has_text='Lines for specific people or programmes')
         expect(lines).to_be_visible()
         expect(lines.get_by_role('button', name='New line')).to_be_visible()
@@ -184,9 +180,7 @@ def test_menus_open_inside_dialogs_and_a_lookup_dialog_closes_without_asking(bro
     activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties'))
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog', name='Add rule')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Quota or commitment', exact=True).check()
         form.get_by_role('button', name='Add column').click()
         menu = page.get_by_role('menu', name='Add column')
@@ -198,6 +192,7 @@ def test_menus_open_inside_dialogs_and_a_lookup_dialog_closes_without_asking(bro
         form.get_by_role('button', name='Close dialog').click()
         form.get_by_role('button', name='Discard changes').click()  # a rule type was chosen: the form asks first
         expect(form).to_have_count(0)
+        navigate(page, 'rules')
         page.get_by_role('button', name='Which rule applies?').click()
         lookup = page.get_by_role('dialog', name='Which rule applies?')
         lookup.get_by_label('Person', exact=True).select_option(h.seed['people'][0])
@@ -211,12 +206,10 @@ def test_menus_open_inside_dialogs_and_a_lookup_dialog_closes_without_asking(bro
 
 
 def test_activation_review_shows_the_rule_and_offers_no_checks_without_rotas(browser, live_server, h):
-    propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties')
+    rule = propose(h, {'kind': 'min_rest', 'hours': 11}, name='Rest between duties')
     context, page = sign_in(browser, live_server, 'approver')
     try:
-        navigate(page, 'rules')
-        page.locator('.rule-item').filter(has_text='Rest between duties').get_by_role('button', name='Review', exact=True).click()
-        review = page.get_by_role('dialog', name=re.compile('^Review Rest between duties'))
+        review = review_rule(page, rule['id'])
         expect(review.locator('.rule-review-summary')).to_contain_text('11 hours')
         expect(review).to_contain_text('No rota being planned overlaps these dates.')
         expect(review.get_by_role('button', name='Check all affected rotas')).to_have_count(0)

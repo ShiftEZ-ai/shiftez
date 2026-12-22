@@ -9,7 +9,7 @@ from datetime import date, timedelta
 import pytest
 from playwright.sync_api import expect
 from apps.worker.main import process_one
-from .test_browser import wait_run_created, browser, live_server, sign_in, navigate, save_dialog, condition, open_scheduling, decide, open_config, planner_tool, open_rota, press_escape  # noqa: F401
+from .test_browser import wait_run_created, browser, live_server, sign_in, navigate, save_dialog, condition, open_scheduling, decide, open_config, planner_tool, open_rota, press_escape, add_older_rule, waiting_rule, review_rule  # noqa: F401
 from .test_browser_cp_sat import _joins, _check_after_apply, cp_server  # noqa: F401
 from .rules_support import rule_action, rule_row
 
@@ -58,8 +58,7 @@ def expand(row):
 
 
 def propose(page, kind, title, fill):
-    page.get_by_role('button', name='Add rule', exact=True).click()
-    form = page.get_by_role('dialog')
+    form = add_older_rule(page)
     form.get_by_role('radio', name=kind, exact=True).check()
     form.get_by_label('Rule title', exact=True).fill(title)
     form.get_by_label('Source or departmental decision', exact=True).fill('Journey browser test')
@@ -131,18 +130,16 @@ def test_v08_journey_across_roles(browser, cp_server, h):
         assert lines['match'] == 'any' and {c['field'] for c in lines['conditions']} == {
             'category_ids', 'capability_ids', 'programme_ids', 'rotation_type_ids', 'cohort_ids', 'tags', 'person_ids',
             'service_ids', 'location_ids', 'assignment_type_ids'}
-        expect(page.locator('.rule-item').filter(has_text='Journey weekly duty cap')).to_contain_text('Rank is Demo practitioners or Skill is')
+        navigate(page, 'rules')
+        expect(waiting_rule(page, rules['Journey weekly duty cap']['id'])).to_contain_text('Rank is Demo practitioners or Skill is')
         approver = open_as('approver')
-        navigate(approver, 'rules')
-        for left in (2, 1):
-            # Wait for the list to show what is left: a row from before the last activation has a stale revision.
-            expect(approver.locator('.rule-item').get_by_role('button', name='Review', exact=True)).to_have_count(left)
-            approver.locator('.rule-item').get_by_role('button', name='Review', exact=True).first.click()
-            form = approver.get_by_role('dialog')
+        for name in ('Journey weekly duty cap', 'Journey fair duties'):
+            form = review_rule(approver, rules[name]['id'])
             form.get_by_label('Reason', exact=True).fill('Journey review')
             expect(form.get_by_role('status').filter(has_text='No rota being planned overlaps')).to_be_visible()  # loaded: nothing to check yet
             save_dialog(form, 'Activate')
-        expect(approver.locator('.rule-item').get_by_role('button', name='Review', exact=True)).to_have_count(0)
+        navigate(approver, 'rules')
+        expect(approver.get_by_role('button', name=re.compile(r'^Waiting for approval [1-9]'))).to_have_count(0)
 
         # 3. Staff (on a phone): two wishes use the whole budget set in step 1.
         staff = open_as('staff', PHONE)

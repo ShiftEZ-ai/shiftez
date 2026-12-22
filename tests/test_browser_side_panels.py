@@ -184,43 +184,6 @@ def test_position_follows_the_list_when_it_is_drawn_again(browser, live_server, 
         context.close()
 
 
-def test_rule_arrows_reach_rules_behind_show_more_and_follow_a_redraw(browser, live_server, h):
-    from datetime import date
-    from apps.api.db import transaction
-    from apps.api import models as m
-    ids = h.seed['identities']
-    with transaction(h.app.state.engine, write=True) as db:
-        db.add_all([m.Policy(department_id=h.seed['department_id'], name=f'Scale rest {i:04}', kind='min_rest', status='active',
-                             definition={'schema_version': 1, 'rule': {'kind': 'min_rest', 'hours': 11}, 'scope': {}, 'severity': 'mandatory', 'exception_allowed': False},
-                             owner='Synthetic owner', source='Synthetic fixture', starts_on=date(2026, 1, 1), created_by=ids['coordinator'], approved_by=ids['approver'])
-                    for i in range(53)])
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'rules')
-        limits = page.locator('section.rule-group').filter(has=page.locator('.rule-group-name', has_text='Limits & rest'))
-        expect(limits.locator('.rule-item')).to_have_count(50)
-        more = limits.get_by_role('button', name=re.compile(r'^Show \d+ more$'))
-        expect(more).to_be_visible()
-        # The last rule drawn in the group: ↓ draws the rest of the group and opens the next rule.
-        limits.locator('.rule-item').nth(49).locator('.rl-text').click()
-        panel = page.locator('.dock-panel.rule-sheet')
-        expect(panel.locator('.side-pos')).to_be_visible()
-        noun, index, total = side_pos(panel)
-        assert noun == 'Rule' and total > index
-        panel.get_by_role('button', name='Next rule', exact=True).click()
-        expect(panel.locator('.side-pos')).to_have_text(f'Rule {index + 1} of {total}')
-        expect(more).to_have_count(0)
-        expect(limits.locator('.rule-item').nth(50)).to_have_class(re.compile('is-explained'))
-        expect(panel.get_by_role('button', name='Next rule', exact=True)).to_be_focused()
-        # A rule added elsewhere: the list is drawn again and the open rule's place and count follow it.
-        h.policy({'kind': 'min_rest', 'hours': 12})
-        page.evaluate("dispatchEvent(new Event('online'))")
-        expect(page.locator('.dock-panel.rule-sheet .side-pos')).to_have_text(re.compile(rf'^Rule \d+ of {total + 1}$'))
-        expect(page.locator('.rule-item.is-explained')).to_have_count(1)
-    finally:
-        context.close()
-
-
 @pytest.mark.parametrize('viewport,scheme', [(None, 'light'), (PHONE, 'dark')], ids=['desktop-light', 'phone-dark'])
 def test_task_forms_dock_like_item_panels(browser, live_server, h, viewport, scheme):
     """The session editor and the rota's rules & targets are docked panels too (not modal side sheets)."""

@@ -1,4 +1,4 @@
-/* How the Rules page reads one rule: its numbers (minimum, maximum, target) as a pill, a range bar and cards; who and
+/* How the Rules page reads one rule: its numbers (minimum, maximum, target) as a range bar and cards; who and
  * when in one sentence; its exceptions (lines for a person or a programme); and how it fares in the current draft.
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
 import {probeValidity,formatDay,el,icon,plural,pluralWord,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar} from './dom.js';
@@ -43,8 +43,6 @@ export function ruleLimits(rule:Row):Limits|null{
   const [field,unit,stricter]=n,v=num(rule[field]);
   return {min:stricter==='higher'?v:null,max:stricter==='lower'?v:null,target:null,unit:unit||''};
 }
-// One of a unit: duties → duty, weekends → weekend, session units → session unit.
-const shortUnit=(unit:string,n=2)=>/hours$/.test(unit)?'h':unit==='minutes'?'min':unit==='people'?'':n===1?unit.replace(/ies$/,'y').replace(/([^y])s$/,'$1'):unit;
 type Span=[number,number];
 /** Each number's lowest and highest across a rule and its lines (null: none sets it). */
 function spans(ls:Limits[]):{min:Span|null;max:Span|null;target:Span|null}{
@@ -143,18 +141,6 @@ export function copyNumbers(rule:Row,severity:string):HTMLElement{
   const l=ruleLimits(rule),level=severity==='mandatory'?'mandatory':'advisory',p=(v:number|null|undefined)=>v==null?null:{text:String(v),level};
   return numbersEl(l?rangeParts(p(l.min),p(l.max),p(l.target)):[]);
 }
-/** The list's numbers across a rule and its lines, the unit last: "≥ 2", "≤ 6 days", "≥ 11 h", "≤ 1–2" (lines differ),
- *  "No people", "No duties", "2 – 6 → 4 duties" (a range and a target), "≥ 2 → 3" (a minimum and a target), "→ 3". */
-export function limitPill(ls:Limits[]):string{
-  if(!ls.length)return '';
-  const {min,max,target}=spans(ls),p=(s:Span|null)=>s&&{text:spanText(s)};
-  if(max&&max[0]===0&&max[1]===0&&(!min||min[1]===0)&&(!target||target[1]===0))
-    return ls[0].unit?`No ${ls[0].unit}`:ZERO_MAX_LABEL;
-  // The unit agrees with the largest number shown: "≤ 1 weekend", "≤ 1–2 weekends".
-  const top=Math.max(...[min,max,target].filter((x):x is Span=>!!x).map(x=>x[1])),u=shortUnit(ls[0].unit,top);
-  const text=rangeParts(p(min),p(max),p(target)).map(x=>x.text).join('');
-  return text&&u?`${text} ${u}`:text;
-}
 /** A count over a window: "per day", "per week", "in any 7 days" (a one-day window: "per day"). */
 const windowWords=(rule:Row)=>rule.window==='rolling'?(Number(rule.window_days)===1?'per day':`in any ${rule.window_days} days`):rule.window==='day'?'per day':'per week';
 /** A quota's period: "each week", "each month", "every 14 days", "in any 7 days", "each day", "over the whole period". */
@@ -215,15 +201,6 @@ function simpleScope(scope:Row):Map<string,string[]>|null{
   return out;
 }
 const names=(name:Name,field:string,ids:string[])=>ids.map(v=>kindOf(field)?name(kindOf(field),v):v);
-/** Who a rule is about, short: "Residents, Rotators +2", "Everyone"; complex conditions read in full. `shown`: how many
- *  names before "+N" (Infinity: all of them). */
-export function whoShort(scope:Row,name:Name,shown=2):string{
-  const parts=simpleScope(scope);
-  if(!parts){const tree=scopeAsConditions(scope||{});
-    return conditionsText({match:tree!.match,conditions:tree!.conditions.filter(c=>'conditions' in c||PERSON(c.field))},(f,v)=>kindOf(f)?name(kindOf(f),v):v)||'Everyone';}
-  const all=[...parts].filter(([f])=>PERSON(f)).flatMap(([f,ids])=>names(name,f,ids));
-  return !all.length?'Everyone':all.length>shown?`${all.slice(0,shown).join(', ')} +${all.length-shown}`:all.join(', ');
-}
 /** Up to two names joined ("A & B"), more as "A, B +3". */
 const few=(xs:string[])=>xs.length>2?`${xs.slice(0,2).join(', ')} +${xs.length-2}`:xs.join(' & ');
 /** Who and where a rule's scope names, for its sentence: a single rank as a noun ("consultants", "1 consultant"), else
@@ -256,8 +233,6 @@ export const lineSessions=(l:Record<string,any>,name:Name)=>[...(l.service_ids||
   ||[l.person_id?name('people',l.person_id):'',l.programme_id?name('programmes',l.programme_id):''].filter(Boolean).join(' · ')||'Any session';
 /** An allocation order's lines, first to last. */
 export const orderedLines=(definition:Row):Row[]=>[...(definition.per_person||[])].sort((a,b)=>Number(b.amount??0)-Number(a.amount??0));
-/** The kinds whose sentence names where they apply (duty types, clinics, locations). */
-const WHERE_IN_SENTENCE=['minimum_cover','maximum_participants','restriction','allocation_overtime'];
 /** One short plain sentence for what a rule asks (the Rules row, the sheet's title, the schedule's rule panel, history):
  *  its numbers, who (a rank by name, else "people") and where (duty types, clinics). Numbers may be ranges ("1–2")
  *  when lines differ. How it counts in detail is in ruleDetails. `definition` gives the scope and the lines. */
@@ -345,15 +320,6 @@ export function ruleDetails(rule:Row,zone:string):string[]{
     shift_succession:[rule.mode==='forward'?'Avoids an earlier duty the day after a later one.':''],
     allocation_preference:['Safety and eligibility rules still apply.'],allocation_overtime:['All limits and clinical checks still apply.'],
   } as Record<string,string[]>)[rule.kind]?.filter(Boolean)||[];
-}
-/** Which sessions, short: "Physical UCC, Virtual UCC, together · Day shift · Sun–Thu · 08:00–16:00". */
-export function whereShort(scope:Row,rule:Row,name:Name):string{
-  // The rule's sentence already names its clinics and duty types: not again.
-  const parts=WHERE_IN_SENTENCE.includes(rule.kind)?new Map():simpleScope(scope)||new Map(),list=(f:string)=>names(name,f,parts.get(f)||[]).join(', ');
-  const days=scope?.weekdays&&scope.weekdays.length<7?daysWords(scope.weekdays,true):'';
-  const hours=(scope?.start_time||'00:00')!=='00:00'||(scope?.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'';
-  const clinics=list('service_ids');
-  return [clinics&&rule.aggregation==='service_group'?clinics+', together':clinics,list('location_ids'),list('assignment_type_ids'),days,hours].filter(Boolean).join(' · ');
 }
 /** Who and when in one sentence, the named things in bold. */
 export function whoWhen(scope:Row,rule:Row,name:Name,listedOnly=false):HTMLElement{

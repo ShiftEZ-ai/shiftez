@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, open_config, save_dialog, pick_view, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_config, save_dialog, pick_view, wait_held, add_older_rule  # noqa: F401
 from .test_browser import whole_list
 
 pytestmark = pytest.mark.browser
@@ -216,9 +216,7 @@ def test_planner_chip_marks_a_wish_it_goes_against(browser, live_server, h):
 def test_rule_form_offers_work_pattern_rules(browser, live_server, h, card, fill, expected):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name=card, exact=True).check()
         expect(form.get_by_label('Classification', exact=True)).to_be_disabled()
         expect(form.get_by_label('Classification', exact=True)).to_have_value('advisory')
@@ -236,9 +234,7 @@ def test_rule_form_shift_order_and_together_apart(browser, live_server, h):
     late = h.configure('assignment_types', {'name': 'Late', 'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 1}]}})['record']
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Shift order', exact=True).check()
         form.get_by_label('Earliest duty', exact=True).select_option(h.seed['type'])
         form.get_by_label('Next duty', exact=True).first.select_option(late['id'])
@@ -247,8 +243,7 @@ def test_rule_form_shift_order_and_together_apart(browser, live_server, h):
         expect(page.get_by_text('Rule proposed', exact=False).last).to_be_visible()
         rule = next(p for p in h.get('coordinator', '/api/catalogues')['policies'] if p['definition']['rule']['kind'] == 'shift_succession')
         assert rule['definition']['rule']['type_order'] == [h.seed['type'], late['id']]
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Together or apart', exact=True).check()
         expect(form.get_by_text('the people named are never told', exact=False)).to_be_visible()
         people = form.locator('fieldset').filter(has_text='People (2 to 10)')

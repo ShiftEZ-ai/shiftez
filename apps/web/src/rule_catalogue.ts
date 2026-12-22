@@ -1,4 +1,4 @@
-/** The Rules page as the rule catalogue (behind display_settings.rule_catalogue):
+/** The Rules page, as the rule catalogue:
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
@@ -21,17 +21,18 @@ import {dutyDated,RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,conditio
 import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
 import {highlightRule} from './planner_rules.js';
 import {tagRef,membersOf} from './tags.js';
-import {ruleConditionFields,safetyRule,catalogueEntryOf,MODE_LABELS,type Context} from './forms.js';
+import {ruleConditionFields,safetyRule,catalogueEntryOf,ruleTopic,MODE_LABELS,type Context} from './forms.js';
 import {rulesDatabase,ruleTreeViews} from './rules_tree.js';
+import {ruleIcon} from './rule_glance.js';
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
-import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,RULE_KIND_DEFAULTS,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
+import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,RULE_KIND_DEFAULTS,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleInForce,RULE_KINDS} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {goalMeasure,METRIC_WORDS} from './balance_goal.js';
-import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,opens,refocusItem,type IconName} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {moreWords,overflowMore,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9); the one Self-approved mark
@@ -46,6 +47,7 @@ export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|nu
   /** Line id → how specific its who is (the server's rule_lines.tier). */line_specificity?:Record<string,number>;
   /** Team leads with no version yet: duty types still setting their own lead, to convert first (the server's plan). */legacy_leads?:number;
   /** Winning line id → the broader line and the numbers it replaces (rule_lines.outranking_by_number). */line_replaces?:Record<string,RuleLineReplacement[]>;
+  /** Rules in force this entry's own row does not show. */also_in_force?:RuleInForce[];
   /** Line id → whether it is in force on the catalogue's day, its rule's own dates included (rule_lines.line_validity). */line_validity?:Record<string,RuleLineValidity>;
   /** Line id → number → the strengths it applies at on the catalogue's day (absent on a captured source). */applied_strengths?:Applied};
 /** The server's applied strengths: line id → number → its levels where the line matches (one: that level; several:
@@ -62,6 +64,7 @@ export type Issue={id:string;kind:string;rule_id:string;catalogue_id:string;line
 type RulesSourceOption={workspace_id:string|null;label:string;captured_at:string|null;changed:number|null};
 export type Catalogue={families:{id:string;name:string}[];entries:Entry[];day:string;attention:Issue[];catalogue_version?:number;
   source_options?:RulesSourceOption[];source?:CapturedRulesSource;captured_other_rules?:Row[];
+  /** Rules in force no entry stands for. */not_on_catalogue?:RuleInForce[];
   /** Lines no session can meet together or ever match: a warning (rule_warnings.ts). */impossible?:Impossible[];
   /** Unique rules and lines with an unacknowledged issue (rule_catalogue.attention_counts), hidden lines included. */attention_counts?:RuleAttentionCounts};
 /** A line with the rule it belongs to (the rule page). */
@@ -72,7 +75,10 @@ export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;nav
    *  it uses. */whichRule?:(personId?:string,entries?:readonly Entry[])=>void;
   /** Existing dated exception requests and their independent approval. */exceptions?:()=>void;
   staffing?:()=>void;
-  /** Shared full rule detail, including source and history. */openRule?:(rule:Row)=>void;
+  /** Shared full rule detail, including source and history (`sheet`: here, never on a catalogue rule's page). */openRule?:(rule:Row,sheet?:boolean)=>void;
+  /** Retired and declined rules, read once per visit. */retired?:()=>Promise<Row[]>;
+  /** An overtime offer in force that is switched off because a limit it needs no longer is, and how to switch it back on. */
+  overtimeOff?:{of:(rule:Row)=>string[];fix?:(rules:Row[])=>void};
   /** Resolve a policy UUID or scheduling-fact UUID to its canonical rule/line or person-fact destination. */
   resolveSource?:(id:string,opts?:{lineId?:string;personId?:string})=>Promise<boolean>;
   /** One row of a rule: a catalogue rule's line, or an older rule's person row. */openLine?:(ruleId:string,at:{lineId?:string;personId?:string})=>void;
@@ -595,9 +601,14 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   learnLive(data);
   const entry=o.parts[0]&&data.entries.find(e=>e.id===o.parts[0]);
   if(entry){rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}
+  let openAfter:Row|null=null;
   if(o.parts[0]){
     if(o.resolveSource&&await o.resolveSource(o.parts[0],{lineId:o.parts[1]}))return;
-    target.append(note('This rule is not available. Choose one from Rules.','warning'));return;
+    // A rule in force the catalogue has no page for opens its details over the list, never "not available".
+    const kept=outsideRules(ctx,data).find(x=>x.policy?.definition.rule.id===o.parts[0]);
+    if(kept?.policy&&o.openRule){openAfter=kept.policy;o.parts.length=0;writeAddress('#rules');}
+    else{
+    target.append(note('This rule is not available. Choose one from Rules.','warning'));return;}
   }
   // The Rules list by question A–F reads the server's department projection. If that read fails the page still lists
   // and edits the rules, grouped by family, under the shared failure note with Retry.
@@ -666,6 +677,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     target.querySelector(':scope>.rt')?.before(n);
   };
   await draw();
+  if(openAfter)o.openRule?.(openAfter,true);
 }
 /** Whose line counts, in words (contextual help, never a key entry: it is a rule of reading, not a mark). */
 export const whoWins=(e:Pick<RuleCatalogueEntry,'safety'|'mixed_safety'>)=>e.safety&&!e.mixed_safety?'Every line that matches applies; the strictest one counts.'
@@ -3651,29 +3663,53 @@ export function moreActions(label:string,items:Child[],pending=0):HTMLElement{
   if(pending)more.append(el('span',{class:'nav-count','aria-hidden':'true'},String(pending)));
   return el('span',{class:'rc-more'},more,held);
 }
-/** Rules in force that are not in the catalogue yet: they keep applying as they are (read-only here). */
-export const keptRules=(ctx:Context)=>(ctx.catalogues.policies||[]).filter(p=>p.status==='active'&&p.kind!=='catalogue'&&!p.definition?.workspace_id);
-/** Proposals for an older rule kind (not in the catalogue): one list for the ⋯ menu's count and Waiting for approval. */
-export const olderPending=(ctx:Context)=>(ctx.catalogues.policies||[]).filter(p=>p.status==='proposed'&&p.kind!=='catalogue');
+/** A rule in force the list has no row for: the stored rule where this page holds it, else what the server says of it. */
+export type Outside={id:string;name:string;kind:string;policy?:Row;info?:RuleInForce};
+const entryRow=(p:Row,entries:readonly Entry[])=>p.kind==='catalogue'&&!p.definition?.workspace_id?entries.find(e=>e.id===p.definition?.rule?.id):undefined;
+/** Every rule in force the list has no row for, whatever it is: an older kind, one rota's own, or a catalogue rule this
+ *  department's catalogue does not list. The server's own answer (what the checker resolves) and the stored rules are
+ *  both read, so a rule only one of them names is still shown. */
+export function outsideRules(ctx:Context,data:Pick<Catalogue,'entries'|'not_on_catalogue'>):Outside[]{
+  const listed=new Set(data.entries.flatMap(e=>e.rule?[String(e.rule.id)]:[])),out=new Map<string,Outside>();
+  for(const p of ctx.catalogues.policies||[])if(p.status==='active'&&!listed.has(p.id)&&!entryRow(p,data.entries)?.rule)
+    out.set(p.id,{id:p.id,name:labelOf(p),kind:p.kind,...(p.definition?.rule?{policy:p}:{})});
+  for(const r of [...data.not_on_catalogue||[],...data.entries.flatMap(e=>e.also_in_force||[])])if(!listed.has(r.id)){
+    const policy=out.get(r.id)?.policy||(ctx.catalogues.policies||[]).find(p=>p.id===r.id&&p.definition?.rule);
+    out.set(r.id,{id:r.id,name:r.name,kind:r.kind,info:r,...(policy?{policy}:{})});}
+  return [...out.values()];
+}
+/** Proposals the list has no row for (an older kind, one rota's own, a second one for a rule): one list for the ⋯ menu's
+ *  count and Waiting for approval. */
+export const olderPending=(ctx:Context,entries:readonly Entry[])=>(ctx.catalogues.policies||[]).filter(p=>{
+  if(p.status!=='proposed')return false;
+  const e=entryRow(p,entries);return !e||!!e.proposed&&e.proposed.id!==p.id;});
+/** What kind of rule this is, in words, with its topic's icon. */
+export function outsideKind(x:Pick<Outside,'kind'|'policy'>):{key:string;name:string;icon:IconName}{
+  const rule=x.policy?.definition.rule||{kind:x.kind},entry=catalogueEntryOf(rule);
+  return entry?{key:'catalogue:'+entry.id,name:entry.name,icon:ruleIcon(entry.id)}
+    :{key:rule.kind,name:RULE_KINDS.find(k=>k[0]===rule.kind)?.[1]||'Other rule',icon:ruleTopic(rule).icon};
+}
+/** Retire several of them with one reason and one Undo, as each one's own Retire does. */
+export const retireOutside=(ctx:Context,list:Row[],refresh:()=>Promise<void>):(()=>void)|null=>list.length>1&&grants(ctx.me.roles,'policy.retire')?()=>confirmAction(`Retire ${plural(list.length,'rule')}`,
+  `${list.some(safetyRetirement)?SAFETY_RETIREMENT_NOTICE+' ':''}They stop applying to rotas being planned. Published rotas keep the rules they were approved under.`,
+  async reason=>{await runBulk({collection:'policies',noun:['rule','rules'],destructive:true,verb:'Retire',message:n=>`${plural(n,'rule')} retired.`,onDone:refresh,
+    body:{item_kind:'policy.retire',items:list.map(p=>({target_id:p.id,expected_revision:p.revision})),reason}});},'Retire rules'):null;
 const recordName=(ctx:Context)=>(kind:string,id:string)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id));
 /** What an older rule does, in words (its Effect in Other pending rules). */
-export const olderEffect=(ctx:Context,p:Row)=>ruleSentence(p.definition.rule,p.definition,recordName(ctx));
+export const olderEffect=(ctx:Context,p:Row)=>catalogueSays(ctx,p)||ruleSentence(p.definition.rule,p.definition,recordName(ctx));
 /** May check an older-kind proposal against current rotas (its Review). */
 export const mayReviewOlder=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
 /** An older-kind proposal's decision panel (check, Activate, Decline): Activate for another approver, or the proposer
  *  under a self-approval permission (mayDecide). */
 export const reviewOlder=(ctx:Context,p:Row,refresh:()=>Promise<void>)=>ruleReview(p,mayReviewOlder(ctx),ctx.permits(CAPABILITY.APPROVER)&&mayDecide(ctx.me,'rule.activate',p.created_by===ctx.me.identity_id),
   refresh,recordName(ctx),ctx.me.organisation.timezone,false,[],labelOf(p),'',ctx);
-function otherDepartmentRules(rows:Row[],effect:(rule:Row)=>string,levels:(rule:Row)=>(string|null)[],open?:(rule:Row)=>void,
-    effectCell:(rule:Row)=>Child=effect){
+function otherDepartmentRules(rows:Row[],effect:(rule:Row)=>string,levels:(rule:Row)=>(string|null)[],effectCell:(rule:Row)=>Child){
   if(!rows.length)return null;
   return compact(button(`Other department rules (${rows.length})`,()=>dockPanel({key:'other-department-rules',title:'Other department rules',width:640,
-    build:({body})=>body.append(...(open?[el('p',{class:'muted'},'These approved department rules also apply during their valid dates.')]:[]),
-      dataTable<Row>({id:'other-department-rules',noun:['rule','rules'],rows,rowId:p=>p.id,pageSize:25,
-        searchLabel:'Search other department rules',searchPlaceholder:'Name or effect',onOpen:open,
+    build:({body})=>body.append(dataTable<Row>({id:'other-department-rules',noun:['rule','rules'],rows,rowId:p=>p.id,pageSize:25,
+        searchLabel:'Search other department rules',searchPlaceholder:'Name or effect',
         defaults:{wrap:['name','effect']},
-        columns:[{key:'name',label:'Rule',text:labelOf,cell:p=>open?button(labelOf(p),()=>open(p),'link-button'):
-          p.definition.rule.on===false?el('span',{},labelOf(p),' ',badge('Off','neutral')):labelOf(p)},
+        columns:[{key:'name',label:'Rule',text:labelOf,cell:p=>p.definition.rule.on===false?el('span',{},labelOf(p),' ',badge('Off','neutral')):labelOf(p)},
           {key:'effect',label:'Effect',text:effect,cell:effectCell},
           {key:'level',label:'Level',text:p=>levels(p).map(levelWords).join(', '),
             cell:p=>el('span',{},...levels(p).map(level=>levelBadge(level,p.severity_reason)))},
@@ -3705,30 +3741,25 @@ export function capturedRulesContext(ctx:Context,data:Catalogue){
       validText({starts_on:l.starts_on,ends_on:l.ends_on}),
     ].filter(Boolean).join(' · '));
   };
-  return otherDepartmentRules(data.captured_other_rules||[],effect,levels,undefined,p=>{
+  return otherDepartmentRules(data.captured_other_rules||[],effect,levels,p=>{
     const rows=lines(p),summary=effect(p);
     return rows.length?el('details',{},el('summary',{},summary||plural(rows.length,'line')),el('ol',{},...rows.map(text=>el('li',{},text)))):summary;
   });
 }
-/** Pending proposals stay actionable; additional approved rules stay in their on-demand context. */
-export function otherRulesContext(ctx:Context,kept:Row[],o:Options,refresh:()=>Promise<void>):HTMLElement|null{
-  const pending=olderPending(ctx);
-  if(!kept.length&&!pending.length)return null;
-  const name=recordName(ctx);
-  // A labelled button, not a second "?" beside the page's own: these rules apply too (an old department's are all here).
-  const context=otherDepartmentRules(kept,p=>ruleSentence(p.definition.rule,p.definition,name),
-    p=>[p.effective_severity??p.definition.severity],o.openRule);
-  if(!pending.length)return context;
+/** ⋯ › Other pending rules: each waiting rule without a row, with its decision. */
+export function otherPendingRules(ctx:Context,entries:readonly Entry[],o:Options,refresh:()=>Promise<void>):HTMLElement|null{
+  const pending=olderPending(ctx,entries);
+  if(!pending.length)return null;
   const canCheck=mayReviewOlder(ctx),canDecide=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN);
   const changed=async()=>{closeDock();await refresh();};
   // Folds to its icon beside a side panel, like the other header buttons.
   const waiting=compact(button(`Other pending rules (${pending.length})`,()=>dockPanel({key:'pending-rules',title:'Other pending rules',width:640,
     build:({body})=>body.append(dataTable<Row>({id:'pending-rules',noun:['rule','rules'],rows:pending,rowId:p=>p.id,pageSize:25,
-      searchLabel:'Search pending rules',searchPlaceholder:'Name or effect',onOpen:p=>o.openRule?.(p),
+      searchLabel:'Search pending rules',searchPlaceholder:'Name or effect',onOpen:p=>o.openRule?.(p,true),
       // A 640 px panel: the decisions are in each row's ⋯ (no Actions column cut off the edge) and long text wraps.
       defaults:{wrap:['name','effect']},
-      columns:[{key:'name',label:'Rule',text:labelOf,cell:p=>button(labelOf(p),()=>o.openRule?.(p),'link-button')},
-        {key:'effect',label:'Effect',text:p=>ruleSentence(p.definition.rule,p.definition,name),cell:p=>ruleSentence(p.definition.rule,p.definition,name)}],
+      columns:[{key:'name',label:'Rule',text:labelOf,cell:p=>button(labelOf(p),()=>o.openRule?.(p,true),'link-button')},
+        {key:'effect',label:'Effect',text:p=>olderEffect(ctx,p),cell:p=>olderEffect(ctx,p)}],
       rowActions:p=>{const mine=p.created_by===ctx.me.identity_id;return [
         ...(canCheck?[{label:'Review',icon:'shield' as const,run:()=>reviewOlder(ctx,p,changed)}]:[]),
         // Withdrawing your own proposal requires a recorded reason; Undo puts it back waiting.
@@ -3737,8 +3768,24 @@ export function otherRulesContext(ctx:Context,kept:Row[],o:Options,refresh:()=>P
       // Many proposals (a Simplify blocker lists each): decline those others proposed together, with one reason and one Undo.
       bulk:canDecide?ids=>{const others=pending.filter(p=>ids.includes(p.id)&&p.created_by!==ctx.me.identity_id);if(!others.length)return [];
         return [{label:`Decline ${others.length}`,icon:'close',danger:true,run:(_:string[],done:()=>void)=>confirmAction(`Decline ${plural(others.length,'proposal')}`,'They are kept in History.',
-          // One bulk change (one command, one Undo), as the legacy Rules page declines several.
+          // One bulk change (one command, one Undo).
           async reason=>{await runBulk({collection:'policies',noun:['proposal','proposals'],destructive:true,verb:'Decline',message:n=>`${plural(n,'proposal')} declined.`,onDone:async()=>{done();await changed();},
             body:{item_kind:'policy.decline',items:others.map(p=>({target_id:p.id,expected_revision:p.revision})),reason}});},'Decline')}];}:undefined}).root)}),'secondary'),'clock');
-  return el('span',{},context,waiting);
+  return waiting;
+}
+/** ⋯ › Retired older rules: retired and declined rules that have no page of their own, read when asked for; each opens
+ *  its details, with its history and Restore. */
+export function retiredRules(ctx:Context,entries:readonly Entry[],o:Options):HTMLElement|null{
+  if(!o.retired)return null;
+  return compact(button('Retired older rules',()=>dockPanel({key:'retired-rules',title:'Retired older rules',width:640,build:({body})=>{
+    const draw=()=>{body.replaceChildren(skeleton('table','Loading history…'));
+      void o.retired!().then(all=>{if(!body.isConnected)return;const rows=all.filter(p=>p.definition?.rule&&!entryRow(p,entries));
+        body.replaceChildren(rows.length?dataTable<Row>({id:'retired-rules',noun:['rule','rules'],rows,rowId:p=>p.id,pageSize:25,
+          searchLabel:'Search retired rules',searchPlaceholder:'Name or effect',onOpen:p=>o.openRule?.(p,true),defaults:{wrap:['name','effect']},
+          columns:[{key:'name',label:'Rule',text:labelOf,cell:p=>button(labelOf(p),()=>o.openRule?.(p,true),'link-button')},
+            {key:'effect',label:'Effect',text:p=>olderEffect(ctx,p),cell:p=>olderEffect(ctx,p)},
+            {key:'status',label:'Status',text:p=>p.approved_by?'Retired':'Declined',cell:p=>badge(p.approved_by?'Retired':'Declined','neutral')}]}).root
+          :empty('No retired older rules','A catalogue rule keeps its own History on its page.',null,'history'));},
+        err=>{if(body.isConnected&&!sessionChanged(err))body.replaceChildren(readFailed('the retired rules',err,draw));});};
+    draw();}}),'secondary'),'history');
 }

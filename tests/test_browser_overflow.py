@@ -151,7 +151,7 @@ OPENED = '.dock-panel, [role=dialog]:visible'
 def open_first_row(page, guard, state):
     """The first item of the list on screen opens (a person, request, tag or rule in its side panel; a record in its
     form): checked with each of its tabs, then closed."""
-    row = page.locator('#main .rule-item .rl-text, #main .dt-body tbody tr.dt-open strong, #main .dt-body .dt-card.dt-open strong').first
+    row = page.locator('#main .rt-item .rt-rule-link, #main .dt-body tbody tr.dt-open strong, #main .dt-body .dt-card.dt-open strong').first
     if not row.count() or not row.is_visible():
         return
     row.click()

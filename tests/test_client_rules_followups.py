@@ -109,7 +109,6 @@ def test_equal_bounds_collapse_and_zero_duties_is_explained(client_modules):
         const eqZero = view.rangeParts({text:'0',level:'mandatory'},{text:'0',level:'mandatory'},null);
         const diffLevel = view.rangeParts({text:'2',level:'mandatory'},{text:'2',level:'medium'},null);
         const diffInh = view.rangeParts({text:'2↰',from:'l0',level:'mandatory'},{text:'2',level:'mandatory'},null);
-        const pillEq = view.limitPill([{min:2,max:2,target:null,unit:'duties'}]);
         const wl = gen.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
         const pps = gen.RULE_CATALOGUE_V2.find(e=>e.id==='people_per_session');
         const line = (numbers, extra={}) => ({id:'l1',who:null,where:null,numbers,weekdays:[0,1,2,3,4,5,6],settings:{},measure:'duties',period:{kind:'calendar_week'},...extra});
@@ -120,14 +119,13 @@ def test_equal_bounds_collapse_and_zero_duties_is_explained(client_modules):
         const sentMaxZero = view.ruleSentence({kind:'max_duties',maximum:0,window:'week'},{scope:{}},(_,id)=>id);
         const sentQuotaEq = view.ruleSentence({kind:'block_quota',metric:'duties',comparison:'range',amount:2,maximum_amount:2,window_alignment:'calendar_week'},{scope:{}},(_,id)=>id);
         const sentQuotaZero = view.ruleSentence({kind:'block_quota',metric:'duties',comparison:'range',amount:0,maximum_amount:0,window_alignment:'calendar_week'},{scope:{}},(_,id)=>id);
-        console.log(JSON.stringify({eq,eqZero,diffLevel,diffInh,pillEq,eqWords,zeroMaxWords,zeroEqWords,peopleZero,sentMaxZero,sentQuotaEq,sentQuotaZero}));
+        console.log(JSON.stringify({eq,eqZero,diffLevel,diffInh,eqWords,zeroMaxWords,zeroEqWords,peopleZero,sentMaxZero,sentQuotaEq,sentQuotaZero}));
         """,
     )
     assert [x['text'] for x in got['eq']] == ['2']
     assert [x['text'] for x in got['eqZero']] == ['Not allowed']
     assert [x['text'] for x in got['diffLevel']] == ['2', ' – ', '2']
     assert [x['text'] for x in got['diffInh']] == ['2↰', ' – ', '2']
-    assert got['pillEq'] == '2 duties'
     assert got['eqWords'] == '2 duties per calendar week'
     assert got['zeroMaxWords'] == 'no duties per calendar week'
     assert got['zeroEqWords'] == 'no duties per calendar week'

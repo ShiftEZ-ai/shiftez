@@ -669,11 +669,6 @@ and a desktop window narrowed below it gets the same rule at once.
   from anywhere; Save opens the reason dialog. No second Save in the header. A save patches the session from the
   command's reply and draws the page again (nothing else is read). Each Configuration section has its own address
   (`#configuration/department`).
-- A rule just proposed is brought into view (scrolled to, accent-tinted for a moment, focused).
-- Rules list with the catalogue switched off (`rule_view.ts`): a row is select · one mark (attention › waiting › mandatory
-  shield › advisory dot) · a plain sentence over "where · name" · its numbers · who · N people · actions; it opens in its
-  docked side panel. A catalogue rule's row reads as its first line's sentence. The header is the catalogue page's: Add
-  rule, Which rule applies?, ⋯.
 - Rule numbers, one style everywhere (approved mockups; `numbersEl` / `rangeParts` in `rule_view.ts`, `.rule-num`):
   plain readable text in the UI font, tabular numerals, weight 500 — no pill, no monospace. min – max → target reads
   "≥ 1", "≤ 5", "1 – 2", "2 – 5 → 4"; the strength is a small labelled badge after them ("Mandatory" accent, "Advisory ·
@@ -729,6 +724,10 @@ and a desktop window narrowed below it gets the same rule at once.
     lines locked", the lock then on each locked line; "Safety · preferences only"). A line of an always-mandatory kind offers no strength, and
     a rule in force that holds one has no off switch here (the selection bar skips it); Retire, with its second approval,
     is how it ends. A cover target alone is Advisory and says so.
+  - **Nothing in force is invisible.** What applies but has no row in the catalogue (an older kind, one rota's own, a copy
+    the catalogue did not take over) is its own group, "Also in force, outside the catalogue": one row per kind with its
+    count and the first names, each opening that rule's panel (Details, History, Retire, approval). A filter that cannot
+    cover them says how many it leaves out. Only the existing conversion moves one into the catalogue, and only when asked.
   - **A rule's page** opens In words: the same sentences, each the button that opens its line; Table (kept per device) is
     the line database with in-place edits, groups, filters and bulk changes. Search from nine lines; 200 lines are drawn,
     the rest counted behind one press. People on the list and the page are one figure, today's (`reach`).

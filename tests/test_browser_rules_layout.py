@@ -3,7 +3,7 @@ document), the rule sheet never scrolls sideways, and the sheet's draft section 
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_rota, open_rule  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_rota, open_rule, outside_rule  # noqa: F401
 from .test_rule_templates import activate, propose
 
 pytestmark = pytest.mark.browser
@@ -39,10 +39,8 @@ def test_rules_scroll_inside_the_page_not_the_document(browser, live_server, h, 
     context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 838})
     try:
         navigate(page, 'rules')
-        expect(page.locator('.rule-item')).to_have_count(31)  # Authored rest rules plus seeded Fair share.
-        authored = page.locator('.rule-item').filter(has_text='Fictional rest rule')
-        expect(authored.locator('.rl-mark .sr-only')).to_have_text(['Mandatory'] * 30)
-        assert 'Mandatory' in authored.last.aria_snapshot()  # Clipping the hidden name must not remove it from AX.
+        expect(outside_rule(page, 'Fictional rest rule 29')).to_have_count(1)  # opens every kind and every name
+        expect(page.locator('.rt-out-one .rt-rule-link')).to_have_count(30)
         assert page.evaluate('document.documentElement.scrollHeight === document.documentElement.clientHeight')
         page.mouse.move(width // 2, 500)
         page.mouse.wheel(0, 2500)

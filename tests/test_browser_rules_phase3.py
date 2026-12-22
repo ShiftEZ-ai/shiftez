@@ -1,7 +1,6 @@
 """Rule simplification phase 3 in the browser: a quota as a range (form, sentence, change), lines with their own
-settings (read-only columns, editing, phone width), ended rules in Group similar rules (an approver retires them, Undo
-restores), changes that propose several rules, Restore in History (with the server's refusal before confirmation, Undo retires
-again), extending a clinic permission (Undo puts the earlier end back) and shortening one (asked again only when
+settings (read-only columns, editing, phone width), Restore of a retired rule (with the server's refusal before confirmation,
+Undo retires again), extending a clinic permission (Undo puts the earlier end back) and shortening one (asked again only when
 published cover is lost)."""
 import os
 import re
@@ -9,12 +8,9 @@ from datetime import date, timedelta
 
 import pytest
 from playwright.sync_api import expect
-from .governance_support import retirement_vote
-from .test_browser import route_fetch, browser, live_server, sign_in, navigate, save_dialog, open_rule  # noqa: F401
-from .test_browser_rule_catalogue import rules_action
+from .test_browser import route_fetch, browser, live_server, sign_in, navigate, save_dialog, open_rule, outside_rule, add_older_rule  # noqa: F401
 from .test_rule_templates import propose, activate
-from .rules_support import rule_status
-from packages.contracts.schemas import ENDED_REASON
+from .rules_support import retired_rules
 from packages.domain.time import now as clock_now
 
 pytestmark = pytest.mark.browser
@@ -50,9 +46,7 @@ def policy(h, pid):
 def test_range_quota_form_round_trip_sentence_and_change(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_label('Rule title', exact=True).fill('Weekly clinical range')
         form.get_by_label('Policy owner', exact=True).fill('Fictional owner')
         form.get_by_label('Source or departmental decision', exact=True).fill('Constructed browser test, not institutional policy')
@@ -88,9 +82,8 @@ def test_range_quota_form_round_trip_sentence_and_change(browser, live_server, h
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        item = page.locator('.rule-item').filter(has_text='Weekly clinical range')
+        item = outside_rule(page, 'Weekly clinical range')
         expect(item).to_contain_text('Between 6 and 7 duties each week')
-        expect(page.locator('.rule-group-name')).to_have_text(['Targets & commitments'])  # the seeded Fair share is a target too
         sheet = open_rule(page, 'Weekly clinical range')
         cards = sheet.locator('.rl-num')
         expect(cards.nth(0)).to_have_text('Minimum6duties each week')
@@ -187,72 +180,6 @@ def test_when_on_duty_column_is_added_and_saved_and_fits_a_phone(browser, live_s
         context.close()
 
 
-def ended_rule(h):
-    return activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, name='Old rest rule', starts_on='2020-01-01', ends_on='2020-02-01'))
-
-
-def test_group_dialog_ended_rules_are_retired_by_an_approver_with_undo(browser, live_server, h):
-    old = ended_rule(h)
-    retirement_vote(h, old, f'{ENDED_REASON}: Ended rule')
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'rules')
-        rules_action(page, 'Group similar rules')
-        dialog = page.get_by_role('dialog', name='Group similar rules')
-        ended = dialog.locator('.group-ended')
-        expect(ended).to_contain_text('Old rest rule')
-        expect(ended).to_contain_text('An approver retires them')
-        expect(ended.get_by_role('button', name='Retire Old rest rule')).to_have_count(0)
-    finally:
-        context.close()
-    context, page = sign_in(browser, live_server, 'approver')
-    try:
-        navigate(page, 'rules')
-        rules_action(page, 'Group similar rules')
-        dialog = page.get_by_role('dialog', name='Group similar rules')
-        ended = dialog.locator('.group-ended')
-        expect(ended.locator('.change-summary')).to_contain_text('Was')
-        # D42: retiring is reversible (Undo in the row), so it acts on the first press.
-        with page.expect_request(lambda r: r.url.endswith('/api/commands') and r.method == 'POST') as sent:
-            ended.get_by_role('button', name='Retire Old rest rule').click()
-        body = sent.value.post_data_json
-        assert body['kind'] == 'policy.retire' and body['payload']['reason'].startswith(ENDED_REASON + ': ')
-        expect(ended.locator('.badge', has_text='Retired')).to_be_visible()
-        shot(page, 'ended-retired')
-        assert policy(h, old['id'])['status'] == 'retired'
-        # Undo in the row (a toast would sit behind the dialog): the rule applies again, and can be retired again.
-        ended.get_by_role('button', name='Undo retiring Old rest rule').click()
-        expect(ended.get_by_role('button', name='Retire Old rest rule')).to_be_visible()
-        assert policy(h, old['id'])['status'] == 'active'
-    finally:
-        context.close()
-
-
-def test_group_dialog_names_new_changes_and_counts_the_rules_a_change_proposes(browser, live_server, h):
-    old = ended_rule(h)
-    a = activate(h, propose(h, {'kind': 'allocation_preference', 'priority': 0, 'session_priority': 5}, severity='advisory', name='Clinic first'))
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        # A change that also proposes a Balance goal (shape from the server contract; the finder is tested server-side).
-        def fake(route):
-            data = route_fetch(route).json()
-            data['changes'] = data.get('changes', []) + [{'shape': 'order', 'rule_ids': [a['id'], old['id']], 'kind': 'allocation_preference',
-                'name': 'Allocation order', 'was': 'Two preferences', 'now': 'One order and a Balance goal', 'lines': 2, 'people': 0,
-                'starts_on': '2020-01-01', 'ends_on': None, 'payload': {}, 'extra': [{}]}]
-            route.fulfill(json=data)
-        page.route('**/api/policies/groups', fake)
-        navigate(page, 'rules')
-        rules_action(page, 'Group similar rules')
-        dialog = page.get_by_role('dialog', name='Group similar rules')
-        change = dialog.locator('.change-row').filter(has=page.get_by_role('checkbox', name='Join the allocation order: Allocation order'))
-        expect(change.locator('.change-count')).to_have_text('2 rules → 2')
-        expect(dialog.locator('.group-ended')).to_contain_text('An approver retires them')
-        assert dialog.evaluate('d => d.scrollWidth <= d.clientWidth')
-        shot(page, 'group-dialog-changes')
-    finally:
-        context.close()
-
-
 def test_restore_in_history_with_the_servers_refusal_and_undo(browser, live_server, h):
     plain = activate(h, propose(h, {'kind': 'max_hours', 'hours': 50, 'window': 'week'}, name='Weekly hours cap'))
     h.command('approver', 'policy.retire', {'reason': 'By mistake'}, plain['id'], plain['revision'])
@@ -263,8 +190,9 @@ def test_restore_in_history_with_the_servers_refusal_and_undo(browser, live_serv
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
-        rule_status(page, 'History')
-        open_rule(page, 'Rest ten').get_by_role('button', name='Restore…').click()
+        retired_rules(page).get_by_role('button', name='Rest ten', exact=True).click()
+        sheet = page.locator('.dock-panel.rule-sheet')
+        sheet.get_by_role('button', name='Restore…').click()
         refusal = 'Rest eleven replaces this rule; retire or decline it instead'
         expect(page.get_by_role('alert').get_by_text(refusal, exact=True)).to_be_visible()
         expect(page.get_by_role('dialog', name='Restore rule')).to_have_count(0)
@@ -273,7 +201,8 @@ def test_restore_in_history_with_the_servers_refusal_and_undo(browser, live_serv
         shot(page, 'restore-refused')
         page.keyboard.press('Escape')
         expect(page.locator('.dock-panel.rule-sheet')).to_have_count(0)
-        open_rule(page, 'Weekly hours cap').get_by_role('button', name='Restore…').click()
+        retired_rules(page).get_by_role('button', name='Weekly hours cap', exact=True).click()
+        sheet.get_by_role('button', name='Restore…').click()
         dialog = page.get_by_role('dialog', name='Restore rule')
         dialog.get_by_label('Reason', exact=True).fill('Retired by mistake')
         dialog.get_by_role('button', name='Restore rule').click()

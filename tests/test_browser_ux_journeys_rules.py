@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 
 from packages.domain.time import now as clock_now
 
-from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, add_older_rule  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -23,9 +23,7 @@ def test_a_new_rule_starts_with_the_rota_being_planned(browser, live_server, h):
         h.workspace(f'Later rota {n}', (today + timedelta(days=30 + n)).isoformat(), (today + timedelta(days=31 + n)).isoformat())
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog', name='Add rule', exact=True)
+        form = add_older_rule(page)
         expect(form.get_by_label('Effective from', exact=True)).to_have_value(f'{first:%a} {first.day} {first:%b %Y}')  # the field shows the day
         said = form.get_by_text('From the first day of Rota being planned.', exact=True)
         expect(said).to_be_visible()

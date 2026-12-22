@@ -699,12 +699,52 @@ def expect_loaded(page,key,timeout=PAGE_LOAD_MS):
     if tab and name!="schedule":expect(page.locator("#main")).to_have_attribute("data-loaded-tab",tab.split("/")[0],timeout=timeout)
 
 
+def outside_rule(page,name):
+    """An older rule (or one rota's own) on the Rules page: its entry in the group outside the catalogue, with every kind opened
+    and every name shown."""
+    group=page.locator('.rt-out')
+    expect(group).to_be_visible()
+    while group.locator('.rt-toggle[aria-expanded="false"]').count():
+        group.locator('.rt-toggle[aria-expanded="false"]').first.click()
+    while group.get_by_role('button',name=re.compile('^[0-9]+ more rules?$')).count():
+        group.get_by_role('button',name=re.compile('^[0-9]+ more rules?$')).first.click()
+    return group.locator('.rt-out-one').filter(has=page.get_by_role('button',name=name,exact=True))
+
+
 def open_rule(page,name):
-    """Open a rule's sheet from its row on the Rules page (the row reads a sentence; the rule's name ends the line under it)."""
-    page.locator(".rule-item").filter(has_text=name).locator(".rl-text").click()
+    """Open an older rule's sheet from its name on the Rules page."""
+    outside_rule(page,name).get_by_role('button',name=name,exact=True).click()
     sheet=page.locator(".dock-panel.rule-sheet")
     expect(sheet).to_be_visible()
     return sheet
+
+
+def add_older_rule(page):
+    """An empty form for an older rule kind. It opens from a person, a cohort, a rotation type, a duty or a rota, no longer from
+    Rules: this opens a person's and clears who it filled in, so each test chooses its own."""
+    navigate(page,'people')
+    page.locator('.dt-table tbody .dt-more, .dt-card .dt-more').first.click()
+    page.get_by_role('menuitem',name='Add a rule for this person',exact=True).click()
+    form=page.get_by_role('dialog',name='Add rule')
+    expect(form).to_be_visible()
+    form.get_by_role('button',name='Delete filter',exact=True).click()
+    form.get_by_label('Rule title',exact=True).fill('')
+    return form
+
+
+def waiting_rule(page,rule_id):
+    """An older rule waiting for approval, on Rules › Waiting for approval: its name opens the decision."""
+    page.get_by_role('button',name=re.compile(r'^Waiting for approval [0-9]+$')).click()
+    return page.locator(f'[data-older-rule="{rule_id}"]')
+
+
+def review_rule(page,rule_id):
+    """The approval dialog of an older rule, from its own details: the link a notification or an approval's card carries."""
+    navigate(page,'rules?source='+rule_id)
+    page.locator('.dock-panel.rule-sheet').get_by_role('button',name='Review…',exact=True).click()
+    review=page.get_by_role('dialog',name=re.compile(r'^Review '))
+    expect(review).to_be_visible()
+    return review
 
 
 def whole_list(page):

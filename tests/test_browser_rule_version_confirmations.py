@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import expect
 
 from packages.contracts.schemas import ENDED_REASON
-from .rules_support import rule_status
+from .rules_support import retired_rules
 from .test_browser import browser, expect_loaded, live_server, navigate, open_rule, sign_in  # noqa: F401
 from .test_browser_autoschedule_budget import confirm
 from .test_browser_rule_catalogue import rule_action
@@ -150,8 +150,8 @@ def test_rule_sheet_restore_and_preview_name_the_versions_it_retires_again(brows
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
-        rule_status(page, 'History')
-        sheet = open_rule(page, group['name'])
+        retired_rules(page).get_by_role('button', name=group['name'], exact=True).click()
+        sheet = page.locator('.dock-panel.rule-sheet')
         # The preview is what restoring it leaves: in force as approved, without the two versions it retires again.
         sheet.get_by_role('button', name='Preview impact').click()
         preview = page.get_by_role('dialog', name='What this rule changes')
@@ -189,8 +189,8 @@ def test_rule_sheet_says_which_versions_come_back_inactive_and_its_messages_agre
         assert statuses(h, a, b, g) == ['active', 'active', 'retired']
 
         navigate(page, 'rules')
-        rule_status(page, 'History')
-        open_rule(page, g['name']).get_by_role('button', name='Restore…', exact=True).click()
+        retired_rules(page).get_by_role('button', name=g['name'], exact=True).click()
+        page.locator('.dock-panel.rule-sheet').get_by_role('button', name='Restore…', exact=True).click()
         dialog = page.get_by_role('dialog', name='Restore rule')
         expect(dialog).to_contain_text('It applies again as it was approved, to rotas being planned. The 2 versions in force now are retired again: ')
         expect(dialog).to_contain_text(re.compile(r'Synthetic duty cap 1, the version of [^;]* \(not applying now\)'))

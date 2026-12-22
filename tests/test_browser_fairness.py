@@ -3,7 +3,7 @@ allocation preference's balancing into a goal."""
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, save_dialog, open_rule  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, save_dialog, open_rule, add_older_rule, waiting_rule  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -18,9 +18,7 @@ def test_goal_builder_previews_on_the_draft_and_saves(browser, live_server, h):
     h.shift(draft, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00', people=[a])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Balance goal', exact=True).check()
         builder = form.locator('[data-goal-builder]')
         expect(builder).to_contain_text('for the people in Scope, over')
@@ -41,7 +39,8 @@ def test_goal_builder_previews_on_the_draft_and_saves(browser, live_server, h):
         rule = next(p for p in h.get('coordinator', '/api/catalogues')['policies'] if p['name'] == 'Fair duties each month')
         assert rule['definition']['rule']['kind'] == 'balance_goal' and rule['definition']['rule']['period'] == 'month'
         assert rule['definition']['strength'] == 'high' and rule['definition']['severity'] == 'advisory'
-        expect(page.locator('.rule-item').filter(has_text='Fair duties each month')).to_contain_text('Count duties over the calendar month')
+        navigate(page, 'rules')
+        expect(waiting_rule(page, rule['id'])).to_contain_text('Count duties over the calendar month')
     finally:
         context.close()
 
@@ -49,9 +48,7 @@ def test_goal_builder_previews_on_the_draft_and_saves(browser, live_server, h):
 def test_least_used_lead_is_a_relative_share_aim_in_the_rule_form(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Balance goal', exact=True).check()
         builder = form.locator('[data-goal-builder]')
         count, aim = (builder.get_by_label(label, exact=True) for label in ('Count', 'Aiming for'))
@@ -94,9 +91,7 @@ def test_a_target_each_takes_own_targets_from_the_per_person_table(browser, live
     h.shift(draft, '2026-10-11T08:00:00+02:00', '2026-10-11T12:00:00+02:00', people=[a])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Balance goal', exact=True).check()
         builder = form.locator('[data-goal-builder]')
         own = builder.locator('.pp-editor')
@@ -118,7 +113,8 @@ def test_a_target_each_takes_own_targets_from_the_per_person_table(browser, live
         save_dialog(form, 'Propose rule')
         rule = next(p for p in h.get('coordinator', '/api/catalogues')['policies'] if p['name'] == 'Own duty targets')
         assert rule['definition']['rule']['person_amounts'] == {a: 4} and rule['definition']['rule']['amount'] == 1
-        expect(page.locator('.rule-item').filter(has_text='Own duty targets')).to_contain_text('1 person has their own')
+        navigate(page, 'rules')
+        expect(waiting_rule(page, rule['id'])).to_contain_text('1 person has their own')
     finally:
         context.close()
 
@@ -126,9 +122,7 @@ def test_a_target_each_takes_own_targets_from_the_per_person_table(browser, live
 def test_an_overtime_goal_shares_by_what_each_person_offered(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Balance goal', exact=True).check()
         builder = form.locator('[data-goal-builder]')
         share = builder.get_by_label('Share by', exact=True)
@@ -144,6 +138,7 @@ def test_an_overtime_goal_shares_by_what_each_person_offered(browser, live_serve
         save_dialog(form, 'Propose rule')
         rule = next(p for p in h.get('coordinator', '/api/catalogues')['policies'] if p['name'] == 'Fair overtime by offers')
         assert rule['definition']['rule']['share_by'] == 'offered'
-        expect(page.locator('.rule-item').filter(has_text='Fair overtime by offers')).to_contain_text('pro rata to overtime offered')
+        navigate(page, 'rules')
+        expect(waiting_rule(page, rule['id'])).to_contain_text('pro rata to overtime offered')
     finally:
         context.close()

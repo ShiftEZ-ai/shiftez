@@ -481,7 +481,6 @@ def test_meaningful_controls_icons_and_marks_use_compliant_tokens_in_both_themes
         ('.auto-button[aria-expanded=true]', 'border-color', ('--surface', '--accent-soft'), 3.0),
         ('.dt-search-opt.on', 'border-color', ('--surface', '--accent-soft'), 3.0),
         ('.dt-tool.on', 'border-color', ('--surface', '--accent-soft'), 3.0),
-        ('.rule-toolbar .dt-tool.on', 'border-color', ('--surface', '--accent-soft'), 3.0),
         ('.chip-toggle', 'border', ('--surface', '--bg'), 3.0),
         ('.chip-toggle[aria-pressed=true]', 'border-color', ('--surface', '--accent-soft'), 3.0),
         ('.g-reject[aria-pressed=true]', 'border-color', ('--surface', '--err-soft'), 3.0),

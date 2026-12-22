@@ -1,14 +1,12 @@
-"""The simplified Rules page: one row per rule (one mark, a plain sentence, where and its name, a value pill, who and how
-many people), and the rule sheet (who and when, numbers on a range bar, exceptions, the current draft's days, facts)."""
+"""An older rule's details (who and when, numbers on a range bar, exceptions, the current draft's days, facts), what each role
+may do there, and a change in four steps through approval."""
 import os
-import re
 
 import pytest
 from playwright.sync_api import expect
 
-from .legend_guard import legend_entries
 from .test_alpha_calendar import programme
-from .test_browser import browser, live_server, sign_in, navigate, open_rule  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_rule, add_older_rule, review_rule  # noqa: F401
 from .test_rule_conditions import line, tree
 from .test_rule_templates import activate, propose
 
@@ -35,60 +33,10 @@ def rules(h):
     return cover, hours, waiting, quota
 
 
-@pytest.mark.parametrize('width', [1440, 390])
-def test_rule_rows_marks_pills_and_reach(browser, live_server, h, width):
-    cover, hours, waiting, quota = rules(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
-    try:
-        navigate(page, 'rules')
-        row = page.locator('.rule-item').filter(has_text='UCC pooled cover')
-        expect(row.locator('.rl-text strong')).to_have_text(re.compile(r'^At least 2 people at .+ & .+ together$'))
-        # Safety kinds are always mandatory. The workload preference keeps the advisory mark.
-        expect(row.locator('.rl-mark')).to_have_text('Mandatory')
-        preferred = page.locator('.rule-item').filter(has_text='Preferred duty limit')
-        expect(preferred.locator('.rl-mark')).to_have_text('Advisory')
-        expect(row.locator('.rule-num')).to_have_text('≥ 2')
-        expect(row.locator('.rl-text span')).to_have_text('Sun–Thu · UCC pooled cover')   # the clinics are in the sentence, not again
-        expect(row.locator('.rl-who')).to_contain_text('Everyone')
-        expect(row.locator('.rl-count')).to_have_text(' · 3 people')   # the reach arrives after the first draw
-        limits = page.locator('.rule-item').filter(has_text='Daily hours')
-        expect(limits.locator('.rl-mark')).to_have_text('Mandatory')
-        expect(limits.locator('.rule-num')).to_have_text('≤ 6–8 h')   # its lines allow up to 8
-        expect(limits.locator('.rl-count')).to_have_text(' · 3 people')
-        expect(page.locator('.rule-item').filter(has_text='Weekly duties').locator('.rule-num')).to_have_text('2 – 6 → 4 duties')
-        rest = page.locator('.rule-item').filter(has_text='Rest between duties')
-        expect(rest.locator('.rl-mark')).to_have_text('Waiting for approval')
-        selector = '.rl-legend'
-        key = page.locator(selector)
-        if width == 390:
-            expect(key.locator('.lg-more > button')).to_be_visible()
-        with legend_entries(page, selector) as entries:
-            expect(entries).to_have_text(['Waiting for approval', 'Mandatory', 'Advisory', '≥ 2Minimum · ≤ maximum · → target'])
-        # Group heads: a coloured square per topic, the count and what waits there.
-        head = page.locator('.rule-group-toggle').filter(has_text='Limits & rest')
-        expect(head.locator('.rule-group-icon')).to_have_class('rule-group-icon duty-indigo')
-        expect(head.locator('.rl-group-meta')).to_have_text('1 waiting for approval')
-        assert page.evaluate('() => document.scrollingElement.scrollWidth <= innerWidth')
-        if SHOTS:
-            page.screenshot(path=f'{SHOTS}/rules-list-{width}.png', full_page=True)
-        # Group by mandatory or advisory, then no grouping; sort by people reached.
-        page.locator('.rule-toolbar').get_by_role('button', name='Group: Topic').click()
-        page.get_by_role('menuitemradio', name='Mandatory or advisory').click()
-        expect(page.locator('.rule-group-name')).to_have_text(['Mandatory', 'Advisory'])
-        page.locator('.rule-toolbar').get_by_role('button', name='Group: Mandatory or advisory').click()
-        page.get_by_role('menuitemradio', name='No grouping').click()
-        expect(page.locator('.rule-group-name')).to_have_count(0)
-        expect(page.locator('.rule-item')).to_have_count(7)  # Six authored rules plus seeded Fair share.
-    finally:
-        context.close()
-
-
 def test_legacy_safety_rules_keep_classification_mandatory(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog', name='Add rule')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Maximum number of duties', exact=True).check()
         classification = form.get_by_label('Classification', exact=True)
         classification.select_option('advisory')
@@ -160,7 +108,8 @@ def test_rule_sheet_sections_range_bar_exceptions_and_draft_days(browser, live_s
         page.keyboard.press('Escape')
         expect(sheet).to_have_count(0)
         # A rule that does not apply in the draft's days, or is not active there, has no draft section.
-        sheet = open_rule(page, 'Rest between duties')
+        navigate(page, 'rules?source=' + waiting['id'])
+        expect(sheet.locator('.rl-meta')).to_contain_text('Rest between duties')
         expect(sheet.locator('.rl-meta')).to_contain_text('Waiting for approval')
         expect(sheet.locator('.rl-num')).to_have_text(['Minimum11hours between duties', 'Maximum—no upper limit', 'Target—aims for the minimum'])
         expect(sheet.locator('.rl-health-slot')).to_have_count(1)   # waiting rules are not in the draft's map
@@ -180,7 +129,7 @@ def test_rule_sheet_sections_range_bar_exceptions_and_draft_days(browser, live_s
 
 @pytest.mark.parametrize('role', ['admin', 'approver'])
 def test_rule_sheet_actions_follow_the_role(browser, live_server, h, role):
-    rules(h)
+    _, _, waiting, _ = rules(h)
     context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 844})
     try:
         navigate(page, 'rules')
@@ -197,9 +146,7 @@ def test_rule_sheet_actions_follow_the_role(browser, live_server, h, role):
         assert page.evaluate('() => document.scrollingElement.scrollWidth <= innerWidth')
         page.keyboard.press('Escape')
         if role == 'approver':
-            row = page.locator('.rule-item').filter(has_text='Rest between duties')
-            row.get_by_role('button', name='Review', exact=True).click()
-            expect(page.get_by_role('dialog').last).to_be_visible()
+            review_rule(page, waiting['id'])
     finally:
         context.close()
 
@@ -254,25 +201,3 @@ def test_change_a_rule_in_four_steps_with_exceptions_then_approve(browser, live_
     assert next(p for p in h.get('approver', '/api/policies?status=active')['policies'] if p['name'] == 'Daily hours')['id'] == proposed['id']
 
 
-@pytest.mark.parametrize('width', [1440, 390])
-def test_who_truncates_its_names_never_the_people_count(browser, live_server, h, width):
-    tags = [f'Fictional long cohort tag number {n} for truncation' for n in range(6)]
-    activate(h, propose(h, {'kind': 'min_rest', 'hours': 11}, {'conditions': tree(line('tags', *tags))}, name='Long who'))
-    activate(h, propose(h, {'kind': 'min_rest', 'hours': 10}, name='Lined rest', per_person=[{'person_id': h.seed['people'][0], 'amount': 12}]))
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': 900})
-    try:
-        navigate(page, 'rules')
-        row = page.locator('.rule-item').filter(has_text='Long who')
-        expect(row.locator('.rl-count')).to_have_text(re.compile(r' · \d+ (person|people)$'))
-        names = row.locator('.rl-who-text')
-        expect(names).to_have_attribute('title', ', '.join(tags))     # every name in the tooltip
-        expect(names.locator('.sr-only')).to_have_text(', '.join(tags))  # and for screen readers
-        fit = row.evaluate("""r => {const who=r.querySelector('.rl-who').getBoundingClientRect(),count=r.querySelector('.rl-count'),c=count.getBoundingClientRect();
-          return {inside:c.width>0&&c.left>=who.left-0.5&&c.right<=who.right+0.5,whole:count.scrollWidth<=count.clientWidth+0.5};}""")
-        assert fit == {'inside': True, 'whole': True}
-        # A line with its own number widens the numbers to the range: "≥ 10–12 h", not the rule's own "≥ 10 h".
-        expect(page.locator('.rule-item').filter(has_text='Lined rest').locator('.rule-num')).to_have_text('≥ 10–12 h')
-        assert page.evaluate('document.scrollingElement.scrollWidth <= innerWidth'), page.evaluate(
-            "[...document.querySelectorAll('body *')].filter(n=>n.getBoundingClientRect().right>innerWidth+1).slice(0,6).map(n=>n.tagName+'.'+n.className+' '+Math.round(n.getBoundingClientRect().right))")
-    finally:
-        context.close()

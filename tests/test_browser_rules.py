@@ -1,8 +1,8 @@
-"""Rules as defaults with per-rota changes, rule families with bulk decline, rule templates, overrides, protected time and weekly availability."""
+"""Rules as defaults with per-rota changes, rule templates, overrides, protected time and weekly availability."""
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, save_dialog, condition, planner_tool, open_rule  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, save_dialog, condition, planner_tool, open_rule, outside_rule, add_older_rule, waiting_rule, review_rule  # noqa: F401
 from .test_browser import whole_list
 from .rules_support import rule_action, rule_row
 
@@ -34,30 +34,6 @@ def test_rota_changes_a_department_rule_from_the_planner(browser, live_server, h
         expect(page.get_by_role('menu', name='Rota tools').get_by_role('menuitem', name=re.compile(r'^Rules in this rota'))).to_contain_text('1 change')
         saved = h.detail(w)['workspace']['rule_adjustments']
         assert saved[0]['policy_id'] == rest['id'] and saved[0]['amount'] == 14
-    finally:
-        context.close()
-
-
-def test_rule_families_collapse_and_decline_in_bulk(browser, live_server, h):
-    for day in ('2026-10-04', '2026-10-11', '2026-10-18'):
-        h.command('coordinator', 'policy.create', {'name': f'Imported weekly minimum · {day}', 'owner': 'Import', 'source': 'Reference import', 'starts_on': day,
-            'definition': {'severity': 'mandatory', 'exception_allowed': False, 'scope': {}, 'rule': {'kind': 'min_rest', 'hours': 10}}})
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'rules')
-        entry = page.locator('.rule-item').filter(has_text='Imported weekly minimum')
-        expect(entry).to_have_count(1)
-        expect(entry).to_contain_text('3 copies')
-        entry.get_by_role('checkbox').check()
-        page.get_by_role('toolbar', name='Bulk actions').get_by_role('button', name='Decline 3 proposed').click()
-        dialog = page.get_by_role('dialog')
-        dialog.get_by_label('Reason', exact=True).fill('Duplicate weekly copies from the import')
-        dialog.get_by_role('button', name='Decline rules').click()
-        # One bulk change: Preview, then the armed same-button confirm.
-        apply = page.locator('.dock-panel.bulk-panel .bulk-foot .button.primary')
-        apply.click(); apply.click()
-        expect(page.get_by_text('3 rules declined.')).to_be_visible()
-        assert all(p['status'] == 'retired' for p in h.get('coordinator', '/api/catalogues')['policies'] if p['name'].startswith('Imported weekly minimum'))
     finally:
         context.close()
 
@@ -94,9 +70,7 @@ def test_one_rule_names_several_people_with_the_searchable_picker(browser, live_
         h.configure('people', {'display_name': f'Picker Person {i}'})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_label('Rule title', exact=True).fill('Rest for the picker group')
         form.get_by_label('Source or departmental decision', exact=True).fill('Constructed browser test')
         form.get_by_role('radio', name='Minimum rest', exact=True).check()
@@ -116,13 +90,12 @@ def test_one_rule_names_several_people_with_the_searchable_picker(browser, live_
         rule = next(p for p in h.get('coordinator', '/api/catalogues')['policies'] if p['name'] == 'Rest for the picker group')
         lines = rule['definition']['scope']['conditions']['conditions']
         assert lines[0]['field'] == 'person_ids' and len(lines[0]['values']) == 7 and not rule['definition']['scope'].get('person_ids')
-        expect(page.locator('.rule-item').filter(has_text='Rest for the picker group').locator('.rl-who')).to_contain_text('Picker Person 0, Picker Person 1 +5')
     finally:
         context.close()
 
 
-def test_template_numbers_are_edited_as_rows_and_old_copies_group_into_one_rule(browser, live_server, h):
-    a, b, c = h.seed['people'][:3]
+def test_template_numbers_are_edited_as_rows(browser, live_server, h):
+    a, b = h.seed['people'][:2]
     names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
     template = h.policy({'kind': 'max_hours', 'hours': 40}, scope={}, severity='mandatory')
     from apps.api.db import transaction
@@ -130,15 +103,10 @@ def test_template_numbers_are_edited_as_rows_and_old_copies_group_into_one_rule(
     with transaction(h.app.state.engine, write=True) as db:  # a rule template with one person's own number
         row = db.get(m.Policy, template['id'])
         row.name, row.definition = 'Weekly hours', {**row.definition, 'per_person': [{'person_id': a, 'amount': 30, 'starts_on': None, 'ends_on': None}]}
-    for person, hours in ((b, 44), (c, 48)):  # older per-person copies of another rule
-        h.policy({'kind': 'max_duties', 'maximum': hours // 10}, scope={'person_ids': [person]})
-    with transaction(h.app.state.engine, write=True) as db:
-        for p in db.query(m.Policy).filter(m.Policy.kind == 'max_duties'):
-            p.name = f"{names[p.definition['scope']['person_ids'][0]]} – Duty cap"
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        entry = page.locator('.rule-item').filter(has_text='Weekly hours')
+        entry = outside_rule(page, 'Weekly hours')
         expect(entry).to_contain_text('At most 30–40 hours per week')
         sheet = open_rule(page, 'Weekly hours')
         expect(sheet.locator('.rl-exc strong')).to_have_text(names[a])
@@ -162,18 +130,6 @@ def test_template_numbers_are_edited_as_rows_and_old_copies_group_into_one_rule(
         assert [(r['person_id'], r['amount'], r.get('starts_on')) for r in proposed['definition']['per_person']] == [(a, 35, None), (b, 45, '2026-10-01')]
         h.command('approver', 'policy.activate', {'reason': 'Independent review'}, proposed['id'], proposed['revision'])
         assert next(p for p in h.get('approver', '/api/policies?status=retired')['policies'] if p['id'] == template['id'])
-
-        # The older copies read as one rule with lines; "Make one rule with lines" proposes a template for them.
-        page.reload()
-        family = page.locator('.rule-item').filter(has_text='Duty cap')
-        expect(family).to_contain_text('2 copies')
-        open_rule(page, 'Duty cap').get_by_role('button', name='Make one rule with lines').click()
-        form = page.get_by_role('dialog', name='Group similar rules')
-        expect(form.get_by_role('checkbox', name='Duty cap: 2 rules into one')).to_be_checked()
-        form.get_by_label('Reason', exact=True).fill('One rule with a per-person table')
-        save_dialog(form, 'Propose grouped rules')
-        grouped = next(p for p in h.get('coordinator', '/api/catalogues')['policies'] if p['status'] == 'proposed' and p['kind'] == 'max_duties')
-        assert grouped['name'] == 'Duty cap' and len(grouped['definition']['merged_ids']) == 2
     finally:
         context.close()
 
@@ -203,10 +159,7 @@ def test_review_rechecks_safety_when_older_copies_are_selected(browser, live_ser
         # Keep both retries on screen together, independent of when the rota list would normally finish.
         page.route('**/api/workspaces?limit=100&current_only=true',
                    lambda route: route.fulfill(status=503, body='Service unavailable'), times=1)
-        navigate(page, 'rules')
-        row = page.locator(f'.rule-item[data-rule-ids~="{new["id"]}"]')
-        row.get_by_role('button', name=re.compile(r'^Review(?: 1)?$')).click()
-        review = page.get_by_role('dialog', name=re.compile(r'^Review '))
+        review = review_rule(page, new['id'])
         replacement = review.get_by_role('checkbox', name=re.compile(r'^Rest standard'))
         activate = review.get_by_role('button', name='Activate', exact=True)
         warning = 'This proposal reduces mandatory safety protection and needs independent approval.'
@@ -272,10 +225,7 @@ def test_failed_safety_protection_question_only_blocks_the_proposer(browser, liv
 
     try:
         page.route(f"**/api/policies/{new['id']}/review", unavailable)
-        navigate(page, 'rules')
-        row = page.locator(f'.rule-item[data-rule-ids~="{new["id"]}"]')
-        row.get_by_role('button', name=re.compile(r'^Review(?: 1)?$')).click()
-        review = page.get_by_role('dialog', name=re.compile(r'^Review '))
+        review = review_rule(page, new['id'])
         activate = review.get_by_role('button', name='Activate', exact=True)
         message = 'Could not check safety protection.'
         expect(review.get_by_text(message, exact=True)).to_be_visible()
@@ -304,9 +254,7 @@ def test_override_is_proposed_from_the_rule_form_and_refused_when_not_narrower(b
     learners = next(c for c in h.get('coordinator', '/api/catalogues')['categories'] if c['id'] == h.seed['trainee_category'])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Maximum hours', exact=True).check()
         expect(form.locator('.rule-help')).to_contain_text('Adds up each person’s duty hours')
         form.get_by_role('spinbutton', name='Maximum hours', exact=True).fill('48')
@@ -340,9 +288,7 @@ def test_rule_scope_uses_the_condition_builder_with_a_live_preview(browser, live
     h.command('coordinator', 'membership.create', {'person_id': a, 'category_id': learners['id'], 'starts_on': '2020-01-01'})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Maximum hours', exact=True).check()
         form.get_by_label('Source or departmental decision', exact=True).fill('Constructed browser test')
         expect(form.locator('.scope-summary')).to_contain_text('Matches 3 people now.')
@@ -355,7 +301,8 @@ def test_rule_scope_uses_the_condition_builder_with_a_live_preview(browser, live
         rule = next(p for p in h.get('coordinator', '/api/catalogues')['policies'] if p['name'] == 'Hours except learners')
         assert rule['definition']['scope']['conditions'] == {'match': 'all', 'conditions': [
             {'field': 'category_ids', 'op': 'none', 'values': [learners['id']]}]}
-        expect(page.locator('.rule-item').filter(has_text='Hours except learners')).to_contain_text('except rank ' + learners['name'])
+        navigate(page, 'rules')
+        expect(waiting_rule(page, rule['id'])).to_contain_text('except rank ' + learners['name'])
     finally:
         context.close()
 
@@ -368,9 +315,7 @@ def test_propose_rule_fits_a_phone_in_both_form_modes(browser, live_server, h):
     try:
         for mode in ('all', 'steps'):
             page.evaluate("mode => localStorage.setItem('rota.prefs', JSON.stringify({forms: mode}))", mode)
-            navigate(page, 'rules')
-            page.get_by_role('button', name='Add rule', exact=True).click()
-            form = page.get_by_role('dialog')
+            form = add_older_rule(page)
             expect(form.get_by_role('radio', name='Minimum rest', exact=True)).to_be_attached()
             # The rule cards, the step names and the buttons stay inside the dialog: nothing is cut off at the right.
             assert page.evaluate(wider) == [], mode
@@ -383,9 +328,7 @@ def test_propose_rule_fits_a_phone_in_both_form_modes(browser, live_server, h):
 def test_rule_title_names_who_and_a_goal_scope_is_people_only(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        navigate(page, 'rules')
-        page.get_by_role('button', name='Add rule', exact=True).click()
-        form = page.get_by_role('dialog')
+        form = add_older_rule(page)
         form.get_by_role('radio', name='Minimum rest', exact=True).check()
         expect(form.get_by_label('Rule title', exact=True)).to_have_value('Minimum rest · 11 hours')
         condition(form, 'Rank', ['Demo learners'])
@@ -408,15 +351,13 @@ def test_rule_title_names_who_and_a_goal_scope_is_people_only(browser, live_serv
 
 def test_convert_preference_to_goal_moves_its_clinic_onto_the_goal(browser, live_server, h):
     clinic = h.seed['services'][0]
-    h.policy({'kind': 'allocation_preference', 'priority': 5, 'balance_by': 'duties'},
+    preference = h.policy({'kind': 'allocation_preference', 'priority': 5, 'balance_by': 'duties'},
              {'conditions': {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': [clinic]},
                                                            {'field': 'category_ids', 'op': 'any', 'values': [h.seed['trainee_category']]}]}}, severity='advisory')
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        # The seeded Fair share sits under Targets & commitments, above Preferences: open this preference by its words.
-        page.locator('.rule-item').filter(has_text='Allocation priority 5').locator('.rl-text').click()
-        page.locator('.dock-panel.rule-sheet').get_by_role('button', name='Convert to Balance goal…').click()
+        open_rule(page, preference['name']).get_by_role('button', name='Convert to Balance goal…').click()
         # The preference also sets a priority, so it stays; the goal takes its balancing (edit before proposing).
         page.get_by_role('dialog').get_by_role('button', name='Edit before proposing…').click()
         form = page.get_by_role('dialog', name='Add rule')
@@ -459,10 +400,7 @@ def test_retry_of_safety_protection_question_renews_a_stale_token_once(browser, 
     try:
         page.route(f"**/api/policies/{new['id']}/review", review)
         page.on('response', lambda r: renewals.append(r.status) if r.url.endswith('/auth/refresh') else None)
-        navigate(page, 'rules')
-        row = page.locator(f'.rule-item[data-rule-ids~="{new["id"]}"]')
-        row.get_by_role('button', name=re.compile(r'^Review(?: 1)?$')).click()
-        dialog = page.get_by_role('dialog', name=re.compile(r'^Review '))
+        dialog = review_rule(page, new['id'])
         retry = dialog.get_by_role('button', name='Retry', exact=True)
         expect(retry).to_be_visible()
         retry.click()

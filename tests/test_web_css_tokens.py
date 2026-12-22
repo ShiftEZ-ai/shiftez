@@ -195,7 +195,7 @@ def test_focus_visible_indicators_meet_3_to_1_in_both_themes():
 
     css = re.sub(r'/\*.*?\*/', '', ALL_CSS, flags=re.S)
     expected = {'.wish-day:focus-visible', '.fx-hit:focus-visible+.fx-point', '.fx-link:focus-visible',
-                '.fx-drow:focus-visible', '.fx-bar-col:focus-visible', '.rule-item:focus-visible'}
+                '.fx-drow:focus-visible', '.fx-bar-col:focus-visible'}
     seen = set()
     failures = []
     for raw_selector, body in re.findall(r'([^{}]+)\{([^{}]*)\}', css):

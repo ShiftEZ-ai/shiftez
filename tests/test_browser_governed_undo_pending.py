@@ -9,9 +9,7 @@ from playwright.sync_api import expect
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, navigate, open_rule  # noqa: F401
 from .test_browser_autoschedule_budget import confirm
-from .test_browser_rule_catalogue import rules_action
-from .test_browser_rules_phase3 import ended_rule
-from .rules_support import rule_status
+from .rules_support import retired_rules
 from .test_bulk_reverse_transitions import proposal, transition
 from .test_policy_transition_approvals import settings
 
@@ -38,8 +36,8 @@ def test_restore_undo_waiting_for_a_second_approver_is_pending_and_withdrawn(bro
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
-        rule_status(page, 'History')
-        sheet = open_rule(page, row['name'])
+        retired_rules(page).get_by_role('button', name=row['name'], exact=True).click()
+        sheet = page.locator('.dock-panel.rule-sheet')
         sheet.get_by_role('button', name='Restore…', exact=True).click()
         confirm(page, 'Restore rule', 'Restore rule', 'Second of two approvals')
         restored = page.locator('.toast').filter(has_text='Rule restored.')
@@ -57,26 +55,26 @@ def test_restore_undo_waiting_for_a_second_approver_is_pending_and_withdrawn(bro
         context.close()
 
 
-def test_group_retirement_undo_waiting_for_a_second_approver_is_pending_and_withdrawn(browser, live_server, h):
-    old = ended_rule(h)
+def test_retirement_undo_waiting_for_a_second_approver_is_pending_and_withdrawn(browser, live_server, h):
+    old = transition(h, 'approver', 'policy.activate', proposal(h))['record']
     settings(h, 2)
     identity(h, 'second_approver', ['approver'])
-    transition(h, 'second_approver', 'policy.retire', old, payload={'reason': 'Ended: first of two approvals'})
+    transition(h, 'second_approver', 'policy.retire', old, payload={'reason': 'First of two approvals'})
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
-        rules_action(page, 'Group similar rules')
-        ended = page.get_by_role('dialog', name='Group similar rules').locator('.group-ended')
-        ended.get_by_role('button', name='Retire Old rest rule').click()  # D42: reversible, acts at once with Undo
-        expect(ended.locator('.badge', has_text='Retired')).to_be_visible()
+        open_rule(page, old['name']).locator('.rl-sheet-foot').get_by_role('button', name='Retire rule').click()
+        confirm(page, 'Retire rule', 'Retire rule', 'Second of two approvals')
+        done = page.locator('.toast').filter(has_text='Rule retired.')
+        expect(done).to_be_visible()
         assert status(h, old) == 'retired'
-        ended.get_by_role('button', name='Undo retiring Old rest rule').click()
-        expect(ended.locator('.badge', has_text='Waiting for approval')).to_be_visible()
-        expect(ended).to_contain_text('Restoring approved by you ' + WAITING)
-        expect(ended).not_to_contain_text(re.compile('restored', re.I))
+        done.get_by_role('button', name='Undo', exact=True).click()
+        waiting = page.locator('.toast').filter(has_text='Restoring approved by you ' + WAITING)
+        expect(waiting).to_be_visible()
+        expect(page.locator('.toast').filter(has_text=re.compile('^Rule restored'))).to_have_count(0)
         assert status(h, old) == 'retired'
-        ended.get_by_role('button', name='Withdraw approval for Old rest rule').click()
-        expect(ended.locator('.badge', has_text='Retired')).to_be_visible()
+        waiting.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.get_by_text('Approval withdrawn. The rule is unchanged.', exact=True)).to_be_visible()
         retired = next(p for p in h.get('approver', '/api/policies?status=retired')['policies'] if p['id'] == old['id'])
         assert not transition(h, 'second_approver', 'policy.restore', retired)['approval']['complete']
     finally:
@@ -90,8 +88,8 @@ def test_restore_undo_with_one_approval_still_says_retired_again(browser, live_s
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
-        rule_status(page, 'History')
-        open_rule(page, row['name']).get_by_role('button', name='Restore…', exact=True).click()
+        retired_rules(page).get_by_role('button', name=row['name'], exact=True).click()
+        page.locator('.dock-panel.rule-sheet').get_by_role('button', name='Restore…', exact=True).click()
         confirm(page, 'Restore rule', 'Restore rule', 'Restored by one approver')
         page.locator('.toast').filter(has_text='Rule restored.').get_by_role('button', name='Undo', exact=True).click()
         expect(page.get_by_text('Rule retired again.', exact=True)).to_be_visible()

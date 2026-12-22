@@ -8,7 +8,6 @@ from .legend_guard import MARKS, assert_legend_matches
 from .test_browser import browser, live_server, sign_in, navigate, planner_tool  # noqa: F401
 from .test_browser_fairness_dashboard import published_month, october as fairness_october, section
 from .test_browser_home import populated
-from .test_browser_rules_sheet import rules
 from .test_browser_schedule import at, checked, october, overlapping, show
 from .test_browser_date_sets import date_set
 
@@ -131,12 +130,3 @@ def test_fairness_points_bars_and_heat_cells_are_keyed(browser, live_server, h):
         context.close()
 
 
-def test_rules_marks_and_number_pills_are_keyed(browser, live_server, h):
-    rules(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
-    try:
-        navigate(page, 'rules')
-        expect(page.locator('.rl-legend li')).to_have_count(4)
-        assert_legend_matches(page, root='#main', expect_marks=['mark:prop', 'mark:mand', 'mark:adv', 'pill'])
-    finally:
-        context.close()

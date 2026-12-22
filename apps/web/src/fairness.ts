@@ -938,6 +938,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     if(rows.every(r=>r.expected==null))return [h,empty('Nothing published in this period','The numbers appear once a rota in this period is published. Choose another period to see earlier rotas.',links.publication?button('Open Schedule',()=>{location.hash='schedule';},'secondary small'):null,'chart')];
     // Everyone at 0 of an expected 0 is not "within range": nothing was counted (the same answer as the months below, I-29).
     if(rows.every(r=>!r.value&&!r.expected))return [h,empty('Nothing counted in this period','No published duty in this period counts toward this measure.',null,'chart')];
+    // The column heads stand in the list itself (they stay in view as it scrolls): one set of columns for them and every row.
+    const heads=el('div',{class:'fx-dhead','aria-hidden':'true'},el('span',{},'Person'),el('span',{},''),el('span',{},measureLabel(d.metric)),el('span',{},'Expected'),el('span',{},''));
     const list=el('div',{class:'fx-dist',role:'list'}),groupsBox=el('div',{});
     const gap=(r:Row)=>r.expected==null?0:Math.abs(r.value-r.expected);
     const words=(r:Row)=>r.status==='above'?`above by ${num(r.value-r.expected)}`:r.status==='below'?`below by ${num(r.expected-r.value)}`:r.status==='within'?'within band':'';
@@ -951,9 +953,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const max=Math.max(1e-9,...shown.map(r=>Math.max(r.value,r.high??0,r.expected??0)));
       key.clear();for(const g of groupMarks)g();
       bar?.shown(shown.length,undefined,['person','people']);  // the server applied the filters: no "of"
-      if(!shown.length){list.replaceChildren(emptyLine('No one matches the search.',null,'fairness-empty'));return;}
+      if(!shown.length){list.replaceChildren(heads,emptyLine('No one matches the search.',null,'fairness-empty'));return;}
       const STATUS:Record<string,string>={within:'Total, on share',above:'Total, above share',below:'Total, below share'};
-      list.replaceChildren(...shown.map(r=>{
+      list.replaceChildren(heads,...shown.map(r=>{
         const kept=built.get(r.person_id);
         if(kept){const b=kept.firstElementChild as HTMLElement;scale(b,r);marks(b,r);return kept;}
         const b=el('button',{type:'button',class:'fx-drow','aria-label':`${spokenName(personName(r.person_id,r.name),String(r.name||''))}: ${countUnit(r.value,d.unit)}${r.expected!=null?`, expected ${num(r.expected)} (band ${num(r.low)}–${num(r.high)}), ${words(r)}`:''}. Show sessions`},
@@ -999,7 +1001,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         return b;}));
     }
     paint();repaint=paint;
-    return [h,groupsBox,el('div',{class:'fx-dhead','aria-hidden':'true'},el('span',{},'Person'),el('span',{},''),el('span',{},measureLabel(d.metric)),el('span',{},'Expected'),el('span',{},'')),list,key.root,
+    return [h,groupsBox,list,key.root,
       // Overtime shares by offered hours: the table shows the hours each share was worked out from.
       asTable(`${measureLabel(d.metric)} as a table`,['Person',...(basis?[basis[0]]:[]),d.unit,'Expected','Band'],rows.map(r=>[r.name,...(basis?[num(r[basis[1]],basis[2])]:[]),num(r.value),num(r.expected),r.low!=null?`${num(r.low)}–${num(r.high)}`:'—']))];
   }

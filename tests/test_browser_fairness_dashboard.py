@@ -9,7 +9,7 @@ from .conftest import sqlite_harness
 from .legend_guard import assert_legend_matches
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import browser, live_server, sign_in, navigate, condition, wait_held, planner_tool, route_fetch  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, condition, wait_held, planner_tool, route_fetch, fonts_ready  # noqa: F401
 from .test_fairness import goal, session
 from .test_overtime_offered_api import offer
 
@@ -812,6 +812,40 @@ def test_long_measure_headers_fit_their_columns(browser, published_server, width
                 cells = row.evaluate("r => ['.fx-val', '.fx-expv'].map(s => r.querySelector(s).getBoundingClientRect().right)")
                 assert abs(cells[0] - value['right']) <= 2 and abs(cells[1] - expected['right']) <= 2, (measure, cells, value, expected)
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width', [1440, 1100, 760])
+def test_choices_and_words_fit_their_boxes_even_when_longer(browser, published_server, width):
+    """The period ran under its own caret, "Within range" was wider than its column, and the score's points broke over two
+    lines. Each box takes its width from its words, so longer ones fit too, and the bars still share one start and end."""
+    context, page = sign_in(browser, published_server, 'coordinator', viewport={'width': width, 'height': 900}, route='insights/fairness')
+    # The text's own width against the room the select leaves it (its padding holds the caret).
+    fits = """s => { const c = getComputedStyle(s), x = document.createElement('canvas').getContext('2d'); x.font = c.font;
+      return x.measureText(s.selectedOptions[0].text).width <= s.clientWidth - parseFloat(c.paddingLeft) - parseFloat(c.paddingRight) + 1
+        && parseFloat(c.paddingRight) >= 20; }"""
+    rows = """d => [...d.querySelectorAll('.fx-drow')].map(r => { const s = r.querySelector('.fx-status'), t = r.querySelector('.fx-track').getBoundingClientRect();
+      return {fits: s.scrollWidth <= s.clientWidth + 1 && s.getBoundingClientRect().right <= r.getBoundingClientRect().right + 1, left: Math.round(t.left), width: Math.round(t.width)}; })"""
+    try:
+        fonts_ready(page)
+        period = page.get_by_label('Period', exact=True)
+        period.select_option('last_12_months')
+        assert period.evaluate(fits)
+        assert period.evaluate("s => { s.selectedOptions[0].text = 'Past 12 months + the whole of next month'; return (" + fits + ")(s); }")
+        october(page)
+        dist = section(page, 'distribution')
+        expect(dist.locator('.fx-status.within').first).to_contain_text('Within range')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        for words in (None, 'Inside the expected range'):
+            if words:
+                dist.locator('.fx-sw').evaluate_all('(ns, w) => ns.forEach(n => { n.textContent = w; })', words)
+            drawn = dist.evaluate(rows)
+            assert all(r['fits'] for r in drawn), (words, drawn)
+            assert len({(r['left'], r['width']) for r in drawn}) == 1, (words, drawn)
+        points = section(page, 'score').locator('.score-bar small')
+        expect(points.first).to_be_visible()
+        assert points.evaluate_all('''ns => ns.every(n => { const r = document.createRange(); r.selectNodeContents(n); return r.getClientRects().length <= 1; })''')
     finally:
         context.close()
 

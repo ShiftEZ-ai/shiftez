@@ -3324,8 +3324,9 @@ details>summary{padding:var(--space-1-5) 0}
 .score-pill .score-delta{font-weight:600}
 .score-pill .score-delta.up{color:var(--ok-text)}
 .score-pill .score-delta.down{color:var(--err-text)}
-.score-bars{gap:var(--space-1-5)}
-.score-bar{display:grid;grid-template-columns:minmax(0,7.5em) 1fr 3.2em;align-items:center;gap:var(--space-2);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+/* One set of columns for every part: the points column fits its longest value on one line, and the bars stay equal. */
+.score-bars{display:grid;grid-template-columns:minmax(0,7.5em) minmax(0,1fr) max-content;gap:var(--space-1-5) var(--space-2)}
+.score-bar{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 /* Meters (wish points, score): a track with a 3:1 boundary even when empty (WCAG 1.4.11), filled in the status palette.
    appearance:none hands the bar to these rules; -webkit- and -moz- pseudo-elements stay in separate rules. */
 meter{appearance:none;box-sizing:border-box;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--sub);overflow:clip}
@@ -3337,7 +3338,7 @@ meter:-moz-meter-optimum::-moz-meter-bar{background:var(--ok)}
 meter:-moz-meter-sub-optimum::-moz-meter-bar{background:var(--warn)}
 meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .score-bar meter{width:100%;height:8px}
-.score-bar small{text-align:right;font-variant-numeric:tabular-nums}
+.score-bar small{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .score-why{max-height:40vh;overflow:auto;padding:0}
 .score-line{padding:var(--space-1-5) var(--space-2)}
 .score-line .issue-text,.score-why .issue-text{display:flex;flex-direction:column;min-width:0}
@@ -3793,7 +3794,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-link:hover{background:var(--hover)}.fx-link:focus-visible{outline:2px solid var(--accent)}
 .fx-dist{display:grid;max-height:min(70vh,760px);overflow:auto;scrollbar-gutter:stable}
 .fx-dhead,.fx-drow{display:grid;grid-template-columns:minmax(90px,200px) minmax(80px,1fr) 4.5em 5.75em 6.5em;gap:var(--space-2-5);align-items:center}
-.fx-dhead{font-size:var(--text-sm);padding:0 var(--space-1-5);align-items:end;overflow:hidden;scrollbar-gutter:stable}  /* the list below keeps a scrollbar gutter: so does its header */
+.fx-dhead{font-size:var(--text-sm);padding:0 var(--space-1-5);align-items:end;position:sticky;top:0;z-index:2;background:var(--surface);padding-bottom:var(--space-1)}
 .fx-dhead>span{font-size:var(--text-2xs);font-weight:650;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;line-height:1.25;overflow-wrap:normal;min-width:0}
 .fx-dhead span:nth-child(3),.fx-dhead span:nth-child(4){text-align:right}
 .fx-drow{width:100%;min-height:var(--fx-row);padding:var(--space-0-5) var(--space-1-5);border:0;border-radius:var(--r-sm);background:none;font:inherit;font-size:var(--text-sm);color:var(--ink);text-align:left;cursor:pointer}
@@ -3863,6 +3864,14 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-heat tbody th{min-width:120px}
 /* Header and rows share the em (13px): the value and expected tracks fit the longest header word, e.g. OVERTIME. */
 .fx-dhead,.fx-drow{grid-template-columns:minmax(90px,200px) minmax(80px,560px) 5.75em 5.75em 6.5em}
+/* The heads and every row share the list's columns, so the last one is as wide as its longest words ("Within range") and
+   all bars still start and end together. */
+@media (min-width:721px){
+  .fx-dist{font-size:var(--text-sm);grid-template-columns:minmax(90px,200px) minmax(80px,560px) 5.75em 5.75em minmax(6.5em,max-content) minmax(0,1fr);column-gap:var(--space-2-5);scroll-padding-top:var(--space-8)}
+  .fx-dist>*{grid-column:1/-1}
+  .fx-dist>[role=listitem]{display:grid;grid-template-columns:subgrid}.fx-dist .fx-drow{grid-column:1/-1}
+  .fx-dist .fx-drow,.fx-dist>.fx-dhead{grid-template-columns:subgrid}
+}
 .fx-heat-wrap{width:max-content;max-width:100%}
 /* Phone (I-27): full-width name on line 1 (no mid-name cut), bar with value, expected and status on line 2;
    the status says its icon and signed gap (its words stay in the row's name) */

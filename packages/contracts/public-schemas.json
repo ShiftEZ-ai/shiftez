@@ -765,6 +765,24 @@
             "title": "Distribution",
             "type": "string"
           },
+          "share_bound": {
+            "default": "target",
+            "enum": [
+              "target",
+              "maximum"
+            ],
+            "title": "Share Bound",
+            "type": "string"
+          },
+          "severity": {
+            "default": "advisory",
+            "enum": [
+              "advisory",
+              "mandatory"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
           "distribution_period": {
             "default": "week",
             "enum": [
@@ -31272,18 +31290,6 @@
         "default": null,
         "title": "Row Revision"
       },
-      "canonical_hash": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "default": null,
-        "title": "Canonical Hash"
-      },
       "mode": {
         "enum": [
           "captured",
@@ -31386,18 +31392,6 @@
             ],
             "default": null,
             "title": "Row Revision"
-          },
-          "canonical_hash": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Canonical Hash"
           },
           "mode": {
             "enum": [
@@ -31579,18 +31573,6 @@
             ],
             "default": null,
             "title": "Row Revision"
-          },
-          "canonical_hash": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Canonical Hash"
           },
           "mode": {
             "enum": [
@@ -31819,18 +31801,6 @@
             ],
             "default": null,
             "title": "Row Revision"
-          },
-          "canonical_hash": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Canonical Hash"
           },
           "mode": {
             "enum": [
@@ -40465,6 +40435,24 @@
               "pair_limit"
             ],
             "title": "Distribution",
+            "type": "string"
+          },
+          "share_bound": {
+            "default": "target",
+            "enum": [
+              "target",
+              "maximum"
+            ],
+            "title": "Share Bound",
+            "type": "string"
+          },
+          "severity": {
+            "default": "advisory",
+            "enum": [
+              "advisory",
+              "mandatory"
+            ],
+            "title": "Severity",
             "type": "string"
           },
           "distribution_period": {

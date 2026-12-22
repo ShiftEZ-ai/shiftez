@@ -227,6 +227,10 @@ out.newer = r.summaryGateCheck({...summary, checked_at: '2026-10-04T11:00:00Z'},
 
 
 CHECKED = 'Checked: nothing must be fixed.'
+# A Submit that stops while the person is still on that rota, in the same session and access, always says so (app.ts
+# publishDialog `stopped`); one whose page was left, or whose session or access went, ends quietly.
+CHANGED = 'The rota changed while it was being checked · press Submit again.'
+CHECKING = 'This rota is already being checked · press Submit when the check ends.'
 # The draft's check generation (app.ts checkGenerations, moveCheckGeneration, checkGeneration), cut as one block.
 GENERATION = r'\n(const checkGenerations = new Map\(\);\n.*?\nfunction checkGeneration\(.*?\n\})\n'
 
@@ -241,6 +245,8 @@ def manual_check_harness(client_modules):
     parts = [
         cut(source, r'\n(const issuesDraft = .*?;\nconst checkViewDraft = .*?;\n)'),
         cut(source, r'\n(const checkSurface = .*?\};\n)'),
+        # The openings of Submit and Publish (app.ts reviewRuns, openStep): the page's own, over the real loading.js joinRun.
+        cut(source, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\);\n)'),
         cut(source, r'\n(function noteVisit\(\) \{.*?\n\})\n') + '\n',
         cut(source, r'\n(function expireManualPress\(.*?\nfunction releaseManualCheck\(.*?\n\})\n') + '\n',
         cut(source, r'\n(function workerConflict\(.*?\nfunction checkSuperseded\(.*?\n\})\n') + '\n',
@@ -248,8 +254,10 @@ def manual_check_harness(client_modules):
         cut(source, r'\n(const summaryMatchesCheck = .*?;\nconst listMatchesCheck = .*?;\n)'),
         cut(source, r'\n(async function runManualCheck\([^\n]*\{.*?\n\})\n') + '\n',
     ]
-    return f"const {{compareCheckedAt}} = await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
-const CAPABILITY = {COORDINATOR:'coordinator'}, TERMS = {needsCheck:'Needs a check'};
+    return (f"const {{compareCheckedAt}} = await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
+            f"const {{joinRun,dropRun}} = await import({json.dumps((client_modules / 'loading.js').as_uri())});") + r"""
+const onSessionReset = () => {};
+const CAPABILITY = {COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead'}, TERMS = {needsCheck:'Needs a check'};
 // An account adopted by refreshOnce carries its own roles; the test's own account follows `roles`.
 let roles = ['coordinator'], session = 1, me = {identity_id:'u1'};
 const permits = k => !!me && (me.roles ?? roles).includes(k), sessionKey = () => session;
@@ -286,6 +294,7 @@ let followCheckJob = (id, w, job) => calls.push('follow:' + job.id);
 const checkSeen = job => calls.push(job.status);
 // A notice's action (Retry) is kept, so a test can press it later.
 let noticeAction = null;
+const knowRevision = () => {};
 const notify = (text, kind, action) => {calls.push(text);noticeAction = action ?? null;}, reportError = e => calls.push('error:' + (e?.message || e));
 const alive = n => !!n && n.isConnected !== false;
 const button = (cls = 'button fix-check-again', text = 'Check again') => {
@@ -882,7 +891,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     # Never beside a check of the draft already going (checkObserved): the clash's recheck, Submit (and the Fix list's
     # Submit waits for it), the background check; the direct check asks the same in its own body.
     assert '!checkObserved(String(w.id),Number(w.revision))&&(request=claimCheckRequest(w)))' in app
-    assert 'if(checkObserved(String(rota),Number(w.revision)))return;' in app
+    assert 'if(checkObserved(String(rota),Number(w.revision)))return busy();' in app
     assert 'else if(submit&&w.validation_current!==true&&checkObserved(String(w.id),Number(w.revision)))notYet(submit,checkWait(0),true);' in app
     assert "kind==='validation'&&!checkObserved(String(w.id),Number(w.revision))?claimCheckRequest(w):null;" in app
     assert 'if(submit){const manual=manualRequests.get(w.id);if(manual)holdCheckButton(manual,submit);}' in app
@@ -1485,7 +1494,7 @@ out.held = [held.disabled, held.getAttribute('aria-busy'), asked];
 
 def test_submit_and_check_again_share_one_check_request_per_draft(client_modules):
     """publishDialog's check before publishing and a manual Check again never run beside each other on one draft: either
-    order, the second asks for nothing and the first holds every Check again until it settles. A reset meanwhile frees
+    order, the second asks for nothing (a Submit says the rota is already being checked) and the first holds every Check again until it settles. A reset meanwhile frees
     the draft's request at once and stops that Submit after its check: no whole read, review or dialog."""
     from tests.test_client_app_fragments import cut, node
 
@@ -1499,7 +1508,7 @@ const readRotaReview = async () => {calls.push('review');return null;};
 const out = {};
 const submitData = () => ({workspace:stale(), current_fingerprint:'fp2'});
 for (const mode of ['pressFirst', 'submitFirst', 'submitAlone', 'submitReset']) {
-  calls.length = 0;manualPress = null;manualRequests.clear();routeParts = ['issues'];routeQuery = new URLSearchParams('draft=w');
+  calls.length = 0;view = 'schedule';manualPress = null;manualRequests.clear();routeParts = ['issues'];routeQuery = new URLSearchParams('draft=w');
   workspaceId = 'w';fixPanelRota = '';refreshFailed = false;pageFailed = false;session = 1;roles = ['coordinator'];
   const gate = button();onScreen = [gate];
   const answer = deferred();
@@ -1517,7 +1526,7 @@ for (const mode of ['pressFirst', 'submitFirst', 'submitAlone', 'submitReset']) 
 console.log(JSON.stringify(out));
 """)
     press, submit = 'workspace.validate:Routine rota check', 'workspace.validate:Check before publishing'
-    assert got['pressFirst'] == {'calls': [press, CHECKED], 'held': [True, 1], 'after': [False, 0]}, got
+    assert got['pressFirst'] == {'calls': [press, CHECKING, CHECKED], 'held': [True, 1], 'after': [False, 0]}, got
     assert got['submitFirst'] == {'calls': [submit, 'whole:w', 'review'], 'held': [True, 1], 'after': [False, 0]}, got
     assert got['submitAlone'] == got['submitFirst'], got
     # Master ruling (v5 finding 1): a reset while the check is held stops the old Submit before its whole read.
@@ -1960,13 +1969,13 @@ const adopt = account => {me = account;manualAccessRead();};
 const regrant = () => {adopt(withdrawn);adopt(coordinator);};
 const reset = () => {session++;resetManualChecks();};
 const begin = () => {
-  calls.length = 0;manualPress = null;manualRequests.clear();routeParts = ['issues'];routeQuery = new URLSearchParams('draft=w');
+  calls.length = 0;view = 'schedule';manualPress = null;manualRequests.clear();routeParts = ['issues'];routeQuery = new URLSearchParams('draft=w');
   workspaceId = 'w';fixPanelRota = '';refreshFailed = false;pageFailed = false;session = 1;whole = null;review = null;
   location.hash = '#schedule/issues?draft=w';refresh = async () => {drawn();};adopt(coordinator);
   const gate = button();onScreen = [gate];return gate;
 };
 // The page left (another address), or left and come back to (setRoute moves the visit: checkVisit).
-const leave = () => {location.hash = '#people';}, visit = () => {checkVisit++;};
+const leave = () => {view = 'people';}, visit = () => {checkVisit++;};
 // `during`: the step a change lands in (the held check, the whole read, the review read); `fail`: that step fails.
 const run = async (name, {during = 'check', change = () => {}, fail = false} = {}) => {
   const gate = begin();
@@ -1998,7 +2007,7 @@ await run('reviewReset', {during:'review', change:reset});
 await run('reviewRegranted', {during:'review', change:regrant});
 await run('reviewResetFailed', {during:'review', change:reset, fail:true});
 await run('reviewFailed', {during:'review', fail:true});
-// v7 review: a check or whole read that fails after the page was left, or left and come back to, says nothing.
+// v7 review: a check or whole read that fails after the page was left says nothing; come back to, only that it stopped.
 await run('leftFailed', {change:leave, fail:true});
 await run('visitedFailed', {change:visit, fail:true});
 await run('wholeLeftFailed', {during:'whole', change:leave, fail:true});
@@ -2034,10 +2043,11 @@ console.log(JSON.stringify(out));
     for mode in ('reviewReset', 'reviewRegranted', 'reviewResetFailed'):
         assert got[mode] == {'calls': [submit, 'whole:w', 'review'], 'ended': 'done', 'after': free}, (mode, got)
     assert got['reviewFailed'] == {'calls': [submit, 'whole:w', 'review', 'the rota’s checks'], 'ended': 'done', 'after': free}, got
-    for mode in ('leftFailed', 'visitedFailed'):
-        assert got[mode] == {'calls': [submit], 'ended': 'done', 'after': free}, (mode, got)
-    for mode in ('wholeLeftFailed', 'wholeVisitedFailed'):
-        assert got[mode] == {'calls': [submit, 'whole:w'], 'ended': 'done', 'after': free}, (mode, got)
+    assert got['leftFailed'] == {'calls': [submit], 'ended': 'done', 'after': free}, got
+    assert got['wholeLeftFailed'] == {'calls': [submit, 'whole:w'], 'ended': 'done', 'after': free}, got
+    # Back on the page, the person is told their Submit did not go on.
+    assert got['visitedFailed'] == {'calls': [submit, CHANGED], 'ended': 'done', 'after': free}, got
+    assert got['wholeVisitedFailed'] == {'calls': [submit, 'whole:w', CHANGED], 'ended': 'done', 'after': free}, got
     # The old Submit gives back only its own holds: the replacement keeps the draft's request and the control.
     assert got['oldFirst'] == {'calls': [submit, press, CHECKED], 'steps': [[True, True, 1], [False, False, 0]]}, got
     assert got['newFirst'] == {'calls': [submit, press, CHECKED], 'steps': [[False, False, 0], [False, False, 0]]}, got
@@ -2048,10 +2058,10 @@ def test_a_submit_opens_its_dialog_only_for_the_very_check_it_asked_for(client_m
     its fingerprint, scope and stamp). A check never moves the revision (planning.py lifecycle), so an answer naming
     another revision is no receipt. The whole read and the review's Fix list must both be that check: a save made
     elsewhere since (a later revision read by the whole read or the review, or known first, in either order) or an
-    answer with no receipt opens no dialog and reads the page again. A Submit stopped meanwhile (a reset, a withdrawal
-    even regranted, the draft no longer the person's, the page left or left and come back to, another check request of
-    the draft asked while its review was read, held or finished, refused or not) says nothing at all: no dialog,
-    Retry, error or refresh. A Submit never asks for a check beside one of the draft already going. A redraw of the
+    answer with no receipt opens no dialog, reads the page again and says to press again. A Submit stopped meanwhile by a
+    reset, a withdrawal even regranted or a page left says nothing at all: no dialog, Retry, error or refresh. Stopped on
+    this rota (the page left and come back to, another check request of the draft asked while its review was read, held
+    or finished, refused or not, the draft no longer the person's) it only says so: a press never ends in silence. A Submit never asks for a check beside one of the draft already going. A redraw of the
     same visit is no reason to stop."""
     from tests.test_client_app_fragments import cut, node
 
@@ -2073,7 +2083,7 @@ const reset = () => {session++;resetManualChecks();};
 // the whole read and the review's Fix list say; `whileWhole`, `whileReview`: what happens while that read is out;
 // `fails`: the review fails.
 const run = async (name, {accepted = 1, row, list, reply, whileWhole, whileReview, fails = false} = {}) => {
-  calls.length = 0;manualPress = null;manualRequests.clear();routeParts = ['issues'];routeQuery = new URLSearchParams('draft=w');
+  calls.length = 0;view = 'schedule';manualPress = null;manualRequests.clear();routeParts = ['issues'];routeQuery = new URLSearchParams('draft=w');
   workspaceId = 'w';session = 1;known = 0;summaryRevisions.clear();location.hash = '#schedule/issues?draft=w';adopt(coordinator);
   refresh = async () => {calls.push('refresh');};
   wholeRow = row ?? checked(accepted);reviewList = list ?? listFor(checked(accepted));reviewFails = fails;
@@ -2110,7 +2120,7 @@ await run('resetDuringReview', {whileReview:() => {reset();known = 3;}});
 await run('regrantedDuringReview', {whileReview:() => {adopt(withdrawn);adopt(coordinator);known = 3;}});
 await run('notOwnDuringReview', {whileReview:() => {wholeRow.owner = 'someone else';}});
 await run('notOwnReviewFailed', {whileReview:() => {wholeRow.owner = 'someone else';}, fails:true});
-await run('leftDuringReview', {whileReview:() => {location.hash = '#people';known = 3;}});
+await run('leftDuringReview', {whileReview:() => {view = 'people';known = 3;}});
 // v7 review: the Submit gave its request back before its review read; another check request of the draft (a press, a
 // direct check) asked meanwhile, still held, or of the same revision and finished, in either order with the review,
 // refused or not, or the page left and come back to: nothing is said for the old review.
@@ -2131,17 +2141,20 @@ console.log(JSON.stringify(out));
         assert got[name] == opened, (name, got)
     assert got['reviewFailed'] == {'calls': [check, whole, review, 'the rota’s checks'], 'ended': 'done', 'after': 0}, got
     for name in ('otherRevisionReply', 'wholeNewer', 'wholeNotCurrent', 'wholeOtherStamp', 'knownBeforeReview', 'noReceipt'):
-        assert got[name] == {'calls': [check, whole, 'refresh'], 'ended': 'done', 'after': 0}, (name, got)
+        assert got[name] == {'calls': [check, whole, 'refresh', CHANGED], 'ended': 'done', 'after': 0}, (name, got)
     for name in ('reviewNewer', 'reviewOtherStamp', 'knownDuringReview', 'summaryDuringReview', 'reviewFailedSuperseded'):
-        assert got[name] == {'calls': [check, whole, review, 'refresh'], 'ended': 'done', 'after': 0}, (name, got)
+        assert got[name] == {'calls': [check, whole, review, 'refresh', CHANGED], 'ended': 'done', 'after': 0}, (name, got)
     assert got['resetDuringWhole'] == {'calls': [check, whole], 'ended': 'done', 'after': 0}, got
-    assert got['visitedDuringWhole'] == {'calls': [check, whole], 'ended': 'done', 'after': 0}, got
-    for name in ('resetDuringReview', 'regrantedDuringReview', 'notOwnDuringReview', 'notOwnReviewFailed', 'leftDuringReview',
-                 'overlapFinished', 'overlapFinishedReviewFailed', 'visitedDuringReview'):
+    assert got['visitedDuringWhole'] == {'calls': [check, whole, CHANGED], 'ended': 'done', 'after': 0}, got
+    for name in ('resetDuringReview', 'regrantedDuringReview', 'leftDuringReview'):
         assert got[name] == {'calls': [check, whole, review], 'ended': 'done', 'after': 0}, (name, got)
+    for name in ('overlapFinished', 'overlapFinishedReviewFailed', 'visitedDuringReview'):
+        assert got[name] == {'calls': [check, whole, review, CHANGED], 'ended': 'done', 'after': 0}, (name, got)
+    for name in ('notOwnDuringReview', 'notOwnReviewFailed'):
+        assert got[name] == {'calls': [check, whole, review, 'This action is no longer available.'], 'ended': 'done', 'after': 0}, (name, got)
     for name in ('overlapHeld', 'overlapHeldReviewFailed'):  # the other request still holds the draft
-        assert got[name] == {'calls': [check, whole, review], 'ended': 'done', 'after': 1}, (name, got)
-    assert got['observed'] == {'calls': [], 'ended': 'done', 'after': 0}, got
+        assert got[name] == {'calls': [check, whole, review, CHANGED], 'ended': 'done', 'after': 1}, (name, got)
+    assert got['observed'] == {'calls': [CHECKING], 'ended': 'done', 'after': 0}, got
 
 
 def test_a_dropped_request_gives_its_held_controls_back_at_once(client_modules):
@@ -2182,10 +2195,10 @@ console.log(JSON.stringify(out));
 def test_a_submits_retry_is_the_same_submit_and_a_newer_revision_silences_its_late_failure(client_modules):
     """v8 review finding 2. The review read's Retry is the same Submit (its generation and receipt), never a new one
     that would skip its check (the fingerprint already current) and match nothing: pressed after another check request
-    of the draft (one of the same revision, finished or still on its way) it reads nothing and opens nothing; pressed
+    of the draft (one of the same revision, finished or still on its way) it reads nothing, opens nothing and says so; pressed
     with nothing in between it reads the review again and opens the dialog. A failure of its own check or whole read
-    is said only while no later revision is known. The review's Fix list is the receipt's check only while idle: a
-    list still checking with the same stamp opens no dialog and reads the page again."""
+    is said only while no later revision is known. A list with the receipt's stamp while another check of the draft runs
+    opens no dialog, says a check is running and reads the page again; one only waiting for the worker holds nothing up."""
     from tests.test_client_app_fragments import cut, node
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
@@ -2201,7 +2214,7 @@ const formDialog = () => calls.push('dialog');
 const coordinator = {identity_id:'u1', roles:['coordinator']};
 const out = {};
 const begin = () => {
-  calls.length = 0;manualPress = null;manualRequests.clear();routeParts = ['issues'];routeQuery = new URLSearchParams('draft=w');
+  calls.length = 0;view = 'schedule';manualPress = null;manualRequests.clear();routeParts = ['issues'];routeQuery = new URLSearchParams('draft=w');
   workspaceId = 'w';session = 1;known = 0;summaryRevisions.clear();location.hash = '#schedule/issues?draft=w';me = coordinator;
   noticeAction = null;reviewFails = 0;reviewList = null;wholeFails = false;receipt = {id:'w', revision:1};
   refresh = async () => {calls.push('refresh');};
@@ -2234,15 +2247,19 @@ for (const step of ['check', 'whole']) {
 begin();reviewList = listFor(checked(), {checking:true, check_status:'running'});
 command = async kind => {calls.push(kind);return {workspace:{...receipt, validation}, validation};};
 out.reviewBusy = {ended:await submit(), calls:[...calls]};
+begin();reviewList = listFor(checked(), {checking:true, check_status:'queued'});
+out.reviewWaiting = {ended:await submit(), calls:[...calls]};
 console.log(JSON.stringify(out));
 """)
     check, whole, review = 'workspace.validate', 'whole:w', 'review'
     assert got['retry'] == {'offered': 'Retry', 'retry': [review, 'dialog'], 'after': 0}, got
-    assert got['retryAfterFinished'] == {'offered': 'Retry', 'retry': [], 'after': 0}, got
-    assert got['retryWhileHeld'] == {'offered': 'Retry', 'retry': [], 'after': 1}, got
-    assert got['newer:check'] == {'ended': 'done', 'calls': [check], 'after': 0}, got
-    assert got['newer:whole'] == {'ended': 'done', 'calls': [check, whole], 'after': 0}, got
-    assert got['reviewBusy'] == {'ended': 'done', 'calls': [check, whole, review, 'refresh']}, got
+    assert got['retryAfterFinished'] == {'offered': 'Retry', 'retry': [CHANGED], 'after': 0}, got
+    assert got['retryWhileHeld'] == {'offered': 'Retry', 'retry': [CHANGED], 'after': 1}, got
+    assert got['newer:check'] == {'ended': 'done', 'calls': [check, CHANGED], 'after': 0}, got
+    assert got['newer:whole'] == {'ended': 'done', 'calls': [check, whole, CHANGED], 'after': 0}, got
+    running = 'This rota is already being checked · press Submit when the check ends.'
+    assert got['reviewBusy'] == {'ended': 'done', 'calls': [check, whole, review, 'refresh', running]}, got
+    assert got['reviewWaiting'] == {'ended': 'done', 'calls': [check, whole, review, 'dialog']}, got
 
 
 def test_a_direct_check_never_runs_beside_the_drafts_automatic_check_nor_speaks_after_a_reset(client_modules):

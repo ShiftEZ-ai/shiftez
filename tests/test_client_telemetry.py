@@ -3,11 +3,13 @@ kept 30 days and read only by Developers and auditors. Every name and secret bel
 from datetime import timedelta
 import json
 import logging
+from pathlib import Path
+import re
 import subprocess
 
 from pydantic import ValidationError
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from apps.api import models as m
@@ -59,8 +61,9 @@ def rows(engine, organisation_id):
     (("dialog", "dialog opened", f"Edit {NAME}’s leave"), ("dialog opened", "Edit … leave")),
     (("dialog", NAME, None), ("dialog", None)),
     (("api", f"GET /api/people/3f/{SECRET}/card", f"200 · 31 ms · {REFERENCE}"),
-     ("GET /api/people/[id]/[id]/card", f"200 · 31 ms · {REFERENCE}")),
-    (("api", "GET /api/account-links/quillfeather", f"404 {NAME}"), ("GET /api/account-links/[id]", None)),
+     ("GET /api/people/:id/:id/card", f"200 · 31 ms · {REFERENCE}")),
+    (("api", "GET /api/account-links/quillfeather", f"404 {NAME}"), ("GET /api/account-links/:id", None)),
+    (("api", "GET /api/people/zephyrine/card?q=x", None), ("GET /api/people/:id/card", None)),
     (("api", f"GET https://example.test/{NAME}", None), ("[redacted]", None)),
     (("error", "uncaught error", f"TypeError: {NAME} is unwell"), ("uncaught error", "TypeError: [details redacted]")),
     (("error", NAME, "TypeError: Cannot read properties of undefined (reading 'rows')"),
@@ -73,7 +76,13 @@ def test_breadcrumbs_keep_only_listed_words_and_settle(given, kept):
 
 @pytest.mark.parametrize("message,kept", [
     ("Uncaught ReferenceError: Cannot access 'panel' before initialization", "ReferenceError: Cannot access 'panel' before initialization"),
-    ("ApiError: CATALOGUE_BUSY", "ApiError: CATALOGUE_BUSY"),
+    *((f"ApiError: {code}", f"ApiError: {code}") for code in ("CATALOGUE_BUSY", "NOT_FOUND", "NETWORK_UNCERTAIN", "FORBIDDEN")),
+    # A word in capitals is kept only when it is one of this application's own codes.
+    *((f"{family}: {word}", f"{family}: [details redacted]") for family in ("Error", "ApiError")
+      for word in ("MRN123", "ALICE", "WARD_7_QUILLFEATHER", "NOT_FOUND ALICE")),
+    # A lookup by name must not leave the name behind.
+    ("TypeError: Cannot read properties of undefined (reading 'Zephyrine')", "TypeError: [details redacted]"),
+    ("TypeError: Cannot set properties of null (setting 'shortCode')", "TypeError: Cannot set properties of null (setting 'shortCode')"),
     (f"Unexpected token 'Q', \"{NAME}\" is not valid JSON", "Error: [details redacted]"),
     (f"SyntaxError: password={SECRET}", "SyntaxError: [details redacted]"),
     ("TypeError: Zoë is not a function", "TypeError: [details redacted]"),
@@ -83,24 +92,44 @@ def test_error_words_are_the_engines_own_or_nothing(message, kept):
     assert d.safe_client_error(message) == kept == d.safe_client_error(kept)
 
 
+def test_path_words_are_exactly_this_servers_own(h):
+    """A new route adds its fixed words to API_PATH_PARTS (packages/contracts/diagnostics.py); an old one takes them away."""
+    paths = [getattr(route, "path", "") for route in h.app.routes]
+    fixed = {part for path in paths if path.startswith(("/api/", "/auth/", "/health/"))
+             for part in path.split("/") if part and "{" not in part}
+    assert set(d.API_PATH_PARTS) == fixed and len(d.API_PATH_PARTS) == len(fixed)
+
+
+def test_every_kept_error_code_is_one_the_application_uses():
+    root = Path(__file__).resolve().parents[1]
+    files = [*root.glob("apps/**/*.py"), *root.glob("packages/**/*.py"), *root.glob("apps/web/src/*.ts")]
+    source = "\n".join(path.read_text(encoding="utf-8") for path in files if path.name not in {"diagnostics.py", "generated.ts"})
+    unused = [code for code in d.CLIENT_ERROR_CODES if not re.search(rf"['\"]{code}['\"]", source)]
+    assert not unused, f"Not a code of this application: {unused}"
+
+
 def test_vocabulary_has_no_common_name_and_is_what_the_client_uses(client_modules):
     assert not {"mark", "grant", "will", "may", "rose", "bill", "page", "day", "field"} & set(d.BREADCRUMB_WORDS)
     texts = [f"Remove {NAME} from rota", NAME, "Save", "1 of 20", f"“Edit” {NAME}…", "Auto-schedule"]
     errors = ["TypeError: a.b is not a function", f"TypeError: {NAME} is unwell", "TypeError: Zoë is not a function",
-              "Uncaught (in promise) RangeError: Invalid time value", "Failed to fetch", "", NAME]
+              "Uncaught (in promise) RangeError: Invalid time value", "Failed to fetch", "", NAME, "Error: MRN123",
+              "Error: ALICE", "ApiError: STALE_REVISION", "TypeError: Cannot read properties of undefined (reading 'Zephyrine')"]
+    paths = ["/api/people/zephyrine/card", "/api/people/3f/card?q=x", f"/api/account-links/{SECRET}", "/api/calendar-feed", "/invite/abc"]
     routes = ["#people", f"#people/{NAME}?q=x", "#system/telemetry", "#", "#home/a/b/c/d/e/f/g", "#%E0%A4%A"]
     script = f"""globalThis.document={{cookie:''}};
       const m=await import({json.dumps((client_modules / 'feedback_context.js').as_uri())});
-      const [texts,errors,routes]=JSON.parse(process.argv[1]);
-      console.log(JSON.stringify([texts.map(t=>m.staticLabel(t)??null),errors.map(m.errorSummary),routes.map(m.routeTemplate)]));"""
-    out = subprocess.run(["node", "--input-type=module", "-e", script, json.dumps([texts, errors, routes])],
+      const [texts,errors,routes,paths]=JSON.parse(process.argv[1]);
+      console.log(JSON.stringify([texts.map(t=>m.staticLabel(t)??null),errors.map(m.errorSummary),routes.map(m.routeTemplate),paths.map(m.apiPath)]));"""
+    out = subprocess.run(["node", "--input-type=module", "-e", script, json.dumps([texts, errors, routes, paths])],
                          capture_output=True, text=True, check=True, timeout=15)
-    labels, summaries, templates = json.loads(out.stdout)
+    labels, summaries, templates, targets = json.loads(out.stdout)
     assert labels == [d.static_label(value) for value in texts]
     assert summaries == [d.safe_client_error(value) for value in errors]
     assert templates[:4] == [d.route_template(value) for value in routes[:4]]
     assert templates[4] == "/home" + "/[record]" * 5 and templates[5] == "/[record]"
-    assert NAME.split()[0] not in out.stdout
+    assert targets == [d.api_target("GET " + path).removeprefix("GET ") for path in paths]
+    assert targets[:3] == ["/api/people/:id/card", "/api/people/:id/card", "/api/account-links/:id"]
+    assert not re.search("zephyrine|MRN123|ALICE|SENTINEL", out.stdout, re.I)
 
 
 # ---- The client ----
@@ -170,7 +199,7 @@ const step=context.recentBreadcrumbs();
 for(let i=0;i<70;i++)context.recordDialog('panel opened','person');const full=context.recentBreadcrumbs().length;
 context.clearFeedbackContext();console.log(JSON.stringify({step,full,cleared:context.recentBreadcrumbs().length}));""" % (REFERENCE, SECRET))
     step, = got["step"]
-    assert step["kind"] == "api" and step["target"] == "GET /api/people/[id]/card"
+    assert step["kind"] == "api" and step["target"] == "GET /api/people/:id/card"
     assert step["detail"].startswith("200 · ") and step["detail"].endswith(" ms · " + REFERENCE)
     assert got["full"] == s.FEEDBACK_LIMITS["breadcrumbs"] and got["cleared"] == 0
 
@@ -215,7 +244,7 @@ def test_what_is_logged_and_stored_never_names_a_person_or_keeps_a_credential(h,
     caplog.set_level(logging.INFO, logger="rota.web")
     assert send(h, fault(route=f"#people/{NAME}?token={SECRET}", message=f"TypeError: {NAME} {SECRET}", breadcrumbs=[
         crumb(detail=f"Open {NAME}"), crumb("api", f"GET /api/account-links/{SECRET}", SECRET)]), vital(2400.5),
-        release=SECRET) == {"accepted": 2}
+        release=SECRET) == {"accepted": 2, "stored": 2}
     error, measure = rows(h.app.state.engine, h.seed["organisation_id"])
     if error.kind == "vital":
         error, measure = measure, error
@@ -226,6 +255,7 @@ def test_what_is_logged_and_stored_never_names_a_person_or_keeps_a_credential(h,
     logged = [r for r in caplog.records if r.name == "rota.web"]
     assert [r.getMessage() for r in logged] == ["client_telemetry_error", "client_telemetry_vital"]
     assert logged[0].fingerprint == error.fingerprint and logged[0].department_id == h.seed["department_id"]
+    assert {r.client_release for r in logged} == {"unknown"}
     assert logged[1].metric_name == "LCP" and logged[1].value_ms == 2400.5 and logged[1].correlation_id
     kept = json.dumps([[str(v) for v in vars(r).values()] for r in (error, measure, *logged)])
     assert not [word for word in (*NAME.split(), SECRET, h.seed["identities"]["staff"]) if word in kept]
@@ -251,6 +281,66 @@ def test_reports_have_their_own_limit(h):
     assert refused.status_code == 429 and int(refused.headers["retry-after"]) >= 1
     send(h, vital(4), role="coordinator")  # the limit is each person's own
     h.get("staff", "/api/me")  # and holds back nothing else
+
+
+def test_an_organisation_shares_one_limit_and_refused_reports_are_not_stored(h, caplog):
+    assert (h.settings.rate_client_telemetry_per_minute, h.settings.rate_client_telemetry_organisation_per_minute) == (10, 60)
+    object.__setattr__(h.settings, "rate_client_telemetry_organisation_per_minute", 2)
+    send(h, vital(1)), send(h, vital(2), role="coordinator")
+    caplog.set_level(logging.INFO, logger="rota.web")
+    caplog.clear()
+    send(h, vital(3), role="approver", status=429)
+    assert len(rows(h.app.state.engine, h.seed["organisation_id"])) == 2
+    assert not [r for r in caplog.records if r.name == "rota.web"]  # a flood fills neither the table nor the log
+
+
+def test_reading_the_summary_is_limited(h):
+    object.__setattr__(h.settings, "rate_client_telemetry_reads_per_minute", 2)
+    assert [h.client("operator").get(READ).status_code for _ in range(3)] == [200, 200, 429]
+    assert h.client("auditor").get(READ).status_code == 200
+
+
+def fill(h, *events):
+    """Rows as already stored: (kind, how many, age)."""
+    with transaction(h.app.state.engine, write=True) as db:
+        for kind, count, age in events:
+            shape = {"metric_name": "LCP", "value_ms": 9} if kind == "vital" else {"fingerprint": "a" * 64, "message": "Error: [details redacted]"}
+            db.add_all(m.ClientTelemetryEvent(organisation_id=h.seed["organisation_id"], department_id=h.seed["department_id"],
+                                              kind=kind, route="/home", release="0.1.2", created_at=m.now() - age, **shape) for _ in range(count))
+
+
+def test_a_department_keeps_a_days_rows_errors_first_and_only_logs_the_rest(h, monkeypatch, caplog):
+    assert (s.CLIENT_TELEMETRY_LIMITS["rows_per_day"], s.CLIENT_TELEMETRY_LIMITS["vital_rows_per_day"]) == (5000, 4000)
+    monkeypatch.setitem(s.CLIENT_TELEMETRY_LIMITS, "rows_per_day", 6)
+    monkeypatch.setitem(s.CLIENT_TELEMETRY_LIMITS, "vital_rows_per_day", 4)
+    fill(h, ("vital", 3, timedelta(hours=1)), ("vital", 9, timedelta(hours=25)))  # yesterday's no longer count
+    caplog.set_level(logging.INFO, logger="rota.web")
+    assert send(h, vital(1), fault()) == {"accepted": 2, "stored": 1}  # the error takes the last place waits may use
+    assert send(h, vital(2), fault(), fault(message="Failed to fetch"), fault(message="Load failed")) == {"accepted": 4, "stored": 2}
+    assert send(h, fault()) == {"accepted": 1, "stored": 0}
+    names = [r.getMessage() for r in caplog.records if r.name == "rota.web"]
+    assert names.count("client_telemetry_error") == 5 and names.count("client_telemetry_vital") == 2
+    assert [r.shed for r in caplog.records if r.getMessage() == "client_telemetry_shed"] == [1, 2, 1]
+    kept = [row.kind for row in rows(h.app.state.engine, h.seed["organisation_id"])]
+    assert (kept.count("uncaught_error"), kept.count("vital")) == (3, 12)
+
+
+def test_a_summary_reads_only_the_newest_rows_of_each_kind(h, monkeypatch):
+    from apps.api.services import client_telemetry
+    fill(h, ("uncaught_error", 4, timedelta(hours=1)), ("uncaught_error", 4, timedelta(days=2)), ("vital", 8, timedelta(hours=2)))
+    data = h.get("operator", READ)
+    assert (data["errors_window"], data["metrics"][0]["samples"], data["truncated"], data["rows_limit"]) == (8, 8, False, 5000)
+    monkeypatch.setitem(client_telemetry.LIMITS, "summary_rows", 5)
+    statements = []
+    listen = lambda conn, cursor, statement, *rest: statements.append(statement)  # noqa: E731
+    event.listen(h.app.state.engine, "before_cursor_execute", listen)
+    try:
+        data = h.get("operator", READ)
+    finally:
+        event.remove(h.app.state.engine, "before_cursor_execute", listen)
+    assert (data["errors_24h"], data["errors_window"], data["metrics"][0]["samples"], data["truncated"]) == (4, 5, 5, True)
+    grouped = [q for q in statements if "client_telemetry_events" in q and ("GROUP BY" in q or "OVER (" in q or "sum(" in q)]
+    assert len(grouped) == 6 and all("LIMIT" in q.split("AS anon_", 1)[0] for q in grouped)
 
 
 def test_an_unattended_page_reporting_itself_is_not_session_activity(h, monkeypatch):

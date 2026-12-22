@@ -189,8 +189,8 @@ def render():
                  'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
                  'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
-    for name in ('BREADCRUMB_WORDS', 'BREADCRUMB_CONTROLS', 'BREADCRUMB_DIALOGS', 'CLIENT_ERROR_PATTERNS',
-                 'CREDENTIAL_SEGMENTS', 'ERROR_NAMES', 'ERROR_SOURCES', 'MAX_LABEL_WORDS', 'MAX_ROUTE_PARTS',
+    for name in ('BREADCRUMB_WORDS', 'BREADCRUMB_CONTROLS', 'BREADCRUMB_DIALOGS', 'API_PATH_PARTS', 'CLIENT_ERROR_CODES',
+                 'CLIENT_ERROR_PATTERNS', 'ERROR_NAMES', 'ERROR_SOURCES', 'MAX_LABEL_WORDS', 'MAX_ROUTE_PARTS',
                  'CLIENT_TELEMETRY_LIMITS', 'CLIENT_METRICS', 'CLIENT_METRIC_BUDGETS_MS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"

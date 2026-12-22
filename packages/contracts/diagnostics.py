@@ -54,6 +54,20 @@ ERROR_SOURCES: tuple[str, ...] = (
     "unhandled rejection")
 
 REDACTED = "[details redacted]"
+# This application's codes that say something about the browser, the session or the service. Any other word in capitals
+# (a record number, a name) is redacted; the request references still lead to the server's own log line.
+CLIENT_ERROR_CODES: tuple[str, ...] = tuple(sorted("""
+    BODY_TOO_LARGE CATALOGUE_BUSY CATALOGUE_VALIDITY_CHANGED CHECK_NOT_RECEIVED COMMAND_WRITE_TIMEOUT CSRF_FAILED
+    DATABASE_NOT_READY DATABASE_READ_TIMEOUT DATABASE_UNAVAILABLE EXPORT_FAILED FORBIDDEN IDEMPOTENCY_CONFLICT
+    IDEMPOTENCY_KEY_REQUIRED IDENTITY_PROVIDER_UNAVAILABLE INTEGRITY_CONFLICT INTERNAL_ERROR JOB_ALREADY_RUNNING
+    MIGRATION_REQUIRED NETWORK_UNCERTAIN NOT_FOUND ORIGIN_REJECTED PAGE_LEFT PREVIEW_NOT_RECEIVED PUSH_KEY_UNAVAILABLE
+    RATE_LIMITED READ_TIMEOUT READ_UNAVAILABLE REVISION_CONFLICT RULES_UPDATING RULE_CATALOGUE_BUSY SAVE_UNCONFIRMED
+    SCHEMA_INVALID SERVER_ERROR SESSION_CHANGED SESSION_EXPIRED SIGNIN_UNAVAILABLE SIGN_IN_BUSY
+    SIGN_IN_SERVICE_UNAVAILABLE STALE_INPUTS STALE_REVISION STATUS_UNAVAILABLE UNEXPECTED_RESPONSE VALUE_INVALID
+    WEB_NOT_BUILT
+    """.split()))
+# What a lookup asked for is data when the key is; a name or number is not written like a field of the code.
+_KEY = r"[a-z_$][\w$]{0,59}"
 _PATH = r"[A-Za-z_$][\w$]{0,59}(?:\.[A-Za-z_$][\w$]{0,59}){0,5}(?:\(\.\.\.\))?"
 ERROR_NAMES: tuple[str, ...] = (
     "AbortError", "ApiError", "DataCloneError", "Error", "EvalError", "HierarchyRequestError", "InvalidStateError",
@@ -61,8 +75,8 @@ ERROR_NAMES: tuple[str, ...] = (
     "SecurityError", "SyntaxError", "TimeoutError", "TypeError", "UnavailableChange")
 # The browser engines' own fixed sentences: only code identifiers vary in them. JavaScript and Python read these alike.
 CLIENT_ERROR_PATTERNS: tuple[str, ...] = (
-    r"Cannot (?:read|set) propert(?:y|ies) of (?:null|undefined)(?: \((?:reading|setting) '" + _PATH + r"'\))?",
-    r"can't access property \"" + _PATH + r"\", " + _PATH + r" is (?:null|undefined)",
+    r"Cannot (?:read|set) propert(?:y|ies) of (?:null|undefined)(?: \((?:reading|setting) '" + _KEY + r"'\))?",
+    r"can't access property \"" + _KEY + r"\", " + _PATH + r" is (?:null|undefined)",
     _PATH + r" is (?:not a function|not defined|not iterable|not a constructor|null|undefined)",
     r"(?:null|undefined) is not an object(?: \(evaluating '" + _PATH + r"'\))?",
     r"Cannot access '" + _PATH + r"' before initialization",
@@ -79,15 +93,41 @@ CLIENT_ERROR_PATTERNS: tuple[str, ...] = (
     r"(?:The operation was aborted|The user aborted a request|signal is aborted without reason)\.?",
     r"ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)\.?",
     r"Script error\.?",
-    r"[A-Z][A-Z0-9_]{2,59}",  # this application's own error codes
 )
 _ERROR_PREFIX = re.compile(r"^(?:Uncaught (?:\(in promise\) )?)?(?:(" + "|".join(ERROR_NAMES) + r")\b:? ?)?")
 _KNOWN_ERROR = re.compile("|".join(f"(?:{pattern})" for pattern in CLIENT_ERROR_PATTERNS), re.ASCII)
 
-_API_TARGET = re.compile(r"(GET|HEAD|POST|PUT|PATCH|DELETE) (/[^\s?#]*)", re.ASCII)
-_API_SEGMENT = re.compile(r"[a-z][a-z_-]{0,39}")
-# A segment after one of these is a credential whatever it looks like.
-CREDENTIAL_SEGMENTS: tuple[str, ...] = ("invite", "reset", "calendar", "account-links")
+_API_TARGET = re.compile(r"(GET|HEAD|POST|PUT|PATCH|DELETE) (/[^\s?#]*)(?:[?#]\S*)?", re.ASCII)
+# Every fixed part of this server's own paths (tests/test_client_telemetry.py compares it with the routes); any other
+# part is a record, a token or something typed.
+API_PATH_PARTS: tuple[str, ...] = tuple("""
+    about absence-replacement absence-report-settings access account account-links account-onboarding accounts
+    adjustment-effect admin agent-calls agent-consents agent-grants ai-providers all api apple-touch-icon.png
+    applies apply approval audit audit.csv audit.jsonl auth auth-activity auth-config auth-summary availability
+    availability-patterns baseline benchmark benchmarks branding bulk calendar calendar-feed callback calls cancel
+    capabilities card catalogue catalogues categories changes check client-telemetry closure-proposal collections
+    commands compare conditions config contact-types contacts content continuation-preview contracts conversions
+    coverage date-sets days definitions department departments dependencies destination detail directory display
+    distribution draft.eml duplicate-codes duty-staffing-proposals effect eligibilities email email-preview
+    event-types events evidence exceptions expiring-credentials export exposure fairness feature-flags feedback
+    fill-options fix-list generation-sequences github goals groups health history home icons identify images
+    impact imports input-changes inputs integrations issues jobs lead-context leave-balance-settings
+    leave-balances leave-file leave-types live login logout manifest.webmanifest matches me metrics microsoft
+    migration monitor-events monitor-integration my-leave-balances notification-preferences notifications
+    observations occurrences oidc openapi.json operations operator options organisation overlaps
+    overtime-eligibility parse-date parts password pending-changes people people-picker planner planning-groups
+    planning-settings policies policy preview profile programme-calendar-entries promote-adjustment properties
+    protections providers publication-audience publications published-impact pulse push pwa quotas reach readiness
+    ready receipts reconcile-closures reconciliation reference-imports reference-preview references refresh
+    refresh-preview relax reopen replace-preview reports requests resolve resolve-operand resolve-operands
+    resolved restoration retirement review review-delegations review-routes rotas rotation-board rotations rows
+    rule-map rules rules-explained schedule scheduling-facts score score-checks score-extraction-jobs
+    score-imports score-review score-settings screenshot search selection-preview self-approval series service
+    session sessions settings shifts sources staff-imports staffing-suggestions staged start status status-files
+    summary supervisor-options swaps system table-views tags telemetry template.csv test-connection time timeline
+    trainee-notes undo versions views why wishes workload workspaces
+    """.split())
+_API_PARTS = frozenset(API_PATH_PARTS)
 _API_DETAIL = re.compile(r"(?:[1-5]\d\d|no response)(?: · \d{1,7} ms)?(?: · [0-9a-f]{16,64})?", re.ASCII)
 _RELEASE = re.compile(r"v?\d+\.\d+\.\d+(?:-(?:alpha|beta|rc|dev)(?:\.\d+)?)?(?:\+[0-9a-f]{7,40})?", re.ASCII)
 
@@ -115,20 +155,17 @@ def safe_client_error(text: str | None) -> str:
     text = " ".join((text or "").split())
     prefix = _ERROR_PREFIX.match(text)
     name, said = prefix[1] or "Error", text[prefix.end():]
-    if said == REDACTED or not _KNOWN_ERROR.fullmatch(said):
+    if said not in CLIENT_ERROR_CODES and not _KNOWN_ERROR.fullmatch(said):
         said = REDACTED
     return f"{name}: {said}"
 
 
 def api_target(target: str) -> str:
+    """``GET /api/people/<id>/card?q=…`` → ``GET /api/people/:id/card``: the server's own path words only."""
     found = _API_TARGET.fullmatch(target)
     if not found:
         return "[redacted]"
-    parts, private = [], False
-    for part in found[2].split("/")[1:]:
-        parts.append(part if part == "[id]" or not private and _API_SEGMENT.fullmatch(part) else "[id]")
-        private = part in CREDENTIAL_SEGMENTS
-    return f"{found[1]} /" + "/".join(parts)
+    return f"{found[1]} /" + "/".join(part if part in _API_PARTS else ":id" for part in found[2].split("/")[1:])
 
 
 def safe_release(value: str) -> str:

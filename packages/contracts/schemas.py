@@ -11,8 +11,8 @@ from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
-from .diagnostics import (APP_ROUTE_PARTS, BREADCRUMB_CONTROLS, BREADCRUMB_DIALOGS, BREADCRUMB_WORDS,
-                          CLIENT_ERROR_PATTERNS, CREDENTIAL_SEGMENTS, ERROR_NAMES, ERROR_SOURCES, MAX_LABEL_WORDS,
+from .diagnostics import (API_PATH_PARTS, APP_ROUTE_PARTS, BREADCRUMB_CONTROLS, BREADCRUMB_DIALOGS, BREADCRUMB_WORDS,
+                          CLIENT_ERROR_CODES, CLIENT_ERROR_PATTERNS, ERROR_NAMES, ERROR_SOURCES, MAX_LABEL_WORDS,
                           MAX_ROUTE_PARTS, route_template, safe_breadcrumb, safe_client_error, safe_release)
 from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
 from packages.domain.time import DEFAULT_TIME_ZONE
@@ -888,7 +888,14 @@ class FeedbackExportResult(Schema):
 
 # The browser's own errors and measured waits (POST /api/client-telemetry), and what System › Telemetry shows of them.
 CLIENT_TELEMETRY_LIMITS = {"events": 20, "breadcrumbs": 20, "body_bytes": 64 * 1024, "message": 300, "frames": 8,
-                           "correlation_ids": 10, "count": 1000, "value_ms": 600_000, "batches_per_minute": 30,
+                           "correlation_ids": 10, "count": 1000, "value_ms": 600_000,
+                           # Per person, per organisation, and reads of the summary per person.
+                           "batches_per_minute": 10, "organisation_batches_per_minute": 60, "reads_per_minute": 30,
+                           # A department's stored rows in any 24 hours; waits may take only the first of them, so a busy
+                           # day of measures still leaves room for errors. Beyond it events are only logged.
+                           "rows_per_day": 5000, "vital_rows_per_day": 4000,
+                           # The newest errors, and the newest waits, a summary reads.
+                           "summary_rows": 5000,
                            "retention_days": 30, "window_days": 7, "groups": 50, "group_routes": 10, "route_rows": 200}
 ClientErrorKind = Literal["uncaught_error", "unhandled_rejection", "stale_bundle"]
 CLIENT_ERROR_KINDS: tuple[str, ...] = get_args(ClientErrorKind)
@@ -939,6 +946,7 @@ class ClientTelemetryBatch(Schema):
 
 class ClientTelemetryAccepted(Schema):
     accepted: int
+    stored: int  # fewer once the department has its day's rows; every accepted event is logged
 
 
 class ClientErrorGroup(Schema):
@@ -972,6 +980,8 @@ class ClientTelemetrySummary(Schema):
     observed_at: datetime
     window_days: int
     retention_days: int
+    rows_limit: int
+    truncated: bool  # more happened in the window than the newest rows_limit read here
     errors_24h: int
     errors_window: int
     affected_routes: int

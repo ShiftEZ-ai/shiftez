@@ -2,7 +2,7 @@
  *  before, the last errors this page showed or threw, the server's reference for each recent request and the last steps
  *  taken (breadcrumbs). Kept in memory only, never stored; nothing here
  *  imports the app, so api.ts and dom.ts can record into it. */
-import {APP_ROUTE_PARTS,BREADCRUMB_CONTROLS,BREADCRUMB_WORDS,CLIENT_ERROR_PATTERNS,CREDENTIAL_SEGMENTS,ERROR_NAMES,FEEDBACK_LIMITS,
+import {API_PATH_PARTS,APP_ROUTE_PARTS,BREADCRUMB_CONTROLS,BREADCRUMB_WORDS,CLIENT_ERROR_CODES,CLIENT_ERROR_PATTERNS,ERROR_NAMES,FEEDBACK_LIMITS,
   MAX_LABEL_WORDS,MAX_ROUTE_PARTS,type BREADCRUMB_DIALOGS,type FeedbackBreadcrumb,type FeedbackError} from './generated.js';
 
 const MAX=20,errors:FeedbackError[]=[],requests:string[]=[],routes:string[]=[];
@@ -21,7 +21,7 @@ export const unisolated=(text:string)=>text.replace(/[\u2066-\u2069]/g,'');
  *  reasons and notes people type. */
 export const PRIVATE='[data-private],input[type=password],[autocomplete*=password],:is(input,textarea)[name*=reason i],:is(input,textarea)[name*=note i],:is(input,textarea)[name*=private i],:is(input,textarea)[aria-label*=reason i]';
 const WORDS=new Set<string>(BREADCRUMB_WORDS),ROUTE_PARTS=new Set<string>(APP_ROUTE_PARTS),CONTROLS=new Set<string>(BREADCRUMB_CONTROLS),
-  CREDENTIALS=new Set<string>(CREDENTIAL_SEGMENTS);
+  API_PARTS=new Set<string>(API_PATH_PARTS),CODES=new Set<string>(CLIENT_ERROR_CODES);
 const ERROR_PREFIX=new RegExp(`^(?:Uncaught (?:\\(in promise\\) )?)?(?:(${ERROR_NAMES.join('|')})\\b:? ?)?`),
   KNOWN_ERROR=new RegExp(`^(?:${CLIENT_ERROR_PATTERNS.map(p=>`(?:${p})`).join('|')})$`);
 const crumbs:FeedbackBreadcrumb[]=[];let routeAt='';const routeWatchers=new Set<(route:string)=>void>();
@@ -43,13 +43,10 @@ export function errorSummary(error:unknown):string{
   const code=(error as {code?:unknown}|null)?.code;
   const text=(error instanceof Error?typeof code==='string'?`ApiError: ${code}`:`${error.name}: ${error.message}`:String(error??'')).replace(/\s+/g,' ').trim();
   const prefix=ERROR_PREFIX.exec(text)!,said=text.slice(prefix[0].length);
-  return `${prefix[1]||'Error'}: ${KNOWN_ERROR.test(said)?said:'[details redacted]'}`;
+  return `${prefix[1]||'Error'}: ${CODES.has(said)||KNOWN_ERROR.test(said)?said:'[details redacted]'}`;
 }
-/** A request's path with every record, token and query replaced. */
-function apiPath(path:string):string{
-  let hidden=false;
-  return path.split('?')[0].split('/').map((part,i)=>{const kept=!i||!hidden&&/^[a-z][a-z_-]{0,39}$/.test(part);hidden=CREDENTIALS.has(part);return kept?part:'[id]';}).join('/');
-}
+/** `/api/people/<id>/card?q=…` → `/api/people/:id/card`: the server's own path words only. */
+export const apiPath=(path:string):string=>path.split('?')[0].split('/').map((part,i)=>!i||API_PARTS.has(part)?part:':id').join('/');
 function leave(kind:FeedbackBreadcrumb['kind'],target:string,detail?:string){
   crumbs.push({at:new Date().toISOString(),kind,target,...(detail?{detail}:{})});if(crumbs.length>FEEDBACK_LIMITS.breadcrumbs)crumbs.shift();
 }

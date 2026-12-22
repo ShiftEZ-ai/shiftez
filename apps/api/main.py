@@ -5111,14 +5111,19 @@ def create_app(settings: Settings | None = None, engine=None):
                 settings.rate_client_telemetry_per_minute, 60, "Too many client reports; wait a minute and try again")
         with transaction(engine) as db:
             actor = actor_for(request, db, write=True)
+        enforce(engine, "client-telemetry-organisation", [actor.organisation_id],
+                settings.rate_client_telemetry_organisation_per_minute, 60, "Too many client reports; wait a minute and try again")
         client_telemetry.log_events(actor, value, request.state.correlation_id)
         # Diagnostics never wait for, or hold, the rota writer.
-        liveness_write(engine, lambda db: client_telemetry.store(db, actor, value),
-                       context={"route": "client-telemetry", "phase": "store"})
-        return {"accepted": len(value.events)}
+        stored = liveness_write(engine, lambda db: client_telemetry.store(db, actor, value),
+                                context={"route": "client-telemetry", "phase": "store"})
+        client_telemetry.log_shed(actor, value, stored, request.state.correlation_id)
+        return {"accepted": len(value.events), "stored": stored}
 
     @app.get("/api/system/telemetry", response_model=s.ClientTelemetrySummary)
     def client_telemetry_summary(request: Request):
+        enforce(engine, "client-telemetry-reads", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_client_telemetry_reads_per_minute, 60, "Too many reads; wait a minute and try again")
         with transaction(engine) as db:
             return client_telemetry.summary(db, actor_for(request, db))
 

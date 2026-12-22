@@ -287,6 +287,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/system/monitor-events": GetSpec(OPERATOR | AUDITOR),
     "/api/system/monitor-integration": GetSpec(OPERATOR),
     "/api/system/status-files": GetSpec(OPERATOR | AUDITOR, installation_scoped=True),
+    "/api/system/telemetry": GetSpec(OPERATOR | AUDITOR),
     "/api/table-views": GetSpec(ALL, params={"table": "people"}),
     "/api/time/resolve": GetSpec(ALL, params={"local": START + "T12:00"}),
     "/api/timeline": GetSpec(TEAM | {"staff"}, params=PERIOD),

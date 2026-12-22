@@ -51,7 +51,7 @@ export async function telemetryPage(target:HTMLElement,zone:string){
   target.append(el('section',{class:'panel'},sectionHead('Page performance'),dataTable<ClientRouteMetric>({id:'telemetry-pages',noun:['measure','measures'],
     rows:data.route_metrics,rowId:m=>`${m.route}|${m.metric_name}`,columns:metrics,searchLabel:'Search pages',searchPlaceholder:'Page or measure',
     defaults:{sort:['samples','desc']},empty:['No measures yet','They arrive as people use the app.']}).root),
-    footerStatus(el('span',{class:'muted'},`Last ${days} · kept ${plural(data.retention_days,'day')}`)));
+    footerStatus(el('span',{class:'muted'},[`Last ${days}`,data.truncated?`newest ${data.rows_limit.toLocaleString('en-GB')} only`:'',`kept ${plural(data.retention_days,'day')}`].filter(Boolean).join(' · '))));
 }
 
 /** One error: where it happened, the server's references to follow it in the logs, and the steps before it. */

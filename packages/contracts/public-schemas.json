@@ -112482,10 +112482,15 @@
       "accepted": {
         "title": "Accepted",
         "type": "integer"
+      },
+      "stored": {
+        "title": "Stored",
+        "type": "integer"
       }
     },
     "required": [
-      "accepted"
+      "accepted",
+      "stored"
     ],
     "title": "ClientTelemetryAccepted",
     "type": "object"
@@ -112746,6 +112751,14 @@
         "title": "Retention Days",
         "type": "integer"
       },
+      "rows_limit": {
+        "title": "Rows Limit",
+        "type": "integer"
+      },
+      "truncated": {
+        "title": "Truncated",
+        "type": "boolean"
+      },
       "errors_24h": {
         "title": "Errors 24H",
         "type": "integer"
@@ -112788,6 +112801,8 @@
       "observed_at",
       "window_days",
       "retention_days",
+      "rows_limit",
+      "truncated",
       "errors_24h",
       "errors_window",
       "affected_routes",

@@ -11,7 +11,7 @@ import {WEB_COMMIT} from './build.js';
 type ErrorKind=Exclude<ClientTelemetryEvent['kind'],'vital'>;
 type Metric=NonNullable<ClientTelemetryEvent['metric_name']>;
 /** How long events gather before one request, and how long one repeating error waits before it is sent again. */
-const GATHER_MS=5000,REPEAT_MS=60_000,REFUSED_MS=300_000;
+const GATHER_MS=10_000,REPEAT_MS=60_000,REFUSED_MS=300_000;
 const RELEASE=APP_VERSION+(/^[0-9a-f]{7,40}$/.test(WEB_COMMIT)?'+'+WEB_COMMIT:'');
 const queue=new Map<string,ClientTelemetryEvent>(),sentAt=new Map<string,number>();
 let signedIn=()=>false,timer=0,pausedUntil=0,vitalCount=0;

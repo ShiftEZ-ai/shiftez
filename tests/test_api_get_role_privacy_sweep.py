@@ -290,6 +290,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces": GetSpec(TEAM),
     "/api/workspaces/{workspace_id}": GetSpec(PLAN_READ, object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline": GetSpec(TEAM, object_scoped=True),
+    "/api/workspaces/{workspace_id}/baseline/dependencies": GetSpec(TEAM, params={"limit": "500"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/baseline/refresh-preview": GetSpec(COORD, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/closure-proposal": GetSpec(COORD, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/compare": GetSpec(TEAM, object_scoped=True),
@@ -368,6 +369,34 @@ def test_private_and_tenant_markers_have_positive_controls(tenants):
         resp = h.client(role).get(path)
         assert resp.status_code == 200, (role, path, resp.status_code)
         assert marker in text_body(resp), f"Positive control failed: {marker!r} absent for {role} on {path}"
+
+
+def test_baseline_evidence_names_rows_without_their_content(tenants):
+    """The evidence behind a draft lists which rows it used. No role finds a value of one there, whatever it may read
+    elsewhere, nor any row of leave, requests, wishes or contacts."""
+    h, owner, other, sibling = tenants
+    world = seed_security_world(h, owner, other, sibling)
+    path = f"/api/workspaces/{world.ids['workspace_id']}/baseline"
+    with transaction(owner) as db:
+        private = {row for model in (m.Availability, m.RequestRecord, m.StaffWish, m.WishOverride, m.PersonContact)
+                   for row in db.scalars(select(model.id))}
+        names = set(db.scalars(select(m.Person.display_name)))
+    assert private and names
+    for role in sorted(TEAM):
+        client = h.client(role)
+        pages = [client.get(f"{path}/dependencies", params={"limit": 500})]
+        while pages[-1].json()["has_more"]:
+            pages.append(client.get(f"{path}/dependencies", params={"limit": 500, "offset": 500 * len(pages)}))
+        items = [item for page in pages for item in page.json()["items"]]
+        assert len(items) == pages[0].json()["total"] > 0
+        for item in items:
+            assert set(item) == {"id", "source_family", "source", "row_id", "row_revision", "mode",
+                                 "field_scope", "definition_history_id", "metadata"} and set(item["metadata"]) == {"entity_kind"}
+        assert not {item["row_id"] for item in items} & private, role
+        for response in (*pages, client.get(path)):
+            assert response.status_code == 200, (role, response.text)
+            for value in (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, PEER_PRIVATE_CONTACT, COMPETING_WISH_REASON, *names):
+                assert value not in response.text, (role, value)
 
 
 @pytest.mark.parametrize("group", range(NUM_GET_GROUPS))

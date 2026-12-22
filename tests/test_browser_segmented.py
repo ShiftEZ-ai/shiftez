@@ -125,7 +125,7 @@ def test_segmented_fits_long_labels_on_phone(browser, live_server, h):
         page.keyboard.press("Escape")
         expect(page.locator("dialog")).to_have_count(0)
 
-        page.get_by_role("button", name="Account menu, Staff · Demo").click()
+        page.get_by_role("button", name="Account menu, SD, Staff · Demo").click()
         expect(page.locator(".popover .segmented")).to_be_visible()
         page.wait_for_function("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
         issues = page.evaluate(CHECK_SEG_FIT, ".popover .segmented")

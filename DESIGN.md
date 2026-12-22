@@ -383,7 +383,9 @@ and a desktop window narrowed below it gets the same rule at once.
 - Screens show the work, not the configuration. Secondary settings live behind icon
   buttons that open popovers (Notion-style); labels collapse to icons when space is tight.
 - Sidebar auto-hides to an icon rail and expands on hover or focus; users can pin it (kept). Every
-  page has its own icon (Configuration: settings; System: monitor).
+  page has its own icon, a shape no other page, the logo or a view's own controls use, because the rail shows icons
+  alone (Home: a house; Schedule: a calendar; Requests: a raised hand; Configuration: a gear; System: a monitor;
+  `tests/test_web_nav_icons.py`).
   Account menu (bottom of sidebar) holds appearance, desktop alerts, shortcuts, password
   and sign-out — nothing that has a place elsewhere (the bell opens the inbox; the
   sidebar search and Ctrl K search; the Setup guide is in Configuration).
@@ -1017,6 +1019,23 @@ and a desktop window narrowed below it gets the same rule at once.
   start–end, never a named part of the day; Then by nests one more level); day headers show sessions and
   open places; hovering a session shows its people and rule checks. Day: lanes × hours,
   published bars solid, draft bars dashed; Overlay badges Changed / New.
+- **Day**: a bar's first line is what and who, its second line when, so a short session still names its duty; words too
+  long for a short bar run on into the free time after it in its lane, never over the next bar (`roomAfter`). Today's
+  Day has the **Now** line down every lane, behind the bars, moving each minute and named in the key: whoever's bar it
+  meets is on.
+- **Coverage: the gaps are what stands out**. A covered cell is a tick and its count on the page ("✓ 2/2"), with no
+  fill; a cell whose check is not current is the count alone ("Places filled, not checked"), never the tick. A gap is the
+  only filled cell and leads with its words: "1 open", "Role gap", "Advisory gap", with a must fix's outline and mark;
+  "Overfilled" is outlined. The full state ("Mandatory headcount gap") is the cell's name and tip (`coverageCell` in
+  `planner_logic.ts`). Totals say their open places in words too. A duty's name takes the room the days leave, on two
+  lines at most, its time and place under it. The key lists the states first, then the duties the rows already name.
+- **Week says a session's coverage only where nothing else does**: Covered, an out-of-date check (the footer's **Needs a
+  check** says it once for the rota) and a headcount gap beside its own "1 open" are for screen readers; a role or
+  advisory gap and a usual team member away stay in words.
+- **People × Days**: a person is one line, name then code; a name that fills the column keeps its code and tags under
+  it. A group's people and hours sit beside its name. Paper keeps two lines. A phone keeps them too (44 px targets).
+- **List**: a long duty, place or service gives way (26 characters, the whole in its tip) before the people on it leave
+  the view; a column the reader has sized wins.
 - Overlap choice (`overlapChoice` in `schedule.ts`), one component in New rota (under the
   dates, which stay editable), the footer overlap pill and Publish…: a radio group — Start
   after it (default) / Replace from a date (date + mini timeline) / Change the published rota

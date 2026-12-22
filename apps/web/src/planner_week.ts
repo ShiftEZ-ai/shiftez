@@ -1535,7 +1535,11 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     // While an affected cell is checking, replace its earlier markers with the clock until checking settles.
     if(pending)out.push(el('span',{class:'wk-cell-mark'},el('span',{class:'wk-pending',role:'img','aria-label':'Checking'},icon('clock'))));
     if(usual)out.push(el('small',{class:'wk-coverage-state'},usual));
-    if(coverageState)out.push(el('small',{class:'wk-coverage-state','aria-label':coverageText(coverageState)},coverageText(coverageState)));
+    // Said in words only where nothing else in view says it: a covered session, an out-of-date check (the footer's Needs a
+    // check says it once for the rota) and a headcount gap beside its own "1 open" stay for screen readers alone.
+    if(coverageState){const {labels}=coverageState,only=labels.length===1?labels[0]:'';
+      const said=only==='Covered'||only==='Unknown'&&hooks.fresh===false||only==='Mandatory headcount gap'&&open>0&&prop('open').on;
+      out.push(el('small',{class:'wk-coverage-state'+(said?' sr-only':''),'aria-label':coverageText(coverageState)},coverageText(coverageState)));}
     return out;
   }
 

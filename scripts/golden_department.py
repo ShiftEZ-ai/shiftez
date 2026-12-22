@@ -45,7 +45,7 @@ SIZES = {
     'micro': (1, 14, 0, 12),
     'medium': (3, 28, 0, 30),
     'department': (8, 31, 0, 60),
-    'stress': (24, 31, 12, 90),
+    'stress': (24, 19, 12, 90),  # 19 days: 1,497 sessions, and one rota holds at most 1,500
 }
 ALIASES = {'s': 'micro', 'm': 'medium', 'l': 'department', 'xl': 'stress'}
 BASE = {'starts_on': '2025-01-01'}

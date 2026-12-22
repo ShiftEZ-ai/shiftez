@@ -7,7 +7,7 @@ from packages.contracts.schemas import CatalogueRule, NEVER_OVERRIDDEN
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate
 from packages.domain.fill_priority import allocation_tier
-from packages.domain.generation import allocation_settings
+from packages.domain.generation import MANIFEST as GENERATION_LIMITS, allocation_settings
 from packages.domain.recurrence import absence_closure_policy_for
 from packages.domain.validation import evaluate, finding_observations
 from scripts.golden_department import api_transport, day, load_department, seed_department
@@ -17,7 +17,7 @@ from tests.scheduler_departments import apply
 from tests.synthetic_departments import seed_synthetic, sessions_by_occurrence
 
 
-COUNTS = {'micro': (20, 82), 'medium': (60, 324), 'department': (160, 829), 'stress': (480, 2301)}
+COUNTS = {'micro': (20, 82), 'medium': (60, 324), 'department': (160, 829), 'stress': (480, 1497)}
 DIMENSIONS = {'person_ids', 'category_ids', 'capability_ids', 'programme_ids', 'rotation_type_ids',
               'cohort_ids', 'tags', 'service_ids', 'location_ids', 'assignment_type_ids', 'weekdays', 'time'}
 WITNESS = [
@@ -56,6 +56,7 @@ def test_department_pack_covers_catalogue_and_dimensions():
         rules = proposals(spec)
         assert rules.keys() == spec['expect']['bindings'].keys() == catalogue.keys()
         assert (len(spec['people']), spec['session_count']) == (people, sessions)
+        assert people <= GENERATION_LIMITS['max_people'] and sessions <= GENERATION_LIMITS['max_sessions']
         keys = [row['key'] for row in spec['commands']]
         assert len(keys) == len(set(keys))
         dimensions, line_ids, kinds = set(), set(), set()

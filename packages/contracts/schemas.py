@@ -3406,6 +3406,9 @@ class BlockQuota(Schema):
     # Opt-in per-bound proration: which bounds a partial period prorates, rounded by `rounding`, counting published
     # work in the planned part of the period once. Absent: the legacy reading.
     proration_bounds: QuotaProrationBounds | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Opt-in exclusion of fixed-schedule employees (`usual_assignees_fixed`) from generic quota enforcement
+    # while keeping their own explicit workbook/fixed quotas audited.
+    exclude_fixed_schedule: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def bounded_meaning(self):
@@ -3497,12 +3500,14 @@ def _credit_pair_errors(conditions, others):
     return []
 
 
-def _share_pair_errors(distribution, within, target_share):
+def _share_pair_errors(distribution, within, target_share, share_bound='target'):
     errors = []
     if (distribution == 'share') != (within is not None):
         errors.append((('within',), 'value_error', 'A share goal needs the conditions for its share; other goals do not'))
     if distribution != 'share' and target_share != 0.5:
         errors.append((('target_share',), 'value_error', 'A target share belongs to a share goal'))
+    if distribution != 'share' and share_bound != 'target':
+        errors.append((('share_bound',), 'value_error', 'A share bound belongs to a share goal'))
     return errors
 
 
@@ -3784,6 +3789,8 @@ class BalanceGoal(Schema):
     optimize_greedy: bool = False
     within: Conditions | None = None
     target_share: float = Field(default=0.5, ge=0, le=1, allow_inf_nan=False)
+    share_bound: Literal['target', 'maximum'] = Field(
+        default='target', exclude_if=lambda value: value == 'target')
     distribution_period: Literal['week', 'rota'] = 'week'
     metric: Literal['duties', 'hours', 'session_units', 'weekends', 'overtime_duties', 'overtime_hours', 'lead_turns', 'supervision', 'pair_exposure', 'workload']
     # Only duties of these types, or at these clinics (one or the other; empty: every duty).
@@ -3863,7 +3870,7 @@ class BalanceGoal(Schema):
             raise ValueError('Pair limits need pair exposure, a target aim and an amount')
         if self.distribution in ('share', 'period_spread') and self.metric != 'duties':
             raise ValueError('Share and period spread count duties')
-        _setting_errors(_share_pair_errors(self.distribution, self.within, self.target_share))
+        _setting_errors(_share_pair_errors(self.distribution, self.within, self.target_share, self.share_bound))
         if self.distribution not in ('period_spread', 'pair_limit') and self.distribution_period != 'week':
             raise ValueError('A distribution period belongs to period spread or pair limits')
         if self.distribution == 'period_spread' and self.distribution_period != 'week':
@@ -4232,7 +4239,9 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
     guards = {
         'minimum_cover': lambda values: (_credit_pair_errors(values.get('credit_conditions'), values.get('credit_minimum_others', 0))
                                          + _companion_errors(values)),
-        'balance_goal': lambda values: _share_pair_errors(values.get('distribution', 'people'), values.get('within'), values.get('target_share', 0.5)),
+        'balance_goal': lambda values: _share_pair_errors(
+            values.get('distribution', 'people'), values.get('within'),
+            values.get('target_share', 0.5), values.get('share_bound', 'target')),
     }
     errors = []
     for kind, guard in guards.items():
@@ -4312,9 +4321,19 @@ class CatalogueRule(Schema):
                 if (number.level not in (None, 'mandatory') and chosen['kind'] in ALWAYS_MANDATORY_KINDS
                         and not chosen['advisory'] and not (info.context or {}).get('historical')):
                     raise ValueError(f'Line {n}: {SAFETY_MANDATORY_REASON}')
-                if number.level is not None and (number.level not in entry['levels'] or number.level == 'mandatory' and all(s['advisory'] for s in slots)):
+                merged_bg = (
+                    {**entry['default_settings'].get('balance_goal', {}), **self.settings.get('balance_goal', {}),
+                     **line.settings.get('balance_goal', {})}
+                    if chosen['kind'] == 'balance_goal' else {}
+                )
+                mandatory_share_cap = (chosen['kind'] == 'balance_goal'
+                                       and merged_bg.get('distribution') == 'share'
+                                       and merged_bg.get('share_bound') == 'maximum')
+                if (number.level is not None
+                        and not (number.level == 'mandatory' and mandatory_share_cap)
+                        and (number.level not in entry['levels'] or number.level == 'mandatory' and all(s['advisory'] for s in slots))):
                     raise ValueError(f"Line {n}: the {key.replace('_', ' ')} cannot be {number.level}")
-                if self.catalogue_version == 2 and number.level == 'mandatory' and chosen['advisory']:
+                if self.catalogue_version == 2 and number.level == 'mandatory' and chosen['advisory'] and not mandatory_share_cap:
                     raise ValueError(f"Line {n}: the {key.replace('_', ' ')} here is a preference, not mandatory")
                 if self.catalogue_version == 2 and chosen['field'] and number.value is not None:
                     value = int(number.value) if float(number.value).is_integer() else number.value
@@ -4723,7 +4742,8 @@ class PolicyDefinition(Schema):
                 and not context.get('resolved_catalogue_line')):
             raise ValueError('Set trainee places on an Allocation order line')
         if isinstance(self.rule, BalanceGoal):
-            if self.severity != 'advisory' or self.exception_allowed:
+            mandatory_share_cap = (self.rule.distribution == 'share' and self.rule.share_bound == 'maximum')
+            if self.exception_allowed or (self.severity != 'advisory' and not mandatory_share_cap):
                 raise ValueError('A balance goal is advisory, with no exceptions')
             nodes, counted = [self.scope.conditions] if self.scope.conditions else [], False
             while nodes:
@@ -9146,10 +9166,14 @@ class AutoschedulePrecheckReference(Schema):
     shift_id: ID | None = None
     person_id: ID | None = None
     rule_id: ID | None = None
+    start: str | None = None
+    end: str | None = None
+    message: str | None = None
 
 
 class AutoschedulePrecheckIssue(Schema):
     classification: Literal['blocking', 'protected', 'outside_scope', 'unresolved']
+    severity: Literal['error', 'warning'] = 'warning'
     failure_class: FailureClass = 'configuration'
     remediation_type: RemediationType | None = None
     rule_version: int | None = Field(default=None, ge=1)

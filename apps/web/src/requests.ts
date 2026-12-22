@@ -1039,7 +1039,7 @@ export type ReplacesState=
  *  unavailable/refused notice (403 shows the shared role-refusal copy with no details or retry; other errors offer Retry). */
 export function replacesFactNode(state:ReplacesState,retry:()=>void):Node|string|null{
   if(state.status==='none')return null;
-  if(state.status==='loading')return el('span',{class:'muted'},'Loading…');
+  if(state.status==='loading')return skeleton('line','Loading the previous value…');
   if(state.status==='loaded')return state.text||null;
   return unavailableNote('the previous value',state.error,{retry,what:'the previous value',compact:true});
 }

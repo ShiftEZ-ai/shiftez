@@ -214,26 +214,33 @@ def _public(text):
     return re.sub(r"(/(?:invite|reset|account-links)/)[^\s\"'?]+", r"\1…", text)
 
 
+def sign_in_all(browser, origin):
+    """One sign-in per role, all before the first picture. The Operations page counts sign-ins, so one made later, for
+    the first screen that needs its role, would change that page with the screens captured before it."""
+    sessions = {GUEST: None}
+    for role in ROLE_NAMES:
+        visitor = new_context(browser)
+        try:
+            reply = visitor.request.post(origin + "/auth/login", data={"username": role, "password": TEST_PASSWORD},
+                                         headers={"origin": origin})
+            assert reply.ok, f"Sign-in for {role} failed (HTTP {reply.status})"
+            sessions[role] = visitor.storage_state()
+        finally:
+            visitor.close()
+    return sessions
+
+
 class Studio:
     """Opens screens for each role on one running app and writes what it saw to `out`."""
 
-    def __init__(self, browser, origin, out):
+    def __init__(self, browser, origin, out, sessions):
         self.browser, self.origin, self.out = browser, origin, Path(out)
         self.axe = AXE.read_text(encoding="utf-8")
-        self.sessions = {GUEST: None}
+        self.sessions = sessions  # from sign_in_all
         self.askers = {}  # one open page per role and viewport, which only asks who may open an address
         self.out.mkdir(parents=True, exist_ok=True)
 
     def context(self, role, viewport):
-        if role not in self.sessions:
-            visitor = new_context(self.browser)
-            try:
-                reply = visitor.request.post(self.origin + "/auth/login", data={"username": role, "password": TEST_PASSWORD},
-                                             headers={"origin": self.origin})
-                assert reply.ok, f"Sign-in for {role} failed (HTTP {reply.status})"
-                self.sessions[role] = visitor.storage_state()
-            finally:
-                visitor.close()
         context = new_context(self.browser, VIEWPORTS[viewport], phone_notice=True, color_scheme=THEMES[0],
                               reduced_motion="reduce", has_touch=viewport == "phone", storage_state=self.sessions[role])
         context.clock.set_fixed_time(NOW)  # timers still run; "now" on the page never moves

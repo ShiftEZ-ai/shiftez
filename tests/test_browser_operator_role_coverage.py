@@ -397,7 +397,8 @@ def test_operator_retries_failed_event_and_auditor_cannot(browser, live_server, 
         assert saved['state'] == 'queued' and saved['attempts'] == 0 and saved['revision'] == 2
         reload_view(page,'system/operations')
         expect(page.get_by_role('button', name='Retry', exact=True)).to_have_count(0)
-        expect(page.locator('tbody')).to_contain_text('Queued')
+        outbox = page.locator('section.panel').filter(has=page.get_by_role('heading', name='Notification outbox', exact=True))
+        expect(outbox.locator('tbody')).to_contain_text('Queued')
     finally:
         auditor_context.close()
         context.close()

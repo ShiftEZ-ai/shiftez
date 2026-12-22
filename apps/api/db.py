@@ -520,16 +520,12 @@ def guard_supervision_formats(session, _flush_context, _instances):
     if s.SUPERVISION_WRITES and s.OVERTIME_LINE_LIMIT_WRITES:
         return
     from . import models as m
-    from .errors import require_compatible_overtime_lines, require_compatible_supervision
+    from .errors import require_compatible_stored_formats
     from sqlalchemy import JSON
-
-    def require_compatible(value):
-        require_compatible_supervision(value)
-        require_compatible_overtime_lines(value)
 
     for row in (*session.new, *session.dirty):
         if isinstance(row, m.Policy):
-            require_compatible((row.definition, tuple(inspect(row).attrs.definition.history.deleted)))
+            require_compatible_stored_formats((row.definition, tuple(inspect(row).attrs.definition.history.deleted)))
         if not isinstance(row, (m.WorkspaceBaseline, m.Workspace, m.WorkspaceForkBase, m.WorkspaceMergeProposal,
                                 m.Publication, m.Job, m.JobFeasibilityResult, m.CatalogueConversion,
                                 m.CommandReceipt, m.AuditEvent, m.DefinitionHistory, m.BulkStaged, m.ChangeSet, m.PolicySeedLine)):
@@ -538,7 +534,7 @@ def guard_supervision_formats(session, _flush_context, _instances):
         for column in state.mapper.column_attrs:
             if isinstance(column.columns[0].type, JSON):
                 for value in state.attrs[column.key].history.added:
-                    require_compatible(value)
+                    require_compatible_stored_formats(value)
 
 
 OBSERVATION_NEUTRAL = '_observation_neutral_content'

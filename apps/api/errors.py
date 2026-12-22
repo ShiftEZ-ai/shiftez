@@ -1,3 +1,4 @@
+import json
 import re
 from sqlite3 import SQLITE_CONSTRAINT_UNIQUE
 
@@ -77,7 +78,24 @@ def require_supervision_writer():
             'Weekly rounds and individual spread settings are read-only in this version. Keep the existing rule unchanged.', 409)
 
 
-def incompatible_supervision(value):
+_UNSET = object()
+_SUPERVISION_FORMAT_MARKERS = re.compile(
+    r'"(?:strict_weekly_group|strict_weekly_rounds|weekly_rounds|rejected_rounds|_rounds_pending'
+    r'|proven_optimal|holder|within)":|"(?:levelled|maximum_gap)"'
+)
+_OVERTIME_LINE_MARKERS = re.compile(r'"(?:overtime_pins|required_policy_ids)":')
+
+
+def _encoded_json(value):
+    if not isinstance(value, (dict, list, tuple)):
+        return ''
+    try:
+        return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    except (TypeError, ValueError):
+        return None
+
+
+def incompatible_supervision(value, *, _encoded=_UNSET):
     """Reject incompatible writes, including preserved decisions, trial saves and Undo.
 
     A whole spread rule and nested catalogue settings were already supported.
@@ -85,6 +103,11 @@ def incompatible_supervision(value):
     """
     from packages.contracts import schemas
     if schemas.SUPERVISION_WRITES:
+        return False
+    if not isinstance(value, (dict, list, tuple)):
+        return False
+    encoded = _encoded_json(value) if _encoded is _UNSET else _encoded
+    if encoded is not None and not _SUPERVISION_FORMAT_MARKERS.search(encoded):
         return False
     stack = [value]
     while stack:
@@ -109,15 +132,20 @@ def incompatible_supervision(value):
     return False
 
 
-def require_compatible_supervision(value):
-    if incompatible_supervision(value):
+def require_compatible_supervision(value, *, _encoded=_UNSET):
+    if incompatible_supervision(value, _encoded=_encoded):
         require_supervision_writer()
 
 
-def incompatible_overtime_lines(value):
+def incompatible_overtime_lines(value, *, _encoded=_UNSET):
     """Per-line overtime limits and converted overtime pins, which the predecessor's strict reads reject."""
     from packages.contracts import schemas
     if schemas.OVERTIME_LINE_LIMIT_WRITES:
+        return False
+    if not isinstance(value, (dict, list, tuple)):
+        return False
+    encoded = _encoded_json(value) if _encoded is _UNSET else _encoded
+    if encoded is not None and not _OVERTIME_LINE_MARKERS.search(encoded):
         return False
     stack = [value]
     while stack:
@@ -136,9 +164,20 @@ def incompatible_overtime_lines(value):
     return False
 
 
-def require_compatible_overtime_lines(value):
-    require(not incompatible_overtime_lines(value), 'OVERTIME_LINE_LIMITS_READ_ONLY',
+def require_compatible_overtime_lines(value, *, _encoded=_UNSET):
+    require(not incompatible_overtime_lines(value, _encoded=_encoded), 'OVERTIME_LINE_LIMITS_READ_ONLY',
             'Separate overtime limits for each line are read-only in this version. Keep the existing rule unchanged.', 409)
+
+
+def require_compatible_stored_formats(value):
+    from packages.contracts import schemas
+    if schemas.SUPERVISION_WRITES and schemas.OVERTIME_LINE_LIMIT_WRITES:
+        return
+    if not isinstance(value, (dict, list, tuple)):
+        return
+    encoded = _encoded_json(value)
+    require_compatible_supervision(value, _encoded=encoded)
+    require_compatible_overtime_lines(value, _encoded=encoded)
 
 
 def safe_message(text: str) -> str:

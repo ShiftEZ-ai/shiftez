@@ -1650,6 +1650,29 @@ def _cached_baseline_entry(engine_ref, organisation_id, workspace_id):
     return None, None
 
 
+def lookup_verified_baseline_entry_by_hint(db, organisation_id, workspace_id, department_id, baseline_id, payload_hash):
+    """Return ``(payload, included_sources)`` for a cached verified baseline matching the hint for this engine/tenant."""
+    if baseline_id is None or payload_hash is None or organisation_id is None:
+        return None
+    engine_ref = ref(db.get_bind().engine)
+    with _VERIFIED_BASELINES_LOCK:
+        for key in reversed(_VERIFIED_BASELINES):
+            if (key[0] == engine_ref and key[1] == organisation_id and key[2] == department_id
+                    and key[3] == workspace_id and key[4] == baseline_id and key[5] == payload_hash):
+                entry = _VERIFIED_BASELINES[key]
+                _VERIFIED_BASELINES.move_to_end(key)
+                payload = entry[0] if isinstance(entry, tuple) else entry
+                return payload, key[10]
+    return None
+
+
+def lookup_verified_baseline_by_hint(db, organisation_id, workspace_id, department_id, baseline_id, payload_hash):
+    """Return a cached verified baseline payload matching the verified hint for this engine and tenant."""
+    hit = lookup_verified_baseline_entry_by_hint(
+        db, organisation_id, workspace_id, department_id, baseline_id, payload_hash)
+    return hit[0] if hit is not None else None
+
+
 def _lookup_verified_baseline(key):
     with _VERIFIED_BASELINES_LOCK:
         entry = _VERIFIED_BASELINES.get(key)
@@ -1718,7 +1741,7 @@ def _store_verified_baseline(db, row, payload, organisation_id):
             or db.info.get('_planner_preview')):
         return
     prep = db.info.get('_planning_preparation')
-    if prep is not None and not prep.get('replay'):
+    if prep is not None and not prep.get('replay') and prep.get('kind') not in {'shift.create', 'shift.update', 'shift.action'}:
         return
     size = _estimated_bytes(payload)
     if size > _VERIFIED_BASELINES_MAX_BYTES:
@@ -1823,6 +1846,15 @@ def seed_generation_defaults(db, workspaces):
         baseline_id, payload_hash = _baseline_hint(db, workspace)
         key = ('generation_defaults', baseline_id, payload_hash)
         if baseline_id is not None and key not in memo:
+            dept = db.get(m.Department, workspace.department_id)
+            hit = (lookup_verified_baseline_entry_by_hint(
+                db, dept.organisation_id, workspace.id, workspace.department_id, baseline_id, payload_hash)
+                if dept is not None else None)
+            if hit is not None:
+                payload, included_sources = hit
+                frozen = frozen_department_settings(payload, workspace.department_id, included_sources)
+                memo[key] = {"generation_defaults": frozen["generation_defaults"]} if "generation_defaults" in frozen else {}
+                continue
             keys[workspace.id] = key
             departments[workspace.id] = workspace.department_id
     if not keys:

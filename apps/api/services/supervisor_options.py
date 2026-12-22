@@ -140,21 +140,29 @@ def _issued(db, actor, workspace, rows):
     """`_configured`'s type resolution for these session records: (the types and draft safety the validator reads,
     each record with the type snapshot it resolves: its own issued one when it matches its type, else the live type
     as the save issues it, which a captured baseline tightens)."""
+    from apps.api import snapshots
     from apps.api.serialization import record
-    from apps.api.workspace_baselines import CAPTURED_GENERATION_STATES, _draft_catalogue_limits, latest
+    from apps.api.workspace_baselines import (
+        CAPTURED_GENERATION_STATES, _draft_catalogue_limits, lookup_verified_baseline_by_hint,
+    )
     from packages.domain.validation import prepare_draft_type_safety
     from .common import scoped
     organisation = db.get(m.Organisation, actor.organisation_id)
-    baseline = (latest(db, workspace.id, include_payload=False)
-                if workspace.status in CAPTURED_GENERATION_STATES else None)
+    baseline_id, payload_hash = (snapshots._baseline_hint(db, workspace)
+                                 if workspace.status in CAPTURED_GENERATION_STATES else (None, None))
+    cached_baseline = (lookup_verified_baseline_by_hint(
+        db, actor.organisation_id, workspace.id, workspace.department_id, baseline_id, payload_hash)
+        if baseline_id is not None else None)
     types, records = {}, []
     for row in rows:
         type_id = row['assignment_type_id']
         if type_id not in types:
             live = record(scoped(db, m.AssignmentType, type_id, actor))
-            if baseline is not None:
-                captured = db.scalar(select(m.WorkspaceBaseline.canonical_payload['types'][type_id])
-                                     .where(m.WorkspaceBaseline.id == baseline.id))
+            if baseline_id is not None:
+                captured = ((cached_baseline.get('types') or {}).get(type_id)
+                            if cached_baseline is not None
+                            else db.scalar(select(m.WorkspaceBaseline.canonical_payload['types'][type_id])
+                                           .where(m.WorkspaceBaseline.id == baseline_id)))
                 live = _draft_catalogue_limits('types', live, captured, live)
             types[type_id] = live
         issued = row.get('type_snapshot')
@@ -163,7 +171,7 @@ def _issued(db, actor, workspace, rows):
         records.append({**row, 'workspace_id': row.get('workspace_id') or workspace.id})
     data = {'types': types, 'organisation': {'timezone': organisation.timezone},
             'workspace': {'id': workspace.id, 'status': workspace.status}}
-    if baseline is not None:
+    if baseline_id is not None:
         data['_draft_type_safety'] = prepare_draft_type_safety(data, records)
     return data, records
 

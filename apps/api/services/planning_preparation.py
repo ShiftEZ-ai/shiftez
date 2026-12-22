@@ -3,11 +3,13 @@ import pickle
 from copy import deepcopy
 from uuid import NAMESPACE_URL, uuid5
 
-from sqlalchemy import event
+from sqlalchemy import event, func, select
 from apps.api import models as m
-from apps.api.errors import require
+from apps.api.errors import Problem, require
+from apps.api.serialization import record
 from apps.api.snapshots import snapshot_hash
 from packages.domain.input_manifest import manifest
+from packages.domain.time import aware
 
 # These handlers have no external side effects; their database preparation always rolls back.
 KINDS = {'workspace.create', 'workspace.context', 'workspace.rule_adjust', 'workspace.target_override', 'workspace.undo', 'workspace.redo',
@@ -15,8 +17,11 @@ KINDS = {'workspace.create', 'workspace.context', 'workspace.rule_adjust', 'work
          'draft.move', 'draft.swap', 'series.expand', 'series.reconcile',
          'workspace.merge.preview', 'workspace.merge.apply',
          'publication.change', 'publication.change.undo', 'publication.changes.submit'}
-# Prepared checks for these commands are restored outside the writer so replay avoids deep-copying under the lock.
-RESTORED_REPLAY_KINDS = frozenset({'shift.update', 'workspace.create'})
+# Prepared checks and snapshots for these commands are restored outside the writer so replay avoids copying under the lock.
+RESTORED_REPLAY_KINDS = frozenset({'shift.create', 'shift.update', 'shift.action', 'workspace.create'})
+# Draft shift commands whose stale external dependencies trigger a bounded re-prepare (conflict 409 on cap, never 503).
+REPREPARABLE_KINDS = frozenset({'shift.create', 'shift.update', 'shift.action'})
+MAX_PREPARE_RETRIES = 3
 
 
 def command_id(db):
@@ -38,6 +43,8 @@ def bind(db, plan, *, replay=False):
                                        'input_tokens': plan.setdefault('input_tokens', {}),
                                        'validation_baselines': plan.setdefault('validation_baselines', {}),
                                        'prepared_snapshots': plan.setdefault('prepared_snapshots', {}),
+                                       'prepared_content': plan.setdefault('prepared_content', {}),
+                                       'write_boundary': plan.setdefault('write_boundary', {}),
                                        'summary_cache': plan.setdefault('summary_cache', {}),
                                        'next_snapshot': 0,
                                        'pending_checks': [], 'next_id': 0, 'next_check': 0, 'replay': replay}
@@ -58,8 +65,190 @@ def restore_replay(plan, within_deadline=lambda: None):
             values[index] = pickle.loads(data)
         return values
 
+    plan['restored_content'] = restored((index, entry[1]) for index, entry in plan.get('prepared_content', {}).items())
     plan['restored_snapshots'] = restored((index, entry[1]) for index, entry in plan.get('prepared_snapshots', {}).items())
     plan['restored_checks'] = restored((index, result) for index, (_, result) in enumerate(plan['checks']))
+
+
+def workspace_content_stamp(db, workspace):
+    """Lightweight relational stamp proving workspace_content(db, workspace) is unchanged."""
+    S, A, SS = m.Shift, m.Assignment, m.ShiftService
+    shift_count, shift_rev_sum, shift_rev_max = db.execute(
+        select(
+            func.count(S.id),
+            func.coalesce(func.sum(S.revision), 0),
+            func.coalesce(func.max(S.revision), 0),
+        ).where(S.workspace_id == workspace.id)
+    ).one()
+    assign_count, assign_rev_sum = db.execute(
+        select(
+            func.count(A.id),
+            func.coalesce(func.sum(A.revision), 0),
+        ).join(S, S.id == A.shift_id).where(S.workspace_id == workspace.id)
+    ).one()
+    service_count = db.scalar(
+        select(func.count()).select_from(SS).join(S, S.id == SS.shift_id).where(S.workspace_id == workspace.id)
+    ) or 0
+    return snapshot_hash({
+        'workspace': {**record(workspace, exclude=('validation', 'submitted_fingerprint')),
+                      'input_entries': workspace.input_entries},
+        'shifts': [int(shift_count), int(shift_rev_sum), int(shift_rev_max)],
+        'assignments': [int(assign_count), int(assign_rev_sum)],
+        'services': int(service_count),
+    })
+
+
+def other_rota_duties_stamp(db, organisation_id, workspace_id, person_ids, lo, hi):
+    """Bounded relational stamp of every other active rota's duties for ``person_ids`` in ``[lo, hi]``."""
+    ids = sorted({pid for pid in (person_ids or ()) if pid})
+    if not ids:
+        return ()
+    A, S, W, D = m.Assignment, m.Shift, m.Workspace, m.Department
+    rows = db.execute(
+        select(
+            W.id, W.status, W.revision, W.content_revision,
+            S.id, S.revision, S.start, S.end, S.cancelled,
+            A.id, A.revision, A.person_id, A.start, A.end,
+        )
+        .join(S, S.id == A.shift_id)
+        .join(W, W.id == S.workspace_id)
+        .join(D, D.id == W.department_id)
+        .where(
+            D.organisation_id == organisation_id,
+            W.id != workspace_id,
+            W.archived_at.is_(None),
+            A.person_id.in_(ids),
+            S.start < hi,
+            S.end > lo,
+        )
+        .order_by(W.id, S.id, A.id)
+    ).all()
+    return tuple(
+        (wid, status, wrev, crev, sid, srev, aware(sstart).isoformat(), aware(send).isoformat(),
+         bool(cancelled), aid, arev, pid, aware(astart).isoformat(), aware(aend).isoformat())
+        for wid, status, wrev, crev, sid, srev, sstart, send, cancelled, aid, arev, pid, astart, aend in rows
+    )
+
+
+def _actor_stamp(actor):
+    return (actor.identity_id, actor.department_id, actor.organisation_id,
+            tuple(sorted(actor.roles)), actor.person_id)
+
+
+def _workspace_state_stamp(workspace):
+    return (workspace.status, workspace.archived_at, workspace.base_publication_id,
+            workspace.replaces_publication_id, workspace.context_draft_id, workspace.access_version_id)
+
+
+def capture_write_boundary(db, actor, workspace, *, affected_people=(), content_stamp=None):
+    """Capture every dependency of a prepared draft edit before any trial write."""
+    state = db.info.get('_planning_preparation')
+    if state is None or state['replay'] or state.get('kind') not in REPREPARABLE_KINDS:
+        return
+    if state['write_boundary']:
+        return
+    from apps.api import snapshots
+    from packages.domain.duty_runs import MAX_CONTEXT_PADDING_DAYS
+    org = db.get(m.Organisation, actor.organisation_id)
+    lo, hi = snapshots.snapshot_window(workspace, org.timezone, padding_days=MAX_CONTEXT_PADDING_DAYS)
+    people = sorted({pid for pid in (affected_people or ()) if pid})
+    state['write_boundary'].update({
+        'workspace_id': workspace.id,
+        'actor': _actor_stamp(actor),
+        'workspace_revision': workspace.revision,
+        'workspace_content_revision': workspace.content_revision,
+        'workspace_state': _workspace_state_stamp(workspace),
+        'content_stamp': content_stamp if content_stamp is not None else workspace_content_stamp(db, workspace),
+        'source_stamp': snapshots.preparation_stamp(db, workspace),
+        'affected_people': people,
+        'overlap_window': (lo, hi),
+        'other_rota_duties': other_rota_duties_stamp(db, actor.organisation_id, workspace.id, people, lo, hi),
+        'assignment_reply': bool(db.info.get('_assignment_reply')),
+    })
+
+
+def verify_write_boundary(db, actor, workspace, *, content_stamp=None):
+    """Strictly verify at the write boundary that every dependency of the prepared plan is unchanged.
+
+    - Same-workspace revision change raises 409 STALE_REVISION.
+    - Same-workspace content change raises 409 STALE_INPUTS (no re-prepare).
+    - Any external input, rule, availability, baseline, event, actor, or cross-rota duty change
+      raises PreparedInputsStale so the command bus discards the stale plan and re-prepares.
+    """
+    state = db.info.get('_planning_preparation')
+    if state is None or not state['replay'] or state.get('kind') not in REPREPARABLE_KINDS:
+        return
+    boundary = state.get('write_boundary')
+    if not boundary:
+        return
+    if boundary['workspace_id'] != workspace.id or boundary['workspace_revision'] != workspace.revision:
+        raise Problem(409, 'STALE_REVISION', 'The rota changed; refresh and apply your edit again',
+                      {'current_revision': workspace.revision, 'recoverable': True})
+    current_content = content_stamp if content_stamp is not None else workspace_content_stamp(db, workspace)
+    db.info['_last_workspace_content_stamp'] = (workspace.id, workspace.revision, workspace.content_revision, current_content)
+    if (boundary['workspace_content_revision'] != workspace.content_revision
+            or boundary['content_stamp'] != current_content):
+        raise Problem(409, 'STALE_INPUTS',
+                      'The rota or its scheduling inputs changed during preparation; refresh and apply the edit again',
+                      {'recoverable': True})
+    from apps.api import snapshots
+    if (boundary['actor'] != _actor_stamp(actor)
+            or boundary['workspace_state'] != _workspace_state_stamp(workspace)
+            or boundary['assignment_reply'] != bool(db.info.get('_assignment_reply'))):
+        raise PreparedInputsStale()
+    current_source_stamp = snapshots.preparation_stamp(db, workspace)
+    if current_source_stamp != boundary['source_stamp']:
+        raise PreparedInputsStale()
+    for entry in state.get('prepared_snapshots', {}).values():
+        if not snapshots.prepared_event_currency_matches(db, entry[2]):
+            raise PreparedInputsStale()
+    if boundary['affected_people']:
+        current_duties = other_rota_duties_stamp(
+            db, actor.organisation_id, workspace.id, boundary['affected_people'], *boundary['overlap_window'])
+        if current_duties != boundary['other_rota_duties']:
+            raise PreparedInputsStale()
+    db.info['_verified_write_boundary'] = workspace.id
+
+
+def prepared_workspace_content(db, workspace):
+    """Load workspace_content once in preparation; replay reuses the pre-restored graph after SQL stamp check."""
+    from apps.api import snapshots
+    state = db.info.get('_planning_preparation')
+    if state is None or state.get('kind') not in REPREPARABLE_KINDS or db.info.get('_planner_preview'):
+        return snapshots.workspace_content(db, workspace)
+    last = db.info.get('_last_workspace_content_stamp')
+    if last is not None and last[:3] == (workspace.id, workspace.revision, workspace.content_revision):
+        stamp = last[3]
+    else:
+        stamp = workspace_content_stamp(db, workspace)
+        db.info['_last_workspace_content_stamp'] = (workspace.id, workspace.revision, workspace.content_revision, stamp)
+    cached = state['prepared_content'].get(0)
+    if state['replay']:
+        require(cached is not None and cached[0] == stamp, 'STALE_INPUTS',
+                'The rota or its scheduling inputs changed during preparation; refresh and apply the edit again', 409,
+                {'recoverable': True})
+        restored = state.get('restored_content') or {}
+        if 0 in restored:
+            value = restored.pop(0)
+            db.info['_prepared_content_shifts'] = value['shifts']
+            return value
+        within_budget(db)
+        value = pickle.loads(cached[1])
+        within_budget(db)
+        db.info['_prepared_content_shifts'] = value['shifts']
+        return value
+    if cached is not None and cached[0] == stamp:
+        within_budget(db)
+        value = pickle.loads(cached[1])
+        db.info['_prepared_content_shifts'] = value['shifts']
+        return value
+    content = snapshots.workspace_content(db, workspace)
+    within_budget(db)
+    serialized = pickle.dumps(content, protocol=pickle.HIGHEST_PROTOCOL)
+    within_budget(db)
+    state['prepared_content'][0] = (stamp, serialized)
+    db.info['_prepared_content_shifts'] = content['shifts']
+    return content
 
 
 def may_stage(command):
@@ -191,6 +380,10 @@ def command_compute(db, kind, data, compute, *, options=None, final=False, input
     current = index < len(state['checks']) and key == state['checks'][index][0]
     if state['replay'] and refresh_on_replay and not current:
         return compute()
+    if state['replay'] and not current and state.get('kind') in REPREPARABLE_KINDS and not db.info.get('_planner_preview'):
+        boundary = state.get('write_boundary')
+        if boundary is not None:
+            raise PreparedInputsStale()
     require(current, 'STALE_INPUTS',
             'The rota or its scheduling inputs changed during preparation; refresh and apply the edit again', 409,
             {'recoverable': True})
@@ -234,3 +427,8 @@ class RollbackPreparation(Exception):
 
 class TrialLockBusy(Exception):
     """A rolled-back preview pass reached its lock limit; it wrote nothing, so a fresh pass may follow."""
+
+
+class PreparedInputsStale(Exception):
+    """External scheduling/availability inputs or cross-rota duties changed between preparation and write."""
+    planned_rollback = True

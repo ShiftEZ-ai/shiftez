@@ -342,7 +342,8 @@ CACHES = {
         _observation_neutral_content
         _planning_group_authority_contexts _preparation_parents _prepared_external_schedule
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
-        _snapshot_input_revisions _verified_baselines _verified_baseline_state announcement_recipient_contexts anonymised_records
+        _snapshot_input_revisions _verified_baselines _verified_baseline_state _write_department_revisions
+        announcement_recipient_contexts anonymised_records
         bulk_department_people bulk_relationship_references bulk_staged_authorized condition_contexts
         condition_viewer_facts default_rotas event_recipient_contexts read_projection_inputs read_snapshots
         write_domain_snapshots

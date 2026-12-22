@@ -423,7 +423,7 @@ def store_check(_mapper, connection, workspace):
     db = object_session(workspace)
     preparation = db.info.get('_planning_preparation') if db is not None else None
     assignment_reply = db is not None and db.info.get('_assignment_reply')
-    if assignment_reply or (preparation and preparation.get('kind') == 'shift.update'):
+    if assignment_reply or (preparation and preparation.get('kind') in {'shift.create', 'shift.update', 'shift.action'}):
         if not projection_changed or (preparation and not preparation['replay']):
             return  # The intermediate flush still holds the same display evidence.
     check = workspace.__dict__.get('validation', ...)

@@ -651,7 +651,7 @@ def _verified_baseline(db, workspace):
     # Session edits only update their own sessions and workspace metadata. Their snapshots
     # in this transaction share one baseline even after the workspace revision advances.
     preparation = db.info.get('_planning_preparation') or {}
-    row_key = (workspace.id, None if preparation.get('kind') == 'shift.update' else workspace.revision)
+    row_key = (workspace.id, None if preparation.get('kind') in {'shift.create', 'shift.update', 'shift.action'} else workspace.revision)
     baseline = rows.get(row_key)
     if row_key not in rows or (baseline is not None and object_session(baseline) is not db):
         dept = db.get(m.Department, workspace.department_id)
@@ -1616,7 +1616,7 @@ def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, lim
     context = current.get('context_draft')
     memo = None
     if previous is None:
-        if preparation.get('kind') == 'shift.update' and not preparation['replay']:
+        if preparation.get('kind') in {'shift.create', 'shift.update', 'shift.action'} and not preparation['replay']:
             memo = db.info.setdefault('_prepared_external_schedule', {})
         elif edit_sources is not None:
             memo = edit_sources.setdefault('external', {})
@@ -2550,8 +2550,17 @@ def preparation_stamp(db, workspace):
     organisation = db.get(m.Organisation, department.organisation_id)
     # Retain weak-identity-map parents for the entire pass.
     db.info.setdefault('_preparation_parents', {}).update({department.id: department, organisation.id: organisation})
-    revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
-                    .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
+    preparation = db.info.get('_planning_preparation') or {}
+    cached_depts = (db.info.get('_write_department_revisions')
+                    if db.info.get('_verified_write_boundary') == workspace.id
+                    and preparation.get('kind') in {'shift.create', 'shift.update', 'shift.action'} else None)
+    if cached_depts is not None and organisation.id in cached_depts:
+        revisions = cached_depts[organisation.id]
+    else:
+        revisions = list(db.execute(select(m.Department.id, m.Department.revision, m.Department.catalogue_revision)
+                        .where(m.Department.organisation_id == organisation.id).order_by(m.Department.id)))
+        if preparation.get('kind') in {'shift.create', 'shift.update', 'shift.action'} and preparation.get('replay'):
+            db.info.setdefault('_write_department_revisions', {})[organisation.id] = revisions
     db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row.id for row in revisions])
     return {**currency_hint(db, workspace), 'validation_stamp': validation_stamp(db, workspace),
             'department_revisions': [list(row) for row in revisions],
@@ -2559,7 +2568,7 @@ def preparation_stamp(db, workspace):
 
 
 def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, options):
-    if (state['kind'] != 'shift.update' or workspace.status != 'draft'
+    if (state['kind'] not in {'shift.create', 'shift.update', 'shift.action'} or workspace.status != 'draft'
             or options.get('shared_inputs') is not None or not currency_match(stamp, stamp)):
         return None
     # A session edit changes local rows and these workspace fields. Keep their complete stamp
@@ -2577,30 +2586,38 @@ def _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, option
 
 def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     """Reuse detached preparation inputs only after checking current relational currency."""
-    if edit_sources is not None:
+    import pickle
+    state = db.info.get('_planning_preparation')
+    repreparable = bool(state and state.get('kind') in {'shift.create', 'shift.update', 'shift.action'})
+    if edit_sources is not None and not repreparable:
         # A local session edit shares inputs only within the transaction that read them.
         db.flush()
         return _domain_snapshot(db, workspace, *args, _edit_sources=edit_sources, **kwargs)
-    import pickle
-    state = db.info.get('_planning_preparation')
     writer = db.connection().info.get('rota_write')
     supported = not args and all(key in {'shared_inputs', 'own_shifts', 'complete_own_shifts', 'mandatory_rules',
                                          'current_mandatory', 'current_openings',
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
                                          'include_manifest', 'include_external'} or value is None
                                  for key, value in kwargs.items())
-    if supported and state and state.get('kind') in {'shift.update', 'workspace.undo', 'workspace.redo', 'job.create'}:
+    if supported and state and state.get('kind') in {'shift.create', 'shift.update', 'shift.action',
+                                                     'workspace.undo', 'workspace.redo', 'job.create'}:
         db.flush()
         index = state['next_snapshot']
         state['next_snapshot'] += 1
         stamp = preparation_stamp(db, workspace)
         workspace_record = record(workspace, exclude=('validation',))
-        key = snapshot_hash({'workspace': workspace_record, 'options': kwargs, 'stamp': stamp})
+        key_options = kwargs
+        if (repreparable and 'own_shifts' in kwargs and kwargs['own_shifts'] is not None
+                and kwargs['own_shifts'] is db.info.get('_prepared_content_shifts')):
+            key_options = {**kwargs, 'own_shifts': db.info.get('_last_workspace_content_stamp')}
+        key = snapshot_hash({'workspace': workspace_record, 'options': key_options, 'stamp': stamp})
+        db.info['_last_prepared_snapshot_key'] = key
         cached = state['prepared_snapshots'].get(index)
         resolved = currency_match(stamp, stamp)
         if cached and cached[0] == key and resolved:
             # Recurring occurrences follow the clock; a prepared graph is current only if they still match.
-            resolved = prepared_event_currency_matches(db, cached[2])
+            if not (state['replay'] and db.info.get('_verified_write_boundary') == workspace.id):
+                resolved = prepared_event_currency_matches(db, cached[2])
         if state['kind'] == 'job.create':
             state['generation_snapshot_key'] = key if resolved or not state['replay'] else 'unresolved'
         # A graph is deserialized or serialized only while the request has time left (its transaction's deadline).
@@ -2615,18 +2632,28 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
             return value
         if state['replay'] and state['kind'] == 'job.create':
             return _domain_snapshot(db, workspace, *args, **kwargs)
+        if state['replay'] and repreparable and not db.info.get('_planner_preview'):
+            boundary = state.get('write_boundary') or {}
+            if boundary and boundary.get('workspace_content_revision') in (
+                    workspace.content_revision, workspace.content_revision - 1):
+                from .services.planning_preparation import PreparedInputsStale
+                raise PreparedInputsStale()
         from .errors import require
         require(not state['replay'], 'STALE_INPUTS',
                 'The rota or its scheduling inputs changed during preparation; refresh and apply the edit again',
                 409, {'recoverable': True})
         event_currency = []
-        sources = _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, kwargs)
+        sources = edit_sources if edit_sources is not None else _edit_snapshot_sources(
+            db, state, workspace, workspace_record, stamp, kwargs)
         value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **kwargs)
         budget()
         serialized = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
         budget()  # a graph serialized past the deadline is not kept
         state['prepared_snapshots'][index] = (key, serialized, event_currency)
         return value
+    if edit_sources is not None:
+        db.flush()
+        return _domain_snapshot(db, workspace, *args, _edit_sources=edit_sources, **kwargs)
     if not supported or not (writer or state and not state['replay']):
         return _domain_snapshot(db, workspace, *args, **kwargs)
     db.flush()

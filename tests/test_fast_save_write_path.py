@@ -257,24 +257,28 @@ def test_shift_update_worker_path_avoids_redundant_writes_reads_and_mask_seriali
     assert first.status_code == 200, first.text
     w = first.json()['workspace']
 
-    # Measure the warm add-back edit: verify SQL ceilings, zero redundant writes, and exact parity.
+    # Measure the warm add-back edit: verify SQL ceilings, zero redundant writes, off-writer snapshots, and exact parity.
     statements = []
+    write_statements = []
     snapshot_calls = []
     mask_basis_seen = []
     real_snapshot = snapshots._domain_snapshot
     real_mask_token = rule_map_module.mask_token
 
-    def counted_snapshot(*args, **kwargs):
-        snapshot_calls.append((kwargs.get('own_shifts'), kwargs.get('include_manifest', True)))
-        return real_snapshot(*args, **kwargs)
+    def counted_snapshot(db, *args, **kwargs):
+        snapshot_calls.append((bool(db.connection().info.get('rota_write')),
+                               kwargs.get('own_shifts'), kwargs.get('include_manifest', True)))
+        return real_snapshot(db, *args, **kwargs)
 
     def checked_mask_token(data):
         basis = data.get('_mask_token_basis')
         mask_basis_seen.append(basis is not None)
         return real_mask_token(data)
 
-    def on_sql(_conn, _cur, stmt, *_):
+    def on_sql(conn, _cur, stmt, *_):
         statements.append(stmt)
+        if conn.info.get('rota_write'):
+            write_statements.append(stmt)
 
     monkeypatch.setattr(snapshots, '_domain_snapshot', counted_snapshot)
     monkeypatch.setattr(rule_map_module, 'mask_token', checked_mask_token)
@@ -287,26 +291,36 @@ def test_shift_update_worker_path_avoids_redundant_writes_reads_and_mask_seriali
     assert resp.status_code == 200, resp.text
     saved = resp.json()
 
-    sql_verbs = Counter()
-    for stmt in statements:
-        lower = stmt.lstrip().lower()
-        if lower.startswith('select') and 'from workspace_baselines' in lower:
-            sql_verbs['select_baseline'] += 1
-        elif lower.startswith('update workspaces'):
-            sql_verbs['update_workspace'] += 1
-        elif lower.startswith('update shifts'):
-            sql_verbs['update_shift'] += 1
-        elif lower.startswith('delete from shift_services'):
-            sql_verbs['delete_shift_services'] += 1
-        elif lower.startswith('insert into shift_services'):
-            sql_verbs['insert_shift_services'] += 1
+    def count_verbs(stmts):
+        verbs = Counter()
+        for stmt in stmts:
+            lower = stmt.lstrip().lower()
+            if lower.startswith('select') and 'from workspace_baselines' in lower:
+                verbs['select_baseline'] += 1
+            elif lower.startswith('update workspaces'):
+                verbs['update_workspace'] += 1
+            elif lower.startswith('update shifts'):
+                verbs['update_shift'] += 1
+            elif lower.startswith('delete from shift_services'):
+                verbs['delete_shift_services'] += 1
+            elif lower.startswith('insert into shift_services'):
+                verbs['insert_shift_services'] += 1
+        return verbs
 
-    assert sql_verbs['select_baseline'] == 1, sql_verbs
-    assert sql_verbs['update_workspace'] == 1, sql_verbs
-    assert sql_verbs['update_shift'] == 1, sql_verbs
+    sql_verbs = count_verbs(statements)
+    write_sql_verbs = count_verbs(write_statements)
+
+    # Preparation uses CASE-guarded cache-hit checks off-writer; write tx checks metadata once without reading payload and writes once.
+    assert write_sql_verbs['select_baseline'] <= 1, write_sql_verbs
+    assert not any('canonical_payload' in stmt.lower() for stmt in write_statements), write_statements
+    assert not any('from workspace_baselines' in stmt.lower() and 'canonical_payload' in stmt.lower()
+                   and 'case when' not in stmt.lower()
+                   for stmt in statements), [stmt for stmt in statements if 'workspace_baselines' in stmt.lower()]
+    assert write_sql_verbs['update_workspace'] == 1, write_sql_verbs
+    assert write_sql_verbs['update_shift'] == 1, write_sql_verbs
     assert sql_verbs['delete_shift_services'] == 0, sql_verbs
     assert sql_verbs['insert_shift_services'] == 0, sql_verbs
-    assert len(snapshot_calls) == 2, snapshot_calls
+    assert len(snapshot_calls) == 2 and not any(in_write for in_write, _, _ in snapshot_calls), snapshot_calls
     assert mask_basis_seen and all(mask_basis_seen)
 
     # Verify exact parity against fresh uncached snapshot, worker revalidation, and scope without _mask_token_basis.

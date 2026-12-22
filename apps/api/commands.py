@@ -1149,8 +1149,10 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     planning_plan = None
     # Batch checks and overlap projections share one final preparation calculation.
     # Publication performs its fresh safety validation at the final writer boundary.
-    staged = (planning_preparation.may_stage(command) and (not assignment_reply or command.kind == 'draft.move')
+    staged = (planning_preparation.may_stage(command)
+              and (not assignment_reply or command.kind in {'draft.move', 'shift.update'})
               and (command.kind != 'workspace.approve' or workspace_check is not None))
+    run_preparation = None
     if staged:
         reader = engine.execution_options(isolation_level='REPEATABLE READ') if engine.dialect.name == 'postgresql' else engine
         from . import db as database
@@ -1161,33 +1163,43 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         def prepare(plan, replay):
             if replay:
                 return plan
-            with transaction(reader, deadline=deadline) as db:
-                if engine.dialect.name == 'sqlite':
-                    # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
-                    # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the
-                    # command budget, as PostgreSQL's REPEATABLE READ preparation does.
-                    db.info.pop('_restart_auth_read', None)
-                    with database.waiting_for_writer(db):
-                        db.execute(text('BEGIN IMMEDIATE'))
-                db.info['_request_parents'] = {}  # one snapshot, as the writer: its own writes still clear them
-                require_current_schema(db)
-                actor = authenticate(db, token, csrf, write=True, settings=settings)
-                require_role(actor, *command_roles(command))
-                if not existing_receipt(db, actor):
-                    planning_preparation.bind(db, plan)
-                    db.info['_assignment_reply'] = assignment_reply
-                    planner_tools.assert_precondition(db, actor, command)
-                    if command.kind == 'workspace.approve':
-                        planning.lifecycle(db, actor, command, validation=(workspace_check[1], workspace_check[2]))
-                    else:
-                        dispatch(db, actor, command, settings)
-                # Never commit preparation writes, even when a handler returns without a check.
-                raise planning_preparation.RollbackPreparation()
+            try:
+                with transaction(reader, deadline=deadline) as db:
+                    if engine.dialect.name == 'sqlite':
+                        # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
+                        # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the
+                        # command budget, as PostgreSQL's REPEATABLE READ preparation does.
+                        db.info.pop('_restart_auth_read', None)
+                        with database.waiting_for_writer(db):
+                            db.execute(text('BEGIN IMMEDIATE'))
+                    db.info['_request_parents'] = {}  # one snapshot, as the writer: its own writes still clear them
+                    require_current_schema(db)
+                    actor = authenticate(db, token, csrf, write=True, settings=settings)
+                    require_role(actor, *command_roles(command))
+                    if not existing_receipt(db, actor):
+                        planning_preparation.bind(db, plan)
+                        db.info['_assignment_reply'] = assignment_reply
+                        if assignment_reply and command.kind == 'shift.update':
+                            db.info['_assignment_reply_inputs'] = {}
+                        planner_tools.assert_precondition(db, actor, command)
+                        if command.kind == 'workspace.approve':
+                            planning.lifecycle(db, actor, command, validation=(workspace_check[1], workspace_check[2]))
+                        else:
+                            dispatch(db, actor, command, settings)
+                    # Never commit preparation writes, even when a handler returns without a check.
+                    raise planning_preparation.RollbackPreparation()
+            except OperationalError as error:
+                if engine.dialect.name == 'postgresql' and getattr(error.orig, 'sqlstate', None) == '55P03':
+                    raise planning_preparation.TrialLockBusy() from error
+                raise
 
-        # Rollback releases row locks before each check, so a check of this same rota cannot convoy other writers.
-        # A stored background check also updates the workspace row; a conflict restarts with fresh evidence,
-        # and the original command's revision and fingerprint still gate every pass.
-        planning_plan = planning_preparation.prepare_then_replay(command.kind, prepare, deadline=deadline)
+        def run_preparation():
+            # Rollback releases row locks before each check, so a check of this same rota cannot convoy other writers.
+            # A stored background check also updates the workspace row; a conflict restarts with fresh evidence,
+            # and the original command's revision and fingerprint still gate every pass.
+            return planning_preparation.prepare_then_replay(command.kind, prepare, deadline=deadline)
+
+        planning_plan = run_preparation()
 
     changed_department = []
 
@@ -1206,7 +1218,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         db.info.pop("one_time_link", None)
         db.info["correlation_id"] = correlation_id
         db.info['_assignment_reply'] = assignment_reply
-        if assignment_reply and command.kind == 'shift.update':
+        if assignment_reply and command.kind == 'shift.update' and planning_plan is None:
             # The edit writes draft assignments, leaving the shared catalogue inputs intact.
             db.info['_assignment_reply_inputs'] = {}
         if planning_plan is not None:
@@ -1266,8 +1278,11 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         else:
             reply = dispatch(db, actor, command, settings, github_check=github_check, github_export=github_export)
         if planning_plan is not None:
-            require(db.info['_planning_preparation']['next_check'] == len(planning_plan['checks']), 'STALE_INPUTS',
-                    'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
+            if db.info['_planning_preparation']['next_check'] != len(planning_plan['checks']):
+                if command.kind in planning_preparation.REPREPARABLE_KINDS and planning_plan.get('write_boundary'):
+                    raise planning_preparation.PreparedInputsStale()
+                require(False, 'STALE_INPUTS',
+                        'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
         # The reply is no longer mutated below its root; retain ready branches instead of copying them again.
         result = {**json_value(compact_reply(reply), copy_containers=False)}
         edited_ids = planning.seat_workspaces(result) if planning.has_seats(result) else None
@@ -1476,13 +1491,31 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             result = policy_undo_reply(command.kind, result)
         return {**result, "one_time_link": link} if link else result
     # An uncertain final commit is recovered using the durable reservation and GitHub marker on the next request.
+    reprepared = False
     try:
-        for attempt in range(3):
+        for attempt in range(max(3, planning_preparation.MAX_PREPARE_RETRIES)):
             try:
                 result = retry_write(engine, operation, attempts=1 if external_export or command.kind.startswith("integration.github.") else 3,
                                      context={"correlation_id": correlation_id, "command_kind": logged_command_kind(command.kind)},
                                      deadline=deadline, serialize=command.kind not in NON_SERIALIZED_COMMANDS)
                 break
+            except planning_preparation.PreparedInputsStale:
+                require(attempt + 1 < planning_preparation.MAX_PREPARE_RETRIES and run_preparation is not None,
+                        'STALE_INPUTS',
+                        'The rota or its scheduling inputs changed during preparation; refresh and apply the edit again',
+                        409, {'recoverable': True})
+                reprepared = True
+                try:
+                    if command.kind == 'shift.update':
+                        with transaction(engine, deadline=deadline) as db:
+                            require_current_schema(db)
+                            assignment_reply = planning.assignment_reply_available(db, command)
+                    planning_plan = run_preparation()
+                except DatabaseWriteTimeout:
+                    raise Problem(
+                        409, 'STALE_INPUTS',
+                        'The rota or its scheduling inputs changed during preparation; refresh and apply the edit again',
+                        {'recoverable': True}) from None
             except planning_groups.GenerationAdmissionChanged:
                 require(attempt < 2, 'STALE_INPUTS',
                         'Scheduling inputs are changing; start auto-schedule again', 409, {'recoverable': True})
@@ -1539,6 +1572,11 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 return receipt_result(existing.command_kind, existing.result, db=db, actor=actor, settings=settings, receipt=existing)
         raise
     except (OperationalError, DatabaseWriteTimeout):
+        if reprepared:
+            raise Problem(
+                409, 'STALE_INPUTS',
+                'The rota or its scheduling inputs changed during preparation; refresh and apply the edit again',
+                {'recoverable': True}) from None
         if external_export:
             from .services.feedback import GITHUB_UNCERTAIN_MESSAGE
             raise Problem(502, "FEEDBACK_GITHUB_UNCERTAIN", GITHUB_UNCERTAIN_MESSAGE) from None

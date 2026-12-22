@@ -35,6 +35,20 @@ def usual_assignee_fixed(shift, person_id):
     return series_definition(shift).get('usual_assignees_fixed', False) and person_id in usual_assignee_ids(shift)
 
 
+def fixed_schedule_people(data, shifts=None):
+    """People assigned to fixed recurring sessions (`usual_assignees_fixed`) in the focused shifts."""
+    if shifts is None:
+        focus = set(data.get('focus_ids') or ())
+        shifts = [s for s in data.get('shifts', ()) if s['id'] in focus and not inactive(s)]
+    fixed = set()
+    for shift in shifts:
+        if inactive(shift):
+            continue
+        if series_definition(shift).get('usual_assignees_fixed', False):
+            fixed.update(usual_assignee_ids(shift))
+    return frozenset(fixed)
+
+
 def series_candidate_allowed(data, shift, person_id):
     cache = data.get('_series_candidate_cache')
     if cache is not None:

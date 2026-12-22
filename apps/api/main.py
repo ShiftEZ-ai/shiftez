@@ -3097,6 +3097,30 @@ def create_app(settings: Settings | None = None, engine=None):
             return refresh_preview(db, actor, s.Command(kind='workspace.baseline.refresh.preview',
                                                         target_id=workspace_id, payload={}))
 
+    @app.get("/api/workspaces/{workspace_id}/quotas")
+    def workspace_quotas_export(workspace_id: str, request: Request, format: str = "csv", person_id: str | None = None):
+        limit_exports(request)
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "planning.read")
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            if person_id:
+                scoped(db, m.Person, person_id, actor)
+            from packages.domain.quotas import project_report, quota_csv
+            from .services.planning import command_evaluate
+            from .snapshots import domain_snapshot
+            snapshot = domain_snapshot(db, workspace)
+            report = command_evaluate(db, snapshot, quota_only=True).get("quota_report")
+            require(report is not None, "QUOTA_REPORT_NOT_AVAILABLE",
+                    "This workspace has no applicable block-quota report", 404)
+            projected = project_report(report, person_id)
+            if format == "json":
+                return projected
+            if format == "csv":
+                headers = {"Content-Disposition": f'attachment; filename="rota-draft-{workspace.revision}-quotas.csv"'}
+                return Response(quota_csv(projected, workspace.id, workspace.revision), media_type="text/csv", headers=headers)
+            raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are csv and json")
+
     @app.get("/api/workspaces/{workspace_id}/review")
     @app.get("/api/workspaces/{workspace_id}")
     def get_workspace(workspace_id: str, request: Request, response: Response, view: s.WorkspaceDetailView = 'full'):

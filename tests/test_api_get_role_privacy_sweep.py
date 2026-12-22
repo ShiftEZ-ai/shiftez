@@ -124,7 +124,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/admin/branding/history": GetSpec(INST_ADMIN, denied_codes=dict.fromkeys(ALL - INST_ADMIN, "APPLICATION_ADMIN_REQUIRED"), installation_scoped=True),
     "/api/admin/notifications/policy": GetSpec(ADMIN),
     "/api/admin/notifications/policy/history": GetSpec(ADMIN),
-    "/api/agent-calls": GetSpec(ADMIN | AUDIT_READ),
+    "/api/agent-calls": GetSpec(ADMIN | OPERATOR | AUDITOR),
     "/api/agent-grants": GetSpec(ADMIN),
     "/api/ai-providers": GetSpec(OPERATOR),
     "/api/ai-providers/calls": GetSpec(OPERATOR),

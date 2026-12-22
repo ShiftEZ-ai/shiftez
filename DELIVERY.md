@@ -64,7 +64,7 @@ The **Speed and scale report** job summary lists failed, slower and missing test
 
 A failed test, a missing result or lost history opens one alert issue. Later runs update that issue, and the next green run closes it. A daily run never clears a failure of a weekly-only test.
 
-The lane neither starts nor blocks a release. It runs only on `schedule` and `workflow_dispatch`, while the `release` and `red-main-guard` jobs run only on a push to `main` and do not wait for it. Each nightly or requested run has its own concurrency group, so it never holds up a `main` run. A failed lane job is marked red, but the CI run is not.
+The lane neither starts nor blocks a release. It runs only on `schedule` and `workflow_dispatch`, while the `release` and `red-main-guard` jobs run only on a push to `main` and do not wait for it. Nightly and requested runs never share a concurrency group with a push, so they never hold up a `main` push run. Requested runs are grouped by branch and `quality`: a new one cancels the older one on a feature branch, but on `main` and `release/*` a started run always finishes and only the newest waiting one is kept. A failed lane job is marked red, but the CI run is not.
 
 Add a job to the lane by giving it `needs: quality-plan`, uploading its results as `quality-records-<name>` in the same JSON lines, and listing it in the needs of `quality-report`.
 

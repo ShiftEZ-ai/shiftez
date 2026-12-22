@@ -389,12 +389,13 @@ export function recentAgentCallsSection(opts: {
   const section = el('section', {class: 'panel agent-calls-section'});
   const body = el('div');
   const pager = el('div', {class: 'dt-pager'});
-  section.append(sectionHead('Recent agent calls', ''), body, pager);
+  section.append(sectionHead('Recent agent calls', ''), body);
   let offset = 0;
 
   const load = async (): Promise<void> => {
     body.replaceChildren(skeleton('table', 'Loading recent agent calls…'));
     pager.replaceChildren();
+    pager.remove();
     const outcome = await readOutcome(() => readFn(offset, AGENT_CALLS_PAGE_SIZE), r => r.calls.length === 0);
     if (outcome.status === 'unavailable') {
       body.replaceChildren(unavailableNote('recent agent calls', outcome.error, {
@@ -419,22 +420,26 @@ export function recentAgentCallsSection(opts: {
         agentCallReferenceCell(call),
       ]),
     ));
-    renderPager(pager, {
-      show: data.offset > 0 || data.has_more,
-      status: `${data.offset + 1}–${Math.min(data.offset + data.calls.length, data.total)} of ${data.total}`,
-      hasPrevious: data.offset > 0,
-      hasNext: data.has_more,
-      prevLabel: 'Previous agent calls',
-      nextLabel: 'Next agent calls',
-      onPrevious: () => {
-        offset = Math.max(0, offset - AGENT_CALLS_PAGE_SIZE);
-        void load();
-      },
-      onNext: () => {
-        offset += AGENT_CALLS_PAGE_SIZE;
-        void load();
-      },
-    });
+    const showPager = data.offset > 0 || data.has_more;
+    if (showPager) {
+      section.append(pager);
+      renderPager(pager, {
+        show: true,
+        status: `${data.offset + 1}–${Math.min(data.offset + data.calls.length, data.total)} of ${data.total}`,
+        hasPrevious: data.offset > 0,
+        hasNext: data.has_more,
+        prevLabel: 'Previous agent calls',
+        nextLabel: 'Next agent calls',
+        onPrevious: () => {
+          offset = Math.max(0, offset - AGENT_CALLS_PAGE_SIZE);
+          void load();
+        },
+        onNext: () => {
+          offset += AGENT_CALLS_PAGE_SIZE;
+          void load();
+        },
+      });
+    }
   };
   void load();
   return section;

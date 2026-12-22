@@ -12752,46 +12752,15 @@ async function operationsPage(target:HTMLElement){
     el('dl',{class:'request-facts'},el('dt',{},'Interactive job slots'),el('dd',{},String(limits.interactive_limit)),
       el('dt',{},'Long solve slots'),el('dd',{},String(limits.long_solve_limit)),
       el('dt',{},'Worker CPU cap'),el('dd',{},String(limits.cpu_cap)))));
-  const rows:Row[]=[...data.outbox],kinds:string[]=[...data.kinds],readStatus=el('div');
-  // The toolbar counts the events; only a list of several server pages says which part is shown.
-  const say=(r:Row)=>r.has_more||r.offset?`${Math.min(r.offset+1,r.total)}–${Math.min(r.offset+r.outbox.length,r.total)} of ${r.total}`:'';
-  // Refill the same table in place, so an open filter menu stays attached while the server pages.
-  const read=newest((path:string)=>get(path));
-  const load=async()=>{const path=outboxQuery();readStatus.replaceChildren();
-    try{const r=await read(path);if(!r||path!==outboxQuery()||!target.isConnected)return;
-      rows.splice(0,rows.length,...r.outbox);kinds.splice(0,kinds.length,...r.kinds);paint(r);outbox.refresh(true);}
-    catch(e){if(path===outboxQuery()&&target.isConnected&&!sessionChanged(e))readStatus.replaceChildren(
-      readFailed('events',e,()=>void load(),'events','The list has not been updated.'));return false;}};
-  // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
-  const refilter=()=>{operationsOffset=0;return load();};
-  const head=sectionHead('Notification outbox',''),pager=el('div',{class:'dt-pager'});
-  let total=Number(data.total)||0;
-  const paint=(r:Row)=>{total=Number(r.total)||0;renderPager(pager,{
-    show:!!r.has_more||r.offset>0,status:say(r),hasPrevious:r.offset>0,hasNext:!!r.has_more,
-    prevLabel:'Previous events',nextLabel:'Next events',
-    onPrevious:()=>{operationsOffset=Math.max(0,operationsOffset-data.limit);return load();},
-    onNext:()=>{operationsOffset+=data.limit;return load();},
-  });};
-  // SW3-D-24: the count is the server's total ("148 events" beside "1–100 of 148"), not the page's 100.
-  const outbox=dataTable<Row>({id:'outbox',noun:['event','events'],rows,rowId:e=>e.id,serverPaged:true,serverTotal:()=>total,scroll:'page',searchLabel:'Search events',searchPlaceholder:'Event or state',
-      empty:['No notifications waiting',''],onFilter:refilter,onSearch:refilter,searchIn:'operations',
-      columns:[
-        // SW3-D-24: the event in words ("Absence approved", not "Absence_approved"); filter values stay the server's.
-        {key:'kind',label:'Event',server:{field:'kind'},text:e=>String(e.kind),facet:e=>String(e.kind),options:kinds,cell:e=>el('strong',{},String(e.kind).replaceAll('_',' ').replace(/^./,(c:string)=>c.toUpperCase()))},
-        {key:'state',label:'State',server:{field:'state',value:v=>v.replaceAll(' ','_')},facet:e=>String(e.state).replaceAll('_',' '),options:['queued','retry','failed','available in app'],cell:e=>status(e.state)},
-        {key:'attempts',label:'Attempts',num:true,sort:e=>Number(e.attempts),cell:e=>e.attempts},
-        {key:'error',label:'Last error',text:e=>String(e.last_error||''),cell:e=>e.last_error||el('span',{class:'muted'},'—')},
-      ],
-      rowButtons:e=>e.state==='failed'&&permits(CAPABILITY.OPERATOR)?[button('Retry',()=>confirmAction('Retry notification event','Try sending this notification again. People will not receive duplicate inbox items.',async reason=>{await command('outbox.retry',{reason},e.id,e.revision);await refresh();},'Confirm',undefined,true),'secondary small')]:[]});
-  paint(data);target.append(el('section',{class:'panel'},head,outbox.root,pager,readStatus));
 
   // External monitor incidents (GET /api/system/monitor-events)
   const monitorPanel=el('section',{class:'panel'}),monitorBody=el('div'),monitorPager=el('div',{class:'dt-pager'});
-  monitorPanel.append(sectionHead('External monitor incidents',''),monitorBody,monitorPager);
+  monitorPanel.append(sectionHead('External monitor incidents',''),monitorBody);
   let monitorOffset=0;
   const loadMonitors=async()=>{
     monitorBody.replaceChildren(skeleton('table','Loading external monitor incidents…'));
     monitorPager.replaceChildren();
+    monitorPager.remove();
     const outcome=await readOutcome(()=>get<MonitorEventList>(`/api/system/monitor-events?offset=${monitorOffset}`),r=>r.incidents.length===0);
     if(!monitorPanel.isConnected)return;
     if(outcome.status==='unavailable'){
@@ -12811,16 +12780,19 @@ async function operationsPage(target:HTMLElement){
         el('span',{},dateUnits([formatDate(inc.received_at,zone())]),el('small',{class:'muted'},' '+formatTime(inc.received_at,zone()))),
       ]),
     ));
-    renderPager(monitorPager,{
-      show:monitorOffset>0||next_offset!==null,
-      status:`Showing ${monitorOffset+1}–${monitorOffset+incidents.length}`,
-      hasPrevious:monitorOffset>0,
-      hasNext:next_offset!==null,
-      prevLabel:'Previous monitor incidents',
-      nextLabel:'Next monitor incidents',
-      onPrevious:()=>{monitorOffset=Math.max(0,monitorOffset-incidents.length);void loadMonitors();},
-      onNext:()=>{if(next_offset!==null){monitorOffset=next_offset;void loadMonitors();}},
-    });
+    if(monitorOffset>0||next_offset!==null){
+      monitorPanel.append(monitorPager);
+      renderPager(monitorPager,{
+        show:true,
+        status:`Showing ${monitorOffset+1}–${monitorOffset+incidents.length}`,
+        hasPrevious:monitorOffset>0,
+        hasNext:next_offset!==null,
+        prevLabel:'Previous monitor incidents',
+        nextLabel:'Next monitor incidents',
+        onPrevious:()=>{monitorOffset=Math.max(0,monitorOffset-incidents.length);void loadMonitors();},
+        onNext:()=>{if(next_offset!==null){monitorOffset=next_offset;void loadMonitors();}},
+      });
+    }
   };
   target.append(monitorPanel);
   void loadMonitors();
@@ -12921,7 +12893,38 @@ async function operationsPage(target:HTMLElement){
     target.append(recentAgentCallsSection({zone:zone()}));
   }
 
-  target.append(
+  const rows:Row[]=[...data.outbox],kinds:string[]=[...data.kinds],readStatus=el('div');
+  // The toolbar counts the events; only a list of several server pages says which part is shown.
+  const say=(r:Row)=>r.has_more||r.offset?`${Math.min(r.offset+1,r.total)}–${Math.min(r.offset+r.outbox.length,r.total)} of ${r.total}`:'';
+  // Refill the same table in place, so an open filter menu stays attached while the server pages.
+  const read=newest((path:string)=>get(path));
+  const load=async()=>{const path=outboxQuery();readStatus.replaceChildren();
+    try{const r=await read(path);if(!r||path!==outboxQuery()||!target.isConnected)return;
+      rows.splice(0,rows.length,...r.outbox);kinds.splice(0,kinds.length,...r.kinds);paint(r);outbox.refresh(true);}
+    catch(e){if(path===outboxQuery()&&target.isConnected&&!sessionChanged(e))readStatus.replaceChildren(
+      readFailed('events',e,()=>void load(),'events','The list has not been updated.'));return false;}};
+  // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
+  const refilter=()=>{operationsOffset=0;return load();};
+  const head=sectionHead('Notification outbox',''),pager=el('div',{class:'dt-pager'});
+  let total=Number(data.total)||0;
+  const paint=(r:Row)=>{total=Number(r.total)||0;renderPager(pager,{
+    show:!!r.has_more||r.offset>0,status:say(r),hasPrevious:r.offset>0,hasNext:!!r.has_more,
+    prevLabel:'Previous events',nextLabel:'Next events',
+    onPrevious:()=>{operationsOffset=Math.max(0,operationsOffset-data.limit);return load();},
+    onNext:()=>{operationsOffset+=data.limit;return load();},
+  });};
+  // SW3-D-24: the count is the server's total ("148 events" beside "1–100 of 148"), not the page's 100.
+  const outbox=dataTable<Row>({id:'outbox',noun:['event','events'],rows,rowId:e=>e.id,serverPaged:true,serverTotal:()=>total,scroll:'page',searchLabel:'Search events',searchPlaceholder:'Event or state',
+      empty:['No notifications waiting',''],onFilter:refilter,onSearch:refilter,searchIn:'operations',
+      columns:[
+        // SW3-D-24: the event in words ("Absence approved", not "Absence_approved"); filter values stay the server's.
+        {key:'kind',label:'Event',server:{field:'kind'},text:e=>String(e.kind),facet:e=>String(e.kind),options:kinds,cell:e=>el('strong',{},String(e.kind).replaceAll('_',' ').replace(/^./,(c:string)=>c.toUpperCase()))},
+        {key:'state',label:'State',server:{field:'state',value:v=>v.replaceAll(' ','_')},facet:e=>String(e.state).replaceAll('_',' '),options:['queued','retry','failed','available in app'],cell:e=>status(e.state)},
+        {key:'attempts',label:'Attempts',num:true,sort:e=>Number(e.attempts),cell:e=>e.attempts},
+        {key:'error',label:'Last error',text:e=>String(e.last_error||''),cell:e=>e.last_error||el('span',{class:'muted'},'—')},
+      ],
+      rowButtons:e=>e.state==='failed'&&permits(CAPABILITY.OPERATOR)?[button('Retry',()=>confirmAction('Retry notification event','Try sending this notification again. People will not receive duplicate inbox items.',async reason=>{await command('outbox.retry',{reason},e.id,e.revision);await refresh();},'Confirm',undefined,true),'secondary small')]:[]});
+  paint(data);target.append(el('section',{class:'panel'},head,outbox.root,pager,readStatus),
     // Service health in the footer: the worker and what is due, the two things an operator acts on.
     footerStatus(statusBadge(m.worker_liveness==='running'?'current':'attention',m.worker_liveness==='running'?'Worker running':'Worker not running'),el('span',{class:'muted'},m.outbox_due_count?plural(m.outbox_due_count,'notification')+' due':'Nothing due')));
 }

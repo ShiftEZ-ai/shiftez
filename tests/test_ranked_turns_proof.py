@@ -10,6 +10,8 @@ from datetime import date, timedelta
 from time import monotonic
 from uuid import uuid4
 
+import pytest
+
 from packages.contracts.schemas import RANKED_TURNS, PolicyDefinition
 from packages.domain.quotas import quota_context_bounds
 from packages.domain.ranked_turns import requires_ranked_solver
@@ -136,8 +138,8 @@ def test_the_migration_proof_selects_the_engine_dispatch_selects(supervision):
 
 
 def test_fill_gaps_keeps_a_saved_named_supervisor_a_ranked_line_counts(supervision):
-    """A kept trainee's recorded named supervisor is part of the work fill-gaps keeps: re-linking A from Y to X would
-    give A a turn with X, but the saved link stays as it was."""
+    """Re-linking A from Y to X would give A a turn with X. The rule never does that: the saved link is whatever the
+    same run without the rule leaves (both supervisors are equal to it, so that run may itself name either)."""
     from tests.golden_checks import feasible
     from packages.domain.cp_sat import generate
     data, x, (a, b, c, d) = three_duties(supervision)
@@ -153,11 +155,13 @@ def test_fill_gaps_keeps_a_saved_named_supervisor_a_ranked_line_counts(supervisi
     place(data, duty['id'], [{'person_id': x, 'participation': 'supervisor', 'fixed': True},
                              {'person_id': y, 'participation': 'supervisor', 'fixed': True},
                              {'person_id': a, 'supervisor_person_id': y}])
-    data['policies'] = [ranked_rule(data, x, [[a]])]
     data['generation_options'] = {'mode': 'fill_gaps'}
-    draft = feasible(data, generate(data, 10, deterministic=True))
-    [kept] = [p for s in draft['shifts'] for p in s['participants'] if p['person_id'] == a]
-    assert kept['supervisor_person_id'] == y
+    kept = []
+    for policies in ([], [ranked_rule(data, x, [[a]])]):
+        data['policies'] = policies
+        draft = feasible(data, generate(data, 10, deterministic=True))
+        kept.extend(p['supervisor_person_id'] for s in draft['shifts'] for p in s['participants'] if p['person_id'] == a)
+    assert len(kept) == 2 and kept[0] == kept[1]
 
 
 def test_each_place_shows_the_rank_in_force_when_that_person_starts(supervision):
@@ -188,3 +192,74 @@ def test_each_place_shows_the_rank_in_force_when_that_person_starts(supervision)
                            lambda: None, proof={'eligible': {}, 'values': {}})
     [link] = [link for row in report['rows'] if row['person_id'] == b for link in row['links']]
     assert link['rank_category_id'] == later_rank, (link, at_duty_start)
+
+
+def test_a_rota_without_a_ranked_line_never_groups_or_compiles_one(supervision, monkeypatch):
+    """Every check asks for ranked lines, so a rota with none must not pay for expanding them; nor does the weekly
+    round proof compile them, whose result never reads them."""
+    from copy import deepcopy
+    from packages.domain import ranked_turns, weekly_rounds
+    from tests.test_ranked_turns_only_who import stored
+    data, supervisor, (a, b, c, d) = three_duties(supervision)
+    data['policies'] = []
+    ranked = ranked_rule(data, supervisor, [[a, b], [c], [d]])
+    grouped, real = [], ranked_turns.goal_groups
+    monkeypatch.setattr(ranked_turns, 'goal_groups', lambda *args, **kw: grouped.append(1) or real(*args, **kw))
+    assert 'ranked_turns' not in evaluate(data) and not grouped
+    assert evaluate({**data, 'policies': [ranked]})['ranked_turns'] and grouped  # control
+    weekly = stored(supervision, 'Allocation order')
+    [line] = weekly['definition']['rule']['lines']
+    line['numbers']['session_priority']['level'] = 'mandatory'
+    line['settings'] = {'allocation_preference': {'strict_weekly_group': 1}}
+    saved_links(data, supervisor, [a, b, c])
+    compiled, compile_ranked = [], ranked_turns.compile_ranked
+    prove = weekly_rounds._prove
+
+    def weekly_proof(*args, **kwargs):
+        monkeypatch.setattr(ranked_turns, 'compile_ranked', lambda data, shifts, editable, policies, *rest: (
+            compiled.append(list(policies)) or compile_ranked(data, shifts, editable, policies, *rest)))
+        try:
+            return prove(*args, **kwargs)
+        finally:
+            monkeypatch.setattr(ranked_turns, 'compile_ranked', compile_ranked)
+    monkeypatch.setattr(weekly_rounds, '_prove', weekly_proof)
+    evaluate({**deepcopy(data), 'policies': [weekly, ranked]})
+    assert compiled and not any(compiled)
+
+
+@pytest.mark.parametrize('damage', [
+    lambda r: r.pop('rows'), lambda r: r.pop('pools'), lambda r: r.update(rows=[{'person_id': 'x'}]),
+    lambda r: r.update(values={'ranked_tier:1': 'none'}), lambda r: r.update(unknown=1)])
+def test_a_report_that_is_not_a_ranked_turn_report_never_clears(supervision, damage):
+    from copy import deepcopy
+    from packages.domain.cp_sat import generate
+    from packages.domain.weekly_rounds import current_round_proof, strict_order_words
+    from tests.scheduler_departments import apply
+    data, supervisor, (a, b, c, d) = three_duties(supervision)
+    data['policies'] = [ranked_rule(data, supervisor, [[a, b], [c], [d]])]
+    data['fingerprint'] = 'current'
+    draft = apply(data, generate(data, 10, deterministic=True))
+    check = evaluate(draft)
+    assert current_round_proof(draft, check)
+    broken = deepcopy(check)
+    damage(broken['ranked_turns'])
+    assert not current_round_proof(draft, broken)
+    assert strict_order_words(draft) == 'ranked fair turns'  # what a refusal names: the order in effect here
+
+
+def test_a_review_blocked_by_ranked_turns_names_them(supervision):
+    from apps.api.errors import Problem
+    from apps.api.services.planning import require_verified_rounds
+    from tests.test_ranked_turns_only_who import stored
+    data, supervisor, (a, b, c, d) = three_duties(supervision)
+    ranked = ranked_rule(data, supervisor, [[a, b], [c], [d]])
+    weekly = stored(supervision, 'Allocation order')
+    [line] = weekly['definition']['rule']['lines']
+    line['numbers']['session_priority']['level'] = 'mandatory'
+    line['settings'] = {'allocation_preference': {'strict_weekly_group': 1}}
+    for policies, words in (([ranked], 'ranked fair turns'), ([weekly], 'weekly trainee rounds'),
+                            ([weekly, ranked], 'weekly trainee rounds and ranked fair turns')):
+        with pytest.raises(Problem) as refused:
+            require_verified_rounds({**data, 'policies': policies}, {'findings': []})
+        assert refused.value.code == 'CHECK_NOT_CURRENT'
+        assert refused.value.message == f'Check and resolve {words} before review or publication.'

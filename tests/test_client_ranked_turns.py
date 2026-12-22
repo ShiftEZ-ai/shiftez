@@ -57,3 +57,34 @@ def test_a_catalogue_line_keeps_the_rules_turn_period_and_history_until_it_takes
     assert got['kept'] == ['absent'] * 3  # nothing written: the line keeps inheriting
     assert got['taken'] == ['week', 0, 'absent'] and got['givenUp'] == ['absent'] * 3
     assert got['cleared'] == ['week', 0, None]  # an own history unit given up with No history is cleared (null)
+
+
+def test_a_refused_ranked_apply_says_its_own_reason(client_modules):
+    """Apply replaces a refusal with general guidance only when a record is unavailable: a changed proposal, stale
+    evidence and the switched-off order each keep the server's words, which say what to do next."""
+    from tests.test_client_read_recovery import run as run_client
+    run_client(client_modules, r"""
+for(const code of ['PROPOSAL_CHANGED','PROPOSAL_REVIEW_REQUIRED','EVIDENCE_STALE','RANKED_TURNS_READ_ONLY']){
+  const refused=new api.ApiError(code,'Synthetic reason for '+code,409);
+  assert.equal(api.sessionRefusal(refused,'generation.apply',{}),refused,code);
+}
+const missing=api.sessionRefusal(new api.ApiError('NOT_FOUND','Private record',404),'generation.apply',{});
+assert.ok(missing instanceof api.UnavailableChange);
+""")
+
+
+def test_stage_names_say_what_the_ranked_stages_do():
+    from packages.domain.fill_priority import stage_label
+    assert stage_label('turn_volume:weighted') == 'places kept for ranked fair turns, schedule score'
+    assert stage_label('ranked_tier:2') == 'ranked fair turns, tier 2'
+    assert stage_label('ranked_turns:1:3') == 'ranked fair turns, fewest turns in tier 1 turn 3'
+
+
+def test_a_run_blocked_by_the_switched_off_order_names_the_rule_as_the_way_out(client_modules):
+    from tests.test_client_read_recovery import run as run_client
+    run_client(client_modules, r"""
+const findings=await mod('findings.js');
+const shown=findings.runError('RANKED_TURNS_READ_ONLY');
+assert.equal(shown.action,'rules');assert.match(shown.body,/Retire it in Rules, then use Refresh draft baseline/);
+assert.match(findings.jobErrorWords('RANKED_TURNS_READ_ONLY'),/retire the rule/);
+""")

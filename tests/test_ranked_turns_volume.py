@@ -1,7 +1,7 @@
 """Ranked fair turns decide who takes a place, never how many places there are (issue 3851).
 
-The scheduler settles the counted work first (no place added that nothing asked for, no saved place dropped that
-nothing displaced) and how many links each named supervisor has, then searches the order. The same duties are also
+The scheduler first settles the places as the rota without the rule has them (how many people each duty gets and how
+many links each named supervisor has), then searches the order. The same duties are also
 checked with the rules that share links or duties in other ways: supervisor spread and continuity, whole-day
 alternation and department-wide mandatory placement order.
 """
@@ -96,8 +96,7 @@ def test_an_even_split_between_supervisors_is_chosen_before_the_links_are_held(s
     assert per_duty(draft, [x, y]) == [[1, 1]] * 3
     assert Counter(links(draft, x) + links(draft, y)) == {a: 3, b: 3}
     order = stages(result)
-    assert (order.index('turn_volume:weighted') < order.index('turn_volume:supervision_spread_tiebreak')
-            < order.index('ranked_tier:1') < order.index('weighted') < order.index('supervision_spread_tiebreak'))
+    assert order.index('turn_volume:weighted') < order.index('ranked_tier:1') < order.index('weighted')
     assert_apply_parity(result, draft)
 
 

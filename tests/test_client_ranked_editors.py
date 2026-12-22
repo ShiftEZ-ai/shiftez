@@ -84,9 +84,16 @@ let kept=null;
 await rc.settingsPopover(ctx,entry,anchor,{balance_goal:p.rule},true,v=>{kept=v;});
 const root=document.body,names=labels(root),text=root.textContent;
 if(p.move)named(root,'Move tier 2 up').click();
+let offered=null;
+if(p.measure){
+  const s=root.querySelectorAll('select').find(x=>x.querySelectorAll('option').some(o=>o.value==='pair_exposure'));
+  offered=s.querySelectorAll('option').filter(o=>o.value&&!o.disabled).map(o=>o.value);
+  // Another measure forced past the closed options, as an older browser or a script could.
+  s.value=p.measure;s.dispatchEvent(new Event('change',{bubbles:true}));await new Promise(r=>setTimeout(r,20));
+}
 const keep=root.querySelectorAll('button').find(x=>/^Keep/.test(x.textContent));keep.click();
 await new Promise(r=>setTimeout(r,20));
-console.log(JSON.stringify({kept,names,text}));process.exit(0);
+console.log(JSON.stringify({kept,names,text,offered}));process.exit(0);
 """
 
 
@@ -103,3 +110,17 @@ def test_the_catalogue_settings_round_trip_the_same_rule(client_modules, move, w
         assert {'Tier 1 eligibility', 'Tier 3 eligibility', 'Move tier 2 up'} <= set(got['names'])
     else:
         assert 'Move tier 2 up' not in got['names'] and 'Read-only in this version' in got['text']
+
+
+@pytest.mark.parametrize('measure', ['weekends', 'hours'])
+def test_changing_the_measure_never_swaps_the_strict_order_for_an_advisory_aim(client_modules, measure):
+    """Issue 3851: "Changing a measure must never silently substitute an advisory aim." The catalogue's measure picker
+    closes what a strict order cannot count; a measure forced past that keeps the aim, and the server refuses the pair."""
+    from pydantic import ValidationError
+    got = run(client_modules, CATALOGUE, {'rule': RULE, 'people': PEOPLE, 'service': SERVICE, 'writes': True,
+                                          'schema': PolicyDefinition.model_json_schema(), 'measure': measure})
+    assert sorted(got['offered']) == ['duties', 'pair_exposure']
+    kept = {k: v for k, v in got['kept']['balance_goal'].items() if v is not None}
+    assert kept['aim'] == RANKED_TURNS and kept['tiers'] == RULE['tiers'] and kept['metric'] == measure
+    with pytest.raises(ValidationError, match='Count ranked fair turns by'):
+        saved(kept)

@@ -121,7 +121,8 @@ def require_ranked_turn_writer():
     from packages.contracts import schemas
     require(schemas.CANDIDATE_TIER_WRITES, 'RANKED_TURNS_READ_ONLY',
             'Ranked fair turns are switched off in this version. No ranked rule can be added or changed, and drafts '
-            'cannot be scheduled or changed while one is active. Retire the active rule in Rules to continue.', 409)
+            'cannot be scheduled or changed while one is active. To continue, retire it in '
+            'Rules, then use Refresh draft baseline on each open draft.', 409)
 
 
 def ranked_turn_format(value):

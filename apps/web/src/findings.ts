@@ -31,6 +31,8 @@ export const RUN_ERROR_WORDS={
   SOLVER_RULE_INCOMPATIBLE:{head:(n:number)=>n?`${plural(n,'rule line')} can’t be scheduled automatically`:'A rule can’t be scheduled automatically',
     body:(n:number)=>n?'Change these lines, then run auto-schedule again:':'Change the lines marked on Rules, then run auto-schedule again.',action:'Open Rules'},
   ACCESS_REVOKED:{head:'This run could not finish',body:'Check your access and try again.'},
+  RANKED_TURNS_READ_ONLY:{head:'Ranked fair turns are switched off',
+    body:'Drafts can’t be scheduled while a ranked rule is active. Retire it in Rules, then use Refresh draft baseline on this draft and run auto-schedule again.',action:'Open Rules'},
   unknown:{head:'This run could not finish',body:'This run stopped. Run auto-schedule again. If it stops again, send feedback.',action:'Send feedback'},
 } as const;
 /** One rule line a run can't schedule: its rule, its line number (when the issue names one) and the server's reason. */
@@ -51,6 +53,7 @@ export function runError(code:string,issues?:unknown,total?:number):{head:string
     return {head:w.head(lines.length),body:w.body(lines.length),action:!lines.length||capped?'rules':null,lines};
   }
   if(code==='ACCESS_REVOKED')return {...RUN_ERROR_WORDS.ACCESS_REVOKED,action:null,lines:[]};
+  if(code==='RANKED_TURNS_READ_ONLY')return {head:RUN_ERROR_WORDS[code].head,body:RUN_ERROR_WORDS[code].body,action:'rules',lines:[]};
   return {head:RUN_ERROR_WORDS.unknown.head,body:RUN_ERROR_WORDS.unknown.body,action:'feedback',lines:[]};
 }
 /** Short plain-word explanation for a failed background job's error code (Operations › Scheduling jobs popover).
@@ -60,6 +63,7 @@ export const JOB_ERROR_WORDS:Readonly<Record<string,string>>={
   ISSUE_GONE:'Issue is no longer open',
   SOLVER_RULE_INCOMPATIBLE:'A rule can’t be scheduled automatically',
   ACCESS_REVOKED:'Access changed while it ran',
+  RANKED_TURNS_READ_ONLY:'Ranked fair turns are switched off — retire the rule first',
   FORBIDDEN:'Access was denied',
   WORKER_LEASE_EXPIRED:'Interrupted before it finished — run again',
   WORKER_LOST:'Interrupted before it finished — run again',

@@ -23,6 +23,9 @@ def stage_label(name):
     """Return the user-facing name for a fill or objective stage."""
     if name.startswith('turn_volume:'):  # a later stage run early, to settle the places (ranked_turns)
         return f"{GENERATION_STAGE_LABELS['turn_volume'].lower()}, {stage_label(name.split(':', 1)[1])}"
+    if name.startswith('ranked_'):
+        stage, *rest = name.split(':')
+        return ' '.join([GENERATION_STAGE_LABELS[stage].lower(), rest[0], *(f'turn {level}' for level in rest[1:])])
     parts = name.split(':', 2)
     stage = parts[1] if parts[0] == 'fill' and len(parts) > 1 else name
     if stage == 'fixed' and len(parts) == 3:

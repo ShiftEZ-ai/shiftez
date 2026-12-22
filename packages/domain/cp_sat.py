@@ -11,7 +11,7 @@ import zlib
 from math import gcd, lcm
 from fractions import Fraction
 from collections import defaultdict, deque
-from functools import cache, partial
+from functools import cache
 from datetime import date, timedelta
 from itertools import chain
 from zoneinfo import ZoneInfo
@@ -1597,7 +1597,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     from .conditions import trainee_place_placement
     from .fill_priority import FillPriority, allocation_tier, first_trainee_place_objectives, trainee_place_policies
-    from .ranked_turns import VOLUME_PREFIX, compile_ranked, held_places, level_terms, ranked_goals, start_order
+    from .ranked_turns import VOLUME_PREFIX, compile_ranked, held_places, level_terms, ranked_goals
     ranked_lines = [] if feasibility_only else ranked_goals(data)
     ranked_kept_pairs = []  # links of saved work a fill-gaps run keeps: the order never swaps them
     later_links = {}  # duty -> {trainee: eligible supervisors}, for links that only the order reads
@@ -2726,9 +2726,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         **placement_model,
         'diagnostic_objectives': diagnostic_objectives,
         'round_pools': list(round_pools.values()),
-        'start_order': partial(
-            start_order, model, data, shifts_by_id, editable, ranked_lines, choices, pairings, participants, by_shift,
-            counted_shifts, later_links, ranked_kept_pairs, control.check) if ranked_stages else None,
+        # Plain data only: a prepared model is stored and restored when a run resumes.
+        'order_inputs': {'later_links': later_links, 'kept_pairs': ranked_kept_pairs} if ranked_stages else None,
         'ranked_constants': ranked_constants,
         'ranked_eligible': [[tier, list(pool), people] for (tier, pool), people in sorted(
             ranked_eligible.items(), key=repr)],
@@ -3145,11 +3144,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
-            coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, start_order=None, ranked_constants=None,
+            coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, order_inputs=None, ranked_constants=None,
             ranked_eligible=(), record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
-    from .ranked_turns import VOLUME_PREFIX
+    from .ranked_turns import VOLUME_PREFIX, start_order
     from .score import publication_baseline, saved_rota_score, selected_audience
     if not deterministic:
         # Install the bounded search budget before proposal validation can poll a stopped continuation.
@@ -3603,7 +3602,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 for t in volume_tiers:
                     for flag in bounds.pop(t, []):
                         fix(flag, 0)
-                order_terms, added, division = start_order(incumbent)
+                order_terms, added, division = start_order(
+                    model, data, {shift['id']: shift for shift in shifts}, editable, choices, pairings, participants, by_shift,
+                    counted_shifts, incumbent, control.check, **order_inputs)
                 objectives = [order_terms.get(name, terms) for name, terms in zip(names, objectives)]
                 for variable, value in added:
                     fix_hint(variable, value)

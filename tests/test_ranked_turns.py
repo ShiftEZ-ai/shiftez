@@ -356,10 +356,11 @@ def test_a_midweek_rank_change_is_compared_once_with_each_place_at_its_own_duty_
     choices = {key: model.new_bool_var('choice') for key in keys}
     participants = {key: {'start': times[key[0]]['start'], 'end': times[key[0]]['end']} for key in keys}
     stages, constants, _, eligible, people = r.compile_ranked(data, times, set(times), [goal], choices, {}, participants,
-                                                      lambda: None)
+                                                             lambda: None)
     # C is in tier 2 on the 13th and tier 1 on the 16th: compared once, in tier 1, beside the zero-turn peer A.
     assert eligible == {(1, pool): [A, C]}
-    level_credits = [len(terms) for name, terms in stages if name.startswith('ranked_turns:')]
+    levels, _ = r.level_terms(model, people)
+    level_credits = [len(levels[name]) for name, _ in stages if name.startswith('ranked_turns:')]
     assert level_credits and all(count <= 2 for count in level_credits)  # one credit per person per level, never per tier
     seen = r.observed(data, [goal], data['shifts'], eligible)
     assert list(seen['totals']) == [(1, pool, A), (1, pool, C)]

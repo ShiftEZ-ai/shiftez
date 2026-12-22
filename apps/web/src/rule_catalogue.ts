@@ -29,7 +29,7 @@ import {ruleReview} from './rule_review.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
-import {goalMeasure,METRIC_WORDS,RANKED_METRICS,RANKED_TURNS,rankedMeasure,turnSettings} from './balance_goal.js';
+import {goalMeasure,METRIC_WORDS,RANKED_METRICS,RANKED_OFF,RANKED_TURNS,rankedMeasure,turnSettings} from './balance_goal.js';
 import {menu,opens,refocusItem} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -2260,7 +2260,7 @@ export async function settingsPopover(ctx:Context,e:Entry,anchor:HTMLElement,cur
       // Ranked fair turns: offered only once this version may save them; a saved order is kept exactly.
       if(kind==='balance_goal'&&(RANKED_ONLY.includes(f)||f==='aim'&&now.aim==='tiered_turns')&&!ctx.me.candidate_tier_writes){
         if(now[f]!==undefined)read.push(()=>[kind,f,now[f]]);
-        if(f==='aim')return [note('Ranked fair turns · Strict order · Fewest turns first within each tier. Read-only in this version.')];
+        if(f==='aim')return [note('Ranked fair turns · Strict order · Fewest turns first within each tier. '+RANKED_OFF)];
         if(f==='turn_period'&&now[f]!==undefined)return [turnSettings(now,{readOnly:true,weekStart:ctx.me.organisation.week_start,today:departmentToday()}).root];
         return f==='tiers'&&(now[f]||[]).length?[note(plural(now[f].length,'tier')+' of eligibility, in order. Read-only in this version.')]:[];
       }

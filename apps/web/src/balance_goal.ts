@@ -67,6 +67,8 @@ export function goalPeriodWords(rule:Record<string,any>,style:'sentence'|'label'
 }
 /** The strict aim (checked against the contract's aims). */
 export const RANKED_TURNS:BalanceGoal['aim']='tiered_turns';
+/** Beside a stored strict order this version cannot write: what it blocks and the way out (the server refuses with the same). */
+export const RANKED_OFF='Read-only in this version: ranked fair turns are switched off. Drafts cannot be scheduled or changed while this rule is active; to continue, retire it, then use Refresh draft baseline on each open draft.';
 /** What ranked fair turns count: supervised links per named supervisor, or duties once per service group. */
 export const RANKED_METRICS:Choice[]=[{value:'pair_exposure',label:'Named supervisor'},{value:'duties',label:'Service group'}];
 /** The measure picker in a strict order's words, "Count turns by · Named supervisor / Service group"; its usual words otherwise.

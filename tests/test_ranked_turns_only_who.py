@@ -10,6 +10,7 @@ from random import Random
 from uuid import UUID, uuid4
 
 import pytest
+from ortools.sat.python import cp_model
 
 from packages.domain.cp_sat import generate
 from packages.domain.ranked_turns import ranked_goals
@@ -262,6 +263,10 @@ def _case(pick, supervision):  # noqa: F811
         [line] = row['definition']['rule']['lines']
         line['numbers']['session_priority']['level'] = 'mandatory'
         line['settings'] = {'allocation_preference': {'strict_weekly_group': 1}}
+        if pick.random() < .5:  # a second group that shares some of the first one's people
+            row['definition']['rule']['lines'].append({
+                **deepcopy(line), 'id': str(uuid4()), 'who': named(pick.sample(pool, 2)),
+                'settings': {'allocation_preference': {'strict_weekly_group': 2}}})
         data['policies'].append(row)
     elif 'spread' in extra:
         data['policies'].append(policy(data, SPREAD, severity='mandatory' if 'mandatory' in extra else 'advisory'))
@@ -369,3 +374,57 @@ def test_the_places_are_settled_on_exactly_the_model_without_the_rule(supervisio
         # Bounds carry their stage's number, which is the only text that may differ.
         assert before == seen['plain'], seed
     assert ran >= 5
+
+
+def test_the_order_still_runs_when_the_settled_rota_is_not_proven_best(supervision, monkeypatch):  # noqa: F811
+    """Large departments rarely prove their schedule score. The settled places are then those of the best rota found:
+    the order is proven for them, and the run as a whole is reported as FEASIBLE, never OPTIMAL."""
+    from packages.domain.solver_control import SolverControl
+    data, x, y, (a, b, c, d) = duties(supervision, 3, places=2)
+    solve = SolverControl.solve
+
+    def unproven(control, solver, model, tier):
+        status = solve(control, solver, model, tier)
+        name = control.context['objective_names'][tier] if isinstance(tier, int) else ''
+        return cp_model.FEASIBLE if name == 'turn_volume:weighted' and status == cp_model.OPTIMAL else status
+    monkeypatch.setattr(SolverControl, 'solve', unproven)
+    ruled, result = solved(data, [policy(data, SPREAD), ranked_rule(data, x, [[a, b], [c], [d]])])
+    draft = feasible(ruled, result)
+    assert result['weighted_status'] == 'FEASIBLE' and set(links(draft, x)) <= {a, b}
+    assert_apply_parity(result, draft)
+
+
+def test_a_restored_run_keeps_the_same_places_and_order(supervision):  # noqa: F811
+    """A run saved before or after its first solution resumes from plain data with the same division and proof."""
+    from packages.domain.solver_resume import compress_state
+    data, x, y, (a, b, c, d) = duties(supervision, 3, places=2)
+    data['policies'] = [ranked_rule(data, x, [[a, b], [c], [d]])]
+    states = []
+    first = feasible(data, generate(data, 10, deterministic=True, checkpoint=lambda state: states.append(deepcopy(state))))
+    assert states
+    for state in (states[0], states[-1]):
+        result = generate(data, 10, deterministic=True, resume_state=compress_state(state))
+        draft = feasible(data, result)
+        assert division(draft) == division(first) and set(links(draft, x)) <= {a, b}
+        assert_apply_parity(result, draft)
+
+
+def test_the_check_holds_each_weekly_pool_as_the_scheduler_does(supervision):  # noqa: F811
+    """Two strict weekly groups and one place: C counts in the first, A in both. How much of each group's work a week
+    has is settled before the order, so C's place stays C's: A would add work to the second group. The check once
+    held only the total over all groups and called that a better order, which the scheduler could never give."""
+    data, x, (a, b, c, d) = three_duties(supervision)
+    data['shifts'] = data['shifts'][:1]
+    data['focus_ids'] = [data['shifts'][0]['id']]
+    weekly = stored(supervision, 'Allocation order')
+    [line] = weekly['definition']['rule']['lines']
+    weekly['definition']['rule']['lines'] = [
+        {**deepcopy(line), 'id': str(uuid4()), 'who': named(people),
+         'numbers': {'session_priority': {'value': 20, 'level': 'mandatory'}},
+         'settings': {'allocation_preference': {'strict_weekly_group': group}}} for group, people in ((1, [c, a]), (2, [a]))]
+    ruled, result = solved(data, [weekly, ranked_rule(data, x, [[a], [c]])])
+    assert_apply_parity(result, feasible(ruled, result))
+    for person in (a, c):
+        place(ruled, data['focus_ids'][0], [supervising(x), {'person_id': person, 'supervisor_person_id': x}])
+        report = evaluate(ruled)['ranked_turns']
+        assert (report['decision'], report['reason']) == ('proven', 'OPTIMAL'), person

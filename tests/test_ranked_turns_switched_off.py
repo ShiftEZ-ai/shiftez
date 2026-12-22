@@ -25,6 +25,9 @@ def test_a_stored_rule_is_kept_read_only_and_resumes_when_switched_on(cp_sat_eng
     assert report == detail['result']['validation']['ranked_turns']
     refused = h.command('coordinator', 'generation.apply', every, revision=revision, status=409)
     assert refused['error']['code'] == 'RANKED_TURNS_READ_ONLY'
+    # Why drafts are blocked, and the way out.
+    assert 'drafts cannot be scheduled or changed while one is active' in refused['error']['message']
+    assert 'retire it in Rules, then use Refresh draft baseline' in refused['error']['message']
     queued = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=revision)['job']
     h.process_jobs()
     ended = h.get('coordinator', '/api/jobs/' + queued['id'])['job']
@@ -36,3 +39,30 @@ def test_a_stored_rule_is_kept_read_only_and_resumes_when_switched_on(cp_sat_eng
     h.process_jobs()
     again = h.get('coordinator', '/api/jobs/' + fresh['id'])['job']
     assert again['status'] == 'succeeded' and again['result']['validation']['ranked_turns']['decision'] == 'proven'
+
+
+def test_a_stored_rule_can_be_retired_while_switched_off_and_never_restored(cp_sat_engine, monkeypatch):  # noqa: F811
+    """Retiring is the way out for a department whose drafts the active rule blocks. The retired record and its history
+    stay readable; bringing the rule back is a write of the strict order, so it is refused until the switch is on."""
+    h = cp_sat_engine
+    w, *_ = proposed_run(h, monkeypatch)
+    rule = stored_rule(h)
+    monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', False)
+    retired = h.command('approver', 'policy.retire', {'reason': 'Leave ranked fair turns'}, rule['id'], rule['revision'])
+    assert retired['record']['status'] == 'retired' and retired['record']['definition'] == rule['definition']
+    # An open draft plans with the rules it was opened with until its rules are brought up to date, also in the app.
+    draft = h.refresh_draft_baseline(h.detail(w)['workspace'])
+    run = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                    revision=draft['revision'])['job']
+    h.process_jobs()
+    ended = h.get('coordinator', '/api/jobs/' + run['id'])['job']
+    assert ended['status'] == 'succeeded' and 'ranked_turns' not in ended['result']['validation'], ended.get('error_code')
+    applied = h.command('coordinator', 'generation.apply', {
+        'workspace_id': w['id'], 'job_id': run['id'], 'reason': 'Apply without the rule',
+        'reviewed_identity': ended.get('proposal_identity')}, revision=h.detail(w)['workspace']['revision'])
+    assert applied['workspace']['id'] == w['id']
+    back = h.command('approver', 'policy.restore', {'reason': 'Bring it back'}, rule['id'],
+                     retired['record']['revision'], status=409)
+    assert back['error']['code'] == 'RANKED_TURNS_READ_ONLY'
+    assert [p['status'] for p in h.get('coordinator', '/api/policies?status=retired')['policies']
+            if p['id'] == rule['id']] in ([], ['retired'])

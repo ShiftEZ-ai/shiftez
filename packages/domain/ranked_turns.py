@@ -416,8 +416,8 @@ def held_places(data, shifts, policies, places, choices, pairings, participants,
     return list(held.values())
 
 
-def start_order(model, data, shifts, editable, policies, choices, pairings, participants, by_shift, counted_shifts,
-                later_links, kept_pairs, check, incumbent):
+def start_order(model, data, shifts, editable, choices, pairings, participants, by_shift, counted_shifts, incumbent,
+                check, *, later_links, kept_pairs):
     """Hold the settled places and add the order to the model, only now: until here the search ran on exactly the
     model of the rota without a ranked line, so not even a tie between equal rotas falls differently because of it.
 
@@ -428,6 +428,7 @@ def start_order(model, data, shifts, editable, policies, choices, pairings, part
     from .cp_sat import named_loads
     from .generation import keep_assignment
 
+    policies = ranked_goals(data)  # read again: a restored run's stored lines keep no derived turn periods
     added, added_values, division, kept = [], {}, {}, list(kept_pairs)
     value = lambda variable: added_values[variable.index] if variable.index in added_values else incumbent[variable.index]
 

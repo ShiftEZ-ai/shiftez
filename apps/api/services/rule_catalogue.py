@@ -619,7 +619,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
             pair = [lines[n] for n in found['lines']]
             line_ids = [line['id'] for line in pair]
             conflicts.append({
-                'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'fmuc:cannot-be-met:' + ':'.join([row['id'], *line_ids]))),
+                'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'rule-conflict:cannot-be-met:' + ':'.join([row['id'], *line_ids]))),
                 'sentence': f"{row.get('name') or 'This rule'}: {found['message']}",
                 'line_ids': line_ids, 'rule_ids': [row['id'], row['id']], 'line_refs': [n + 1 for n in found['lines']],
                 'reach': {'sessions_count': sum(_under_both(data, row, pair, shift) for shift in data.get('shifts') or ()

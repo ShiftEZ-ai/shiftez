@@ -255,7 +255,8 @@ def impossible_lines(policy, data, today):
             found.append({'kind': 'never_matches', 'lines': [n], 'reason': reason,
                           'message': f'Line {n + 1} can never apply: {reason}. Change its Where, days or dates.'})
         # One maximum is enough to say a minimum cannot be met: the strictest, then the first.
-        against = [(at['limit'], other, at) for other in range(len(rule.lines))
+        least = rule.bound(n, 'min')
+        against = [(at['limit'], other, at) for other in (range(len(rule.lines)) if least and least[0] in MAXIMUM_OF else ())
                    if other != n and not ended[other] and (at := rule.conflict(n, other))]
         if against:
             _, other, at = min(against, key=lambda x: x[:2])

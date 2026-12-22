@@ -592,6 +592,24 @@ def pytest_runtest_makereport(item, call):
 
 # --disable-dev-shm-usage: container runners give /dev/shm Docker's 64 MiB default, too small for Chromium's shared memory.
 CHROMIUM_ARGS=["--no-sandbox","--disable-dev-shm-usage"]
+BROWSER_ENGINES=("chromium","webkit","firefox")
+
+
+def pytest_addoption(parser):
+    parser.addoption("--browser-engine",choices=BROWSER_ENGINES,default=BROWSER_ENGINES[0],
+                     help="Engine behind the browser fixtures (default: %(default)s)")
+
+
+def launch_browser(playwright,engine):
+    """Launch one engine. The executable override, channel and flags belong to Chromium only."""
+    if engine!="chromium":return getattr(playwright,engine).launch(headless=True)
+    # Without CHROMIUM_EXECUTABLE: Playwright's pinned full Chromium (channel "chromium", new headless) on every host, not
+    # whatever `chromium` a runner image has on PATH, nor the default headless shell, which reports Notification.permission
+    # "denied" whatever the context grants.
+    executable=os.getenv("CHROMIUM_EXECUTABLE") or None
+    return playwright.chromium.launch(executable_path=executable,channel=None if executable else "chromium",headless=True,args=CHROMIUM_ARGS)
+
+
 BROWSER_CLEANUP_SECONDS = 5
 
 
@@ -675,16 +693,14 @@ class BrowserSession:
 
 
 @pytest.fixture(scope="session")
-def chromium():
-    """Launched once per test session (per xdist worker): a cold Chromium start costs about a second per test."""
+def chromium(pytestconfig):
+    """Launched once per test session (per xdist worker): a cold Chromium start costs about a second per test.
+    --browser-engine puts another engine behind the same session."""
     from playwright.sync_api import sync_playwright
-    # Without CHROMIUM_EXECUTABLE: Playwright's pinned full Chromium (channel "chromium", new headless) on every host, not
-    # whatever `chromium` a runner image has on PATH, nor the default headless shell, which reports Notification.permission
-    # "denied" whatever the context grants.
-    executable=os.getenv("CHROMIUM_EXECUTABLE") or None
+    engine=pytestconfig.getoption("browser_engine")
     def launch(p):
-        try:return p.chromium.launch(executable_path=executable,channel=None if executable else "chromium",headless=True,args=CHROMIUM_ARGS)
-        except Exception as exc:pytest.fail("A real Chromium is required for browser qualification: "+str(exc))
+        try:return launch_browser(p,engine)
+        except Exception as exc:pytest.fail(f"A real {engine.capitalize()} is required for browser qualification: {exc}")
     session=BrowserSession(lambda:sync_playwright().start(),launch)
     session.ensure()
     yield session

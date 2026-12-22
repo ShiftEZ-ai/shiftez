@@ -66,7 +66,7 @@ def fix_list(workspace_id, must=True, acknowledged=False, safety=False, rank=Non
                cause(5, 'could', 91, 'Workload is uneven across 32 people', 'Fair share', 'rebalance', score_gain=4.1)]
     causes += [cause(10 + i, 'could', 6 - i, f'Target {i + 1} is one duty off', 'Duties per period', 'rebalance') for i in range(5)]
     m = sum(c['level'] == 'must' for c in causes)
-    return {'workspace_id': workspace_id, 'revision': 1, 'fingerprint': 'x', 'causes': causes,
+    return {'workspace_id': workspace_id, 'revision': None, 'fingerprint': 'x', 'causes': causes,
             'summary': {'must': m, 'could': len(causes) - m, 'checked_at': '2026-10-02T07:00:00Z', 'places_filled': 509,
                         'places_total': 516, 'places_open': 7, 'checks_must': 77, 'checks_could': 289, 'fairness_checks': 91,
                         'acknowledged': 3 if acknowledged else 0, 'submit_blocked': bool(m),
@@ -76,7 +76,7 @@ def fix_list(workspace_id, must=True, acknowledged=False, safety=False, rank=Non
 
 
 def serve(page, workspace_id, population_note=None, **options):
-    """The maintenance shapes: the Fix list itself, and the same object on the rota list's summaries and on Home's draft row."""
+    """Always at the revision of the rota itself. The maintenance shapes: the Fix list itself, and the same object on the rota list's summaries and on Home's draft row."""
     body = fix_list(workspace_id, **options)
     if population_note:
         body['summary']['population_note'] = population_note
@@ -89,7 +89,7 @@ def serve(page, workspace_id, population_note=None, **options):
         data = reply.json()
         for w in data.get('workspaces', []):
             if w.get('id') == workspace_id:
-                w.setdefault('health', {}).setdefault('summary', {})['fix_list'] = body
+                w.setdefault('health', {}).setdefault('summary', {})['fix_list'] = {**body, 'revision': w['revision']}
         route.fulfill(response=reply, body=json.dumps(data))
     page.route(re.compile(r'.*/api/workspaces\?.*'), rotas)
 
@@ -111,9 +111,10 @@ def serve(page, workspace_id, population_note=None, **options):
         except ValueError:
             return route.fulfill(response=reply)
         if isinstance(data.get('health'), dict) and data.get('workspace', {}).get('id') == workspace_id:
-            data['health'].setdefault('summary', {})['fix_list'] = body
+            listed = {**body, 'revision': data['workspace']['revision']}
+            data['health'].setdefault('summary', {})['fix_list'] = listed
             if isinstance(data.get('summary'), dict):
-                data['summary']['fix_list'] = body
+                data['summary']['fix_list'] = listed
         route.fulfill(response=reply, body=json.dumps(data))
     page.route(re.compile(r'.*/api/commands$'), replies)
     page.route(re.compile(r'.*/api/workspaces/' + re.escape(workspace_id) + r'(\?.*)?$'), replies)

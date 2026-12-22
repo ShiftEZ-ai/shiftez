@@ -898,9 +898,19 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
     m=yield* measureTable(own,box.width/z,host,z,rows,s.repeat_headers,rows-headH,slice.widths);yield;if(!wide(m,z))break;}
   if(!m||wide(m,z)){({zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor));yield;m=measure(copy,box.width/z,host,z,rows,s.repeat_headers,rows-headH);}
   const clipped=wide(m,z);yield;
-  const plans=m.container?plan(m,{first:rows-headH,next:rows},s.repeat_headers,
+  const planned=(foot:number)=>m!.container?plan(m!,{first:rows+footH-foot-headH,next:rows+footH-foot},s.repeat_headers,
     // Each group, or each week of a month (its week bands or calendar week rows; other views draw a week per chunk).
     i=>s.page_break==='group'?m.units[i].kind==='group':s.page_break==='week'&&m.units[i].owners.some(o=>o.matches('.mo-wk,.sp-mo-week'))):[{rows:[],carry:-1,first:true}];
+  let plans:Plan[];
+  if(src.layout&&sampleKey){
+    // What each row marks, read once; a page's key is of its rows' marks (and its headings').
+    const marks=m.units.map(u=>{const own=new Set<string>();for(const o of u.owners)for(const n of [o,...o.querySelectorAll('[data-lg]')])for(const k of (n.getAttribute('data-lg')||'').split(' '))if(k)own.add(k);return own;}),known=new Map<string,number>();
+    const needs=(p:Plan)=>{const own=new Set<string>();for(const i of [...Array.from({length:m!.heads},(_,i)=>i),...(p.carry>=0?[p.carry]:[]),...p.rows])for(const k of marks[i])own.add(k);
+      const id=[...own].sort().join(' '),had=known.get(id);if(had!==undefined)return had;
+      host.replaceChildren(el('section',{class:'export-page export-sheet'},makeFooter(pageKey(shown,el('div',{},el('i',{'data-lg':id})),dropDutyTypes),sampleMeta,inc('page_numbers')?'Page 999 of 999':'').foot));
+      const h=host.querySelector('footer')!.getBoundingClientRect().height+6;known.set(id,h);return h;};
+    plans=fitFooter(needs({rows:[],carry:-1,first:true}),footH,planned,needs).pages;yield;
+  }else plans=planned(footH);
   const tall=continuedRows(plans);
   for(const [i,p] of plans.entries()){
     if(i%4===0)yield;
@@ -923,6 +933,13 @@ function setPageVars(node:HTMLElement,box:ReturnType<typeof pageBox>){
   node.style.setProperty('--pm',box.m+'mm');
 }
 
+/** The least footer that holds every page's own key: from `least` up, planned again while a page's key needs more, so a
+ *  department of sixty duty types never leaves room on each page for the key of all sixty. `full` holds any page's. */
+export function fitFooter<T>(least:number,full:number,planned:(foot:number)=>T[],needs:(page:T)=>number):{foot:number;pages:T[]}{
+  let foot=Math.min(least,full);
+  for(let n=0;n<8;n++){const pages=planned(foot),need=Math.max(0,...pages.map(needs));if(need<=foot+.5||foot>=full)return {foot,pages};foot=Math.min(full,need);}
+  return {foot:full,pages:planned(full)};
+}
 /** The document: pages of every chunk, each a sheet with its title block (first page of a chunk), the rows,
  *  the signature line (last page) and the compact footer baseline sharing the per-page key with `Page N of M`. */
 export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):PagesResult{

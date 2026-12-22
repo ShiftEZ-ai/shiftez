@@ -195,6 +195,24 @@ def test_every_bar_is_named_without_its_colour(client_modules, coverage, group):
     assert (f'{code}0' in out['text']) is (group != 'same')
 
 
+def test_two_duty_types_with_one_code_are_numbered_and_both_named_in_the_key(client_modules):
+    data = schedule([session(1, '2026-12-07', ['p018'], kind=1, type_name='Theatre list A'), session(2, '2026-12-07', ['p019'], kind=2, type_name='Theatre list B')], people(20), ['2026-12-07'])
+    for x in data['sessions']:
+        x['type_code'] = 'JTL'
+    out = draw(client_modules, data, 'bars')
+    assert 'JTL-1Theatre list A' in out['key'] and 'JTL-2Theatre list B' in out['key'] and 'JTL-1' in out['text'] and 'JTL-2' in out['text']
+
+
+def test_a_page_leaves_room_for_its_own_key_not_for_every_key(client_modules):
+    """Pages of 10 rows at most, a key of one line per kind on the page: the footer grows only to the fullest page's key."""
+    out = run(client_modules, """
+        const kinds = input, planned = foot => { const per = Math.max(1, Math.floor((100 - foot) / 10)), pages = []; for (let i = 0; i < kinds.length; i += per) pages.push(kinds.slice(i, i + per)); return pages; };
+        const needs = page => 10 * new Set(page).size;
+        const few = fitFooter(10, 90, planned, needs), all = fitFooter(10, 90, planned, page => 90), none = fitFooter(10, 90, () => [[]], needs);
+        return [few.foot, few.pages.length, few.pages.every(p => needs(p) <= few.foot), all.foot, none.foot];""", [n // 6 for n in range(60)], fitFooter='schedule_export')
+    assert out == [20, 8, True, 90, 10]
+
+
 # ---- Closed, cancelled, open and unstaffed sessions ----
 def test_closed_sessions_are_drawn_or_counted_and_unstaffed_ones_always_show(client_modules):
     who = people(20)
@@ -209,6 +227,14 @@ def test_closed_sessions_are_drawn_or_counted_and_unstaffed_ones_always_show(cli
     assert 'No one assigned' in draw(client_modules, data, 'people')['text'] and 'Open places' in draw(client_modules, data, 'people')['text']
     partial = draw(client_modules, {**data, 'people_partial': True}, 'services')
     assert 'No one assigned' not in partial['text'] and 'People not shown' in partial['text']
+
+
+def test_a_long_key_follows_the_table_in_the_file(client_modules):
+    who = people(20)
+    few, many = ([session(n, '2026-12-07', ['p018'], kind=n) for n in range(size)] for size in (3, 30))
+    for sessions, leads in ((few, True), (many, False)):
+        html = draw(client_modules, schedule(sessions, who, ['2026-12-07']), 'people')['html']
+        assert (html.index('class="view-legend"') < html.index('<table')) is leads
 
 
 @pytest.mark.parametrize('key', LAYOUTS)

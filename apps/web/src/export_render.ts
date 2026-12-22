@@ -265,6 +265,7 @@ ${markup(root)}
 }
 /** What the file's title block and foot say, from the same Include choices as a page. */
 export interface WebHead{title:string;department:string;period:string;status:string;draft:boolean;filters:string[];printed:string;warning?:string}
+const LONG_KEY=24;
 /** The file's body and its preview: the title block, each part (a week or month of its own, when pages break so), its
  *  key, and who saved it when. */
 export function webPage(head:WebHead,parts:{period:string;root:HTMLElement;legend:HTMLElement|null}[],o:{grey:boolean;text:'small'|'normal'|'large';sign:boolean}):HTMLElement{
@@ -273,7 +274,9 @@ export function webPage(head:WebHead,parts:{period:string;root:HTMLElement;legen
     head.title||line||head.status||head.filters.length?el('header',{class:'xl-web-head'},head.title?el('h1',{},words(head.title)):null,
       line||head.status?el('p',{},line?words(line):null,line&&head.status?' ':null,head.status?el('span',{class:'export-status'+(head.draft?' draft':'')},head.status):null):null,
       head.filters.length?el('p',{class:'export-filters'},'Filtered: ',words(head.filters.join(' · '))):null):null,
-    ...parts.map(p=>el('section',{class:'xl-web-part'},parts.length>1?el('h2',{},p.period):null,p.legend&&p.legend.querySelector('li')?el('div',{class:'xl-web-key'},p.legend):null,p.root)),
+    // The key leads its table, unless it is so long that the table would start off the screen: then it follows.
+    ...parts.map(p=>{const n=p.legend?.querySelectorAll('li').length||0,key=n?el('div',{class:'xl-web-key'},p.legend!):null;
+      return el('section',{class:'xl-web-part'},parts.length>1?el('h2',{},p.period):null,...(n>LONG_KEY?[p.root,key]:[key,p.root]));}),
     o.sign?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null,
     head.printed||head.warning?el('footer',{class:'xl-web-foot'},head.warning?el('strong',{},head.warning):null,head.warning&&head.printed?' ':null,head.printed):null);
 }

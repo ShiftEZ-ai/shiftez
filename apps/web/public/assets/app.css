@@ -5867,6 +5867,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-web-key .view-legend{position:static;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3-5);margin:0;padding:0;border:0;overflow:visible;font-size:var(--text-xs);color:var(--ink-2)}
 .xl-web-key .view-legend li{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;max-width:100%}
 .xl-web-key .lg-words{min-width:0;white-space:normal;overflow:visible}
+.xl-root+.xl-web-key{margin:var(--space-4) 0 0}
 .xl-web-foot{margin-top:var(--space-4);font-size:var(--text-xs);color:var(--muted)}
 .xl-web .xl-table thead th{position:sticky;top:0;z-index:2}
 .xl-web .xl-table :is(.xl-head,.xl-corner){position:sticky;left:0;z-index:2}.xl-web .xl-table thead .xl-corner{z-index:3}

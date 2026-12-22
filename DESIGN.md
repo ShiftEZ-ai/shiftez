@@ -1211,7 +1211,8 @@ and a desktop window narrowed below it gets the same rule at once.
   group's heading holds its places filled / needed from the check, "?" where the check does not say. A short code under each
   bar, named in the key, says what the colour says. Closed and published read-only duties are neutral, open places dashed.
 - Nothing is cut: words wrap or widen their column, a hyphenated name breaks at its hyphens, and only a run of more than 22
-  letters gets places to break at. Two people whose labels read alike get their codes. A layout wider than its paper at the
+  letters gets places to break at. Two people whose labels read alike get their codes, and a short code two duties share is
+  numbered (JTL-1, JTL-2). A page keeps footer room for its own key only. A layout wider than its paper at the
   department's readable size takes several parts of whole columns (days by week), never a smaller size; long ones take pages,
   so an image is always one page of paper. Rows are measured in batches, so the dialog answers at hundreds of people.
 - **The HTML file** is one self-contained page (`htmlFile`): the table with its headers, the rules it uses (`usedCss`), light

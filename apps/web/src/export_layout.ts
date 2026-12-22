@@ -182,10 +182,16 @@ export function buildLayout(data:PrintData,layout:Layout):LayoutModel{
   const people=(s:PrintSession,only:PrintParticipant[]|null):Person[]=>{
     const list=only||s.participants,out=has('supervisor')?teamGroups(list).flatMap(team=>team.map(e=>person(s,e.p,team.length>1?Math.min(1,e.depth):0))):list.map(p=>person(s,p));
     return [...out,...(only?[]:(s.proposed_additions||[]).map(a=>person(s,{id:'',person_id:a.person_id,start:s.start,end:s.end},0,'proposed')))];};
+  // A short code two things here share ("JTL" for two theatre lists) is numbered, so a code alone always says which.
+  const told=(of:(s:PrintSession)=>[string,string,string])=>{const by=new Map<string,Map<string,string>>();for(const s of sessions){const [id,code,name]=of(s);if(code)by.set(code,(by.get(code)||new Map()).set(id,name));}
+    const out=new Map<string,string>();for(const [code,ids] of by)[...ids].sort((a,b)=>collator.compare(a[1],b[1])||a[0].localeCompare(b[0])).forEach(([id],i)=>out.set(id,ids.size>1?`${code}-${i+1}`:code));
+    return (s:PrintSession)=>out.get(of(s)[0])||'';};
+  const typeId=(s:PrintSession)=>s.type_id||s.type_name,codeOf=told(s=>[typeId(s),s.type_code,s.type_name]);
   const calendar=[l.rows,l.columns].includes('week')&&[l.rows,l.columns].includes('weekday');
   const daySaid=!grid||l.rows==='day'||l.columns==='day'||calendar;
-  const by=l.colour_by,colourOf=(s:PrintSession)=>({colourKey:by==='type'?s.type_id||s.type_name:by==='service'?s.service_ids.join('+'):by==='location'?s.location_id:s.part?.key||'',
-    colourName:by==='type'?s.type_name:by==='service'?s.service_name:by==='location'?s.location_name:s.part?.name||'No time',colourCode:s.codes?.[by]||(by==='type'?s.type_code:'')});
+  const by=l.colour_by,colourId=(s:PrintSession)=>by==='type'?typeId(s):by==='service'?s.service_ids.join('+'):by==='location'?s.location_id:s.part?.key||'';
+  const colourName=(s:PrintSession)=>by==='type'?s.type_name:by==='service'?s.service_name:by==='location'?s.location_name:s.part?.name||'No time';
+  const colourCode=by==='type'?codeOf:told(s=>[colourId(s),s.codes?.[by]||'',colourName(s)]),colourOf=(s:PrintSession)=>({colourKey:colourId(s),colourName:colourName(s),colourCode:colourCode(s)});
   const openOf=(s:PrintSession)=>s.context||s.closed?0:s.open_known??s.open_places??0;
   const item=(u:Unit,only:PrintParticipant[]|null=null):Item=>{
     const {s,p}=u,start=p?.start||s.start,end=p?.end||s.end,hours=workedHours(s,p),facts:Item['facts']=[];
@@ -193,14 +199,14 @@ export function buildLayout(data:PrintData,layout:Layout):LayoutModel{
     const own=l.rows==='none'&&grid;  // a line per duty says these in its heading
     for(const k of fields){
       if(k==='time'&&!own)facts.push({key:k,text:timeWords(start,end,zone)});
-      else if(k==='code'&&s.type_code)facts.push({key:k,text:s.type_code});
+      else if(k==='code'&&s.type_code)facts.push({key:k,text:codeOf(s)});
       else if(k==='duty')facts.push({key:k,text:s.type_name});
       else if(k==='service'&&!own)facts.push({key:k,text:s.service_name});
       else if(k==='location'&&!own)facts.push({key:k,text:s.location_name});
       else if(k==='hours'&&!own)facts.push({key:k,text:hoursWords(hours)});
       else if(k==='places'&&data.tallies&&data.checked&&s.cover&&!s.closed&&!s.context)facts.push({key:k,text:`${s.cover.available}/${s.cover.required} places`});}
     const lead=p?.supervisor_person_id&&has('supervisor')?names.get(p.supervisor_person_id)||'':'';
-    return {id:s.id,state:u.state,context:!!s.context,hue:s.closed?'slate':s.hues?.[by]||s.colour,...colourOf(s),code:s.type_code,typeName:s.type_name,start,end,hours,date:s.day,facts,fields,
+    return {id:s.id,state:u.state,context:!!s.context,hue:s.closed?'slate':s.hues?.[by]||s.colour,...colourOf(s),code:codeOf(s),typeName:s.type_name,start,end,hours,date:s.day,facts,fields,
       people:!personItems&&l.kind!=='bars'&&u.state!=='closed'&&has('people')?people(s,only):null,others:!p&&has('people')?s.hidden_count||0:0,
       self:p?person(s,p,0,p.absent?'absent':p.proposed_remove?'leaving':p.id?'':'proposed'):null,lead,open:showOpen&&u.state!=='closed'&&(u.state==='open'||!byPerson)?openOf(s):0};};
 

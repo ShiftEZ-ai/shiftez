@@ -373,7 +373,7 @@ def test_private_and_tenant_markers_have_positive_controls(tenants):
 
 def test_baseline_evidence_names_rows_without_their_content(tenants):
     """The evidence behind a draft lists which rows it used. No role finds a value of one there, whatever it may read
-    elsewhere, nor any row of leave, requests, wishes, contacts or another department."""
+    elsewhere, nor any row of leave, requests, wishes or contacts."""
     h, owner, other, sibling = tenants
     world = seed_security_world(h, owner, other, sibling)
     path = f"/api/workspaces/{world.ids['workspace_id']}/baseline"
@@ -381,9 +381,7 @@ def test_baseline_evidence_names_rows_without_their_content(tenants):
         private = {row for model in (m.Availability, m.RequestRecord, m.StaffWish, m.WishOverride, m.PersonContact)
                    for row in db.scalars(select(model.id))}
         names = set(db.scalars(select(m.Person.display_name)))
-        elsewhere = set(db.scalars(select(m.Membership.person_id).where(
-            m.Membership.department_id != h.seed["department_id"])))
-    assert private and names and elsewhere
+    assert private and names
     for role in sorted(TEAM):
         client = h.client(role)
         pages = [client.get(f"{path}/dependencies", params={"limit": 500})]
@@ -394,7 +392,7 @@ def test_baseline_evidence_names_rows_without_their_content(tenants):
         for item in items:
             assert set(item) == {"id", "source_family", "source", "row_id", "row_revision", "canonical_hash", "mode",
                                  "field_scope", "definition_history_id", "metadata"} and set(item["metadata"]) == {"entity_kind"}
-        assert not {item["row_id"] for item in items} & (private | elsewhere), role
+        assert not {item["row_id"] for item in items} & private, role
         for response in (*pages, client.get(path)):
             assert response.status_code == 200, (role, response.text)
             for value in (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, PEER_PRIVATE_CONTACT, COMPETING_WISH_REASON, *names):

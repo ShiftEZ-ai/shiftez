@@ -1194,6 +1194,33 @@ and a desktop window narrowed below it gets the same rule at once.
 - One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
   labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
   and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
+- *Layout* is a row of small pictures: **As on screen** (the default, and what a preset saved before layouts reads as),
+  **Services by day**, **People by day**, **Coverage bars**, **Totals** and **List**. Everything a layout can change sits
+  behind one step, *Customise layout*: rows and columns (any Schedule dimension, time of day, or days, weeks, weekdays and
+  months; two time axes only as a calendar) with a swap, duties or counts, group, sort, colour, the fields shown in order
+  (the same order list as Properties), names, places filled, totals, closed sessions and the title. A choice that no longer
+  fits is settled at once, so every choice offered draws. Rank, programme, tag and places filled are offered only where this
+  role's Schedule offers them. A built-in preset is a paper choice and keeps the layout; a saved preset holds its own.
+- One plain model (`export_layout.ts`) and one renderer (`export_render.ts`) feed the preview, print, PNG, HTML and CSV, from
+  the sessions the Schedule already drew: an export never shows more than the screen. Every session in range is drawn, or
+  counted in words ("Not shown: 2 closed sessions."); open places and sessions with no one on them have rows of their own.
+- **Coverage bars**: people down, days across, one bar per duty from its true start to its true end by the clock, on a day the
+  clocks change too. An overnight duty is one bar across midnight; the last one ends on a narrow day of its own. Overlaps
+  stack. Rows group by the coverage the bars show (duty type, service or location; else rank, or not at all), and each
+  group's heading holds its places filled / needed from the check, "?" where the check does not say. A short code under each
+  bar, named in the key, says what the colour says. Closed and published read-only duties are neutral, open places dashed.
+- Nothing is cut: words wrap or widen their column, a hyphenated name breaks at its hyphens, and only a run of more than 22
+  letters gets places to break at. Two people whose labels read alike get their codes. A layout wider than its paper at the
+  department's readable size takes several parts of whole columns (days by week), never a smaller size; long ones take pages,
+  so an image is always one page of paper. Rows are measured in batches, so the dialog answers at hundreds of people.
+- **The HTML file** is one self-contained page (`htmlFile`): the table with its headers, the rules it uses (`usedCss`), light
+  colours, no script, link, font file or request, and a policy of its own that refuses them; typed text is always escaped.
+  On a phone a table of words becomes a list per row; bars and counts scroll beside their names. As on screen, it is the
+  table that says what the view shows (`layoutOfView`).
+- **The CSV** of a layout holds the chosen rows, columns and fields; bars and lists give one row per duty or session with ISO
+  dates and times in columns of their own. The rota download (By day, By person, By service, Excel) holds at most
+  `SCHEDULE_EXPORT_MAX_SHIFTS` sessions: past it the dialog says so before Save and offers the List layout, which has no limit.
 - Several views (*What*, in the order picked) times several date ranges (*Range › Choose dates*) are sets: with two or
   more, the set list (view, dates, days shown of asked and why, images, progress) sits above the preview, its selected
   row the one previewed, and Save writes one ZIP (department · first – last day) of numbered files with

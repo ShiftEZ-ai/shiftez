@@ -11013,6 +11013,61 @@ class PrintGroups(Schema):
         return self
 
 
+# An export's own layout. Its axes are the Schedule's dimensions and time axes, one list with the planner, and the
+# department's times of day; two time axes together only where they make a calendar.
+PRINT_DIMENSIONS = (*PLANNER_DIMENSIONS, {"key": "time_of_day", "label": "Time of day", "one": "time of day",
+                                          "many": "times of day", "person": False, "empty": "No time"})
+PRINT_CALENDAR_AXES = (("week", "weekday"), ("month", "weekday"))
+# What an export colours by, and what the bars of People with coverage bars show.
+PRINT_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "location": "Location", "time_of_day": "Time of day"}
+PRINT_COVERAGE_KEYS = ("type", "service", "location")
+PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for key in ("name", "name_desc", "hours_desc", "hours_asc")}}
+PrintDimension = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS)]
+PrintAxis = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS) + tuple(key for key, _ in PLANNER_TIME_AXES)]
+
+
+class PrintLayout(Schema):
+    """What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with a bar per
+    duty at its true start and end, or a list. `rows` "none" is a line per duty (a grid) or per session (a list)."""
+    kind: Literal["grid", "bars", "list"] = "grid"
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160)] | None = Field(default=None, exclude_if=lambda value: not value)
+    rows: PrintAxis | Literal["none"] = "none"
+    columns: PrintAxis = "day"
+    group_by: PrintDimension | Literal["none"] = "none"
+    cells: Literal["cards", "counts"] = "cards"
+    sort: Literal[tuple(PRINT_SORT_LABELS)] = "name"
+    colour_by: Literal[tuple(PRINT_COLOUR_LABELS)] = "type"
+    # What each cell, bar or line says, in order; absent is the layout's own default. `label`: absent is the view's.
+    properties: list[ViewProperty] | None = Field(default=None, max_length=len(VIEW_PROPERTIES), exclude_if=lambda value: value is None)
+    label: PersonLabel | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Places filled of needed by group and column, only where the reader's checked coverage says so.
+    coverage: bool = Field(default=True, strict=True)
+    closed: bool = Field(default=True, strict=True)
+    totals: bool = Field(default=True, strict=True)
+
+    @model_validator(mode="after")
+    def valid_print_layout(self):
+        times = {key for key, _ in PLANNER_TIME_AXES}
+        if self.properties is not None and len({p.key for p in self.properties}) != len(self.properties):
+            raise ValueError("Each property once")
+        if self.kind == "bars":
+            if self.rows != "person" or self.columns != "day" or self.cells != "cards":
+                raise ValueError("Coverage bars draw people by day")
+            if self.colour_by not in PRINT_COVERAGE_KEYS or self.group_by not in (self.colour_by, "rank", "none"):
+                raise ValueError("Group coverage bars by their coverage, by rank or not at all")
+        elif self.kind == "list":
+            if self.rows not in ("none", "person") or self.columns != "day" or self.cells != "cards":
+                raise ValueError("A list has a line per session or per person")
+        else:
+            if self.rows == self.columns or self.group_by in (self.rows, self.columns) and self.group_by != "none":
+                raise ValueError("Rows, columns and group must be different")
+            if self.rows == "none" and self.columns in ("type", "time"):
+                raise ValueError("A line per duty already says its duty type and time")
+            if {self.rows, self.columns} <= times and not any({self.rows, self.columns} == set(pair) for pair in PRINT_CALENDAR_AXES):
+                raise ValueError("Two time axes make a calendar only as weeks or months by weekday")
+        return self
+
+
 class PrintSettings(Schema):
     schema_version: Literal[1] = 1
     paper: Literal["a4", "a3", "letter", "legal"] = "a4"
@@ -11028,11 +11083,13 @@ class PrintSettings(Schema):
     page_break: Literal["none", "group", "week", "month"] = "none"
     range: Literal["view", "week", "2weeks", "month", "rota"] = "view"
     view_id: ID | None = None
-    format: Literal["print", "png", "csv", "text"] = "print"
+    format: Literal["print", "png", "html", "csv", "text"] = "print"
     # Optional additions keep legacy preset JSON unchanged; renderers apply the generated defaults.
     image_dpi: Literal[tuple(PRINT_IMAGE_DPI)] | None = Field(default=None, exclude_if=lambda value: value is None)
     wrap: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
     groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Absent: the view as on screen, as every preset saved before it reads.
+    layout: PrintLayout | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):

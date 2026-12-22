@@ -1,0 +1,270 @@
+/** Draws an export's layout (export_layout.ts) as one real table: the same rows in the preview, print, PNG and the HTML
+ *  file. Names and words wrap or widen their column, never cut; every mark is stamped into the one key (dom.ts legend).
+ *  Also the HTML file itself: the drawn table, the app's own rules for what it draws, and nothing else (no script, no
+ *  link, no request). */
+import {bidi,el,legend,LEGEND_ORDER,legendMark,markOf,plural,type Child,type LegendItem} from './dom.js';
+import {PRINT_DIMENSIONS} from './generated.js';
+import {axisName,barColumns,countWords,coverWords,fieldName,hiddenWords,hoursWords,isTimeAxis,lineTotal,openWords,dayWords,timeWords,STATE_WORDS,
+  type Bar,type Column,type Cover,type FieldKey,type Group,type Item,type LayoutModel,type Line,type Person} from './export_layout.js';
+
+const EXTERNAL:LegendItem={kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4};
+const markItem=(k:Person['marks'][number]):LegendItem=>k==='ext'?EXTERNAL:legendMark(k);
+/** A person's mark in words, for the CSV and accessible names. */
+export const markWords=(k:Person['marks'][number])=>markItem(k).on===false?'':markItem(k).label;
+
+const graphemes=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'grapheme'}):null;
+const LONG=22,PIECE=11;
+/** Words that may break: a hyphenated name breaks at its hyphens, and only a run of letters longer than any column wants
+ *  (22) gets places to break at, whole characters apart. Nothing is added to the text itself. */
+export function breakable(text:string):Child[]{
+  if(!text.split(/[\s-]+/).some(w=>w.length>LONG))return [text];
+  return text.split(/([\s-]+)/).flatMap((w):Child[]=>{if(w.length<=LONG)return [w];
+    const chars=graphemes?[...graphemes.segment(w)].map(s=>s.segment):[...w],out:Child[]=[];
+    for(let i=0;i<chars.length;i+=PIECE)out.push(...(i?[el('wbr')]:[]),chars.slice(i,i+PIECE).join(''));
+    return out;});
+}
+/** A name or label from a record: isolated, so its own direction never reorders what is beside it. */
+const words=(text:string,attrs:Record<string,unknown>={})=>{const parts=breakable(text);return parts.length===1?bidi(text,attrs):el('bdi',attrs,...parts);};
+
+export interface Rendered{root:HTMLElement;legend:HTMLElement;/** Sessions drawn, by id. */drawn:Set<string>}
+/** Runs steps to their end at once; a caller on screen takes them one at a time, so the page stays usable. */
+export function drain<T>(steps:Generator<void,T>):T{for(;;){const s=steps.next();if(s.done)return s.value;}}
+/** Draws the layout, or a page's part of it: only the columns `only` names, when it is wider than the page. */
+export const renderLayout=(m:LayoutModel,only?:readonly string[]):Rendered=>drain(drawLayout(m,only));
+/** The same in steps: a pause after every few rows. */
+export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<void,Rendered>{
+  const key=legend('Key'),l=m.layout,drawn=new Set<string>(),bars=l.kind==='bars',counts=l.cells==='counts',list=l.kind==='list';
+  const keep=only&&new Set(only),picked=m.columns.map((c,i)=>({c,i})).filter(x=>!keep||keep.has(x.c.key));
+  const columns=bars?barColumns(m,picked.map(x=>x.c)):picked.map(x=>x.c),at=new Map(picked.map(x=>[x.c.key,x.i]));
+  const dense=columns.length>14,last=!only||only.at(-1)===m.columns.at(-1)?.key;
+
+  // ---- Marks, each drawn through the key ----
+  // An entry's id in the key: a stamp is a list parted by spaces, so what a record says is never one itself.
+  const ids=new Map<string,string>(),entry=(kind:string,of:string)=>{const k=kind+':'+of;if(!ids.has(k))ids.set(k,`${kind}:${ids.size}`);return ids.get(k)!;};
+  const says=new Set<string>([l.rows,list?'':l.columns,l.group_by]),field=new Set(m.fields);
+  // The colour's own meaning in words: said by an axis, a field, or the short code this adds.
+  const colourSaid=(l.colour_by==='type'?says.has('type')||l.rows==='none'&&!list||field.has('duty')||field.has('code'):says.has(l.colour_by)||field.has(l.colour_by as FieldKey));
+  const chip=(code:string,hue:string)=>el('b',{class:`xl-code duty-${hue}`},code);
+  // Colour by duty type with its code shown: the code's own entry shows the colour, so it is never keyed twice.
+  const colour=<T extends Element>(n:T,i:Item):T=>i.state==='closed'||i.context?n:l.colour_by==='type'&&field.has('code')&&i.code?codeMark(n,i)
+    :key.mark(n,entry('c',i.colourKey),!colourSaid&&i.colourCode?chip(i.colourCode,i.hue):el('span',{class:`xl-swatch duty-${i.hue}`,'aria-hidden':'true'}),i.colourName||'No '+axisName(l.colour_by,false).toLowerCase(),LEGEND_ORDER.colour);
+  // A duty code in the key also says its hours, when every duty with it has the same.
+  const codeTimes=new Map<string,Set<string>>();
+  const each=(f:(i:Item)=>void)=>{for(const g of m.groups)for(const line of g.lines){for(const x of line.cells.values())x.forEach(f);for(const b of line.bars)f(b.item);}};
+  if(field.has('code'))each(i=>{const k=i.code+'|'+i.typeName;codeTimes.set(k,(codeTimes.get(k)||new Set()).add(timeWords(i.start,i.end,m.zone)));});
+  function codeMark<T extends Element>(n:T,i:Item):T{const k=i.code+'|'+i.typeName,times=[...codeTimes.get(k)||[]];
+    return key.mark(n,entry('code',k),chip(i.code,l.colour_by==='type'?i.hue:'slate'),i.typeName+(times.length===1?' · '+times[0]:''),LEGEND_ORDER.code);}
+  const code=(i:Item)=>codeMark(chip(i.code,i.state==='closed'||i.context||l.colour_by!=='type'?'slate':i.hue),i);
+  const mark=(k:Person['marks'][number])=>{const x=markItem(k);if(!x||x.on===false)return null;return key.mark(markOf(x,'letters'),'mark:'+x.key,markOf(x,'letters'),x.label,LEGEND_ORDER.mark);};
+  const state=(p:Person)=>p.state?el('em',{class:'xl-state'},STATE_WORDS[p.state]):null;
+  // A label without a name (codes, numbers) is named in the key.
+  const parts=l.label?.parts,nameless=!!parts&&!parts.some(p=>p==='short'||p==='full'||p==='first');
+  const named=<T extends Element>(n:T,p:{id:string;name:string;full:string}):T=>nameless&&p.name!==p.full?key.mark(n,entry('p',p.id),el('b',{},p.name),p.full,LEGEND_ORDER.layer):n;
+  const weekend=<T extends Element>(n:T,c:Column):T=>{if(c.weekend)key.mark(n,'weekend','lg-weekend','Weekend',LEGEND_ORDER.day);return n;};
+  const open=<T extends Element>(n:T):T=>key.mark(n,'open',el('span',{class:'xl-open lg-mark','aria-hidden':'true'},'1'),'Open place',LEGEND_ORDER.state);
+  const closed=<T extends Element>(n:T):T=>key.mark(n,'closed',el('span',{class:'xl-closed lg-mark','aria-hidden':'true'},'Closed'),'Closed session',LEGEND_ORDER.state);
+  const context=<T extends Element>(n:T):T=>key.mark(n,'ctx',el('span',{class:'xl-context lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);
+
+  const personNode=(p:Person,tag:'li'|'span'='span'):HTMLElement=>named(el(tag,{class:'xl-person'+(p.depth?' xl-under':'')+(p.state?' xl-'+p.state:'')},
+    p.depth?key.mark(el('span',{class:'xl-branch','aria-hidden':'true'},'└'),'team',el('span',{class:'xl-branch lg-mark','aria-hidden':'true'},'└'),'Supervised by the person above',LEGEND_ORDER.code):null,
+    words(p.name),...p.marks.map(mark).flatMap(n=>n?[' ',n]:[]),...p.tags.flatMap(t=>[' ',el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name)]),p.state?' ':null,state(p)),p);
+
+  /** What an item says, in the fields' order: its short facts on one line that wraps, its people beneath each other. */
+  const itemNodes=(i:Item):Child[]=>{
+    const out:Child[]=[],facts=new Map(i.facts.map(f=>[f.key,f.text]));let line:HTMLElement|null=null;
+    const say=(n:Child)=>{if(!line)out.push(line=el('div',{class:'xl-facts'}));else line.append(' ');line.append(n as Node);};
+    if(facts.has('date'))say(el('span',{class:'xl-date'},facts.get('date')!));
+    if(!colourSaid&&i.colourCode)say(chip(i.colourCode,i.state==='closed'||i.context?'slate':i.hue));
+    for(const k of m.fields){
+      if(k==='people'){if(i.people?.length){out.push(el('ul',{class:'xl-people'},...i.people.map(p=>{const n=personNode(p,'li');n.dataset.shift=i.id;return n;})));line=null;}
+        if(i.others)say(key.mark(el('span',{class:'xl-muted'},'+'+plural(i.others,'other')),'others',el('span',{class:'xl-muted lg-mark','aria-hidden':'true'},'+2 others'),'Others on the session, not shown by the search',LEGEND_ORDER.state));continue;}
+      const text=facts.get(k as FieldKey);if(text===undefined)continue;
+      say(k==='code'?code(i):el('span',{class:k==='time'?'xl-time':k==='duty'?'xl-duty':'xl-fact'},k==='time'||k==='hours'||k==='places'?text:words(text)));}
+    if(i.self){for(const n of i.self.marks.map(mark))if(n)say(n);const s=state(i.self);if(s)say(s);for(const t of i.self.tags)say(el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name));}
+    if(i.lead)say(el('span',{class:'xl-fact'},'with ',words(i.lead)));
+    if(i.open)say(open(dense&&bars?el('span',{class:'xl-open','aria-label':openWords(i.open)},String(i.open)):el('span',{class:'xl-open'},bars?`${i.open} open`:openWords(i.open))));
+    else if(i.state==='none'&&(!m.personRows||list))say(el('span',{class:'xl-muted'},m.none));
+    if(i.state==='closed')say(closed(el('span',{class:'xl-closed'},'Closed')));
+    // Never an unnamed block of colour: an item with every field off keeps its duty's name.
+    if(!out.length)say(el('span',{class:'xl-duty'},words(i.typeName)));
+    return out;};
+  const itemNode=(i:Item):HTMLElement=>{drawn.add(i.id);
+    const n=el('div',{class:`xl-item ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.self?.state?' xl-'+i.self.state:''}`,'data-shift':i.id},...itemNodes(i));
+    if(i.context)context(n);else colour(n,i);return n;};
+
+  // ---- Cover: words and a number, never colour alone ----
+  const coverCell=(c:Cover|null,col:Column):HTMLElement=>{
+    const n=weekend(el('td',{class:'xl-cover'+(col.weekend?' weekend':'')+(!c?'':!c.known?' xl-unknown':c.open?' xl-short':'')}),col);if(!c)return n;
+    if(!c.known){n.append(el('span',{'aria-label':'Cover not known'},'?'));return key.mark(n,'cover-unknown',el('b',{class:'lg-mark','aria-hidden':'true'},'?'),'Cover not known',LEGEND_ORDER.state);}
+    // Narrow days break "300/312" after its stroke, and leave the open count to the numbers.
+    const [have,need]=coverWords(c).split('/');n.append(el('b',{},have+'/',el('wbr'),need),...(c.open&&!dense?[' ',el('small',{},`${c.open} open`)]:[]));if(c.open)n.setAttribute('aria-label',`${c.have} of ${c.need} places filled, ${c.open} open`);
+    return key.mark(n,'cover',el('b',{class:'lg-mark','aria-hidden':'true'},'2/3'),'Places filled / needed',LEGEND_ORDER.state);};
+
+  // ---- Bars ----
+  const barNodes=(line:Line,day:string):Child[]=>{
+    const here=line.bars.filter(b=>b.day===day);if(!line.lanes)return [];
+    const strip=el('div',{class:'xl-strip'});strip.style.setProperty('--lanes',String(line.lanes));
+    const label=(b:Bar)=>{const i=b.item;const from=b.left%1;return el('div',{class:'xl-label'+(from>.6?' xl-late':from<.25?' xl-early':''),'data-shift':i.id},...itemNodes(i));};
+    for(const b of here){const i=b.item;drawn.add(i.id);
+      const n=el('span',{class:`xl-bar ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.state==='open'||i.state==='none'?' xl-gap':''}${i.self?.state?' xl-'+i.self.state:''}`,'data-shift':i.id,
+        role:'img','aria-label':`${i.colourName}, ${dayWords(i.date)}, ${timeWords(i.start,i.end,m.zone)}`});
+      n.style.setProperty('--from',String(Math.round(b.left*1e4)/1e4));n.style.setProperty('--span',String(Math.round(b.width*1e4)/1e4));n.style.setProperty('--lane',String(b.lane));
+      if(i.context)context(n);else if(i.state==='closed')closed(n);else{colour(n,i);if(i.state==='open')open(n);}
+      strip.append(n);}
+    return [strip,...here.map(label)];};
+
+  // ---- The table ----
+  const totals=(!last||list||!l.totals)?[]:m.personRows?[...(counts?['Duties']:[]),...(!counts||field.has('hours')?['Hours']:[])]:counts?['Total']:[];
+  const total=(line:Line,t:string)=>t==='Hours'?line.pseudo?'':hoursWords(line.hours):String(lineTotal(line)||'');
+  const table=el('table',{class:`xl-table xl-${l.kind}${counts?' xl-counts':''}${dense?' xl-dense':''}`}),body=el('tbody'),caption=el('caption',{class:'sr-only'},m.title);
+  // Bars need days of one width; the least one holds what is under a bar without breaking a code or a time.
+  if(bars){let code=0;each(i=>{code=Math.max(code,...(field.has('code')?[i.code.length]:[]),...(!colourSaid?[i.colourCode.length]:[]));});
+    const wide=m.fields.some(k=>!['code','time','hours','open','lead','overtime'].includes(k));
+    table.style.setProperty('--cols',String(columns.length));table.style.setProperty('--totals',String(totals.length));
+    table.style.setProperty('--day-min',`${Math.min(120,Math.max(26,8+code*7,field.has('time')||field.has('hours')?34:0,wide?84:0))}px`);
+    table.style.setProperty('--day-web',`${Math.round(1000/columns.length)}px`);}
+  const ticks=bars&&columns.length<=8;
+  let width:number;
+  if(list){
+    const facts=m.fields.filter(k=>!['lead','overtime','supervisor','tags','people'].includes(k)),people=l.rows==='person'||field.has('people');
+    const cols:(FieldKey|'date'|'person'|'status')[]=['date'];for(const k of m.fields)if(k==='people')cols.push('person');else if(facts.includes(k))cols.push(k);
+    if(l.rows==='person')cols.splice(1,0,'person');
+    let status=false;each(i=>{if(i.context||i.state!=='duty')status=true;});if(status)cols.push('status');
+    width=cols.length;
+    table.append(caption,el('thead',{},el('tr',{},...cols.map(k=>el('th',{scope:'col',class:'xl-col'},k==='date'?'Date':k==='person'?l.rows==='person'?'Person':'People':k==='status'?'Status':fieldName(k))))),body);
+    for(const g of m.groups){
+      if(m.groupHead)body.append(groupRow(g));
+      for(const [n,line] of g.lines.entries())for(const i of [...line.cells.values()].flat()){
+        if(n%25===24)yield;
+        drawn.add(i.id);const said=new Map(i.facts.map(f=>[f.key,f.text]));
+        const cell=(k:typeof cols[number]):Child[]=>k==='date'?[dayWords(i.date)]
+          :k==='person'?i.self?[personNode(i.self),...(i.lead?[' ',el('small',{class:'xl-muted'},'with ',words(i.lead))]:[])]:[...(i.people?.length?[el('ul',{class:'xl-people'},...i.people.map(p=>personNode(p,'li')))]:i.state==='none'||i.state==='open'&&people?[el('span',{class:'xl-muted'},m.none)]:[]),i.others?el('span',{class:'xl-muted'},'+'+plural(i.others,'other')):null]
+          :k==='open'?i.open?[open(el('span',{class:'xl-open'},String(i.open)))]:[]
+          :k==='code'?said.has('code')?[code(i)]:[]
+          :k==='duty'?[colour(el('span',{class:`xl-chip ${i.state==='closed'?'xl-off':'duty-'+i.hue}`},words(i.typeName)),i)]
+          :k==='status'?[i.state==='closed'?closed(el('span',{class:'xl-closed'},'Closed')):i.context?context(el('span',{class:'xl-context'},'Published')):i.state==='none'&&!cols.includes('person')?m.none:'']
+          :[k==='time'||k==='hours'||k==='places'?el('span',{class:'xl-time'},said.get(k)||''):words(said.get(k)||'')];
+        body.append(el('tr',{class:'xl-row'+(i.state==='closed'?' xl-row-off':''),'data-shift':i.id},...cols.map((k,n)=>el(n?'td':'th',{class:n?'xl-cell':'xl-head',...(n?{'data-h':k==='person'?'People':k==='status'?'Status':fieldName(k as FieldKey)}:{scope:'row'})},...cell(k)))));}}
+  }else{
+    width=1+columns.length+totals.length;
+    table.append(caption,el('thead',{},el('tr',{},el('th',{scope:'col',class:'xl-corner'},[m.groupHead,m.rowHead].filter(Boolean).join(' · ')),
+      ...columns.map(c=>weekend(el('th',{scope:'col',class:'xl-col'+(c.weekend?' weekend':'')+(c.tail?' xl-tail':'')+(isTimeAxis(l.columns)?' xl-day':''),'aria-label':c.label===c.head?undefined:c.label},
+        el('span',{class:'xl-col-head'},isTimeAxis(l.columns)?c.head:words(c.head)),c.sub?' ':null,c.sub?el('span',{class:'xl-col-sub'},c.sub):null,
+        ticks?el('span',{class:'xl-ticks','aria-hidden':'true'},...['06','12','18'].map(t=>el('i',{},t))):null),c)),
+      ...totals.map(t=>el('th',{scope:'col',class:'xl-col xl-total'},t)))),body);
+    // Columns are one width and leave the heading its share; a word that needs more still widens its own column.
+    if(!bars){const n=columns.length,share=Math.max(9,Math.min(18,140/(n+1)))+totals.length*6;
+      [...table.querySelectorAll<HTMLElement>('thead th')].slice(1,n+1).forEach(h=>h.style.setProperty('width',`${Math.floor((100-share)/Math.max(1,n)*100)/100}%`));}
+    if(m.cover)body.append(el('tr',{class:'xl-row xl-cover-row'},el('th',{scope:'row',class:'xl-head'},'Places filled / needed'),...columns.map(c=>coverCell(c.tail?null:m.cover![at.get(c.key)!],c)),...totals.map(()=>el('td',{class:'xl-cell xl-total'}))));
+    for(const g of m.groups){
+      if(m.groupHead)body.append(groupRow(g));
+      for(const [n,line] of g.lines.entries()){if(n%25===24)yield;body.append(lineRow(line));}
+      yield;}
+  }
+  if(!m.total)body.append(el('tr',{class:'xl-row'},el('td',{class:'xl-empty',colspan:String(width)},'No sessions on these days.')));
+
+  function groupRow(g:Group):HTMLElement{
+    const many=(k:string,n:number)=>{const d=PRINT_DIMENSIONS.find(x=>x.key===k);return d?plural(n,d.one,d.many):isTimeAxis(k)?plural(n,axisName(k,false).toLowerCase()):'';};
+    const own=g.lines.filter(x=>!x.pseudo).length,size=list||l.rows==='none'?plural(g.sessions,'session'):many(l.rows,own);
+    const name=el('span',{class:'xl-group-name'},g.hue?el('span',{class:`xl-swatch duty-${g.hue}`,'aria-hidden':'true'}):null,g.hue?' ':null,words(g.name),' ',el('small',{},size));
+    return el('tr',{class:'xl-group'},el('th',{scope:'rowgroup',class:'xl-group-head',colspan:g.cover?undefined:String(width)},name),
+      ...(g.cover?[...columns.map(c=>coverCell(c.tail?null:g.cover![at.get(c.key)!],c)),...totals.map(()=>el('td',{class:'xl-cover xl-total'}))]:[]));}
+  function lineRow(line:Line):HTMLElement{
+    const isPerson=m.personRows&&!line.pseudo,title=isPerson&&line.full!==line.name?line.full:undefined;
+    const name=line.hue&&!line.pseudo?el('span',{class:`xl-chip duty-${line.hue}`},words(line.name)):words(line.name,{title});
+    const head=el('th',{scope:'row',class:'xl-head'},name,...line.facts.map(f=>el('small',{},f.key==='time'||f.key==='hours'?f.text:words(f.text))));
+    if(isPerson)named(head,{id:line.key,name:line.name,full:line.full});
+    return el('tr',{class:'xl-row'+(line.pseudo?' xl-pseudo':'')},head,...columns.map(c=>{
+      const list=line.cells.get(c.key)||[],n=weekend(el('td',{class:'xl-cell'+(c.weekend?' weekend':'')+(c.tail?' xl-tail':''),'data-h':c.brief||c.label}),c);
+      if(bars){if(!c.tail)n.append(...barNodes(line,c.key).filter((x):x is Node=>x instanceof Node));return n;}
+      if(counts){for(const i of list)drawn.add(i.id);n.textContent=countWords(line,c.key,list);if(list.length&&n.textContent.includes('/'))key.mark(n,'cover',el('b',{class:'lg-mark','aria-hidden':'true'},'2/3'),'Places filled / needed',LEGEND_ORDER.state);return n;}
+      const date=isTimeAxis(l.rows)&&isTimeAxis(l.columns)?calendarDate(l.rows,l.columns,line.key,c.key,m.weekStart):null;
+      if(date){n.append(el('div',{class:'xl-day-num'},date.words));if(!m.days.has(date.day))n.classList.add('xl-outside');}
+      n.append(...list.map(itemNode));return n;}),
+      ...totals.map(t=>el('td',{class:'xl-cell xl-total','data-h':t},total(line,t))));}
+
+  yield;key.follow([table]);
+  const note=hiddenWords(m),root=el('div',{class:'xl-root'},table,note&&last?el('p',{class:'xl-note'},note):null);
+  return {root,legend:key.root,drawn};
+}
+/** A calendar cell's own date ("14 Dec"), where rows are weeks and columns weekdays (or the other way round). */
+function calendarDate(rows:string,columns:string,row:string,col:string,weekStart:number):{day:string;words:string}|null{
+  const week=rows==='week'?row:columns==='week'?col:'',day=rows==='weekday'?row:col;if(!week)return null;
+  const d=new Date(Date.parse(week+'T12:00:00Z')+((Number(day)-weekStart+7)%7)*864e5);
+  const iso=d.toISOString().slice(0,10);return {day:iso,words:dayWords(iso).split(' ').slice(1).join(' ')};
+}
+
+// ---- The HTML file ----
+const DROP=new Set(['script','style','link','meta','base','iframe','object','embed','img','picture','source','video','audio','canvas','template','noscript','input','select','textarea','form']);
+const ATTRS=new Set(['class','style','scope','colspan','rowspan','title','role','lang','dir','hidden','data-h','viewbox','d','fill','stroke','stroke-width','stroke-linecap','stroke-linejoin','x','y','x1','x2','y1','y2','width','height','cx','cy','r','rx','ry','points','transform']);
+const VOID=new Set(['wbr','br','hr']);
+const escaped=(v:string)=>v.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+/** Markup of a drawn node: known attributes only, all text escaped, nothing that loads or runs. */
+export function markup(n:Node):string{
+  if(n.nodeType===3)return escaped((n as Text).data);
+  if(n.nodeType!==1)return '';
+  const e=n as Element,tag=e.localName;if(DROP.has(tag)||!/^[a-z][a-z0-9]*$/i.test(tag))return '';
+  const attrs=[...e.attributes].filter(a=>(ATTRS.has(a.name.toLowerCase())||a.name.startsWith('aria-'))&&!(a.name==='style'&&/url\(|expression|@import/i.test(a.value))).map(a=>` ${a.name}="${escaped(a.value)}"`).join('');
+  return VOID.has(tag)?`<${tag}${attrs}>`:`<${tag}${attrs}>${[...e.childNodes].map(markup).join('')}</${tag}>`;
+}
+/** Whether a selector can match what is drawn: every class and element it names is there, and it needs nothing the file
+ *  does not carry (an id, a data attribute, a theme on the page). */
+export function selectorFits(selector:string,classes:ReadonlySet<string>,tags:ReadonlySet<string>):boolean{
+  let s=selector,was='';while(s!==was){was=s;s=s.replace(/:(?:not|is|where|has|host|nth-[\w-]+)\([^()]*\)/g,'');}
+  if(/#|\[data-(?!h\b)|:root|:host|:popover|:modal|::backdrop/.test(s))return false;
+  const bare=s.replace(/\[[^\]]*\]/g,'').replace(/::?[\w-]+(?:\([^)]*\))?/g,'');
+  return [...bare.matchAll(/\.((?:[\w-]|\\.)+)/g)].every(x=>classes.has(x[1].replace(/\\/g,'')))
+    &&[...bare.replace(/\.(?:[\w-]|\\.)+/g,'').matchAll(/[a-z][\w-]*/gi)].every(x=>tags.has(x[0].toLowerCase()));
+}
+/** The page's own rules that apply to what is drawn, so the file looks as the preview does: its layers kept in order, no
+ *  font file, image or import, and of the narrow-screen and print rules only the export's own. */
+export function usedCss(root:Element,sheets:Iterable<CSSStyleSheet>=document.styleSheets as unknown as Iterable<CSSStyleSheet>):string{
+  const classes=new Set<string>(),tags=new Set<string>();
+  for(const n of [root,...root.querySelectorAll('*')]){tags.add(n.localName);n.classList.forEach(c=>classes.add(c));}
+  const parts=(s:string)=>{const out:string[]=[];let depth=0,from=0;for(let i=0;i<s.length;i++){if(s[i]==='('||s[i]==='[')depth++;else if(s[i]===')'||s[i]===']')depth--;else if(s[i]===','&&!depth){out.push(s.slice(from,i));from=i+1;}}out.push(s.slice(from));return out.map(x=>x.trim());};
+  const read=(rules:CSSRuleList,own:boolean):string=>[...rules].map(r=>{
+    if(r instanceof CSSStyleRule){if(own&&!/\.xl-/.test(r.selectorText))return '';
+      const keep=parts(r.selectorText).filter(p=>selectorFits(p,classes,tags)),text=r.style.cssText;return keep.length&&text&&!/url\(/i.test(text)?`${keep.join(',')}{${text}}`:'';}
+    const group=r as CSSRule&{cssRules?:CSSRuleList;name?:string;conditionText?:string;nameList?:readonly string[]};
+    if(r.constructor.name==='CSSLayerStatementRule')return `@layer ${group.nameList!.join(',')};`;
+    if(!group.cssRules)return '';
+    if(r.constructor.name==='CSSLayerBlockRule'){const inner=read(group.cssRules,own);return inner?`@layer ${group.name}{${inner}}`:'';}
+    if(r instanceof CSSMediaRule){if(/prefers-|forced-colors|hover|pointer/.test(group.conditionText!))return '';const inner=read(group.cssRules,true);return inner?`@media ${group.conditionText}{${inner}}`:'';}
+    return '';}).filter(Boolean).join('\n');
+  return [...sheets].map(x=>{try{return read(x.cssRules,false);}catch{return '';}}).filter(Boolean).join('\n');
+}
+/** The file: one page that opens anywhere, offline, and asks for nothing. Its own policy refuses scripts and requests. */
+export function htmlFile(title:string,root:Element,css:string):string{
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="referrer" content="no-referrer">
+<title>${escaped(title)}</title>
+<style>
+${css.replace(/<\/?style/gi,'')}
+html{color-scheme:light;-webkit-text-size-adjust:100%}body{margin:0}@page{size:landscape;margin:10mm}
+</style>
+</head>
+<body>
+${markup(root)}
+</body>
+</html>
+`;
+}
+/** What the file's title block and foot say, from the same Include choices as a page. */
+export interface WebHead{title:string;department:string;period:string;status:string;draft:boolean;filters:string[];printed:string;warning?:string}
+/** The file's body and its preview: the title block, each part (a week or month of its own, when pages break so), its
+ *  key, and who saved it when. */
+export function webPage(head:WebHead,parts:{period:string;root:HTMLElement;legend:HTMLElement|null}[],o:{grey:boolean;text:'small'|'normal'|'large';sign:boolean}):HTMLElement{
+  const line=[head.department,head.period].filter(Boolean).join(' · ');
+  return el('main',{class:`export-sheet xl-web xl-text-${o.text}${o.grey?' export-doc grey':''}`},
+    head.title||line||head.status||head.filters.length?el('header',{class:'xl-web-head'},head.title?el('h1',{},words(head.title)):null,
+      line||head.status?el('p',{},line?words(line):null,line&&head.status?' ':null,head.status?el('span',{class:'export-status'+(head.draft?' draft':'')},head.status):null):null,
+      head.filters.length?el('p',{class:'export-filters'},'Filtered: ',words(head.filters.join(' · '))):null):null,
+    ...parts.map(p=>el('section',{class:'xl-web-part'},parts.length>1?el('h2',{},p.period):null,p.legend&&p.legend.querySelector('li')?el('div',{class:'xl-web-key'},p.legend):null,p.root)),
+    o.sign?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null,
+    head.printed||head.warning?el('footer',{class:'xl-web-foot'},head.warning?el('strong',{},head.warning):null,head.warning&&head.printed?' ':null,head.printed):null);
+}

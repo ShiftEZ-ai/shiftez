@@ -1,0 +1,327 @@
+"""Print or export › Layout, from the compiled client in Node: any rows by any columns, people with coverage bars and lists,
+as the drawn table, the HTML file and the CSV. Every session in range is drawn or counted, every name survives whole in
+every format, and nothing a person typed becomes markup or a formula."""
+import csv
+from html.parser import HTMLParser
+import io
+import json
+from itertools import product
+import re
+
+import pytest
+from pydantic import ValidationError
+
+from packages.contracts import schemas as s
+
+from .export_layout_support import (AWKWARD, LONG_NAME, LONG_SESSION, MARKUP, UNBROKEN, busy, days, department, people, run, schedule, session)
+
+LAYOUTS = ['services', 'people', 'bars', 'totals', 'list']
+AXES = [d['key'] for d in s.PRINT_DIMENSIONS] + [k for k, _ in s.PLANNER_TIME_AXES]
+
+# Everything one layout gives: what it counts, the drawn text, the HTML file and the CSV.
+DRAW = """
+    const m = x.buildLayout(input.data, l), d = r.renderLayout(m);
+    const page = r.webPage({title: m.title, department: 'Dept', period: 'P', status: 'Published', draft: false, filters: [], printed: 'Saved'}, [{period: 'P', root: d.root, legend: d.legend}], {grey: false, text: 'normal', sign: false});
+    const cells = d.root.querySelectorAll('[data-shift]').map(n => n.dataset.shift);
+    const out = {title: m.title, total: m.total, drawn: d.drawn.size, hidden: m.hidden.closed, note: x.hiddenWords(m), html: r.htmlFile(m.title, page, '.xl-table{color:red}'),
+        rows: x.layoutRows(m, r.markWords), text: d.root.textContent, shifts: [...new Set(cells)].length, columns: m.columns.length, key: d.legend.textContent};
+"""
+
+
+class Page(HTMLParser):
+    """The file as a browser reads it: its elements, their attributes and its text."""
+    def __init__(self, html):
+        super().__init__(convert_charrefs=True)
+        self.tags, self.attrs, self.text, self._skip = [], [], '', 0
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append(tag)
+        self.attrs += [(tag, k, v or '') for k, v in attrs]
+        self._skip += tag == 'style'
+
+    def handle_endtag(self, tag):
+        self._skip -= tag == 'style'
+
+    def handle_data(self, data):
+        if not self._skip:
+            self.text += data
+
+
+def draw(client_modules, data, key, following='return out;', **next_):
+    return run(client_modules, f'const l = layout({json.dumps(key)}, input.next);' + DRAW + following, {'data': data, 'next': next_})
+
+
+def test_every_session_and_name_survives_in_every_layout_at_every_size(client_modules):
+    """1, 47 and 150 people with every awkward name: each session is drawn, each full name is in the table, the file and the CSV."""
+    sizes = {n: department(n) for n in (1, 47, 150)}
+    got = run(client_modules, 'return Object.fromEntries(Object.entries(input.sizes).map(([n, data]) => [n, Object.fromEntries(input.keys.map(k => {'
+              'const l = layout(k); return [k, ((input) => {' + DRAW + 'return {...out, html: "", text: "", names: Object.values(data.people).filter(p => !out.text.includes(p.display_name)).map(p => p.display_name)};})({data})]; }))]));',
+              {'sizes': sizes, 'keys': LAYOUTS})
+    for size, layouts in got.items():
+        total = len(sizes[int(size)]['sessions'])
+        working = {p['person_id'] for x in sizes[int(size)]['sessions'] if not x.get('closed') for p in x['participants']}
+        assert len(working) == int(size)
+        for key, out in layouts.items():
+            assert (out['total'], out['drawn'], out['hidden'], out['note']) == (total, total, 0, ''), (size, key)
+            assert out['names'] == [], (size, key)
+            flat = '\n'.join(' '.join(row) for row in out['rows'])
+            assert not [n for n in AWKWARD[:int(size)] if n not in flat], (size, key)
+
+
+@pytest.mark.parametrize('count,sessions', [(150, 1100), (400, 3200)])
+@pytest.mark.parametrize('key', ['bars', 'people', 'list'])
+def test_a_large_department_is_complete_in_the_table_the_file_and_the_csv(client_modules, key, count, sessions):
+    """A month at 150 people is a normal export and 400 a large one: nothing is capped, sampled or left out on the way."""
+    data = busy(count, sessions)
+    out = draw(client_modules, data, key, 'const file = out.html.replaceAll("<wbr>", ""), as = t => r.markup(document.createTextNode(t));'
+               'return {...out, html: "", text: "", bytes: file.length, stamps: file.includes("data-shift"), rows: out.rows.length, missing: Object.values(input.data.people).filter(p => !file.includes(as(p.display_name))).length};')
+    assert (out['total'], out['drawn'], out['shifts'], out['hidden']) == (sessions, sessions, sessions, 0)
+    assert out['missing'] == 0 and not out['stamps'] and out['bytes'] < 12_000_000
+    duties = sum(len(x['participants']) for x in data['sessions'])
+    gaps = sum(1 for x in data['sessions'] if x['open_known'])
+    if key == 'list':
+        assert out['rows'] == sessions + 1
+    if key == 'bars':  # a row per duty and per open place, then the places filled by service and day
+        assert out['rows'] >= 1 + duties + gaps
+
+
+@pytest.mark.parametrize('key', LAYOUTS)
+def test_the_html_file_is_one_page_with_no_script_no_request_and_real_table_headers(client_modules, key):
+    out = draw(client_modules, department(47, length=5), key)
+    page = Page(out['html'])
+    assert out['html'].startswith('<!doctype html>') and 'charset="utf-8"' in out['html'] and "default-src 'none'" in out['html']
+    assert not {'script', 'img', 'link', 'iframe', 'object', 'form', 'input', 'button', 'a'} & set(page.tags)
+    assert not [a for a in page.attrs if a[1].startswith('on') or a[1] in ('href', 'src', 'srcset', 'action', 'id', 'tabindex') or 'url(' in a[2].lower()]
+    # Typed text is text: the markup-looking name reads back exactly, and only as text.
+    assert MARKUP in page.text and '<script>alert' not in out['html'] and '<img' not in out['html']
+    assert {'table', 'caption', 'thead', 'tbody', 'h1'} <= set(page.tags)
+    scopes = {(t, v) for t, k, v in page.attrs if k == 'scope'}
+    assert ('th', 'col') in scopes and ('th', 'row') in scopes
+    assert '<bdi' in out['html']
+
+
+def test_long_words_get_places_to_break_and_ordinary_names_stay_whole(client_modules):
+    out = run(client_modules, 'const n = t => { const e = document.createElement("p"); e.append(...r.breakable(t)); return [e.textContent, e.querySelectorAll("wbr").length]; };'
+              'return input.map(n);', [UNBROKEN, LONG_NAME, 'Alex Kim', '́'.join('abcdefghijklmnopqrstuvwxyz')])
+    assert [t for t, _ in out[:3]] == [UNBROKEN, LONG_NAME, 'Alex Kim']
+    # A hyphenated name breaks at its own hyphens: only the one long word is given places.
+    assert out[0][1] >= 5 and out[1][1] == out[2][1] == 0
+    assert out[3][0] == '́'.join('abcdefghijklmnopqrstuvwxyz')  # no accent is ever parted from its letter
+
+
+def test_csv_holds_the_chosen_rows_columns_and_fields_and_no_formula(client_modules):
+    who = people(18)
+    period = days('2026-12-07', 7)
+    data = schedule([session(i, period[i % 7], [p], kind=i % 2) for i, p in enumerate(who)], who, period)
+    code = ('const l = layout("people", {group_by: "none", columns: "weekday", properties: [{key: "duty", on: true}, {key: "time", on: true}, {key: "code", on: false}, {key: "open", on: false}]});'
+            'const m = x.buildLayout(input.data, l);return x.layoutRows(m, r.markWords);')
+    rows = run(client_modules, code, {'data': data})
+    assert rows[0] == ['Person', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday', 'Hours']
+    first = next(r for r in rows if r[0] == 'A')
+    assert first[1] == 'Mon 7 Dec · Duty 0 · 08:00–16:00' and first[2:8] == [''] * 6 and first[8] == '8'
+    # Through the one CSV writer, what a spreadsheet would run stays text (schedule_export.ts csvCell).
+    text = run(client_modules, 'return csvText(input);', rows, csvText='schedule_export')
+    cells = [c for row in csv.reader(io.StringIO(text)) for c in row]
+    assert not [c for c in cells if re.match(r'[=+\-@\t\r]', c)]
+    assert "'=HYPERLINK(\"http://example.invalid\",\"x\")" in cells and "'+44 Test" in cells and "'-Dash Person" in cells and "'@handle person" in cells
+
+
+# ---- Coverage bars ----
+BARS = ('const m = x.buildLayout(input.data, layout("bars", input.next));return {columns: x.barColumns(m, m.columns).map(c => [c.key, !!c.tail]),'
+        'groups: m.groups.map(g => [g.name, g.cover && g.cover.map(c => x.coverWords(c)), g.lines.map(n => [n.name, n.lanes, n.bars.map(b => [b.item.id, b.day, +b.left.toFixed(4), +b.width.toFixed(4), b.lane])])])};')
+
+
+def test_an_overnight_duty_is_one_bar_across_midnight_with_a_day_to_end_in(client_modules):
+    who = people(20)
+    period = days('2026-12-07', 2)
+    data = schedule([session(1, period[0], ['p018'], '20:00', 12), session(2, period[1], ['p018'], '20:00', 12)], who, period)
+    out = run(client_modules, BARS, {'data': data, 'next': {}})
+    (_, _, lines), = out['groups']
+    assert lines == [['Person 018 Sample', 1, [['s1', '2026-12-07', .8333, .5, 0], ['s2', '2026-12-08', .8333, .5, 0]]]]
+    # The last night ends on a day of its own, marked as only the end of a duty: never cut at the edge.
+    assert out['columns'] == [['2026-12-07', False], ['2026-12-08', False], ['2026-12-09', True]]
+
+
+@pytest.mark.parametrize('zone,day,start,hours,left,width', [
+    ('Europe/London', '2026-03-28', '20:00', 11, .8333, .5),   # the clocks go forward: 20:00 to 08:00 is 11 hours
+    ('Europe/London', '2026-10-24', '20:00', 13, .8333, .5),   # and back: 13 hours, under 20:00 to 08:00 all the same
+    ('Africa/Cairo', '2026-04-23', '20:00', 11, .8333, .5),    # midnight itself is skipped
+    ('Asia/Kathmandu', '2026-12-07', '06:00', 6, .25, .25),
+])
+def test_bars_start_and_end_where_the_clock_says_when_it_changes(client_modules, zone, day, start, hours, left, width):
+    data = schedule([session(1, day, ['p000'], start, hours, zone)], people(1), days(day, 2), zone)
+    (_, _, lines), = run(client_modules, BARS, {'data': data, 'next': {}})['groups']
+    assert lines[0][2][0][2:4] == [left, width]
+    # The hours are the hours worked, whatever the clocks did.
+    assert [r[-1] for r in draw(client_modules, data, 'people', group_by='none', coverage=False)['rows']] == ['Hours', str(hours)]
+
+
+def test_overlapping_duties_stack_and_duties_end_to_end_share_a_line(client_modules):
+    who = people(20)
+    period = days('2026-12-07', 1)
+    data = schedule([session(1, period[0], ['p018'], '08:00', 4), session(2, period[0], ['p018'], '12:00', 4), session(3, period[0], ['p018'], '10:00', 4)], who, period)
+    (_, _, lines), = run(client_modules, BARS, {'data': data, 'next': {}})['groups']
+    assert lines[0][1] == 2 and {b[0]: b[4] for b in lines[0][2]} == {'s1': 0, 's2': 0, 's3': 1}
+
+
+def test_bars_group_by_their_coverage_with_proven_cover_only(client_modules):
+    who = people(20)
+    period = days('2026-12-07', 2)
+    data = schedule([session(1, period[0], ['p018', 'p019'], service=0), session(2, period[0], ['p018'], '18:00', 4, service=1, cover='short'),
+                     session(3, period[1], ['p019'], service=1, cover='unknown')], who, period)
+    groups = run(client_modules, BARS, {'data': data, 'next': {}})['groups']
+    # Filled of needed as the check says; a session it did not judge is "?", never a guess from who is on it.
+    assert [(g[0], g[1]) for g in groups] == [('Service 0', ['2/2', '']), ('Service 1', ['1/3', '?'])]
+    # A person covering two services is under each with that service's duties alone, so no duty is drawn twice.
+    assert [[(n[0], [b[0] for b in n[2]]) for n in g[2]] for g in groups] == [
+        [('Person 018 Sample', ['s1']), ('Person 019 Sample', ['s1'])],
+        [('Person 018 Sample', ['s2']), ('Person 019 Sample', ['s3']), ('Open places', ['s2'])]]
+    for off in ({'coverage': False}, None):
+        shown = run(client_modules, BARS, {'data': {**data, **({'tallies': False} if off is None else {})}, 'next': off or {}})['groups']
+        assert all(g[1] is None for g in shown)  # switched off, or a role whose Schedule shows no staffing numbers
+    assert all(g[1] is None for g in run(client_modules, BARS, {'data': {**data, 'checked': False}, 'next': {}})['groups'])
+
+
+@pytest.mark.parametrize('coverage', s.PRINT_COVERAGE_KEYS)
+@pytest.mark.parametrize('group', ['same', 'rank', 'none'])
+def test_every_bar_is_named_without_its_colour(client_modules, coverage, group):
+    """A bar's colour is always also said: by its group, or by a short code beneath it that the key names."""
+    out = draw(client_modules, department(12, length=3), 'bars', colour_by=coverage, group_by=coverage if group == 'same' else group,
+               properties=[{'key': 'code', 'on': False}, {'key': 'open', 'on': False}])
+    code = {'type': 'D', 'service': 'V', 'location': 'R'}[coverage]
+    name = {'type': 'Duty 0', 'service': 'Service 0', 'location': 'Room 0'}[coverage]
+    assert name in out['key']
+    assert (f'{code}0' in out['text']) is (group != 'same')
+
+
+# ---- Closed, cancelled, open and unstaffed sessions ----
+def test_closed_sessions_are_drawn_or_counted_and_unstaffed_ones_always_show(client_modules):
+    who = people(20)
+    period = days('2026-12-07', 2)
+    data = schedule([session(1, period[0], ['p018']), session(2, period[0], ['p019'], closed=True), session(3, period[1], [], cover='short'), session(4, period[1], [], cover='unknown')], who, period)
+    for key in LAYOUTS:
+        shown = draw(client_modules, data, key)
+        assert (shown['drawn'], shown['hidden'], shown['note']) == (4, 0, ''), key
+        less = draw(client_modules, data, key, closed=False)
+        assert (less['drawn'], less['hidden'], less['note']) == (3, 1, 'Not shown: 1 closed session.'), key
+        assert 'Not shown: 1 closed session.' in Page(less['html']).text and less['rows'][-1] == ['Not shown: 1 closed session.']
+    assert 'No one assigned' in draw(client_modules, data, 'people')['text'] and 'Open places' in draw(client_modules, data, 'people')['text']
+    partial = draw(client_modules, {**data, 'people_partial': True}, 'services')
+    assert 'No one assigned' not in partial['text'] and 'People not shown' in partial['text']
+
+
+@pytest.mark.parametrize('key', LAYOUTS)
+def test_an_empty_range_says_so(client_modules, key):
+    out = draw(client_modules, schedule([], {}, days('2026-12-07', 7)), key)
+    assert 'No sessions on these days.' in out['text'] and out['total'] == out['drawn'] == 0
+
+
+def test_sessions_that_run_in_from_the_day_before_are_counted(client_modules):
+    who = people(1)
+    out = draw(client_modules, schedule([session(1, '2026-12-07', ['p000'])], who, ['2026-12-07'], earlier=2), 'bars')
+    assert out['note'] == '2 sessions of the day before run on into the first day and are not drawn.'
+
+
+# ---- Names ----
+def test_two_people_with_one_name_are_told_apart_and_codes_are_named_in_the_key(client_modules):
+    who = people(18)
+    data = schedule([session(1, '2026-12-07', ['p016']), session(2, '2026-12-07', ['p017'])], who, ['2026-12-07'])
+    out = draw(client_modules, data, 'people', group_by='none', coverage=False)
+    assert [r[0] for r in out['rows'][1:]] == ['Alex Kim (S16)', 'Alex Kim (S17)']
+    short = draw(client_modules, data, 'people', group_by='none', coverage=False, label={'parts': ['code']})
+    assert [r[0] for r in short['rows'][1:]] == ['S16', 'S17'] and short['key'].count('Alex Kim') == 2
+
+
+def test_supervision_away_and_published_duties_keep_their_words(client_modules):
+    who = people(20)
+    on = [{'person_id': 'p018', 'participation': 'supervisor', 'team_lead': True}, {'person_id': 'p019', 'participation': 'trainee', 'supervisor_person_id': 'p018', 'absent': True}]
+    data = schedule([session(1, '2026-12-07', on), session(2, '2026-12-07', ['p018'], '18:00', 2, context=True)], who, ['2026-12-07'])
+    cells = [r[-1] for r in draw(client_modules, data, 'services', properties=[{'key': 'people', 'on': True}, {'key': 'time', 'on': False}])['rows'] if 'Person 018 Sample' in r[-1]]
+    assert cells == ['Person 018 Sample (Team lead, Supervisor), Person 019 Sample (Trainee, away)', 'Person 018 Sample · published']
+    assert 'with Person 018 Sample' in draw(client_modules, data, 'people')['text']
+
+
+# ---- Rows, columns and what may be stored ----
+def test_the_client_offers_exactly_the_rows_and_columns_the_contract_accepts(client_modules):
+    pairs = [[a, b] for a, b in product(['none', *AXES], AXES)]
+    offered = run(client_modules, 'return input.map(([a, b]) => x.axesFit(a, b));', pairs)
+    for (rows, columns), fits in zip(pairs, offered):
+        try:
+            s.PrintLayout(rows=rows, columns=columns)
+            assert fits, (rows, columns)
+        except ValidationError:
+            assert not fits, (rows, columns)
+
+
+def test_every_choice_of_axes_draws_every_session_and_stays_storable(client_modules):
+    """Any rows, then any columns, group and cells, chosen one after another: always a layout the server stores, complete."""
+    got = run(client_modules, """
+        const out = [], base = layout('services');
+        for (const rows of ['none', ...input.axes]) for (const columns of input.axes) for (const cells of ['cards', 'counts']) {
+            let l = x.changeLayout(x.changeLayout(x.changeLayout(base, {rows}), {columns}), {cells});
+            l = x.changeLayout(l, {group_by: input.axes.find(a => a !== l.rows && a !== l.columns)});
+            const m = x.buildLayout(input.data, l), d = r.renderLayout(m);
+            out.push({l, total: m.total, drawn: d.drawn.size, columns: l.columns, wide: new Set(x.layoutRows(m, r.markWords).map(z => z.length)).size});
+        }
+        return out;""", {'data': department(5, length=9), 'axes': AXES})
+    assert len(got) == (len(AXES) + 1) * len(AXES) * 2
+    for one in got:
+        assert one['drawn'] == one['total'] and one['wide'] == 1, one['l']
+        s.PrintSettings(layout={k: v for k, v in one['l'].items() if v is not None})
+
+
+@pytest.mark.parametrize('key', LAYOUTS)
+def test_the_layouts_offered_first_are_storable_and_come_back_the_same(client_modules, key):
+    kept = run(client_modules, 'return p.normalise({layout: layout(input)}).layout;', key)
+    stored = s.PrintSettings(format='html', layout={k: v for k, v in kept.items() if v is not None}).model_dump(mode='json')
+    assert run(client_modules, 'return x.sameLayout(input[0], input[1]) && p.samePrint({format: "html", layout: input[1]}, input[2]);', [stored['layout'], kept, stored])
+
+
+def test_presets_saved_before_layouts_read_as_the_view_on_screen_and_paper_presets_keep_a_layout(client_modules):
+    old = {'schema_version': 1, 'paper': 'a3', 'format': 'png', 'include': ['title']}
+    assert 'layout' not in s.PrintSettings.model_validate(old).model_dump(mode='json')
+    out = run(client_modules, """
+        const bars = layout('bars'), now = p.normalise({format: 'html', layout: bars}), wall = p.BUILT_INS.find(b => b.id === 'builtin:wall');
+        return {old: p.normalise(input).layout, wall: p.applyPreset(now, {...wall.print, layout: now.layout}).layout.kind, saved: p.applyPreset(now, input).layout,
+            opens: p.openingPrint({...wall.print, layout: bars}, null).id, format: p.normalise({format: 'html'}).format,
+            broken: [{kind: 'pie'}, {rows: 'day', columns: 'week'}, 'x', {kind: 'grid', cells: 'pies'}].map(x.normaliseLayout), bent: x.normaliseLayout({kind: 'bars', rows: 'day', group_by: 'tag', colour_by: 'time_of_day', properties: [{key: 'time'}, {key: 'time'}, {key: 'nope'}]})};""", old)
+    assert out['old'] is None and out['saved'] is None and out['wall'] == 'bars' and out['opens'] == 'builtin:wall' and out['format'] == 'html'
+    assert out['broken'] == [None] * 4
+    assert (out['bent']['rows'], out['bent']['group_by'], out['bent']['colour_by'], [p['key'] for p in out['bent']['properties']]) == ('person', 'service', 'service', ['time'])
+
+
+@pytest.mark.parametrize('bad', [
+    {'rows': 'person', 'columns': 'person'}, {'rows': 'day', 'columns': 'week'}, {'rows': 'none', 'columns': 'type'}, {'rows': 'person', 'group_by': 'person'},
+    {'kind': 'bars'}, {'kind': 'bars', 'rows': 'person', 'group_by': 'tag'}, {'kind': 'bars', 'rows': 'person', 'colour_by': 'time_of_day'}, {'kind': 'list', 'rows': 'service'},
+    {'title': 'x' * 161}, {'sort': 'random'}, {'coverage': 'yes'}, {'properties': [{'key': 'time'}, {'key': 'time'}]}, {'unknown': 1},
+])
+def test_a_layout_that_says_nothing_is_refused(bad):
+    with pytest.raises(ValidationError):
+        s.PrintSettings(layout=bad)
+
+
+# ---- The file's styles ----
+def test_the_file_carries_only_the_rules_its_page_uses(client_modules):
+    out = run(client_modules, 'const c = new Set(["xl-table", "duty-teal", "export-sheet"]), t = new Set(["table", "th"]);return input.map(q => r.selectorFits(q, c, t));',
+              ['.xl-table th', '.xl-table .duty-teal::before', '*', '.export-sheet:not(.gone)', '.xl-table :is(th,td)', '.wk-grid', 'button', ':root', '#main .xl-table', '[data-theme=dark] .xl-table', 'th:first-child', '.xl-table .gone'])
+    assert out == [True, True, True, True, True, False, False, False, False, False, True, False]
+
+
+def test_what_a_view_shows_on_screen_has_a_table_of_its_own_for_the_file(client_modules):
+    views = [{'mode': 'week', 'range': 'week', 'group_by': 'service'}, {'mode': 'week', 'range': 'month', 'group_by': 'service'}, {'mode': 'person', 'group_by': 'rank'},
+             {'mode': 'timeline', 'rows': 'location', 'columns': 'weekday', 'cells': 'counts'}, {'mode': 'coverage'}, {'mode': 'list'}, {'mode': 'timeline', 'rows': 'tag', 'columns': 'tag'}]
+    got = run(client_modules, 'return input.map(v => { const l = x.layoutOfView(v); return [l.kind, l.rows, l.columns, l.group_by, l.cells]; });', views)
+    assert got == [['grid', 'none', 'day', 'service', 'cards'], ['grid', 'week', 'weekday', 'none', 'cards'], ['grid', 'person', 'day', 'rank', 'cards'],
+                   ['grid', 'location', 'weekday', 'none', 'counts'], ['grid', 'type', 'day', 'none', 'counts'], ['list', 'none', 'day', 'none', 'cards'], ['grid', 'none', 'day', 'none', 'cards']]
+
+
+def test_a_page_of_some_columns_holds_their_sessions_and_the_pages_together_hold_all(client_modules):
+    data = department(30, length=14)
+    out = run(client_modules, """return input.keys.map(k => { const m = x.buildLayout(input.data, layout(k)), keys = m.columns.map(c => c.key), half = Math.ceil(keys.length / 2);
+        const a = r.renderLayout(m, keys.slice(0, half)), b = r.renderLayout(m, keys.slice(half));
+        const bars = n => n.root.querySelectorAll('.xl-bar').length;
+        return [k, new Set([...a.drawn, ...b.drawn]).size, m.total, bars(a) + bars(b), bars(r.renderLayout(m))]; });""", {'data': data, 'keys': ['services', 'people', 'bars', 'totals']})
+    for key, both, total, apart, whole in out:
+        assert both == total and apart == whole, key
+    assert LONG_SESSION in {x['type_name'] for x in data['sessions']}

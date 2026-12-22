@@ -1,0 +1,194 @@
+"""Print or export › Layout in the real dialog: pick a layout, change its rows and columns, and save it as an image, a web
+page and data. What is saved is what the preview shows; choices last; staff get their own duties only; a rota download past
+its limit is said before Save, with a way on."""
+import csv
+import io
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from packages.contracts import schemas as s
+
+from .test_browser import browser, live_server, navigate, planner_tool, sign_in  # noqa: F401
+from .test_browser_qa_planner import checked_rota, settled
+from .test_browser_schedule_export import open_export
+from .test_browser_schedule_export_xlsx_csv import _published_two_session_rota
+
+pytestmark = pytest.mark.browser
+
+
+def open_dialog(page):
+    """The dialog on a format whose preview has no pages."""
+    planner_tool(page, 'Export…')
+    dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+    expect(dialog).to_be_visible()
+    return dialog
+
+
+def choose(dialog, group, name):
+    dialog.get_by_role('radiogroup', name=group, exact=True).get_by_role('radio', name=name, exact=True).click()
+
+
+def save(page, dialog, name, folder):
+    """Saves with the button `name`; the file's path and its suggested name."""
+    button = dialog.get_by_role('button', name=name, exact=True)
+    expect(button).to_be_enabled()
+    with page.expect_download() as got:
+        button.click()
+    path = folder / got.value.suggested_filename
+    got.value.save_as(str(path))
+    return path
+
+
+def test_a_layout_is_chosen_changed_and_saved_as_an_image_a_web_page_and_data(browser, live_server, h, tmp_path):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        expect(dialog.get_by_role('radio', name='As on screen', exact=True).first).to_have_attribute('aria-checked', 'true')
+        expect(dialog.get_by_text('Customise layout', exact=True)).to_have_count(0)  # one step, only when there is a layout
+
+        # Coverage bars: a bar for each duty, named without its colour, under the coverage it gives; places filled by day.
+        choose(dialog, 'Layout', 'Coverage bars')
+        bars = preview.locator('.xl-bars')
+        expect(bars).to_be_visible()
+        expect(bars.locator('.xl-bar:not(.xl-gap)')).to_have_count(2)
+        expect(bars).to_contain_text('Staff 01(test)'); expect(bars).to_contain_text('Staff 02(test)')
+        expect(bars.locator('.xl-pseudo')).to_contain_text('Open places')
+        expect(bars.locator('.xl-group .xl-short')).to_have_count(1)
+        expect(preview.locator('.export-page').first).to_contain_text('Draft, not published')
+        # A bar lies where its times say: four hours are a sixth of its day.
+        ratio = bars.locator('.xl-bar').first.evaluate('n => n.getBoundingClientRect().width / n.closest("td").getBoundingClientRect().width')
+        assert abs(ratio - 4 / 24) < .02
+
+        # Rows and columns directly, then swapped; each choice settles and draws at once, and focus stays on its control.
+        choose(dialog, 'Layout', 'People by day')
+        dialog.get_by_text('Customise layout', exact=True).click()
+        dialog.get_by_label('Columns', exact=True).select_option('service')
+        expect(dialog.get_by_label('Columns', exact=True)).to_be_focused()
+        expect(preview.locator('.xl-table thead')).to_contain_text('Clinic')
+        dialog.get_by_role('button', name='Swap rows and columns', exact=True).click()
+        expect(dialog.get_by_label('Rows', exact=True)).to_have_value('service')
+        expect(preview.locator('.export-title')).to_have_text('Services by person')
+        dialog.get_by_role('button', name='Hide Time', exact=True).click()
+        expect(preview.locator('.xl-table .xl-time')).to_have_count(0)
+        expect(preview.locator('.xl-table')).to_be_visible()
+
+        # The image is a PNG of the page drawn.
+        choose(dialog, 'Format', 'Image (PNG)')
+        image = save(page, dialog, 'Save PNG', tmp_path)
+        assert image.read_bytes().startswith(b'\x89PNG\r\n\x1a\n') and image.stat().st_size > 10_000
+        assert 'Services by person' in image.name and '(draft, not published)' in image.name
+
+        # The choices last for the session, and the same ones make the web page and the data.
+        dialog, preview = open_export(page)
+        expect(preview.locator('.export-title')).to_have_text('Services by person')
+        choose(dialog, 'Format', 'Web page (HTML)')
+        expect(preview.locator('.xl-web .xl-table')).to_be_visible()
+        expect(dialog.get_by_role('region', name='Page', exact=True)).to_have_count(0)
+        web = save(page, dialog, 'Save HTML', tmp_path)
+        expect(dialog).to_have_count(0)
+
+        # It opens on its own: no network, no scripts, its own headers, readable on a phone without scrolling sideways.
+        alone = browser.new_context(offline=True, java_script_enabled=False, viewport={'width': 390, 'height': 800})
+        try:
+            sheet, asked = alone.new_page(), []
+            sheet.on('request', lambda r: asked.append(r.url))
+            sheet.goto(web.as_uri())
+            assert asked == [web.as_uri()]
+            expect(sheet.get_by_role('heading', name='Services by person', exact=True)).to_be_visible()
+            expect(sheet.locator('.export-status')).to_have_text('Draft, not published')
+            expect(sheet.locator('th[scope=col]').first).to_have_count(1)
+            expect(sheet.locator('.xl-table')).to_contain_text('Staff 01(test)')
+            assert sheet.locator('.xl-web').evaluate('n => n.scrollWidth <= 390 && getComputedStyle(n).backgroundColor === "rgb(255, 255, 255)"')
+            sheet.set_viewport_size({'width': 1280, 'height': 800})
+            expect(sheet.get_by_role('columnheader', name='Staff 01(test)', exact=True)).to_be_visible()
+        finally:
+            alone.close()
+
+        dialog = open_dialog(page)
+        choose(dialog, 'Format', 'Data (CSV)')
+        expect(dialog.get_by_role('radiogroup', name='Rows', exact=True)).to_have_count(0)
+        data = save(page, dialog, 'Save CSV', tmp_path)
+        rows = list(csv.reader(io.StringIO(data.read_text(encoding='utf-8-sig'))))
+        assert rows[0][0] == 'Service' and {'Staff 01(test)', 'Staff 02(test)'} <= set(rows[0])
+    finally:
+        context.close()
+
+
+def test_a_preset_keeps_its_layout_and_a_paper_preset_keeps_the_one_chosen(browser, live_server, h):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        choose(dialog, 'Layout', 'Coverage bars')
+        expect(preview.locator('.xl-bars')).to_be_visible()
+        # A built-in preset is a paper choice.
+        dialog.get_by_role('button', name=re.compile('^Preset: ')).click()
+        page.get_by_role('menu', name='Presets', exact=True).get_by_role('menuitemradio', name=re.compile('^Handout')).click()
+        expect(preview.locator('.export-doc.grey .xl-bars')).to_be_visible()
+        expect(dialog.get_by_role('button', name=re.compile('^Preset: Handout'))).not_to_have_attribute('aria-label', re.compile('changed'))
+        # A saved one holds the layout, as the server stores it.
+        layout = {'kind': 'list', 'rows': 'person', 'title': 'Who works when'}
+        h.command('coordinator', 'table_view.create', {'table_key': 'schedule_print', 'name': 'Who list', 'definition': {'print': {'layout': layout}}})
+        page.reload(); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('button', name=re.compile('^Preset: ')).click()
+        page.get_by_role('menu', name='Presets', exact=True).get_by_role('menuitemradio', name=re.compile('^Who list')).click()
+        expect(preview.locator('.export-title').first).to_have_text('Who works when')
+        expect(preview.locator('.xl-list')).to_be_visible()
+        expect(dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name='List', exact=True)).to_have_attribute('aria-checked', 'true')
+    finally:
+        context.close()
+
+
+def test_staff_layouts_hold_only_what_their_schedule_shows(browser, live_server, h, tmp_path):
+    _published_two_session_rota(h)
+    screen = h.get('coordinator', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
+    mine = screen['people'][h.seed['people'][0]]['display_name']
+    context, page = sign_in(browser, live_server, 'staff', {'width': 1280, 'height': 900})
+    try:
+        navigate(page, 'schedule/week/2026-10-04')
+        expect(page.locator('#schedule-view')).to_be_visible()
+        dialog, preview = open_export(page)
+        choose(dialog, 'Layout', 'People by day')
+        expect(preview.locator('.xl-table')).to_contain_text(mine)
+        dialog.get_by_text('Customise layout', exact=True).click()
+        # Rank, programme, tag and places filled are the planners' Schedule's.
+        offered = dialog.get_by_label('Rows', exact=True).locator('option').evaluate_all('ns => ns.map(n => n.value)')
+        assert 'person' in offered and not {'rank', 'programme', 'tag'} & set(offered)
+        expect(dialog.get_by_role('checkbox', name='Places filled / needed', exact=True)).to_have_count(0)
+        expect(preview.locator('.xl-cover')).to_have_count(0)
+        choose(dialog, 'Format', 'Data (CSV)')
+        text = save(page, dialog, 'Save CSV', tmp_path).read_text(encoding='utf-8-sig')
+        rows = list(csv.reader(io.StringIO(text)))
+        # The day of a colleague's own session holds nothing, and does not say that there was one.
+        tuesday = rows[0].index('2026-10-06')
+        assert mine in text and all(r[tuesday] == '' for r in rows[1:])
+    finally:
+        context.close()
+
+
+def test_a_rota_download_past_its_limit_is_said_before_save_with_a_way_on(browser, live_server, h, tmp_path):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner'); settled(page)
+        page.route(f'**{s.SCHEDULE_EXPORT_PATH}', lambda route: route.fulfill(
+            status=422, content_type='application/json', body='{"error": {"code": "EXPORT_LIMIT", "message": "Choose a shorter date range"}}'))
+        dialog, preview = open_export(page)
+        choose(dialog, 'Format', 'Excel (.xlsx)')
+        dialog.get_by_role('button', name='Save Excel (.xlsx)', exact=True).click()
+        alert = dialog.get_by_role('alert')
+        expect(alert).to_contain_text(f'at most {s.SCHEDULE_EXPORT_MAX_SHIFTS:,} sessions')
+        expect(alert).to_contain_text('Nothing was saved. Choose shorter dates')
+        # The way on keeps the dialog and holds every session on screen.
+        alert.get_by_role('button', name='Use the List layout', exact=True).click()
+        expect(preview.locator('.export-csv')).to_contain_text('Staff 01(test)')
+        rows = list(csv.DictReader(io.StringIO(save(page, dialog, 'Save CSV', tmp_path).read_text(encoding='utf-8-sig'))))
+        assert len(rows) == 2 and sum(int(r['Open places'] or 0) for r in rows) >= 1
+    finally:
+        context.close()

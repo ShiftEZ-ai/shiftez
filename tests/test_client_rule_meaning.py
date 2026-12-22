@@ -202,7 +202,7 @@ globalThis.NodeFilter??={SHOW_TEXT:4};document.createTreeWalker??=()=>({nextNode
 console.log(JSON.stringify(payload.cases.map(([id,lines,taken])=>{
   const e={...entry(id),numbers:payload.slots[id],inherited:taken,reach:{},rule:{id:'p1',status:'active',definition:{rule:{kind:'catalogue',id,lines,settings:{}}}}};
   const says=lines.map(l=>{const st=ruleCatalogue.lineStatement(ctx,e,l,names,{},taken[l.id]);return {text:ruleCatalogue.statementText(st,l,names),facts:st.facts.map(f=>f.join(' ')).join(' '),levels:st.levels};});
-  const glance=G&&G.glanceOf(lines.map((l,i)=>G.glanceLine(e,l,ruleCatalogue.lineStatement(ctx,e,l,names,{},taken[l.id]),ruleCatalogue.lineStatement(ctx,e,G.plainLine(l),names),names,{})));
+  const glance=G&&G.glanceOf(lines.map((l,i)=>G.glanceLine(ruleCatalogue,e,l,ruleCatalogue.lineStatement(ctx,e,l,names,{},taken[l.id]),ruleCatalogue.lineStatement(ctx,e,G.plainLine(l),names),names,{})));
   const change=lines.map(l=>({kind:'changed',line:{...l,note:'new'},was:l})),proposal={...e,proposed:{inherited:taken,definition:e.rule.definition}};
   return {says,lock:ruleCatalogue.safetyMark(e,lines,taken).textContent,locked:lines.map(l=>ruleCatalogue.lockedLine(e,l,taken[l.id])),
     glance:glance&&{main:glance.main&&glance.main.text,lines:glance.mainLines.map(x=>x.line.id),chips:glance.chips.map(c=>[c.label,c.text,c.pref,c.lines.map(x=>x.line.id)]),rest:G.beyond(glance,2,lines.length)},

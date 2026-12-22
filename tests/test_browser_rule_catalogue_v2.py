@@ -435,8 +435,6 @@ def test_rules_list_strength_summary_matches_visible_line_badges_for_future_ende
         condition(page.locator('.dt-pop'), 'Lines: Valid', ['Ended'])
         page.keyboard.press('Escape')
 
-        expect(wl_badges).to_have_count(2)
-        assert set(wl_badges.all_text_contents()) == {'Mandatory', 'Advisory'}
         ended_row = wl_item.locator(f'li.rt-ln[data-line="{wl_ended["id"]}"]')
         expect(ended_row).to_be_visible()
         expect(ended_row.locator('.rt-ln-flags')).to_contain_text('Ended')

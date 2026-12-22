@@ -16,10 +16,10 @@ def glance(client_modules, entry, lines, shown=2, idle=()):
     lines = [{'id': f'l{i}', **line} for i, line in enumerate(lines)]
     return _run_node(client_modules, SCRIPT + f'const G=await import({glance_js});' + r"""
 const e=entry(payload.entry),told=l=>ruleCatalogue.lineStatement(ctx,e,l,names);
-const ls=payload.lines.map(full).map(l=>G.glanceLine(e,l,told(l),told(G.plainLine(l)),names,{}));
+const ls=payload.lines.map(full).map(l=>G.glanceLine(ruleCatalogue,e,l,told(l),told(G.plainLine(l)),names,{}));
 const g=G.glanceOf(ls,l=>!payload.idle.includes(l.id)),drawn=g.chips.slice(0,payload.shown);
 console.log(JSON.stringify({main:g.main&&[g.main.text,g.main.unit.trim(),g.main.pref],chips:drawn.map(c=>[c.label,c.text,c.pref]),rest:G.beyond(g,payload.shown,ls.length),
-  told:new Set([...g.mainLines,...drawn.flatMap(c=>c.lines)].map(x=>x.line.id)).size,says:G.glanceSays(g,ls.length),text:clientDom.el('p',{},...G.glanceNodes(g,ls.length)).textContent}));""",
+  told:new Set([...g.mainLines,...drawn.flatMap(c=>c.lines)].map(x=>x.line.id)).size,says:G.glanceSays(g,ls.length),text:clientDom.el('p',{},...G.glanceNodes(ruleCatalogue,g,ls.length)).textContent}));""",
                      {'names': NAMES, 'entry': entry, 'lines': lines, 'shown': shown, 'idle': list(idle)})
 
 

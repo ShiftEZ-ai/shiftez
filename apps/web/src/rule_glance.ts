@@ -3,13 +3,15 @@
  *  settings, words) is counted, and the sentences are one press away. Nothing is worked out about who wins. */
 import {el,icon,plural,type Child,type IconName} from './dom.js';
 import {markMatches,type Asked} from './ask_words.js';
-import {ruleMark,statementText,scopeWords,daysText,validText,slotOf,measureWords,choiceWords,type Statement,type Namer} from './rule_catalogue.js';
+import type {ruleMark,statementText,scopeWords,daysText,validText,slotOf,measureWords,choiceWords,Statement,Namer} from './rule_catalogue.js';
 import {RULE_KIND_DEFAULTS} from './generated.js';
 import type {RuleCatalogueEntry,RuleLine} from './generated.js';
 import {hasEach} from './conditions.js';
 
 type Body=Record<string,any>;
 type Settings=Record<string,Body>;
+/** The catalogue's own words for a line, handed in by the list (rule_catalogue.ts): one wording, and no import cycle. */
+export type Words={ruleMark:typeof ruleMark;statementText:typeof statementText;scopeWords:typeof scopeWords;daysText:typeof daysText;validText:typeof validText;slotOf:typeof slotOf;measureWords:typeof measureWords;choiceWords:typeof choiceWords};
 /** One thing a line asks: a number (`text`, `lo`, `hi`: null where open) with its `unit`; words have neither end. `pref`:
  *  only a preference; `null`: its strength could not be read. */
 export type Ask={text:string;unit:string;lo:number|null;hi:number|null;pref:boolean|null};
@@ -29,18 +31,18 @@ export const ruleIcon=(id:string):IconName=>ICONS[id]||'rules';
 const short=(n:number)=>String(Math.round(n*100)/100).replace('-','−');
 const PERIOD:Record<string,string>={calendar_week:'week',calendar_month:'month',calendar_year:'year',academic_year:'academic year'};
 /** What a number counts, unless the rule's own name says it ("Days in a row": 5, not 5 days). */
-function unitOf(e:RuleCatalogueEntry,l:RuleLine,kind:string,body:Body):string{
+function unitOf(w:Words,e:RuleCatalogueEntry,l:RuleLine,kind:string,body:Body):string{
   const each=(p:string)=>p?` / ${p}`:'';
-  if(e.measures&&l.measure){const p=l.period,what=/hours/.test(l.measure)?'h':l.measure==='duties'?'':measureWords(l.measure);
+  if(e.measures&&l.measure){const p=l.period,what=/hours/.test(l.measure)?'h':l.measure==='duties'?'':w.measureWords(l.measure);
     return what+each(!p?'':p.kind==='rolling'?`${p.days} days`:p.kind==='fixed'?`${p.days}-day block`:p.kind==='block'?'period':PERIOD[p.kind]||p.kind.replaceAll('_',' '));}
   if(['min_rest','rest_after_duty_run'].includes(kind))return 'h';
-  if(kind==='balance_goal')return body.metric?choiceWords('metric',String(body.metric)).toLowerCase():'';
+  if(kind==='balance_goal')return body.metric?w.choiceWords('metric',String(body.metric)).toLowerCase():'';
   if(kind==='spread_evenly')return 'apart';
   const unit=e.unit||'';if(unit==='minutes')return 'min';if(unit==='priority'||e.id==='team_leads')return '';
   return e.name.toLowerCase().includes(unit.replace(/s$/,''))?'':unit;
 }
 /** A line that sets no number, in one or two words. */
-function wordFor(e:RuleCatalogueEntry,kind:string,b:Body):string{
+function wordFor(w:Words,e:RuleCatalogueEntry,kind:string,b:Body):string{
   switch(kind){
     case 'restriction':return 'No duties';
     case 'absence_closure':return b.allow_closure===false?'Stay open':'May close';
@@ -48,48 +50,48 @@ function wordFor(e:RuleCatalogueEntry,kind:string,b:Body):string{
     case 'shift_succession':return b.mode==='forward'?'In order':b.mode==='avoid'?`Not within ${plural(Number(b.within_days??1),'day')}`:`${plural(Number(b.rest_days??2),'day')} off`;
     case 'together_apart':return b.mode==='apart'?'Apart':b.mode==='together'?'Together':'Not chosen';
     case 'duty_alternation':return b.alternation_unit==='session'?'By session':'By day';
-    case 'balance_goal':return b.metric?choiceWords('metric',String(b.metric)):'Shared';
-    case 'weekend_shape':return choiceWords('shape',String(b.shape??''))||'Set';
+    case 'balance_goal':return b.metric?w.choiceWords('metric',String(b.metric)):'Shared';
+    case 'weekend_shape':return w.choiceWords('shape',String(b.shape??''))||'Set';
     case 'staffing_combinations':return 'Best mix';
     case 'supervision_limit':return 'Some ranks only';
     default:return 'On';
   }
 }
 /** What a line asks: what must hold and what is only preferred apart, so neither is drawn as the other. */
-function asksOf(e:RuleCatalogueEntry,l:RuleLine,st:Statement,rule:Settings):Ask[]{
+function asksOf(w:Words,e:RuleCatalogueEntry,l:RuleLine,st:Statement,rule:Settings):Ask[]{
   const level=new Map(st.levels.map(x=>[x.key,x.level])),value=(k:string)=>l.numbers?.[k]?.value??null;
   const strength=(k:string)=>{const v=level.get(k)??l.numbers?.[k]?.level??null;return v===null||!['mandatory','critical','high','medium','low','advisory','off'].includes(v)?null:v!=='mandatory';};
-  const body=(k:string):[string,Body]=>{const s=slotOf(e,k,l,rule);return s?[s.kind,{...RULE_KIND_DEFAULTS[s.kind],...e.default_settings?.[s.kind],...rule[s.kind],...(l.settings as Settings)?.[s.kind],...s.fixed} as Body]:['',{}];};
+  const body=(k:string):[string,Body]=>{const s=w.slotOf(e,k,l,rule);return s?[s.kind,{...RULE_KIND_DEFAULTS[s.kind],...e.default_settings?.[s.kind],...rule[s.kind],...(l.settings as Settings)?.[s.kind],...s.fixed} as Body]:['',{}];};
   const out:Ask[]=[];
   for(const pref of [false,true,null] as const){
     const own=['min','max'].filter(k=>value(k)!==null&&strength(k)===pref),lo=own.includes('min')?value('min'):null,hi=own.includes('max')?value('max'):null;
     if(!own.length)continue;
-    const [kind,b]=body(own[own.length-1]),unit=unitOf(e,l,kind,b);
+    const [kind,b]=body(own[own.length-1]),unit=unitOf(w,e,l,kind,b);
     out.push({lo,hi,unit,pref,text:lo!==null&&hi!==null?lo===hi?short(lo):`${short(lo)}–${short(hi)}`:hi!==null?hi===0?'0':`≤ ${short(hi)}`:`≥ ${short(lo!)}`});
   }
-  if(value('target')!==null){const [kind,b]=body('target'),t=value('target')!;out.push({lo:t,hi:t,unit:unitOf(e,l,kind,b),pref:strength('target'),text:`≈ ${short(t)}`});}
+  if(value('target')!==null){const [kind,b]=body('target'),t=value('target')!;out.push({lo:t,hi:t,unit:unitOf(w,e,l,kind,b),pref:strength('target'),text:`≈ ${short(t)}`});}
   for(const k of ['priority','session_priority','lead_priority'])if(value(k)!==null){const v=value(k)!;out.push({lo:null,hi:null,unit:k==='lead_priority'?'as lead':'',pref:strength(k),text:(v>0?'+':'')+short(v)});}
-  if(l.numbers&&'apply' in l.numbers){const [kind,b]=body('apply');out.push({lo:null,hi:null,unit:'',pref:strength('apply'),text:wordFor(e,kind,b)});}
+  if(l.numbers&&'apply' in l.numbers){const [kind,b]=body('apply');out.push({lo:null,hi:null,unit:'',pref:strength('apply'),text:wordFor(w,e,kind,b)});}
   return out.length?out:[{lo:null,hi:null,unit:'',pref:null,text:'—'}];
 }
 const fullDay=(l:RuleLine)=>(!l.start_time||l.start_time==='00:00')&&(!l.end_time||l.end_time==='24:00');
 const everyDay=(l:RuleLine)=>(l.weekdays?.length||7)===7;
 const LABEL_MAX=26;
 /** Whom, where and when a line is about, all of it, when that is short enough for a chip ("ENT · Mon"); else ''. */
-function labelOf(l:RuleLine,names:Namer,side:'who'|'where'):string{
+function labelOf(w:Words,l:RuleLine,names:Namer,side:'who'|'where'):string{
   if(hasEach(l.who)||hasEach(l.where))return '';
-  const words=(k:'who'|'where')=>l[k]?.conditions?.length?scopeWords(l[k],k,names,false,1):'';
-  const when=everyDay(l)&&fullDay(l)?'':everyDay(l)?`${l.start_time||'00:00'}–${l.end_time||'24:00'}`:daysText(l),valid=validText(l);
+  const words=(k:'who'|'where')=>l[k]?.conditions?.length?w.scopeWords(l[k],k,names,false,1):'';
+  const when=everyDay(l)&&fullDay(l)?'':everyDay(l)?`${l.start_time||'00:00'}–${l.end_time||'24:00'}`:w.daysText(l),valid=w.validText(l);
   const parts=[words(side),words(side==='who'?'where':'who'),when,valid==='Always'?'':valid].map(x=>x.trim()).filter(Boolean),said=parts.join(' · ');
   // One name for each, or it is counted: "and 2 more", an exception, a choice or a comparison takes a sentence.
   return said.length>LABEL_MAX||parts.some(p=>/ and \d+ more$| · | or |\(|^every|^not |^except /i.test(p))?'':said;
 }
 /** `st`: its sentence; `plain`: the sentence its number and time alone would make. Where the two differ, or a setting is
  *  listed beside it, the line says more than a number: it gets no chip and is no usual limit. */
-export function glanceLine(e:RuleCatalogueEntry,l:RuleLine,st:Statement,plain:Statement,names:Namer,rule:Settings={}):GlanceLine{
+export function glanceLine(w:Words,e:RuleCatalogueEntry,l:RuleLine,st:Statement,plain:Statement,names:Namer,rule:Settings={}):GlanceLine{
   const exact=st.what===plain.what&&st.tail===plain.tail&&!st.subject&&!st.facts.length;
-  return {line:l,asks:asksOf(e,l,st,rule),label:exact?labelOf(l,names,st.side):'',says:statementText(st,l,names,3)+st.facts.map(([k,v])=>` · ${k}: ${v}`).join(''),
-    broad:exact&&!l.who?.conditions?.length&&!l.where?.conditions?.length&&everyDay(l)&&fullDay(l)&&validText(l)==='Always'};
+  return {line:l,asks:asksOf(w,e,l,st,rule),label:exact?labelOf(w,l,names,st.side):'',says:w.statementText(st,l,names,3)+st.facts.map(([k,v])=>` · ${k}: ${v}`).join(''),
+    broad:exact&&!l.who?.conditions?.length&&!l.where?.conditions?.length&&everyDay(l)&&fullDay(l)&&w.validText(l)==='Always'};
 }
 /** The line with its number and time alone, for `glanceLine`'s `plain`. */
 export const plainLine=(l:RuleLine):RuleLine=>({...l,who:null,where:null,settings:{},calendar_entry_id:null,apply_max_deficit:undefined} as RuleLine);
@@ -124,8 +126,8 @@ export function beyond(g:Glance,shown:number,total:number):number{
 export const CHIPS_SHOWN=2;
 /** The number and its chips, as the row draws them. How many chips fit is the width's to say (app.css): each width has its
  *  own count of what it leaves out. */
-export function glanceNodes(g:Glance,total:number,asked?:Asked|null):HTMLElement[]{
-  const a=g.main,tip=(xs:GlanceLine[])=>xs.slice(0,3).map(x=>x.says).join('\n'),mark=<T extends Element>(n:T,pref:boolean|null):T=>ruleMark(n,pref?'preferred':'must');
+export function glanceNodes(w:Words,g:Glance,total:number,asked?:Asked|null):HTMLElement[]{
+  const a=g.main,tip=(xs:GlanceLine[])=>xs.slice(0,3).map(x=>x.says).join('\n'),mark=<T extends Element>(n:T,pref:boolean|null):T=>w.ruleMark(n,pref?'preferred':'must');
   const main=el('span',{class:'rg-main'},a?mark(el('span',{class:'rg-value'+(a.pref?' is-pref':''),'data-tip':tip(g.mainLines)},el('b',{},a.text),a.unit?el('small',{},' ',a.unit):''),a.pref):'');
   const chip=(c:Chip)=>{const name=el('span',{class:'rg-name'},c.label);if(asked)markMatches(name,asked);
     return mark(el('span',{class:'rg-chip'+(c.pref?' is-pref':''),'data-tip':tip(c.lines)},name,el('b',{},c.text),c.unit&&c.unit!==a?.unit?el('small',{},c.unit.trim()):''),c.pref);};

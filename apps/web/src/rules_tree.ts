@@ -10,7 +10,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewIte
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,safetyWords,proposalPanel,movedNotes,groupings,specificFirst,ruleLevels,capturedRuleLevels,whoWins,lineStatement,statementNodes,statementText,factsNode,inheritedNow,sameLead,besideLine,repeatedLines,ruleSettingFacts,placedLines,lockedLine,lockedRule,startLine,type Statement,type Placed,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,setsSafety,tickGates,unitText,appliesWord,numberLabel,measureText,periodText,countingEndText,displayLineNote} from './rule_catalogue.js';
+import {ruleMark,safetyWords,proposalPanel,movedNotes,groupings,specificFirst,ruleLevels,capturedRuleLevels,whoWins,lineStatement,statementNodes,statementText,factsNode,inheritedNow,sameLead,besideLine,repeatedLines,ruleSettingFacts,placedLines,lockedLine,lockedRule,startLine,type Statement,type Placed,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,setsSafety,tickGates,unitText,appliesWord,numberLabel,measureText,periodText,countingEndText,displayLineNote,scopeWords,slotOf,measureWords,choiceWords} from './rule_catalogue.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
 import {issueGlyph,levelCounts} from './issue_marker.js';
@@ -36,6 +36,8 @@ import {chooseRule} from './rule_start.js';
 import {glanceIcon,glanceLine,glanceNodes,glanceOf,glanceSays,plainLine,type GlanceLine} from './rule_glance.js';
 import {askMatcher,markMatches,type Asked} from './ask_words.js';
 
+// Made when used: the catalogue and this list import each other, so its words are not there while this file loads.
+const words=()=>({ruleMark,statementText,scopeWords,daysText,validText,slotOf,measureWords,choiceWords});
 type Mode=NonNullable<RulesViewSettings['mode']>;
 /** `order`: the columns after Rule / who, as moved (Move left / right). `filters` + `conditions`: the shared Filter's
  *  tree (table_view.ts conditionFilter); `then_sort`: sort keys after `sort`. */
@@ -601,7 +603,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  is switched off, is only counted. */
   const glances=(x:Shown):GlanceLine[]=>{const rule=ruleView(x.e).settings,all=ruleSettingFacts(ctx,x.e,rule,names);
     // A setting for every line that no number says makes each of them more than a number too.
-    return placed(x).map(p=>{const st=sayOf(x.e,p.line);return glanceLine(x.e,p.line,all.length?{...st,facts:[...st.facts,...all]}:st,lineStatement(ctx,x.e,plainLine(p.line),names),names,rule);});};
+    return placed(x).map(p=>{const st=sayOf(x.e,p.line);return glanceLine(words(),x.e,p.line,all.length?{...st,facts:[...st.facts,...all]}:st,lineStatement(ctx,x.e,plainLine(p.line),names),names,rule);});};
   const holdsToday=(e:Entry)=>(l:RuleLine)=>effective(l)==='active'&&!reachesNoOne(e,l)&&!Object.values(l.numbers||{}).every(n=>n.level==='off');
   const conflictsOf=(e:Entry)=>captured||!e.rule?.id?[]:(byQuestion?.conflicts||[]).filter(c=>c.rule_ids.includes(String(e.rule!.id)));
   function ruleItem(x:Shown,rows:Shown[]):HTMLElement{
@@ -618,7 +620,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       on?'':ruleMark(badge('Off','neutral','rt-off'),'off'),
       summaries.get(e.id)?.unexplained?unexplainedLine(TERMS.ruleUnexplainedShort):'');
     // The limit and its groups are one button: the row opens where it is read. Its name is the sentences.
-    const nodes=ls.length?glanceNodes(g,n,asked):[el('span',{class:'rg-main muted'},'No lines yet'),el('span',{class:'rg-chips'})];
+    const nodes=ls.length?glanceNodes(words(),g,n,asked):[el('span',{class:'rg-main muted'},'No lines yet'),el('span',{class:'rg-chips'})];
     const count=el('span',{class:'rg-count'+(asked&&n!==ls.length?' is-part':'')},n===ls.length?plural(n,'line'):`${n} of ${ls.length}`);
     const toggle=!ls.length?el('div',{class:'rg-say'},...nodes,count):el('button',{type:'button',class:'rg-say rt-toggle','data-key':'toggle:'+e.id,'aria-expanded':String(openNow),'aria-controls':region,
       'aria-label':`${e.name} lines: ${said}`},...nodes,count);

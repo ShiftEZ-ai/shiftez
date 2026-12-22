@@ -3,6 +3,7 @@ search, one way to record leave, the auto-schedule review counts its cards, plai
 and dark; the employee views on a phone."""
 import re
 from datetime import date, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -25,6 +26,16 @@ from .test_browser import choose_radio, close_popover, view_settings, DRAFT_CHIP
 pytestmark = pytest.mark.browser
 DESKTOP = [({'width': 1440, 'height': 1000}, 'light'), ({'width': 1024, 'height': 900}, 'dark')]
 PHONE = {'width': 390, 'height': 844}
+
+
+def schedule_read(url):
+    """The Schedule's own read of the days it shows. Staff Home reads the one day of the next duty (who you are with) from
+    the same address, and that answer can still land after Home is left."""
+    parts = urlsplit(url)
+    if parts.path != '/api/schedule/sessions':
+        return False
+    query = parse_qs(parts.query)
+    return date.fromisoformat(query['end'][0]) - date.fromisoformat(query['start'][0]) > timedelta(days=1)
 
 
 def themed(browser, origin, role, viewport, theme):
@@ -650,7 +661,7 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
             current = next(s for s in h.get('staff', '/api/publications/'+new_pub)['snapshot']['shifts']
                            if s['start'] == issued[first]['start'])
 
-        with page.expect_response(lambda r: '/api/schedule/sessions?' in r.url and r.ok) as fresh:
+        with page.expect_response(lambda r: schedule_read(r.url) and r.ok) as fresh:
             navigate(page, 'schedule/week/2026-10-05?edit=none')
         week = fresh.value.json()
         assert week['current_input_revision'] > old['input_revision']
@@ -769,7 +780,7 @@ def test_staff_approval_words_follow_current_decision_after_reclassification(bro
         changed = h.command('coordinator', 'availability.update', {'kind': 'external_commitment',
             'reason': 'Record the current commitment'}, original['id'], original['revision'])['record']
         assert changed['id'] == original['id'] and changed['request_id'] == original['request_id']
-        with page.expect_response(lambda r: '/api/schedule/sessions?' in r.url and r.ok) as fresh:
+        with page.expect_response(lambda r: schedule_read(r.url) and r.ok) as fresh:
             navigate(page, 'schedule/week/2026-10-05')
         duty = next(s for s in fresh.value.json()['shifts'] if s['id'] == edited)
         assert [c['availability_id'] for c in duty['double_booking_conflicts']] == [original['id']]

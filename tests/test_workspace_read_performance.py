@@ -1440,7 +1440,7 @@ def test_concurrent_stale_reads_do_not_wait_on_a_refresh_lock(pg, monkeypatch):
     assert 1 <= len(calls) <= 4 and all(value == values[0] for value in values)
     with transaction(h.app.state.engine) as db:
         row = db.scalar(select(m.WorkspaceReadProjection).where(
-            m.WorkspaceReadProjection.workspace_id == w['id'], m.WorkspaceReadProjection.kind == 'summary_check'))
+            m.WorkspaceReadProjection.workspace_id == w['id'], m.WorkspaceReadProjection.kind == 'summary_check_v2'))
         assert row.value['validation']['fingerprint'] == values[0]['fingerprint']
 
 

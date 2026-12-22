@@ -18,9 +18,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && format('ci-push-{0}', github.ref_name)) || format('ci-{0}-{1}', github.event_name, github.run_id) }}
-  # A main or release/* run always finishes; while it does, only the newest waiting push to that branch is kept.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && format('ci-push-{0}', github.ref_name)) || (github.event_name == 'workflow_dispatch' && format('ci-dispatch-{0}-{1}', github.ref_name, inputs.quality || 'none')) || format('ci-{0}-{1}', github.event_name, github.run_id) }}
+  # A started push or requested run on main or release/* always finishes; while it does, only the newest waiting run in
+  # its group is kept. On any other branch, a new requested run cancels the older one with the same quality choice.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref_name != 'main' && !startsWith(github.ref_name, 'release/')) }}
 
 env:
   PYTHON_VERSION: '3.13'

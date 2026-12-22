@@ -14,7 +14,7 @@ import pytest
 from apps.api.main import create_app
 
 from . import conftest
-from .route_screens import STATES, VIEWPORTS, Studio, screens, write_records
+from .route_screens import STATES, VIEWPORTS, Studio, screens, sign_in_all, write_records
 from .route_seed import add_accounts, populate, repeatable, stop_clock
 from .test_browser import browser, live_server  # noqa: F401 -- fixtures
 
@@ -60,7 +60,8 @@ def test_capture(kind, h, browser, request, tmp_path):  # noqa: F811
     shard = os.environ.get("ROUTE_SCREENS_SHARD") or "1/1"
     states = [state for state in STATES if (state == "empty") == (kind == "empty")]
     with department(h, kind, tmp_path) as records:
-        studio = Studio(browser, request.getfixturevalue("live_server"), out)
+        origin = request.getfixturevalue("live_server")
+        studio = Studio(browser, origin, out, sign_in_all(browser, origin))
         found = wanted(listed(studio, records), os.environ.get("ROUTE_SCREENS_ONLY", ""))
         captured = [record for screen in taken(found, shard)
                     for viewport in VIEWPORTS for record in studio.capture(screen, viewport, states)]

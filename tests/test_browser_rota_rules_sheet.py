@@ -138,19 +138,23 @@ def test_a_check_that_lands_under_an_open_menu_is_drawn_once(browser, live_serve
             checks.pop().continue_()
         assert checked.value.ok
         checked.value.finished()
-        page.evaluate('mark => { document.title = mark; }', MARK)
+        # The status alone cannot say a redraw ended: a check that lands under an open menu changes it in place at once.
+        page.evaluate('mark => { document.title = mark; window.__grid = document.querySelector("#schedule-view"); }', MARK)
         density = panel.get_by_role('radiogroup', name='Density')
         other = density.get_by_role('radio', checked=False).first.inner_text().strip()
         choice = density.get_by_role('radio', name=other, exact=True)
         choice.click()
         expect(choice).to_have_attribute('aria-checked', 'true')
         page.wait_for_function('mark => document.title !== mark', arg=MARK)  # the person's own redraw began
+        page.wait_for_function('() => { const g = document.querySelector("#schedule-view"); return g && g !== window.__grid; }')  # and is on screen
         expect(checking).to_have_count(0)  # it drew the checked rota, the menu still open
+        expect(page.locator('.app-footer').get_by_text('awaiting results')).to_have_count(0)
         expect(panel).to_be_visible()
-        page.evaluate('mark => { document.title = mark; }', MARK)
+        page.evaluate('mark => { document.title = mark; window.__grid = document.querySelector("#schedule-view"); }', MARK)
         close_popover(page)
         page.clock.run_for(5_000)  # well past the page's wait for someone mid-task (1.5 s)
         assert page.evaluate('() => document.title') == MARK, 'the landed check redrew the page a second time'
+        assert page.evaluate('() => document.querySelector("#schedule-view") === window.__grid'), 'the grid was replaced again'
     finally:
         for route in checks:
             route.continue_()

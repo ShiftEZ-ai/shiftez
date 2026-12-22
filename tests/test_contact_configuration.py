@@ -597,7 +597,7 @@ def test_contact_type_bulk_create_and_undo_use_the_existing_writer(pg):
     assert not next(t for t in pg.get('admin', '/api/contact-types')['contact_types'] if t['id'] == typ['id'])['active']
 
 
-def test_explicit_removal_hides_typed_contacts_without_rewriting_them(pg):
+def test_explicit_removal_empties_typed_contacts_and_keeps_their_history(pg):
     person = pg.configure('people', {'display_name': 'Synthetic inactive contact', 'active': False})['record']
     typ = contact_type(pg, visibility={'mode': 'everyone'})
     saved = set_value(pg, typ, '5550184', person['id'])['record']
@@ -606,4 +606,6 @@ def test_explicit_removal_hides_typed_contacts_without_rewriting_them(pg):
     directory = pg.get('admin', '/api/directory')
     assert '5550184' not in json.dumps(directory)
     with transaction(pg.app.state.engine) as db:
-        assert record(db.get(m.PersonContact, saved['id'])) == saved
+        assert record(db.get(m.PersonContact, saved['id'])) == {**saved, 'value': '', 'revision': saved['revision'] + 1}
+        version = db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.object_id == saved['id'])).one()
+        assert version.snapshot['value'] == '5550184'

@@ -52,21 +52,30 @@ Deploys and rollbacks run in the private deploy repository, which times them. Ai
 
 When a target is missed, `ci-gate` names the slowest job or straggler shard, and `Save test history` names that shard's slowest test. Re-runs report no total time, because it would include the wait between attempts.
 
-### Speed and Scale Tests
+### Quality Lane: Speed, Scale, Load, Browsers, Screens and Random Data
 
-Tests marked `cpu_budget` or `wall_benchmark` measure time, so no pull request or `main` push runs them. They have their own lane in `ci.yml` (`scripts/ci_quality.py`): eight standard runners, one test at a time on each, never retried, balanced by recorded duration.
+Tests marked `cpu_budget` or `wall_benchmark` measure time, so no pull request or `main` push runs them. They have their own lane in `ci.yml` (`scripts/ci_quality.py`): eight standard runners, one test at a time on each, never retried, balanced by recorded duration. The lane's other jobs start when these eight shards have finished, so it never uses more than eight runners.
 
-- **Daily:** every such test except the 480-person department, with the nightly CI run.
-- **Weekly:** all of them, in the first nightly run that starts on or after Sunday (UTC). GitHub can start a nightly run many hours late or drop it, so the script reads the week from the date and the recorded runs, never from the hour. A test is weekly when its name matches `WEEKLY_ONLY` in the script.
+- **Daily:** every such test except the 480-person department, and the daily jobs below, with the nightly CI run.
+- **Weekly:** everything, in the first nightly run that starts on or after Sunday (UTC). GitHub can start a nightly run many hours late or drop it, so the script reads the week from the date and the recorded runs, never from the hour. A test is weekly when its name matches `WEEKLY_ONLY` in the script.
 - **On request:** `gh workflow run ci.yml -f quality=daily` (or `weekly`). This also runs the full suite.
 
-The **Speed and scale report** job summary lists failed, slower and missing tests and every recorded value. "Slower" means over 1.5 times the median of up to ten recent runs of the same lane. It is a note, not a failure, because hosted runners differ. The history is the `quality-history` artifact, kept for 90 days; the next run on the same branch reads the newest one.
+| Job | Lane | What it runs | What fails it |
+|---|---|---|---|
+| Core journeys | daily | `tests/cross_browser_smoke.py` in WebKit (phone, tablet) and Firefox (desktop) | A failed journey, a page or console error, a failed request |
+| Every screen | daily | `scripts/route_screens.py against` the commit of the last run that passed, however old. The first run of all compares with `main` of 24 hours before | A fault that the earlier commit does not have, a screen that could not be captured. A changed picture never does |
+| Load test | weekly | `scripts/performance_load_self.py`: `ramp` (a normal day with 200 staff, then the breaking point of saves and the saturation of reads) and `soak` (the normal day for 45 minutes) | On the normal day: wrong or lost data, any 5xx, an unexpected refusal. The other two parts only report timeouts. Times and growth are only reported |
+| Random rotas | weekly | The `tests/test_generated_*.py` files with `ROTA_HYPOTHESIS_PROFILE=thorough` and a fresh seed | Any failure. The report shows the case and the line that replays it |
 
-A failed test, a missing result or lost history opens one alert issue. Later runs update that issue, and the next green run closes it. A daily run never clears a failure of a weekly-only test.
+All data is synthetic. The **Every screen** report never holds pictures, only words and numbers. A failed **Core journeys** job uploads its failure pictures and traces, which are kept for 7 days. A failed load test uploads the server log for 7 days, shortened to warnings, errors and slow requests. The run checks that this log holds no password or session. A test in `tests/test_ci_quality.py` limits every artifact that can hold pictures to 7 days.
+
+The **Speed and scale report** job summary lists failed, slower and missing tests and every recorded value. "Slower or higher" means over 1.5 times the median of up to ten recent runs of the same lane. It covers durations, the p95 of each endpoint under load, and the peaks of memory and database connections. It is a note, not a failure, because hosted runners differ. The history is the `quality-history` artifact, kept for 30 days, the most this repository allows; the next run on the same branch reads the newest one that a scheduled or requested `ci.yml` run left. Each run copies the earlier runs forward.
+
+A failed test, a missing result or lost history opens one alert issue. Later runs update that issue, and the next green run closes it. A daily run never clears a failure of a weekly-only test or job.
 
 The lane neither starts nor blocks a release. It runs only on `schedule` and `workflow_dispatch`, while the `release` and `red-main-guard` jobs run only on a push to `main` and do not wait for it. Nightly and requested runs never share a concurrency group with a push, so they never hold up a `main` push run. Requested runs are grouped by branch and `quality`: a new one cancels the older one on a feature branch, but on `main` and `release/*` a started run always finishes and only the newest waiting one is kept. A failed lane job is marked red, but the CI run is not.
 
-Add a job to the lane by giving it `needs: quality-plan`, uploading its results as `quality-records-<name>` in the same JSON lines, and listing it in the needs of `quality-report`.
+Add a job to the lane by giving it `needs: [quality-plan, quality]` and a line in `JOBS`, uploading its results as `quality-records-<name>` in the same JSON lines, and listing it in the needs of `quality-report`. A pytest run writes those lines with `-p scripts.ci_quality` and `QUALITY_JOB` set.
 
 ## Releases & Continuous Deployment
 
@@ -276,13 +285,21 @@ The recommended floors leave margin for allocator overhead, longer search budget
 
 `python -m scripts.performance_load_self --profile smoke` starts its own API, worker and PostgreSQL database, seeds synthetic data, runs the load, checks the stored records against every acknowledged write, and removes the instance. It takes no address and refuses every target except the loopback port it opened. Build the web client first, and set `ROTA_ALLOW_TEST_ROLES=yes`, `ROTA_ALLOW_DISPOSABLE_TEST_DB=yes` and a loopback `TEST_POSTGRES_URL`.
 
-| Profile | Load | Duration after seeding |
+| Profile | Load | Duration after seeding and sign-in |
 |---|---|---|
-| `smoke` | 12 staff, 3 planners editing one rota | 30 seconds, plus the end of the auto-schedule run |
-| `ramp` | 25 to 200 staff, 6 planners editing one rota | 7.5 minutes |
-| `soak` | 60 staff, 4 planners editing one rota; reports growth in memory, connections and queues | 45 minutes |
+| `smoke` | a small, fast version of the three parts below, run by ordinary CI. It proves correctness: it fails like the normal day, except that a save which runs out of time is only reported | about a minute, plus the end of the auto-schedule runs |
+| `ramp` | the normal day, then the breaking point, then saturation | 10, 8 and 8 minutes |
+| `soak` | the normal day; reports growth in memory, connections and queues | 45 minutes |
 
-The run writes `<profile>.json`, `<profile>.md` and `server.log` to `--out` (default `reports/load-self`). Wrong or lost data, data of another organisation, any 5xx and any unexpected refusal fail it. Times and growth are reported only. The solver uses one worker unless `ROTA_SOLVER_WORKERS` is set. `scripts/performance_load_200.py` remains the only harness for a deployed target.
+- **Normal day** decides pass or fail. 200 staff are signed in and open about 3 pages a second in all, and about 7 a second in one busy spell of 3 minutes. Four planners each save every 20 to 40 seconds. There are about 4 swap steps a minute, a rota check now and then, and an auto-schedule run.
+- **Breaking point** only reports. The staff read at the ordinary pace, while 1, 2, 4 and then 6 planners save to one rota without pause. It gives the save rate at which the first save timed out.
+- **Saturation** only reports. The planners save as on the normal day, while the staff open 3, 6, 12 and then 25 pages a second. It shows where the p95 of Home passes 2 seconds, where the first 503 comes, and the most that was served.
+
+Lost, duplicated or foreign data fails the run in every part. The numbers are assumptions, not measurements. They are in `NormalDay`, `BreakingPoint` and `Saturation` at the top of the script, with a reason for each.
+
+The report also shows where the time of a save goes, read from the server's own log.
+
+The run writes `<profile>.json` and `<profile>.md` to `--out` (default `reports/load-self`). A failed run also leaves a shortened `failed/server.log` there. On the normal day, wrong or lost data, data of another organisation, any 5xx and any unexpected refusal fail it. Times and growth are reported only. The solver uses one worker unless `ROTA_SOLVER_WORKERS` is set. `scripts/performance_load_200.py` remains the only harness for a deployed target.
 
 ## Data Safety & Backups
 

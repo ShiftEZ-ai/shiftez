@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -1271,7 +1272,38 @@ def test_ci_calls_the_release_only_for_a_verified_push_to_main():
     assert job["permissions"] == needed
     # Only jobs that never run for a pull request may write.
     writers = {name for name, other in ci["jobs"].items() if "write" in other.get("permissions", {}).values()}
-    assert writers == {"release", "red-main-guard"}
+    assert writers == {"release", "red-main-guard", "quality-report"}
+    assert "github.event_name != 'pull_request'" in ci["jobs"]["quality-report"]["if"]
+    assert ci["jobs"]["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
+
+
+def test_private_deploy_target_and_token_are_read_only_from_secrets():
+    text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    jobs = _workflow("release.yml")["jobs"]
+    private = {"PRIVATE_DEPLOY_REPO", "PRIVATE_DEPLOY_DISPATCH_TOKEN"}
+    for name in private:
+        assert not re.search(rf"vars\s*(\.\s*{name}\b|\[\s*'{name}')", text), name
+        assert text.count(f"secrets.{name}") == 1, name
+    read = {name: value for step in jobs["dispatch-deploy"]["steps"] for name, value in step["env"].items() if name in private}
+    assert read == {name: f"${{{{ secrets.{name} }}}}" for name in private}
+    # GitHub rejects the workflow when an `if:` reads secrets.
+    assert not [item for job in jobs.values() for item in (job, *job["steps"]) if "secrets." in item.get("if", "")]
+
+
+def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions():
+    assert sorted(path.name for path in (ROOT / ".github/workflows").iterdir()) == [
+        "ci.yml", "dependency-review.yml", "release.yml"]
+    for name in ("ci.yml", "dependency-review.yml", "release.yml"):
+        workflow = _workflow(name)
+        assert workflow["permissions"] == {"contents": "read"}, name
+        for job_name, job in workflow["jobs"].items():
+            if job.get("uses") == "./.github/workflows/release.yml":
+                continue
+            assert job["runs-on"] == "ubuntu-24.04", job_name
+            for step in job["steps"]:
+                assert "${{" not in step.get("run", ""), (job_name, step.get("name"))
+                if "uses" in step:
+                    assert re.fullmatch(r"(actions|docker)/[\w./-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
 
 
 @pytest.mark.parametrize(
@@ -1391,38 +1423,30 @@ def test_the_history_job_names_the_slowest_test_of_a_straggler(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "ago,dev,staging,attempt,expected",
+    "ago,attempt,expected",
     [
-        (100, "30", "40", "1", ("| <= 480s | within target |", "| 30s | <= 120s | within target |", "| 40s | <= 120s |")),
-        (900, "30", "500", "1", ("**over target**: deploy-staging took 500s", "| 500s | <= 120s | **over target**: deploy-staging |")),
-        (900, "", "", "1", ("**over target**: build and job start-up took 9", "| n/a | <= 120s | not measured |")),
-        (900, "0089", "0500", "1", ("deploy-staging took 500s", "| 0089s | <= 120s | within target |")),  # Decimal, not octal
-        (900, "30", "40", "2", ("| Release | n/a | <= 480s | not measured |",)),
+        (100, "1", "s | <= 480s | within target |"),
+        (900, "1", "s | <= 480s | **over target** |"),
+        (900, "2", "| n/a | <= 480s | not measured |"),
+        (None, "1", "| n/a | <= 480s | not measured |"),
     ],
 )
-def test_the_release_reports_its_speed_budgets(tmp_path: Path, ago, dev, staging, attempt, expected):
+def test_the_release_reports_its_speed_budget(tmp_path: Path, ago, attempt, expected):
     job, summary = _workflow("release.yml")["jobs"]["record-lkgr"], tmp_path / "summary.md"
-    step = next(step for step in job["steps"] if step.get("name") == "Report release speed budgets")
+    step = next(step for step in job["steps"] if step.get("name") == "Report release speed budget")
     assert step["continue-on-error"] is True
-    result = _run_step(job, step["name"], tmp_path, STARTED_AT=str(_real_seconds() - ago),
-                       DEV_SECONDS=dev, STAGING_SECONDS=staging, GITHUB_RUN_ATTEMPT=attempt, GITHUB_STEP_SUMMARY=str(summary))
+    result = _run_step(job, step["name"], tmp_path, STARTED_AT="" if ago is None else str(_real_seconds() - ago),
+                       GITHUB_RUN_ATTEMPT=attempt, GITHUB_STEP_SUMMARY=str(summary))
     assert result.returncode == 0, result.stderr
-    text = summary.read_text(encoding="utf-8")
-    assert all(part in text for part in expected), text
+    assert expected in summary.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("dispatched", ["true", "false"])
 @pytest.mark.parametrize(
-    "run_id,superseded,code,reason",
-    [
-        ("9001", "false", 0, "green_main_new_image"),
-        ("9001", "true", 0, "prior_lkgr_not_ancestor"),
-        ("", "false", 1, None),
-        ("9001x", "false", 1, None),
-        ("1" * 21, "false", 1, None),
-        ("9001\n1", "false", 1, None),
-    ],
+    "run_id,code",
+    [("9001", 0), ("", 1), ("9001x", 1), ("1" * 21, 1), ("9001\n1", 1)],
 )
-def test_record_lkgr_needs_a_run_id_and_ignores_a_superseded_release(tmp_path: Path, run_id, superseded, code, reason):
+def test_record_lkgr_needs_a_run_id_and_records_whether_a_deploy_was_requested(tmp_path: Path, run_id, code, dispatched):
     repo, sha = _init_synthetic_repo(tmp_path)
     (repo / "scripts").mkdir()
     (repo / "scripts/ci_lkgr_revert.py").write_bytes((ROOT / "scripts/ci_lkgr_revert.py").read_bytes())
@@ -1433,20 +1457,24 @@ def test_record_lkgr_needs_a_run_id_and_ignores_a_superseded_release(tmp_path: P
         CI_CONCLUSION="success", HEAD_BRANCH="main", COMMIT_SHA=sha, GITHUB_SHA=sha, WORKFLOW_RUN_ID=run_id, MODE="build",
         DEPLOYABLE_CHANGED="true", LKGR_PRIOR_VALID="false", PRIOR_SHA="", PRIOR_LKGR_JSON="",
         BUILT_IMAGE_REF=f"ghcr.io/shiftez-ai/shiftez-public@{digest}", BUILT_DIGEST=digest, REUSED_IMAGE_REF="",
-        REUSED_DIGEST="", DEV_DEPLOYED="false", STAGING_DEPLOYED="false", SUPERSEDED=superseded)
+        REUSED_DIGEST="", DISPATCHED=dispatched)
     assert result.returncode == code, result.stderr
     if code:
         assert "Invalid WORKFLOW_RUN_ID" in result.stderr
         assert not output.exists()
         return
     outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
-    assert outputs["reason"] == reason
-    assert outputs["advanced"] == str(superseded == "false").lower()
-    assert (repo / "lkgr-state.json").exists() == (superseded == "false")
+    assert outputs["reason"] == "green_main_new_image"
+    assert outputs["advanced"] == "true"
+    assert outputs["dispatched"] == dispatched
+    metadata = json.loads((repo / "lkgr-metadata.json").read_text(encoding="utf-8"))
+    assert metadata["dispatched"] is (dispatched == "true")
+    # The public record has no claim about a live environment.
+    assert not [key for key in metadata if key.endswith("_deployed")]
 
 
 def test_delivery_guide_covers_the_release_call_and_budgets():
     delivery = (ROOT / "DELIVERY.md").read_text(encoding="utf-8")
-    for required in ("workflow_call", "out-of-order", "`1800`", "Speed & Skew Budgets", "1.35x", "playwright install"):
+    for required in ("workflow_call", "repository_dispatch", "`1800`", "Speed & Skew Budgets", "1.35x", "playwright install"):
         assert required in delivery, required
     assert "workflow_run.head_sha" not in delivery

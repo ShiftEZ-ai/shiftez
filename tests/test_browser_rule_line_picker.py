@@ -156,7 +156,7 @@ def test_new_line_picker_disambiguates_same_named_people_and_kinds(browser, live
         expect(page.locator('.picker').get_by_role('option').first).to_have_text('Everyone')
         page.get_by_role('combobox', name='Search New line').fill('Staff Shared Code (test)')
         page.locator('.picker .picker-row', has_text='SC1 · Usual assignee').click()
-        expect(panel.get_by_role('heading', level=2)).to_contain_text('Everyone at Staff Shared Code (test)')
+        expect(panel.get_by_role('heading', level=2)).to_contain_text('Everyone with usual assignee Staff Shared Code (test)')
         panel.get_by_label('Maximum', exact=True).fill('4')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()

@@ -555,11 +555,11 @@ export function legend(label='Legend'){
     /** Forget every entry (a view that redraws part of itself in place). */
     clear(){items.clear();paint();},
     /** Views that redraw, page, group, append, search or collapse on their own (a table, the Fix list): the key follows
-     *  what they show now, rebuilt from their stamped nodes after each change, including one hidden or shown in place
+     *  what they show now, rebuilt from their stamped nodes after each change, including one hidden, shown or opened in place
      *  (`shown`: which count; by default none inside [hidden]). Returns the key's root. */
     follow(views:readonly Element[],shown=(n:Element)=>!n.closest('[hidden]')){
       const sync=()=>{items.clear();for(const v of views)for(const n of v.querySelectorAll('[data-lg]'))if(shown(n))for(const a of stamps.get(n)||[])add(...a);paint();};
-      const o=new MutationObserver(sync);for(const v of views)o.observe(v,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});sync();return root;},
+      const o=new MutationObserver(sync);for(const v of views)o.observe(v,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','open']});sync();return root;},
     /** A short tag (TL, OT…) for a chip, entered in the key as it is drawn (null when configured off). */
     tag(k:MarkKey){
       const m=effectiveLegendMarks.get(k),n=markTag(k),sw=markTag(k);

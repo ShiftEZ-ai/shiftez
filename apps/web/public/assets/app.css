@@ -1891,21 +1891,22 @@ tr.dt-linked>td{background:var(--accent-soft)}
    Keep the page selector weak enough for shared selection-bar spacing to override its bottom padding. */
 @media screen{
   .page.page-contained:has(.page-sk){overflow:hidden;scrollbar-gutter:auto;padding-bottom:var(--space-4)}
-  .page.page-contained:where(:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):has(.rt,>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll)){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;max-width:none;padding-bottom:var(--space-4)}
+  .page.page-contained:where(:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):has(.rt,>div>div>.rp-lines>[data-table=rule-line-db]>.dt-body>.table-scroll)){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;max-width:none;padding-bottom:var(--space-4)}
   /* A background redraw keeps the list on screen one wrapper deeper (app.ts renderPage): it keeps the same height, so
      its restored native position is not clamped to the top. */
   .page-contained :is(div:has(>.rt),div:has(>div>.rt),.rt,.rt-body),.page-contained>div:has(>div>div>.rt),
-  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div:has(>div>[data-table=rule-line-db]>.dt-body>.table-scroll),
-  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll){display:flex;flex-direction:column;flex:1;min-height:0}
+  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div:has(>div>.rp-lines>[data-table=rule-line-db]>.dt-body>.table-scroll),
+  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div:has(>.rp-lines>[data-table=rule-line-db]>.dt-body>.table-scroll){display:flex;flex-direction:column;flex:1;min-height:0}
   .page-contained .rt>.dt-toolbar{flex:none}
   .rt>.dt-toolbar>.dt-tool:is([data-toolbar-slot=group],[data-toolbar-slot=sort]):not(.on) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   /* Rules restores native coordinates after redraw; browser anchoring must not adjust them again. */
   .page-contained .rt-body>.rt-scroll{min-height:0;max-height:none;overflow-anchor:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
   /* Shrink a long line table around its summary, checks and actions; short lists keep their natural height.
      Pages with waiting proposals, notices or draft sections keep page scrolling for their full content. Cards, grids and embedded tables keep their host layout. */
-  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll),
-  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body:has(>.table-scroll){display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
-  #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
+  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>.rp-lines:has(>[data-table=rule-line-db]>.dt-body>.table-scroll),
+  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>.rp-lines>[data-table=rule-line-db]:has(>.dt-body>.table-scroll),
+  .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>.rp-lines>[data-table=rule-line-db]>.dt-body:has(>.table-scroll){display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
+  #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>.rp-lines>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
   .page.page-contained:where(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):where(:has(.rt,[data-table=rule-line-db])){padding-bottom:calc(var(--space-10) + var(--toast-clearance,var(--space-0)))}
 }
 /* A dialog's own scroll never chains to the page behind it; a sheet too short to scroll does not move it either. */
@@ -5126,7 +5127,11 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rc-lp-num-apply .checkbox{margin:0}
 /* Beside a labelled number, Applies lines up with the input row (it has no label above it). */
 .rc-lp-num.field~.rc-lp-num-apply{padding-top:var(--space-6)}.rc-lp-num.field~.rc-lp-num-apply .checkbox{min-height:38px}
-.rc-lp-num-box:has(.rc-strength){flex-direction:column;align-items:stretch}
+.rc-lp-num-box:has(.rc-strength,.rc-level){flex-direction:column;align-items:stretch}
+.rc-lp-num-box>.rc-level{align-self:flex-start}
+/* No filter rows yet: their button starts where the words above it do. */
+.rc-line-panel .cond-root>.cond-level>.cond-list:empty+.cond-actions{padding-left:0}
+.rc-lp-num-box>.rc-level.is-idle{visibility:hidden}
 .rc-strength{flex:none;align-self:flex-start;display:inline-flex;align-items:center;max-width:100%;height:24px;padding:0 var(--space-2);border-radius:var(--r-full);font:600 var(--text-xs)/1 var(--font,inherit);white-space:nowrap;cursor:pointer;
   border:1px solid var(--line-2);background:transparent;color:var(--muted)}
 .rc-strength[data-level=mandatory]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
@@ -7080,6 +7085,8 @@ button[aria-busy=true]:disabled{cursor:progress}
 .dt-resize{width:var(--target-min)}
 /* Reserve the grip inside the allocated column. Block flex keeps even right-aligned numeric headings clear. */
 [data-table=rule-line-db] .dt-table th:has(>.dt-resize):has(>.dt-sort){min-width:var(--space-16)}
+/* With room, the narrowest columns hold their longest heading word beside the resize handle. */
+@media(min-width:1400px){[data-table=rule-line-db] .dt-table th:is([data-col=reach],[data-col=check],[data-col=n_apply]):has(>.dt-resize):has(>.dt-sort){min-width:92px}}
 [data-table=rule-line-db] .dt-table th:has(>.dt-resize)>.dt-sort{display:flex;width:calc(100% - var(--target-min))}
 /* The first day can have both controls. Keep the action in the heading flow outside the resize target. */
 .wk-day:has(>.dt-resize):has(>.wk-more){padding-right:var(--target-min)}

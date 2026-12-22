@@ -169,8 +169,7 @@ def test_one_team_lead_across_concurrent_duties_saves_reloads_and_edits(browser,
         expect(panel.locator('.rc-lp-settings')).to_contain_text('Across these concurrent duties together')
         for label in ('Minimum', 'Maximum'):
             panel.get_by_label(label, exact=True).fill('1')
-        expect(panel.locator('.rc-says-text')).to_contain_text('exactly 1 team lead across these duties together')
-        expect(panel.get_by_role('status')).to_contain_text('1 team lead across these duties together from everyone')
+        expect(panel.get_by_role('status')).to_contain_text(f'{clinic}: exactly 1 team lead across these duties together')
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
         rule = propose_and_approve(page, h, 'team_leads', 'One lead covers both UCC duties')

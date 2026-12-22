@@ -591,9 +591,9 @@ def markdown(report):
              f"requests in {report['load_seconds']} s ({report['requests_per_second']}/s). Times are reported, not judged.", ""]
     if report["failures"]:
         lines += ["**Failures**", "", *(f"- {name} (x{count})" for name, count in report["failures"].items()), ""]
-    lines += ["| Endpoint | Requests | p50 ms | p95 ms | p99 ms | Errors | Req/s |", "|---|--:|--:|--:|--:|--:|--:|"]
+    lines += ["| Endpoint | Requests | p50 ms | p95 ms | p99 ms | Errors | Expected refusals | Req/s |", "|---|--:|--:|--:|--:|--:|--:|--:|"]
     lines += [f"| {name} | {row['requests']} | {row['p50_ms']:.0f} | {row['p95_ms']:.0f} | {row['p99_ms']:.0f} | "
-              f"{row['error_rate']:.1%} | {row['requests_per_second']} |" for name, row in report["endpoints"].items()]
+              f"{row['error_rate']:.1%} | {row['expected_refusals']} | {row['requests_per_second']} |" for name, row in report["endpoints"].items()]
     lines += ["", "| Server | Peak | Growth in steady load |", "|---|--:|---|"]
     for name, row in report["server"].items():
         steady = row.get("steady")

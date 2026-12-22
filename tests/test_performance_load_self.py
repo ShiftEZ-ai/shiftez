@@ -136,7 +136,7 @@ def test_the_report_names_each_endpoint_and_server_peak():
     assert report["server"]["api_memory_mb"]["peak"] == 345.0
     assert report["server"]["api_memory_mb"]["steady"]["growing"] and not report["server"]["worker_memory_mb"]["steady"]["growing"]
     table = load.markdown(report)
-    assert "| home: /api/home | 10 | 55 | 96 | 99 | 0.0% | 1.0 |" in table
+    assert "| home: /api/home | 10 | 55 | 96 | 99 | 0.0% | 0 | 1.0 |" in table
     assert "| api memory mb | 345 | 222.5 to 322.5 (GROWING) |" in table
     json.dumps(report)
 

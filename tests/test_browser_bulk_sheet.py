@@ -2029,8 +2029,13 @@ def test_an_empty_calendar_type_offers_paste_that_only_adds_rows(browser, live_s
         context.close()
 
 
-def open_leave_file(browser, server):
-    """Paste from Excel on Leave & availability, in Add rows, with its file field."""
+def open_leave_file(browser, server, h):
+    """Paste from Excel on Leave & availability, in Add rows, with its file field. Staff 03 has leave already, so the
+    type has a sheet."""
+    kind = h.get('admin', '/api/catalogues')['leave_types'][0]
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][2], 'kind': 'recorded_leave',
+              'leave_type_id': kind['id'], 'start': '2027-03-03T00:00:00+02:00', 'end': '2027-03-04T00:00:00+02:00',
+              'private_reason': 'Synthetic setup'})
     context, page = sign_in(browser, server, 'coordinator', route=ROUTE)
     try:
         main, _ = open_sheet(page, 'Leave & availability')
@@ -2045,7 +2050,7 @@ def open_leave_file(browser, server):
         data = data if isinstance(data, bytes) else '\n'.join(['Staff number,Leave type,From,Until', *data]).encode()
         dialog.get_by_label('Choose a file').and_(page.locator('input[type="file"]')).set_input_files(
             {'name': 'Leave.csv', 'mimeType': 'text/csv', 'buffer': data})
-    return context, page, dialog, choose
+    return context, page, dialog, kind['name'], choose
 
 
 def test_lines_not_found_are_copied_or_said_to_be_blocked(browser, live_server, h):
@@ -2077,9 +2082,8 @@ def test_lines_not_found_are_copied_or_said_to_be_blocked(browser, live_server, 
 def test_a_leave_file_too_large_is_refused_and_a_long_one_shows_its_rows_in_parts(browser, live_server, h):
     from packages.contracts.schemas import BULK_LIMITS, SCORE_CHECK_LIMITS
     staff_numbers(h)
-    kind = h.get('admin', '/api/catalogues')['leave_types'][0]['name']
     limit, part = SCORE_CHECK_LIMITS['file_bytes'], BULK_LIMITS['sample_rows']
-    context, page, dialog, choose = open_leave_file(browser, live_server)
+    context, page, dialog, kind, choose = open_leave_file(browser, live_server, h)
     sent = []
     page.on('request', lambda r: sent.append(r.url) if '/api/bulk/leave-file' in r.url else None)
     try:
@@ -2100,7 +2104,7 @@ def test_a_leave_file_too_large_is_refused_and_a_long_one_shows_its_rows_in_part
         dialog.get_by_role('button', name='Review 1 new row', exact=True).click()
         page.get_by_role('button', name=re.compile(r'^Apply ready rows \(1\)')).click()
         expect(page.get_by_text('Rows added: 1')).to_be_visible()
-        saved, = active_leave(h, h.seed['people'])
+        saved, = active_leave(h, h.seed['people'][:2])
         assert (saved['person_id'], saved['start'][:10], saved['end'][:10]) == (h.seed['people'][0], '2027-03-31', '2027-04-02')
     finally:
         context.close()
@@ -2113,13 +2117,12 @@ def test_leave_on_a_day_whose_midnight_a_clock_change_skips_is_refused_until_the
     staff_numbers(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Africa/Cairo'
-    kind = h.get('admin', '/api/catalogues')['leave_types'][0]['name']
-    context, page, dialog, choose = open_leave_file(browser, live_server)
+    context, page, dialog, kind, choose = open_leave_file(browser, live_server, h)
     try:
         choose([f'10423,{kind},30/04/2027,01/05/2027'])
         expect(dialog.get_by_role('status').filter(has_text='local wall time')).to_be_visible()
         expect(dialog.get_by_role('button', name='Review 0 new rows', exact=True)).to_be_disabled()
-        assert not active_leave(h, h.seed['people'])
+        assert not active_leave(h, h.seed['people'][:2])
         choose([f'10423,{kind},01/05/2027,01/05/2027'])
         expect(dialog.get_by_role('button', name='Review 1 new row', exact=True)).to_be_enabled()
         expect(dialog.get_by_text('local wall time')).to_have_count(0)

@@ -24,9 +24,10 @@ def test_a_give_away_is_accepted_and_confirmed_in_requests(browser, live_server,
     context, page = sign_in(browser, live_server, 'staff_two', viewport)
     try:
         navigate(page, 'requests')
-        expect(row(page, 'Swap')).to_contain_text('given away')
-        expect(row(page, 'Swap').get_by_role('button', name=re.compile(r'^Offer a duty in return\b'))).to_have_count(0)
-        row(page, 'Swap').get_by_role('button', name=re.compile(r'^Accept duty:')).click()
+        main = page.get_by_role('main')
+        expect(main).to_contain_text('given away')
+        expect(main.get_by_role('button', name=re.compile(r'^Offer a duty in return\b'))).to_have_count(0)
+        main.get_by_role('button', name=re.compile(r'^Accept duty:')).click()
         dialog = page.get_by_role('dialog', name='Accept duty')
         expect(dialog).to_contain_text('give nothing in return')
         no_horizontal_scroll(page)
@@ -39,7 +40,7 @@ def test_a_give_away_is_accepted_and_confirmed_in_requests(browser, live_server,
     context, page = sign_in(browser, live_server, 'staff', viewport)
     try:
         navigate(page, 'requests')
-        row(page, 'Swap').get_by_role('button', name=re.compile(r'^Confirm swap:')).click()
+        page.get_by_role('main').get_by_role('button', name=re.compile(r'^Confirm swap:')).click()
         dialog = page.get_by_role('dialog', name='Confirm swap')
         expect(dialog).to_contain_text('you receive no duty in return')
         dialog.get_by_label('Reason', exact=True).fill('Thank you')

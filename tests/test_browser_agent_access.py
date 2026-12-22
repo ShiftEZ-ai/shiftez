@@ -473,7 +473,7 @@ def test_access_revoked_in_one_tab_stays_revoked_when_the_other_allows_a_new_req
     profile, request, callbacks = two_consent_tabs
     person = find_person(agent_ready, 0)
     profile.goto(f"{live_server}/#people?open={person['id']}&tab=access", wait_until="domcontentloaded")
-    revoke = profile.get_by_role("button", name=re.compile(rf"^Revoke {re.escape(CLIENT_NAME)} for "))
+    revoke = profile.get_by_role("button", name=re.compile(rf"Revoke {re.escape(CLIENT_NAME)} for "))
     revoke.click()
     revoke.click()  # the same button confirms
     expect(profile.get_by_text(f"{CLIENT_NAME} no longer has access.")).to_be_visible()

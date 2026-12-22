@@ -264,7 +264,7 @@ def test_a_run_whose_worker_died_restarts_as_the_same_job_and_a_lost_one_runs_ag
         for attempt in (2, 3):
             lose_the_worker(h, job['id'])
             page.reload()
-            expect(page.get_by_role('contentinfo')).to_contain_text(f'attempt {attempt}')
+            panel_says(page, panel, 'Worker not responding', f'Restarted · attempt {attempt}')
         assert [(j['id'], j['attempts']) for j in generation_jobs(h, w)] == [(job['id'], 3)]
         assert worker_main.claim_pending(h.app.state.engine, kinds=('generation',)) is None
         page.reload()

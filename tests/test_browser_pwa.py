@@ -734,37 +734,37 @@ def test_admin_sets_the_department_policy_with_a_reason_history_and_undo(browser
         context.close()
 
 
-def test_admin_turns_an_events_email_off_and_on_with_reload_and_undo(browser, h, live_server):
+def test_admin_turns_an_events_email_on_with_reload_and_undo(browser, h, live_server):
     department_email(h)
-    stored = lambda: {k: v['email'] for k, v in h.get('admin', '/api/me/push')['policy']['events'].items()}
-    before = stored()
-    assert before['publication'] == before['swap'] == 'on', before
+    # An event nobody chose for ('inherit') sends no email (pwa.channel_allowed).
+    sends = lambda: {k for k, v in h.get('admin', '/api/me/push')['policy']['events'].items() if v['email'] == 'on'}
+    assert not sends()
     context, page = sign_in(browser, live_server, 'admin')
     try:
         open_config(page, 'Notifications')
         published = page.get_by_role('switch', name='Email for Rota published', exact=True)
         swap = page.get_by_role('switch', name='Email for Swap or give-away', exact=True)
-        expect(published).to_be_checked()
-        published.uncheck()
+        expect(published).not_to_be_checked()
+        published.check()
         page.get_by_role('button', name='Save…', exact=True).click()
         dialog = page.get_by_role('dialog', name='Save notifications')
-        expect(dialog.get_by_role('listitem')).to_have_text(['Rota published · Email: On → Off'])  # nothing else changes
-        dialog.get_by_label('Reason').fill('The rota is announced at the morning meeting')
+        expect(dialog.get_by_role('listitem')).to_have_text(['Rota published · Email: Off → On'])  # nothing else changes
+        dialog.get_by_label('Reason').fill('People asked for the rota by email')
         dialog.get_by_role('button', name='Save', exact=True).click()
         expect(page.get_by_text('Notifications saved.')).to_be_visible()
-        assert stored() == {**before, 'publication': 'off'}
+        assert sends() == {'publication'}
 
         page.reload()
         expect_loaded(page, 'configuration')
-        expect(published).not_to_be_checked()
-        expect(swap).to_be_checked()
+        expect(published).to_be_checked()
+        expect(swap).not_to_be_checked()
         page.get_by_role('button', name='Undo last change', exact=True).click()
         dialog = page.get_by_role('dialog', name='Undo the last notifications change')
-        dialog.get_by_label('Reason').fill('People missed the rota')
+        dialog.get_by_label('Reason').fill('One message is enough')
         dialog.get_by_role('button', name='Undo', exact=True).click()
         expect(page.get_by_text('Last notifications change undone.')).to_be_visible()
-        expect(published).to_be_checked()
-        assert stored() == before
+        expect(published).not_to_be_checked()
+        assert not sends()
     finally:
         context.close()
 

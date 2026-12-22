@@ -501,7 +501,7 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
     w, _ = conflicted_with_gap(h)
     identity(h, 'lead', ['programme_lead'])
     private = [*hidden.values(), 'Family medicine congress']
-    decide = re.compile(r'^(Apply|Accept|Fix|Undo|Replace|Remove|Assign|Allow once|Approve|Submit)\b')
+    decide = re.compile(r'^(Apply|Accept|Fix(?! list)|Undo|Replace|Remove|Assign|Allow once|Approve|Submit)\b')
     context, page = sign_in(browser, live_server, 'lead')
     replies = []
     page.on('response', lambda r: replies.append(r) if '/api/' in r.url and '/api/events' not in r.url else None)

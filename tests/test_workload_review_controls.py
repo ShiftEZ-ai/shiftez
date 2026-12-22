@@ -103,7 +103,8 @@ def test_structural_shortfall_stays_silent_at_equality_and_reports_wording_when_
     assert shortfall['message'] == f"{quota['name']} needs 3; known assignments can supply at most 2."
     assert FINDING_MESSAGES['QUOTA_STRUCTURAL_SHORTFALL'] == 'Workload minimum exceeds available work'
     assert any(update['stage'] == 'preparing' and any(
-        item['code'] == 'QUOTA_STRUCTURAL_SHORTFALL' and {'rule_id': quota['id'], 'person_id': pid} in item['samples']
+        item['code'] == 'QUOTA_STRUCTURAL_SHORTFALL' and (quota['id'], pid) in [
+            (sample.get('rule_id'), sample.get('person_id')) for sample in item['samples']]
         for item in update['precheck_issues'])
         for update in short_progress if update.get('precheck_issues')), short_progress
     [precheck] = quota_shortfalls(short)

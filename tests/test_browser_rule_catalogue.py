@@ -540,9 +540,9 @@ def test_read_only_roles_read_the_catalogue_and_staff_do_not(browser, live_serve
         expect(panel).to_have_count(0)
         expect(page).to_have_url(re.compile(r'#rules/duties_per_week$'))
         expect(opener).to_have_count(0)  # the list's ↗ action navigated to this rule-detail page
-        # Focus returns to the open line: its card on a phone (cards are focusable), else the page.
+        # Focus returns to the open line: its card's own button on a phone, else the page.
         line_id = detail_url.rsplit('/', 1)[1]
-        expect(page.locator(f'article.dt-card[data-line="{line_id}"]') if width == 390 else page.locator('#main')).to_be_focused()
+        expect(page.locator(f'article.dt-card[data-line="{line_id}"] > .dt-card-open') if width == 390 else page.locator('#main')).to_be_focused()
         expect(page.get_by_role('dialog', name='Discard changes?', exact=True)).to_have_count(0)
     finally:
         context.close()
@@ -578,7 +578,7 @@ def test_linked_line_closed_before_mount_keeps_focus_ownership(browser, live_ser
         route.fulfill(response=response)
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()
-        card = page.locator(f'article.dt-card[data-line="{line_id}"]')
+        card = page.locator(f'article.dt-card[data-line="{line_id}"] > .dt-card-open')
         expect(card).to_have_count(0)
         close = panel.get_by_role('button', name='Close panel', exact=True)
         close.focus()

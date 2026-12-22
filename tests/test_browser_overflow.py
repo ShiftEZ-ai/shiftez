@@ -41,7 +41,8 @@ ROLES = ('admin', 'coordinator', 'approver')
 ALLOW = {
     '.chip-x': 'its hit area is widened by an invisible ::before (WCAG 2.5.8 target size), not drawn',
     '.rl-tick': 'a 2px tick on the rule range bar with its number centred over it',
-    **dict.fromkeys(('button.health-pill', 'button.rp', '.dt-chip', '.iss-chip', 'button.iss-mark'),
+    **dict.fromkeys(('button.health-pill', 'button.rp', '.dt-chip', '.iss-chip', 'button.iss-mark',
+                     '.dt-card button.pill-more'),
                     'on a phone its 44 px target is a centred invisible ::after (app.css › Touch targets), not drawn'),
     '.app-footer :is(button,a[href])': 'on a phone its 44 px target is a centred invisible ::after (the footer stays one line)',
     '.sd-bar.runs-on': 'a short Day bar: its words run on into the free time after it, never over the next bar '

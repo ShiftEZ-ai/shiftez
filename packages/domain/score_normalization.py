@@ -72,7 +72,7 @@ def rule_opportunities(data):
             return len(points) > 2 and any(policy_applies(data, scoped, pid, s, lo, hi) and member(lo, hi)
                                           for lo, hi in zip(points, points[1:]))
 
-        if kind in SESSION_KINDS:
+        if kind in SESSION_KINDS or kind == 'spread_evenly':
             scoped = {**policy, 'definition': {**policy['definition'], 'scope': session_scope(policy['definition']['scope'])}}
             subjects = [s['id'] for s in shifts if matches(scoped, None, s)]
         else:

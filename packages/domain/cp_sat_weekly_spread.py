@@ -107,12 +107,19 @@ def _load(model, terms):
     return load, maximum
 
 
-def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start, end, check, *, allowance=None):
-    """Equal active opportunity signatures require the configured weekly load gap."""
+def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start, end, check, *, allowance=None,
+                      advisory=False):
+    """Equal active opportunity signatures require the configured weekly load gap.
+
+    When ``advisory=True``, compile soft breach indicator variables matching
+    ``validation.weekly_spread_findings`` instead of adding hard constraints,
+    and return a single breach boolean variable (or ``None`` if no breach is possible).
+    """
     packed, fixed_group, peer_sets = _signatures(model, opportunities, check)
     gap = spread_gap(policy)
     sessions = sorted(sessions)
     totals = {}
+    breaches = []
 
     def load(pid):
         if pid not in totals:
@@ -132,6 +139,17 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
             maximum = max(upper for _, upper in terms)
             if maximum <= gap:
                 continue
+            if advisory:
+                exprs = [total for total, _ in terms]
+                max_load = model.new_int_var(0, maximum, 'advisory_weekly_spread_max')
+                min_load = model.new_int_var(0, maximum, 'advisory_weekly_spread_min')
+                model.add_max_equality(max_load, exprs)
+                model.add_min_equality(min_load, exprs)
+                breach = model.new_bool_var('advisory_weekly_spread_breach')
+                model.add(max_load - min_load > gap).only_enforce_if(breach)
+                model.add(max_load - min_load <= gap).only_enforce_if(breach.Not())
+                breaches.append(breach)
+                continue
             floor = model.new_int_var(0, maximum, 'weekly_spread_floor')
             name = policy_name(policy, data=data, person_ids=peers, session_ids=sessions, start=start, end=end)
             for total, _ in terms:
@@ -140,7 +158,15 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
                     model.add(total - floor <= gap + allowance(maximum)).with_name(name)
                 else:
                     model.add_linear_constraint(total - floor, 0, gap).with_name(name)
-        return
+        if not advisory:
+            return None
+        if not breaches:
+            return None
+        if len(breaches) == 1:
+            return breaches[0]
+        combined = model.new_bool_var('advisory_weekly_spread_bucket_breach')
+        model.add_max_equality(combined, breaches)
+        return combined
 
     # ponytail: about S²/2 equalities per policy-week bucket; fine to S ≈ 300; sort signatures if a bucket exceeds it.
     for left, right in _pairs(list(packed), peer_sets):
@@ -163,6 +189,28 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
             model.add(a == b).only_enforce_if(equal)
             model.add(a != b).only_enforce_if(equal.Not())
             equalities.append(equal)
+        if advisory:
+            if isinstance(difference, int):
+                over = 1  # Already known abs(difference) > gap.
+            else:
+                over_pos = model.new_bool_var('advisory_weekly_over_pos')
+                model.add(difference > gap).only_enforce_if(over_pos)
+                model.add(difference <= gap).only_enforce_if(over_pos.Not())
+                over_neg = model.new_bool_var('advisory_weekly_over_neg')
+                model.add(-difference > gap).only_enforce_if(over_neg)
+                model.add(-difference <= gap).only_enforce_if(over_neg.Not())
+                over = model.new_bool_var('advisory_weekly_over')
+                model.add_max_equality(over, [over_pos, over_neg])
+            terms = [*equalities, *([] if isinstance(over, int) else [over])]
+            if not terms:
+                breaches.append(1)
+            elif len(terms) == 1:
+                breaches.append(terms[0])
+            else:
+                pair_breach = model.new_bool_var('advisory_weekly_pair_breach')
+                model.add_min_equality(pair_breach, terms)
+                breaches.append(pair_breach)
+            continue
         if allowance is not None:
             model.add(difference <= gap + allowance(lhs_max)).only_enforce_if(equalities)
             model.add(-difference <= gap + allowance(rhs_max)).only_enforce_if(equalities)
@@ -174,3 +222,12 @@ def add_weekly_spread(model, data, policy, sessions, opportunities, loads, start
             band.only_enforce_if(equalities)
         band.with_name(policy_name(
             policy, data=data, person_ids=[left, right], session_ids=sessions, start=start, end=end))
+    if not advisory or not breaches:
+        return None
+    if any(isinstance(b, int) and b == 1 for b in breaches):
+        return 1
+    if len(breaches) == 1:
+        return breaches[0]
+    combined = model.new_bool_var('advisory_weekly_spread_bucket_breach')
+    model.add_max_equality(combined, breaches)
+    return combined

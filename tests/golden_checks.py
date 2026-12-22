@@ -1232,6 +1232,46 @@ def check_staffing_combinations(data, ids, spec):
             'bindings': {'combinations': len(order)}}
 
 
+@register_check
+def check_supervision_continuity(data, ids, spec):
+    expected = spec['expect']
+    pair = expected['same_supervisor_pair']
+    w1, w2 = ids['week1'], ids['week2']
+    trainee = ids['trainee']
+    rid = ids['continuity']
+
+    def supervisor_for(draft, sid):
+        row = next(p for p in shift(draft, sid)['participants'] if p['person_id'] == trainee)
+        return row.get('supervisor_person_id')
+
+    without_continuity = disabled(data, rid)
+    for seed in expected['seed_robustness']['seeds']:
+        split = feasible(without_continuity, solve(without_continuity, seed))
+        assert supervisor_for(split, w1) == ids[pair['week1']]
+        assert supervisor_for(split, w2) == ids[pair['split_week2']]
+        broken = {**data, 'shifts': split['shifts']}
+        [hit] = [row for row in finding_observations(evaluate(broken))
+                 if row.get('rule_id') == rid and row['severity'] == 'error']
+        assert hit['code'] == expected['validator'] and hit['person_id'] == trainee
+
+        solved = feasible(data, solve(data, seed))
+        assert supervisor_for(solved, w1) == ids[pair['week1']]
+        assert supervisor_for(solved, w2) == ids[pair['week2']]
+        assert not any(row.get('rule_id') == rid for row in finding_observations(evaluate(solved)))
+
+    # Disqualifying supervisor 01 from supervisor_conditions causes the same pairing to fail continuity.
+    demoted = copy.deepcopy(solved)
+    demoted.pop('_person_rows', None)
+    for row in demoted['memberships']:
+        if row['person_id'] == ids[pair['week1']]:
+            row['category_id'] = ids[expected['supervisor_filter']['disqualified_rank']]
+    [filtered_hit] = [row for row in finding_observations(evaluate(demoted))
+                      if row.get('rule_id') == rid and row['severity'] == 'error']
+    assert filtered_hit['code'] == expected['validator'] and filtered_hit['person_id'] == trainee
+    return {'assertions': {'same_supervisor_pair', 'supervisor_filter', 'validator', 'seed_robustness'},
+            'bindings': {'continuity': 1}}
+
+
 def check_scenario(data, ids, spec):
     checks = scenario_checks()
     name = spec.get('check')

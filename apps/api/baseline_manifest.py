@@ -4,6 +4,7 @@ The aggregate ``WorkspaceBaseline.canonical_payload`` remains authoritative for
 planning. This module captures and exposes the additive evidence/index tables,
 and remains safe for older baselines that do not have a manifest row yet.
 """
+from copy import deepcopy
 import hashlib
 import json
 
@@ -11,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import object_session
 
 from apps.api import models as m
-from apps.api.snapshots import SNAPSHOT_INPUT_BASELINE, snapshot_hash
+from apps.api.snapshots import SNAPSHOT_INPUT_BASELINE
 
 
 def _rows(value):
@@ -54,6 +55,12 @@ def _row_revision(row):
         return max(1, int(value))
     except (TypeError, ValueError):
         return 1
+
+
+def _evidence_hash(evidence):
+    """The digest of a manifest's rows, whatever their order. It leaves out the baseline, so a copy keeps it."""
+    ordered = sorted(evidence, key=lambda item: (item["source"], item["entity_kind"], item["entity_id"]))
+    return hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
 def capture_manifest(db, baseline, payload, included_sources):
@@ -106,18 +113,44 @@ def capture_manifest(db, baseline, payload, included_sources):
     sources = Counter(item["source"] for item in evidence)
     counts = {mode: modes.get(mode, 0) for mode in ("captured", "captured_safety", "live", "safety_overlay", "derived")}
     counts["by_source"] = dict(sorted(sources.items()))
-    manifest_hash = hashlib.sha256(
-        json.dumps(evidence, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
     manifest = m.WorkspaceBaselineManifest(
         department_id=baseline.department_id, workspace_id=baseline.workspace_id,
         baseline_id=baseline.id, schema_version=1, dependency_count=len(evidence),
-        source_counts=counts, manifest_hash=manifest_hash, completeness="complete")
+        source_counts=counts, manifest_hash=_evidence_hash(evidence), completeness="complete")
     db.add(manifest)
     db.flush()
     db.add_all([m.WorkspaceBaselineDependency(department_id=baseline.department_id,
         manifest_id=manifest.id, **item) for item in evidence])
     db.flush()
     return manifest
+
+
+def _evidence(db, manifest):
+    """The manifest's rows as they were hashed."""
+    row = m.WorkspaceBaselineDependency
+    fields = (row.source, row.entity_kind, row.entity_id, row.entity_revision, row.row_hash, row.mode, row.field_scope,
+              row.history_id)
+    return [dict(found) for found in db.execute(select(*fields).where(row.manifest_id == manifest.id)).mappings()]
+
+
+def copy_manifest(db, source, copy):
+    """Give ``copy``, a restored copy of the baseline ``source``, the same evidence as rows of its own.
+
+    A baseline from before manifests existed has none, and neither does its copy."""
+    earlier = db.scalar(select(m.WorkspaceBaselineManifest).where(m.WorkspaceBaselineManifest.baseline_id == source.id))
+    if earlier is None:
+        return None
+    manifest = m.WorkspaceBaselineManifest(
+        department_id=copy.department_id, workspace_id=copy.workspace_id, baseline_id=copy.id,
+        schema_version=earlier.schema_version, dependency_count=earlier.dependency_count,
+        source_counts=deepcopy(earlier.source_counts), manifest_hash=earlier.manifest_hash, completeness=earlier.completeness)
+    db.add(manifest)
+    db.flush()
+    db.add_all([m.WorkspaceBaselineDependency(department_id=copy.department_id, manifest_id=manifest.id, **item)
+                for item in _evidence(db, earlier)])
+    db.flush()
+    return manifest
+
 
 def _dependency(row):
     return {
@@ -138,18 +171,8 @@ def manifest_is_intact(db, manifest):
     """Recompute the immutable manifest digest from its child rows."""
     if manifest is None:
         return False
-    rows = db.scalars(select(m.WorkspaceBaselineDependency)
-                      .where(m.WorkspaceBaselineDependency.manifest_id == manifest.id)
-                      .order_by(m.WorkspaceBaselineDependency.source,
-                                m.WorkspaceBaselineDependency.entity_kind,
-                                m.WorkspaceBaselineDependency.entity_id,
-                                m.WorkspaceBaselineDependency.row_hash)).all()
-    evidence = [{"source": row.source, "entity_kind": row.entity_kind, "entity_id": row.entity_id,
-                 "entity_revision": row.entity_revision, "row_hash": row.row_hash, "mode": row.mode,
-                 "field_scope": row.field_scope, "history_id": row.history_id}
-                for row in rows]
-    return (manifest.dependency_count == len(evidence)
-            and snapshot_hash({"baseline_id": manifest.baseline_id, "dependencies": evidence}) == manifest.manifest_hash)
+    evidence = _evidence(db, manifest)
+    return manifest.dependency_count == len(evidence) and _evidence_hash(evidence) == manifest.manifest_hash
 
 
 def _counts(manifest, db):

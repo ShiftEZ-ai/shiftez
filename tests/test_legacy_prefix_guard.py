@@ -5,8 +5,13 @@ from pathlib import Path
 import re
 import subprocess
 
+import pytest
+
 from scripts.system_command import LEGACY_PREFIX
 
+
+# It reads every tracked file, so any pull request can break it.
+pytestmark = pytest.mark.invariant
 
 ROOT = Path(__file__).resolve().parents[1]
 HISTORICAL_MIGRATION = "migrations/versions/0109_fair_share_dials.py"

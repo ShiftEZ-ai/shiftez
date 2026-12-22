@@ -142,6 +142,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "ai.providers": ("operator",),
     "audit.read": ("operator", "auditor"),
     "system.operations": ("operator", "auditor"),
+    "system.auth_summary": ("operator",),
+    "agent_calls.read": ("admin", "auditor", "operator"),
     "job.cancel": ("coordinator", "operator"),
     **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft'), ('admin', 'coordinator')),
     # Bulk item authority shares this map with the command bus, receipts and generated registry.
@@ -670,6 +672,21 @@ class SystemStatusFiles(Schema):
     alerts: list[str]
 
 
+class AuthLoginDayBucket(Schema):
+    date: str
+    total: int
+    outcomes: dict[str, int]
+
+
+class AuthLoginSummary(Schema):
+    observed_at: datetime
+    last_24h_total: int
+    last_24h_outcomes: dict[str, int]
+    last_7d_total: int
+    last_7d_outcomes: dict[str, int]
+    daily: list[AuthLoginDayBucket]
+
+
 class WorkerSlotUsage(Schema):
     department_interactive_in_use: int
     department_long_solve_in_use: int
@@ -996,6 +1013,10 @@ class PersonFairnessGoal(Schema):
     period: str
     strength: str
     distribution: Literal['people', 'share', 'period_spread', 'pair_limit'] = 'people'
+    share_bound: Literal['target', 'maximum'] = Field(
+        default='target', exclude_if=lambda value: value == 'target')
+    severity: Literal['advisory', 'mandatory'] = Field(
+        default='advisory', exclude_if=lambda value: value == 'advisory')
     distribution_period: Literal['week', 'rota'] = 'week'
     weight: float = 1
     balance_between_people: bool = True
@@ -8006,6 +8027,27 @@ class AgentGrantRow(Schema):
 class AgentGrantList(Schema):
     enabled: bool
     grants: list[AgentGrantRow]
+
+
+class AgentCallRow(Schema):
+    id: ID
+    created_at: datetime
+    grant_id: ID
+    client_id: str
+    client_name: str
+    client_host: str | None
+    tool: str
+    outcome: str
+    correlation_id: str
+    identity_display_name: str | None
+
+
+class AgentCallList(Schema):
+    calls: list[AgentCallRow]
+    offset: int
+    limit: int
+    total: int
+    has_more: bool
 
 
 class PasswordSet(Schema):

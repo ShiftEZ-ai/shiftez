@@ -1,4 +1,5 @@
 """Bounded collection lists for 163 people, 768 sessions and department history."""
+from collections import OrderedDict
 from datetime import date, timedelta
 import hashlib
 import json
@@ -119,7 +120,7 @@ def collection_scale_measurement(request, scale_harness):
         evaluated.append(len(shifts))
         return filter_shifts(shifts, *args, **kwargs)
     with pytest.MonkeyPatch.context() as cache_patch:
-        cache_patch.setattr(schedule_view, '_summaries', {})
+        cache_patch.setattr(schedule_view, '_summaries', OrderedDict())
         cache_patch.setattr(schedule_view, '_filter_shifts', counted)
         def read_filtered_schedule():
             # Measure tree evaluation, rather than the already-computed day-summary cache.

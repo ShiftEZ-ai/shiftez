@@ -12,7 +12,7 @@ import yaml
 
 from scripts import ci_select_tests, ci_test_history
 from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
-from scripts.ci_shard_tests import matrix, percentile_75, plan_shards
+from scripts.ci_shard_tests import durations, matrix, plan_shards
 
 ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
@@ -24,7 +24,11 @@ ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_dat
 FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
 ROTA_SAFETY = "tests/test_generated_rota_safety.py"
 GENERATED = {ROTA_SAFETY, "tests/test_generated_undo.py", "tests/test_generated_condition_parity.py"}
-HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}
+FIXED_BREACH = "tests/test_fixed_breach_feasibility.py"
+HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
+# New routes, commands and Undo entries that no sweep covers yet.
+API_DECLARATIONS = {"tests/test_api_declaration_guards.py", "tests/test_bulk_command_permissions.py"}
+UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
 # These check every test file, so a pull request that changes only tests can break them.
 TEST_TREE = {f"tests/test_{name}.py" for name in (
     "timing_guard", "cpu_budget", "clock_guard", "route_handlers", "route_json", "wait_triggers")}
@@ -78,7 +82,8 @@ def history(sources=None, seconds=1, files=()):
 def test_invariant_guards_are_found_by_marker(repository):
     guards = {path: found for path in repository.tests if (found := invariant_guards(repository.text[path])) is not None}
     assert {path for path, found in guards.items() if not found} == ALWAYS
-    assert {path for path, found in guards.items() if found} == HEAVY | TEST_TREE | WEB_TREE | {SMOKE}
+    assert {path for path, found in guards.items() if found} == (
+        HEAVY | TEST_TREE | WEB_TREE | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS})
     for found in filter(None, guards.values()):
         for prefix in found:
             assert any(ROOT.glob(prefix.rstrip("/") + "*")), f"{prefix} guards nothing"
@@ -105,8 +110,8 @@ def test_an_unreadable_guard_list_always_runs_in_full(source, expected):
     ("apps/api/auth.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
     ("apps/api/services/test_classification.py", {ISOLATION, DATA_SAFETY}),
     ("apps/api/services/access.py", {ISOLATION, FEATURE_FLAGS}),
-    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY}),
-    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS}),
+    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY, FIXED_BREACH}),
+    ("packages/contracts/schemas.py", SOLVER | GENERATED | {FEATURE_FLAGS, FIXED_BREACH}),
     ("packages/contracts/tenancy.py", HEAVY),
     ("tests/conftest.py", HEAVY),
     ("requirements/test.lock", HEAVY),
@@ -137,6 +142,21 @@ def test_tree_wide_guards_and_the_browser_smoke_run_for_what_they_check(reposito
     assert chosen.get(SMOKE) in ("full", None)
 
 
+@pytest.mark.parametrize("changed,escalated", [
+    ("apps/api/routes.py", API_DECLARATIONS),
+    ("packages/contracts/schemas.py", API_DECLARATIONS),
+    ("apps/web/src/api.ts", {UNDO_DECLARATIONS}),
+    ("tests/undo_cases.py", {UNDO_DECLARATIONS}),
+    ("README.md", set()),
+])
+def test_declaration_guards_run_for_what_they_list_and_their_sweeps_never_as_guards(repository, seed, changed, escalated):
+    chosen = select([changed], repository, seed, budget=0)
+    assert {path for path in API_DECLARATIONS | {UNDO_DECLARATIONS} if chosen[path] == "full"} == escalated
+    # Minutes long, so they are chosen by closeness and never required.
+    for sweep in ("api_get_role_privacy_sweep", "api_command_sweep_settings", "undo_registry"):
+        assert invariant_guards(repository.text[f"tests/test_{sweep}.py"]) is None
+
+
 def test_every_guard_that_scans_the_test_tree_is_an_invariant(repository):
     scan = re.compile(r"""(?:Path\(__file__\)\.parent|\(ROOT / ['"]tests['"]\)|Path\(['"]tests['"]\)|\btests)\.r?glob\(""")
     scanners = {path for path in repository.tests if scan.search(repository.text[path])}
@@ -155,10 +175,8 @@ def test_indirect_callers_are_selected_within_the_budget(repository, seed, chang
     chosen = select([changed], repository, seed, BUDGET, edited=repository.text[changed])
     assert chosen[caller] == "full"
     # A test without a record costs what the selection takes it for, or every new test file would move the sum.
-    typical = {kind: percentile_75([record["seconds"] for path, record in seed["files"].items()
-                                    if ci_select_tests.is_browser(path) == kind]) for kind in (False, True)}
-    cost = lambda path: seed["files"].get(path, {}).get("seconds", typical[ci_select_tests.is_browser(path)])
-    spent = sum(seed["files"].get(path, {}).get("unit", 0) if depth == "unit" else cost(path) for path, depth in chosen.items())
+    cost = durations(seed)
+    spent = sum(cost(path, depth) for path, depth in chosen.items())
     assert spent < 1.1 * BUDGET
     assert 0 < sum(map(cost, browser_tests(chosen))) <= 1.1 * BUDGET * ci_select_tests.BROWSER_FLOOR
 
@@ -179,6 +197,23 @@ def test_closest_tests_come_first_and_unrelated_ones_never(small):
     known = history(files=small.tests)
     assert select(changed, small, known, budget=10) == {**guards, "tests/test_direct.py": "full", "tests/test_far.py": "full"}
     assert select(changed, small, known, budget=3) == {**guards, "tests/test_direct.py": "full"}
+
+
+@pytest.mark.parametrize("record,unit", [(None, 10), ({"seconds": 8}, 8), ({"seconds": 10, "unit": 0}, 0)])
+def test_a_guards_unit_layer_without_a_time_costs_what_the_plan_packs(small, record, unit):
+    """test_heavy runs its unit layer here. Until main has timed that layer, it counts in full."""
+    parts = [f"tests/test_part_{number}.py" for number in range(20)]
+    add(small, dict.fromkeys(parts, "import apps.api.app"))
+    known = history(files=small.tests, seconds=10)
+    known["files"].update((path, {"seconds": 1, "unit": 0}) for path in ("tests/test_guard.py", *parts[:3]))
+    del known["files"]["tests/test_heavy.py"]
+    if record:
+        known["files"]["tests/test_heavy.py"] = record
+    chosen = select(["apps/api/app.py"], small, known, budget=20)
+    assert chosen["tests/test_heavy.py"] == "unit" and durations(known)("tests/test_heavy.py", "unit") == unit
+    planned = plan_shards(chosen, known, lambda path: (False, False), max_workers=1, target=1000, cores=1)
+    assert planned_work(planned["tests"]) == sum(durations(known)(path, depth) for path, depth in chosen.items())
+    assert planned_work(planned["tests"]) <= 20
 
 
 def test_required_tests_never_starve_the_changed_codes_own_and_closest_tests(small):
@@ -500,7 +535,8 @@ def planned(repository, seed):
     def run(tmp_path, changed, checkout=repository, root=ROOT, **variables):
         seen, plan = {}, tmp_path / "plan.json"
         with pytest.MonkeyPatch.context() as patch:
-            for name in ("CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR", "CI_ORG_CONCURRENCY", "GITHUB_OUTPUT", "EVENT_NAME"):
+            for name in ("CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR", "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS",
+                         "CI_ORG_CONCURRENCY", "CI_PR_BUFFER", "GH_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "EVENT_NAME"):
                 patch.delenv(name, raising=False)
             for name, value in {"CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", **variables}.items():
                 patch.setenv(name, value)
@@ -513,6 +549,13 @@ def planned(repository, seed):
             ci_select_tests.main()
         return seen["budget"] / 240, seen, json.loads(plan.read_text(encoding="utf-8"))
     return run
+
+
+@pytest.fixture
+def recorded(small, tmp_path):
+    """The small checkout with a record of each test, so that planning need not read files only it has."""
+    (tmp_path / "history.json").write_text(json.dumps(history(files=small.tests)), encoding="utf-8")
+    return small
 
 
 def planned_work(shards):
@@ -534,8 +577,8 @@ def busy(small, tmp_path):
     return small
 
 
-@pytest.mark.parametrize("source", ["apps/web/src/planner_week.ts", "apps/web/src/app.ts", "apps/web/public/assets/app.css"])
-def test_a_shared_web_file_gets_the_web_workers_and_the_browser_smoke(planned, tmp_path, source):
+@pytest.mark.parametrize("source", ["apps/web/src/planner_week.ts", "apps/web/src/side_panel.ts", "apps/web/src/schedule_export.ts"])
+def test_a_web_module_gets_the_web_workers_and_the_browser_smoke(planned, tmp_path, source):
     workers, options, plan = planned(tmp_path, [source])
     assert workers == ci_select_tests.WEB_WORKERS == 32 and options["python_budget"] == BUDGET
     assert len(plan["tests"]) + len(plan["browser"]) <= 32
@@ -580,8 +623,8 @@ def test_a_docs_or_ci_change_starts_no_browser(planned, tmp_path, source):
     ("CI_PR_BROWSER_FLOOR", "0.125", 0.125), ("CI_PR_BROWSER_FLOOR", "0", 0), ("CI_PR_BROWSER_FLOOR", "0.5", 0.5),
     ("CI_PR_WEB_MAX_WORKERS", "", 32), ("CI_PR_BROWSER_FLOOR", " ", 1 / 16),
 ])
-def test_repository_variables_size_a_web_change(planned, small, tmp_path, capsys, name, value, expected):
-    workers, options, plan = planned(tmp_path, ["apps/web/src/app.ts"], small, **{name: value})
+def test_repository_variables_size_a_web_change(planned, recorded, tmp_path, capsys, name, value, expected):
+    workers, options, plan = planned(tmp_path, ["apps/web/src/app.ts"], recorded, **{name: value})
     assert (workers if name == "CI_PR_WEB_MAX_WORKERS" else options["browser_floor"]) == expected
     assert "::warning::" not in capsys.readouterr().out
 
@@ -590,10 +633,181 @@ def test_repository_variables_size_a_web_change(planned, small, tmp_path, capsys
     *(("CI_PR_WEB_MAX_WORKERS", value) for value in ("many", "0", "-4", "257", "32.5", "nan")),
     *(("CI_PR_BROWSER_FLOOR", value) for value in ("some", "-0.1", "0.51", "nan", "inf", "1/16")),
 ])
-def test_an_unusable_repository_variable_falls_back_to_its_default(planned, small, tmp_path, capsys, name, value):
-    workers, options, _ = planned(tmp_path, ["apps/web/src/app.ts"], small, **{name: value})
+def test_an_unusable_repository_variable_falls_back_to_its_default(planned, recorded, tmp_path, capsys, name, value):
+    workers, options, _ = planned(tmp_path, ["apps/web/src/app.ts"], recorded, **{name: value})
     assert (workers, options["browser_floor"]) == (32, 1 / 16)
     assert f"::warning::{name} must be a number" in capsys.readouterr().out
+
+
+def web(*names):
+    return [f"apps/web/{name}" for name in names]
+
+
+def files_of(shards):
+    return {(argument.partition("::")[0], depth) for shard in shards for depth in ("full", "unit") for argument in shard[depth]}
+
+
+SHARED = web("public/index.html", "public/assets/app.css", "public/assets/schedule_teams.css", "src/app.ts", "src/startup.ts",
+             "src/loading_clock.ts", "src/dom.ts", "src/generated.ts", "src/api.ts", "src/types.ts")
+LEAVES = web("src/autoschedule_live.ts", "src/rules_pack.ts", "src/published_changes.ts", "src/schedule_export.ts",
+             "src/fix_list.ts")
+
+
+def test_the_reach_of_a_web_file_comes_from_the_pages_and_imports_of_this_checkout(repository, seed):
+    reach = ci_select_tests.web_reach([*SHARED, *LEAVES], repository, seed, ROOT)
+    assert reach.keys() == {*SHARED, *LEAVES}
+    assert all(reach[path] == 1 for path in SHARED[:6])
+    # Far enough from the threshold that one more import does not move these across it.
+    assert all(reach[path] > 0.4 for path in SHARED[6:])
+    assert all(reach[path] < 0.15 for path in LEAVES)
+
+
+def test_every_static_import_of_the_client_is_counted():
+    _, importers = ci_select_tests.web_structure(ROOT)
+    found = {(path.name, name) for path in (ROOT / "apps/web/src").rglob("*.ts")
+             for name in re.findall(r"""\bfrom\s*['"]\./([\w-]+)\.js['"]""", path.read_text(encoding="utf-8"))}
+    assert found and found == {(Path(path).name, Path(target).stem) for target, paths in importers.items() for path in paths}
+
+
+@pytest.fixture
+def client(small, tmp_path):
+    """A client of ten modules: the page runs entry and boot, eight modules import hub, and only one imports leaf."""
+    files = {
+        "public/index.html": """<link rel="stylesheet" href="/assets/main.css"><link rel="icon" href="/assets/icon.png">
+            <link rel="modulepreload" href="/assets/leaf.js"><script src="/assets/boot.js"></script>
+            <script type="module" src="/assets/entry.js"></script>""",
+        "public/assets/main.css": "", "public/assets/print.css": "", "public/assets/icon.png": "", "tsconfig.json": "{}",
+        "src/entry.ts": "import {\n  a,\n} from './hub.js';import type {B} from './leaf.js';\nvoid import('./lazy.js');\n",
+        "src/boot.ts": "import {clock} from './clock.js';\n", "src/clock.ts": "", "src/hub.ts": "import {x} from './part_0.js';",
+        "src/leaf.ts": "", "src/lazy.ts": "// import {no} from './leaf.js'\n",
+        **{f"src/part_{number}.ts": "export {a} from './hub.js';" for number in range(4)},
+    }
+    for name, text in files.items():
+        path = tmp_path / "apps/web" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    add(small, {f"tests/test_browser_{number}.py": "" for number in range(4)})
+    return small, tmp_path
+
+
+def test_reach_is_read_from_pages_direct_importers_and_recorded_use(client):
+    repository, root = client
+    browser = [f"tests/test_browser_{number}.py" for number in range(4)]
+    # The page preloads leaf, so every browser test has a record of it. That says nothing.
+    known = history({"apps/web/src/leaf.ts": browser, "apps/web/tsconfig.json": browser, "apps/web/src/gone.ts": browser,
+                     "apps/web/public/assets/print.css": [browser[0], "tests/test_client.py", "tests/test_browser_gone.py"]})
+    expected = {"public/index.html": 1, "public/assets/main.css": 1, "src/entry.ts": 1, "src/boot.ts": 1, "src/clock.ts": 1,
+                "src/hub.ts": 0.5, "src/part_0.ts": 0.1, "src/leaf.ts": 0.1, "src/lazy.ts": 0,
+                "public/assets/print.css": 0.25, "public/assets/icon.png": 0, "tsconfig.json": 0}
+    changed = [*web(*expected, "src/gone.ts"), "apps/api/service.py"]
+    assert ci_select_tests.web_reach(changed, repository, known, root) == dict(zip(web(*expected), expected.values()))
+    cold = ci_select_tests.web_reach(changed, repository, history(), root)
+    assert cold["apps/web/public/assets/print.css"] == 0 and cold["apps/web/src/hub.ts"] == 0.5
+    # However low the threshold, a file without reach never escalates.
+    assert ci_select_tests.web_blast_radius(web("tsconfig.json", "src/lazy.ts", "src/gone.ts"), repository, known, 0, root) == []
+
+
+@pytest.fixture
+def api_calls(monkeypatch):
+    """Requests to GitHub during the test. Planning survives a failed one, so raising alone would not show it."""
+    calls = []
+
+    def urlopen(request, timeout):
+        calls.append(request.full_url)
+        raise OSError("401")
+
+    monkeypatch.setattr(ci_select_tests, "urlopen", urlopen)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example/synthetic")
+    return calls
+
+
+@pytest.mark.parametrize("source", web("src/app.ts", "src/dom.ts", "src/loading_clock.ts", "public/assets/app.css"))
+def test_a_change_to_the_shared_client_runs_every_browser_test_and_the_same_python_tests(
+        planned, repository, tmp_path, capsys, api_calls, source):
+    summary = tmp_path / "summary.md"
+    _, _, plan = planned(tmp_path, [source], GH_TOKEN="", CI_ORG_CONCURRENCY="180", GITHUB_STEP_SUMMARY=str(summary))
+    output = capsys.readouterr().out
+    assert files_of(plan["browser"]) == {(path, "full") for path in browser_tests(repository.tests)}
+    assert 32 < len(plan["tests"]) + len(plan["browser"]) <= 60
+    blast = plan["web_blast_radius"]
+    assert blast["triggered"] and blast["threshold"] == 0.25 and [file["path"] for file in blast["files"]] == [source]
+    assert (blast["browser_tests"], blast["browser_shards"]) == (len(browser_tests(repository.tests)), len(plan["browser"]))
+    assert blast["note"] in output and blast["note"] in summary.read_text(encoding="utf-8")
+    assert api_calls == [] and "::warning::" not in output
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ci_select_tests, "web_blast_radius", lambda *args: [])
+        _, _, normal = planned(tmp_path, [source])
+    assert files_of(normal["tests"]) == files_of(plan["tests"])
+    assert files_of(normal["browser"]) < files_of(plan["browser"])
+
+
+@pytest.mark.parametrize("source", [*web("src/autoschedule_live.ts", "src/rules_pack.ts", "tsconfig.json", "src/gone.ts"),
+                                    "apps/api/commands.py"])
+def test_a_change_with_little_reach_keeps_the_normal_plan(planned, repository, tmp_path, api_calls, source):
+    summary = tmp_path / "summary.md"
+    _, _, plan = planned(tmp_path, [source], GH_TOKEN="", CI_ORG_CONCURRENCY="180", GITHUB_STEP_SUMMARY=str(summary))
+    assert "web_blast_radius" not in plan and not summary.exists() and api_calls == []
+    assert len(files_of(plan["browser"])) < len(browser_tests(repository.tests))
+    assert len(plan["tests"]) + len(plan["browser"]) <= (32 if source.startswith("apps/web/") else 16)
+
+
+@pytest.mark.parametrize("variables,most", [
+    ({}, 60), ({"CI_ORG_CONCURRENCY": "180"}, 60), ({"CI_ORG_CONCURRENCY": "20"}, 20), ({"CI_ORG_CONCURRENCY": "1"}, 16),
+    ({"CI_PR_FULL_WEB_WORKERS": "80"}, 80), ({"CI_PR_FULL_WEB_WORKERS": "80", "CI_ORG_CONCURRENCY": "70"}, 70),
+    ({"CI_PR_FULL_WEB_WORKERS": "8", "CI_ORG_CONCURRENCY": "180"}, 8),
+])
+def test_an_escalated_plan_fills_its_static_worker_limit(planned, tmp_path, capsys, api_calls, variables, most):
+    _, _, plan = planned(tmp_path, web("src/app.ts"), GH_TOKEN="", EVENT_NAME="pull_request", **variables)
+    assert len(plan["tests"]) + len(plan["browser"]) == most
+    assert api_calls == [] and "::warning::" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("total,busy,most,expected", [
+    ("180", 0, 60, 60), ("180", 900, 60, 60), ("40", 900, 60, 40), ("180", 900, 20, 20),
+    ("180", 100, 120, 80), ("180", 900, 120, 60), ("180", 0, 120, 120), ("1", 0, 60, 16),
+])
+def test_with_a_token_an_escalated_plan_shrinks_to_the_free_runners_but_not_below_a_full_run(
+        monkeypatch, total, busy, most, expected):
+    # The buffer is kept for pull requests, so it never counts against one.
+    for name, value in {"GH_TOKEN": "synthetic", "CI_ORG_CONCURRENCY": total, "CI_PR_BUFFER": "50"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(ci_select_tests, "busy_jobs", lambda: busy)
+    assert ci_select_tests.full_web_worker_limit(most) == expected
+
+
+def test_an_escalated_plan_survives_a_failed_request_and_an_unusable_capacity(monkeypatch, capsys, api_calls):
+    monkeypatch.setenv("GH_TOKEN", "synthetic")
+    monkeypatch.setenv("CI_ORG_CONCURRENCY", "40")
+    assert ci_select_tests.full_web_worker_limit(60) == 40
+    assert api_calls and "::warning::Using 40 workers" in capsys.readouterr().out
+    for value in ("many", "0", "-5", "1.5"):
+        monkeypatch.setenv("CI_ORG_CONCURRENCY", value)
+        assert ci_select_tests.full_web_worker_limit(60) == 60
+        assert "::warning::CI_ORG_CONCURRENCY must be" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name,value,expected", [
+    ("CI_PR_WEB_BLAST_THRESHOLD", "0.5", 0.5), ("CI_PR_WEB_BLAST_THRESHOLD", "1", 1), ("CI_PR_WEB_BLAST_THRESHOLD", " ", 0.25),
+    *(("CI_PR_WEB_BLAST_THRESHOLD", value, None) for value in ("0", "-0.1", "1.01", "nan", "nope")),
+    ("CI_PR_FULL_WEB_WORKERS", "1", 1), ("CI_PR_FULL_WEB_WORKERS", "256", 256), ("CI_PR_FULL_WEB_WORKERS", "", 60),
+    *(("CI_PR_FULL_WEB_WORKERS", value, None) for value in ("0", "-1", "257", "many")),
+])
+def test_blast_radius_variables_are_checked_only_for_a_web_change(
+        planned, recorded, tmp_path, monkeypatch, capsys, name, value, expected):
+    seen = {}
+    radius, limit = ci_select_tests.web_blast_radius, ci_select_tests.full_web_worker_limit
+    monkeypatch.setattr(ci_select_tests, "web_blast_radius",
+                        lambda *args: seen.update(CI_PR_WEB_BLAST_THRESHOLD=args[3]) or radius(*args))
+    monkeypatch.setattr(ci_select_tests, "full_web_worker_limit",
+                        lambda most: seen.update(CI_PR_FULL_WEB_WORKERS=most) or limit(most))
+    planned(tmp_path, web("src/app.ts"), recorded, **{name: value})
+    default = {"CI_PR_WEB_BLAST_THRESHOLD": 0.25, "CI_PR_FULL_WEB_WORKERS": 60}[name]
+    assert seen[name] == (default if expected is None else expected)
+    assert (f"::warning::{name} must be a number" in capsys.readouterr().out) == (expected is None)
+    seen.clear()
+    planned(tmp_path, ["apps/api/service.py"], recorded, **{name: value})
+    assert not seen and "::warning::" not in capsys.readouterr().out
 
 
 def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in_the_plan():
@@ -613,7 +827,8 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
     # A pull request's own code runs in this step, so it gets no token.
     assert step["env"]["GH_TOKEN"] == "${{ github.event_name != 'pull_request' && github.token || '' }}"
     assert step["env"]["CI_ORG_CONCURRENCY"] == "${{ vars.CI_ORG_CONCURRENCY }}"
-    for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR"):
+    for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR",
+                 "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS"):
         assert step["env"][name] == f"${{{{ vars.{name} }}}}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
         "ci.yml", "dependency-review.yml", "release.yml"]

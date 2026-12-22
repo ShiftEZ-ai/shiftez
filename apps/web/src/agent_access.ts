@@ -2,8 +2,8 @@
  *  Connected agents collections for administrators (Configuration › Department › Connected agents)
  *  and individuals (People › person › Access › Connected agents). */
 import {
-  armed, button, dateUnits, el, emptyLine, footerStatus, formatDate, formatTime,
-  note, notify, plural, sectionHead, signedOutCard, unavailableNote,
+  armed, badge, button, dateUnits, el, emptyLine, footerStatus, formatDate, formatTime,
+  iconButton, note, notify, plural, sectionHead, signedOutCard, table, unavailableNote, type Tone,
 } from './dom.js';
 import {documentTitle} from './brand.js';
 import {
@@ -11,9 +11,9 @@ import {
   type ReadOutcome,
 } from './api.js';
 import {skeleton} from './loading.js';
-import {dataTable, type Column} from './table_view.js';
+import {dataTable, renderPager, type Column} from './table_view.js';
 import {personLink} from './person_label.js';
-import type {AgentConsentDetails, AgentConsentResult, AgentGrantList, AgentGrantRow} from './generated.js';
+import type {AgentCallList, AgentCallRow, AgentConsentDetails, AgentConsentResult, AgentGrantList, AgentGrantRow} from './generated.js';
 
 export const CONSENT_HASH = '#agent-consent';
 export const PREAUTH_QUERY = 'agent_authorize';
@@ -345,6 +345,106 @@ function offNotice(linkToDepartment: boolean, navigate?: (route: string) => void
   return banner;
 }
 
+const AGENT_CALLS_PAGE_SIZE = 25;
+
+function agentCallOutcomeTone(outcome: string): Tone {
+  if (outcome === 'OK') return 'ok';
+  if (outcome === 'INVALID_PARAMS' || outcome.includes('RATE_LIMIT')) return 'warn';
+  return 'err';
+}
+
+function agentCallClientCell(row: AgentCallRow): HTMLElement {
+  return el(
+    'span',
+    {class: 'agent-call-client'},
+    el('span', {class: 'agent-name'}, row.client_name),
+    row.client_host ? el('small', {class: 'muted agent-host'}, row.client_host) : null,
+  );
+}
+
+function agentCallReferenceCell(row: AgentCallRow): HTMLElement {
+  const copy = iconButton(
+    `Copy reference ${row.correlation_id}`,
+    'copy',
+    async () => {
+      try {
+        await navigator.clipboard.writeText(row.correlation_id);
+        notify('Reference copied.');
+      } catch {
+        notify('Copying is blocked here. The reference is ' + row.correlation_id, 'info');
+      }
+    },
+    {class: 'bare', 'data-tip': `Copy ${row.correlation_id}`},
+  );
+  return el('span', {class: 'agent-call-ref'}, el('span', {class: 'mono'}, row.correlation_id), copy);
+}
+
+/** Read-only Recent agent calls panel (permitted admins, auditors and operators). */
+export function recentAgentCallsSection(opts: {
+  zone: string;
+  read?: (offset: number, limit: number) => Promise<AgentCallList>;
+}): HTMLElement {
+  const readFn = opts.read ?? ((offset: number, limit: number) =>
+    get<AgentCallList>(`/api/agent-calls?offset=${offset}&limit=${limit}`));
+  const section = el('section', {class: 'panel agent-calls-section'});
+  const body = el('div');
+  const pager = el('div', {class: 'dt-pager'});
+  section.append(sectionHead('Recent agent calls', ''), body);
+  let offset = 0;
+
+  const load = async (): Promise<void> => {
+    body.replaceChildren(skeleton('table', 'Loading recent agent calls…'));
+    pager.replaceChildren();
+    pager.remove();
+    const outcome = await readOutcome(() => readFn(offset, AGENT_CALLS_PAGE_SIZE), r => r.calls.length === 0);
+    if (outcome.status === 'unavailable') {
+      body.replaceChildren(unavailableNote('recent agent calls', outcome.error, {
+        retry: () => void load(),
+        what: 'recent agent calls',
+      }));
+      return;
+    }
+    const data = outcome.data;
+    if (!data.calls.length) {
+      body.replaceChildren(emptyLine('No agent calls recorded.'));
+      return;
+    }
+    body.replaceChildren(table(
+      ['Time', 'Account', 'Agent', 'Tool', 'Outcome', 'Reference'],
+      data.calls.map(call => [
+        formatStamp(call.created_at, opts.zone),
+        call.identity_display_name || 'Account not available',
+        agentCallClientCell(call),
+        el('span', {class: 'mono'}, call.tool),
+        badge(call.outcome, agentCallOutcomeTone(call.outcome)),
+        agentCallReferenceCell(call),
+      ]),
+    ));
+    const showPager = data.offset > 0 || data.has_more;
+    if (showPager) {
+      section.append(pager);
+      renderPager(pager, {
+        show: true,
+        status: `${data.offset + 1}–${Math.min(data.offset + data.calls.length, data.total)} of ${data.total}`,
+        hasPrevious: data.offset > 0,
+        hasNext: data.has_more,
+        prevLabel: 'Previous agent calls',
+        nextLabel: 'Next agent calls',
+        onPrevious: () => {
+          offset = Math.max(0, offset - AGENT_CALLS_PAGE_SIZE);
+          void load();
+        },
+        onNext: () => {
+          offset += AGENT_CALLS_PAGE_SIZE;
+          void load();
+        },
+      });
+    }
+  };
+  void load();
+  return section;
+}
+
 /** Configuration › Department › Connected agents (desktop-only admin collection). */
 export async function connectedAgentsPage(
   target: HTMLElement,
@@ -352,6 +452,8 @@ export async function connectedAgentsPage(
     zone: string;
     navigate?: (route: string) => void;
     read?: () => Promise<AgentGrantList>;
+    showCalls?: boolean;
+    readCalls?: (offset: number, limit: number) => Promise<AgentCallList>;
   },
 ): Promise<void> {
   const readFn = opts.read ?? (() => get<AgentGrantList>('/api/agent-grants'));
@@ -366,6 +468,9 @@ export async function connectedAgentsPage(
     }
     const data = outcome.data;
     noteAdminAgentGrants(data.grants.length);
+    const callsSection = opts.showCalls || opts.readCalls
+      ? recentAgentCallsSection({zone: opts.zone, read: opts.readCalls})
+      : null;
     const pieces: (Node | null)[] = [
       sectionHead('Connected agents', ''),
       !data.enabled ? offNotice(true, opts.navigate) : null,
@@ -373,18 +478,22 @@ export async function connectedAgentsPage(
     if (!data.grants.length) {
       pieces.push(
         el('section', {class: 'panel'}, emptyLine('No connected agents.')),
+        callsSection,
         footerStatus(el('span', {class: 'muted'}, '0 connected agents · 0 people')),
       );
     } else {
-      pieces.push(renderAgentGrantsCollection({
-        mode: 'admin',
-        id: 'connected-agents',
-        grants: data.grants,
-        zone: opts.zone,
-        revokeReason: 'Revoked from Connected agents',
-        onRevoked: draw,
-        navigate: opts.navigate,
-      }));
+      pieces.push(
+        renderAgentGrantsCollection({
+          mode: 'admin',
+          id: 'connected-agents',
+          grants: data.grants,
+          zone: opts.zone,
+          revokeReason: 'Revoked from Connected agents',
+          onRevoked: draw,
+          navigate: opts.navigate,
+        }),
+        callsSection,
+      );
     }
     target.replaceChildren(...pieces.filter((n): n is Node => n !== null));
   };

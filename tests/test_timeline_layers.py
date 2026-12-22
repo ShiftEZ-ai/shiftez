@@ -227,7 +227,7 @@ def test_staff_view_follows_every_role_the_reader_holds(h):
 
 
 def test_staff_timeline_view_reads_rows_stored_in_another_shape(h):
-    from apps.api.services import timeline
+    from apps.api.services import schedule_view, timeline
     me = h.seed['people'][0]
     good = {'action': 'open_rota', 'prefill': {'starts_on': '2026-10-04', 'ends_on': '2026-10-10'}}
     odd = [{'cause': 3, 'fix_hints': 3}, {'cause': None, 'fix_hints': None}, {'cause': {'code': 'unfilled'}},
@@ -238,6 +238,8 @@ def test_staff_timeline_view_reads_rows_stored_in_another_shape(h):
     with transaction(h.app.state.engine) as db:
         shown = timeline.staff_timeline_findings(db, actor_for(h, db, 'staff'), [
             {'code': 'QUOTA_BELOW_MINIMUM', 'message': 'Own', 'severity': 'warning', 'person_id': me, **row} for row in odd])
+    assert schedule_view.staff_finding_message({'code': 'MIN_REST', 'person_id': me, 'shift_id': []}, me, set()) is None
+    assert schedule_view.staff_finding_message({'code': [], 'person_id': me}, me) is None
     assert [row['message'] for row in shown] == ['Own'] * len(odd) and [row.get('cause') for row in shown] == [None] * 4 + [cause]
     assert [row.get('fix_hints') for row in shown] == [None, None, None, [
         {**good, 'matching_series': [], 'prefill': {**good['prefill'], 'person_id': me}}], None]

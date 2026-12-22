@@ -270,7 +270,7 @@ def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypat
         check = read(value)
         score = {key: value for key, value in check['score'].items() if key != 'contributions'}
         return {**check, 'findings': rows, 'score': {**score, field: lines, 'people': {
-            me: {'score': 50.0, 'issues': [*({'points': 1.0, 'text': row['text']} for row in lines[:2]), {'points': 1.0}, 1]}}}}
+            me: {'score': 50.0, 'issues': [*({'points': 1.0, 'text': row['text']} for row in lines[:2]), {'points': 1.0, 'text': []}, 1]}}}}
     monkeypatch.setattr(person_score, 'normalized_check', stored)
 
     mine = own_answer(h, me, colleagues)

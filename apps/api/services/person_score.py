@@ -93,7 +93,7 @@ def _record(db, actor, person, workspace, publication, limit, offset):
     person_score = (issued.get('people') or {}).get(person_id)
     if not team:
         # Every line keeps its points, so the total stays whole; only a person's own lines keep their words.
-        texts = {row['text'] for row in own if row.get('person_id') == person_id and row['component'] != 'gate'}
+        texts = [row['text'] for row in own if row.get('person_id') == person_id and row['component'] != 'gate']
         own = [row if row.get('person_id') == person_id and row['component'] != 'gate'
                else {**row, 'text': STAFF_SHARED_LINE} for row in own]
         if person_score:

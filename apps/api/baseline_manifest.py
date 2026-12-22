@@ -8,11 +8,11 @@ from copy import deepcopy
 import hashlib
 import json
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import object_session
 
 from apps.api import models as m
-from apps.api.snapshots import SNAPSHOT_INPUT_BASELINE
+from apps.api.snapshots import SNAPSHOT_INPUT_BASELINE, snapshot_input_specs
 
 
 def _rows(value):
@@ -137,7 +137,7 @@ def copy_manifest(db, source, copy):
     """Give ``copy``, a restored copy of the baseline ``source``, the same evidence as rows of its own.
 
     A baseline from before manifests existed has none, and neither does its copy."""
-    earlier = db.scalar(select(m.WorkspaceBaselineManifest).where(m.WorkspaceBaselineManifest.baseline_id == source.id))
+    earlier = _manifest_of(db, source.id)
     if earlier is None:
         return None
     manifest = m.WorkspaceBaselineManifest(
@@ -159,7 +159,6 @@ def _dependency(row):
         "source": row.source,
         "row_id": row.entity_id,
         "row_revision": row.entity_revision,
-        "canonical_hash": row.row_hash,
         "mode": row.mode,
         "field_scope": row.field_scope or [],
         "definition_history_id": row.history_id,
@@ -175,6 +174,54 @@ def manifest_is_intact(db, manifest):
     return manifest.dependency_count == len(evidence) and _evidence_hash(evidence) == manifest.manifest_hash
 
 
+# The records of one department, read by their own `department_id`. A kind in neither set is not shown: classify it here.
+DEPARTMENT_KINDS = {spec.key: spec.model for spec in snapshot_input_specs() if spec.key in {
+    "capabilities", "catalogue_conversions", "categories", "closures", "cohorts", "date_sets", "eligibilities", "exceptions",
+    "grants", "location_types", "locations", "memberships", "mentorships", "operating_calendars", "policies",
+    "policy_seed_lines", "programme_memberships", "programmes", "recurring_series", "resource_pools", "rotation_types",
+    "rotations", "scheduling_facts", "services", "source_bindings", "tags", "type_lead_ownership", "types"}}
+# The caller's own organisation and department, and the people the caller may see.
+OTHER_KINDS = frozenset({"organisation", "departments", "people"})
+
+
+def _visible_people(db, actor):
+    """The department's people and, while the organisation shares people, those its people picker offers this caller."""
+    from .auth import department_person
+    from .services import independence
+    from .services.people import shared_people_matches
+
+    people = set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id))))
+    if (db.get(m.Organisation, actor.organisation_id).share_people_between_departments
+            and actor.permits("admin", "coordinator")):
+        shared = shared_people_matches(actor, independence.today(db, actor.department_id))
+        people |= {row.id for row in db.execute(shared) if not row.ambiguous}
+    return people
+
+
+def _visible(db, actor, manifest):
+    """The manifest's rows that this caller may see: a condition for every read of them, counts included."""
+    from .services import scheduling_facts
+    from .services.training import catalogue_scope
+
+    row = m.WorkspaceBaselineDependency
+    own = {"organisation": [actor.organisation_id], "departments": [actor.department_id],
+           "people": _visible_people(db, actor)}
+    # Read here, because the evidence reads include withdrawn records and this scope must not follow withdrawn links.
+    own["scheduling_facts"] = db.scalars(scheduling_facts.scoped_query(db, actor).with_only_columns(m.SchedulingFact.id)).all()
+    for kind, model in DEPARTMENT_KINDS.items():
+        if kind not in own:
+            own[kind] = select(model.id).where(model.department_id == actor.department_id,
+                                               catalogue_scope(db, actor, kind, model))
+    return and_(row.manifest_id == manifest.id,
+                or_(*(and_(row.entity_kind == kind, row.entity_id.in_(ids)) for kind, ids in own.items())))
+
+
+def _by_mode(db, visible):
+    row = m.WorkspaceBaselineDependency
+    return dict(db.execute(select(row.mode, func.count()).where(visible).group_by(row.mode)
+                           .execution_options(include_withdrawn=True)).all())
+
+
 def _counts(manifest, db):
     counts = manifest.source_counts if isinstance(manifest.source_counts, dict) else {}
     # Older writers may have stored only source totals.  The page remains useful
@@ -188,75 +235,62 @@ def _counts(manifest, db):
     return counts
 
 
-def manifest_projection(manifest, db=None, *, include_dependencies=False):
-    if manifest is None:
-        return None
-    counts = _counts(manifest, db) if db is not None else (manifest.source_counts or {})
-    result = {
+def manifest_projection(manifest, counts, total):
+    return {
         "id": manifest.id,
         "baseline_id": manifest.baseline_id,
         "workspace_id": manifest.workspace_id,
         "manifest_hash": manifest.manifest_hash,
-        "dependency_count": manifest.dependency_count,
+        "dependency_count": total,
         "captured_count": counts.get("captured", 0) + counts.get("captured_safety", 0),
         "live_count": counts.get("live", 0),
         "safety_overlay_count": counts.get("safety_overlay", 0),
         "derived_count": counts.get("derived", 0),
     }
-    if include_dependencies and db is not None:
-        result["dependencies"] = [_dependency(row) for row in db.scalars(
-            select(m.WorkspaceBaselineDependency)
-            .where(m.WorkspaceBaselineDependency.manifest_id == manifest.id)
-            .order_by(m.WorkspaceBaselineDependency.source,
-                      m.WorkspaceBaselineDependency.entity_kind,
-                      m.WorkspaceBaselineDependency.entity_id)).all()]
-    return result
 
 
-def dependencies_page(db, baseline_id, *, limit=100, offset=0, source_family=None, mode=None):
-    manifest = db.scalar(select(m.WorkspaceBaselineManifest)
-                         .where(m.WorkspaceBaselineManifest.baseline_id == baseline_id))
+def _manifest_of(db, baseline_id):
+    return db.scalar(select(m.WorkspaceBaselineManifest).where(m.WorkspaceBaselineManifest.baseline_id == baseline_id))
+
+
+def visible_manifest_summary(db, actor, baseline):
+    """The manifest as this caller may see it: every number counts only the rows they can list."""
+    manifest = _manifest_of(db, baseline.id)
+    if manifest is None:
+        return None
+    counts = _by_mode(db, _visible(db, actor, manifest))
+    return manifest_projection(manifest, counts, sum(counts.values()))
+
+
+def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_family=None, mode=None):
+    manifest = _manifest_of(db, baseline_id)
     if manifest is None:
         return {"items": [], "total": 0, "limit": limit, "offset": offset,
                 "has_more": False, "manifest": None}
-    query = select(m.WorkspaceBaselineDependency).where(
-        m.WorkspaceBaselineDependency.manifest_id == manifest.id)
+    row = m.WorkspaceBaselineDependency
+    visible = _visible(db, actor, manifest)
+    chosen = [visible]
     if source_family:
-        query = query.where(m.WorkspaceBaselineDependency.source == source_family)
+        chosen.append(row.source == source_family)
     if mode:
-        query = query.where(m.WorkspaceBaselineDependency.mode.in_(("captured", "captured_safety"))
-                            if mode == "captured" else m.WorkspaceBaselineDependency.mode == mode)
-    query = (query.order_by(m.WorkspaceBaselineDependency.source,
-                            m.WorkspaceBaselineDependency.entity_kind,
-                            m.WorkspaceBaselineDependency.entity_id)
-             .offset(offset).limit(limit + 1))
-    rows = list(db.scalars(query))
-    has_more = len(rows) > limit
-    rows = rows[:limit]
-    total_query = select(func.count(m.WorkspaceBaselineDependency.id)).where(
-        m.WorkspaceBaselineDependency.manifest_id == manifest.id)
-    if source_family:
-        total_query = total_query.where(m.WorkspaceBaselineDependency.source == source_family)
-    if mode:
-        total_query = total_query.where(m.WorkspaceBaselineDependency.mode.in_(("captured", "captured_safety"))
-                                        if mode == "captured" else m.WorkspaceBaselineDependency.mode == mode)
-    total = db.scalar(total_query) or 0
-    return {"items": [_dependency(row) for row in rows], "total": total,
-            "limit": limit, "offset": offset, "has_more": has_more,
-            "manifest": manifest_projection(manifest, db)}
+        chosen.append(row.mode.in_(("captured", "captured_safety")) if mode == "captured" else row.mode == mode)
+    # Evidence is history: a record of the department that was withdrawn since the capture stays listed.
+    rows = db.scalars(select(row).where(*chosen).order_by(row.source, row.entity_kind, row.entity_id)
+                      .offset(offset).limit(limit + 1).execution_options(include_withdrawn=True)).all()
+    counts = _by_mode(db, visible)
+    total = sum(counts.values()) if len(chosen) == 1 else sum(_by_mode(db, and_(*chosen)).values())
+    return {"items": [_dependency(found) for found in rows[:limit]], "total": total,
+            "limit": limit, "offset": offset, "has_more": len(rows) > limit,
+            "manifest": manifest_projection(manifest, counts, sum(counts.values()))}
 
 
 def baseline_manifest_summary(baseline):
-    """Return compact provenance when a manifest exists, preserving legacy fallback."""
+    """The whole manifest in numbers, for a run's stored provenance and its check. A reader gets visible_manifest_summary."""
     db = object_session(baseline)
     if db is None:
         return None
-    manifest = db.scalar(select(m.WorkspaceBaselineManifest)
-                         .where(m.WorkspaceBaselineManifest.baseline_id == baseline.id))
+    manifest = _manifest_of(db, baseline.id)
     if manifest is None:
         return None
-    projected = manifest_projection(manifest, db)
-    return {key: projected[key] for key in (
-        "id", "baseline_id", "workspace_id", "manifest_hash", "dependency_count", "captured_count", "live_count",
-        "safety_overlay_count", "derived_count")}
+    return manifest_projection(manifest, _counts(manifest, db), manifest.dependency_count)
 

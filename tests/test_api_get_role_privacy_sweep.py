@@ -390,7 +390,7 @@ def test_baseline_evidence_names_rows_without_their_content(tenants):
         items = [item for page in pages for item in page.json()["items"]]
         assert len(items) == pages[0].json()["total"] > 0
         for item in items:
-            assert set(item) == {"id", "source_family", "source", "row_id", "row_revision", "canonical_hash", "mode",
+            assert set(item) == {"id", "source_family", "source", "row_id", "row_revision", "mode",
                                  "field_scope", "definition_history_id", "metadata"} and set(item["metadata"]) == {"entity_kind"}
         assert not {item["row_id"] for item in items} & private, role
         for response in (*pages, client.get(path)):

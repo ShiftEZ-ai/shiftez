@@ -1169,6 +1169,8 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
         first = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
         last = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
         return first, last
+    # A line may give way to another rule's line, so its context is every rule in force, not only the ones asked about.
+    pool = view.get('policies') or copies
     segment_cuts, segment_people = {}, {}
     if not loaded:
         for copy in counted:
@@ -1194,8 +1196,8 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
         key = (json.dumps(scope, sort_keys=True), copy.get('starts_on'), copy.get('ends_on'), copy['department_id'], display_key)
         if key not in scope_people:
             listed = _listed(scope)
-            clinic_people, _ = _skill_context(view, scope, copies, clinic_grants[copy['department_id']])
-            dated = _duty_dated(view, scope, copies)
+            clinic_people, _ = _skill_context(view, scope, pool, clinic_grants[copy['department_id']])
+            dated = _duty_dated(view, scope, pool)
             present = memberships.get(copy['department_id'], {})
             candidates = present.keys() if listed is None else present.keys() & listed
 
@@ -1383,7 +1385,8 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     destination.append({identifier: rid, **matched})
         if loaded and rule['kind'] == 'team_lead_requirement':
             row['sessions'] = _reach_leadership(view, copy, a, b)
-        if loaded and rule['kind'] in COVERAGE | {'supervision_limit'}:
+        # A line that sets no limit has no number to hold a session against.
+        if loaded and rule['kind'] in COVERAGE | {'supervision_limit'} and not copy.get('_unlimited'):
             row['sessions'] = _reach_coverage(view, copy, a, b)
             if rule['kind'] == 'supervision_limit':
                 for person in row['people']:

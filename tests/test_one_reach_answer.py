@@ -140,3 +140,52 @@ def test_only_a_line_that_applies_something_else_takes_no_number():
     # A supervision line that applies its own ranks still counts under the broader number: the same limit.
     same = rule('supervision', line(id='all', numbers={'max': number(3)}), line(id='mine', numbers={'apply': number()}, who=who))
     assert inherited(same) == {'mine': {'max': {'value': 3, 'level': 'mandatory', 'from': 'all'}}}
+
+
+def test_a_line_that_sets_no_number_reaches_its_people_on_a_rota(h):
+    who, where = tree(among('person_ids', h.seed['people'][0])), tree(among('service_ids', h.seed['services'][0]))
+    broad, blank = line(numbers={'min': number(1)}), line(numbers={'min': number(None)}, who=who, where=where)
+    record = approve(h, propose(h, 'people_per_session', [broad, blank], catalogue_version=2)['record'])
+    draft = h.shift(h.workspace())['workspace']
+    path = f"/api/policies/reach?details=true&workspace_id={draft['id']}&policy_id={record['id']}"
+    for query in ('', f"&line_id={blank['id']}"):
+        reply = h.get('coordinator', path + query)
+        rows = [row for row in reply['details'][record['id']]['lines'] if row['line_id'] == blank['id']]
+        assert rows and all(row['number'] is None and row['sessions'] == [] for row in rows)
+        assert people_of(reply, record['id'], blank['id']) == {h.seed['people'][0]}
+
+
+def test_a_date_set_reaches_people_on_its_own_days_only(h):
+    today = date.fromisoformat(h.get('coordinator', '/api/rules/catalogue?version=2')['day'])
+    inside, outside = today + timedelta(days=3), today + timedelta(days=6)
+    days = h.configure('date_sets', {'name': 'Synthetic closed days', 'entries': [
+        {'name': 'Synthetic day', 'first_day': str(inside), 'last_day': str(inside)}]})['record']
+    person = h.seed['people'][0]
+    who = tree(among('person_ids', person))
+    during = limit(1, who=who, where=tree(among('date_set_ids', days['id'])))
+    other = limit(2, who=who, where=tree({'field': 'date_set_ids', 'op': 'none', 'values': [days['id']]}))
+    record = approve(h, propose(h, 'workload_limit', [during, other], catalogue_version=2)['record'])
+    for day, expected in ((inside, ({person}, set())), (outside, (set(), {person}))):
+        found = assert_one_answer(h, 'workload_limit', record['id'], [during, other], day)
+        assert (found[during['id']], found[other['id']]) == expected
+
+
+def test_one_rules_details_know_the_rule_that_replaces_it(h):
+    """The rule asked about alone gives way to another rule for some people: the same people as in the whole list."""
+    a, b = h.seed['people'][:2]
+    skill, today = clinic_skill(h, a), h.get('coordinator', '/api/rules/catalogue?version=2')['day']
+    rule = {'kind': 'max_duties', 'maximum': 4, 'window': 'week'}
+    broad = h.policy(rule, {'person_ids': [a, b]})
+    narrower = []
+    for scope in ({'conditions': tree(among('person_ids', a), among('capability_ids', skill))},
+                  {'conditions': tree(among('person_ids', b), {'field': 'date', 'op': 'is', 'value': today})}):
+        narrower.append(approve(h, h.command('coordinator', 'policy.create', {'name': 'Narrower limit', 'owner': 'Rule coordinator',
+            'source': 'Synthetic rule', 'starts_on': '2020-01-01',
+            'definition': {'scope': scope, 'rule': {**rule, 'maximum': 2}, 'overrides': [broad['id']]}})['record'])['id'])
+    whole = h.get('coordinator', f'/api/policies/reach?day={today}')['reach']
+    # `a` still counts under it at the other clinics; `b` is replaced for the whole of today.
+    expected = {broad['id']: {a}, narrower[0]: {a}, narrower[1]: {b}}
+    for rule_id, people in expected.items():
+        alone = h.get('coordinator', f'/api/policies/reach?details=true&day={today}&policy_id={rule_id}')
+        found = {p['person_id'] for row in alone['details'][rule_id]['lines'] for p in row['people']}
+        assert (found, alone['reach'][rule_id], whole[rule_id]) == (people, len(people), len(people))

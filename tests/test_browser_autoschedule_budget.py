@@ -330,11 +330,12 @@ def test_continue_shows_its_run_when_a_redraw_read_the_jobs_before_it(browser, c
             held.hold(jobs)
             dialog.get_by_role('button', name='Continue', exact=True).click()
             wait_held(page, held[jobs])  # the new run exists; the panel on screen is reading the list with it
+            reading = len(held[jobs])
             with page.expect_response(lambda r: r.url == earlier) as superseded:
                 held.release(earlier)
             assert superseded.value.json()['job']['currency'] == 'superseded'
-            # That redraw is built and has given way to the open dialog.
-            expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+            # That redraw was built from the older list and gave way to the save. The next one asks for the list again.
+            wait_held(page, held[jobs], count=reading + 1)
             held.release(jobs)
         expect(dialog).to_have_count(0)
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()

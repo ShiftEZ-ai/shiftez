@@ -75,7 +75,6 @@ def test_employee_reads_match_strict_contracts_for_each_role(request, monkeypatc
         outcome = db.get(m.StaffWish, wish["id"])
         outcome.outcome, outcome.publication_id = "granted", publication_id
         db.get(m.Person, colleague).work_phone = "5550100"
-        db.get(m.Person, colleague).pager = "5550199"
         mobile = db.scalar(select(m.ContactType).where(m.ContactType.department_id == h.seed["department_id"],
                                                        m.ContactType.legacy_field == "work_phone"))
         mobile.visibility = {"mode": "roles", "roles": ["coordinator"]}
@@ -137,12 +136,6 @@ def test_employee_reads_match_strict_contracts_for_each_role(request, monkeypatc
         entry = next(row for row in responses[role, 5]["people"] if row["id"] == colleague)
         assert ("work_phone" in entry) == (role == "coordinator")
         assert any(contact["legacy_field"] == "work_phone" for contact in entry.get("contacts", ())) == (role == "coordinator")
-    # Staff may see the colleague label, but optional personal contact and leave details stay out of employee reads.
-    staff_people = [*responses["staff", 1].get("people", {}).values(),
-                    *responses["staff", 1].get("colleague_people", {}).values()]
-    assert all(not ({"pager", "note", "absence_reason", "document_reference", "private_reason"} & person.keys())
-               for person in staff_people)
-    assert responses["coordinator", 1]["people"][colleague]["pager"] == "5550199"
     for mode in ("type", "none"):
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Department, h.seed["department_id"]).leave_reason_display = mode
@@ -154,6 +147,74 @@ def test_employee_reads_match_strict_contracts_for_each_role(request, monkeypatc
                 entry = next(row for row in response.json()["events"] if row["id"] == recorded["id"])
                 assert (entry["leave_type_name"] is not None) == (mode == "type")
                 assert "note" not in entry
+
+
+PRIVATE_KEYS = {"note", "absence_reason", "document_reference", "private_reason"}
+
+
+def private_keys(value):
+    """Private leave and absence field names at any depth of a response."""
+    if isinstance(value, dict):
+        return (PRIVATE_KEYS & value.keys()).union(*map(private_keys, value.values()))
+    return set().union(*map(private_keys, value)) if isinstance(value, list) else set()
+
+
+@pytest.mark.parametrize("pager_roles", [["coordinator"], ["coordinator", "staff"]], ids=["pager-hidden", "pager-shown"])
+def test_staff_reads_follow_pager_visibility_and_omit_private_leave_fields(h, monkeypatch, pager_roles):
+    freeze_clock(monkeypatch, datetime(2026, 10, 3, tzinfo=timezone.utc))
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed["department_id"]).leave_reason_display = "details"
+    staff, colleague, _ = h.seed["people"]
+    identity(h, "staff_two", ["staff"], colleague)
+    draft = h.workspace()
+    for start, end in (("2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"),
+                       ("2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00")):
+        draft = h.shift(draft, start, end, people=[staff, colleague])["workspace"]
+    publication_id = h.publish(draft)["publication_id"]
+    duties = h.get("coordinator", f"/api/publications/{publication_id}")["snapshot"]["shifts"]
+    secrets = ["Synthetic private note", "Synthetic private document", "Synthetic private leave"]
+    # Each person's own report and leave, so both the viewer's and a colleague's rows are in the window.
+    for role, person, duty in (("staff", staff, duties[0]), ("staff_two", colleague, duties[1])):
+        assignment, = [row["id"] for row in duty["participants"] if row["person_id"] == person]
+        report = h.command(role, "request.create", {
+            "kind": "absence_report", "publication_id": publication_id, "assignment_id": assignment,
+            "category": "sick", "note": secrets[0], "document_reference": secrets[1],
+            "reason": "Synthetic absence report"})["record"]
+        if role == "staff_two":
+            h.command("approver", "request.decide", {"decision": "approve", "reason": "Synthetic approval"},
+                      report["id"], report["revision"])
+        h.command("coordinator", "availability.record", {
+            "person_id": person, "start": "2026-10-06T09:00:00+03:00", "end": "2026-10-06T10:00:00+03:00",
+            "private_reason": secrets[2], "kind": "recorded_leave"})
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, colleague).pager = "5550199"
+        pager = db.scalar(select(m.ContactType).where(m.ContactType.department_id == h.seed["department_id"],
+                                                      m.ContactType.legacy_field == "pager"))
+        pager.visibility = {"mode": "roles", "roles": pager_roles}
+
+    window = {**DATES, "include_colleagues": True}
+    reads = {name: (h.client("staff").get(path, params=params), h.client("coordinator").get(path, params=params))
+             for name, path, params in (("calendar", "/api/calendar", DATES), ("duties", "/api/schedule/sessions", DATES),
+                                        ("department", "/api/schedule/sessions", window), ("directory", "/api/directory", {}))}
+    assert all(response.status_code == 200 for pair in reads.values() for response in pair)
+    for name, (staff_read, _) in reads.items():
+        assert private_keys(staff_read.json()) == set(), name
+        assert not [secret for secret in secrets if secret in staff_read.text], name
+    assert any(row["kind"] == "availability" for row in reads["calendar"][0].json()["events"])
+    assert all(row["participants"] for row in reads["department"][0].json()["shifts"])
+    # The coordinator's reads prove that the private values were there to disclose.
+    assert private_keys(reads["calendar"][1].json()) == PRIVATE_KEYS - {"private_reason"}
+    assert all(secret in reads["calendar"][1].text for secret in secrets)
+
+    shown = "staff" in pager_roles
+    for name in ("duties", "department"):
+        body, team = (response.json() for response in reads[name])
+        entry = {**body["people"], **body.get("colleague_people", {})}[colleague]
+        assert entry.get("pager") == ("5550199" if shown else None) and ("pager" in entry) == shown
+        assert "contacts" not in entry
+        assert team["people"][colleague]["pager"] == "5550199"
+    entry, = [row for row in reads["directory"][0].json()["people"] if row["id"] == colleague]
+    assert ("pager" in entry) == shown
 
 
 def test_request_read_preserves_the_previous_producers_stored_projection(h, monkeypatch):

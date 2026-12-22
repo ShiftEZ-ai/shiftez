@@ -285,6 +285,39 @@ def test_scoped_edit_retains_unrelated_overlap_evidence_and_clears_changed_peer_
     assert not any(f['code'] == 'TIME_OVERLAP' and f['person_id'] == first for f in settled)
 
 
+def test_pending_reply_counts_match_the_findings_it_leaves_the_planner(h):
+    def verdict(findings):
+        errors = sum(f['severity'] == 'error' for f in findings)
+        return not errors, errors, sum(f['severity'] == 'warning' for f in findings)
+
+    def summary(check):
+        return check['valid'], check['error_count'], check['warning_count']
+
+    typ, person = optional_type(h), h.seed['people'][0]
+    w = h.shift(h.workspace(), people=[person], typ=typ)['workspace']
+    w = h.shift(w, people=[person], service=1, typ=typ)['workspace']
+    held = h.detail(w)
+    prior = held['workspace']['validation']
+    assert any(f['code'] == 'TIME_OVERLAP' for f in prior['findings'])
+    with transaction(h.app.state.engine) as db:
+        stored = summary(db.get(m.Workspace, w['id']).validation)
+    worker_up(h)
+    reply = edit(h, w, held['shifts'][0], [], hydrate_validation=False)
+    check, patch = reply['validation'], reply['delta']['findings']
+    # The planner replaces the findings in the patch's scope and keeps the rest (edit_delta.ts replaceScoped).
+    kept = [f for f in prior['findings']
+            if f.get('shift_id') not in patch['shift_ids'] and f.get('person_id') not in patch['person_ids']]
+    assert not any(f['code'] == 'TIME_OVERLAP' for f in kept + patch['items'])
+    assert summary(check) == verdict(kept + patch['items']) != stored
+    # Still a partial check of the last evidence, never a complete or current one.
+    assert check['scope'] == 'command_changes' and check['stale_since']
+    assert check['fingerprint'] == prior['fingerprint'] != reply['delta']['current_fingerprint']
+    assert check['evaluated_at'] == prior['evaluated_at']
+    assert reply['health']['checked'] is False and reply['health']['score'] is None
+    with transaction(h.app.state.engine) as db:
+        assert summary(db.get(m.Workspace, w['id']).validation) == stored
+
+
 def test_manual_restriction_refusal_still_happens_before_queuing(h):
     pid = h.seed['people'][0]
     w = h.shift(h.workspace(), people=[])['workspace']

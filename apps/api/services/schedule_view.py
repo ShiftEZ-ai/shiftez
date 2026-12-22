@@ -657,10 +657,6 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     # Schedule labels expose only the authorized pager; personal mobiles never enter print/export projections.
     for person in people.values():
         person.pop('contacts', None)
-        # Staff schedule reads carry duty labels only. Pager values are a directory contact and stay
-        # on coordinator/team schedule projections, even when the department contact default is broad.
-        if not planner:
-            person.pop('pager', None)
         for field in ('work_phone', 'work_email', 'work_extension'):
             person.pop(field, None)
     # The Schedule grid and its print views use people; only the duty panel resolves these additional names.

@@ -85,10 +85,8 @@ export const unlinkedCollectionBlocked = (me: {roles: readonly string[]; person_
 
 /** Requests: every kind (leave, unavailability, weekly patterns, wishes, swaps, other requests) shares one status flow.
  *  The server maps each record's own state to a stage (apps/api/services/availability.py REQUEST_STAGE and its
- *  siblings); these are the stage's words, and its badge tone is statusTone(stage). "waiting" reads statusLabel('submitted')
- *  (dom.ts), the one term for every record waiting on a decision. */
-// Request stages and their words are generated from RequestListStage in the server contract.
-// Keep this export for the page modules, while avoiding a second hand-maintained list here.
+ *  siblings); these are the stage's words, generated from the contract, and its badge tone is statusTone(stage). "waiting"
+ *  reads the same as statusLabel('submitted') (dom.ts), the one term for every record waiting on a decision. */
 export const REQUEST_STAGES = REQUEST_STAGE_LABELS;
 export type RequestStage = keyof typeof REQUEST_STAGES;
 export const REQUEST_TYPES = {leave: 'Leave', weekly: 'Unavailable', wish: 'Wish', swap: 'Swap', other: 'Other request'} as const;

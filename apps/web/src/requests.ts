@@ -41,7 +41,7 @@ const TYPE_ICON:Record<RequestType,IconName>={leave:'leave',weekly:'clock',wish:
 const ORDER:RequestStage[]=['waiting','reply','accepted','open','approved','declined','withdrawn','expired'];
 // Waiting for you: a built-in view's server scope (requests/all?for_me=1), not a column.
 const FOR_ME='for_me',FOR_ME_LABEL='Waiting for you';
-const STAGES:Record<string,string>={waiting:statusLabel('submitted'),...REQUEST_STAGES};
+const STAGES:Record<string,string>=REQUEST_STAGES;
 const stageWord=(s:string)=>STAGES[s]||s;
 // Session-scoped cache of colleague decliners discovered when opening a swap's detail history (cleared at sign-out).
 const swapDecliners=new Map<string,string|null>();

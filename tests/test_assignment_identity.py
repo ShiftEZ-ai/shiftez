@@ -172,8 +172,10 @@ def test_flag_change_cannot_reuse_an_old_override_decision(h):
     assert current[other] == original[other]
     assert current[pid]['override_reason'] == value['override_reason'] and current[pid]['id'] != original[pid]['id']
     assert_writes(writes, deleted=[original[pid]['id']], inserted=[pid])
-    assert any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' for f in result['validation']['findings'])
-    assert h.lifecycle(result['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+    assert any(f['code'] == 'QUOTA_ABOVE_MAXIMUM' and f['severity'] == 'warning'
+               and (f.get('detail') or {}).get('override_applied') is True
+               for f in result['validation']['findings'])
+    assert h.lifecycle(result['workspace'], 'submit')['workspace']['status'] == 'submitted'
 
 
 @pytest.mark.parametrize('guard', ['stale', 'authority', 'read-only', 'locked', 'partial'])

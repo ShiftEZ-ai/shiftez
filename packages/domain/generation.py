@@ -79,8 +79,8 @@ def assignment_fixed(shift, participant):
 
 
 def keep_assignment(data, shift, participant):
-    return assignment_fixed(shift, participant) or protects_existing(data, shift, participant) or (
-        data.get('generation_options', {}).get('mode') == 'fill_gaps')
+    return assignment_fixed(shift, participant) or protects_existing(data, shift, participant) or bool(
+        participant.get('_witness_present')) or data.get('generation_options', {}).get('mode') == 'fill_gaps'
 
 
 def companion_selectors(staffing):
@@ -100,7 +100,8 @@ def companion_pairing_required(data, shift, people, intervals, rules):
 def recorded_pair_fixed(data, shift, participant, *, named, companion, weekly):
     """Protected work keeps the whole seat. Fill-gaps can still change an ordinary pairing."""
     return (assignment_fixed(shift, participant) or protects_existing(data, shift, participant)
-            or named and (companion or weekly) and keep_assignment(data, shift, participant))
+            or named and (companion or weekly) and not participant.get('_witness_present')
+            and keep_assignment(data, shift, participant))
 
 
 def kept_order_assignments(original):

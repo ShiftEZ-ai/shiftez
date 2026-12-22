@@ -206,14 +206,17 @@ def legacy_lead_cap(data, policy):
                 Scope().model_dump(mode='json'), Scope(assignment_type_id=tid).model_dump(mode='json')))
 
 
+WITNESS_MARKS = ('_witness_fixed', '_witness_present')  # a proof holds the whole seat, or only that the person is there
+
+
 def saved_booking(seat):
     """A solver witness freezes its search only. Preserve the actual fixed flag."""
-    return {k: v for k, v in seat.items() if k != '_witness_fixed'} if seat.get('_witness_fixed') else seat
+    return {k: v for k, v in seat.items() if k not in WITNESS_MARKS} if any(map(seat.get, WITNESS_MARKS)) else seat
 
 
 def saved_roster(data):
     """Discard search-only freezes without changing the pass audience or the solver's rows."""
-    if any(p.get('_witness_fixed') for s in data['shifts'] for p in s['participants']):
+    if any(p.get(mark) for s in data['shifts'] for p in s['participants'] for mark in WITNESS_MARKS):
         return {**data, 'shifts': [{**s, 'participants': [saved_booking(p) for p in s['participants']]}
                                   for s in data['shifts']]}
     return data

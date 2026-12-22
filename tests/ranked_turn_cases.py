@@ -6,20 +6,20 @@ the run mode, the shortlist, weekly pools and the order of the ids, which decide
 """
 from collections import Counter, defaultdict
 from copy import deepcopy
-from itertools import combinations, product
 from datetime import date, timedelta
 from random import Random
 from uuid import UUID, uuid4
 
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.cp_sat import generate
-from packages.domain.generation import assignment_fixed
 from packages.domain.validation import evaluate
 from tests.golden_checks import place
+from tests.ranked_turn_brute_force import TooMany, better_roster, links_of, numbers
 from tests.scheduler_departments import apply
 from tests.test_ranked_turns_solver import away, every_partner, named, ranked_rule, three_duties
 
 NEWER = 100_000  # seeds from here on also draw the rules that arrived with #4022
+UNLINKED = 300_000  # and from here on some saved trainees have no supervisor yet, beside supervisors who compete for them
 
 
 def renamed(value, names):
@@ -43,7 +43,29 @@ def case(seed, supervision):
     ids = Random(f'ids:{seed}')
     with patch('tests.test_ranked_turns_solver.uuid4', same := lambda: UUID(int=ids.getrandbits(128), version=4)), \
             patch(f'{__name__}.uuid4', same):
-        return _case(Random(seed), supervision, seed >= NEWER)
+        if seed < UNLINKED:
+            return _case(Random(seed), supervision, seed >= NEWER)
+        pick = Random(f'unlinked:{seed}')
+        required = pick.random() < .75
+        while True:  # a named supervisor line, a second supervisor and somebody whose link can be missing
+            found = _case(pick, supervision)
+            about = found[3]
+            if (about['required'] == required and about['lines'] != 'group' and len(about['supervisors']) > 1
+                    and without_some_links(found, pick)):
+                return found
+
+
+def without_some_links(found, pick):
+    """Saved trainees nobody supervises yet, beside others who keep theirs: a run may choose for them."""
+    data, _, _, about = found
+    if pick.random() < .8:
+        about['mode'] = data['generation_options']['mode'] = 'fill_gaps'
+    taught = [p for s in data['shifts'] for p in s['participants'] if p.get('supervisor_person_id') and not p['fixed']]
+    chosen = pick.sample(taught, pick.randint(1, len(taught))) if taught else []
+    for seat in chosen:
+        seat['supervisor_person_id'] = None
+    about['unlinked'] = len(chosen)
+    return bool(chosen)
 
 
 def quotas_read(data):
@@ -193,6 +215,7 @@ def kinds(about):
             'ids ' + about['order'], 'other rules ' + about['extra'],
             *(['unequal limits'] if about['limits'] else []),
             *(f'{key}: {about[key]}' for key in ('closed', 'share cap', 'quota without fixed staff') if key in about),
+            *([f"kept without a supervisor: {about['unlinked']}"] if about.get('unlinked') and about['mode'] == 'fill_gaps' else []),
             *(['supervisors counted by a group'] if any(counted) else []),
             *(['supervisors outside the group'] if about['lines'] != 'named' and not all(counted) else [])]
 
@@ -209,10 +232,6 @@ def solved(data, policies):
     return data, generate(data, 10, deterministic=True)
 
 
-def links_of(shift):
-    return {p['person_id']: p.get('supervisor_person_id') for p in shift['participants']}
-
-
 def settled_links(data, others, about, plain):
     """Each duty's links as the run without the rule leaves them. Where nothing but a ranked line reads optional links
     that run clears the free ones; the places the order fills are then the saved links of those who stay."""
@@ -224,15 +243,6 @@ def settled_links(data, others, about, plain):
             links = {pid: saved.get(pid) if saved.get(pid) in links else None for pid in links}
         found[after['id']] = links
     return found
-
-
-def sums(links, about):
-    """What a ranked rule may not change on one duty. Supervisors a service group line counts are taken together."""
-    group = lambda sup: 'counted' if sup in about['counted'] else sup
-    trainees = set(about['pool'])
-    return (len(links), len(trainees & set(links)), Counter(group(s) for s in links.values() if s),
-            Counter(group(s) for s in links.values() if s in about['partners']),
-            sum(pid in about['counted'] for pid in links) if about['counted'] else 0)
 
 
 def order_value(ranked, duties):
@@ -257,57 +267,6 @@ def order_value(ranked, duties):
     return (*(sum(tier is None or tier > k for _, _, tier in rows) for k in range(1, depth + 1)),
             *(-sum(tier == k and n >= level for (tier, _, _), n in turns.items())
               for k in range(1, depth + 1) for level in range(1, len(duties) + 1)))
-
-
-def rosters(duty, about, want, kept, whole):
-    """Every roster of one duty with the held sums: who is there and who supervises whom, before any other rule."""
-    supervisors, pool = about['supervisors'], about['pool']
-    people, trainees = want[0], want[1]
-    held = {pid: link for pid, link in links_of(duty).items()
-            if whole or next(assignment_fixed(duty, p) for p in duty['participants'] if p['person_id'] == pid)}
-    for there in combinations(supervisors, people - trainees):
-        for taught in combinations(pool, trainees):
-            if not set(held) <= {*there, *taught}:
-                continue
-            for chosen in product([None, *there], repeat=trainees):
-                links = {**dict.fromkeys(there), **dict(zip(taught, chosen))}
-                if sums(links, about) == want and all(links[pid] == link for pid, link in kept.items() if pid in links):
-                    yield links
-
-
-def better_order(data, others, ranked, about, settled, draft, *, most=60):
-    """A legal roster with a strictly better order, found by trying them all; None when there is none.
-
-    Legal is what the checks say without the ranked rule. Returns (roster or None, rosters tried); raises
-    OverflowError when the case is too large to try them all.
-    """
-    whole = about['mode'] == 'fill_gaps'
-    options, live = [], [s for s in data['shifts'] if not s.get('closed')]
-    # A closed session is a turn only where the closure rule counts it; nobody can change it.
-    closed = [links_of(s) for s in data['shifts'] if s.get('closed') and about['closed'] == 'counts']
-    for duty in live:
-        links = settled[duty['id']]
-        kept = {p['person_id']: links.get(p['person_id']) for p in duty['participants'] if whole or assignment_fixed(duty, p)}
-        options.append(list(rosters(duty, about, sums(links, about), kept, whole)))
-    if len(options) > 1 and len(options[0]) * len(options[1]) > 20000:
-        raise OverflowError
-    mine = order_value(ranked, [*(links_of(s) for s in draft['shifts'] if not s.get('closed')), *closed])
-    better = sorted(((value, n) for n, rows in enumerate(product(*options))
-                     if (value := order_value(ranked, [*rows, *closed])) < mine))
-    if len(better) > most:
-        raise OverflowError
-    rows = list(product(*options))
-    trial = {**deepcopy(data), 'policies': others}
-    for _, n in better:
-        for duty, links in zip(live, rows[n]):
-            saved = {p['person_id']: p for p in duty['participants']}
-            place(trial, duty['id'], [
-                {'person_id': pid, 'fixed': bool(pid in saved and saved[pid]['fixed']),
-                 'participation': 'supervisor' if pid in about['supervisors'] else 'trainee',
-                 **({'supervisor_person_id': link} if link else {})} for pid, link in links.items()])
-        if evaluate(trial, _skip_rounds=True)['valid']:
-            return rows[n], len(better)
-    return None, len(better)
 
 
 def checked(data, draft, *, run, saved):
@@ -340,7 +299,7 @@ def compare(seed, supervision, *, main=None):
     # (a) the same numbers on every duty and with every supervisor.
     settled = settled_links(data, others, about, alone)
     for duty in draft['shifts']:
-        assert sums(links_of(duty), about) == sums(settled[duty['id']], about), (label, 'numbers')
+        assert numbers(links_of(duty), about) == numbers(settled[duty['id']], about), (label, 'numbers')
     # (b) the check agrees with the run.
     report, check = after['validation'].get('ranked_turns'), checked(ruled, draft, run=after, saved=ruled)
     again = check.get('ranked_turns')
@@ -350,16 +309,17 @@ def compare(seed, supervision, *, main=None):
     assert report is None or report['decision'] in ('proven', 'not_applicable'), (label, report['decision'], report['reason'])
     outcome = ['equal', 'changed who' if [links_of(s) for s in alone['shifts']] != [links_of(s) for s in draft['shifts']]
                else 'same rota']
-    # (c) no legal roster has a better order. Weekly rounds are an earlier priority the oracle does not know.
-    if about['extra'] != 'weekly':
-        try:
-            found, tried = better_order(data, others, ranked, about, settled, draft)
-        except OverflowError:
-            return about, [*outcome, 'too large to try all']
-        assert found is None, (label, 'better order', found, [links_of(s) for s in draft['shifts']])
-        outcome.append('tried all')
-        if tried:
-            outcome.append('better orders all illegal')
+    # (c) no legal roster has a better order.
+    closed = [links_of(s) for s in data['shifts'] if s.get('closed') and about['closed'] == 'counts']
+    try:
+        found, tried = better_roster(data, others, about, settled, draft,
+                                     lambda duties: order_value(ranked, [*duties, *closed]))
+    except TooMany:
+        return about, [*outcome, 'too large to try all']
+    assert found is None, (label, 'better order', found, [links_of(s) for s in draft['shifts']])
+    outcome.append('tried all')
+    if tried:
+        outcome.append('better orders all illegal')
     return about, outcome
 
 

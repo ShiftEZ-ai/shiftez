@@ -180,6 +180,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/jobs/{job_id}": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/evidence": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/input-changes": GetSpec(COORD, object_scoped=True),
+    "/api/jobs/{job_id}/ranked-turns": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/reconciliation": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/status": GetSpec(COORD, object_scoped=True),
     "/api/leave-balance-settings": GetSpec(ADMIN),

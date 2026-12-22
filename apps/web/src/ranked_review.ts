@@ -73,5 +73,5 @@ export function rankedTurnDetails(report:RankedTurnReport,title:string,words:{pe
       `${plural(pool.tiers,'tier')} · Turn period · ${turnDates([pool.period.starts_on,pool.period.ends_on])} · `,
       pool.history?`History · ${turnDates([pool.history.starts_on,pool.history.ends_on])}`:'History · None'))),
     host,nav,
-    !paged&&total>report.rows.length?note(`Showing the first ${report.rows.length} of ${total} people. The full proposal's turn order lists everyone.`):'');
+    !paged&&total>report.rows.length?note(`Showing the first ${report.rows.length} of ${plural(total,'person','people')}. The full proposal's turn order lists everyone.`):'');
 }

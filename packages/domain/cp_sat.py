@@ -1648,8 +1648,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     from .conditions import trainee_place_placement
     from .fill_priority import FillPriority, allocation_tier, first_trainee_place_objectives, trainee_place_policies
-    ranked_kept_pairs = []  # links of saved work a fill-gaps run keeps: the order never swaps them
-    ranked_recorded = []  # (duty, trainee, supervisor) of such work where links are optional (`unnamed_links`)
+    ranked_recorded = []  # (duty, trainee, supervisor) saved links of work a fill-gaps run keeps: the order never swaps them
     later_links = {}  # duty -> what `start_order` needs to add the links that only the order reads (plain data)
     ranks = {}
     shifts_by_id = {s['id']: s for s in shifts}
@@ -1800,15 +1799,17 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 needs_pairing, pairing = read, counted
                 intervals_for = {pid: trainee_intervals(data, shift, participants[sid, pid]) for pid in by_shift[sid]}
                 saved = {p['person_id']: p for p in shift['participants'] if p['person_id'] in by_shift[sid]}
-                kept = sorted(pid for pid, p in saved.items() if keep_assignment(data, shift, p))
-                linked = saved if pair_readers(ranked_policies) else kept  # unread links go as they do without the rule
+                fixed = sorted(pid for pid, p in saved.items() if assignment_fixed(shift, p) or protects_existing(data, shift, p))
+                kept = {pid: p['supervisor_person_id'] for pid, p in sorted(saved.items())
+                        if p.get('supervisor_person_id') and keep_assignment(data, shift, p)}
+                linked = saved if pair_readers(ranked_policies) else {*fixed, *kept}  # unread links go as they do without the rule
                 later_links[sid] = {
                     'eligible': {pid: [q for q in by_shift[sid] if q != pid
                                        and all(is_supervisor(sid, q, a, b) for a, b in intervals)]
                                  for pid, intervals in intervals_for.items() if intervals},
                     'names': {pid: saved[pid]['supervisor_person_id'] for pid in linked
                               if saved[pid].get('supervisor_person_id')},
-                    'kept': kept, 'caps': []}
+                    'fixed': fixed, 'kept': kept, 'caps': []}
         if pairing:
             trainees, caps, named = pairing
             counted_shifts[sid] = (trainees, caps, named['id'] if named else None)
@@ -1826,15 +1827,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 keep_pair = original and recorded_pair_fixed(
                     data, shift, original, named=bool(original.get('supervisor_person_id')),
                     companion=companion_pairing, weekly=pid in round_members)
-                order_keeps = bool(ranked_lines and original and keep_assignment(data, shift, original))
-                if order_keeps and original.get('supervisor_person_id'):
+                if (ranked_lines and original and original.get('supervisor_person_id')
+                        and keep_assignment(data, shift, original)):
                     ranked_recorded.append((sid, pid, original['supervisor_person_id']))
 
                 def restrict(supervisor, pair):
                     if keep_pair:
                         model.add(pair == int(original.get('supervisor_person_id') == supervisor))
-                    elif order_keeps:
-                        ranked_kept_pairs.append(pair)
                     if any(rank_for(data, policies, shift, pid, supervisor) is None
                            for policies in round_members.get(pid, {}).values()):
                         model.add(pair == 0)
@@ -2863,8 +2862,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         'diagnostic_objectives': diagnostic_objectives,
         'round_pools': list(round_pools.values()),
         # Plain data only: a prepared model is stored and restored when a run resumes.
-        'order_inputs': {'later_links': later_links, 'kept_pairs': ranked_kept_pairs,
-                         'recorded': ranked_recorded} if ranked_stages else None,
+        'order_inputs': {'later_links': later_links, 'recorded': ranked_recorded} if ranked_stages else None,
         'ranked_constants': ranked_constants,
         'ranked_eligible': [[tier, list(pool), people] for (tier, pool), people in sorted(
             ranked_eligible.items(), key=repr)],

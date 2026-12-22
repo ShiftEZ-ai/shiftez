@@ -412,16 +412,31 @@ def launch_scope(data):
 
 def launch_proof_snapshot(data, snapshot, launch, protected):
     """A whole-rota proof of a selection may change only what its launch could: the launch's sessions,
-    population and scope, with the assignments it kept fixed as witnesses."""
+    population and scope, with the assignments it kept fixed as witnesses.
+
+    Someone a fill-gaps launch kept without a supervisor, or whose supervisor the run changed, only stays there: the
+    run was free to choose that link, so the proof must be too.
+    """
+    from .generation import assignment_fixed
+    from .generation_scope import protects_existing
+
     if '_round_launch' not in data:
         return snapshot
+    before = {(s['id'], p['person_id']): (s, p) for s in data['_round_launch'][1]['shifts'] for p in s['participants']}
+
+    def witness(shift, seat):
+        if seat.get('id') not in protected:
+            return seat
+        saved = before.get((shift['id'], seat.get('person_id')))
+        whole = saved is None or assignment_fixed(*saved) or protects_existing(launch, *saved) or (
+            saved[1].get('supervisor_person_id') is not None
+            and saved[1]['supervisor_person_id'] == seat.get('supervisor_person_id'))
+        return {**seat, '_witness_fixed' if whole else '_witness_present': True}
     snapshot = {**snapshot, **{key: launch[key] for key in ('generation_session_ids', 'planning_population',
                                                             'generation_scope', 'generation_options') if key in launch}}
     if snapshot.get('generation_scope'):
         snapshot['generation_scope'] = {**snapshot['generation_scope'], 'protection': 'rebalance_selected'}
-    snapshot['shifts'] = [{**s, 'participants': [
-        {**p, '_witness_fixed': True} if p.get('id') in protected else p for p in s['participants']]}
-        for s in snapshot['shifts']]
+    snapshot['shifts'] = [{**s, 'participants': [witness(s, p) for p in s['participants']]} for s in snapshot['shifts']]
     return snapshot
 
 

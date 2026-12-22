@@ -13,8 +13,9 @@ import pytest
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
 from tests.golden_checks import feasible, place
-from tests.ranked_turn_cases import (assert_same_rosters, case, checked, compare, kinds, links_of,
-                                      order_models, renamed, solved)
+from tests.ranked_turn_brute_force import better_roster
+from tests.ranked_turn_cases import (UNLINKED, assert_same_rosters, case, checked, compare, kinds, links_of,
+                                      order_models, order_value, renamed, settled_links, solved)
 from tests.scheduler_departments import apply
 from tests.test_ranked_turns_solver import (assert_apply_parity, every_partner, links, named, ranked_rule,  # noqa: F401
                                             supervising, supervision, three_duties)
@@ -176,6 +177,41 @@ def test_a_kept_optional_link_counts_even_when_the_search_named_nobody(supervisi
     assert check['valid'] and check['ranked_turns']['decision'] == result['validation']['ranked_turns']['decision'] == 'proven'
 
 
+@pytest.mark.parametrize('saved, first', [  # who a fill-gaps run keeps, and whether A can still go to X
+    ({'C': None}, True), ({'C': 'X'}, False), ({'C': None, 'D': None}, True), ({'C': None, 'D': 'X'}, ...)],
+    ids=['one without a supervisor', 'one with', 'two without', 'one with and one without'])
+@pytest.mark.parametrize('flip', [False, True], ids=['ascending ids', 'descending ids'])
+@pytest.mark.parametrize('required', [True, False], ids=['pairing required', 'pairing optional'])
+def test_someone_kept_without_a_supervisor_holds_only_their_place(supervision, required, flip, saved, first):  # noqa: F811
+    """C is kept and nobody supervises C yet. The run gave C to X by id and then held that link against A, who is in
+    X's first tier; the check held it too and called the order proven."""
+    data, duty, (x, y), pool = one_duty(supervision, 2, len(saved) + 1, len(saved) + 3, required=required, mode='fill_gaps')
+    who = dict(zip('XYACD', (x, y, *pool)))
+    place(data, duty['id'], [supervising(x), supervising(y), *(seat(who[c], who.get(link)) for c, link in saved.items())])
+    ranked = [ranked_rule(data, x, [[who['A']], [who[c] for c in saved]])]
+    names = dict(zip(who.values(), sorted(who.values(), reverse=flip)))
+    data.pop('_person_rows', None)
+    data, ranked = renamed(data, names), renamed(ranked, names)
+    data['people'] = dict(sorted(data['people'].items()))
+    who = {letter: names[pid] for letter, pid in who.items()}
+    about = {'supervisors': [who['X'], who['Y']], 'pool': [who[c] for c in 'ACD' if c in who], 'required': required,
+             'mode': 'fill_gaps', 'limits': 0, 'extra': 'none', 'counted': set(), 'partners': {who['X']}}
+    plain, before = solved(data, [])
+    ruled, after = solved(data, ranked)
+    assert after['status'] == 'candidate_feasible', after.get('message')
+    draft = apply(ruled, after)
+    links = links_of(draft['shifts'][0])
+    if required and first is not ...:
+        assert (links[who['A']] == who['X']) is first
+    assert all(links[who[c]] == who[link] for c, link in saved.items() if link)
+    assert after['validation']['ranked_turns']['decision'] == 'proven'
+    check = checked(ruled, draft, run=after, saved=ruled)
+    assert check['valid'] and check['ranked_turns']['decision'] == 'proven'
+    found, _ = better_roster(data, [], about, settled_links(data, [], about, apply(plain, before)), draft,
+                             lambda duties: order_value(ranked, duties))
+    assert found is None
+
+
 def search_budgets(monkeypatch, data, policies):
     """The first time limit each priority was given, in the deterministic clock."""
     from packages.domain.solver_control import SolverControl
@@ -228,6 +264,16 @@ def test_generated_rotas_keep_their_numbers_agree_with_the_check_and_have_the_be
         covered.update(kinds(about))
     print('generated', dict(ran), dict(covered))
     assert ran['equal'] >= len(seeds) // 2 and ran['tried all'], ran
+
+
+def test_generated_rotas_with_people_kept_without_a_supervisor(supervision):  # noqa: F811
+    ran, covered = Counter(), Counter()
+    for seed in range(UNLINKED, UNLINKED + 16):
+        about, outcome = compare(seed, supervision)
+        ran.update(outcome)
+        covered.update(kinds(about))
+    print('generated', dict(ran), dict(covered))
+    assert ran['equal'] >= 8 and ran['tried all'] and any(k.startswith('kept without a supervisor') for k in covered), ran
 
 
 def test_the_search_and_the_check_allow_exactly_the_same_rosters(supervision):  # noqa: F811

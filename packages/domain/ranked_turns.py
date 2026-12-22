@@ -468,24 +468,27 @@ def unnamed_links(recorded, choices, pairings, incumbent):
 
 
 def start_order(model, data, shifts, editable, choices, pairings, participants, by_shift, counted_shifts, incumbent,
-                check, *, later_links, kept_pairs, recorded=()):
+                check, *, later_links, recorded=()):
     """Hold the settled places and add the order to the model, only now: until here the search ran on exactly the
     model of the rota without a ranked line, so not even a tie between equal rotas falls differently because of it.
 
     `incumbent` is that rota's solution. `later_links` are links only the order reads: the rota without it names them
-    after its search (`counted_shifts`) or not at all, so they start as it would name them. `recorded` was read by
-    `unnamed_links` before. Returns (terms by stage of the order, [(new variable, its value in the settled rota)]).
+    after its search (`counted_shifts`) or not at all, so they start as it would name them. `recorded` are the saved
+    links of work a fill-gaps run keeps. The order leaves one alone only while the settled rota still has it: someone
+    kept without a supervisor, or whose supervisor that rota changed, has no saved link to keep.
+    Returns (terms by stage of the order, [(new variable, its value in the settled rota)]).
     """
     from .cp_sat import named_loads
 
     policies = ranked_goals(data)  # read again: a restored run's stored lines keep no derived turn periods
-    added, added_values, kept, settled = [], {}, list(kept_pairs), []
+    added, added_values, settled = [], {}, []
     value = lambda variable: added_values[variable.index] if variable.index in added_values else incumbent[variable.index]
 
     def note(variable, chosen):
         added.append((variable, int(chosen)))
         added_values[variable.index] = int(chosen)
 
+    kept = [pairings[key] for key in recorded if key in pairings and value(pairings[key])]
     for sid, links in later_links.items():
         check()
         present = {pid for pid in by_shift[sid] if value(choices[sid, pid])}
@@ -497,8 +500,11 @@ def start_order(model, data, shifts, editable, choices, pairings, participants, 
                 note(pair, {pid, supervisor} <= present and names.get(pid) == supervisor)
                 if value(pair):
                     settled.append((sid, pid, supervisor))
-            if pid in links['kept']:
+            saved = pairs.get(links['kept'].get(pid))
+            if pid in links['fixed']:
                 kept.extend(pairs.values())
+            elif saved is not None and value(saved):
+                kept.append(saved)
             total_links(model, pairs.values(), choices[sid, pid], bool(duty))
         for trainees, caps in ([duty[:2]] if duty else links['caps']):
             for supervisor, cap in sorted(caps.items()):

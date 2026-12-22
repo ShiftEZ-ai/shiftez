@@ -68,6 +68,7 @@ def test_stack_toasts_lifts_above_rules_legend_and_publishes_scroll_clearance(cl
     dom = (client_modules / 'dom.js').read_text(encoding='utf-8')
     stack = _cut(dom, r'\n(function stackToasts\(tray\) \{.*?\n\})\n')
     got = _node(r"""
+const makeRoom = () => {};  // the room has its own browser test (test_browser_message_room.py)
 function makeStyle() {
   const map = new Map();
   return {
@@ -102,6 +103,7 @@ function runCase({innerWidth, innerHeight, phone, inDialog, footer, legends, pan
   globalThis.phoneQuery = { matches: phone };
   const rootStyle = makeStyle();
   const host = {
+    querySelector: () => null,
     querySelectorAll(sel) {
       if (sel.includes('.view-legend')) return legends;
       if (sel.includes('.app-footer')) return footer ? [footer] : [];

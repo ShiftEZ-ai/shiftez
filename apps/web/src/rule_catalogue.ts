@@ -908,7 +908,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   // ---- In words, or as a table ----
   let layout=linesLayout(),table:ReturnType<typeof lineTable>|null=null,wordOrder:string[]=[],wordQuery='',allShown=false,endedToo=false;
   const wordList=el('div',{class:'rp-words'}),linesHost=el('div',{class:'rp-lines'});
-  const drawLines=(filtering=false)=>{if(layout==='table')table?.refresh(filtering||undefined);else drawWords();};
+  let mounted=false;  // the first draw is showLines, once the page is put together
+  const drawLines=(filtering=false)=>{if(!mounted)return;if(layout==='table')table?.refresh(filtering||undefined);else drawWords();};
   const lineIds=()=>layout==='table'?table?.ids()||[]:wordOrder;
   const linePosition=(id:string):PanelPosition|undefined=>{if(layout==='table')return table?.position(id);const index=wordOrder.indexOf(id);
     return index<0?undefined:{index,total:wordOrder.length,noun:'line',go:i=>{const next=wordOrder[i];if(next)panel.open(next);}};};
@@ -951,7 +952,9 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     lineCountNode.textContent=order.length===draft.lines.length?plural(order.length,'line'):`${order.length} of ${plural(draft.lines.length,'line')}`;
     search.hidden=draft.lines.length<=8&&!wordQuery;markOpen(wordList,false,()=>{const id=lineShown;return id?linePosition(id):undefined;});
   }
-  function showLines(){if(layout==='table'&&!table)table=lineTable();if(layout==='table')lineCountNode.textContent='';search.hidden=layout==='table'||draft.lines.length<=8;linesHost.replaceChildren(layout==='table'?table!.root:wordList);drawLines();}
+  function showLines(){const again=mounted;mounted=true;if(layout==='table'&&!table)table=lineTable();
+    // One line count, in the footer: the sentences' own, or the table's (lifted there with the page's status).
+    if(layout==='table')lineCountNode.remove();else status.before(lineCountNode);if(again)queueMicrotask(()=>o.frame?.());search.hidden=layout==='table'||draft.lines.length<=8;linesHost.replaceChildren(layout==='table'?table!.root:wordList);drawLines();}
   const add:HTMLButtonElement|null=editable?button('Add a line',()=>newLinePicker(ctx,e,add!,draft,changed,id=>panel.open(id)),'primary',{class:'button primary rc-new-line','aria-label':'New line: a person, rank, clinic or #tag'}):null;
   const onText=el('b',{},draft.on?'On':'Off'),headFacts=el('span',{class:'muted'});
   let onBox:HTMLInputElement|null=null;
@@ -986,7 +989,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const locked=lockedRule(e),allLocked=locked&&saved.every(l=>lockedLine(e,l)),ruleFactsNow=factsNode(ruleSettingFacts(ctx,e,draft.settings,names));
   target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(button('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),reviewAction,retire?compact(retire,'close'):'']),...(editable?[discardBtn,proposeBtn]:[]),add||''),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
-      locked||e.safety&&!e.mixed_safety?marks.stamp(ruleMark(badge(allLocked?'Safety · always mandatory':'Safety','ok','rk-lockmark',{icon:'lock',tip:TERMS.safetyRuleProtection}),'safety')):'',
+      locked||e.safety&&!e.mixed_safety?marks.stamp(ruleMark(badge(allLocked?'Safety · always mandatory':'Safety','ok','rk-lockmark',{icon:'lock',tip:TERMS.safetyRuleProtection,role:'img','aria-label':`${TERMS.safetyRuleProtection}${allLocked?' Always mandatory.':''}`}),'safety')):'',
       helpButton(`About ${e.name}: ${about}`,about,'rc-info')),
     el('p',{class:'rp-about muted'},e.description),
     el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,headFacts),
@@ -1333,7 +1336,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
     JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&s.checkState()==='checked',ok=current&&!said.length;
     // What the line is about; its sentence, just below, says the rest once.
     const st=lineStatement(ctx,e,l,names,draft.settings),fresh=!draft.lines.some(x=>x.id===l.id);
-    return el('span',{},st.subject||(l[st.side]?.conditions.some(c=>'conditions' in c)&&reached?.now()?reached.noun(st.side):scopeWords(l[st.side],st.side,names,true,2)),fresh?el('span',{class:'muted'},' · new line'):'',
+    return el('span',{},st.subject||(l[st.side]?.conditions.some(c=>'conditions' in c)&&reached?.now()?reached.noun(st.side):scopeWords(l[st.side],st.side,names,true,2)),fresh&&st.side==='who'&&l.where?.conditions?.length?` ${placeLead(l.where,names)}${scopeWords(l.where,'where',names,false,2)}`:'',fresh?el('span',{class:'muted'},' · new line'):'',
       ok?el('span',{class:'rc-lp-ok',role:'img','aria-label':'No duplicate or overlap','data-tip':'No duplicate or overlap'},icon('check')):'');};
   const status=(lineId:string)=>{const l=editing?.id===lineId?editing:draft.lines.find(x=>x.id===lineId),said=l?lineMessages(l):s.issues(lineId);return said.length?el('span',{class:'warn-text',role:'alert'},'⚠ '+said.join(' · ')):s.checkState()==='unavailable'?el('span',{class:'muted'},'Check unavailable'):'';};
   /** The table's order when the panel was not opened from a row (a link, "Show the other line"). */
@@ -1893,10 +1896,12 @@ export function lineStatement(ctx:Context,e:RuleCatalogueEntry,l:RuleLine,names:
   const pair=kinds.includes('together_apart')?andList(((body('apply').person_ids||[]) as string[]).map(id=>name('people',id)))||'People not chosen yet':undefined;
   // A goal's aim is said where the line only shares; beside a target it is a fact of its own.
   const goalSet=kinds.includes('balance_goal')?String(goalOf(l,rule).aim??''):'';
-  const each=[e.count_sides.includes('who')?breakdown(l.who,amount.main,names,'from'):'',e.count_sides.includes('where')?breakdown(l.where,amount.main,names,l.where?.conditions.length?placeWord(l.where):'at'):''].join('');
+  const each=[e.count_sides.includes('who')?breakdown(l.who,amount.main,names,'from'):'',e.count_sides.includes('where')?breakdown(l.where,amount.main,names,l.where?.conditions?.length?placeWord(l.where):'at'):''].join('');
   const conditions=conditionWords({...e,numbers:Object.fromEntries(Object.entries(e.numbers).map(([k,s])=>[k,s.filter(x=>x.kind==='restriction')]))} as RuleCatalogueEntry,l,rule);
   const levels=Object.entries({...inh,...l.numbers}).filter(([k,v])=>numeric.includes(k)||k in (l.numbers||{})&&(v.value!=null||k==='apply')).map(([key])=>({key,level:strengthOf(e,key,l,inh,applied)}));
-  return {side,subject:pair,what:out.join('; ')||'no number yet',from:side==='where',tail:each+(conditions?`, ${conditions}`:'')+when(l),facts:[...(!l.numbers?.apply&&goalSet&&goalSet!==RULE_KIND_DEFAULTS.balance_goal?.aim?[['Aim',choiceWords('aim',goalSet)] as [string,string]]:[]),...(pair&&l.who?.conditions.length?[['Who',treeText(l.who,names,'Everyone')] as [string,string]]:[]),...lineFacts(ctx,e,l,names,kinds,rule,kinds.includes('balance_goal')?String(goalOf(l,rule).period||''):l.numbers?.apply?String(body('apply').mode||''):'')],levels};
+  // A number taken from a broader line says so: it is not this line's own.
+  const taken=numeric.filter(k=>!own.includes(k)).map((k):[string,string]=>[LONG_LABELS[k],`${inh![k].value}, from the broader line`]);
+  return {side,subject:pair,what:out.join('; ')||'no number yet',from:side==='where',tail:each+(conditions?`, ${conditions}`:'')+when(l),facts:[...taken,...(!l.numbers?.apply&&goalSet&&goalSet!==RULE_KIND_DEFAULTS.balance_goal?.aim?[['Aim',choiceWords('aim',goalSet)] as [string,string]]:[]),...(pair&&l.who?.conditions.length?[['Who',treeText(l.who,names,'Everyone')] as [string,string]]:[]),...lineFacts(ctx,e,l,names,kinds,rule,kinds.includes('balance_goal')?String(goalOf(l,rule).period||''):l.numbers?.apply?String(body('apply').mode||''):'')],levels};
 }
 const emptySetting=(x:unknown)=>x==null||x===''||Array.isArray(x)&&!x.length;
 /** Stored settings of these kinds the sentence does not say, by their Settings label and value. */

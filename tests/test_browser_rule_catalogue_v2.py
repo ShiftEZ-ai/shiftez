@@ -203,8 +203,12 @@ def test_a_blank_strength_reads_as_applied_in_the_list_editor_and_both_pack_form
         main = page.locator('#main')
         # The live list: each rule's one strength, the child's blank strength read as the server applies it.
         for key, words in expected.items():
-            badges = main.locator(f'li.rt-item[data-rule="{key}"] .rt-title > .rt-levels .rc-level')
-            expect(badges).to_have_text([words])
+            title = main.locator(f'li.rt-item[data-rule="{key}"] .rt-title')
+            if key == 'duty_spacing':  # always mandatory: the lock says it once, not a second badge
+                expect(title.locator('.rk-lockmark')).to_have_text('Safety · always mandatory')
+                expect(title.locator('.rc-level')).to_have_count(0)
+            else:
+                expect(title.locator('.rt-levels .rc-level')).to_have_text([words])
 
         # The editor keeps the stored Inherit choice and the child's own amount; its chip and sentence say the level.
         for key, amount, says in (('allocation_order', '10', None), ('workload_limit', '3', '(advisory · high)')):
@@ -745,7 +749,7 @@ def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser
         main = page.locator('#main')
         rows = main.locator('li.rt-item')
         expect(rows).to_have_count(3)
-        expect(rows.filter(has_text='Workload limit')).to_contain_text('2 lines')
+        expect(rows.filter(has_text='Workload limit').locator('.rs-say')).to_have_count(2)  # both in force, said; the ended one is not
         main.get_by_role('button', name='All rules', exact=True).click()
         expect(main.locator('li.rt-ln')).to_have_count(4)
         expect(main.locator('li.rt-ln').filter(has_text='duties per calendar week')).to_have_count(1)
@@ -763,9 +767,9 @@ def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser
         page.reload()
         expect(page.locator('#main li.rt-item').filter(has_text='Days in a row')).to_have_count(1)
         page.get_by_role('button', name='Add rule', exact=True).first.click()
-        picker = page.get_by_role('dialog', name='Add rule', exact=True)
-        expect(picker.get_by_role('option', name=re.compile('^Days in a row'))).to_be_visible()
-        expect(picker.get_by_role('option', name=re.compile('^Workload limit'))).to_have_count(0)
+        kinds = page.locator('.dock-panel .rs-choice')
+        expect(kinds.filter(has=page.get_by_text('Days in a row', exact=True))).not_to_contain_text('In use')
+        expect(kinds.filter(has=page.get_by_text('Workload limit', exact=True))).to_contain_text('In use · ')  # opens on a new line of the rule
     finally:
         context.close()
 
@@ -1537,7 +1541,7 @@ def test_no_duties_and_zero_quota_remain_distinct_workload_modes(browser, live_s
         expect(panel.get_by_label('Mode', exact=True)).to_have_value('count')
         expect(panel.locator('.rc-says')).to_contain_text('no duties per calendar week')
         expect(panel.locator('.rc-says')).not_to_contain_text('at most 0')
-        choose(page, panel, 'Mode', 'No duties')
+        choose(page, panel, 'Mode', 'Keeps people off duty')
         expect(panel.get_by_label('Maximum', exact=True)).to_have_count(0)
         expect(panel.get_by_label('Measure', exact=True)).to_be_hidden()
         expect(panel.locator('.rc-says')).to_contain_text('no duties')
@@ -1658,17 +1662,18 @@ def test_rule_counts_agree_between_view_button_and_footer(browser, live_server, 
 
 
 def test_empty_department_sees_common_first_rules(browser, live_server, h):
-    """RU-20: with no rules yet, Add rule opens on "Common first rules" (rest, workload, people per session, days in a row)
+    """RU-20: with no rules yet, Add rule opens on the most used kinds (rest, workload, people per session, days in a row)
     before the families."""
     flag(h, legacy=False)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
         page.locator('.topbar').get_by_role('button', name='Add rule', exact=True).click()
-        picker = page.locator('.picker')
-        expect(picker.locator('.picker-group').first).to_contain_text('Common first rules')
+        chooser = page.locator('.dock-panel').filter(has=page.get_by_role('heading', name='What do you want to control?'))
+        common = chooser.locator('section').first
+        expect(common.get_by_role('heading', name='Most used', exact=True)).to_be_visible()
         for name in ('Rest between duties', 'Workload limit', 'People per session', 'Days in a row'):
-            expect(picker.get_by_role('option', name=name, exact=True)).to_be_visible()
+            expect(common.locator('.rs-choice strong').filter(has_text=re.compile(f'^{name}$'))).to_be_visible()
     finally:
         context.close()
 
@@ -1683,14 +1688,14 @@ def test_rule_page_states_exception_eligibility(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         for rule, allowed in (
-            ('team_leads', 'Allowed, never weaker, with approval'),
-            ('people_per_session', 'Allowed, with approval'),
-            ('days_in_a_row', 'Allowed, with approval'),
+            ('team_leads', 'A line for one person is allowed, never weaker, with approval.'),
+            ('people_per_session', 'A line for one person is allowed with approval.'),
+            ('days_in_a_row', 'A line for one person is allowed with approval.'),
         ):
             navigate(page, 'rules/' + rule)
-            facts = page.locator('#main .rule-facts')
-            expect(facts.locator('div').filter(has=page.get_by_text('Person lines', exact=True)).locator('dd')).to_have_text(allowed)
-            expect(facts.locator('div').filter(has=page.get_by_text('Checked against', exact=True)).locator('dd')).to_have_text('Rotas being planned')
+            about = page.locator('#main .rc-info')
+            expect(about).to_have_accessible_name(re.compile(re.escape(allowed)))
+            expect(about).to_have_accessible_name(re.compile('checked against rotas being planned'))
     finally:
         context.close()
 

@@ -151,7 +151,10 @@ def test_inherited_rule_lines_do_not_block_the_catalogue(browser, live_server, h
             // Open the actual control once, outside the measurements. Its account/session-scoped state then
             // applies to every timed render without depending on the browser storage format.
             const initial=document.createElement('div');document.querySelector('#main').replaceChildren(initial);
-            tree.rulesDatabase(ctx,initial,{...source,entries:[original],attention:[]},
+            // A rule with no lines has nothing to open: it opens with one.
+            const one={...original,rule:{id:'audit-renderer-rule',revision:1,definition:{rule:{on:true,settings:{},
+                lines:[{id:'audit-line-0',numbers:{max:{value:5,level:'mandatory'}},who:null}]}}}};
+            tree.rulesDatabase(ctx,initial,{...source,entries:[one],attention:[]},
                 {parts:[],openTag:()=>{},navigate:()=>{}},true,async()=>{});
             const toggle=initial.querySelector('[data-key="toggle:duties_per_week"]');
             if(!toggle)throw new Error('The fixture rule must have an expansion control');

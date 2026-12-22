@@ -920,9 +920,7 @@ def test_opening_a_rule_changes_nothing_until_turned_on(browser, live_server, h,
         expect(summary).to_contain_text('Off')
         footer = page.locator('.app-footer')
         expect(footer).to_contain_text('0 lines')  # U-21: the line count is the footer's, not the header's
-        propose = page.get_by_role('button', name='Propose', exact=True)
-        expect(propose).to_be_disabled()
-        expect(propose).to_have_attribute('data-tip', 'Nothing to propose yet: change a line first.')
+        expect(page.get_by_role('button', name=re.compile('^Propose'))).to_have_count(0)  # opening it changed nothing
         summary.get_by_role('switch').check()
         expect(summary).to_contain_text('On')
         expect(footer).to_contain_text('1 line')  # the count follows the draft

@@ -11,6 +11,7 @@ from .governance_support import identity, retirement_vote
 from .test_browser import PAGE_LOAD_MS, route_fetch, browser, live_server, sign_in, navigate, open_config, save_dialog, open_rule  # noqa: F401
 from .test_browser_fairness_dashboard import october, group_by, section, published_month
 from .test_browser_live_scopes import RECORD_PULSES, command
+from .test_browser_rule_catalogue import rules_action
 from .test_rule_templates import activate, propose
 
 pytestmark = pytest.mark.browser
@@ -58,7 +59,7 @@ def test_duplicate_rules_are_retired_from_group_similar_rules_with_undo(browser,
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        page.get_by_role('button', name='Group similar rules').click()
+        rules_action(page, 'Group similar rules')
         section_ = page.get_by_role('dialog', name='Group similar rules').get_by_role('region', name='Duplicate rules')
         expect(section_).to_contain_text('An approver retires them')
         expect(section_.get_by_role('button', name=re.compile('^Retire'))).to_have_count(0)
@@ -67,7 +68,7 @@ def test_duplicate_rules_are_retired_from_group_similar_rules_with_undo(browser,
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
-        page.get_by_role('button', name='Group similar rules').click()
+        rules_action(page, 'Group similar rules')
         section_ = page.get_by_role('dialog', name='Group similar rules').get_by_role('region', name='Duplicate rules')
         # One row per rule kept, retiring all its copies.
         name = '2 copies of Rest between duties'

@@ -338,10 +338,10 @@ console.log(JSON.stringify({{editor, viewer, failures}}));
 process.exit(0);
 """)
     assert got['failures'] == [], got
-    assert got['editor']['heading'] == 'No rules in use'
-    assert got['editor']['body'] == 'Add rule starts one, from its first line.'
+    assert got['editor']['heading'] == 'No rules yet'
+    assert got['editor']['body'] == 'Add rule starts one.'
     assert 'Filter shows empty types and ended lines.' not in got['editor']['text']
-    assert got['viewer']['heading'] == 'No rules in use'
+    assert got['viewer']['heading'] == 'No rules yet'
     assert got['viewer']['hasParagraph'] is False
     assert 'Filter shows empty types and ended lines.' not in got['viewer']['text']
 

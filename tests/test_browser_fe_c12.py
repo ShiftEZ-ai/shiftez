@@ -552,7 +552,7 @@ def test_rules_count_what_needs_attention_in_one_unit(browser, live_server, h):
     try:
         navigate(page, 'rules')
         main = page.locator('#main')
-        expect(main.locator('button.dt-saved .dt-view-warn')).to_have_text('3 lines need attention')
+        expect(main.locator('.rs-view[data-key="view:Needs attention"]')).to_contain_text('3')
         main.locator('button.dt-saved').click()
         item = page.get_by_role('menuitemradio', name=re.compile('^Needs attention'))
         expect(item).to_contain_text('3')

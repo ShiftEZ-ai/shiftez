@@ -334,7 +334,7 @@ def test_reach_lists_group_people_by_their_filter_with_load_and_links(browser, l
         people = heading.get_by_role('button', name='2 people')
         expect(people).to_be_visible()
         expect(panel.locator('.rc-says').get_by_role('button', name='2 people')).to_be_visible()
-        expect(panel.get_by_role('heading', level=2)).to_have_text('2 people at Continuity clinic, Review clinic (each) · ≤ 1 · Mandatory')  # DESIGN K1f: who at where · numbers
+        expect(panel.get_by_role('heading', level=2)).to_have_text('2 people')  # what the line is about; its sentence below says the rests
         expect(panel.get_by_role('img', name='No duplicate or overlap')).to_be_visible()
         # No chip cut to a stub; at desktop every row, group rows included, is one line (its Match / Count row below it
         # when it has two or more values).

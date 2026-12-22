@@ -59,7 +59,7 @@ def test_supervision_fair_share_line_saves_edits_and_shows_in_fairness(browser, 
     try:
         navigate(page, 'rules/fair_share')
         main = page.locator('#main')
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         page.get_by_role('combobox', name='Search New line').fill(rank)
         page.get_by_role('option', name=re.compile('^' + rank)).first.click()
         panel = page.locator('.rc-line-panel')

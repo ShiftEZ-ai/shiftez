@@ -9,7 +9,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
-from .test_browser_rule_catalogue import flag
+from .test_browser_rule_catalogue import flag, turn_rule
 
 pytestmark = pytest.mark.browser
 
@@ -22,7 +22,7 @@ def test_approval_leaves_the_rules_page_on_its_skeleton_then_the_new_rules(brows
     proposer, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        page.get_by_role('switch', name='Rest between duties on or off').click()
+        turn_rule(page, 'Rest between duties')
         page.locator('.topbar').get_by_role('button', name='Propose 2 changes').click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason', exact=True).fill('Rest after every duty')

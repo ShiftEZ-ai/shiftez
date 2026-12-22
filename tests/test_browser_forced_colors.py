@@ -65,7 +65,8 @@ def test_forced_colors_switches_and_primary_buttons(browser, live_server, h, sch
         navigate(page, 'rules')
         palette = page.evaluate(SYSTEM_PALETTE_JS)
 
-        # Live rule toggles on Rules keep a visible forced-colour border, non-zero box and system knob.
+        # A rule's own switch keeps a visible forced-colour border, non-zero box and system knob.
+        navigate(page, 'rules/workload_limit')
         live_switch = page.locator('#main input.switch[role="switch"]').first
         expect(live_switch).to_be_visible()
         live_info = live_switch.evaluate("""el => {

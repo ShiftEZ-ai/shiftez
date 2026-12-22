@@ -98,8 +98,7 @@ def test_line_relation_effect_reach_and_inactive_clinics(browser, live_server, h
         navigate(page, f"rules/workload_limit/{mine['id']}")
         main, panel = page.locator('#main'), page.locator('.rc-line-panel')
         # The rule fact says what the page allows: person lines, through approval.
-        expect(main.locator('.rc-facts')).to_contain_text('Person lines')
-        expect(main.locator('.rc-facts')).to_contain_text('Allowed, with approval')
+        expect(main.locator('.rc-info')).to_have_accessible_name(re.compile('A line for one person is allowed with approval'))
         says = panel.locator('.rc-says')
         expect(says).to_have_class('rc-says is-warn')
         expect(says.locator('.rc-relation')).to_contain_text(

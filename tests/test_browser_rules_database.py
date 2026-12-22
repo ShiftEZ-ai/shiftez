@@ -120,7 +120,7 @@ def test_lines_selected_across_rules_change_together_and_an_approver_approves(br
         set_numbers(page, max=4)  # checked by the server before it is applied
 
         expect(main.locator('li.rt-ln.rc-changed')).to_have_count(2)
-        expect(main.locator('li.rt-ln.rc-changed').first.locator('.rt-ln-num')).to_contain_text('≤ 4')
+        expect(main.locator('li.rt-ln.rc-changed').first.locator('.rs-text')).to_contain_text('at most 4')
         expect(page.locator('.app-footer')).to_contain_text('2 changes not yet proposed')
         expect(main.locator('li.rt-item').filter(has_text='Duties per week')).to_contain_text('1 change')
         expect(page.locator('.topbar').get_by_role('button', name='Propose 2 changes', exact=True)).to_be_in_viewport(ratio=1)
@@ -212,9 +212,9 @@ def test_exact_mandatory_line_reads_exactly_in_its_rule_row(browser, live_server
         navigate(page, 'rules')
         item = page.locator('li.rt-item').filter(has_text='Duties per month')
         expect(item.locator('.rt-sentence')).to_have_count(0)
-        expect(item.locator('.rt-meta')).to_contain_text('1 line')
+        expect(item.locator('.rs-say')).to_have_text('Everyone: exactly 16 duties per calendar month')
         page.get_by_role('button', name='Duties per month lines').click()
-        expect(page.locator('li.rt-ln .rt-ln-num')).to_have_text('16 duties')
+        expect(page.locator('li.rt-ln .rs-text')).to_have_text('Everyone: exactly 16 duties per calendar month')
     finally:
         context.close()
 
@@ -289,15 +289,15 @@ def test_an_inherited_number_shows_its_value_and_source_and_none_removes_it(brow
         navigate(page, 'rules')
         main = page.locator('#main')
         main.get_by_role('button', name='Duties per month lines').click()
-        alex = main.locator('li.rt-ln').filter(has=page.locator('.rp.person'))
-        expect(alex.locator('.rt-ln-num .rule-num')).to_have_text('1↰ – 10 duties')  # the number and its measure, one phrase
-        expect(alex.locator('.rc-inh')).to_have_attribute('data-tip', 'Inherited from Everyone · All clinics')
+        alex = main.locator('li.rt-ln').filter(has_text='Staff 01(test)')
+        expect(alex.locator('.rs-text')).to_contain_text('1 to 10 duties')  # the numbers and their measure, one sentence
+        expect(alex.locator('.rs-facts')).to_contain_text('Minimum: 1, from the broader line')
         main.locator('li.rt-item').get_by_role('button', name='Duties per month', exact=True).click()
         row = main.locator('tr[data-row]').filter(has_text='Staff 01 line')
         expect(row.get_by_label(re.compile('^Min: '))).to_have_text('1↰ Mandatory')
         row.locator('td[data-col="who"]').click()
         panel = page.locator('.rc-line-panel')
-        expect(panel.get_by_role('heading', level=2)).to_have_text('Staff 01(test) at all clinics · 1↰ – 10 · Mandatory')
+        expect(panel.get_by_role('heading', level=2)).to_contain_text('Staff 01(test)')
         expect(panel.get_by_label('Minimum', exact=True)).to_have_attribute('placeholder', '1↰')
         expect(panel.get_by_label('Minimum', exact=True)).to_have_attribute('title', '↰ 1 from Everyone · All clinics')
         panel.get_by_role('button', name='None').first.click()
@@ -335,9 +335,9 @@ def test_read_only_roles_read_the_database_and_needs_attention_without_changing_
         expect(main.locator('li.rt-ln')).to_have_count(2)
         expect(main.locator('input.bulk-check')).to_have_count(0)
         expect(main.get_by_role('button', name=re.compile('^\\+ New line'))).to_have_count(0)
-        # A read-only role reads On / Off, not a switch it cannot use (U-19).
-        expect(page.get_by_role('switch', name='Duties per week on or off')).to_have_count(0)
-        expect(main.locator('li.rt-item').filter(has_text='Duties per week').locator('.rt-state')).to_have_text('On')
+        # A read-only role has no switch it cannot use (U-19); a rule that is on says only what it asks.
+        expect(page.locator('#main').get_by_role('switch')).to_have_count(0)
+        expect(main.locator('li.rt-item').filter(has_text='Duties per week').locator('.rt-off')).to_have_count(0)
         expect(page.locator('.topbar').get_by_role('button', name=re.compile('^Propose'))).to_have_count(0)
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
@@ -562,9 +562,9 @@ def test_attention_badge_counts_lines_not_pairs(browser, live_server, h, width, 
         page.route('**/api/rules/catalogue', six_pairs)
         navigate(page, 'rules')
         badge = page.locator('#main .rt-att')
-        expect(badge).to_have_text('⚠ 4 lines need attention')
+        expect(badge).to_have_text('4 lines need attention')
         expect(badge).to_be_in_viewport(ratio=1)
-        expect(page.locator('#main button.dt-saved .dt-view-warn')).to_have_text('4 lines need attention')
+        expect(page.locator('#main .rs-view[data-key="view:Needs attention"]')).to_contain_text('4')
         expect(page.locator('.app-footer')).not_to_contain_text('6 need')
         shot(page, f'ux-first-rules-attention-{width}-{scheme}', full_page=False)
     finally:
@@ -586,22 +586,22 @@ def test_list_orders_lines_anchor_then_exception_and_keeps_stored_numbers(browse
         rows = main.locator('li.rt-ln')
         expect(rows.nth(0)).to_contain_text('Everyone')
         expect(rows.nth(0).locator('.rt-n')).to_have_text('2')
-        expect(rows.nth(1).locator('.rp.person')).to_be_visible()
+        expect(rows.nth(1)).to_contain_text('Staff 01(test)')
         expect(rows.nth(1).locator('.rt-n')).to_have_text('1')  # The nested exception keeps its stored line number.
     finally:
         context.close()
 
 
-def test_disabled_switch_says_why(browser, live_server, h):
-    """RU-24: a rule waiting for approval keeps a disabled switch that says so on hover."""
+def test_a_waiting_rule_cannot_be_picked_and_says_why(browser, live_server, h):
+    """RU-24: a rule waiting for approval cannot be changed from the list, and its box says why."""
     flag(h)
     h.command('coordinator', 'rule.propose', {'catalogue_id': 'duties_per_week', 'on': True,
                                               'lines': [line({'max': {'value': 5, 'level': 'mandatory'}})], 'reason': 'Waiting'})
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        switch = page.get_by_role('switch', name='Duties per week on or off')
-        expect(switch).to_be_disabled()
-        expect(switch).to_have_attribute('data-tip', 'Waiting for approval')
+        box = page.get_by_role('checkbox', name='Select Duties per week', exact=True)
+        expect(box).to_be_disabled()
+        expect(box).to_have_attribute('data-tip', re.compile('already has a change waiting for approval'))
     finally:
         context.close()

@@ -512,7 +512,7 @@ def test_large_searchable_multiselect_picker_under_delayed_renders(browser, live
 
         navigate(page, 'rules/duties_per_week')
         main = page.locator('#main')
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         page.locator('.picker').get_by_role('option', name='Everyone', exact=True).click()
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()

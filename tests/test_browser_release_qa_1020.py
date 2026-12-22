@@ -24,7 +24,7 @@ def test_coordinator_desktop_rules_requests_coverage_setup_and_people(browser, l
         # in the topic its numbers belong to (never "catalogue" under Other rules).
         row = main.locator('.rl-row').filter(has_text='Fair share')
         expect(row.locator('.rl-text strong')).to_have_text('Fair share')
-        expect(row).to_contain_text('Share eligible workload')
+        expect(row).to_contain_text('share workload over this rota')
         expect(main.locator('.rl-text strong').filter(has_text=re.compile(r'^catalogue$'))).to_have_count(0)
         body = row.evaluate("r => r.closest('.rule-group-body').id")
         expect(main.locator(f'[aria-controls="{body}"] .rule-group-name')).to_have_text('Targets & commitments')

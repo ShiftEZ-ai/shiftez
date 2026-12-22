@@ -32,27 +32,21 @@ def _description(locator):
     return locator.evaluate("b => (b.getAttribute('aria-describedby')||'').split(' ').map(id => document.getElementById(id)?.textContent||'').join(' ')")
 
 
-def test_a_disabled_propose_says_why_and_opens_the_waiting_change(browser, live_server, h):
+def test_a_waiting_change_stands_in_place_of_propose(browser, live_server, h):
     _waiting(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, 'rules/duties_per_week')
         # The page's header actions sit in the top bar; a waiting proposal keeps the DEV page's "+ New line" control absent.
         main, top = page.locator('#main'), page.locator('.topbar')
-        propose = top.get_by_role('button', name='Propose', exact=True)
-        expect(propose).to_be_disabled()
-        why = top.locator('.why-unavailable').filter(has_text=WAITING)
-        expect(why).to_be_visible()  # visible words, not a tooltip only
-        assert WAITING in _description(propose)
-        expect(main.get_by_role('button', name='+ New line', exact=True)).to_have_count(0)
-        why.get_by_role('button', name='Open it').click()
-        expect(page.locator('.rc-line-panel')).to_be_visible()  # the waiting change, to approve or decline
-        # The Rules list: nothing changed yet, so Propose says so.
+        waiting = page.get_by_role('region', name='Proposed change, waiting for approval')
+        expect(waiting).to_be_visible()  # the change itself, before the rule: visible words, not a disabled button's tooltip
+        expect(top.get_by_role('button', name=re.compile('^Propose'))).to_have_count(0)
+        expect(page.get_by_role('button', name=re.compile('^New line'))).to_have_count(0)
+        # The Rules list: nothing changed yet, so there is nothing to propose.
         navigate(page, 'rules')
-        listed = page.locator('.topbar').get_by_role('button', name='Propose', exact=True)
-        expect(listed).to_be_disabled()
-        assert 'Nothing to propose yet' in _description(listed)
-        expect(page.locator('.topbar .why-unavailable').filter(has_text='Nothing to propose yet')).to_be_visible()
+        expect(main.locator('li.rt-item').first).to_be_visible()
+        expect(top.get_by_role('button', name=re.compile('^Propose'))).to_have_count(0)
     finally:
         context.close()
 
@@ -110,8 +104,6 @@ def test_a_rank_wears_one_tint_and_the_rule_page_key_covers_its_marks(browser, l
         assert page.evaluate(UNKEYED, '#main') == []
         navigate(page, 'rules')
         view(page, 'Needs attention')
-        listed = main.locator('.rt-ilines .rp', has_text=name).first
-        expect(listed).to_be_visible()
-        expect(listed).to_have_css('background-color', on_page)  # one rank, one tint (C21), never Group purple
+        expect(main.locator('.rt-ilines .rs-lead', has_text=name).first).to_be_visible()  # named in the line's sentence, untinted
     finally:
         context.close()

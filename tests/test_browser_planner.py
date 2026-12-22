@@ -154,9 +154,10 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         # Only per-viewer display preferences and the sign-in page's remembered account (with its expiry timestamp) may be
         # stored; never rota, people or session data. (The phone notice's "Continue anyway" pages are one:
         # tests/test_browser.py seeds it; sign-out removes it. The shared picker's recently chosen ids, rota.recent.*,
-        # are another: picker.ts, cleared at sign-out. rota.rotated is when the session's token pair was last rotated.)
+        # are another: picker.ts, cleared at sign-out. rota.rotated is when the session's token pair was last rotated;
+        # rota.rules.lines is a rule page's layout, In words or Table, seeded by tests/test_browser.py.)
         stored=page.evaluate("({keys:Object.keys(localStorage),session:Object.keys(sessionStorage),prefs:JSON.parse(localStorage.getItem('rota.prefs')||'{}'),account:JSON.parse(localStorage.getItem('rota.account')||'{}')})")
-        assert set(stored['session'])<={'rota.phone-continue'} and {k for k in stored['keys'] if not k.startswith('rota.recent.')}<={'rota.prefs','rota.account','rota.rotated'}
+        assert set(stored['session'])<={'rota.phone-continue'} and {k for k in stored['keys'] if not k.startswith('rota.recent.')}<={'rota.prefs','rota.account','rota.rotated','rota.rules.lines'}
         assert set(stored['account'])<={'identity','name','username','at'}
         assert set(stored['prefs'])<={'theme','navPinned','names','forms'}
         assert not errors

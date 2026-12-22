@@ -79,7 +79,7 @@ def test_line_panel_title_badges_strength_menu_and_steady_footer(browser, live_s
         expect(main.locator('tr[data-row]')).to_have_count(1)
         expect(main.locator('tr[data-row]').first).not_to_contain_text('!')
         expect(main.locator('tr[data-row] .rc-level').first).to_have_text('Mandatory')
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         page.get_by_role('combobox', name='Search New line').fill('Continuity clinic')
         page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
         panel = page.locator('.rc-line-panel')

@@ -62,7 +62,7 @@ def shot(page, name, width, theme):
 
 
 def new_line(page, name):
-    page.locator('#main').get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+    page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
     page.get_by_role('combobox', name='Search New line').fill(name)
     page.get_by_role('option', name=re.compile('^' + re.escape(name))).first.click()
     return page.locator('.rc-line-panel')

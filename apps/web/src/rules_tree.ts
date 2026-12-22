@@ -308,7 +308,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   target.append(sectionHead('Rules','',
     ...(!captured&&o.whichRule?[compact(button('Which rule applies?',()=>o.whichRule!(),'secondary'),'search')]:[]),
     moreActions('More rule actions',[
-      ...(!captured&&o.exceptions?[compact(button(pendingExceptions?`Exceptions for one person (${pendingExceptions} pending)`:'Exceptions for one person',()=>o.exceptions!(),'secondary'),'shield')]:[]),
+      ...(!captured&&o.exceptions?[compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',()=>o.exceptions!(),'secondary'),'shield')]:[]),
       ...(!captured&&o.staffing?[compact(button('Duty staffing approvals',()=>o.staffing!(),'secondary'),'clock')]:[]),
       // Print or export (rules_pack.ts): the rules this view (or a saved one) lists, as in force, on paper or in plain words.
       compact(button('Print or export…',()=>exportDialog(rulesPackHost({ctx,data,names,byQuestion,views:saved.map(v=>({id:v.id,name:v.name})),scope,sourceLabel})),'secondary'),'printer'),
@@ -350,7 +350,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const presetOf=(v:State)=>v===s&&!viewId?preset:'';
   /** The built-in views, each with its count: the four a reader asks for are the page's own tabs, all are in Saved views. */
   const builtins=()=>{const attention=s.mode!=='rules';return [{label:'All rules',count:all.filter(current).length,on:!viewId&&!preset&&!attention&&!s.filters.state?.length,apply:()=>open('rules',{})},
-      {label:'Needs attention',count:issues().length,on:!viewId&&!preset&&s.mode==='attention',apply:()=>open('attention',{})},
+      {label:'Needs attention',count:attentionTotal(),on:!viewId&&!preset&&s.mode==='attention',apply:()=>open('attention',{})},
       {label:'Acknowledged',count:acked.length,on:!viewId&&!preset&&s.mode==='acknowledged',apply:()=>open('acknowledged',{})},
       {label:WAITING,count:waitingCount(all,older),on:!viewId&&!preset&&!attention&&s.filters.state?.join()===WAITING,apply:()=>open('rules',{state:[WAITING]})},
       ...(['Mandatory safety rules','Advisory and cover targets','Self-approved and recently changed'] as const).map(label=>({
@@ -367,7 +367,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const facets=properties(attention);
     drawViews();
     const t=collectionToolbar({label:'Rules',key:'rule-tree',
-      saved:{name:()=>saved.find(x=>x.id===viewId)?.name||(on()&&!VIEW_WORDS.some(([label])=>label===on()!.label)?on()!.label:''),defaultName:()=>on()?'Views':'Custom view',  // a tab already names the view shown
+      saved:{name:()=>saved.find(x=>x.id===viewId)?.name||(on()&&on()!.label!=='All rules'?on()!.label:''),defaultName:()=>on()?.label||'Custom view',
         // DL-037: rules the explainer could not word are said once here too, beside what needs attention.
         warn:()=>[unexplainedCount()?TERMS.rulesUnexplained(unexplainedCount()):''].filter(Boolean).join(' · '),dirty:()=>{const a=saved.find(x=>x.id===viewId);return !!a&&dirty(a.definition);},
         unavailable:()=>viewsError?{error:viewsError,retry:loadSaved}:null,
@@ -384,7 +384,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         get:()=>({filters:s.filters,conditions:s.conditions}),set:n=>{s.filters=n.filters;s.conditions=n.conditions;changed();},
         // The view's own filter (a saved view's, or Waiting for approval's): not counted, and Show all keeps it.
         baseline:()=>{const a=saved.find(x=>x.id===viewId);return a?{filters:a.definition.filters||{},conditions:a.definition.conditions||null}:{filters:on()?.label===WAITING?{state:[WAITING]}:{},conditions:null};}}),
-      group:{options:attention?[{key:'kind',label:'Issue'}]:[...(byQuestion?[{key:'question',label:'Question'}]:[]),{key:'family',label:'Family'}],value:()=>attention?(s.group===''?'':'kind'):grouping(),active:()=>!attention&&s.group!==DEFAULT.group,set:k=>{s.group=k||'';changed();}},  // the default grouping is no change
+      group:{options:attention?[{key:'kind',label:'Issue'}]:[...(byQuestion?[{key:'question',label:'Question'}]:[]),{key:'family',label:'Family'}],value:()=>attention?(s.group===''?'':'kind'):grouping(),active:()=>!attention&&(s.group!==DEFAULT.group||globalThis.innerWidth<=720&&!!grouping()),set:k=>{s.group=k||'';changed();}},  // the default grouping is no change; a phone's icon shows it (issue 798)
       sort:attention?undefined:{options:[{key:'name',label:'Name'},{key:'reach',label:'Reach'},{key:'lines',label:'Lines'},
         ...LINE_SORT_LABELS.map(([key,label])=>({key,label:`Lines by ${label.toLowerCase()}`}))],value:()=>s.sort,set:v=>{s.sort=v;s.then_sort=[];changed();},defaultLabel:'Catalogue order',active:()=>!!s.sort,
         then:{value:()=>s.then_sort,set:k=>{s.sort=k[0]||null;s.then_sort=k.slice(1);changed();}}},
@@ -585,7 +585,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}),
       // Safety in words, in every grouping: once per rule row; its lock says it cannot be weakened here.
       // A rule whose every line is locked says so once: always mandatory, with no strength to read beside it.
-      locked?ruleMark(badge(always?'Safety · always mandatory':'Safety','ok','rk-lockmark',{icon:'lock',tip:TERMS.safetyRuleProtection}),'safety'):'',
+      locked?ruleMark(badge(always?'Safety · always mandatory':'Safety','ok','rk-lockmark',{icon:'lock',tip:TERMS.safetyRuleProtection,role:'img','aria-label':`${TERMS.safetyRuleProtection}${always?' Always mandatory.':''}`}),'safety'):'',
       // Its strength once (one badge when every number agrees, else Mandatory and Advisory): the shared level badges.
       always?'':marks.numbers(el('span',{class:'rt-levels'},...levels(e,shownLines).map(v=>levelBadge(v))),false),
       // a rule the explainer can't word says so beside its name, in every grouping; by question in full (its check still applies).
@@ -626,10 +626,12 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return one?all.slice(0,1).map(x=>levelBadge(x.level,lockedLine(e,l)?'Safety: always mandatory':'')):all.flatMap(x=>[' ',el('span',{class:'rs-of'},numberLabel(e,x.key,true)),' ',levelBadge(x.level)]);
   }
   /** What is not plain about a line today: not started, ended, ending, new, changed, reaching no one, applying twice. */
-  function stateFlags(e:Entry,l:RuleLine,live?:Map<string,string>):Child[]{
+  function stateFlags(e:Entry,l:RuleLine,live?:Map<string,string>,own=false):Child[]{
+    // In an opened rule they have a place of their own, so they stay plain; after a sentence they are set apart from it.
+    const quiet=(words:string)=>own?el('span',{class:'muted'},words):badge(words,'neutral');
     const days=endsIn(l),at=effective(l),reached=e.reach[l.id],saved=live?live.get(l.id):linesOf(e).find(x=>x.id===l.id)&&(ruleChanges(e)?JSON.stringify(linesOf(e).find(x=>x.id===l.id)):JSON.stringify(l));
     const state=saved===undefined?'New':saved!==JSON.stringify(l)?'Changed':'';
-    return [state?badge(state,'info'):'',at==='future'?ruleMark(badge('Starts later','neutral'),'starts_later'):at==='ended'?ruleMark(badge('Ended','neutral'),'ended'):'',
+    return [state?badge(state,'info'):'',at==='future'?ruleMark(quiet('Starts later'),'starts_later'):at==='ended'?ruleMark(quiet('Ended'),'ended'):'',
       (e.line_overlaps?.[l.id]||[]).some(ov=>isActionableOverlap(e,l,ov,liveByRule.get(e.id)||new Map(),data.day,effective))?badge('Overlaps','warn','',{icon:'alert'}):'',
       days!==null&&days>=0&&days<=RULE_ENDING_DAYS?badge(`Ends in ${plural(days,'day')}`,'warn','',{icon:'alert'}):'',at==='active'&&reached===0?reachNode(reached,l,data.day):''].filter(Boolean);
   }
@@ -652,7 +654,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   /** `one`: the rule says its one strength on its row, so the line does not repeat it. */
   function lineItem(e:Entry,p:Placed,live:Map<string,string>,one:boolean){
-    const l=p.line,n=p.n,st=sayOf(e,l),reached=e.reach[l.id],flags=stateFlags(e,l,live);
+    const l=p.line,n=p.n,st=sayOf(e,l),reached=e.reach[l.id],flags=stateFlags(e,l,live,true);
     const lock=e.mixed_safety&&lockedLine(e,l)?[ruleMark(el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyLineProtection,'data-tip':TERMS.safetyLineProtection},icon('lock')),'safety'),' ']:[];
     const strength=one?'':marks.numbers(el('span',{class:'rt-ln-after'},...strengthOf(e,l)),false);
     const run=()=>go(`rules/${e.id}/${l.id}`);
@@ -684,7 +686,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const more=list.length-NEEDS_SHOWN;
     needs.replaceChildren(el('section',{class:'rs-needs','aria-labelledby':'rs-needs-title'},el('div',{class:'rs-needs-head'},el('h3',{id:'rs-needs-title'},'Needs attention'),
         // What is not among the first ones is counted, each kind with its own list.
-        more>0?el('span',{class:'rs-needs-more'},problems.length?button(`See ${plural(problems.length,'issue')}`,()=>open('attention',{}),'',{class:'link-button'}):'',
+        more>0?el('span',{class:'rs-needs-more'},problems.length?button('See all',()=>open('attention',{}),'',{class:'link-button'}):'',
           waiting.length?button(`See ${waiting.length} waiting`,()=>open('rules',{state:[WAITING]}),'',{class:'link-button'}):''):''),
       el('ul',{},...list.slice(0,NEEDS_SHOWN).map(x=>x.node))));
   }
@@ -756,8 +758,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   /** No rules yet: what a department usually sets first, each as the sentence it would start with. */
   function firstRules():HTMLElement{
-    if(!canEdit)return empty('No rules yet','Coordinators add rules; each applies once an approver activates it.',null,'rules');
+    if(!canEdit)return empty('No rules yet','',null,'rules');
     const first=COMMON.flatMap(id=>byId.get(id)||[]);
+    if(!first.length)return empty('No rules yet','Add rule starts one.',null,'rules');
     return el('section',{class:'rs-first'},el('h3',{},'Start with a common rule'),el('p',{class:'muted'},'Overlap and basic staffing checks always apply. Each rule you add applies once another person approves it.'),
       el('ul',{},...first.map(e=>{const b=el('button',{type:'button',class:'rs-first-rule'},el('strong',{},e.name),el('span',{},starter(e)||e.description));
         b.addEventListener('click',()=>go(`rules/${e.id}/${startLine(e)}`));return el('li',{},b);})));
@@ -1011,7 +1014,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // The same count as the Rules view button (one predicate); how many of them are in force only when that differs.
     // What needs attention is said once, on the saved-view button (F-R1), not again here.
     const listed=all.filter(current).length;
-    status.textContent=[...(v2?[inUse.length!==listed?`${inUse.length} in force`:'']:[`${on} on`]),plural(lineCount,'line'),n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');
+    status.textContent=[...(v2?[inUse.length!==listed?`${inUse.length} in force`:'']:[`${on} on`]),plural(lineCount,'line')+(v2&&all.some(e=>linesOf(e).length&&(!isOn(e)||!linesOf(e).every(activeLine)))?' in force':''),n?`${plural(n,'change')} not yet proposed`:''].filter(Boolean).join(' · ');
     toolbar.sync();drawViews();
   }
   toolbar=build();

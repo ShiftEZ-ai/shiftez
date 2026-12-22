@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from .test_browser import route_fetch, browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_catalogue_approval_checks import check_and_approve_in_panel
-from .test_browser_rule_catalogue import flag, shot
+from .test_browser_rule_catalogue import flag, shot, turn_rule
 from .test_rule_catalogue_guard import world
 
 pytestmark = pytest.mark.browser
@@ -32,7 +32,7 @@ def test_turn_on_add_a_line_acknowledge_its_overlap_approve_and_undo(browser, li
     try:
         # Turn the rule on (a proposal) and approve it on the rule's page, where its line changes are listed.
         navigate(page, 'rules')
-        page.get_by_role('switch', name='Duties per week on or off').click()  # a change in the draft, proposed with the rest
+        turn_rule(page, 'Duties per week')  # a change in the draft, proposed with the rest
         # SW3-B-16: turning it on and its first line are two changes, as the dialog lists them.
         page.locator('.topbar').get_by_role('button', name='Propose 2 changes').click()
         expect(page.get_by_role('dialog')).to_contain_text('Duties per week · 2 changes')
@@ -42,6 +42,8 @@ def test_turn_on_add_a_line_acknowledge_its_overlap_approve_and_undo(browser, li
         waiting = review.locator('.rc-waiting')
         # Only what is not zero (U-20); a rule not in force yet says its activation turns it on (8df451143).
         expect(waiting.locator('.rc-prop-summary')).to_have_text('1 line added · Turns the rule on')
+        expect(waiting.locator('.rs-change[data-change=added]')).to_contain_text('at most 5 duties per week (mandatory)')
+        waiting.get_by_text('Every field, as a table').click()
         expect(waiting.locator('tr.rc-prop-added')).to_contain_text('≤ 5 Mandatory')
         waiting.get_by_role('button', name='Review and approve').click()
         # B5: the approver decides in the docked panel once the overlapping draft's effect is checked.
@@ -51,7 +53,7 @@ def test_turn_on_add_a_line_acknowledge_its_overlap_approve_and_undo(browser, li
         # Add a line for one person and read the resolved replacement as you edit.
         navigate(page, 'rules/duties_per_week')
         main = page.locator('#main')
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         page.get_by_role('combobox', name='Search New line').fill('Staff 01(test)')
         page.get_by_role('option', name=re.compile('^Staff 01\\(test\\)')).first.click()
         # The new line opens in the panel; it joins the table once it has a number.

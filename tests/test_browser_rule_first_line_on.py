@@ -27,7 +27,7 @@ def someone(h):
 
 def add_person_line(page, name, maximum, choose_mandatory=False):
     main = page.locator('#main')
-    main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+    page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
     page.get_by_role('combobox', name='Search New line').fill(name)
     page.get_by_role('option', name=re.compile('^' + re.escape(name))).first.click()
     panel = page.locator('.rc-line-panel')

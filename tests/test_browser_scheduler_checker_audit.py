@@ -19,7 +19,7 @@ from packages.domain.cp_sat import generate
 from .browser_seed import seeded
 from .test_browser import auto_result, wait_run_created, row_action, route_fetch, browser, live_server, navigate, open_rota, open_rule, open_scheduling, planner_tool, sign_in  # noqa: F401
 from .test_browser_cp_sat import cp_server, _joins, _check_after_apply  # noqa: F401
-from .test_browser_rule_catalogue import catalogue_rule, flag, line, set_numbers, shot
+from .test_browser_rule_catalogue import catalogue_rule, flag, line, rules_action, set_numbers, shot
 from .rules_support import rule_action, rule_row
 
 
@@ -778,7 +778,7 @@ def test_historical_safety_flag_cannot_offer_exceptions_or_weaker_rota_adjustmen
         expect(sheet).not_to_contain_text('Allowed with approval')
         sheet.get_by_role('button', name='Close panel', exact=True).click()
         # Request exception lives in the Rules page's Exceptions panel (8d703991a).
-        page.get_by_role('button', name=re.compile(r'^Exceptions( \(\d+ pending\))?$')).click()
+        rules_action(page, re.compile(r'^Exceptions( \(\d+ pending\))?$'))
         page.get_by_role('region', name='Exceptions', exact=True).get_by_role('button', name='Request exception', exact=True).click()
         dialog = page.get_by_role('dialog', name='Request a rule exception', exact=True)
         choices = dialog.get_by_label('Exception-permitting rule', exact=True).locator('option')

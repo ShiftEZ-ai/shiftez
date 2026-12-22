@@ -126,8 +126,9 @@ def test_a_thousand_person_exceptions_open_with_linear_who_work(browser, live_se
             const real=JSON.stringify;let calls=0;JSON.stringify=function(...args){calls++;return real.apply(this,args);};
             try{open.click();}finally{JSON.stringify=real;}return calls;}''')
         expect(item.locator('li.rt-ln')).to_have_count(LINES + 1)
-        expect(item.locator('ol.rt-exc > li.rt-ln')).to_have_count(LINES)
-        expect(item.locator('ol.rt-lns').first.locator(':scope > li.rt-ln')).to_have_attribute('data-line', anchor['id'])
+        # The server names what a line changes only once it applies: these start later, so each stands on its own, after the rule.
+        expect(item.locator('ol.rt-exc')).to_have_count(0)
+        expect(item.locator('li.rt-ln').first).to_have_attribute('data-line', anchor['id'])
         assert work < 30 * (LINES + 1), work
     finally:
         context.close()

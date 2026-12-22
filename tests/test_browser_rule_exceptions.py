@@ -110,8 +110,12 @@ def test_rule_exceptions_anchor_and_exception_order_match_in_list_and_rule_page(
     try:
         item = _list_item(page)
         group = item.locator('ol.rt-lns').first
-        assert _ids(group.locator(':scope > li.rt-ln')) == [lines[0]['id']]
-        assert _ids(group.locator('ol.rt-exc > li.rt-ln')) == [lines[1]['id'], lines[2]['id'], lines[3]['id']]
+        # The list puts a line under another only where the server says it takes that line's number.
+        entry = next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2')['entries'] if e['id'] == 'workload_limit')
+        changing = [row['id'] for row in lines if entry['line_replaces'].get(row['id'])]
+        assert {lines[1]['id'], lines[2]['id']} <= set(changing) and lines[0]['id'] not in changing
+        assert _ids(group.locator(':scope > li.rt-ln')) == [row['id'] for row in lines if row['id'] not in changing]
+        assert sorted(_ids(group.locator('ol.rt-exc > li.rt-ln'))) == sorted(changing)
         navigate(page, 'rules/workload_limit')
         rows = _line_rows(page)
         assert _ids(rows) == [line['id'] for line in lines]
@@ -124,7 +128,7 @@ def test_rule_exceptions_anchor_and_exception_order_match_in_list_and_rule_page(
 
 
 def test_rule_exceptions_instead_of_is_shown_only_for_certain_person_replacements(browser, live_server, h):
-    """Point 2 positive case: same-bound person replacements say what they replace in both views."""
+    """Point 2 positive case: a replacement stands under the line it changes as "Except …"; the table names the number."""
     flag(h, legacy=False)
     first, second = _person_lines(h)
     # The broad line sets only a maximum: with a minimum beside it the resolver keeps both maxima today, so a person
@@ -136,10 +140,10 @@ def test_rule_exceptions_instead_of_is_shown_only_for_certain_person_replacement
         entry = next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2')['entries'] if e['id'] == 'workload_limit')
         assert entry['line_replaces'] == {row['id']: [{'replaced_line_id': anchor['id'], 'numbers': ['max']}] for row in lines[1:]}
         item = _list_item(page)
-        expect(item.locator('.rt-instead')).to_have_count(2)
-        expect(item.locator('.rt-instead').first).to_have_text('(instead of ≤ 5 duties per calendar week)')
-        expect(item.locator('.rt-instead').first).not_to_contain_text('2')
-        expect(item.locator('.rt-instead').first).not_to_contain_text(re.compile(r'Must|Prefer|mandatory|medium'))
+        expect(item.locator('ol.rt-lns').first.locator(':scope > li.rt-ln .rs-text')).to_have_text('Everyone: at most 5 duties per calendar week')
+        nested = item.locator('ol.rt-exc > li.rt-ln .rs-text')
+        expect(nested).to_have_count(2)
+        expect(nested.first).to_have_text('Except Staff 01(test): at most 3 duties per calendar week')
         navigate(page, 'rules/workload_limit')
         rows = _line_rows(page)
         expect(rows.locator('.rt-instead')).to_have_count(2)
@@ -193,10 +197,11 @@ def test_rule_exceptions_instead_of_is_absent_for_ambiguous_cases(browser, live_
         _server_replacements(page, {})
         navigate(page, 'rules')
         item = _list_item(page)
-        expect(item.locator('.rt-instead')).to_have_count(0)
+        expect(item.locator('ol.rt-exc')).to_have_count(0)
+        expect(item.locator('.rt-lines')).not_to_contain_text('Except ')
         if case == 'mixed_safety':
             apply_line = item.locator(f'li[data-line="{lines[1]["id"]}"]')
-            expect(apply_line.locator('.rt-ln-num')).to_contain_text('No duties')
+            expect(apply_line.locator('.rs-text')).to_contain_text('no duties')
             expect(apply_line.get_by_role('img', name='Safety line. Rota adjustments may only tighten protection. '
                                          'Reducing mandatory department protection needs independent approval.',
                                          exact=True)).to_have_count(1)
@@ -204,7 +209,7 @@ def test_rule_exceptions_instead_of_is_absent_for_ambiguous_cases(browser, live_
             future_line = item.locator(f'li[data-line="{lines[1]["id"]}"]')
             muted = future_line.locator('.rt-ln-flags > .muted')
             expect(muted).to_have_text('Starts later')
-            style = future_line.evaluate('''row => {const flag=row.querySelector('.rt-ln-flags > .muted'), when=row.querySelector('.rt-ln-when');
+            style = future_line.evaluate('''row => {const flag=row.querySelector('.rt-ln-flags > .muted'), when=row.querySelector('.rt-ln-reach');
                 const a=getComputedStyle(flag), b=getComputedStyle(when); return {size:a.fontSize, colour:a.color, whenSize:b.fontSize, whenColour:b.color};}''')
             assert style['size'] == style['whenSize'] == '12px' and style['colour'] == style['whenColour'], style
         navigate(page, 'rules/' + entry)
@@ -232,9 +237,9 @@ def test_rule_replacement_text_requires_one_server_replacement_in_both_views(bro
         item = _list_item(page)
         personal_row = item.locator(f'li.rt-ln[data-line="{personal["id"]}"]')
         expect(personal_row).to_be_visible()
-        expect(personal_row.locator('.rt-instead')).to_have_count(0)
-        # Removing evidence does not turn an exception back into a flat line.
-        expect(item.locator(f'ol.rt-exc > li.rt-ln[data-line="{personal["id"]}"]')).to_have_count(1)
+        # Without the server's word the list never calls a line an exception; where it takes two lines' numbers, it stands once.
+        expect(personal_row).to_have_count(1)
+        expect(item.locator(f'ol.rt-exc > li.rt-ln[data-line="{personal["id"]}"]')).to_have_count(1 if evidence == 'two_broader' else 0)
         navigate(page, 'rules/workload_limit')
         row = _line_rows(page, personal['id'])
         expect(row).to_be_visible()
@@ -265,7 +270,7 @@ def test_changed_rule_replacement_waits_for_its_check_and_stays_absent_in_the_dr
         page.route('**/api/rules/catalogue/workload_limit/check', hold_changed_check)
         navigate(page, 'rules')
         item = _list_item(page)
-        expect(item.locator(f'li[data-line="{personal["id"]}"] .rt-instead')).to_have_text('(instead of ≤ 5 duties per calendar week)')
+        expect(item.locator(f'ol.rt-exc > li[data-line="{personal["id"]}"] .rs-text')).to_have_text('Except Staff 01(test): at most 3 duties per calendar week')
         navigate(page, 'rules/workload_limit/' + personal['id'])
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()
@@ -290,7 +295,7 @@ def test_changed_rule_replacement_waits_for_its_check_and_stays_absent_in_the_dr
         item = _list_item(page)
         personal_row = item.locator(f'li.rt-ln[data-line="{personal["id"]}"]')
         expect(personal_row.locator('.rt-ln-flags')).to_contain_text('Changed')
-        expect(personal_row.locator('.rt-instead')).to_have_count(0)
+        expect(item.locator('ol.rt-exc')).to_have_count(0)
     finally:
         released = True
         for route, response in pending:
@@ -335,13 +340,13 @@ def test_rule_exceptions_safety_lines_stay_flat_and_keep_the_lock(browser, live_
         item.get_by_role('button', name='Team leads lines', exact=True).click()
         expect(item.locator('.rt-sub, ol.rt-exc, .rt-instead')).to_have_count(0)
         expect(item.locator('[aria-label^="Safety rule"]')).to_have_count(1)
-        expect(item.locator('.rt-ln-num').first).to_contain_text('people')
+        expect(item.locator('.rt-ln .rs-text').first).to_contain_text('person')
     finally:
         context.close()
 
 
 def test_rule_exceptions_exception_label_matches_only_indented_non_safety_lines(browser, live_server, h):
-    """Every indented line is an exception, while the anchor and Always-applies safety line stay unlabeled."""
+    """The list indents only what takes another line's number; the table's label stays off the anchor and the safety line."""
     flag(h, legacy=False)
     first, second = _person_lines(h)
     anchor = _max(5)
@@ -354,9 +359,9 @@ def test_rule_exceptions_exception_label_matches_only_indented_non_safety_lines(
     try:
         navigate(page, 'rules')
         item = _list_item(page)
-        expect(item.locator('ol.rt-exc > li.rt-ln')).to_have_count(2)
-        expect(item.locator('ol.rt-always > li.rt-ln')).to_have_count(1)
-        expect(item.locator('ol.rt-exc > li.rt-ln').filter(has_text='Staff 01(test)')).to_have_count(1)
+        # The advisory line for Staff 02 does not take the mandatory maximum's place: both apply, so it is no exception.
+        assert _ids(item.locator('ol.rt-exc > li.rt-ln')) == [mandatory['id']]
+        expect(item.locator(f'li[data-line="{safety["id"]}"]').get_by_role('img', name=re.compile('^Safety line'))).to_have_count(1)
         navigate(page, 'rules/workload_limit')
         for line_id in (mandatory['id'], advisory['id']):
             expect(_line_rows(page, line_id).locator('.rt-exc-who .sr-only')).to_have_text('Exception: ')
@@ -375,10 +380,10 @@ def test_rule_exceptions_nested_exception_accessibility_uses_css_indent_and_rule
     try:
         item = _list_item(page)
         nested = item.locator('ol.rt-exc')
-        expect(nested).to_have_accessible_name('1 exception')
+        expect(nested).to_have_accessible_name('1 exception to line 1')
         expect(nested.locator(':scope > li.rt-ln')).to_have_count(1)
         assert item.locator('.rt-lines [style]').count() == 0
-        indent = nested.locator('.rt-ln-who').evaluate("e => ({padding:getComputedStyle(e).paddingLeft,border:getComputedStyle(e).borderLeftStyle})")
+        indent = nested.locator('.rt-ln-say').evaluate("e => ({padding:getComputedStyle(e).paddingLeft,border:getComputedStyle(e).borderLeftStyle})")
         assert float(indent['padding'].replace('px', '')) > 0 and indent['border'] == 'none', indent
         navigate(page, 'rules/workload_limit')
         expect(_line_rows(page).nth(1).locator('.rt-exc-who .sr-only')).to_have_text('Exception: ')
@@ -386,25 +391,26 @@ def test_rule_exceptions_nested_exception_accessibility_uses_css_indent_and_rule
         context.close()
 
 
-def test_rule_exceptions_closed_row_meta_counts_do_not_change_when_lines_open(browser, live_server, h):
-    """Point 6: opening a row does not alter its closed line/reach/where counts."""
+def test_rule_exceptions_closed_row_sentences_do_not_change_when_lines_open(browser, live_server, h):
+    """Point 6: opening a rule and closing it again leaves its closed sentences as they were."""
     flag(h, legacy=False)
     _, context, page = _open_workload(h, browser, live_server,
                                       [_max(5), _max(3, _who('person_ids', h.seed['people'][0]))])
     try:
         item = page.locator('.rt-item').filter(has=page.get_by_role('button', name='Workload limit lines', exact=True))
-        before = item.locator('.rt-meta').inner_text()
+        before = item.locator('.rs-say').all_inner_texts()
+        assert before == ['Everyone: at most 5 duties per calendar week', 'Except Staff 01(test): at most 3 duties per calendar week'], before
         expect(item.locator('.rt-lines')).to_have_count(0)
         item.get_by_role('button', name='Workload limit lines', exact=True).click()
         expect(item.locator('.rt-lines')).to_be_visible()
         item.get_by_role('button', name='Workload limit lines', exact=True).click()
-        expect(item.locator('.rt-meta')).to_have_text(before)
+        expect(item.locator('.rs-say')).to_have_text(before)
         expect(item.locator('.rt-lines')).to_have_count(0)
     finally:
         context.close()
 
 
-def test_rule_exceptions_list_and_rule_page_share_line_order_exception_ids_and_replacement_text(browser, live_server, h):
+def test_rule_exceptions_list_and_rule_page_share_line_order_and_exception_ids(browser, live_server, h):
     """Point 7: both views expose the same tree output for the same where group."""
     flag(h, legacy=False)
     first, second = _person_lines(h)
@@ -415,8 +421,6 @@ def test_rule_exceptions_list_and_rule_page_share_line_order_exception_ids_and_r
         group = item.locator('ol.rt-lns').first
         list_ids = _ids(group.locator('li.rt-ln'))
         list_exceptions = _ids(group.locator('ol.rt-exc > li.rt-ln'))
-        list_instead = {row.get_attribute('data-line'): row.locator('.rt-instead').inner_text()
-                        for row in [group.locator(f'li[data-line="{line_id}"]').first for line_id in list_exceptions]}
         navigate(page, 'rules/workload_limit')
         rows = _line_rows(page)
         page_ids = _ids(rows)
@@ -425,6 +429,6 @@ def test_rule_exceptions_list_and_rule_page_share_line_order_exception_ids_and_r
                         for line_id in page_exceptions}
         assert page_ids == list_ids
         assert page_exceptions == list_exceptions
-        assert page_instead == list_instead
+        assert set(page_instead.values()) == {'(instead of ≤ 5 duties per calendar week)'}
     finally:
         context.close()

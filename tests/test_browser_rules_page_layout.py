@@ -109,19 +109,16 @@ def test_rules_page_flags_fit_and_mixed_safety_lines_stay_apart(browser, live_se
             assert size['scroll'] <= size['width'] + 1, size
             for flags in item.locator('.rt-ln-flags').all():
                 assert flags.bounding_box()['x'] + flags.bounding_box()['width'] <= scroll.bounding_box()['x'] + scroll.bounding_box()['width'] + 1
-        expect(item).to_contain_text('⚠ Ends in 4 days')
-        expect(item).to_contain_text('⚠ No one')
+        expect(item).to_contain_text('Ends in 4 days')
+        expect(item).to_contain_text('No one')
         apply_row = item.locator(f'li[data-line="{apply_line["id"]}"]')
         expect(apply_row).to_have_count(1)
-        expect(apply_row.locator('.rt-ln-num .rule-num')).to_have_text(re.compile(r'^No duties$'))
+        expect(apply_row.locator('.rs-text')).to_contain_text('no duties')
         expect(apply_row.locator('.rk-lockmark[aria-label^="Safety line"]')).to_have_count(1)
-        expect(item.locator('ol.rt-always[aria-label^="Always applies"]')).to_have_count(1)
-        expect(item.locator('.rt-always > li.rt-ln')).to_have_count(1)
-        # Two where groups have one Everyone line to anchor their exceptions: Review clinic (line 2) and the replacement clinic.
-        expect(item.locator('.rt-exc')).to_have_count(2)
-        # The server's one replacement in this fixture (as the rule page shows it); no safety line ever replaces.
-        expect(item.locator('.rt-instead')).to_have_count(1)
-        expect(item.locator(f'li[data-line="{pair[1]["id"]}"] .rt-instead')).to_contain_text('instead of')
+        # Only what the server says takes another line's number stands under it; no safety line ever does.
+        expect(item.locator(f'ol.rt-exc > li[data-line="{apply_line["id"]}"]')).to_have_count(0)
+        expect(item.locator('ol.rt-exc > li.rt-ln')).to_have_count(1)
+        expect(item.locator(f'ol.rt-exc > li[data-line="{pair[1]["id"]}"] .rs-text')).to_contain_text('Except ')
         if width == 390:
             # A line's flags may wrap, and stay inside the line (two that fit side by side need not break).
             several = [flags for flags in item.locator('.rt-ln-flags').all() if flags.locator('.badge').count() > 1]
@@ -152,17 +149,15 @@ def test_rules_page_strength_is_after_measure_and_inherited_is_silent(browser, l
         item = _open(page)
         mixed_row = item.locator(f'li[data-line="{mixed["id"]}"]')
         expect(mixed_row.locator('.rt-ln-after .rc-level')).to_have_count(1)
-        assert mixed_row.locator('.rt-ln-after').bounding_box()['x'] >= mixed_row.locator('.rt-ln-num .rule-num').bounding_box()['x']
-        expect(item.locator(f'li[data-line="{month["id"]}"] .rt-ln-num .rule-num')).to_have_text(re.compile(r'^\S.* duties per calendar month$'))
+        assert mixed_row.locator('.rt-ln-after').bounding_box()['x'] >= mixed_row.locator('.rs-text').bounding_box()['x']
+        expect(item.locator(f'li[data-line="{month["id"]}"] .rs-text')).to_contain_text('duties per calendar month')
         inherited_row = item.locator(f'li[data-line="{inherited["id"]}"]')
         expect(inherited_row.locator('.rt-ln-after .rc-level')).to_have_count(0)
         navigate(page, 'rules')  # the rule's strength badges are on the Rules list, not its own page
         safety_item = _open(page, 'Rest between duties')
-        expect(safety_item.locator('.rt-ln-num .rc-level')).to_have_count(0)
-        expect(safety_item.locator('.rt-levels .rc-level')).to_have_count(1)
+        expect(safety_item.locator('.rc-level')).to_have_count(0)
+        expect(safety_item.locator('.rk-lockmark')).to_have_text('Safety · always mandatory')  # said once, on the rule
         expect(page.locator('body')).not_to_contain_text('Inherited strength')
-        white_space = month and item.locator(f'li[data-line="{month["id"]}"] .rt-ln-num > .rule-num').evaluate('e=>getComputedStyle(e).whiteSpace')
-        assert white_space == 'nowrap'
         navigate(page, f'rules/workload_limit/{inherited["id"]}')
         expect(page.locator('body')).not_to_contain_text('Inherited strength')
         expect(page.locator('.rc-line-panel')).not_to_contain_text('Inherited strength')
@@ -275,32 +270,37 @@ def test_rules_page_pills_follow_condition_fields(browser, live_server, h):
     v2_rule(h, 'workload_limit', lines)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
-        navigate(page, 'rules')
-        item = _open(page)
-        rank_pill = item.locator(f'li[data-line="{single_rank_line["id"]}"] .rt-ln-who .rp').first
+        # The rule's own page as a table keeps the pills; the list says the same names in sentences.
+        navigate(page, 'rules/workload_limit')
+        item = page.locator('[data-table=rule-line-db]')
+        who = item.locator('td[data-col="who"]')
+        rank_pill = item.locator(f'tr[data-line="{single_rank_line["id"]}"] td[data-col="who"] .rp').first
         expect(rank_pill).to_have_class(re.compile(r'\brp duty-rank\d+\b'))
         expect(rank_pill).to_have_attribute('data-lg-self', '')
         assert not re.search(r'\brp (?:place|group|all)\b', rank_pill.get_attribute('class') or '')
-        expect(item.locator('.rt-ln-who').filter(has_text='Exception pill programme').locator('.rp.group')).to_have_count(1)
-        expect(item.locator('.rt-ln-who').filter(has_text='Exception pill capability').locator('.rp.group')).to_have_count(1)
-        expect(item.locator('.rt-ln-who').filter(has_text='Staff 01(test)').locator('.rp.person')).to_have_count(1)
-        assert item.locator('.rt-ln-who .rp.all').count() >= 1
-        expect(item.locator('.rt-ln-who').filter(has_text='#Exception pill tag').locator('.tag-ref')).to_have_count(1)
-        duty_pill = item.locator('.rt-lines .rt-wh .rp.dotted')
+        expect(who.filter(has_text='Exception pill programme').locator('.rp.group')).to_have_count(1)
+        expect(who.filter(has_text='Exception pill capability').locator('.rp.group')).to_have_count(1)
+        expect(who.filter(has_text='Staff 01(test)').locator('.rp.person')).to_have_count(1)
+        assert who.locator('.rp.all').count() >= 1
+        expect(who.filter(has_text='#Exception pill tag').locator('.tag-ref')).to_have_count(1)
+        duty_pill = item.locator(f'tr[data-line="{duty_line["id"]}"] td[data-col="where"] .rp.dotted')
         expect(duty_pill).to_have_count(1)
         expect(duty_pill).to_contain_text(duty_name)
         expect(duty_pill.locator('.lg-swatch[class*="duty-"]')).to_have_count(1)
         assert 'brown' not in (duty_pill.get_attribute('class') or '')
-        usual_pill = item.locator('.rt-lines .rt-wh .rp.person').filter(has_text='Staff 02(test)')
+        usual_pill = item.locator(f'tr[data-line="{usual_line["id"]}"] td[data-col="where"] .rp.person').filter(has_text='Staff 02(test)')
         expect(usual_pill).to_have_class(re.compile(r'\brp person\b'))
-        expect(page.locator('.view-legend')).not_to_contain_text('Duty type')
+        navigate(page, 'rules')
+        said = _open(page)
+        for name in ('Exception pill programme', 'Exception pill capability', 'Exception pill tag', 'Staff 01(test)', duty_name, 'Staff 02(test)'):
+            expect(said.locator('.rs-text').filter(has_text=name).first).to_be_visible()
     finally:
         context.close()
 
 
 @pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_rules_page_opened_lines_use_the_applied_seven_track_grid(browser, live_server, h, theme):
-    """opened rows use the shared grid and subgrid, so every number cell aligns."""
+def test_rules_page_opened_lines_share_their_columns(browser, live_server, h, theme):
+    """Opened lines, exceptions included, keep one number column, one sentence column and one open button column."""
     flag(h, legacy=False)
     first = h.seed['people'][0]
     lines = [line({'max': {'value': 5, 'level': 'mandatory'}}),
@@ -314,28 +314,11 @@ def test_rules_page_opened_lines_use_the_applied_seven_track_grid(browser, live_
         page.evaluate('t => {document.documentElement.dataset.theme=t;}', theme)
         expect(page.locator('html')).to_have_attribute('data-theme', theme)
         item = _open(page)
-        grid = item.locator('.rt-lines')
-        info = grid.evaluate('''e => {
-            const columns=getComputedStyle(e).gridTemplateColumns;
-            let depth=0,tracks=columns==='none'?0:1;
-            for(const char of columns){if(char==='(')depth++;else if(char===')')depth--;else if(char===' '&&depth===0)tracks++;}
-            return {
-            columns,tracks,
-            rows:[...e.querySelectorAll('li.rt-ln')].map(r => ({
-                grid:getComputedStyle(r).gridTemplateColumns,
-                left:r.querySelector('.rt-n')?.getBoundingClientRect().left,
-                starts:['.bulk-check','.rt-n','.rt-ln-who','.rt-ln-when','.rt-ln-num','.rt-ln-flags','.rt-ln-open']
-                    .map(s=>r.querySelector(s)?.getBoundingClientRect().left)
-            }))
-        }}''')
-        assert info['columns'] != 'none' and info['tracks'] == 7, info
-        # Chromium reads a subgrid back with its line names: "subgrid [] [] …".
-        assert info['rows'] and all(row['grid'].split()[0] == 'subgrid' for row in info['rows']), info
-        lefts = [row['left'] for row in info['rows'] if row['left'] is not None]
-        assert max(lefts) - min(lefts) <= 1, info
-        for column in range(7):
-            starts = [row['starts'][column] for row in info['rows']]
-            assert all(start is not None for start in starts) and max(starts) - min(starts) <= 1, (column, info)
+        starts = item.locator('li.rt-ln').evaluate_all('''rows => rows.map(r =>
+            ['.bulk-check','.rt-n','.rt-ln-say','.rt-ln-open'].map(q => r.querySelector(q)?.getBoundingClientRect().left ?? null))''')
+        assert len(starts) == 3, starts
+        for column in zip(*starts):
+            assert None not in column and max(column) - min(column) <= 1, starts
     finally:
         context.close()
 
@@ -363,14 +346,17 @@ def test_rules_page_restriction_words_match_between_list_and_rule_page(browser, 
     try:
         navigate(page, 'rules')
         item = _open(page)
-        list_text = item.locator(f'li[data-line="{no_duties["id"]}"] .rt-ln-when').inner_text().strip()
+        list_text = item.locator(f'li[data-line="{no_duties["id"]}"] .rt-ln-say').inner_text().strip()
         navigate(page, 'rules/workload_limit')
         row = page.locator(f'tr[data-row][data-line="{no_duties["id"]}"]')
         page_text = row.locator('[data-col="days"]').inner_text().strip()
+        # The table keeps its compact words; the list says them in the line's sentence.
+        said = {'weekday_leave': ['Sun, Thu', 'within 3 days of leave'], 'hours': ['08:00', '16:00'], 'leave_one': ['within 1 day of leave'], 'empty': []}[variant]
+        assert all(part in list_text for part in said), (variant, list_text)
         if expected:
-            assert list_text == expected and page_text == expected, (variant, list_text, page_text)
+            assert page_text == expected, (variant, list_text, page_text)
         else:
-            assert list_text == '' and 'Conditions apply' not in page_text and 'within ' not in page_text, (list_text, page_text)
+            assert 'Conditions apply' not in page_text and 'within ' not in page_text, (list_text, page_text)
         expect(row.locator('[data-col="n_apply"] .rule-num')).to_contain_text('No duties')
     finally:
         context.close()

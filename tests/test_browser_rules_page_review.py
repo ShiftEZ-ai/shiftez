@@ -22,27 +22,13 @@ def _who(field, values):
 
 def _assert_quiet_propose(page):
     reason = 'Nothing to propose yet: change a line first.'
-    propose = page.get_by_role('button', name='Propose', exact=True)
-    expect(propose).to_be_disabled()
-    expect(propose).to_have_attribute('data-tip', reason)
-    described = propose.get_attribute('aria-describedby')
-    assert described, 'disabled Propose must reference its reason'
-    description = page.locator('#' + described.split()[0])
-    expect(description).to_have_text(reason)
-    expect(propose).to_have_accessible_description(reason)
-    clipped_or_hidden = '''e => {const s=getComputedStyle(e), r=e.getBoundingClientRect();return e.hidden ||
-        s.display==='none' || s.visibility==='hidden' || !e.getClientRects().length ||
-        (e.classList.contains('sr-only') && s.position==='absolute' && r.width<=1 && r.height<=1 &&
-         s.overflow==='hidden' && s.clipPath==='inset(50%)');}'''
-    assert description.evaluate(clipped_or_hidden), 'The Propose reason is visibly drawn beside the button'
-    assert propose.locator('svg').count() == 0
-    assert page.get_by_text(reason, exact=True).evaluate_all(
-        '(nodes) => nodes.every(' + clipped_or_hidden + ')'), 'A visible reason text node remains'
-    return propose
+    # With nothing to send there is no Propose, and no words about why.
+    expect(page.get_by_role('button', name=re.compile('^Propose'))).to_have_count(0)
+    expect(page.get_by_text(reason, exact=True).filter(visible=True)).to_have_count(0)
 
 
 def test_rules_page_propose_reason_is_quiet_and_iconless_on_list_and_rule_page(browser, live_server, h):
-    """Items 1-2: the disabled Propose reason is an accessible description, not visible helper copy or an icon."""
+    """Items 1-2: with nothing changed there is no Propose and no helper copy; a change brings the one button, iconless."""
     flag(h, legacy=False)
     active = v2_rule(h, 'workload_limit', [v2_line({'max': {'value': 5, 'level': 'mandatory'}},
                                                    measure='duties', period={'kind': 'calendar_week'})])
@@ -91,13 +77,13 @@ def test_rules_page_rule_attention_is_line_scoped_and_rule_rows_never_say_overla
     try:
         navigate(page, 'rules')
         rule = page.locator('li.rt-item').filter(has_text='Duties per week')
-        expect(rule.locator('.rt-att')).to_have_text(re.compile(r'^⚠ \d+ lines? need attention$'))
+        expect(rule.locator('.rt-att')).to_have_text(re.compile(r'^\d+ lines? need attention$'))
         expect(rule.locator(':scope > .rt-row')).not_to_contain_text('Overlaps')
         rule.get_by_role('button', name='Duties per week lines', exact=True).click()
         for ident in (everyone['id'], personal['id']):
             expect(rule.locator(f'li.rt-ln[data-line="{ident}"] .rt-ln-flags')).not_to_contain_text('Overlaps')
         for ident in (ranked['id'], tagged['id']):
-            expect(rule.locator(f'li.rt-ln[data-line="{ident}"] .rt-ln-flags')).to_contain_text('⚠ Overlaps')
+            expect(rule.locator(f'li.rt-ln[data-line="{ident}"] .rt-ln-flags')).to_contain_text('Overlaps')
         view(page, 'Needs attention')
         # Both issues of this rule are listed (both apply, ending soon); none says a line gives way.
         expect(page.locator('.rt-issue')).to_have_count(2)
@@ -119,8 +105,8 @@ def test_rules_page_rule_attention_is_line_scoped_and_rule_rows_never_say_overla
         context.close()
 
 
-def test_rules_page_usual_assignees_count_as_who_and_large_rule_meta_stays_one_line(browser, live_server, h):
-    """Item 4: usual assignees are people, while the two largest seeded rows keep one readable meta line."""
+def test_rules_page_usual_assignees_are_said_and_large_rules_show_three_sentences(browser, live_server, h):
+    """Item 4: usual assignees are said in words, while the largest seeded rules stay short: three sentences and "Show N more lines"."""
     populated_catalogue(h, large_scope=True)  # turns the catalogue on itself; a second flag(h) is refused as stale
     people = h.seed['people'][:3]
     services = h.seed['services'][:1]
@@ -133,20 +119,18 @@ def test_rules_page_usual_assignees_count_as_who_and_large_rule_meta_stays_one_l
     try:
         navigate(page, 'rules')
         row = page.locator('li.rt-item').filter(has_text='Duties per month')
-        text = row.locator('.rt-meta').inner_text()
-        assert 'who:' in text and 'usual assignee' in text and 'where:' in text
-        where = text.split('where:', 1)[1]
-        assert 'usual assignee' not in where
+        said = row.locator('.rs-say').first
+        expect(said).to_contain_text('sual assignee')  # who usually has the session is said as a condition, never as a clinic
+        expect(said).not_to_contain_text(re.compile('at [Uu]sual assignee'))
         largest = page.locator('li.rt-item').evaluate_all('''rows => rows.map(row => {
-            const m=row.querySelector('.rt-meta'), n=Number((m?.textContent||'').match(/^(\\d+)/)?.[1]||0);
+            const m=row.querySelector('.rt-toggle'), n=Number((m?.textContent||'').match(/Show (\\d+) more/)?.[1]||0);
             return {id:row.dataset.rule,n};}).sort((a,b)=>b.n-a.n).slice(0,2).map(x=>x.id)''')
         assert len(largest) == 2, largest
         for rule_id in largest:
-            meta = page.locator(f'li.rt-item[data-rule="{rule_id}"] .rt-meta')
-            result = meta.evaluate('''e => {const r=document.createRange();r.selectNodeContents(e);return {
-                rects:r.getClientRects().length,height:e.getBoundingClientRect().height,
-                lineHeight:parseFloat(getComputedStyle(e).lineHeight),clipped:e.scrollHeight>e.clientHeight+1};}''')
-            assert result['rects'] == 1 and result['height'] <= result['lineHeight'] * 1.5 and not result['clipped'], result
+            shown = page.locator(f'li.rt-item[data-rule="{rule_id}"]')
+            count = shown.locator('.rs-say').count()
+            assert 1 <= count <= 4, count
+            assert shown.locator('.rs-says').evaluate('e => e.scrollWidth <= e.clientWidth + 1')
     finally:
         context.close()
 
@@ -198,7 +182,7 @@ def test_future_and_ended_lines_are_plain_secondary_text(browser, live_server, h
             expect(flag).to_have_text(words)
             expect(row.locator('.rt-ln-flags .badge').filter(has_text=words)).to_have_count(0)
             style = row.evaluate('''r => {const a=getComputedStyle(r.querySelector('.rt-ln-flags > .muted')),
-                b=getComputedStyle(r.querySelector('.rt-ln-when'));return {size:a.fontSize,colour:a.color,whenSize:b.fontSize,whenColour:b.color};}''')
+                b=getComputedStyle(r.querySelector('.rt-ln-reach'));return {size:a.fontSize,colour:a.color,whenSize:b.fontSize,whenColour:b.color};}''')
             assert style['size'] == style['whenSize'] == '12px' and style['colour'] == style['whenColour'], style
 
         plain(future['id'], 'Starts later')

@@ -44,8 +44,7 @@ def test_additional_rules_are_counted_context_with_complete_readable_effects(bro
             return
         navigate(page, 'rules')
         expect(page.locator('#main .rc-kept')).to_have_count(0)
-        page.get_by_role('button', name=re.compile('^More rule actions')).click()
-        lookup = page.get_by_role('menuitem', name='Which rule applies?', exact=True)
+        lookup = page.locator('.topbar').get_by_role('button', name='Which rule applies?', exact=True)
         expect(lookup).to_be_visible()
         lookup.click()
         dialog = page.get_by_role('dialog', name='Which rule applies?', exact=True)

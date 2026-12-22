@@ -5,6 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser_rule_catalogue import rules_action
 from .test_duty_staffing_approval import current, duty_type
 
 pytestmark = pytest.mark.browser
@@ -51,7 +52,7 @@ def test_duty_staffing_proposal_and_independent_review(browser, live_server, h, 
             page.get_by_role('button', name=re.compile('^More rule actions')).click()
             page.get_by_role('menuitem', name='Duty staffing approvals', exact=True).click()
         else:
-            page.get_by_role('button', name='Duty staffing approvals', exact=True).click()
+            rules_action(page, 'Duty staffing approvals')
         page.get_by_role('button', name=f'Review {original_name}', exact=True).click()
         review = page.get_by_role('dialog', name=f'Review staffing for {original_name}', exact=True)
         expect(review).to_contain_text(reason)

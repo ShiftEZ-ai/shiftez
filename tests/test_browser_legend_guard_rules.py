@@ -57,8 +57,8 @@ def test_the_rules_list_keys_every_mark_its_lines_draw(browser, live_server, h):
         toggle = main.get_by_role('button', name='Duties per month lines')
         toggle.click()
         expect(main.locator('li.rt-ln')).to_have_count(5)
-        # Staff 01 is of the demo rank: the minimum (Everyone) and the target (the rank line) come from broader lines.
-        expect(main.locator('li.rt-ln').filter(has_text='Staff 01(test)').locator('.rc-inh')).to_have_count(2)
+        # Staff 01 is of the demo rank: the minimum (Everyone) and the target (the rank line) come from broader lines, said.
+        expect(main.locator('li.rt-ln').filter(has_text='Staff 01(test)').locator('.rs-facts')).to_contain_text('from the broader line')
         key = main.locator('.rt > .view-legend')
         expect(key).to_be_visible()  # after the table it explains
         assert_legend_matches(page, root='#main', expect_marks=['numbers', *LINE_MARKS])
@@ -96,7 +96,7 @@ def test_a_rule_page_and_its_waiting_proposal_key_their_marks(browser, live_serv
         navigate(page, 'rules/duties_per_month')
         main = page.locator('#main')
         expect(main.locator('tr[data-row]')).to_have_count(5)
-        expect(main.locator('.rc-crumb .rc-info')).to_have_attribute('data-tip', re.compile('the most specific who wins'))
+        expect(main.locator('.rc-crumb .rc-info')).to_have_attribute('data-tip', re.compile('the more specific one applies'))
         # One number per column (Min, Max, Target): the min – max → target notation is not drawn, so not keyed.
         names = assert_legend_matches(page, root='#main', expect_marks=LINE_MARKS)
         assert 'numbers' not in names, sorted(names)

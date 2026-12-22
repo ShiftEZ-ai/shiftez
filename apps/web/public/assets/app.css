@@ -4875,7 +4875,7 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 /* The Rules page. What needs attention, then each rule as plain sentences: closed, its first ones; open, every line with
    its tools. Text wraps and nothing scrolls sideways at any width; an exception is indented under the line it changes. */
 .rs-views{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-5);border-bottom:1px solid var(--line);flex:none}
-.rs-view{display:inline-flex;align-items:center;gap:var(--space-1-5);min-height:36px;padding:0;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;background:none;color:var(--muted);font:inherit;font-size:var(--text-sm);font-weight:600;cursor:pointer}
+.rs-view{display:inline-flex;align-items:center;gap:var(--space-1-5);min-height:36px;padding:0;border:0;border-bottom:2px solid transparent;margin-bottom:calc(-1 * var(--space-px));background:none;color:var(--muted);font:inherit;font-size:var(--text-sm);font-weight:600;cursor:pointer}
 .rs-view:hover{color:var(--ink)}
 .rs-view[aria-pressed=true]{color:var(--ink);border-bottom-color:var(--accent)}
 .rs-view .icon{width:14px;height:14px}
@@ -4938,10 +4938,10 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rt-ln{display:grid;grid-template-columns:24px 3ch minmax(0,1fr) auto minmax(72px,max-content) 28px;column-gap:var(--space-2-5);align-items:start;min-height:36px;padding:var(--space-2) 0;border-top:1px solid var(--line-soft)}
 .rt-ln:hover{background:var(--subtle)}
 .rt-ln>.dt-check-hit{justify-self:center}
-.rt-ln>.rt-n{padding-top:5px}
+.rt-ln>.rt-n{padding-top:calc(var(--space-1) + var(--space-px))}
 .rt-ln-say{display:grid;gap:var(--space-0-5);max-width:110ch;font-size:var(--text-base);line-height:1.45;color:var(--ink-2);overflow-wrap:anywhere;min-width:0}
 .rt-ln-say:has(>.rk-lockmark){grid-template-columns:auto minmax(0,1fr);column-gap:var(--space-1-5)}
-.rt-ln-say>.rk-lockmark{padding-top:4px}
+.rt-ln-say>.rk-lockmark{padding-top:var(--space-1)}
 .rt-ln-say>.rs-facts{grid-column:-2/-1}
 .rt-exc .rt-ln-say{padding-left:var(--space-5)}
 .rt-exc .rt-exc .rt-ln-say{padding-left:var(--space-10)}
@@ -5024,14 +5024,14 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 [data-table=rule-line-db] .dt-table th.num .dt-sort{text-align:right}
 /* A heading wraps between words, never inside one. */
 [data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:normal}
-[data-table=rule-line-db] .dt-table th:is([data-col=reach],[data-col=check]){min-width:76px}
+[data-table=rule-line-db] .dt-table th:is([data-col=reach],[data-col=check]){min-width:92px}
 [data-table=rule-line-db] .dt-table .dt-group-toggle{max-width:100%;min-width:0;text-align:left}
 [data-table=rule-line-db] .dt-table .dt-group-toggle>strong{min-width:0;overflow-wrap:anywhere}
 .rt-ln-flags{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);min-width:0}
 .rt-ln-flags>.muted{font-size:var(--text-xs);color:var(--muted)}
 .rt-ln-open{display:inline-flex;align-items:center;gap:var(--space-0-5)}
 .rt-ln-open .icon-button{width:24px;height:24px;font-size:var(--text-sm)}
-.rt-new{padding:var(--space-2) 0 0 calc(24px + 3ch + var(--space-5))}
+.rt-new{padding:var(--space-2) 0 0 calc(var(--space-6) + 3ch + var(--space-5))}
 /* A docked panel narrowing the page column: a line's strength, state and people go under its sentence. */
 @container work (max-width:720px){
   .rt-row{padding-inline:var(--space-2)}

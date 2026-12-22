@@ -92,9 +92,9 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
         page.keyboard.press('Escape')
         expect(page.get_by_role('dialog', name='Edit Max')).to_have_count(0)
         # The rule's description, a plain sentence, is the name's ⓘ (U-21: the head says each fact once).
-        expect(main.locator('.rc-crumb .rc-info')).to_have_attribute('data-tip', re.compile('how many duties a person works each week', re.I))
+        expect(main.locator('.rp-about')).to_have_text(re.compile('how many duties a person works each week', re.I))  # said, not behind an icon
         # + New line naming a clinic adds a line with no numbers yet, opened in the panel to give them.
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         search = page.get_by_role('combobox', name='Search New line')
         search.fill(ROLE_LABELS['staff'])
         local = f"{ROLE_LABELS['staff']} 01(test)"
@@ -112,7 +112,7 @@ def test_lines_are_edited_in_a_draft_and_proposed_together(browser, live_server,
         expect(cell(clinic, 'Max')).to_have_text('5 Advisory · medium')  # a new number is advisory
         # The same who and where again opens a new line; the server's check says whether it is a duplicate (a Workload
         # line may count something else there). Closed before it has a number, nothing is added.
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         page.get_by_role('combobox', name='Search New line').fill('Continuity clinic')
         page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
         expect(panel.get_by_role('heading', level=2)).to_contain_text('Continuity clinic')
@@ -228,10 +228,8 @@ def test_a_rule_with_settings_to_choose_opens_its_page_first(browser, live_serve
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        # RU-04: its switch cannot flip back and forth; it is disabled and says why (one reaction, not three).
-        switch = page.get_by_role('switch', name='Not after on or off')
-        expect(switch).to_be_disabled()
-        expect(switch).to_have_attribute('data-tip', re.compile('in Settings first$'))
+        # RU-04: the list has no switch to flip back and forth; a rule turns on on its own page.
+        expect(page.locator('#main li.rt-item').get_by_role('switch')).to_have_count(0)
         page.locator('#main li.rt-item').filter(has_text='Not after').get_by_role('button', name='Not after', exact=True).click()
         expect(page).to_have_url(re.compile('#rules/not_after$'))
         # Its first line is ready; the duty types (needed) are chosen in Settings, then it is proposed.
@@ -261,7 +259,7 @@ def test_many_issues_show_as_one_summary_and_a_badge_per_line(browser, live_serv
     try:
         navigate(page, 'rules/duties_per_week')
         main = page.locator('#main')
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         page.get_by_role('combobox', name='Search New line').fill('Continuity clinic')
         page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
         panel = page.locator('.rc-line-panel')
@@ -319,7 +317,7 @@ def test_the_check_bar_reads_on_one_line_counts_in_words_and_the_rule_reaches_ea
         expect(menu.get_by_role('menuitemradio')).to_have_count(0)  # Check remains unsortable.
         expect(menu.get_by_role('menuitemcheckbox', name='Wrap this column', exact=True)).to_be_visible()
         page.keyboard.press('Escape')
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         page.get_by_role('combobox', name='Search New line').fill('Demo practitioners')  # the rank: gives way to Alex's line
         page.get_by_role('option', name=re.compile('^Demo practitioners')).first.click()
         panel = page.locator('.rc-line-panel')

@@ -224,24 +224,14 @@ def test_phone_tap_opens_rule_about_and_line_help(browser, live_server, h, schem
     try:
         tip = page.get_by_role('tooltip')
 
-        # 1. Rules list on phone: tapping a rule's help button shows its text without navigating away.
+        # 1. Rules list on phone: opening a rule's lines stays on the list and says each in words.
         navigate(page, 'rules')
         item = page.locator('#main li.rt-item[data-rule="workload_limit"]')
         expect(item).to_be_visible()
         item.get_by_role('button', name='Workload limit lines', exact=True).tap()
         expect(item.locator('.rt-lines')).to_be_visible()
-        list_help = item.locator('.rt-help')
-        expect(list_help).to_be_visible()
-        list_box = list_help.bounding_box()
-        assert min(list_box['width'], list_box['height']) >= 44, list_box
-        list_help.tap()
-        expect(tip).to_have_count(1)
-        expect(tip).to_be_visible()
-        expect(tip).to_contain_text('the most specific who wins')
+        expect(item.locator('.rs-say, .rt-ln-say').first).to_be_visible()  # each line reads as a sentence, nothing to tap
         assert page.evaluate('location.hash').rstrip('/') == '#rules'
-        _assert_tooltip_fits(page, tip)
-        page.locator('.topbar h1').tap()
-        expect(tip).to_have_count(0)
 
         # 2. Rule page on phone: tapping the info button beside the rule name opens the full About text
         # including the advisory quota sentence.
@@ -251,36 +241,20 @@ def test_phone_tap_opens_rule_about_and_line_help(browser, live_server, h, schem
         info_box = info.bounding_box()
         assert min(info_box['width'], info_box['height']) >= 44, info_box
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
+        expect(page.locator('#main .rp-about')).to_have_text(workload['description'])  # said, not behind the button
         info.tap()
         expect(tip).to_have_count(1)
         expect(tip).to_be_visible()
-        expect(tip).to_contain_text(workload['description'])
         expect(tip).to_contain_text(advisory_sentence)
         _assert_tooltip_fits(page, tip)
         page.locator('.topbar h1').tap()
         expect(tip).to_have_count(0)
 
-        # 3. Rule line sheet on phone: tapping the sibling info button beside the family pill opens the description,
-        # and Escape closes the help tooltip first without closing the sheet.
+        # 3. Rule line sheet on phone: the line's sentence is said in the sheet itself.
         navigate(page, f"rules/workload_limit/{quota_line['id']}")
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()
-        panel_info = panel.locator('.rc-lp-kind .rc-info')
-        expect(panel_info).to_be_visible()
-        panel_box = panel_info.bounding_box()
-        assert min(panel_box['width'], panel_box['height']) >= 44, panel_box
-        panel_info.tap()
-        expect(tip).to_have_count(1)
-        expect(tip).to_be_visible()
-        expect(tip).to_have_text(workload['description'])
-        _assert_tooltip_fits(page, tip)
-        page.keyboard.press('Escape')
-        expect(tip).to_have_count(0)
-        expect(panel).to_be_visible()
-        panel_info.tap()
-        expect(tip).to_have_count(1)
-        panel.get_by_role('heading', level=2).tap()
-        expect(tip).to_have_count(0)
+        expect(panel.locator('.rc-says')).to_be_visible()  # the line's sentence, always in view
     finally:
         context.close()
 
@@ -335,17 +309,7 @@ def test_desktop_rule_about_hover_focus_and_keyboard(browser, live_server, h, sc
             page.keyboard.press('Escape')
             expect(tip).to_have_count(0)
 
-        # Line editor panel sibling info button opens on click and consumes Escape before closing the panel.
-        navigate(page, f"rules/workload_limit/{quota_line['id']}")
-        panel = page.locator('.rc-line-panel')
-        expect(panel).to_be_visible()
-        panel_info = panel.locator('.rc-lp-kind .rc-info')
-        panel_info.click()
-        expect(tip).to_have_count(1)
-        expect(tip).to_have_text(workload['description'])
-        page.keyboard.press('Escape')
-        expect(tip).to_have_count(0)
-        expect(panel).to_be_visible()
+        expect(page.locator('#main .rp-about')).to_have_text(workload['description'])  # what the rule is for is said on the page
     finally:
         context.close()
 

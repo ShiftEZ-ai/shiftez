@@ -22,7 +22,7 @@ def test_one_added_line_is_the_only_change_in_the_waiting_banner(browser, live_s
         page.emulate_media(color_scheme=scheme)
         navigate(page, 'rules/duties_per_week')
         main = page.locator('#main')
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         page.get_by_role('combobox', name='Search New line').fill('Continuity clinic')
         page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
         panel = page.locator('.rc-line-panel')

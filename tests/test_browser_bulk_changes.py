@@ -3184,7 +3184,7 @@ def test_a_failed_proposal_gives_the_rule_page_drawn_meanwhile_back_its_editing(
         settled(page)
         main = page.locator('#main')
         expect(main).not_to_contain_text('is being proposed')
-        expect(main.locator('.rc-new-line')).to_be_visible()
+        expect(page.locator('.topbar .rc-new-line')).to_be_visible()
         expect(main.locator('tr[data-row] input.bulk-check').first).to_be_visible()
         assert not [p for p in h.get('admin', '/api/catalogues')['policies'] if p.get('status') == 'proposed']
     finally:
@@ -3239,7 +3239,7 @@ def test_a_proposal_failing_while_the_rule_page_loads_leaves_it_editable(browser
         page.unroute('**/api/commands')
         settled(page)
         main = page.locator('#main')
-        expect(main.locator('.rc-new-line')).to_be_visible()
+        expect(page.locator('.topbar .rc-new-line')).to_be_visible()
         expect(main).not_to_contain_text('is being proposed')
     finally:
         context.close()

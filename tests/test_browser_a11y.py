@@ -726,13 +726,13 @@ RULE_CONTROLS = r"""() => {
   const host = document.createElement('div'); host.id = 'probe-targets'; document.querySelector('#main').prepend(host);
   const box = label => `<label class="dt-check-hit"><input type="checkbox" class="bulk-check" aria-label="${label}"></label>`;
   host.innerHTML = '<div class="rt"><div class="rt-lhead">' + box('Select all lines shown')
-    + '<button type="button" class="icon-button bare rt-toggle" aria-label="All rules">&gt;</button><span>Rule</span></div>'
+    + '<span class="grow">Select all</span><button type="button" class="link-button rt-toggle-all" aria-label="All rules">Show every line</button></div>'
     + '<ul class="rt-list"><li class="rt-item"><div class="rt-row">' + box('Select a rule')
-    + '<button type="button" class="icon-button bare rt-toggle" aria-label="A rule lines">&gt;</button>'
-    + '<input type="checkbox" role="switch" class="switch" aria-label="A rule on or off" checked>'
-    + '<div class="rt-main"><div class="rt-title">A rule</div></div></div>'
+    + '<div class="rt-main"><div class="rt-title">A rule</div></div>'
+    + '<button type="button" class="link-button rt-toggle" aria-label="A rule lines">Show 2 more lines</button></div>'
     + '<ul class="rt-lines"><li class="rt-ln">' + box('Select line 1 of a rule')
-    + '<span class="rt-n">1</span><span class="rt-ln-who">Everyone</span></li></ul></li></ul></div>'
+    + '<span class="rt-n">1</span><span class="rt-ln-say">Everyone</span></li></ul></li></ul></div>'
+    + '<div class="rc-summary"><input type="checkbox" role="switch" class="switch" aria-label="A rule on or off" checked></div>'
     + '<p>Applies on <button type="button" class="rc-reach-link">line 3</button> to'
     + ' <button type="button" class="rc-reach-link">1 person</button>.</p>'
     + '<ul class="view-legend" aria-label="Key"><li>Key</li><li class="lg-more">'
@@ -781,8 +781,8 @@ def test_selection_boxes_switches_links_and_search_reach_the_target_size(browser
         measure(cards.locator('.link-button.person-link:not(.pchip):visible'))
         page.evaluate(RULE_CONTROLS)
         probe = page.locator('#probe-targets')
-        measure(probe.locator('.rt-lhead > .dt-check-hit, .rt-lhead > .rt-toggle'))
-        measure(probe.locator('.rt-row > .dt-check-hit, .rt-row > .rt-toggle, .rt-row > input.switch'))
+        measure(probe.locator('.rt-lhead > .dt-check-hit, .rt-lhead > .rt-toggle-all'))
+        measure(probe.locator('.rt-row > .dt-check-hit, .rt-row > .rt-toggle, input.switch'))
         measure(probe.locator('.rt-ln > .dt-check-hit'))
         measure(probe.locator('.view-legend .pill-more'))
         measure(probe.locator('.rc-reach-link'), 24)

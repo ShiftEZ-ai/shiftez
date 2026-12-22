@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import expect
 from .governance_support import retirement_vote
 from .test_browser import route_fetch, browser, live_server, sign_in, navigate, save_dialog, open_rule  # noqa: F401
+from .test_browser_rule_catalogue import rules_action
 from .test_rule_templates import propose, activate
 from .rules_support import rule_status
 from packages.contracts.schemas import ENDED_REASON
@@ -196,7 +197,7 @@ def test_group_dialog_ended_rules_are_retired_by_an_approver_with_undo(browser, 
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'rules')
-        page.get_by_role('button', name='Group similar rules').click()
+        rules_action(page, 'Group similar rules')
         dialog = page.get_by_role('dialog', name='Group similar rules')
         ended = dialog.locator('.group-ended')
         expect(ended).to_contain_text('Old rest rule')
@@ -207,7 +208,7 @@ def test_group_dialog_ended_rules_are_retired_by_an_approver_with_undo(browser, 
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
-        page.get_by_role('button', name='Group similar rules').click()
+        rules_action(page, 'Group similar rules')
         dialog = page.get_by_role('dialog', name='Group similar rules')
         ended = dialog.locator('.group-ended')
         expect(ended.locator('.change-summary')).to_contain_text('Was')
@@ -241,7 +242,7 @@ def test_group_dialog_names_new_changes_and_counts_the_rules_a_change_proposes(b
             route.fulfill(json=data)
         page.route('**/api/policies/groups', fake)
         navigate(page, 'rules')
-        page.get_by_role('button', name='Group similar rules').click()
+        rules_action(page, 'Group similar rules')
         dialog = page.get_by_role('dialog', name='Group similar rules')
         change = dialog.locator('.change-row').filter(has=page.get_by_role('checkbox', name='Join the allocation order: Allocation order'))
         expect(change.locator('.change-count')).to_have_text('2 rules → 2')

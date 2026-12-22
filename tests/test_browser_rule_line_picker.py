@@ -38,7 +38,7 @@ def test_new_line_picker_offers_everyone_first_and_starts_without_who_filter(bro
         page.emulate_media(color_scheme=scheme)
         navigate(page, 'rules/duties_per_week')
         main = page.locator('#main')
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         picker = page.locator('.picker')
         expect(picker).to_be_visible()
         # Everyone is the very first choice, without an "Others" section header above it.
@@ -48,7 +48,7 @@ def test_new_line_picker_offers_everyone_first_and_starts_without_who_filter(bro
 
         first_option.click()
         panel = page.locator('.rc-line-panel')
-        expect(panel.get_by_role('heading', level=2)).to_contain_text('Everyone at all clinics')
+        expect(panel.get_by_role('heading', level=2)).to_have_text('Everyone · new line')
         who_section = panel.locator('.rc-lp-section').filter(has=page.get_by_role('heading', name=re.compile('^Who')))
         expect(who_section.locator('.cond-line')).to_have_count(0)
 
@@ -97,7 +97,7 @@ def test_new_line_picker_disambiguates_same_named_people_and_kinds(browser, live
         main = page.locator('#main')
 
         # 1. Same-named people with distinct short codes: told apart by code and kind, with rank shown once.
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         search = page.get_by_role('combobox', name='Search New line')
         search.fill('Staff Shared Code (test)')
         labels = page.locator('.picker .picker-row .picker-label').all_text_contents()
@@ -152,7 +152,7 @@ def test_new_line_picker_disambiguates_same_named_people_and_kinds(browser, live
         panel.get_by_role('button', name='Keep change', exact=True).click()
         panel.get_by_role('button', name='Close panel', exact=True).click()
 
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         expect(page.locator('.picker').get_by_role('option').first).to_have_text('Everyone')
         page.get_by_role('combobox', name='Search New line').fill('Staff Shared Code (test)')
         page.locator('.picker .picker-row', has_text='SC1 · Usual assignee').click()
@@ -202,7 +202,7 @@ def test_rules_list_new_line_picker_offers_everyone_first_and_opens_editor(brows
         picker.get_by_role('option').first.click()
         expect(page).to_have_url(re.compile('#rules/duties_per_week/'))
         panel = page.locator('.rc-line-panel')
-        expect(panel.get_by_role('heading', level=2)).to_contain_text('Everyone at all clinics')
+        expect(panel.get_by_role('heading', level=2)).to_have_text('Everyone · new line')
         who_section = panel.locator('.rc-lp-section').filter(has=page.get_by_role('heading', name=re.compile('^Who')))
         expect(who_section.locator('.cond-line')).to_have_count(0)
     finally:

@@ -79,7 +79,7 @@ def test_rules_reuses_explained_data_across_filter_clears_and_source_switches(br
     """Filter clears, rule-detail returns and warm source switches reuse kept explained-rule and captured catalogue
     reads without redundant refetches, and a real rule write invalidates them for one fresh read."""
     from .test_browser import condition
-    from .test_browser_rule_catalogue import flag
+    from .test_browser_rule_catalogue import flag, turn_rule
     from .test_browser_rule_catalogue_v2 import line, v2_rule
 
     flag(h, legacy=False)
@@ -171,7 +171,7 @@ def test_rules_reuses_explained_data_across_filter_clears_and_source_switches(br
         assert len(catalogue) == before_captured_catalogue + 1, catalogue
 
         row = main.locator('li.rt-item[data-rule="days_in_a_row"]')
-        row.get_by_role('switch').click()
+        turn_rule(page, 'Days in a row', 'Rule off')
         page.get_by_role('button', name='Propose 1 change', exact=True).click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason').fill('Verify explained cache invalidation after rule write')

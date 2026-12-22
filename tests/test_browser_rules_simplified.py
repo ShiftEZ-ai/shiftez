@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import expect
 from .test_browser import browser, live_server, sign_in, planner_tool, open_rule, draft_chip  # noqa: F401
 from .test_browser_rules_in_planner import open_planner, MON
+from .test_browser_rule_catalogue import rules_action
 from .test_rule_templates import propose, activate
 from .rules_support import rule_row, rule_status
 
@@ -77,7 +78,7 @@ def test_group_similar_rules_propose_approve_history_and_retire_restores(browser
     context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
         expect(page.locator('.rule-item').filter(has_text='Duty cap')).to_contain_text('3 copies')
-        page.get_by_role('button', name='Group similar rules').click()
+        rules_action(page, 'Group similar rules')
         form = page.get_by_role('dialog', name='Group similar rules')
         expect(form).to_contain_text('Nothing changes until an approver activates each new rule')
         expect(form.get_by_role('checkbox', name='Duty cap: 3 rules into one')).to_be_checked()
@@ -391,7 +392,7 @@ def test_group_dialog_renames_a_group_and_proposes_a_goal_only_when_ticked(brows
     preference = balancing(h)
     context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        page.get_by_role('button', name='Group similar rules').click()
+        rules_action(page, 'Group similar rules')
         form = page.get_by_role('dialog', name='Group similar rules')
         form.get_by_label('Name of the new rule for Duty cap').fill('Weekly duty cap')
         changes = form.locator('.group-changes')
@@ -447,7 +448,7 @@ def test_order_editor_and_group_changes_fit_a_phone(browser, live_server, h):
         item.get_by_role('button', name='Discard?').click()
         page.keyboard.press('Escape')
         expect(item).to_have_count(0)
-        page.get_by_role('button', name='Group similar rules').click()
+        rules_action(page, 'Group similar rules')
         form = page.get_by_role('dialog', name='Group similar rules')
         expect(form.locator('.group-changes')).to_be_visible()
         assert form.evaluate('d => d.scrollWidth <= d.clientWidth')

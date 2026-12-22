@@ -35,18 +35,15 @@ def test_rule_numbers_read_in_one_style_everywhere(browser, live_server, h, sche
         navigate(page, 'rules')
         main = page.locator('#main')
         main.get_by_role('button', name='Duties per month lines').click()
-        alex = main.locator('li.rt-ln').filter(has=page.locator('.rp.person')).locator('.rt-ln-num .rule-num')
-        expect(alex).to_have_text('1↰ – 10 duties')  # the number and its measure read as one phrase
-        plain(alex)
-        expect(alex.locator('.rc-inh')).to_have_text('1↰')
-        expect(alex.locator('.rc-inh')).to_have_css('font-style', 'normal')  # muted, not italic
+        alex = main.locator('li.rt-ln').filter(has_text='Staff 01(test)')
+        expect(alex.locator('.rs-text')).to_contain_text('1 to 10 duties')  # the numbers and their measure, one sentence
+        expect(alex.locator('.rs-facts')).to_contain_text('Minimum: 1, from the broader line')  # the number not its own, said
         expect(page.locator('.rl-val, .rt-num')).to_have_count(0)  # the pill and the mono variant are gone
         # An ending issue names its line and carries the same number style.
         main.locator('button.dt-saved').click()
         page.get_by_role('menuitemradio', name=re.compile('^Needs attention')).click()
         issue = main.locator('tr.rt-issue').first
-        expect(issue.locator('.rule-num').first).to_have_text('1 – 20 Mandatory')
-        plain(issue.locator('.rule-num').first)
+        expect(issue.locator('.rs-text').first).to_contain_text('1 to 20 duties')
         # A rule's lines table and the line panel's title.
         navigate(page, 'rules/duties_per_month')
         row = main.locator('tr[data-row]').filter(has_text='Staff 01 line')
@@ -54,7 +51,7 @@ def test_rule_numbers_read_in_one_style_everywhere(browser, live_server, h, sche
         expect(max_).to_have_text('10 Mandatory')
         plain(max_)
         row.locator('td[data-col="who"]').click()
-        expect(page.locator('.rc-line-panel').get_by_role('heading', level=2)).to_have_text(re.compile(r' · 1↰ – 10 · Mandatory$'))
+        expect(page.locator('.rc-line-panel').get_by_role('heading', level=2)).to_contain_text('Staff 01(test)')
         # Which rule applies?: the number each person gets.
         navigate(page, 'rules')
         rules_action(page, 'Which rule applies?')

@@ -104,13 +104,14 @@ def test_rule_level_tag_reference_matches_the_real_rules_tree(browser, live_serv
     try:
         navigate(page, 'rules')
         bar = page.locator('.dt-toolbar').first
-        workload = page.locator('.rt-item').filter(has_text='Workload')
-        unrelated = page.locator('.rt-item').filter(has_text='Fair share')
+        # By name: a rule's sentence may use another rule's words ("aim for an even workload").
+        workload = page.locator('.rt-item').filter(has=page.get_by_role('button', name='Workload limit', exact=True))
+        unrelated = page.locator('.rt-item').filter(has=page.get_by_role('button', name='Fair share', exact=True))
         expect(workload).to_be_visible()
         expect(unrelated).to_be_visible()
         reference(bar, 'Tags', tag['name'])
         shot(page, 'combined-rules-tag-reference', full_page=False)
-        expect(page.locator('.rt-item').filter(has_text='Workload')).to_be_visible()
+        expect(workload).to_be_visible()
         expect(unrelated).to_have_count(0)
         scopes = {x['value']: x['label'] for x in s.SEARCH_SCOPES}
         option(bar, 'Search in', scopes['self'])

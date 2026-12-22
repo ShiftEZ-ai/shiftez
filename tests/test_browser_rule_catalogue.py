@@ -88,6 +88,14 @@ def bar_action(page, name):
         page.get_by_role('menu', name='More actions').get_by_role('menuitem', name=name, exact=True).click()
 
 
+def turn_rule(page, name, action='Rule on'):
+    """Turn a rule on or off from the Rules list: tick it, then the bar's action (the list has no switch to press by
+    mistake; a rule's own page keeps one). A draft change: nothing is sent."""
+    page.get_by_role('checkbox', name=f'Select {name}', exact=True).check()
+    bar_action(page, action)
+    selection(page).get_by_role('button', name='Clear selection', exact=True).click()
+
+
 def duplicate(page):
     """⋯ More › Duplicate… for the selected lines, keeping their dates."""
     selection(page).get_by_role('button', name='More actions').click()
@@ -326,7 +334,7 @@ def test_a_catalogue_proposal_is_withdrawn_from_its_toast(browser, live_server, 
     _catalogue_flag(h)
     context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        page.get_by_role('switch', name='Rest between duties on or off').click()
+        turn_rule(page, 'Rest between duties')
         page.locator('.topbar').get_by_role('button', name='Propose 2 changes').click()
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason', exact=True).fill('Rest after every duty')
@@ -355,7 +363,7 @@ def test_on_a_rule_page_undo_brings_the_draft_back_and_withdraw_records_reason(b
         def propose():
             # Switched on in the list (which adds its first line), then proposed from the rule's own page.
             navigate(page, 'rules')
-            page.get_by_role('switch', name='Rest between duties on or off').click()
+            turn_rule(page, 'Rest between duties')
             page.locator('#main li.rt-item').filter(has_text='Rest between duties').get_by_role('button', name='Rest between duties', exact=True).click()
             expect(page).to_have_url(re.compile('#rules/rest_between_duties$'))
             expect(status).to_contain_text('2 changes not yet proposed')
@@ -420,7 +428,7 @@ def test_switching_on_an_empty_rule_lets_its_family_select_the_new_line(browser,
         rules_by_family(h, page)  # Group: Family (Question, A–F, is the default)
         navigate(page, 'rules')
         family = page.get_by_role('checkbox', name='Select Gaps between duties')
-        page.get_by_role('switch', name='Rest between duties on or off').click()
+        turn_rule(page, 'Rest between duties')
         expect(page.locator('#main li.rt-item').filter(has_text='Rest between duties')).to_contain_text('2 changes')
         expect(family).to_be_enabled()
         family.check()
@@ -433,7 +441,7 @@ def test_a_rule_is_turned_on_by_proposal_and_approval(browser, live_server, h):
     _catalogue_flag(h)
     context, page = sign_in(browser, live_server, 'coordinator', route='rules')
     try:
-        page.get_by_role('switch', name='Rest between duties on or off').click()  # a draft change: nothing sent yet
+        turn_rule(page, 'Rest between duties')  # a draft change: nothing sent yet
         expect(page.locator('#main li.rt-item').filter(has_text='Rest between duties')).to_contain_text('2 changes')
         page.locator('.topbar').get_by_role('button', name='Propose 2 changes').click()
         dialog = page.get_by_role('dialog')
@@ -441,8 +449,9 @@ def test_a_rule_is_turned_on_by_proposal_and_approval(browser, live_server, h):
         dialog.get_by_role('button', name='Propose', exact=True).click()
         row = page.locator('#main li.rt-item').filter(has_text='Rest between duties')
         expect(row).to_contain_text('Waiting for approval')
-        # A rule whose settings only the department can choose (duty types here) opens its page to add a line instead.
-        expect(page.get_by_role('switch', name='Not after on or off')).to_be_disabled()
+        # A rule whose settings only the department can choose (duty types here) says so and stays off; its page adds a line.
+        turn_rule(page, 'Not after')
+        expect(page.locator('#toast-tray .toast').filter(has_text='Not after: choose')).to_be_visible()
         page.locator('#main li.rt-item').filter(has_text='Not after').get_by_role('button', name='Not after', exact=True).click()
         expect(page).to_have_url(re.compile('#rules/not_after$'))
     finally:
@@ -461,7 +470,7 @@ def test_fair_share_open_form_keeps_its_baseline_when_new_lead_defaults_are_adde
     loaded_ids = [line['id'] for line in opened['definition']['rule']['lines']]
     context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, route='rules')
     try:
-        page.get_by_role('switch', name='Fair share on or off', exact=True).click()
+        turn_rule(page, 'Fair share', 'Rule off')
         expect(page.locator('#main li.rt-item').filter(has_text='Fair share')).to_contain_text('1 change')
         from .legacy_lead import historical_type
         historical_type(h, {'name': 'New led duty while Fair share is open', 'starts_on': '2020-01-01',
@@ -509,9 +518,9 @@ def test_read_only_roles_read_the_catalogue_and_staff_do_not(browser, live_serve
             assert catalogues['policies'] == [] and catalogues['exceptions'] == []
             expect(page.get_by_text('Restricted page')).to_be_visible()
             return
-        # Approvers decide proposals; only coordinators and admins propose: the rule says On, as a fact, not a dead switch (U-19).
-        expect(page.locator('li.rt-item').filter(has_text='Duties per week').locator('.rt-state')).to_have_text('On')
-        expect(page.get_by_role('switch', name='Duties per week on or off')).to_have_count(0)
+        # Approvers decide proposals; only coordinators and admins propose: no switch, and a rule that is on says only what it asks.
+        expect(page.locator('li.rt-item').filter(has_text='Duties per week').locator('.rt-off')).to_have_count(0)
+        expect(page.locator('#main').get_by_role('switch')).to_have_count(0)
         expect(page.get_by_role('button', name=re.compile(r'^Propose'))).to_have_count(0)
         expand = page.get_by_role('button', name='Duties per week lines', exact=True)
         expand.focus()
@@ -698,27 +707,26 @@ def test_the_rules_database_opens_rules_to_their_lines_and_the_rule_page(browser
         rules_by_family(h, page)  # Group: Family (Question, A–F, is the default)
         navigate(page, 'rules')
         main = page.locator('#main')
-        # Families as group rows, rules in catalogue order (not A–Z), each with its switch and line count.
+        # Families as group rows, rules in catalogue order (not A–Z), each closed one with its sentences.
         expect(main.locator('section.rt-q').first.locator('.rt-qhead h3')).to_contain_text('Staffing on a session')
         rule = main.locator('li.rt-item').filter(has_text='Duties per week')
-        expect(rule).to_contain_text('2 lines')
         expect(rule.locator('.rt-title .rt-rule-link')).to_have_text('Duties per week')
-        expect(rule.locator('.rt-meta')).to_contain_text('2 lines')
-        expect(rule.locator('.rt-sentence')).to_have_count(0)
+        expect(rule.locator('.rs-say')).to_have_count(2)
+        expect(rule.locator('.rs-say').first).to_contain_text('Everyone: at most 5 duties per week')
         toggle = rule.locator('.rt-toggle')
         expect(toggle).to_have_accessible_name('Duties per week lines')
         expect(toggle).to_have_attribute('aria-expanded', 'false')
         expect(toggle).to_have_attribute('aria-controls', re.compile(r'^rt-lines-'))
-        expect(main.locator('li.rt-item').filter(has_text='Duties per month')).to_contain_text('no lines')
-        expect(page.get_by_role('switch', name='Duties per week on or off')).to_be_checked()
+        expect(main.locator('li.rt-item').filter(has_text='Duties per month')).to_contain_text('No lines yet')
+        expect(rule.locator('.rt-off')).to_have_count(0)
         expect(page.locator('.app-footer .dt-count')).to_have_text(f'{catalogue_count} rules')
         expect(page.locator('.app-footer .footer-total')).to_contain_text(re.compile(r'^2 on · 3 lines\b'))
-        # A rule opens to its numbered lines: who and where as pills, the numbers as the key reads them.
+        # A rule opens to its numbered lines, each its sentence, with an exception under the line it changes.
         rule.get_by_role('button', name='Duties per week lines').click()
         lines = main.locator('li.rt-ln')
         expect(lines).to_have_count(2)
-        expect(lines.first.locator('.rt-ln-num')).to_contain_text('≤ 5')
-        expect(lines.nth(1).locator('.rp.person')).to_have_text('Staff 01(test)')
+        expect(lines.first.locator('.rt-ln-say')).to_contain_text('at most 5 duties per week')
+        expect(lines.nth(1).locator('.rs-lead')).to_contain_text('Staff 01(test)')
         expect(main.get_by_role('button', name='+ New line in Duties per week')).to_be_visible()
         shot(page, f'rules-{width}-{scheme}')
         # The static toggle name exposes state through aria-expanded; Alt+click closes all rules.
@@ -1092,14 +1100,14 @@ def test_lines_that_overlap_are_marked_and_the_rules_filtered(browser, live_serv
     try:
         main = page.locator('#main')
         rule = main.locator('li.rt-item').filter(has_text='Duties per week')
-        expect(rule.locator(':scope > .rt-row')).not_to_contain_text('⚠ Overlaps')
+        expect(rule.locator(':scope > .rt-row')).not_to_contain_text('Overlaps')
         rule.get_by_role('button', name='Duties per week lines').click()
         for part in saved[:2]:
             flags = rule.locator(f'li.rt-ln[data-line="{part["id"]}"] .rt-ln-flags')
-            expect(flags).not_to_contain_text('⚠ Overlaps')
+            expect(flags).not_to_contain_text('Overlaps')
         for part in equal_tier:
             flags = rule.locator(f'li.rt-ln[data-line="{part["id"]}"] .rt-ln-flags')
-            expect(flags).to_contain_text('⚠ Overlaps')
+            expect(flags).to_contain_text('Overlaps')
         main.get_by_role('button', name=re.compile('^Filter')).click()
         condition(page.locator('.dt-pop'), 'Checks', ['Overlaps'])
         page.keyboard.press('Escape')
@@ -1120,9 +1128,9 @@ def test_the_rules_list_has_no_horizontal_overflow_and_groups_scope(browser, liv
         assert scroll.evaluate('n => n.scrollWidth <= n.clientWidth'), 'the Rules list must fit its pane'
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), 'the Rules list must not overflow the viewport'
         main.get_by_role('button', name='People per session lines').click()
-        groups = main.locator('.rt-wh')
-        expect(groups).to_have_count(1)
-        expect(groups.first.locator('.pill-more')).to_have_text(f'+{len(clinics) - 3}')  # first three, then +N
+        said = main.locator('li.rt-ln').filter(has=page.locator('.pill-more'))
+        expect(said).to_have_count(1)
+        expect(said.locator('.pill-more')).to_have_text(f'+{len(clinics) - 3}')  # first three, then +N
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), 'opened lines must not overflow the viewport'
     finally:
         context.close()
@@ -1179,7 +1187,7 @@ def test_a_rule_page_discards_its_unproposed_changes(browser, live_server, h):
         discard = topbar.get_by_role('button', name='Discard changes')
         discard.click()  # armed: press twice
         topbar.get_by_role('button', name='Discard all?').click()
-        expect(topbar.get_by_role('button', name='Propose', exact=True)).to_be_disabled()
+        expect(topbar.get_by_role('button', name=re.compile('^Propose'))).to_have_count(0)  # offered once there is something to send
         expect(topbar.get_by_role('button', name='Discard changes')).to_be_hidden()
         expect(page.locator('.app-footer')).not_to_contain_text('not yet proposed')
     finally:
@@ -1251,7 +1259,7 @@ def test_discarding_rule_changes_resets_existing_and_new_line_panels(browser, li
             expect(panel).to_have_count(0)
 
         # 2. Newly drafted line -> Keep change -> Discard changes closes cleanly and removes the drafted line.
-        main.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
+        page.get_by_role('button', name='New line: a person, rank, clinic or #tag').click()
         page.get_by_role('combobox', name='Search New line').fill('Continuity clinic')
         page.get_by_role('option', name=re.compile('^Continuity clinic')).first.click()
         expect(panel).to_be_visible()

@@ -311,10 +311,10 @@ def test_the_rules_list_groups_by_question_with_one_sentence_per_rule(browser, l
         main = page.locator('#main')
         heads = main.locator('section.rt-q')
         expect(heads.first).to_contain_text('Staffing in each session')  # A has no rule here: not drawn
-        expect(heads.first.locator('.rt-letter')).to_have_text('B')
+        expect(main.get_by_role('heading', name='Staffing in each session', exact=True)).to_be_visible()
         row = main.locator(f'li.rt-item[data-rule="{entry["id"]}"]')
-        expect(row.locator('.rt-sentence')).to_have_count(0)  # the one-row Rules list drops the per-row sentence.
-        expect(row.locator('.rt-meta')).to_contain_text('1 line')
+        expect(row.locator('.rt-sentence')).to_have_count(0)  # the server's summary is not repeated: each line reads as its own sentence.
+        expect(row.locator('.rs-say')).to_have_count(1)  # its line, as a sentence
         expect(row.get_by_role('img', name=SAFETY_LOCK)).to_be_visible()
         expect(row.get_by_role('button', name=entry['name'], exact=True)).to_be_visible()  # the link to its page
         conflict = main.locator('li.rt-conflict')
@@ -413,13 +413,13 @@ def test_the_rules_list_moves_a_kept_family_default_to_question_once(browser, li
         page.evaluate("([k, v]) => localStorage.setItem(k, JSON.stringify(v))", [key, {'group': 'family', 'wrap': ['who']}])
         navigate(page, 'rules')
         main = page.locator('#main')
-        expect(main.locator('section.rt-q').first.locator('.rt-letter')).to_have_text('B')  # moved to Question
+        expect(main.get_by_role('heading', name='Staffing in each session', exact=True)).to_be_visible()  # moved to Question
         kept = page.evaluate("k => JSON.parse(localStorage.getItem(k))", key)
         assert kept['group'] == 'question' and kept['question_default'] is True and kept['wrap'] == ['who'], kept
         page.evaluate("([k, v]) => localStorage.setItem(k, JSON.stringify(v))", [key, {**kept, 'group': 'family'}])
         page.reload()
         expect(main.locator('li.rt-item').first).to_be_visible()
-        expect(main.locator('.rt-letter')).to_have_count(0)  # Family, chosen after the move, stays
+        expect(main.get_by_role('heading', name='Staffing in each session', exact=True)).to_have_count(0)  # Family, chosen after the move, stays
     finally:
         context.close()
 
@@ -728,7 +728,7 @@ def test_rules_list_shows_one_safety_lock_and_none_for_a_preference_in_each_grou
             expect(non_safety).to_have_count(1)
             lock = safety.locator('.rk-lockmark[role="img"]')
             expect(lock).to_have_count(1)
-            expect(lock).to_have_accessible_name(SAFETY_LOCK)
+            expect(lock).to_have_accessible_name(re.compile('^' + re.escape(SAFETY_LOCK)))
             expect(non_safety.locator('.rk-lockmark[role="img"]')).to_have_count(0)
     finally:
         context.close()

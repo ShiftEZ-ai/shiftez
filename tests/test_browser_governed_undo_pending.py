@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, navigate, open_rule  # noqa: F401
 from .test_browser_autoschedule_budget import confirm
+from .test_browser_rule_catalogue import rules_action
 from .test_browser_rules_phase3 import ended_rule
 from .rules_support import rule_status
 from .test_bulk_reverse_transitions import proposal, transition
@@ -64,7 +65,7 @@ def test_group_retirement_undo_waiting_for_a_second_approver_is_pending_and_with
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
-        page.get_by_role('button', name='Group similar rules').click()
+        rules_action(page, 'Group similar rules')
         ended = page.get_by_role('dialog', name='Group similar rules').locator('.group-ended')
         ended.get_by_role('button', name='Retire Old rest rule').click()  # D42: reversible, acts at once with Undo
         expect(ended.locator('.badge', has_text='Retired')).to_be_visible()

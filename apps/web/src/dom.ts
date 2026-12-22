@@ -3028,6 +3028,13 @@ export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close(
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
  *  runs now, before the next page reads the state). */
 export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))closeDialog(d);}
+/** Closes every window and message action that holds nothing of the person's own (what they showed may no longer be
+ *  theirs to see): the open popover, dialogs without unsaved changes, and messages offering Undo or a next step. */
+export function closeUnchanged(){
+  closePopover();
+  for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))if(guards.get(d)?.dirty()===false)closeDialog(d);
+  for(const t of document.querySelectorAll<HTMLElement>('#toast-tray>.toast.with-action'))toastDismiss.get(t)?.();
+}
 /** Leaving a page (Back, a link, the menu) while an open form dialog holds unsaved changes: that dialog asks its own
  *  "Close anyway?" and nothing else happens; Discard changes closes it and goes on to `then`. Windows above it, unchanged,
  *  close first so the question can be answered. False when no open form has unsaved changes (leaving closes them all). */

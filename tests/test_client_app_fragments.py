@@ -705,7 +705,7 @@ const forgetReads=()=>{}, readAfresh=()=>{}, applyDisplay=()=>{}, showConnection
 const ME_SCOPES=[], LIST_SCOPES=[], loadCatalogues=async()=>{}, readerBusy=()=>false;
 const background=()=>new Promise(resolve=>{release=()=>resolve(me);});
 const renderPage=async()=>draws.push([page,foregroundRender]);
-const sessionChanged=()=>false, document={querySelector:()=>null};
+const sessionChanged=()=>false, document={querySelector:()=>null}, followAccess=()=>{}, accessLost=null;
 const notify=message=>{throw new Error(message);};
 """ + refresh + r"""
 const pending=refreshOnce();

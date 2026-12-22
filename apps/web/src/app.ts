@@ -6,7 +6,8 @@ import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
 import {homePage,patchHome,homeStays,holdPlace,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
 import type {DutyCalendar} from './agenda.js';
-import {openAbsenceReplacement} from './published_changes_api.js';
+import {openAbsenceReplacement,slot as sessionSlot} from './published_changes_api.js';
+import {endRotaVisit} from './rota_visit.js';
 import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
@@ -70,7 +71,7 @@ import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
-import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
+import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
@@ -142,7 +143,7 @@ import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
-import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
+import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,forgetAllChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
 import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
@@ -164,7 +165,7 @@ import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › control
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
-import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
+import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget,closeUnchanged} from './dom.js';  // a failed read's words (DL-045)
 import {notYet,releaseHold} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {departmentDateTime} from './dom.js';  // a duty reminder's current start
@@ -925,6 +926,7 @@ const status=(state:string)=>statusBadge(state);
 const SIGNED_OUT:Record<string,string>={
   SESSION_EXPIRED:'You were signed out after a period of inactivity, or your session was ended. Sign in to continue where you left off.',
   ACCESS_REVOKED:'Your access was revoked. Contact a department admin if this is unexpected.',
+  FORBIDDEN:'Your access was revoked. Contact a department admin if this is unexpected.',  // no role is left (/api/me, /api/pulse)
   CSRF_FAILED:'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',
 };
 /** Why institutional sign-in came back without signing in (/auth/callback's ?signin_error=…): said once, then taken off
@@ -988,7 +990,8 @@ function wrongOrigin(err:unknown,card:HTMLElement){
 /** Everything this page holds for the signed-in account, forgotten (a sign-out, or a session ended for another account):
  *  the page's state, every cache (api.ts clearSessionState), the live stream and the periodic check (both need `me`),
  *  and what was drawn beside the app (dialogs, messages, a result card): nothing of the account stays on the page. */
-function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob('');stopPanelPoll?.();stopPanelPoll=null;
+function forgetSession(){endRotaVisit();  // while the page can still close what belongs to it
+  stopSigninRecovery();setTableAccount();watchPanelJob('');stopPanelPoll?.();stopPanelPoll=null;
   if(panelVisibility){document.removeEventListener('visibilitychange',panelVisibility);panelVisibility=null;}
   window.clearTimeout(burstTimer);burstTimer=0;window.clearTimeout(streamTimer);streamTimer=0;
   window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
@@ -2251,7 +2254,8 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
   // Read the account first: changed roles or an inactive staff binding must gate the catalogue requests too.
   try{const session=sessionKey(),account=touches(ME_SCOPES)?await background<Me>('/api/me'):me;
     if(session!==sessionKey()||stale())return;
-    me=account;manualAccessRead();applyDisplay();
+    if(account!==me)followAccess(account.roles);
+    me=account;manualAccessRead();applyDisplay();if(accessLost)sayAccessLost();
     if(touches(LIST_SCOPES))await loadCatalogues();
     if(session!==sessionKey()||stale())return;
     if(drop===drops)showConnection(true);void loadNavBadges(true,saved.length?saved:scopes?[]:undefined,scopes);
@@ -4618,6 +4622,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       missingCatalogueIds.add(key);
     }
   }
+  publishedOnScreen=source?source.publication.current?[String(source.publication.id)]:[]:(layer?.sources||[]).filter(x=>x.kind!=='draft').map(x=>String(x.id));
   const publishedChecks=source?may('publications.read_team'):team;
   if(!draftData&&!publishedChecks)shown.participantsFiltered=true;
   // Live coverage of the published days (open places from leave recorded since): planners, and staff for their own duties.
@@ -4952,7 +4957,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // An approver's return stays on the draft (who, when, why) until it is submitted again.
   const back=w?.status==='draft'&&!w.archived_at?w.return_note:null;
   if(back)target.append(note(`Returned for changes by ${back.by_name||'an approver'} · ${formatDate(back.at,zone())} ${formatTime(back.at,zone())} · “${back.reason}”`,'warning'));
-  if(source)target.append(note(`${source.snapshot.workspace.name} · version ${source.publication.sequence} is ${source.publication.current?'published and read-only.':'superseded and read-only. Staff work from the current version.'}`,source.publication.current?'info':'warning'));
+  if(source){const said=note(`${source.snapshot.workspace.name} · version ${source.publication.sequence} is ${source.publication.current?'published and read-only.':'superseded and read-only. Staff work from the current version.'}`,source.publication.current?'info':'warning');
+    if(!source.publication.current)said.append(' ',currentVersion(planDay));
+    target.append(said);}
 
   // Search in the People layout finds people; in every other layout it finds sessions.
   const filters:PlannerViewDefinition={schema_version:1,mode:'week',search:schedView==='people'||schedSearch?'':searchText,location_id:null,assignment_type_id:null,person_id:scope.ownOnly&&me!.person_id?me!.person_id:null};  // the other filters: filterSessions
@@ -5057,6 +5064,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     build:dock=>{const {body,close}=dock;
       body.dataset.sessionDock=String(s.id);
       body.dataset.sessionDockSig=sessionDockSig(s,!!acts);
+      dockedSession={body,s,pub:String(s.publication_id||source?.publication.id||'')};
       if(acts)body.dataset.sessionDockActs='1';
       // A published-only schedule's checks are the live check of what is published (publishedLive), current when read.
       const stored=!draftData?(shown.workspace.validation as unknown as Row|undefined):null;
@@ -5507,9 +5515,16 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Refresh an already-open session details dock in place when a live update or live coverage read redraws the Schedule.
   // Never replace an unsaved form, a coordinator's published-change sub-step, or a panel under an open dialog or popover.
   const openDockBody=mySerial===renderSerial?document.querySelector<HTMLElement>('.dock-panel .dock-body[data-session-dock]'):null;
-  if(openDockBody&&alive(openDockBody)&&!dockDirty()&&!openDockBody.closest('.dock-panel')?.querySelector('.pc-step,.side-step')&&!document.querySelector('dialog[open],.popover')){
+  // An amendment issues every session again: the panel follows its duty to the version now in force, by its slot. A step
+  // under way, or a duty the new version no longer has, is marked outdated instead.
+  const was=openDockBody&&dockedSession?.body===openDockBody?dockedSession:null,wasDay=was?toLocal(was.s.start,zoneNow).slice(0,10):'';
+  const reissued=!!was?.pub&&!!layer&&period.days.includes(wasDay)&&!layer.sources.some(x=>x.id===was.pub)
+    &&layer.sources.some(x=>x.kind!=='draft'&&String(x.starts_on)<=wasDay&&wasDay<String(x.in_force_until||x.ends_on));
+  const same=reissued?layer!.shifts.filter(x=>sessionSlot(x)===sessionSlot(was!.s)):[];
+  if(reissued&&(same.length!==1||dockDirty()||openDockBody!.closest('.dock-panel')?.querySelector('.pc-step,.side-step')))markOutdated(openDockBody);
+  else if(openDockBody&&alive(openDockBody)&&!dockDirty()&&!openDockBody.closest('.dock-panel')?.querySelector('.pc-step,.side-step')&&!document.querySelector('dialog[open],.popover')){
     const openId=openDockBody.dataset.sessionDock||'';
-    const updated=visibleData.shifts.find(x=>String(x.id)===openId)||shown.shifts.find(x=>String(x.id)===openId);
+    const updated=visibleData.shifts.find(x=>String(x.id)===openId)||shown.shifts.find(x=>String(x.id)===openId)||same[0];
     if(updated){
       const nextActs=openDockBody.dataset.sessionDockActs?weekHooks.sessionActions?.(updated):undefined;
       if(openDockBody.dataset.sessionDockSig!==sessionDockSig(updated,!!nextActs)){
@@ -7094,6 +7109,9 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
   sidePanel(side,{key:'auto-schedule',width:420,close:closeAuto,dismiss:()=>{side.hidden=true;schedulingSettings.open=schedulingSettings.editing=false;opener?.setAttribute('aria-expanded','false');}});
   const openAuto=(b:HTMLButtonElement)=>{opener=b;if(!side.hidden){closeAuto();return;}
     if(!data)return;side.hidden=false;b.setAttribute('aria-expanded','true');side.replaceChildren();void schedulingPanel(side,data,true,false,closeAuto).catch(reportError);};
+  const replaced=data?.workspace.status==='superseded';
+  publishedOnScreen=!replaced&&data?.workspace.publication_id?[String(data.workspace.publication_id)]:[];
+  if(replaced){const said=note(NEWER_VERSION,'warning');said.append(' ',currentVersion(day));target.append(said);}
   target.append(el('div',{class:'planner-body'},column,side));
   // FIXLIST-UX: the same fix in place as the Planner's panel (on a phone too, the D10 exception for this flow): chips
   // choose the session, Assign fills it; the page draws its rows again.
@@ -13086,7 +13104,7 @@ function selfApprovedPanel(){
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false;
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
-  if(me&&!signingOutNow())void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',code==='ACCESS_REVOKED'?'':recoveryAccountKey(me));});
+  if(me&&!signingOutNow())void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',code==='ACCESS_REVOKED'||code==='FORBIDDEN'?'':recoveryAccountKey(me));});
 // In-page skip links move focus to their target landmark/section; they are not route addresses (N-02, WCAG 2.4.1).
 document.addEventListener('click',e=>{const a=(e.target as Element|null)?.closest?.('a.skip-link');if(!a)return;e.preventDefault();focusSkipTarget(a);});
 window.addEventListener('hashchange',()=>{if(location.hash==='#main'||location.hash===`#${SECTION_CONTENT_ID}`){const id=location.hash.slice(1);writeAddress(routeHash(view,routeParts,routeQuery));document.getElementById(id)?.focus();return;}
@@ -13267,7 +13285,78 @@ let liveActivity:number|undefined;
 /** What a pulse changed, for a dialog holding a result about those records (the later draft check, event `live-changes`):
  *  the stream's list, or null (anything) when activity moved without one (a poll, a reconnect); otherwise nothing. */
 function sayLiveChanges(pulse:Row){const moved=liveActivity!==undefined&&pulse.activity!==liveActivity;liveActivity=pulse.activity;
+  followAccess(pulse.roles);
   if(Array.isArray(pulse.changes)?pulse.changes.length:moved)window.dispatchEvent(new CustomEvent('live-changes',{detail:Array.isArray(pulse.changes)?pulse.changes:null}));}
+// ---- A rota on screen follows its reader's access and the version in force ----
+const ROTA_PERMISSIONS:Permission[]=['publications.read_team','schedule.read_team','planning.read','planning.draft'],ROTA_PAGES=['schedule','insights'],PUBLISHED_PANELS=['session-details','published-changes','published-versions','publication-changes'];
+const NO_ROTA_ACCESS='You no longer have access to this rota.',NEWER_VERSION='A newer version was published.',SHOW_CURRENT='Show the current version';
+/** The published versions the page shows as current, and the session its panel has open. */
+let publishedOnScreen:string[]=[],dockedSession:{body:HTMLElement;s:Row;pub:string}|null=null;
+/** Set from the live update that took access to a rota away until the account is read again. */
+let accessLost:{words:string}|null=null;
+onSessionReset(()=>{publishedOnScreen=[];dockedSession=null;accessLost=null;});
+/** The person's own unsaved entries, or a save on its way: only these keep the account from being read again at once. */
+const unsavedWork=()=>savingNow()||dockDirty()||!!leaveCheck?.()||!!document.querySelector('dialog')||!ROTA_PAGES.includes(view)&&editingNow();
+/** Access to rotas ended: what was read with it goes at once, whatever is open or focused. Unsaved entries stay. */
+function followAccess(roles:unknown){
+  if(!me||!Array.isArray(roles))return;
+  const lost=ROTA_PERMISSIONS.filter(p=>may(p)&&!grants(roles as string[],p));
+  if(!lost.length){if(accessLost){accessLost=null;void renderPage();}return;}
+  if(accessLost)return;
+  const team=lost.includes('publications.read_team')||lost.includes('schedule.read_team');
+  accessLost={words:team?NO_ROTA_ACCESS:'Your access changed.'};
+  endRotaVisit();forgetAllChanges();
+  for(const key of PUBLISHED_PANELS)closeDockKey(key);
+  if(!ROTA_PAGES.includes(view))return;
+  closeUnchanged();if(!dockDirty())dockLeave();
+  // No draw under way may put the rota back; the page is drawn again once the account is read (onPulse).
+  renderSerial++;forgetSchedule();lastScheduleLayer=null;scheduleExport=null;exportSessions=[];publishedOnScreen=[];
+  document.querySelector('.planner-bar')?.replaceWith(pageTitle());document.querySelector('.page-status')?.replaceChildren();
+  document.querySelector('#main')?.replaceChildren(note(accessLost.words,'warning'));
+}
+/** The account was read again: what ended, and that the person's own duties did not. */
+function sayAccessLost(){const said=accessLost!.words;accessLost=null;
+  notify(said===NO_ROTA_ACCESS&&me!.person_id&&allowed('schedule')?said+' Your own schedule is still here.':said,'info');}
+/** The published schedule of these days: always the version in force, whatever replaced the one on screen. */
+const currentVersion=(day:string)=>button(SHOW_CURRENT,()=>navigate(routeHash('schedule',[VERSION_LAYOUTS.includes(schedView)?schedView:'week',day],{edit:'none'}).slice(1)),'link-button');
+const VERSION_LAYOUTS=['week','month','day','people','list'];
+/** Says on `host` that what it holds is of a replaced version, with the way to the current one. */
+function markOutdated(host:HTMLElement|null){
+  // Beside a panel's body, not in it: a panel redraws its own body.
+  const panel=host?.classList.contains('dock-body'),box=panel?host!.parentElement:host;
+  if(!host||!box||box.querySelector(':scope>[data-outdated]'))return;
+  const said=note(NEWER_VERSION,'warning');said.dataset.outdated='';
+  said.append(' ',button(SHOW_CURRENT,()=>{
+    endRotaVisit();for(const key of PUBLISHED_PANELS)closeDockKey(key);
+    (document.activeElement as HTMLElement|null)?.blur();said.remove();
+    if(deferredPulse)void onPulse(deferredPulse);else void refresh();
+  },'link-button'));
+  if(panel)host.before(said);else host.prepend(said);
+}
+/** A live update the page cannot draw yet (a window, menu or field is open) or a panel beside it: says when the version
+ *  shown was replaced, and closes an export of a draft that was withdrawn. Read only then, never on an idle page. */
+async function followVersion(changes:LiveChange[]|null){
+  if(!me||view!=='schedule'||accessLost)return;
+  const visit=sessionKey();
+  const exporting=()=>document.querySelector<HTMLElement>('dialog[open] .export-dialog');
+  // Its own published session, change list or version list; a panel of anything else is left alone.
+  const panel=()=>{const body=document.querySelector<HTMLElement>('.dock-panel .dock-body');
+    return body&&(body.closest('.pc-panel')||body.querySelector('.pub-versions')||dockedSession?.body===body&&publishedOnScreen.includes(dockedSession.pub))?body:null;};
+  const draft=exportServerState.rota?.draft?exportRota as Row|null:null;
+  if(draft&&exporting()&&(!changes||changes.some(c=>c.scope==='workspace'&&c.id===draft.id))){
+    const now=await rotaMeta(draft.id,background).then(r=>r.workspace,e=>{if(e instanceof ApiError&&[403,404,422].includes(e.status))return null;throw e;});
+    if(visit===sessionKey()&&exporting()&&(!now||now.archived_at||now.status!==draft.status)){
+      endRotaVisit();notify('This draft changed or was withdrawn. Open Print or export again to use what is there now.','warning');return;}
+  }
+  // A change naming a version on screen is its change list (published_changes.ts); a new version has an id of its own.
+  const shown=publishedOnScreen,published=!changes||changes.some(c=>c.scope==='publication'&&!(c.id&&shown.includes(c.id)));
+  if(!shown.length||!published||!(readerBusy()||panel())||!permits(CAPABILITY.STAFF,CAPABILITY.PUBLICATIONS_READ_TEAM))return;
+  const {publications}=await freshBackground<{publications:Row[]}>('/api/publications');
+  if(visit!==sessionKey()||!publications.some(p=>shown.includes(p.id)&&!p.current))return;
+  markOutdated(panel());
+  if(shown===publishedOnScreen){markOutdated(exporting());markOutdated(document.querySelector<HTMLElement>('#main'));}
+}
+window.addEventListener('live-changes',e=>void followVersion((e as CustomEvent<LiveChange[]|null>).detail).catch(error=>{if(!sessionChanged(error)&&!transientRead(error))reportError(error);}));
 // streamLost: the stream dropped (an error or offline); streamResumed: the pulse being handled is the first one after.
 let streamLost=false,streamResumed=false;
 /** What a connection coming back must redraw: the last refresh failed, or a check footer is left with no check running. */
@@ -13301,7 +13390,7 @@ function listen(){
   // `expired` below, or a 401 from /api/me or /api/pulse (api.ts), does. Reconnect after a bounded, jittered backoff
   // (1 s doubling to 60 s); the periodic check reads the pulse meanwhile. A connection the browser is retrying is left to it.
   source.addEventListener('error',e=>{if(stream===source)streamLost=true;if(stream!==source||!(e instanceof MessageEvent)&&source.readyState!==EventSource.CLOSED)return;
-    source.close();stream=null;const wait=Math.min(60_000,1000*2**streamFailures++)*(0.5+Math.random()/2);streamResume=Date.now()+wait;
+    source.close();stream=null;streamSeen=0;const wait=Math.min(60_000,1000*2**streamFailures++)*(0.5+Math.random()/2);streamResume=Date.now()+wait;
     window.clearTimeout(streamTimer);streamTimer=window.setTimeout(()=>{streamTimer=0;if(me&&!stream&&document.visibilityState!=='hidden')listen();},wait);});
   source.addEventListener('expired',()=>{source.close();if(stream!==source)return;
     void renew().then(rotated=>{if(stream!==source)return;stream=null;
@@ -13508,8 +13597,8 @@ async function onPulse(given?:Row){
     // is removed when it closes (showDialog, palette, the sign-in shade on resuming), so none holds it for ever.
     // Forget the copy even if unsaved work delays the access refresh.
     if(rolesChanged)clearOfflineDuties();
-    if(rolesChanged&&(readerBusy()||document.querySelector('dialog')))hold(pulse);
-    else if(rolesChanged){deferredPulse=null;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();const was=me;await boot();if(me&&me!==was)notify('Your access changed.','info');}
+    if(rolesChanged&&(accessLost?unsavedWork():readerBusy()||document.querySelector('dialog')))hold(pulse);
+    else if(rolesChanged){deferredPulse=null;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();const was=me;await boot();if(me&&me!==was){if(accessLost)sayAccessLost();else notify('Your access changed.','info');}}
     // Swaps and review routes redraw only when something moved (the activity counter covers swaps): an unconditional
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.

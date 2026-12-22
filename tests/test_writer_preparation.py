@@ -577,8 +577,7 @@ def test_redo_still_refuses_a_placement_a_zero_limit_now_blocks(harness):
     person = h.seed['people'][1]
     undone = redo_after_undone_batch(h, 3, person)
     h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'week'}, scope={'person_id': person})
-    # shortcut: maximum 0 becomes a prohibition (live) in the follow-up feat/prohibition-classification; remove this refresh then
-    undone = h.refresh_draft_baseline(undone)
+    # A zero limit prohibits, so it binds the draft live. A baseline refresh here would end the Undo/Redo chain instead.
     refused = h.command('coordinator', 'workspace.redo', {'reason': 'Redo'}, undone['id'], undone['revision'], status=409)
     assert refused['error']['code'] == 'REDO_BLOCKED' and refused['error']['details']['person_ids'] == [person]
     assert not any(s['participants'] for s in h.detail(undone)['shifts'])

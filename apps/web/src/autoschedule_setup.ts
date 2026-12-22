@@ -3,7 +3,7 @@
  *  Only choices are kept: never a run, its progress, a result or a continuation — the server's jobs say what is
  *  running and what can be continued. A kept value that no longer fits is checked again by the panel. */
 import {AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,type Condition,type Conditions} from './generated.js';
-export interface RunSetup{scope?:'period'|'open'|'selected';keep?:boolean;minutes?:number;fairness?:number;from?:string;to?:string;clinics?:string[];preset?:string;
+export interface RunSetup{scope?:'period'|'open'|'selected';keep?:boolean;supervisionSpreadTiebreak?:boolean;minutes?:number;fairness?:number;from?:string;to?:string;clinics?:string[];preset?:string;
   /** People to schedule (generation_scope.conditions); absent: everyone. pickGroup: a group was asked for and is not
    *  chosen yet (Run waits for it, never schedules everyone instead). */group?:Conditions;pickGroup?:boolean}
 const DAY=/^\d{4}-\d{2}-\d{2}$/;
@@ -13,6 +13,7 @@ export function parseSetup(v:unknown):RunSetup{
   const o=v as Record<string,unknown>,out:RunSetup={};
   if(o.scope==='period'||o.scope==='open'||o.scope==='selected')out.scope=o.scope;
   if(typeof o.keep==='boolean')out.keep=o.keep;
+  if(typeof o.supervisionSpreadTiebreak==='boolean')out.supervisionSpreadTiebreak=o.supervisionSpreadTiebreak;
   if(Number.isInteger(o.minutes))out.minutes=o.minutes as number;
   if(Number.isInteger(o.fairness))out.fairness=o.fairness as number;
   if(typeof o.from==='string'&&typeof o.to==='string'&&DAY.test(o.from)&&DAY.test(o.to)&&o.from<=o.to){out.from=o.from;out.to=o.to;}
@@ -27,7 +28,7 @@ export function storedSetup(identity:string,department:string,workspace:string):
   try{return parseSetup(JSON.parse(localStorage.getItem(key(identity,department,workspace))||'null'));}catch{return {};/* nothing kept: the defaults apply */}
 }
 export function keepSetup(identity:string,department:string,workspace:string,s:RunSetup){
-  const value:RunSetup={scope:s.scope,keep:s.keep,minutes:s.minutes,fairness:s.fairness,from:s.from,to:s.to,clinics:s.clinics,preset:s.preset,group:s.group||undefined,pickGroup:s.pickGroup||undefined};
+  const value:RunSetup={scope:s.scope,keep:s.keep,supervisionSpreadTiebreak:s.supervisionSpreadTiebreak,minutes:s.minutes,fairness:s.fairness,from:s.from,to:s.to,clinics:s.clinics,preset:s.preset,group:s.group||undefined,pickGroup:s.pickGroup||undefined};
   try{localStorage.setItem(key(identity,department,workspace),JSON.stringify(value));}catch{/* not kept */}
 }
 /** The running panel's suggested "Add N min": the department's saved step (generation_controls, else the generated

@@ -19,6 +19,7 @@ from packages.domain import conditions
 from packages.domain.date_sets import resolve_date_sets
 from packages.domain.time import aware, local_midnight
 from packages.domain.recurrence import inactive
+from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary
 from packages.domain.overlap import evaluate_overlaps, overlap_dates, per_session_overlaps
 from apps.api.services.common import rota_names
@@ -701,6 +702,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 'supervisor_count': sup_count,
                 'trainee_count': trn_count,
                 'pairing_credit': pair_credit,
+                'session_units': shift_session_units(row),
                 'staffing': {
                     'on_duty': len({p['person_id'] for p in row['participants']}),
                     'places_open': sess.get('places_open', 0),
@@ -717,6 +719,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
                 'supervisor_count': sup['supervisor_count'],
                 'trainee_count': sup['trainee_count'],
                 'pairing_credit': sup['pairing_credit'],
+                'session_units': shift_session_units(row),
             })
         shifts = enriched
         if actor.person_id is not None:

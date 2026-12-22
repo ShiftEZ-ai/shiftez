@@ -2400,24 +2400,6 @@
             "places_open": {
               "title": "Places Open",
               "type": "integer"
-            },
-            "supervisor_count": {
-              "default": 0,
-              "minimum": 0,
-              "title": "Supervisor Count",
-              "type": "integer"
-            },
-            "trainee_count": {
-              "default": 0,
-              "minimum": 0,
-              "title": "Trainee Count",
-              "type": "integer"
-            },
-            "pairing_credit": {
-              "default": 0,
-              "minimum": 0,
-              "title": "Pairing Credit",
-              "type": "integer"
             }
           },
           "required": [
@@ -7533,11 +7515,6 @@
               "title": "Active",
               "type": "boolean"
             },
-            "audience": {
-              "additionalProperties": true,
-              "title": "Audience",
-              "type": "object"
-            },
             "importance": {
               "enum": [
                 "normal",
@@ -7546,83 +7523,6 @@
               ],
               "title": "Importance",
               "type": "string"
-            },
-            "sent_outbox_id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Sent Outbox Id"
-            },
-            "receipts_checked_on": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Receipts Checked On"
-            },
-            "last_reminded_at": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Last Reminded At"
-            },
-            "reminder_empty_checked_on": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Reminder Empty Checked On"
-            },
-            "also_email": {
-              "anyOf": [
-                {
-                  "type": "boolean"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Also Email"
-            },
-            "email_sender": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Email Sender"
-            },
-            "email_sender_identity_id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Email Sender Identity Id"
             },
             "receipt": {
               "anyOf": [
@@ -7637,6 +7537,103 @@
             "acknowledgement_required": {
               "title": "Acknowledgement Required",
               "type": "boolean"
+            },
+            "audience": {
+              "anyOf": [
+                {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Audience"
+            },
+            "sent_outbox_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Sent Outbox Id"
+            },
+            "receipts_checked_on": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Receipts Checked On"
+            },
+            "last_reminded_at": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Last Reminded At"
+            },
+            "reminder_empty_checked_on": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Reminder Empty Checked On"
+            },
+            "also_email": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Also Email"
+            },
+            "email_sender": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Email Sender"
+            },
+            "email_sender_identity_id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Email Sender Identity Id"
             },
             "receipts": {
               "anyOf": [
@@ -7662,15 +7659,7 @@
             "starts_on",
             "ends_on",
             "active",
-            "audience",
             "importance",
-            "sent_outbox_id",
-            "receipts_checked_on",
-            "last_reminded_at",
-            "reminder_empty_checked_on",
-            "also_email",
-            "email_sender",
-            "email_sender_identity_id",
             "receipt",
             "acknowledgement_required"
           ],

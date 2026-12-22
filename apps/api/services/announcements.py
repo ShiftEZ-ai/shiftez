@@ -17,6 +17,9 @@ from .conditional_reads import row_revision_stamp
 from .independence import today
 
 log = logging.getLogger(__name__)
+# Who a notice reaches and how it is delivered: only for people who may manage department content.
+MANAGER_FIELDS = ("audience", "sent_outbox_id", "receipts_checked_on", "last_reminded_at", "reminder_empty_checked_on",
+                  "also_email", "email_sender", "email_sender_identity_id")
 
 
 def active(row, day):

@@ -6,7 +6,7 @@ import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
 import {select,plural,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
-import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,ApiError,serverChecking} from './api.js';
+import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,rotaWhole,ApiError,serverChecking} from './api.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
@@ -1713,7 +1713,7 @@ export function checkCandidateStillAdmissible(original:Row,fresh:Row|undefined,o
     if(overrideReason.trim().length<3)return {ok:false,message:`${who} still requires an override reason on this session.`};
     if(fresh.status==='blocked'){
       if(fresh.override_allowed!==true)
-        return {ok:false,message:`A blocking conflict that cannot be overridden now applies to ${who} on this session.`};
+        return {ok:false,message:`A Must fix problem now applies to ${who} on this session. It cannot be overridden.`};
       const oldErrors=findingKeys(original,'error');
       for(const k of findingKeys(fresh,'error'))if(!oldErrors.has(k))
         return {ok:false,message:`A new conflict now applies to ${who} on this session. Review the updated conflicts before assigning.`};
@@ -1746,7 +1746,7 @@ async function fetchLatestDraftAndShift(workspaceId:string,shift:Row):Promise<{w
       if(!(e instanceof ApiError&&[404,422].includes(e.status)))throw e;
     }
   }
-  const detail=await get<Row>(`/api/workspaces/${encodeURIComponent(workspaceId)}`,{fresh:true});
+  const detail=await rotaWhole(workspaceId,path=>get(path,{fresh:true}));
   const latestW=(detail.workspace||workspace) as Row;
   const found=((detail.shifts||[]) as Row[]).find(s=>String(s.id)===String(shift.id))||null;
   return {workspace:latestW,shift:found};

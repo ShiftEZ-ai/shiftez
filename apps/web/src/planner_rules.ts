@@ -763,6 +763,24 @@ function drawPanel(focus=false,fromPanel?:HTMLElement|null){
 /** The planner's session panel, lent by planner_week.ts (it imports this module, so it registers here). */
 let sessionOpener:((shift:Row)=>boolean)|null=null;
 export const setSessionOpener=(open:(shift:Row)=>boolean)=>{sessionOpener=open;};
+/** Pair exact/range minimum+maximum quota rows from the same policy, window and line into one fact chip. */
+export function quotaFactChips(rows:readonly Row[]):[string,string][]{
+  const groups=new Map<string,Row[]>();
+  for(const r of rows){
+    const k=[r.policy_id||'',r.policy_name||'',r.starts_on||'',r.ends_on||'',r.metric||'',r.line_id??r.line??'',JSON.stringify(r.count_bucket??null)].join('|');
+    const list=groups.get(k);if(list)list.push(r);else groups.set(k,[r]);
+  }
+  const chips:[string,string][]=[];
+  for(const list of groups.values()){
+    const minRow=list.find(r=>r.comparison==='minimum'),maxRow=list.find(r=>r.comparison==='maximum');
+    if(minRow&&maxRow){
+      const lo=Number(minRow.amount),hi=Number(maxRow.amount),actual=numOne(Number(minRow.actual));
+      chips.push([Math.abs(lo-hi)<1e-9?`${actual}/${numOne(lo)}`:`${actual}/${numOne(lo)}–${numOne(hi)}`,String(minRow.policy_name||'')]);
+      for(const r of list)if(r!==minRow&&r!==maxRow)chips.push([`${numOne(Number(r.actual))}/${numOne(Number(r.amount))}`,String(r.policy_name||'')]);
+    }else for(const r of list)chips.push([`${numOne(Number(r.actual))}/${numOne(Number(r.amount))}`,String(r.policy_name||'')]);
+  }
+  return chips;
+}
 /** A selection's own facts, one line of chips: its sessions, places filled / needed and open (the last check's), and a
  *  person's duties, hours and workload targets in this rota. Never a list of dates. */
 function factsAt(sel:Target[]):HTMLElement|string{
@@ -782,8 +800,10 @@ function factsAt(sel:Target[]):HTMLElement|string{
     const mine=shifts.flatMap(s=>((s.participants||[]) as Row[]).filter(p=>people.includes(p.person_id)).map(p=>({s,p})));
     const hours=mine.reduce((h,{s,p})=>h+(Date.parse(p.end||s.end)-Date.parse(p.start||s.start))/3.6e6,0);
     out.push(chip(String(mine.length),mine.length===1?'duty':'duties'),chip(numOne(hours),'h'));
-    if(people.length===1)for(const r of (dataNow.workspace.validation?.quota_report?.rows||[]) as Row[])if(r.person_id===people[0])
-      out.push(chip(`${numOne(Number(r.actual))}/${numOne(Number(r.amount))}`,r.policy_name));
+    if(people.length===1){
+      const rows=((dataNow.workspace.validation?.quota_report?.rows||[]) as Row[]).filter(r=>r.person_id===people[0]);
+      for(const [val,label] of quotaFactChips(rows))out.push(chip(val,label));
+    }
   }
   return out.length?el('div',{class:'rk-facts-row',role:'group','aria-label':'Facts'},...out):'';
 }

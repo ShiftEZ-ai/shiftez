@@ -72,14 +72,20 @@ export function missingCatalogueRefs(
   return [...missing];
 }
 
+export interface EditDeltaQuotas {
+  person_ids?:string[];rows:Row[];complete?:boolean;metric_version?:string|null;timezone?:string|null;
+  basis?:string|null;fingerprint?:string|null;source_state?:string|null;empty_policy_ids?:string[]|null;absent?:boolean;
+}
+
 /** A draft edit's delta (edit, Undo and Redo replies: build/handoff/EDIT-DELTA.md): what changed from `base_revision`
- * to `revision`. Findings and coverage are replaced inside their scope, never merged by guess. */
+ * to `revision`. Findings, coverage and quota rows are replaced inside their scope, never merged by guess. */
 export interface EditDelta {
   base_revision:number;revision:number;stale?:boolean;
   shifts?:Row[];removed_shift_ids?:string[];
   assignments?:Row[];removed_assignment_ids?:string[];
   findings?:{shift_ids?:string[];person_ids?:string[];items:Row[]};
   coverage?:{shift_ids?:string[];person_ids?:string[];items:Row[]};
+  quota_report?:EditDeltaQuotas|null;
   current_fingerprint?:string;current_input_revision?:number;current_availability_revision?:number;
 }
 
@@ -164,6 +170,24 @@ function findingShown(finding:Row,shown:ShownWindow):boolean{
     return related.length?related.some(id=>shown.ids.has(id)):shown.overlaps(o);});
 }
 
+function patchQuotaReport(held:Record<string,unknown>|null|undefined,patch:EditDeltaQuotas|null|undefined):Record<string,unknown>|undefined{
+  if(!patch)return held??undefined;
+  if(patch.absent)return undefined;
+  const people=new Set((patch.person_ids||[]).map(String));
+  const kept=((held?.rows||[]) as Row[]).filter(r=>!people.has(String(r.person_id)));
+  const rows=[...kept,...(patch.rows||[])].sort((a,b)=>
+    String(a.display_name||'').toLowerCase().localeCompare(String(b.display_name||'').toLowerCase())
+    ||String(a.person_id||'').localeCompare(String(b.person_id||''))
+    ||String(a.policy_id||'').localeCompare(String(b.policy_id||''))
+    ||String(a.starts_on||'').localeCompare(String(b.starts_on||''))
+    ||String(a.comparison||'').localeCompare(String(b.comparison||'')));
+  const meta:Record<string,unknown>={};
+  for(const k of ['metric_version','timezone','basis','fingerprint','source_state','empty_policy_ids'] as const){
+    if(patch[k]!==undefined&&patch[k]!==null)meta[k]=patch[k];
+  }
+  return {...(held||{}),...meta,complete:patch.complete??held?.complete??true,rows};
+}
+
 /** The draft as the server now has it, from the copy held and the reply's delta; null when it cannot be applied exactly
  *  (no delta, stale, a different revision, only a window held, no current fingerprint): the caller reads the rota whole. */
 export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
@@ -189,12 +213,13 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   const shifts=orderedSessions(byId);
   const old=held.workspace.validation||{};
   const findings=replaceScoped(old.findings,d.findings,true),coverage=replaceScoped(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
-  // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings and coverage, patched, stay.
+  const quotaReport=patchQuotaReport(old.quota_report,d.quota_report);
+  // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings, coverage and quota rows, patched, stay.
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
   // Provisional check fields belong only to the reply that carries them, never inherited from an earlier provisional check.
   const summary=(w.validation||reply!.validation||{}) as Row;
-  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
-  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage};
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,...base}=old;
+  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage,...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
   const hasCurrent=summary.scope==='command_changes'||typeof w.validation_current==='boolean'||typeof held.workspace.validation_current==='boolean';
   const current=summary.scope==='command_changes'?false
     :typeof w.validation_current==='boolean'?w.validation_current
@@ -323,14 +348,15 @@ export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|n
   const shifts=orderedSessions(patchSessions(held,rows,removed));
   const old=held.workspace.validation||{};
   const summary=(w.validation||reply?.validation||{}) as Row;
-  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,...base}=old;
   // #3846: a window lists only the findings and coverage of the sessions it shows (readWindow); a delta's rows about others stay out.
   const shown=held.partial&&exact?{ids:new Set(shifts.filter(overlaps).map(s=>String(s.id))),overlaps}:undefined;
   const findings=exact?replaceScoped(old.findings,d!.findings,true,shown):old.findings;
   const coverage=exact
     ?replaceScoped(old.coverage,d!.coverage&&{...d!.coverage,items:scheduleCoverage(d!.coverage.items||[])},false,shown)
     :patchCommittedCoverage(held,old.coverage,rows,removed,reply,overlaps);
-  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings:findings||[],coverage:coverage||[]};
+  const quotaReport=exact?patchQuotaReport(old.quota_report,d!.quota_report):old.quota_report;
+  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings:findings||[],coverage:coverage||[],...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
   return {
     ...held,
     workspace:{...held.workspace,...w,validation,validation_current:false},

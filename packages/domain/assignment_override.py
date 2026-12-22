@@ -32,9 +32,12 @@ def has_override_reason(participant) -> bool:
 
 def _person_availability(data, person_id):
     indexed = data.get('_person_rows')
+    rows = data.get('availability', ())
     if indexed is not None:
-        return indexed.get('availability', {}).get(person_id, ())
-    return [row for row in data.get('availability', []) if row.get('person_id') == person_id]
+        source_lengths = getattr(indexed, 'source_lengths', None)
+        if source_lengths is None or source_lengths.get('availability') == len(rows):
+            return indexed.get('availability', {}).get(person_id, ())
+    return [row for row in rows if row.get('person_id') == person_id]
 
 
 def availability_rows_overrideable(data, person_id, start, end, *, require_match=False, availability_id=None) -> bool:

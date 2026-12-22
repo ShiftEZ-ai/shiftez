@@ -77,12 +77,16 @@ def _candidate_finding_key(finding):
         'required_hours', 'actual_hours', 'capacity', 'scheduled_sessions', 'trainees',
         'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display', 'rule_tier'}}
     if (direction := quota_deviation_direction(finding)) is not None:
-        # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound.
+        # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound;
+        # per-assignment attribution varies as duties are added or removed.
+        for field in ('affected_shift_ids', 'contributing_assignments'):
+            detail_identity.pop(field, None)
         detail_identity.update(amount=detail.get('amount'), direction=direction)
     if _quota_balance_finding(finding):
         detail_identity.pop('planned', None)
     # Window and duty-pair findings cite a focused duty; their window or explicit pair identifies the obligation.
-    cited = (finding.get('code') in {'MAX_DUTIES', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
+    cited = (direction is not None
+             or finding.get('code') in {'MAX_DUTIES', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
              or {'previous_shift_id', 'next_shift_id'} <= detail.keys()
              or {'from_shift_id', 'to_shift_id'} <= detail.keys())
     shift_id = None if cited else finding.get('shift_id')

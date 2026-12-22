@@ -528,6 +528,7 @@ def test_every_registered_command_keeps_its_head_roles_except_the_decided_except
              'programme_membership.restore': s.PERMISSIONS['catalogue.programmes'],
              'rotation.restore': s.PERMISSIONS['rotation.remove'],
              'workspace.context': ('coordinator',),
+             'workspace.reconcile_closures': ('coordinator',),
              'generation.sequence.start': ('coordinator',),
              'identity.link_person': ('admin',),
              'account.test_classification': ('admin',),

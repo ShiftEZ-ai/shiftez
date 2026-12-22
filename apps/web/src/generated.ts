@@ -4709,9 +4709,6 @@ export type PublishedScheduleSource = {
 export type PublishedScheduleStaffing = {
   "on_duty": number;
   "places_open": number;
-  "supervisor_count"?: number;
-  "trainee_count"?: number;
-  "pairing_credit"?: number;
 };
 
 export type PublishedScheduleSummary = {

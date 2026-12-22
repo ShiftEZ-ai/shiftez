@@ -102449,24 +102449,6 @@
           "places_open": {
             "title": "Places Open",
             "type": "integer"
-          },
-          "supervisor_count": {
-            "default": 0,
-            "minimum": 0,
-            "title": "Supervisor Count",
-            "type": "integer"
-          },
-          "trainee_count": {
-            "default": 0,
-            "minimum": 0,
-            "title": "Trainee Count",
-            "type": "integer"
-          },
-          "pairing_credit": {
-            "default": 0,
-            "minimum": 0,
-            "title": "Pairing Credit",
-            "type": "integer"
           }
         },
         "required": [

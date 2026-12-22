@@ -159,7 +159,7 @@ def _goals_scope(actor):
 
 def _goals_tag(actor, workspace_id, who, first, last, inputs):
     from .conditional_reads import revision_etag
-    return revision_etag("fairness-goals-v5", actor.department_id, *_goals_scope(actor),
+    return revision_etag("fairness-goals-v6", actor.department_id, *_goals_scope(actor),
                          workspace_id, who, first, last, *inputs)
 
 
@@ -964,15 +964,19 @@ def _goals_uncached(db, actor, workspace, who, first, last):
                 L.person_id.is_(None), L.bucket >= first, L.bucket < last,
                 in_force(db, actor.department_id, L.publication_id)).order_by(L.bucket, L.id)):
             trends[key].append({'starts_on': bucket.isoformat(), 'score': value})
+    planner = sees_everyone(actor)
+    # Who can take more: the days each person is here in this rota (a member, not on leave or a rotation elsewhere),
+    # from the facts already loaded. The number only: never why a day is missing.
+    here = {pid: {'rota_days_available': len(f.member_days(data, pid, *f.rota_dates(data)))}
+            for pid in {r['person_id'] for report in reports for r in report['people']}} if planner else {}
     for report in reports:
         trend = trends['goal:' + report['goal_id']]
         people = [r for r in report['people'] if allowed is None or r['person_id'] in allowed]
         pairs = [r for r in report['pairs'] if allowed is None or r['person_id'] in allowed]
         label = names(data, {r['person_id'] for r in people + pairs} | {r['partner_id'] for r in pairs})
         result.append({**report, 'trend': trend,
-                       'people': [{**r, 'name': label[r['person_id']]} for r in people],
+                       'people': [{**r, **here.get(r['person_id'], {}), 'name': label[r['person_id']]} for r in people],
                        'pairs': [{**r, 'name': label[r['person_id']], 'partner_name': label[r['partner_id']]} for r in pairs]})
-    planner = sees_everyone(actor)
     return {'workspace': {'id': workspace.id, 'name': neutral_rota_name(workspace.name), 'status': workspace.status,
                           'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat()},
             'goals': result if planner else personal_goals(result, actor.person_id),

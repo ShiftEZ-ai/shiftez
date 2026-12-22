@@ -635,6 +635,15 @@ export function goalVerdict(goal:Row,title:string,planner:boolean):{tone:'ok'|'o
       :`${out} ${of} ${verb} ${above.length?'more':'fewer'} ${what} than ${title} allows.`,
     more:`${allowed}. The furthest is ${past} ${far.status==='above'?'over':'under'}.`};
 }
+/** How a goal sets each person's share, in one line, so an equal share is never read as fair to someone who was away. '' when
+ *  the goal has no shares to set (a target each) or the server did not say. */
+export function goalBasis(goal:Row):string{
+  const by=String(goal.share_by||''),rows=(goal.people||[]) as Row[];
+  if(!rows.length||!SHARED_BY[by]||!['equal_share','max_min','workload_spread'].includes(goal.aim))return '';
+  // Shares that differ under an equal goal carry each person's own adjustment, which may be for part-time work.
+  const same=rows.length>1&&new Set(rows.map(r=>num(r.expected))).size===1;
+  return by==='equal'?`Shared equally: not adjusted for ${same?'leave, days away or part-time work':'leave or days away'}.`:SHARED_BY[by]+'.';
+}
 /** Workload's answer: how far apart the scheduled hours are, from the rows it lists. It says these hours take no account
  *  of leave or part-time work, so a short bar is never read as unfair by itself. */
 export function workloadAnswer(rows:Row[],grouping:string):{text:string;more:string}|null{
@@ -951,8 +960,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     // One goal is the page's answer: the one most people are outside of, else the first that applies to anybody.
     const people=shown.filter(goal=>!goal.pairs?.length&&goal.people?.length),main=people.reduce<Row|undefined>((a,b)=>!a||outOf(b).length>outOf(a).length?b:a,undefined);
     const lead=(goal:Row)=>{
-      const rows=goal.people as Row[],unit=goal.unit,v=goalVerdict(goal,title(goal),planner);
-      const verdict=el('div',{class:'fx-verdict '+v.tone},el('p',{class:'fx-verdict-words'},icon(v.tone==='out'?'alert':'check'),el('strong',{},v.text)),el('p',{class:'muted'},v.more));
+      const rows=goal.people as Row[],unit=goal.unit,v=goalVerdict(goal,title(goal),planner),basis=goalBasis(goal);
+      const verdict=el('div',{class:'fx-verdict '+v.tone},el('p',{class:'fx-verdict-words'},icon(v.tone==='out'?'alert':'check'),el('strong',{},v.text)),el('p',{class:'muted'},v.more),basis?el('p',{class:'fx-shared muted'},basis):null);
       if(!planner){const r=rows[0],most=Math.max(r.actual,r.high??0,r.expected)||1,bar=el('span',{class:'fx-track','aria-hidden':'true'},el('span',{class:'fx-band'}),el('span',{class:'fx-fill '+r.status}));
         for(const [k,x] of [['--v',r.actual],['--lo',r.low??0],['--hi',r.high??most]] as const)bar.style.setProperty(k,String(Math.min(1,x/most)));
         const b=el('button',{type:'button',class:'fx-own','aria-label':`${countUnit(r.actual,unit)}. Show sessions`},bar,el('span',{class:'fx-val'},countUnit(r.actual,unit)));b.addEventListener('click',()=>sessions(goal,r));
@@ -960,20 +969,27 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const above=byExcess(rows.filter(r=>r.status==='above')),below=byExcess(rows.filter(r=>r.status==='below'));
       // A goal that sets no minimum says nothing against a light load; it is still where duties can go.
       const light=above.length&&!below.length?rows.filter(r=>r.status==='within').sort((a,b)=>a.actual-b.actual):[],SHOWN=5;
-      const most=Math.max(1e-9,...[...above,...below].map(r=>Math.abs(goalExcess(r))),...light.slice(0,SHOWN).map(r=>(r.high??r.expected)-r.actual));
-      const side=(cls:string,head:string,note:string,list:Row[],amount:(r:Row)=>number,words:(r:Row)=>string,all:HTMLElement|null)=>list.length?el('section',{class:'fx-side '+cls},
+      // A bar means one thing in every list: all they have in this goal, from 0, on one scale, with their own limit marked.
+      const bound=(r:Row):number=>r.status==='below'?r.low??r.expected:r.high??r.expected,most=Math.max(1e-9,...rows.map(r=>Math.max(r.actual,bound(r))));
+      const key=legend(),What=(MEASURED[unit]||measureLabel(goal.metric).toLowerCase()).replace(/^./,c=>c.toUpperCase());
+      const rotaDays=Math.round((Date.parse(g.workspace.ends_on)-Date.parse(g.workspace.starts_on))/864e5);
+      const here=(r:Row)=>r.rota_days_available==null?'':`Available ${r.rota_days_available} of ${plural(rotaDays,'day')}`;
+      const load=(r:Row)=>{const fill=el('span',{class:'fx-fill '+r.status}),mark=el('span',{class:'fx-exp'}),bar=el('span',{class:'fx-track','aria-hidden':'true'},fill,mark);
+        bar.style.setProperty('--v',String(r.actual/most));bar.style.setProperty('--e',String(bound(r)/most));
+        key.mark(fill,'load:'+r.status,el('span',{class:'lg-bar fx-fill '+r.status,'aria-hidden':'true'}),`${What}, ${r.status==='above'?'over the limit':r.status==='below'?'under the minimum':'within the goal'}`,0);
+        key.mark(mark,r.status==='below'?'minimum':'limit',el('span',{class:'lg-tick fx-exp','aria-hidden':'true'}),r.status==='below'?'Minimum':'Limit',1);return bar;};
+      const side=(cls:string,head:string,note:string,list:Row[],words:(r:Row)=>string,all:HTMLElement|null)=>list.length?el('section',{class:'fx-side '+cls},
         el('div',{class:'fx-side-head'},el('h3',{},head),el('small',{class:'muted'},note)),
-        el('ul',{class:'fx-loads'},...list.slice(0,SHOWN).map(r=>{const bar=el('span',{class:'fx-load-bar','aria-hidden':'true'},el('span',{}));bar.style.setProperty('--v',String(amount(r)/most));
-          const b=el('button',{type:'button',class:'fx-load','aria-label':shownName([personName(r.person_id,r.name),countUnit(r.actual,unit),words(r)],`${personName(r.person_id,r.name)===r.name?'':r.name+'. '}Show sessions`)},nameOf(r),bar,el('span',{class:'fx-val'},countUnit(r.actual,unit)),el('span',{class:'fx-load-past'},words(r)));
+        el('ul',{class:'fx-loads'},...list.slice(0,SHOWN).map(r=>{const b=el('button',{type:'button',class:'fx-load','aria-label':shownName([personName(r.person_id,r.name),here(r),countUnit(r.actual,unit),words(r)],`${personName(r.person_id,r.name)===r.name?'':r.name+'. '}Show sessions`)},el('span',{class:'fx-load-who'},nameOf(r),here(r)?el('small',{class:'muted'},here(r)):null),load(r),el('span',{class:'fx-val'},countUnit(r.actual,unit)),el('span',{class:'fx-load-past'},words(r)));
           b.addEventListener('click',()=>sessions(goal,r));return el('li',{},b);})),all):null;
-      const sides=[side('above','Over the limit',plural(above.length,'person','people'),above,r=>goalExcess(r),r=>past(goal,r),allOut(goal,above,SHOWN)),
-        side('below','Under the minimum',plural(below.length,'person','people'),below,r=>-goalExcess(r),r=>past(goal,r),allOut(goal,below,SHOWN)),
-        side('light','Lightest loads','Within the goal',light,r=>(r.high??r.expected)-r.actual,r=>`${countUnit((r.high??r.expected)-r.actual,unit)} below the limit`,null)].filter((x):x is HTMLElement=>!!x);
+      const sides=[side('above','Over the limit',plural(above.length,'person','people'),above,r=>past(goal,r),allOut(goal,above,SHOWN)),
+        side('below','Under the minimum',plural(below.length,'person','people'),below,r=>past(goal,r),allOut(goal,below,SHOWN)),
+        side('light','Lightest loads','Within the goal',light,r=>`${countUnit((r.high??r.expected)-r.actual,unit)} below the limit`,null)].filter((x):x is HTMLElement=>!!x);
       const draft=g.workspace.status!=='published',day=String(g.workspace.starts_on).slice(0,10);
       const go=links.publication?button(draft?'Open this draft':'Open this rota',()=>{if(draft)ctx.setWorkspace(g.workspace.id);ctx.navigate(`schedule/month/${day}${draft?'?edit='+encodeURIComponent(g.workspace.id):''}`);},'secondary small'):null;
       const rule=editor&&goal.policy_id?button('Change this goal',()=>ctx.navigate('rules/'+encodeURIComponent(goal.policy_id)),'ghost small'):null;
-      return el('article',{class:'fx-goal lead'},verdict,rows.length>1?goalDots(rows,unit,r=>sessions(goal,r)):null,sides.length?el('div',{class:'fx-sides'},...sides):null,
-        el('div',{class:'fx-next'},v.tone==='out'&&sides.length>1?el('p',{},above.length?'To even this out, move duties from the people over the limit to those with lighter loads.':'To even this out, give duties to the people under the minimum.'):null,go,rule),top(goal));};
+      return el('article',{class:'fx-goal lead'},verdict,rows.length>1?goalDots(rows,unit,r=>sessions(goal,r)):null,sides.length?el('div',{class:'fx-chart fx-weigh'},el('div',{class:'fx-sides'},...sides),key.root):null,
+        el('div',{class:'fx-next'},light.length||below.length?el('p',{},`Before you move duties, check who can take more.${rows.some(here)?' Days available leave out leave and rotations elsewhere.':''} Part-time hours and who may work each clinic are not shown here.`):null,go,rule),top(goal));};
     const card=(goal:Row)=>{const rows=rowsOf(goal),out=byExcess(outOf(goal)),range=goal.pairs?.length?'':goalRange(rows,goal.unit);
       return el('article',{class:'fx-goal'},top(goal),range?el('small',{class:'muted'},`Allowed: ${range}`):null,
         out.length?el('div',{},el('span',{class:'fx-out'},icon('alert'),planner?`${goal.pairs?.length?plural(out.length,'pair'):plural(out.length,'person','people')} outside the goal`:'You are outside the goal'),el('ul',{class:'fx-list'},...out.slice(0,3).map(r=>person(goal,r))),allOut(goal,out,3))
@@ -993,7 +1009,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       pick.input.append(...list.map(x=>el('option',{value:String(x.goal_id)},goalOptionLabel(x,labels.get(x)!,all))));
       pick.input.value=goalPick;pick.wrap.hidden=false;},()=>{});  // no goals (or none read): the reference alone, no picker
     pick.input.addEventListener('change',()=>{goalPick=pick.input.value;draw(true);});
-    const basis=goal?BASIS_COLUMN[d.share_by]:BASIS_COLUMN[d.share_by==='offered'?'offered':'available_days'];
+    const basis=goal?rows.some(r=>r[BASIS_COLUMN[d.share_by]?.[1]]!=null)?BASIS_COLUMN[d.share_by]:undefined:BASIS_COLUMN[d.share_by==='offered'?'offered':'available_days'];
     const drillOf=(r:Row)=>goal?drillFor(r,{metric:d.metric,...(d.metric==='workload'?{workspace_id:d.workspace?.id,goal_id:d.goal_id}:{})}):drillFor(r);
     const own=(m:string)=>planner?`${measureLabel(m)} per person`:`Your ${measureLabel(m).toLowerCase()}`;
     const h=el('div',{class:'fx-head'},el('h2',{},own(d.metric)),el('small',{class:'muted fx-basis'},basisWords(d,zone)),pick.wrap);

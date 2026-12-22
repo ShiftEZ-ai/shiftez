@@ -52,6 +52,7 @@ MARKS = ", ".join([
     ".wk-day.sd-ctx",              # Week/Month: a day outside the draft's dates (one grey, "Outside this rota")
     ".home-bar > .fill", ".home-now",  # Home rota strip: published, draft, review, approved and today marks
     ".fx-dots .fx-dot", ".fx-dots .fx-allowed",  # Fairness: a person's dot against the goal, and what it allows
+    ".fx-load .fx-fill", ".fx-load .fx-exp",  # Fairness: what each person listed has, and their limit
     ".home-block", ".home-strip-line",  # Home Today: on duty now, earlier or later, an open place, the time now
 ])
 

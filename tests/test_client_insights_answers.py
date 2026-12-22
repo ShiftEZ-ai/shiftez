@@ -85,6 +85,18 @@ def test_a_met_goal_and_one_for_nobody_are_said_apart(client_modules):
     assert run(client_modules, 'goalVerdict', goal(), 'Fair share', True) == {'tone': 'none', 'text': 'Fair share applies to nobody in this rota.', 'more': ''}
 
 
+def test_a_goal_says_how_it_shares_in_one_line(client_modules):
+    """An equal share takes no account of time away; shares that differ under it already carry a person's own adjustment."""
+    def basis(share_by, *people, aim='workload_spread'):
+        return run(client_modules, 'goalBasis', {**goal(*people), 'aim': aim, **({'share_by': share_by} if share_by else {})})
+    same, own = (share('Ana', 74, 'above'), share('Bo', 40, 'within')), (share('Ana', 74, 'above'), share('Bo', 40, 'within', 36.1))
+    assert basis('equal', *same) == 'Shared equally: not adjusted for leave, days away or part-time work.'
+    assert basis('equal', *own) == basis('equal', same[0]) == 'Shared equally: not adjusted for leave or days away.'
+    assert basis('available_days', *own, aim='equal_share') == 'Shared by days each person is available.'
+    # Nothing is claimed when the server did not say, or when each person has a target instead of a share.
+    assert basis(None, *same) == basis('equal', *same, aim='target') == basis('equal') == ''
+
+
 def test_own_limits_are_never_given_as_one_range(client_modules):
     """Shared by days available, each person has their own limit: no single range is claimed."""
     rows = [share('Ana', 5, 'above', 3, 2, 4), share('Bo', 5, 'within', 5, 4, 6)]

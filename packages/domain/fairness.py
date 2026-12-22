@@ -1096,6 +1096,7 @@ def workload_report(data, policy, planned_values=None):
     return {'policy_id': policy['id'], 'goal_id': goal_identity(policy), 'name': policy['name'],
             'audience_label': _goal_audience_label(data, policy),
             'metric': 'workload', 'aim': 'workload_spread', 'unit': 'duties' if unit == 1 else 'h',
+            'share_by': policy['definition']['rule'].get('share_by', 'available_days'),
             'weight': policy['definition']['rule'].get('weight', 1),
             'strength': policy['definition'].get('strength', 'medium'), 'history': False, 'period': 'rota',
             'people': rows, 'pairs': [], 'workload_spread': True, 'score_present': parameters['present'],

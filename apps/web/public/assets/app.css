@@ -3744,9 +3744,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-load{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;min-height:34px;padding:var(--space-1) 0;border:0;background:none;font:inherit;font-size:var(--text-sm);color:var(--ink);text-align:left;cursor:pointer}
 .fx-load:hover{background:var(--hover)}.fx-load:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:var(--r-sm)}
 .fx-load .truncate{white-space:normal;overflow:visible;overflow-wrap:anywhere}
-.fx-load-bar{height:8px;border-radius:var(--radius-2xs);background:var(--sub);overflow:hidden}
-.fx-load-bar>span{display:block;height:100%;width:calc(var(--v,0)*100%);min-width:2px;background:var(--accent)}
-.fx-side.above .fx-load-bar>span{background:var(--amber)}.fx-side.below .fx-load-bar>span{background:var(--indigo)}
+.fx-load-who{min-width:0;display:grid}.fx-load-who small{font-size:var(--text-xs)}
 .fx-load-past{color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .fx-side.above .fx-load-past{color:var(--warn-text);font-weight:600}.fx-side.below .fx-load-past{color:var(--info-text);font-weight:600}
 .fx-next{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}.fx-next:empty{display:none}
@@ -3912,7 +3910,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Phone (I-27): full-width name on line 1 (no mid-name cut), bar with value, expected and status on line 2;
    the status says its icon and signed gap (its words stay in the row's name) */
 @media (max-width:720px){
-  .fx-loads{grid-template-columns:minmax(0,1fr) max-content}.fx-load{min-height:44px}.fx-load-bar{display:none}.fx-load .fx-load-past{grid-column:1/-1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}
+  .fx-loads{grid-template-columns:minmax(0,1fr) max-content}.fx-load{min-height:44px}.fx-load .fx-track,.fx-weigh>.view-legend{display:none}.fx-load .fx-load-past{grid-column:1/-1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}
   .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em;gap:var(--space-1) var(--space-1-5)}
   .fx-dhead span:nth-child(2){display:none}
   .fx-drow{min-height:44px;padding-block:var(--space-1-5);grid-template-areas:"name name name name" "track val exp status"}

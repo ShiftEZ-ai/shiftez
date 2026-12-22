@@ -1009,6 +1009,19 @@ def test_the_departments_goal_answers_first_with_its_limit(browser, live_server,
         first = lead.locator('.fx-side.above .fx-load').first
         expect(first).to_contain_text(f"{over[0]['actual'] - over[0]['high']:g} h over")
         expect(lead.locator('.fx-side.light .fx-load')).to_have_count(sum(p['status'] == 'within' for p in rows))
+        # A bar is what the person has, on one scale in both lists, against one limit: the lightest load is the shortest bar.
+        drawn = lead.locator('.fx-load').evaluate_all('''rows => rows.map(r => {const t = r.querySelector('.fx-track').getBoundingClientRect(), at = s => r.querySelector(s).getBoundingClientRect();
+            return {name: r.querySelector('.fx-load-who > span').textContent, bar: at('.fx-fill').width / t.width, limit: (at('.fx-exp').left - t.left) / t.width}})''')
+        most = max(p['actual'] for p in rows + [{'actual': rows[0]['high']}])
+        listed = sorted(rows, key=lambda p: -p['actual'])
+        assert [round(d['bar'], 1) for d in sorted(drawn, key=lambda d: -d['bar'])] == [round(p['actual'] / most, 1) for p in listed]
+        assert all(abs(d['limit'] - rows[0]['high'] / most) < .03 for d in drawn), drawn
+        assert_legend_matches(page, root='[data-section=goals] .fx-weigh')
+        # Fair share is set to share equally here, so the page says what it leaves out and asks before duties move.
+        expect(said).to_contain_text('Shared equally: not adjusted for leave, days away or part-time work.')
+        for p in rows:
+            expect(lead.locator('.fx-load').filter(has_text=p['name'])).to_contain_text(f"Available {p['rota_days_available']} of 7 days")
+        expect(lead.locator('.fx-next')).to_contain_text('Before you move duties, check who can take more.')
         for width in (1440, 1100, 390):
             page.set_viewport_size({'width': width, 'height': 900})
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width

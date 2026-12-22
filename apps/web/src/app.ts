@@ -707,11 +707,9 @@ function patchDraft(r:Row,kind:string):boolean{
   if(patched)scheduleCache.drafts.set(id,patched);
   else if(provisional){
     scheduleCache.drafts.set(id,provisional);
-    // `command_changes` is the server's proof that a check job owns this revision. Keep the committed rows visible
-    // with their existing non-current validation state until that job settles. Its settle path calls rereadDraft,
-    // which performs the authoritative whole-rota read. Starting one here as well duplicates that read and can briefly
-    // race the check result.
-    if(!settles)refreshDraft(id,rev,provisional,savedChecked(r));
+    // A command_changes check can defer the read only when the receipt has an exact delta for the held copy. Without
+    // that proof, abbreviated rows can be visible here and the authoritative read must happen immediately.
+    if(!settles||!exactEditDelta(held,r))refreshDraft(id,rev,provisional,savedChecked(r));
   }
   else scheduleCache.drafts.delete(id);
   if(row&&plannerMemo?.page){const list=plannerMemo.page.workspaces;list[list.indexOf(row)]={...row,...r.workspace,health:r.health??row.health};}

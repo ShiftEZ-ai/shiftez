@@ -515,6 +515,7 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
         route.fulfill(response=answer)
     page.route(re.compile(r'/api/(?!events)'), keep)
     try:
+        page.reload(wait_until='domcontentloaded')  # so every answer is kept, from the first one on
         navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         expect(main.locator('tbody tr[data-row]').first).to_be_visible()

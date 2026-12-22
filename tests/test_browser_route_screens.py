@@ -7,7 +7,7 @@ from .test_browser import browser, live_server  # noqa: F401 -- fixtures
 
 pytestmark = pytest.mark.browser
 # One screen of each kind: a page, a phone page, a page of tabs, one outside the app's shell.
-SAMPLE = (("feedback", "phone"), ("system-operations", "desktop"), ("sign-in", "phone"))
+SAMPLE = (("inbox", "phone"), ("system-operations", "desktop"), ("sign-in", "phone"))
 
 # Faults the product has today on these screens: (kind, what its markup holds). Delete a line once it is fixed.
 KNOWN = (("axe label-content-name-mismatch", 'class="account-button'),)  # shows initials its name does not hold

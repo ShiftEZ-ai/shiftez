@@ -3499,7 +3499,7 @@ def _line_number_error(error, line, key):
     """A number outside its limits, as an error on that line's number: which one, and what it may be."""
     name = {'min': 'minimum', 'max': 'maximum'}.get(key, key.replace('_', ' '))
     _setting_errors([(('numbers', key), e['type'], f"Line {line}: change the {name}. " + (
-        'It must be a whole number' if e['type'] == 'int_from_float' else e['msg'].replace('Input should be', 'It must be', 1)))
+        'It must be a valid integer, without a fraction' if e['type'] == 'int_from_float' else e['msg'].replace('Input should be', 'It must be', 1)))
         for e in error.errors(include_input=False)], ('lines', line - 1))
 
 

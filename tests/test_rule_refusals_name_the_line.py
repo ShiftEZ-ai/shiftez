@@ -29,7 +29,7 @@ def check(h, catalogue_id, lines):
     ('workload_limit', limit(5), {'numbers': {'max': {'value': 100000}}, **WEEK}, 'max',
      'Line 2: change the maximum. It must be less than or equal to 500'),
     ('workload_limit', limit(5), {'numbers': {'max': {'value': 2.5}}, **WEEK}, 'max',
-     'Line 2: change the maximum. It must be a whole number'),
+     'Line 2: change the maximum. It must be a valid integer, without a fraction'),
     ('people_per_session', line(numbers={'min': {'value': 1}}), {'numbers': {'min': {'value': -1}}}, 'min',
      'Line 2: change the minimum. It must be greater than or equal to 1'),
     ('duty_spacing', line(numbers={'min': {'value': 11}}), {'numbers': {'min': {'value': 500}}}, 'min',

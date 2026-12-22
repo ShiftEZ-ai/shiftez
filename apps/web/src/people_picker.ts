@@ -1,4 +1,4 @@
-import {request} from './api.js';
+import {abortSlot, latestSignal, request} from './api.js';
 import {byLabel, el, readFailed, select, type Choice} from './dom.js';
 import {skeleton} from './loading.js';
 import {showDay} from './date_picker.js';
@@ -63,8 +63,23 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
   const fields = new Set<{draw: () => void; sharedPick: () => SharedPick | undefined}>();
   const status = el('div', {class: 'hint span-2'});
   let day: string | undefined, state: 'empty' | 'loading' | 'ready' | 'failed' = 'empty', failure: unknown;
-  let choices: Choice[] = [], sharing = false, pending: AbortController | undefined;
+  let choices: Choice[] = [], choiceById = new Map<string, Choice>(), optionsTemplate: DocumentFragment | null = null;
+  let sharing = false, pending: AbortController | undefined;
   let retained = new Map<string, string>(), savedNames: Record<string, string> = {}, hasSavedNames = false;
+
+  function buildTemplate() {
+    if (typeof document === 'undefined' || typeof document.createDocumentFragment !== 'function') {
+      optionsTemplate = null;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    const proto = select('', choices, '', true, undefined, false).input;
+    for (const child of Array.from(proto.children)) {
+      if (child instanceof HTMLOptionElement && child.value === '' && (child.hidden || child.getAttribute('hidden') !== null) && child.disabled) continue;
+      frag.append(child);
+    }
+    optionsTemplate = frag;
+  }
 
   function draw() {
     status.replaceChildren(...state === 'loading' ? [skeleton('line', 'Loading people…')]
@@ -128,6 +143,8 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       }));
       if (load.signal.aborted) return;
       choices = loaded.sort(byLabel);
+      choiceById = new Map(choices.map(choice => [choice.value, choice]));
+      buildTemplate();
       retained = fresh;
       sharing = page.sharing;
       state = 'ready';
@@ -155,24 +172,25 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       return saved.label && saved.label !== 'Unavailable record' ? saved.label : undefined;
     };
     const activeSavedNonmember = (): SavedNonmember | undefined => {
-      if (!saved || choices.some(c => c.value === saved.value)) return undefined;
+      if (!saved || choiceById.has(saved.value)) return undefined;
       const name = savedNameOf();
       return name ? {id: saved.value, name} : undefined;
     };
     const isSavedCurrent = () => Boolean(saved && savedActive() && current === saved.value);
     const explain = () => {
-      warning.textContent = cleared || (state === 'ready' && day && current && isSavedCurrent() && !choices.some(c => c.value === current)
+      warning.textContent = cleared || (state === 'ready' && day && current && isSavedCurrent() && !choiceById.has(current)
         ? `Not a current department member on ${showDay(day)}.` : '');
       warning.hidden = !warning.textContent;
     };
+    const searchSlot = 'people-picker:' + field.input.id;
     const closePicker = selectSearch(field.input, () => {
       if (controlled || state !== 'ready') return undefined;
       const kept = activeSavedNonmember();
       if (!sharing && !kept) return undefined;
       return async query => {
-        if (!meetsSearchMinimum(query)) return {choices: [], more: false};
+        if (!meetsSearchMinimum(query)) { abortSlot(searchSlot); return {choices: [], more: false}; }
         if (!sharing) return {choices: searchChoices([], kept?.id, kept, query), more: false};
-        const {people, has_more} = await request<PeoplePickerPage>(url(0, query));
+        const {people, has_more} = await request<PeoplePickerPage>(url(0, query), {signal: latestSignal(searchSlot)});
         return {choices: searchChoices(people, kept?.id, kept, query), more: has_more};
       };
     });
@@ -183,23 +201,55 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
       if (state === 'ready') {
         const before = field.input.value;
         const nameBefore = field.input.selectedOptions[0]?.label;
-        const next = select(label, choices, current, required, emptyLabel).input;
-        const remoteName = retained.get(current);
-        const keptName = isSavedCurrent() ? savedNameOf() : remoteName;
-        if (keptName && !Array.from(next.options).some(option => option.value === current)) {
-          const option = new Option(keptName, current);
-          option.dataset.searchOnly = '';
-          next.add(option);
-        }
         const selected = current;
-        if (current && !Array.from(next.options).some(option => option.value === current)) {
-          current = '';
-          sharedPick = undefined;
+        if (optionsTemplate) {
+          const frag = optionsTemplate.cloneNode(true) as DocumentFragment;
+          const hasBlank = choiceById.has('');
+          if (!required && !hasBlank) frag.prepend(el('option', {value: ''}, emptyLabel ?? 'Not specified'));
+          if (!current && required) {
+            let only: string | null = null;
+            for (const c of choices) {
+              if (c.disabled) continue;
+              if (only !== null) { only = null; break; }
+              only = c.value;
+            }
+            if (only !== null) current = only;
+          }
+          const remoteName = retained.get(current);
+          const keptName = isSavedCurrent() ? savedNameOf() : remoteName;
+          const hasCurrent = Boolean(current && choiceById.has(current));
+          if (keptName && current && !hasCurrent) {
+            const option = new Option(keptName, current);
+            option.dataset.searchOnly = '';
+            frag.append(option);
+          }
+          if (current && !hasCurrent && !keptName) {
+            current = '';
+            sharedPick = undefined;
+          }
+          if (required && !current && !hasBlank)
+            frag.prepend(el('option', {value: '', disabled: true, hidden: true, selected: true}, 'Choose…'));
+          if (sharedPick) sharedPick.name = remoteName || choiceById.get(current)?.label || sharedPick.name;
+          field.input.replaceChildren(frag);
+        } else {
+          const next = select(label, choices, current, required, emptyLabel).input;
+          const remoteName = retained.get(current);
+          const keptName = isSavedCurrent() ? savedNameOf() : remoteName;
+          const hasCurrent = Boolean(current && choiceById.has(current));
+          if (keptName && current && !hasCurrent) {
+            const option = new Option(keptName, current);
+            option.dataset.searchOnly = '';
+            next.add(option);
+          }
+          if (current && !hasCurrent && !keptName) {
+            current = '';
+            sharedPick = undefined;
+          }
+          if (required && !current && !choiceById.has(''))
+            next.prepend(el('option', {value: '', disabled: true, hidden: true}, 'Choose…'));
+          if (sharedPick) sharedPick.name = remoteName || choiceById.get(current)?.label || sharedPick.name;
+          field.input.replaceChildren(...Array.from(next.children));
         }
-        if (required && !current && !Array.from(next.options).some(option => option.value === ''))
-          next.prepend(el('option', {value: '', disabled: true, hidden: true}, 'Choose…'));
-        if (sharedPick) sharedPick.name = remoteName || choices.find(choice => choice.value === current)?.label || sharedPick.name;
-        field.input.replaceChildren(...Array.from(next.children));
         field.input.value = current;
         const renamed = !restoring && current && nameBefore !== field.input.selectedOptions[0]?.label;
         if ((before !== current || renamed) && field.input.isConnected)
@@ -225,7 +275,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
     });
     const tracked = {
       draw: drawField,
-      sharedPick: () => sharedPick || (!controlled && !isSavedCurrent() && current && !choices.some(c => c.value === current) && field.input.selectedOptions[0]
+      sharedPick: () => sharedPick || (!controlled && !isSavedCurrent() && current && !choiceById.has(current) && field.input.selectedOptions[0]
         ? {id: current, name: field.input.selectedOptions[0].label} : undefined),
     };
     fields.add(tracked);
@@ -243,7 +293,7 @@ export function peoplePickerScope(workspace?: string, localChoices?: (day?: stri
         drawField(true); // Revealing a masked option is not a rename.
       }
     };
-    return {...field, control, closePicker, dispose: () => { closePicker(); fields.delete(tracked); }};
+    return {...field, control, closePicker, dispose: () => { abortSlot(searchSlot); closePicker(); fields.delete(tracked); }};
   }
 
   const ready = (on?: string) => state === 'ready' && on === day;

@@ -277,6 +277,11 @@ def test_checkpoint_compact_pair_encoding_roundtrips_identically(small_dept):
     legacy_restored = solver_resume.restore(legacy_state, key)
     assert str(legacy_restored['model'].proto) == str(prepared['model'].proto)
 
+    # Damaged foreign pb: checkpoint falls back cleanly to fresh preparation in cp_sat.generate.
+    bad_resume = {'key': key, 'model': 'pb:CAA=', 'prepared': {'mapping': {}}, 'hint': [], 'has_solution': False}
+    recovered = cp_sat.generate(copy.deepcopy(data), 2, workers=1, deterministic=True, resume_state=bad_resume)
+    assert recovered['status'] == 'candidate_feasible' and not recovered.get('preparation_reused')
+
 
 def test_record_completeness_issues_handles_midperiod_boundaries(small_dept):
     data, _ = copy.deepcopy(small_dept)
@@ -405,3 +410,190 @@ def test_weekly_spread_and_linear_sum_preserve_integer_expressions():
     packed, _, _ = cp_sat_weekly_spread._signatures(m, opportunities, lambda: None)
     assert all(isinstance(v, int) for sig in packed.values() for v in sig)
     assert len(m.proto.variables) == 0
+
+
+def test_binary_checkpoint_rejects_foreign_tampered_unknown_and_mismatched_payloads():
+    import base64
+
+    model = cp_model.CpModel()
+    x = model.new_bool_var('x')
+    model.add(x == 1)
+    prepared = {'model': model, 'choices': {('s1', 'p1'): x}}
+    state = solver_resume.prepared_state('k', prepared)
+    assert state['model'].startswith('pb:')
+    assert state['model_variables'] == 1
+    assert state['model_constraints'] == 1
+    assert isinstance(state['model_sha256'], str) and len(state['model_sha256']) == 64
+
+    # Valid binary checkpoint round-trips identically (raw and gzip-compressed).
+    restored = solver_resume.restore(state, 'k')
+    assert restored is not None and str(restored['model'].proto) == str(model.proto)
+    compressed = solver_resume.decompress_state(solver_resume.compress_state(state))
+    restored_gz = solver_resume.restore(compressed, 'k')
+    assert restored_gz is not None and str(restored_gz['model'].proto) == str(model.proto)
+
+    # Mutable checkpoint overlay cannot tamper with immutable model metadata.
+    overlaid = solver_resume.decompress_state({
+        **solver_resume.compress_state(state),
+        'checkpoint': {'key': 'k', 'model_sha256': '0' * 64, 'model_variables': 99, 'model_constraints': 99},
+    })
+    assert overlaid['model_sha256'] == state['model_sha256']
+    assert overlaid['model_variables'] == 1 and overlaid['model_constraints'] == 1
+    assert solver_resume.restore(overlaid, 'k') is not None
+
+    # Legacy text-format checkpoint without binary metadata still restores identically.
+    legacy = {'key': 'k', 'model': str(model.proto), 'prepared': state['prepared'], 'hint': [], 'has_solution': False}
+    restored_legacy = solver_resume.restore(legacy, 'k')
+    assert restored_legacy is not None and str(restored_legacy['model'].proto) == str(model.proto)
+
+    # Foreign/damaged pb: bytes without metadata fall back cleanly (None).
+    assert solver_resume.restore({'key': 'k', 'model': 'pb:CAA=', 'prepared': {'mapping': {}}}, 'k') is None
+
+    # Foreign/unknown top-level protobuf field even WITH matching digest & 0/0 counts is rejected.
+    foreign_raw = base64.b64decode('CAA=')
+    assert solver_resume.restore({
+        'key': 'k', 'model': 'pb:CAA=',
+        'model_sha256': hashlib.sha256(foreign_raw).hexdigest(),
+        'model_variables': 0, 'model_constraints': 0,
+        'prepared': {'mapping': {}},
+    }, 'k') is None
+
+    # Appended unknown protobuf field on an otherwise valid model (even with recomputed digest) is rejected.
+    valid_raw = base64.b64decode(state['model'][3:])
+    with_unknown = valid_raw + foreign_raw
+    assert solver_resume.restore({
+        **state,
+        'model': 'pb:' + base64.b64encode(with_unknown).decode('ascii'),
+        'model_sha256': hashlib.sha256(with_unknown).hexdigest(),
+    }, 'k') is None
+
+    # Nested unknown protobuf field inside a variable submessage (with matching digest & counts) is rejected.
+    nested_unknown = b'\x12\x02\x78\x01'
+    assert solver_resume.restore({
+        'key': 'k', 'model': 'pb:' + base64.b64encode(nested_unknown).decode('ascii'),
+        'model_sha256': hashlib.sha256(nested_unknown).hexdigest(),
+        'model_variables': 1, 'model_constraints': 0,
+        'prepared': {'mapping': {}},
+    }, 'k') is None
+
+    # Corrupted base64, empty pb:, truncated bytes, wrong digest, missing metadata, and mismatched counts all return None.
+    truncated = valid_raw[:-3]
+    for bad in (
+        {**state, 'model': 'pb:!!!not-base64!!!'},
+        {**state, 'model': 'pb:'},
+        {**state, 'model': 'pb:' + base64.b64encode(truncated).decode('ascii')},
+        {**state, 'model': 'pb:' + base64.b64encode(truncated).decode('ascii'),
+         'model_sha256': hashlib.sha256(truncated).hexdigest()},
+        {**state, 'model_sha256': '0' * 64},
+        {k: v for k, v in state.items() if k != 'model_sha256'},
+        {k: v for k, v in state.items() if k != 'model_variables'},
+        {k: v for k, v in state.items() if k != 'model_constraints'},
+        {**state, 'model_variables': 2},
+        {**state, 'model_constraints': 0},
+        {**state, 'model_variables': True},
+    ):
+        assert solver_resume.restore(bad, 'k') is None, bad
+
+
+def test_policy_name_amount_type_distinguishes_int_and_float():
+    """Python treats 1 == 1.0 in dict keys; provenance template cache must keep their JSON and types distinct."""
+    from fractions import Fraction
+
+    pol = {
+        'id': 'pol-amount', 'name': 'Monthly quota', 'revision': 1,
+        'starts_on': '2026-10-01', 'ends_on': '2026-10-31',
+        'template_line': {'id': 'line-1', 'line': 0, 'slot': 'max'},
+        'definition': {'severity': 'mandatory', 'scope': {}, 'rule': {
+            'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+        }},
+    }
+    for order in ((1, 1.0, Fraction(1, 1)), (1.0, 1, Fraction(1, 1))):
+        fast_data, ref_data = {'_policy_name_static': {}}, {}
+        names = []
+        for idx, amt in enumerate(order):
+            row = {'amount': amt, 'comparison': 'maximum', 'metric': 'duties',
+                   'starts_on': '2026-10-01', 'ends_on': '2026-10-31', 'slot': 'max'}
+            inline = solver_provenance.policy_name(pol, row=row, person_ids=[f'p{idx}'])
+            assert inline == _reference_policy_name(pol, row=row, person_ids=[f'p{idx}'])
+            got = solver_provenance.policy_name(pol, data=fast_data, row=row, person_ids=[f'p{idx}'])
+            exp = _reference_policy_name(pol, data=ref_data, row=row, person_ids=[f'p{idx}'])
+            assert got == exp
+            names.append(got)
+        assert len(set(names)) == 3
+        assert fast_data['_solver_provenance'] == ref_data['_solver_provenance']
+        amount_types = {type(entry['amount']) for entry in fast_data['_solver_provenance'].values()}
+        assert amount_types == {int, float, Fraction}
+
+
+def test_compiler_version_cp_sat_71_refuses_cp_sat_69_checkpoints_and_proofs_bidirectionally(small_dept, monkeypatch):
+    """cp-sat-71 refuses cp-sat-69 checkpoints & feasibility proofs, and a cp-sat-69 worker refuses cp-sat-71."""
+    from types import SimpleNamespace
+    from apps.api.services import jobs as job_services, rule_effects
+    from apps.api.settings import quota_policy_limit
+    from apps.worker import main as worker
+    from packages.domain import feasibility, generation, input_manifest, solver_rules
+
+    assert solver_rules.COMPILER_VERSION == 'cp-sat-71'
+
+    data, _ = copy.deepcopy(small_dept)
+    options = GenerationOptions.model_validate(data.get('generation_options', {}))
+
+    def snap_with_toolchain(version):
+        with monkeypatch.context() as mp:
+            mp.setattr(solver_rules, 'COMPILER_VERSION', version)
+            tc = input_manifest.digest(input_manifest.toolchain(quota_policy_limit()))
+        manifest = copy.deepcopy(data['input_manifest'])
+        manifest['components']['toolchain'] = tc
+        return {**data, 'generation_engine': 'cp_sat', 'compiler_version': version, 'input_manifest': manifest}
+
+    def build_for(version):
+        with monkeypatch.context() as mp:
+            for mod in (solver_rules, solver_resume, cp_sat, feasibility, rule_effects):
+                mp.setattr(mod, 'COMPILER_VERSION', version)
+            prepared = cp_sat._prepare(copy.deepcopy(data), 30, 1, SolverControl(), options, False, False)
+            key = solver_resume.resume_key(data, options, False, False)
+            feas_key = solver_resume.resume_key(data, options, True, False)
+            state = solver_resume.prepared_state(key, prepared)
+            feas_prepared = cp_sat._prepare(copy.deepcopy(data), 30, 1, SolverControl(), options, True, False)
+            feas_state = solver_resume.prepared_state(feas_key, feas_prepared)
+            return key, state, feas_key, feas_state
+
+    key_71, state_71, feas_key_71, feas_state_71 = build_for('cp-sat-71')
+    key_69, state_69, feas_key_69, feas_state_69 = build_for('cp-sat-69')
+    assert key_69 != key_71 and feas_key_69 != feas_key_71
+
+    def check_direction(running_version, foreign_version, own_key, foreign_state, own_feas_key, foreign_feas_state):
+        foreign_snap = snap_with_toolchain(foreign_version)
+        own_snap = snap_with_toolchain(running_version)
+        with monkeypatch.context() as mp:
+            for mod in (solver_rules, solver_resume, cp_sat, feasibility, rule_effects):
+                mp.setattr(mod, 'COMPILER_VERSION', running_version)
+            # Checkpoints (both regular and feasibility-only) are refused and fall back to fresh preparation.
+            assert solver_resume.restore(foreign_state, own_key) is None
+            assert solver_resume.restore(foreign_feas_state, own_feas_key) is None
+            res = cp_sat.generate(copy.deepcopy(data), 2, workers=1, deterministic=True, resume_state=foreign_state)
+            assert res['status'] == 'candidate_feasible'
+            assert not res.get('preparation_reused')
+            assert res['algorithm_version'] == running_version
+
+            # Worker, frozen-toolchain, and generation version guards reject the foreign compiler version.
+            assert job_services.frozen_toolchain_stale(foreign_snap) is True
+            assert job_services.frozen_toolchain_stale(own_snap) is False
+            assert worker.stale_generation_compiler(foreign_snap) is True
+            assert worker.stale_generation_compiler(own_snap) is False
+            assert generation.scheduler_version_stale(foreign_snap, {'algorithm_version': foreign_version}) is True
+            assert generation.scheduler_version_stale(own_snap, {'algorithm_version': running_version}) is False
+
+            # Feasibility proofs (rule-effect receipts) accept own version and refuse foreign version.
+            job = SimpleNamespace(input_fingerprint='fp-1')
+            bindings = [{'policy_id': 'p1', 'source_hash': 'sh-1', 'checked_hash': 'ch-1',
+                         'safety_selector_currency': None, 'temporary_change': False}]
+            foreign_receipt = {'compiler_version': foreign_version, 'bindings': bindings}
+            own_receipt = {'compiler_version': running_version, 'bindings': bindings}
+            assert rule_effects.receipt_current(job, foreign_receipt, 'fp-1', {'p1': 'sh-1'}, {'p1': 'ch-1'}) is False
+            assert rule_effects.receipt_current(job, own_receipt, 'fp-1', {'p1': 'sh-1'}, {'p1': 'ch-1'}) is True
+
+    # 69 -> 71 (new worker refusing old checkpoint & feasibility proof)
+    check_direction('cp-sat-71', 'cp-sat-69', key_71, state_69, feas_key_71, feas_state_69)
+    # 71 -> 69 (old worker refusing new checkpoint & feasibility proof)
+    check_direction('cp-sat-69', 'cp-sat-71', key_69, state_71, feas_key_69, feas_state_71)

@@ -107,7 +107,7 @@ def decompress_state(state, *, check=None):
         check()
     if not checkpoint or ('key' in checkpoint and checkpoint['key'] != restored.get('key')):
         return restored
-    immutable = {'model', 'prepared', 'key'}
+    immutable = {'model', 'model_sha256', 'model_variables', 'model_constraints', 'prepared', 'key'}
     if 'key' not in checkpoint:
         immutable.update({'strict_conflict', 'provisional', 'confirmed'})
     merged = {**restored, **{name: value for name, value in checkpoint.items() if name not in immutable}}
@@ -413,18 +413,28 @@ _SHM_DIR = '/dev/shm' if os.path.isdir('/dev/shm') and os.access('/dev/shm', os.
 
 
 def _serialize_model(model):
-    """Serialize CpModelProto as base64 binary protobuf via native export_to_file (5-10x faster than text)."""
+    """Serialize CpModelProto as base64 binary protobuf with digest and shape metadata.
+
+    Returns ``(payload, meta)`` where ``meta`` is ``{'model_sha256', 'model_variables', 'model_constraints'}``
+    for binary payloads, or ``None`` when falling back to legacy protobuf text format.
+    """
     path = None
     try:
         fd, path = tempfile.mkstemp(suffix='.pb', dir=_SHM_DIR)
         os.close(fd)
         if not model.export_to_file(path):
-            return str(model.proto)
+            return str(model.proto), None
         with open(path, 'rb') as fh:
             raw = fh.read()
-        return _PB_PREFIX + base64.b64encode(raw).decode('ascii')
+        if not raw:
+            return str(model.proto), None
+        return _PB_PREFIX + base64.b64encode(raw).decode('ascii'), {
+            'model_sha256': hashlib.sha256(raw).hexdigest(),
+            'model_variables': len(model.proto.variables),
+            'model_constraints': len(model.proto.constraints),
+        }
     except OSError:
-        return str(model.proto)
+        return str(model.proto), None
     finally:
         if path is not None:
             try:
@@ -433,20 +443,48 @@ def _serialize_model(model):
                 pass
 
 
-def _deserialize_model(payload):
-    """Restore CpModel from binary protobuf ('pb:<b64>') or legacy protobuf text format."""
+def _deserialize_model(payload, state=None):
+    """Restore CpModel from binary protobuf ('pb:<b64>') or legacy protobuf text format.
+
+    Returns ``None`` when a binary ``pb:`` checkpoint fails integrity, unknown-field, or
+    shape checks so callers fall back cleanly to fresh preparation. Legacy text-format
+    checkpoints keep raising ``ValueError`` on malformed input.
+    """
     model = cp_model.CpModel()
     if isinstance(payload, str) and payload.startswith(_PB_PREFIX):
+        if not isinstance(state, dict):
+            return None
+        expected_digest = state.get('model_sha256')
+        expected_vars = state.get('model_variables')
+        expected_cons = state.get('model_constraints')
+        if (type(expected_digest) is not str or len(expected_digest) != 64
+                or type(expected_vars) is not int or expected_vars < 0
+                or type(expected_cons) is not int or expected_cons < 0):
+            return None
         try:
             raw = base64.b64decode(payload[len(_PB_PREFIX):], validate=True)
-            if not raw:
-                raise ValueError('Empty prepared CP-SAT model')
-            pb = cp_model_pb2.CpModelProto()
-            pb.ParseFromString(raw)
-        except Exception as exc:
-            raise ValueError('Invalid prepared CP-SAT model') from exc
+        except Exception:
+            return None
+        if not raw or hashlib.sha256(raw).hexdigest() != expected_digest:
+            return None
+        pb = cp_model_pb2.CpModelProto()
+        try:
+            parsed_len = pb.ParseFromString(raw)
+        except Exception:
+            return None
+        if parsed_len != len(raw):
+            return None
+        # Reject any top-level or nested unknown protobuf fields (e.g. foreign/damaged bytes).
+        size_before = pb.ByteSize()
+        pb.DiscardUnknownFields()
+        if size_before == 0 or pb.ByteSize() != size_before:
+            return None
+        if len(pb.variables) != expected_vars or len(pb.constraints) != expected_cons:
+            return None
         if not model.proto.parse_text_format(str(pb)):
-            raise ValueError('Invalid prepared CP-SAT model')
+            return None
+        if len(model.proto.variables) != expected_vars or len(model.proto.constraints) != expected_cons:
+            return None
         return model
     if not isinstance(payload, str) or not model.proto.parse_text_format(payload):
         raise ValueError('Invalid prepared CP-SAT model')
@@ -462,7 +500,11 @@ def prepared_state(key, prepared):
                               if not name.startswith('_') or name in SEMANTIC_PREPARATION_KEYS}}
     else:
         packed = pack(fields)
-    return {'key': key, 'model': _serialize_model(model), 'prepared': packed, 'hint': [], 'has_solution': False}
+    encoded_model, model_meta = _serialize_model(model)
+    state = {'key': key, 'model': encoded_model, 'prepared': packed, 'hint': [], 'has_solution': False}
+    if model_meta is not None:
+        state.update(model_meta)
+    return state
 
 
 @_paused_cycle_collection()
@@ -471,7 +513,9 @@ def restore(state, key, *, check=None):
         check()
     if not key or not state or state.get('key') != key or not state.get('model'):
         return None
-    model = _deserialize_model(state['model'])
+    model = _deserialize_model(state['model'], state)
+    if model is None:
+        return None
     if check is not None:
         check()
     if model.validate():

@@ -121,7 +121,7 @@ def policy_name(policy, *, data=None, row=None, person_ids=(), session_ids=(), s
     metric = row.get('metric', rule.get('metric'))
     tpl_cache = static[2]
     try:
-        tpl_key = (line_id, line_val, slot, starts_on, ends_on, comparison, amount, metric)
+        tpl_key = (line_id, line_val, slot, starts_on, ends_on, comparison, amount, type(amount), metric)
         tpl = tpl_cache.get(tpl_key)
     except TypeError:
         tpl_key = None

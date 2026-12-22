@@ -49,6 +49,67 @@ export function refreshAfterSave(form:HTMLFormElement,ctx:Context,failure:string
     void Promise.resolve().then(()=>ctx.refresh()).catch(error=>reportError(error,failure));
   },{once:true});
 }
+function stableValue(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(stableValue);
+  if(value&&typeof value==='object'){
+    const out:Record<string,unknown>={};
+    for(const key of Object.keys(value as Record<string,unknown>).sort()){
+      const v=(value as Record<string,unknown>)[key];
+      if(v!==undefined)out[key]=stableValue(v);
+    }
+    return out;
+  }
+  return value===undefined?null:value;
+}
+const canonicalJson=(value:unknown)=>JSON.stringify(stableValue(value));
+const findingSignature=(f:Row)=>{
+  const {technical:_t,...rest}=f;
+  return canonicalJson({
+    ...rest,
+    severity:f.severity??null,
+    code:f.code??null,
+    rule_id:f.rule_id??null,
+    shift_id:f.shift_id??null,
+    person_id:f.person_id??null,
+    start:f.start??null,
+    end:f.end??null,
+    availability_id:f.availability_id??null,
+    message:f.technical??f.message??null,
+    detail:f.detail??null,
+  });
+};
+const sortedFindingSignatures=(findings:unknown)=>
+  (Array.isArray(findings)?(findings as Row[]):[]).map(findingSignature).sort();
+const sameStringList=(a:string[],b:string[])=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+type PreviewSnapshot={valid:boolean;errorCount:number;warningCount:number;findings:string[];counts:string;changes:string};
+const stripVolatile=(row:Row|null|undefined)=>{
+  if(!row)return null;
+  const {updated_at:_u,revision:_r,...rest}=row;
+  return rest;
+};
+const snapshotPreview=(result:Row):PreviewSnapshot=>{
+  const v=(result.validation||{}) as Row;
+  const findings=Array.isArray(v.findings)?(v.findings as Row[]):[];
+  const changes=Array.isArray(result.impact?.changes)?(result.impact.changes as Row[]):[];
+  return {
+    valid:Boolean(v.valid),
+    errorCount:Number(v.error_count??findings.filter(f=>f.severity==='error').length),
+    warningCount:Number(v.warning_count??findings.filter(f=>f.severity==='warning').length),
+    findings:sortedFindingSignatures(findings),
+    counts:canonicalJson(result.impact?.counts??null),
+    changes:canonicalJson(changes.map(r=>({
+      kind:r.kind??null,
+      before_id:r.before_id??null,
+      after_id:r.after_id??null,
+      fields:Array.isArray(r.fields)?[...r.fields].sort():[],
+      before:stripVolatile(r.before),
+      after:stripVolatile(r.after),
+    }))),
+  };
+};
+const samePreview=(a:PreviewSnapshot,b:PreviewSnapshot)=>
+  a.valid===b.valid&&a.errorCount===b.errorCount&&a.warningCount===b.warningCount
+  &&sameStringList(a.findings,b.findings)&&a.counts===b.counts&&a.changes===b.changes;
 export function refreshAfterDraftSave(form:HTMLFormElement,ctx:Context){
   refreshAfterSave(form,ctx,'Draft saved. Could not refresh the rota. ');
 }
@@ -64,7 +125,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   refreshAfterDraftSave(form,ctx);
   const reopenTarget=session?.mode==='move'?'Move':session?.sessionTarget;
   const output=el('div',{class:'span-2','aria-live':'polite'});
-  let captured='',fingerprint='',capturedErrors=0,epoch=0,running:Promise<void>|null=null,saving=false;
+  let captured='',fingerprint='',capturedPreview:PreviewSnapshot|null=null,epoch=0,running:Promise<void>|null=null,saving=false;
   let stopPreview:AbortController|null=null,cancelLive=()=>{};
   let inFlightSave:Promise<Row>|null=null,retryAttempt:{body:string;fingerprint:string|undefined}|null=null;
   let recovery:UnconfirmedSave|undefined,edits=0;
@@ -150,7 +211,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   async function run(prepared?:Prepared){
     if(saving||!form.isConnected)return;
     if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
-    captured='';fingerprint='';refused='';const started=epoch;let body='';
+    captured='';fingerprint='';capturedPreview=null;refused='';const started=epoch;let body='';
     const stop=new AbortController();stopPreview=stop;
     const obsolete=()=>stop.signal.aborted||saving||!form.isConnected||started!==epoch;
     output.replaceChildren(note('Calculating from current server inputs. Nothing has been saved.'));
@@ -164,7 +225,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const current=JSON.stringify(await read());
       if(obsolete())return;
       if(current!==body){output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));return;}
-      captured=body;fingerprint=result.source_fingerprint;capturedErrors=Number(result.validation?.error_count??0);
+      captured=body;fingerprint=result.source_fingerprint;capturedPreview=snapshotPreview(result);
       if(supervisorRefusal?.body===body)supervisorRefusal=undefined;
       form.dispatchEvent(new Event('impact-calculated'));
       // A preview is neutral (never success green): nothing is saved until Save.
@@ -206,9 +267,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     epoch++;refused='';
     const wasCalculating=!!stopPreview;abortPreview();
     if(session?.problem()){
-      captured='';fingerprint='';
+      captured='';fingerprint='';capturedPreview=null;
       showProblem();
-    }else if(captured){captured='';fingerprint='';output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}
+    }else if(captured){captured='';fingerprint='';capturedPreview=null;output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}
     else if(wasCalculating)output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));
     else if(output.querySelector('.notice.error,.preview-unavailable'))output.replaceChildren();
   };
@@ -272,12 +333,16 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       }
       const freshCmd:Command={...value,expected_revision:freshW.revision};
       const preview=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify(freshCmd)});
-      const freshErrors=Number(preview.validation?.error_count??0);
-      const worsened=seen?freshErrors>capturedErrors:freshErrors>0;
-      if(worsened){
+      const freshSnap=snapshotPreview(preview);
+      const changed=seen
+        ?(!capturedPreview||!samePreview(capturedPreview,freshSnap))
+        :(!freshSnap.valid||freshSnap.errorCount>0||freshSnap.warningCount>0||freshSnap.findings.length>0);
+      if(changed){
         const showLinks=freshCmd.kind==='draft.move'||freshCmd.kind==='shift.update'||freshCmd.kind==='shift.create';
         output.replaceChildren(
-          note('The rota changed while you were working and this edit now introduces a new issue. Review the updated impact and try saving again.','warning'),
+          note(seen
+            ?'The rota changed while you were working and the draft impact no longer matches what you reviewed. Nothing was saved. Review the updated impact and try saving again.'
+            :'The rota changed while you were working and this edit now has new checks to review. Nothing was saved. Review the updated impact and try saving again.','warning'),
           table(['Change','Before','After','Changed fields'],preview.impact.changes.map((r:Row)=>[r.kind,describe(r.before,showLinks),describe(r.after,showLinks),r.fields.join(', ')||'Whole session'])),
           ...(preview.validation.findings?.length?[previewFindings(ctx,preview.validation.findings,preview.impact.changes.flatMap((r:Row)=>[r.before_id,r.after_id].filter(Boolean)))]:[]));
         void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
@@ -344,7 +409,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         if(error instanceof UnconfirmedSave){
           if(session&&submitted===edits){
             // “Not saved yet” is no longer known. Keep the original fingerprint only for a same-key retry.
-            recovery=error;captured='';fingerprint='';output.replaceChildren();showProblem();
+            recovery=error;captured='';fingerprint='';capturedPreview=null;output.replaceChildren();showProblem();
           }
           throw error;
         }

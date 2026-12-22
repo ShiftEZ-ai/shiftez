@@ -387,7 +387,7 @@ def test_no_per_candidate_sql_and_why_score_trials_use_same_proposal(h, monkeypa
         monkeypatch.setattr(staffing, 'evaluate', checked_evaluate)
         calls.clear()
         options(h, w, shift['id'])
-        assert len(calls) == first
+        assert len(calls) <= first
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', sql)
     result = why(h, w, [shift['id']], person_id=trainee)

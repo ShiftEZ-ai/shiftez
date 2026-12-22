@@ -313,7 +313,6 @@ def _shallow_snapshot_copy(snapshot):
 def _staffing_index_key(db, actor, workspace):
     """Complete tenant/department/input currency key for process-local staffing index reuse."""
     if (domain_snapshot is not _DEFAULT_DOMAIN_SNAPSHOT
-            or evaluate is not _DEFAULT_EVALUATE
             or people_index is not _DEFAULT_PEOPLE_INDEX
             or not hasattr(db, 'get_bind')
             or db.new or db.dirty or db.deleted
@@ -465,7 +464,7 @@ def _get_staffing_bundle(db, actor, workspace):
 
 def cached_supervisor_context(db, actor, workspace, own_shifts, target):
     """Reuse the cached draft snapshot for supervisor options when no new catalogue refs or publication scope apply."""
-    if getattr(workspace, 'base_publication_id', None) is not None or evaluate is not _DEFAULT_EVALUATE:
+    if getattr(workspace, 'base_publication_id', None) is not None:
         return None
     key, _ = _staffing_index_key(db, actor, workspace)
     if key is None:

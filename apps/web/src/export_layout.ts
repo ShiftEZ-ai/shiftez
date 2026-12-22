@@ -154,6 +154,9 @@ export function timeWords(start:string,end:string,zone:string):string{
 }
 export const hoursWords=(h:number)=>`${Math.round(h*10)/10} h`;
 
+/** The hours worked: a person's recorded segments when they have them (a gap between two is not worked), else their span. */
+const workedHours=(s:PrintSession,p:PrintParticipant|null):number=>(p?.segments?.length?p.segments:[{start:p?.start||s.start,end:p?.end||s.end}]).reduce((a,x)=>a+(Date.parse(x.end)-Date.parse(x.start))/HOUR,0);
+
 const PSEUDO={open:['~open','Open places'],none:['~none','No one assigned'],closed:['~zclosed','Closed']} as const;
 type Unit={s:PrintSession;p:PrintParticipant|null;state:Item['state']};
 type Value={key:string;name:string;hue?:string;code?:string;order?:string;pseudo?:boolean};
@@ -185,7 +188,7 @@ export function buildLayout(data:PrintData,layout:Layout):LayoutModel{
     colourName:by==='type'?s.type_name:by==='service'?s.service_name:by==='location'?s.location_name:s.part?.name||'No time',colourCode:s.codes?.[by]||(by==='type'?s.type_code:'')});
   const openOf=(s:PrintSession)=>s.context||s.closed?0:s.open_known??s.open_places??0;
   const item=(u:Unit,only:PrintParticipant[]|null=null):Item=>{
-    const {s,p}=u,start=p?.start||s.start,end=p?.end||s.end,hours=(Date.parse(end)-Date.parse(start))/HOUR,facts:Item['facts']=[];
+    const {s,p}=u,start=p?.start||s.start,end=p?.end||s.end,hours=workedHours(s,p),facts:Item['facts']=[];
     if(grid&&!daySaid)facts.push({key:'date',text:dayWords(s.day)});
     const own=l.rows==='none'&&grid;  // a line per duty says these in its heading
     for(const k of fields){
@@ -266,7 +269,7 @@ export function buildLayout(data:PrintData,layout:Layout):LayoutModel{
     const made=[...lines.values()].map(({v:r,units:cells,all}):Line&{v:Value}=>{
       const live=all.filter(u=>u.state==='duty'),bars=l.kind==='bars'?barsOf(all.map(u=>({u,i:items([u])[0]})),data.days[0],zone):{bars:[],lanes:0};
       return {v:r,key:r.key,name:r.name,full:l.rows==='person'?data.people[r.key]?.display_name||r.name:r.name,code:r.code||'',hue:r.hue||'',pseudo:!!r.pseudo,facts:l.rows==='none'&&grid?rowFacts(all[0].s):[],
-        cells:l.kind==='bars'?new Map():new Map([...cells].map(([k,us])=>[k,items(us)])),duties:live.length,hours:live.reduce((a,u)=>a+(Date.parse(u.p?.end||u.s.end)-Date.parse(u.p?.start||u.s.start))/HOUR,0),...bars};});
+        cells:l.kind==='bars'?new Map():new Map([...cells].map(([k,us])=>[k,items(us)])),duties:live.length,hours:live.reduce((a,u)=>a+workedHours(u.s,u.p),0),...bars};});
     const byHours=l.rows==='person'&&l.sort.startsWith('hours')?(l.sort==='hours_asc'?1:-1):0;
     made.sort((a,b)=>Number(a.pseudo)-Number(b.pseudo)||byHours*(a.hours-b.hours)||order(a.v,b.v,l.sort==='name_desc'&&!isTimeAxis(l.rows)?-1:1));
     const all=[...lines.values()].flatMap(x=>x.all),own=canCover&&l.group_by!=='none'&&!isPersonDim(l.group_by);

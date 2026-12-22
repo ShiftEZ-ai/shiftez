@@ -29,7 +29,7 @@ import {layoutOfView} from './export_layout.js';
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
 import {calendarPeriod,addDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
@@ -100,7 +100,7 @@ import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js'
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
-import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
+import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
@@ -222,7 +222,7 @@ type DrawnExport=ExportSource&DutyRevisions&{sessions:PlannerSession[];planner?:
 let scheduleExport:(()=>DrawnExport)|null=null,scheduleSettings:((close:()=>void)=>ViewSettingsSpec)|null=null,exportRota:{starts_on:string;ends_on:string}|null=null;
 let exportServerState:{rota:ServerExportRota|null;unavailableReason?:string}={rota:null};
 // The auto-schedule panel's per-rota state: its step, what to fill and the run's priorities.
-const freshScheduling=(workspace='',open=false)=>({workspace,open,scope:'period',keep:undefined as boolean|undefined,leaveRoom:undefined as boolean|undefined,
+const freshScheduling=(workspace='',open=false)=>({workspace,open,scope:'period',keep:undefined as boolean|undefined,supervisionSpreadTiebreak:undefined as boolean|undefined,leaveRoom:undefined as boolean|undefined,
   minutes:undefined as number|undefined,fairness:undefined as number|undefined,stops:undefined as Partial<GenerationOptions>|undefined,resume:undefined as {job:string;minutes:string}|undefined,step:0 as 0|1|2|3,seen:'',fresh:'',from:'',to:'',clinics:[] as string[],preset:'',
   /** People to schedule (null: everyone); pickGroup: a group must be chosen before Run (Schedule another group…);
    *  groupKeep: a group run's own Keep existing (on unless unticked); scopeError: the server's reason a group was refused. */
@@ -4458,6 +4458,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const anchor=planDay||today,amends=!!changedWeek&&!!w?.base_publication_id;
   if(w&&jumpToDraft&&!planDayFromRoute&&(amends||!(anchor>=w.starts_on&&anchor<w.ends_on)))planDay=amends?changedWeek:String(w.starts_on);
   jumpToDraft=false;planDayFromRoute=false;if(!planDay)planDay=today;
+  // Start the People-view academic calendar read in parallel with draft/window reads once planDay is settled.
+  const academicRead=schedView==='people'&&peopleView.leave&&!(layerMode==='side'&&!!w)&&!useGrid()?academicBand(periodNow(planDay,ws).days):null;
   if(meta){const key=windowKey(meta.workspace.id),reuse=keptWindow&&keptAt===key?await keptWindow.then(k=>k.data):null,epoch=scheduleEpoch,cuts=windowCuts;
     draftData=reuse||await readWindow(meta,periodNow(planDay,ws).days).catch(e=>{throw rotaFailed(e);});
     if(mySerial!==renderSerial)return;  // left or signed out meanwhile: no whole read for a page no longer shown
@@ -4932,11 +4934,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Print › Range › This rota: the draft in view, else the published rota on the day in view.
   exportRota=(w||work.find(r=>r.status==='published'&&r.starts_on<=planDay&&planDay<r.ends_on)||(exportServerState.rota?{starts_on:exportServerState.rota.starts_on,ends_on:exportServerState.rota.ends_on}:null)) as typeof exportRota;
   let leavePartial=false;
-  let exportPrintData:ExportSource['data'],exportSchedule:ExportSource['schedule'],drawnSessions:PlannerSession[]=[];
+  let exportPrintData:ExportSource['data'],buildExportPrintData:(()=>ExportSource['data'])|null=null,exportSchedule:ExportSource['schedule'],drawnSessions:PlannerSession[]=[];
   scheduleExport=()=>({sessions:drawnSessions,leavePartial,current_input_revision:shown.current_input_revision,current_availability_revision:shown.current_availability_revision,
     title:activeView()?.name||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
     status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
-    filters:filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[],view:document.getElementById('schedule-view')!,data:exportPrintData,schedule:exportSchedule,planner,
+    filters:filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[],view:document.getElementById('schedule-view')!,data:exportPrintData??=(buildExportPrintData?.()),schedule:exportSchedule,planner,
     viewLayout:exportSchedule&&layoutOfView({...plannerDefinition().planner,range:rangeNow(),properties:weekView.props})});
   const toolbarSlot=el('div',{class:'planner-toolbar'});
   target.append(toolbarSlot);
@@ -5165,7 +5167,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(weekView.groupBy!=='none'&&!SESSION_GROUPS.includes(weekView.groupBy))weekView.groupBy='service';  // the Week grid groups sessions only
     weekView.thenBy=schedView==='week'?gridSubgroup:'none';  // Then by: the one saved subgroup, on the Week's cards too
     if(schedView==='people'&&peopleView.leave){
-      const band=await academicBand(period.days);
+      const band=await (academicRead??academicBand(period.days));
       // A newer render started while the band loaded (another layout or range): this one is stale; drawing it would
       // take the open panel's highlight away from the schedule on screen.
       if(mySerial!==renderSerial)return;
@@ -5193,10 +5195,13 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(draftData)markDiff(viewPanel,(draftData as {change_diff?:ChangeDiff|null}).change_diff);
   const calendarGrid=['week','day','month'].includes(schedView)&&(!phone||weekLayoutNow()==='grid');
   if(!sideBySide&&!useGrid()&&!(failed&&!draftData)&&calendarGrid&&(schedView==='week'||schedView==='month')){
-    const printCtx=sctx();
-    exportPrintData=buildPrintData(printCtx,{...visibleData,shifts:filterShifts(visibleData.shifts,printCtx.catalogues,filters)},{
-      mode:period.unit==='month'?'month':'week',days:period.days,weekStart:viewDays.week_start??ws,label:labelNow(),
-      proposal:draftData?proposal:null,tallies:weekHooks.tallies,checks:weekHooks.checks});
+    const printCtx=sctx(),printVisible=visibleData,printFilters=filters,printProposal=draftData?proposal:null,printLabel=labelNow(),
+      printTallies=weekHooks.tallies,printChecks=weekHooks.checks,printMode=period.unit==='month'?'month':'week' as const,
+      printDays=period.days,printWeekStart=viewDays.week_start??ws;
+    // Compute print data lazily only when Print/Export is actually opened, not on every Week/Month render.
+    buildExportPrintData=()=>buildPrintData(printCtx,{...printVisible,shifts:filterShifts(printVisible.shifts,printCtx.catalogues,printFilters)},{
+      mode:printMode,days:printDays,weekStart:printWeekStart,label:printLabel,
+      proposal:printProposal,tallies:printTallies,checks:printChecks});
   }
   // Print or export › Layout and the HTML file draw these same sessions as their own table, whatever view is on screen.
   if(weekView.forPrint&&schedView!=='year'&&!(failed&&!draftData)){
@@ -5442,8 +5447,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     :noDraft&&absent.length&&(!scope.hidePlanningBadges||scope.ownOnly)?absencePill(absent,live,layer?.people,scope.ownOnly):null;
   const liveFooter=noDraft&&liveUnavailable&&!scope.hidePlanningBadges&&schedView!=='year'&&!(failed&&!draftData)
     ?liveCoverageFooterPill(publishedChecks):'';
+  const unitPerson=scope.ownOnly?me?.person_id:(schedFilters.person_ids?.length===1?schedFilters.person_ids[0]:null);
   target.append(footerStatus(rotaHealth||publishedHealth,liveFooter,!scope.hidePlanningBadges&&attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
     el('span',{class:'muted footer-total'},schedView==='year'||failed&&!draftData?'':(scope.footerUnit==='duty'?plural(live.length,'duty','duties'):plural(live.length,'session'))+' in view'),
+    schedView==='year'||failed&&!draftData||!unitPerson?'':sessionUnitsBadge(live,unitPerson),
     dayChanges?el('span',{class:'muted footer-total'},plural(dayChanges,'change')+' from published'):''));
   // Refresh an already-open session details dock in place when a live update or live coverage read redraws the Schedule.
   // Never replace an unsaved form, a coordinator's published-change sub-step, or a panel under an open dialog or popover.
@@ -5488,22 +5495,32 @@ function filterSessions(list:PlannerSession[]){
  *  `keeps` a session when it holds for someone on it, `keepsFor` one participant alone, `holdsOn` a person's own facts
  *  on a day (rank, programme, tag, person). */
 function sessionTest(tree:Conditions){
-  // A place holds its own id and every place it is inside ("Clinic A" keeps the rooms in it).
+  // A place holds its own id and every place it is inside ("Clinic A" keeps the rooms in it), memoized per location id.
   const parents=new Map(rows('locations').map(l=>[l.id,l.parent_id as string|undefined]));
-  const within=(id:string)=>{const out:string[]=[];for(let at:string|undefined=id;at&&!out.includes(at);at=parents.get(at))out.push(at);return out;};
+  const withinCache=new Map<string,string[]>();
+  const within=(id:string)=>{let hit=withinCache.get(id);if(!hit){hit=[];for(let at:string|undefined=id;at&&!hit.includes(at);at=parents.get(at))hit.push(at);withinCache.set(id,hit);}return hit;};
   const modes=new Map(rows('services').map(x=>[x.id,String(x.mode||'unspecified')]));
   const tags=new Map(rows('people').map(p=>[p.id,(p.tags||[]) as string[]]));
-  const facts=(kind:string,key:string)=>{const by=new Map<string,Row[]>();for(const m of rows(kind)){const own=by.get(m.person_id)||[];own.push(m);by.set(m.person_id,own);}
-    return (person:string,day:string)=>(by.get(person)||[]).filter(m=>activeOn(m,day)).map(m=>m[key]);};
+  const facts=(kind:string,key:string)=>{
+    const by=new Map<string,Row[]>(),cache=new Map<string,unknown[]>();
+    for(const m of rows(kind)){let own=by.get(m.person_id);if(!own)by.set(m.person_id,own=[]);own.push(m);}
+    return (person:string,day:string)=>{
+      const ck=person+'|'+day;let hit=cache.get(ck);
+      if(!hit){const list=by.get(person);hit=list?list.filter(m=>activeOn(m,day)).map(m=>m[key]):[];cache.set(ck,hit);}
+      return hit;
+    };
+  };
   const ranks=facts('memberships','category_id'),programmes=facts('programme_memberships','programme_id');
+  const weekdayCache=new Map<string,string[]>();
+  const weekdayOf=(day:string)=>{let hit=weekdayCache.get(day);if(!hit){hit=[String((new Date(day+'T12:00:00Z').getUTCDay()+6)%7)];weekdayCache.set(day,hit);}return hit;};
   // The same facts the server reads (schedule_view._schedule_holds); person facts are the person's on that day.
   const person=(id:string,day:string)=>(field:string):unknown[]=>field==='person_ids'?[id]:field==='category_ids'?ranks(id,day):field==='programme_ids'?programmes(id,day):field==='tags'?tags.get(id)||[]:[];
   const own=(s:PlannerSession,day:string)=>(field:string):unknown[]=>field==='service_ids'?s.service_ids:field==='location_ids'?within(s.location_id):field==='assignment_type_ids'?[s.assignment_type_id]
-    :field==='consultation_mode'?(s.service_ids as string[]).map(id=>modes.get(id)||'unspecified'):field==='weekday'?[String((new Date(day+'T12:00:00Z').getUTCDay()+6)%7)]:[];
+    :field==='consultation_mode'?(s.service_ids as string[]).map(id=>modes.get(id)||'unspecified'):field==='weekday'?weekdayOf(day):[];
   const dayOf=(s:PlannerSession)=>toLocal(s.start,zone()).slice(0,10),alone=(o:(f:string)=>unknown[],p:(f:string)=>unknown[])=>(f:string)=>[...o(f),...p(f)];
   return {
-    keeps:(s:PlannerSession)=>{const day=dayOf(s),o=own(s,day),ids=s.participants.map(p=>p.person_id);
-      return holdsForSomeone(tree,f=>[...o(f),...ids.flatMap(id=>person(id,day)(f))],ids.map(id=>alone(o,person(id,day))));},
+    keeps:(s:PlannerSession)=>{const day=dayOf(s),o=own(s,day),peopleFns=s.participants.map(p=>person(p.person_id,day));
+      return holdsForSomeone(tree,f=>[...o(f),...peopleFns.flatMap(pf=>pf(f))],peopleFns.map(pf=>alone(o,pf)));},
     keepsFor:(s:PlannerSession,id:string)=>{const day=dayOf(s),w=alone(own(s,day),person(id,day));return holdsForSomeone(tree,w,[w]);},
     holdsOn:(id:string,day:string)=>{const w=person(id,day);return holdsForSomeone(tree,w,[w]);},
   };
@@ -10893,10 +10910,11 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // Why the search stopped is the solver receipt's, which every caller shows above this (the run card, the result
   // dialog); a run continued past a rule conflict says its breaks are must-fixes.
   const breaks=breaksNote(r);
+  const rationale=solverRationale(job,{zone:zone(),name:(kind,id)=>kind==='people'?personName(id):name(kind,id)})||'';
   // The outcome leads (A3); the breaks, like the basic scheduler's fact, are the line after the numbers.
   if(fixed)return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,applyLimits,...(changed?changed.nodes:[fixed.nodes[0]]),...fixed.nodes.slice(1),breaks,basicFact,clash,supervision,
     data?stillToFix(facts,fixHooks(data.workspace.id,data),()=>{close();openIssues(data.workspace.id);},retained):'',completionLine(job),
-    o.panel?changesByCause(facts,changes)||changesSection(changeGroups(r,(data?.workspace.validation?.findings||[]) as Row[])):'',basicHow);
+    o.panel?changesByCause(facts,changes)||changesSection(changeGroups(r,(data?.workspace.validation?.findings||[]) as Row[])):'',rationale,basicHow);
   // #1160: a stopped run's score is unfinished (the solver receipt says so): no Score of its own beside it.
   const reviewStatus=facts.fixListMissing
     ?outcome('warn',facts.fixListMissing,'Run auto-schedule again to get the detailed Fix list.')
@@ -10912,7 +10930,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
     advisory.length?el('section',{class:'auto-advice','aria-label':'Advisory notes'},el('h3',{},`${plural(advisory.length,'advisory note')} · review later`),
       el('ul',{},...((s.advisory||[]) as Row[]).map(a=>el('li',{},`${a.name} · ${a.count}`))),
       draft&&data?el('p',{class:'hint'},'After applying, review or accept them in the ',button('Fix list',()=>{close();openIssues(data.workspace.id);},'link-button small'),'.'):''):'',
-    s.wishes?.total?el('p',{class:'hint'},`Wishes: ${s.wishes.met} of ${s.wishes.total} met.${s.wishes.total>s.wishes.met?` The ${s.wishes.total-s.wishes.met} not met are listed per person in the People view.`:''}`):'',basicHow);
+    s.wishes?.total?el('p',{class:'hint'},`Wishes: ${s.wishes.met} of ${s.wishes.total} met.${s.wishes.total>s.wishes.met?` The ${s.wishes.total-s.wishes.met} not met are listed per person in the People view.`:''}`):'',rationale,basicHow);
 }
 /** The clash card's choices (D1, D16, R4): relax the non-safety cap for this rota inline, ask a credentialer to make
  *  people eligible, open the rules. Nothing changes without the coordinator's press; a relax re-reads the rota. */
@@ -11462,6 +11480,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   st().preset=knownPreset(st().preset);
   // Both schedulers start from the department setting reviewed.
   const keepByDefault=(defaults.mode??'fill_gaps')==='fill_gaps';
+  const tiebreakByDefault=defaults.supervision_spread_tiebreak??true;
   // People to schedule: offered where the server accepts a group (its fields and protections). A kept group the server
   // no longer accepts is never sent, nor turned into everyone: it waits to be chosen again. A group run keeps every
   // existing assignment unless the server can rebalance the group alone and it is unticked, whatever the department's
@@ -11470,10 +11489,11 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   if(st().group&&!(scopeCap&&parseGroup(st().group,scopeCap.fields)))Object.assign(st(),{group:null,pickGroup:true});
   const grouped=()=>!!st().group||st().pickGroup;
   const keeping=()=>grouped()?!rebalanceGroup||(st().groupKeep??scopeCap?.default_protection!=='rebalance_selected'):st().keep??keepByDefault;
+  const tiebreakOn=()=>st().supervisionSpreadTiebreak??tiebreakByDefault;
   // Raw score weights and wish budgets are never run overrides (the server refuses differing ones); a preset is named.
-  const runOptions=():GenerationOptions=>{const o={...presetOptions(defaults,st().preset),...stops.read(),search_minutes:minutes.value(),fairness_plateau_seconds:fairness.value(),mode:keeping()?'fill_gaps':'rebalance'} as GenerationOptions;
+  const runOptions=():GenerationOptions=>{const o={...presetOptions(defaults,st().preset),...stops.read(),search_minutes:minutes.value(),fairness_plateau_seconds:fairness.value(),mode:keeping()?'fill_gaps':'rebalance',supervision_spread_tiebreak:tiebreakOn()} as GenerationOptions;
     if(o.scoring){const {weights:_w,wish_budget_points:_p,wish_period:_r,...rest}=o.scoring as Row;o.scoring=rest as GenerationOptions['scoring'];}return o;};
-  const overridden=()=>st().preset!==DEFAULT_PRESET||keeping()!==keepByDefault||minutes.value()!==defaults.search_minutes||fairness.value()!==defaults.fairness_plateau_seconds||stopsChanged();
+  const overridden=()=>st().preset!==DEFAULT_PRESET||keeping()!==keepByDefault||tiebreakOn()!==tiebreakByDefault||minutes.value()!==defaults.search_minutes||fairness.value()!==defaults.fairness_plateau_seconds||stopsChanged();
 
   // 1 · What to fill: dates (a month at most, the solver's limit), clinics, which sessions, and whether manual edits stay.
   const day=(s:Row)=>toLocal(s.start,zone()).slice(0,10),first=w.starts_on,last=lastIncludedDate(w.ends_on);
@@ -11494,6 +11514,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   scope.input.addEventListener('change',()=>{st().scope=scope.input.value;keptSetup(st());syncRun();});
   const keep=check('Keep existing assignments',keeping());
   keep.input.addEventListener('change',()=>{if(grouped())st().groupKeep=keep.input.checked;else st().keep=keep.input.checked;keptSetup(st());syncGroup();});
+  const tiebreak=cpSat?check('Balance trainees across supervisors',tiebreakOn()):null;
+  tiebreak?.input.addEventListener('change',()=>{st().supervisionSpreadTiebreak=tiebreak.input.checked;keptSetup(st());});
   // What a group run protects, said beside the choice before Run.
   const groupNote=el('p',{class:'hint',role:'status'});
   // A choice kept on this device that differs from the department's setting says so, with the way back: the run never
@@ -11547,7 +11569,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   for(const f of stops.inputs)f.input.addEventListener(f===stops.conflict?'change':'input',()=>{if(probeValidity(f.input))st().stops=stops.read();paintStops();});
   minutes.input.addEventListener('input',paintStops);paintStops();
   const stopGroup=cpSat?el('fieldset',{class:'auto-stops'},el('legend',{},'Stop when'),el('div',{class:'rl-done'},stopLine,stopToggle),stopMore,stopWarn):'';
-  const fill=el('div',{class:'auto-fill'},el('div',{class:'form-grid'},dateRange('Dates',from,to)),clinics,people?.wrap||'',scope.wrap,keep.wrap,groupNote,leaveRoom?el('div',{class:'g-leave'},leaveRoom.wrap,el('small',{class:'muted'},'Slower')):'',recorded?.root||'',stopGroup,
+  const fill=el('div',{class:'auto-fill'},el('div',{class:'form-grid'},dateRange('Dates',from,to)),clinics,people?.wrap||'',scope.wrap,keep.wrap,groupNote,tiebreak?tiebreak.wrap:'',leaveRoom?el('div',{class:'g-leave'},leaveRoom.wrap,el('small',{class:'muted'},'Slower')):'',recorded?.root||'',stopGroup,
     // Two different places (REQ-RULE-NAV): this rota's own adjustments open beside the Schedule; the department's Rules
     // is another page, a real link (Back returns here; a run keeps going and shows again on return).
     el('div',{class:'actions'},withIcon(button('Rules in this rota',()=>openRotaRules(),'ghost small'),'sliders'),

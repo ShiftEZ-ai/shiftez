@@ -242,6 +242,12 @@ def test_supervision_away_and_published_duties_keep_their_words(client_modules):
     assert 'with Person 018 Sample' in draw(client_modules, data, 'people')['text']
 
 
+def test_hours_are_the_segments_worked_not_the_span_around_a_gap(client_modules):
+    on = [{'person_id': 'p018', 'segments': [{'start': '2026-12-07T08:00:00Z', 'end': '2026-12-07T10:00:00Z'}, {'start': '2026-12-07T13:00:00Z', 'end': '2026-12-07T16:00:00Z'}]}]
+    data = schedule([session(1, '2026-12-07', on)], people(20), ['2026-12-07'])
+    assert [r[-1] for r in draw(client_modules, data, 'people', group_by='none', coverage=False)['rows']] == ['Hours', '5']
+
+
 # ---- Rows, columns and what may be stored ----
 def test_the_client_offers_exactly_the_rows_and_columns_the_contract_accepts(client_modules):
     pairs = [[a, b] for a, b in product(['none', *AXES], AXES)]

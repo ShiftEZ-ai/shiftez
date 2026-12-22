@@ -2159,14 +2159,16 @@ const abandonBuildingPage=()=>{
   giveUp(page,waiters);
 };
 const wireMountReset=()=>{if(mountResetWired)return;mountResetWired=true;onSessionReset(abandonBuildingPage);};
-export const buildingPage=(content:HTMLElement|null)=>{
+/** `into`: the page on screen that took over the built page's parts (home.ts patchHome). */
+export const buildingPage=(content:HTMLElement|null,into:HTMLElement|null=null)=>{
   wireMountReset();
   if(content===pageBuilding)return;
   const prev=pageBuilding,waiters=mountWaiters;
   pageBuilding=content;mountWaiters=[];
-  if(!content&&prev?.isConnected){
+  const shown=into||prev;
+  if(!content&&shown?.isConnected){
     // The legend can paint off-page. Fit it on mount before the first resize callback.
-    fitLegends(prev);
+    fitLegends(shown);
     for(const w of waiters){if(w.node.isConnected)w.run();else w.abandon?.();}
   }else giveUp(prev,waiters);
 };

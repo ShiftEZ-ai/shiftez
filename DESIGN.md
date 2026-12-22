@@ -217,7 +217,7 @@ ratio; teal while it runs; dashed red for an open place or another gap; flat-edg
 **Now** column with the people there by name, each gap as a dashed "1 open · 13:30" button, or else "From 14:00" / "Finished 12:00". A clinic with a gap still to
 come is first and never hidden, then who is on now, what is next, what is over; ten clinics, then **Show all**. A small department names everyone on duty, a large one
 the first few of each clinic and "+N". A block or a gap opens that published duty; **Show people** lists every session's people in a table. The strip
-redraws when a duty starts or ends and its line moves each half minute, with no read. A phone lists every gap still to come, then up to five sessions on now or next, with "Until" or "From" and names.
+redraws when a duty starts or ends and its line moves each half minute, with no read. One clock serves whichever Today is on screen; a live update keeps what was opened on it (Show people, Show all clinics). A phone lists every gap still to come, then up to five sessions on now or next, with "Until" or "From" and names.
 Long clinic and people's names wrap, never cut. Planners also get
 **Rota** at the top of the side column (last, this and the next two months, stacked there and side by side in a wide card: the published days teal where they fall and named as ranges, the draft
 amber by sessions filled, today marked, Open / Start for that month; after its months, one line for each submitted rota
@@ -574,7 +574,8 @@ and a desktop window narrowed below it gets the same rule at once.
   accent bar under the top bar (`topProgress`) only for a wait over 300 ms that the person started — opening a page or
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;
-  a background redraw keeps the page on screen and usable and swaps it quietly. A skeleton in the page's own layout
+  a background redraw keeps the page on screen and usable and swaps it quietly: never a placeholder over content already
+  shown, and the row being read stays where it is (Home: `home.ts` `patchHome`, `holdPlace`). A skeleton in the page's own layout
   (`skeleton`: table, cards, calendar, panel sections, lines, one line in a row or hover card) — never a blank page or a bare "Loading…"
   (work being done is `working()`'s one spinner line: "Checking the rota…"); a page's
   skeleton fills its content area down to the footer, its rows repeating to the height. A wait is

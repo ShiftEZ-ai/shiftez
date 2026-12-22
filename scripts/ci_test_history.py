@@ -250,7 +250,8 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
         current, record = signature(path), files.get(path, {})
         # An edited file may have lost tests; an unchanged one may be missing a shard that never reported.
         items = dict(record.get("items", {})) if record.get("signature") == current else {}
-        items.update((name, round(value, 2)) for name, value in times[path].items())
+        # The same test takes up to twice as long on a slow runner, so one run moves an unchanged test only half way.
+        items.update((name, round((value + items.get(name, value)) / 2, 2)) for name, value in times[path].items())
         files[path] = {
             "seconds": round(sum(items.values()), 2), "unit": round(layers[path]["unit"], 2), "items": items,
             "cases": {name: count for name, count in cases[path].items() if count > 1},
@@ -269,14 +270,49 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
     return {"files": files, "sources": {source: sorted(tests) for source, tests in sorted(sources.items()) if tests}}
 
 
+SKEW_TARGET = 1.35  # The longest shard's test time over the average. Reported, never enforced.
+
+
+def skew_summary(directory):
+    """Markdown comparing each bucket's shards, naming the longest shard and its slowest test when over target."""
+    shards = defaultdict(lambda: defaultdict(float))
+    for record in sorted(Path(directory).rglob("*.jsonl")):
+        shard = record.stem.rpartition("-")[0]  # Recorder names files <bucket>-<shard>-<pid>.
+        for line in record.read_text(encoding="utf-8").splitlines():
+            try:
+                kind, path, *rest = json.loads(line)
+            except ValueError:
+                continue  # A killed server process can leave half a line.
+            if kind == "time":
+                shards[shard][f"{path}::{rest[0]}"] += rest[1]
+    lines = ["### Shard balance by test time", "", "| Tests | Shards | Max/avg | Target | Result |", "|---|---:|---:|---:|---|"]
+    for bucket in sorted({shard.rpartition("-")[0] for shard in shards}):
+        totals = {shard: sum(tests.values()) for shard, tests in shards.items() if shard.rpartition("-")[0] == bucket}
+        average = sum(totals.values()) / len(totals)
+        if not average:
+            continue
+        longest = max(totals, key=totals.get)
+        skew, result = totals[longest] / average, "within target"
+        if skew > SKEW_TARGET:
+            slowest = max(shards[longest], key=shards[longest].get)
+            result = (f"**over target**: straggler {longest}, {totals[longest]:.0f}s; "
+                      f"its slowest test is `{slowest}`, {shards[longest][slowest]:.0f}s")
+        lines.append(f"| {bucket} | {len(totals)} | {skew:.2f}x | <= {SKEW_TARGET}x | {result} |")
+    return "\n".join(lines) + "\n"
+
+
 if __name__ == "__main__":
     from scripts.ci_select_tests import Repository
 
     parser = argparse.ArgumentParser(description="Merge the records of a main run into the cached history.")
     parser.add_argument("--records", type=Path, required=True)
     parser.add_argument("--history", type=Path, required=True)
+    parser.add_argument("--summary", type=Path, help="Append the shard balance to this Markdown file.")
     options = parser.parse_args()
     merged = merge(load(SEED, options.history), options.records, Repository().signature)
     options.history.parent.mkdir(parents=True, exist_ok=True)
     options.history.write_text(json.dumps(merged, separators=(",", ":"), sort_keys=True), encoding="utf-8")
     print(f"Recorded {len(merged['files'])} test files and {len(merged['sources'])} source files")
+    if options.summary:
+        with options.summary.open("a", encoding="utf-8") as file:
+            file.write(skew_summary(options.records))

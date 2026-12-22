@@ -9,8 +9,9 @@ from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, expect_loaded, live_server, route_fetch, sign_in  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, navigate, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_home import DESKTOP, PHONE, local_today, populated
+from .test_browser_live_scopes import RECORD_PULSES, command
 
 pytestmark = pytest.mark.browser
 LONG_CLINIC = 'Comprehensive Multidisciplinary Rehabilitation & Follow-up'
@@ -211,3 +212,118 @@ def test_add_to_calendar_never_moves_while_the_duties_load(browser, live_server,
         coming.get_by_role('button', name='Retry loading coming up', exact=True).click()
         expect(page.locator('#main .home-hero').get_by_role('button', name='Add to calendar', exact=True)).to_be_visible()
         expect(add).to_have_count(1)
+
+
+# Every frame from now on: placeholders on the page, how far the row being read moved, where the focus is.
+WATCH = """selector => {
+  const row = () => document.querySelector(selector), from = row().getBoundingClientRect().top; window.placeFrames = [];
+  const step = () => { const now = row();
+    window.placeFrames.push({loading: document.querySelectorAll('#main .loading').length, focus: document.activeElement.getAttribute('aria-label'),
+      moved: now ? Math.round(Math.abs(now.getBoundingClientRect().top - from)) : null}); requestAnimationFrame(step); };
+  step(); }"""
+# Today's half-minute clocks still running.
+CLOCKS = """const start = window.setInterval, stop = window.clearInterval; window.todayClocks = new Set();
+window.setInterval = (run, ms, ...rest) => { const id = start(run, ms, ...rest); if (ms === 30000) window.todayClocks.add(id); return id; };
+window.clearInterval = id => { window.todayClocks.delete(id); stop(id); };"""
+
+
+@contextmanager
+def live_home(browser, live_server, role, size, *routes):
+    """Home open for `role`, hearing of what an admin elsewhere changes: yields the page and `update`, one such change."""
+    planner = sign_in(browser, live_server, 'admin')[1]
+    context, page = sign_in(browser, live_server, role, size, route='inbox', phone_notice=True)
+    context.add_init_script(RECORD_PULSES)
+    context.add_init_script(CLOCKS)
+    names = iter('First Second Third Fourth'.split())
+
+    def update():
+        since = page.evaluate('window.livePulses.length')
+        command(planner, 'catalogue.create', {'catalogue': 'department_content', 'reason': 'Tell the team', 'value': {
+            'name': f'{next(names)} synthetic notice', 'description': 'Synthetic', 'starts_on': '2020-01-01', 'kind': 'announcement',
+            'audience': {'roles': [role]}, 'importance': 'normal'}})
+        page.wait_for_function('n => window.livePulses.slice(n).some(p => (p.changes || []).length)', arg=since, timeout=15000)
+        page.clock.run_for(400)  # the pushed pulse's burst window (app.ts queuePulse)
+    try:
+        for path, handle in routes:
+            page.route(path, handle)
+        page.evaluate("location.hash = 'home'")
+        page.reload()
+        expect_loaded(page, 'home')
+        page.wait_for_function('() => window.livePulses.length > 0', timeout=15000)
+        expect(page.locator('#main .loading')).to_have_count(0)
+        yield page, update
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+        planner.context.close()
+
+
+def test_a_live_update_keeps_the_place_focus_and_open_names_on_today(browser, live_server, h):
+    """Another person fills tonight's open place: it is gone from Today at once, and nothing else about the reading changes.
+    One clock runs however many updates came, and none once Home is left."""
+    populated(h)
+    places = [1]
+
+    def change(body):
+        shift = max(body['shifts'], key=lambda s: s['start'])
+        shift['staffing'] = {**(shift.get('staffing') or {}), 'places_open': places[0]}
+    with live_home(browser, live_server, 'coordinator', {'width': 1280, 'height': 520}, changed(change)) as (page, update):
+        today = page.locator('#main .home-today')
+        expect(today.locator('.rp.open')).to_have_text('1 open · 17:00')
+        today.get_by_role('button', name='Show people', exact=True).click()
+        block = today.get_by_role('button', name=re.compile('^Review clinic, 13:00–17:00'))
+        block.focus()
+        label = block.get_attribute('aria-label')
+        row = '.home-strip-row[data-row="Review clinic"]'
+        # The row being read is the first in view (home.ts holdPlace holds that one); the row that changes is above it.
+        page.locator(row).evaluate("n => scrollTo(0, scrollY + n.getBoundingClientRect().top - document.querySelector('.topbar').getBoundingClientRect().bottom + 4)")
+        assert page.evaluate('scrollY') > 100
+        page.evaluate(WATCH, row)
+        places[0] = 0
+        update()
+        expect(today.locator('.rp.open, .home-block.short')).to_have_count(0)
+        expect(page.locator('#main .home-notice-list')).to_contain_text('First synthetic notice')
+        update()
+        expect(page.locator('#main .home-notice-list')).to_contain_text('Second synthetic notice')
+        expect(today.locator('.home-today-people')).to_be_visible()
+        expect(today.get_by_role('button', name='Hide people', exact=True)).to_have_attribute('aria-expanded', 'true')
+        frames = page.evaluate('window.placeFrames')
+        bad = [f for f in frames if f['loading'] or f['moved'] is None or f['moved'] > 1 or f['focus'] != label]
+        assert frames and not bad, json.dumps(bad[:5])
+        assert page.evaluate('window.todayClocks.size') == 1
+        page.clock.pause_at(page.evaluate('new Date(Date.now() + 4.5 * 36e5).toISOString()'))  # about 13:30
+        page.clock.run_for(31_000)
+        expect(today.locator('.home-today-now strong')).to_have_text('1 person on duty now')  # the card on screen still keeps time
+        expect(today.locator('.rp.open')).to_have_count(0)
+        page.clock.resume()
+        navigate(page, 'inbox')
+        assert page.evaluate('window.todayClocks.size') == 0
+
+
+@pytest.mark.parametrize('answer', ['slow', 'failed'])
+def test_a_live_update_never_hides_who_staff_are_with(browser, live_server, h, answer):
+    a, b, _ = h.seed['people']
+    day = local_today() + timedelta(days=1)
+    w = h.workspace('Colleagues rota', day.isoformat(), (day + timedelta(days=7)).isoformat())
+    w = h.shift(w, start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00', people=[a, b])['workspace']
+    h.publish(w)
+    with live_home(browser, live_server, 'staff', PHONE) as (page, update):
+        line = page.locator('#main .home-hero-with')
+        expect(line).to_have_text('With Staff 02(test)')
+        page.evaluate(WATCH, '#main .home-hero-with')
+        held = []
+        page.route(SESSIONS, unavailable if answer == 'failed' else lambda route: held.append((route, route_fetch(route))))
+        update()
+        if answer == 'failed':
+            # What was shown stays. The page says it is out of date, or, when the failure came after the wait for slow cards,
+            # the line itself does.
+            expect(page.locator('#main>.stale-banner, #main .home-hero-with .read-failed')).to_have_count(1)
+        else:
+            wait_held(page, held)
+            page.clock.run_for(5000)  # past the wait for slow cards: the rest of Home has changed around it
+            expect(page.locator('#main .home-notice-list')).to_contain_text('First synthetic notice')
+            expect(line).to_have_text('With Staff 02(test)')
+            route, reply = held.pop()
+            route.fulfill(response=reply)
+        expect(line).to_contain_text('With Staff 02(test)')
+        assert not [f for f in page.evaluate('window.placeFrames') if f['loading'] or f['moved'] is None]

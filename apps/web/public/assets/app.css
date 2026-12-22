@@ -4175,10 +4175,10 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .home-hero-place>.icon{margin-top:var(--space-0-5)}
 .home-hero-place>.icon,.home-hero-with>.icon{width:16px;height:16px;flex:none;color:var(--muted)}
 .home-hero-duty{color:var(--muted);overflow-wrap:anywhere}
-.home-hero-with{display:flex;gap:var(--space-2);margin-bottom:var(--space-3);font-size:var(--text-base);line-height:1.5;color:var(--ink-2);min-height:21px}
+.home-hero-with{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-bottom:var(--space-3);font-size:var(--text-base);line-height:1.5;color:var(--ink-2);min-height:21px}
 .home-hero-with>.icon{margin-top:calc(var(--space-0-5) + var(--space-px))}
-.home-hero-with>.notice{flex:1;margin:0}
-.home-hero-with>span:last-child{min-width:0;overflow-wrap:anywhere}
+.home-hero-with>.notice{flex:1 1 100%;margin:0}
+.home-hero-with>span{flex:1;min-width:0;overflow-wrap:anywhere}
 .home-hero-with>.loading{flex:1;max-width:260px}
 .home-hero .actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
 .home-hero p .wk-tag{margin-left:var(--space-1-5)}

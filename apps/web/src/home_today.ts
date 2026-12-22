@@ -113,9 +113,21 @@ function openGroup(g:TodayGroup,zone:string,navigate:(path:string)=>unknown){
 }
 const gapWords=(g:TodayGroup)=>[g.open?`${g.open} open`:'',...g.named].filter(Boolean);
 
+/** One clock for whichever Today is on screen. A card replaced by a live update, or built for one and never shown, is not
+ *  on the page, so it is never moved; leaving Home stops the clock (api.ts leavePage). */
+const ticks=new WeakMap<Element,()=>void>();let clock=0;
+function keepTime(host:HTMLElement,tick:()=>void){
+  ticks.set(host,tick);if(clock)return;
+  const mine=clock=window.setInterval(()=>{for(const node of document.querySelectorAll('.home-today-view'))ticks.get(node)?.();},30_000);
+  pageReadSignal().addEventListener('abort',()=>{clearInterval(mine);if(clock===mine)clock=0;},{once:true});
+}
+/** What Home gives Today: `hold` keeps the reader's place while its rows change, `people` and `all` are what the reader had
+ *  open on the card this one replaces. */
+export interface TodayKept {hold:(run:()=>void)=>void;people:boolean;all:boolean}
+
 /** Today's card body. It redraws itself when a duty starts or ends, and moves the now line in between. */
-export function todayView(data:Row,today:string,zone:string,navigate:(path:string)=>unknown,phone:boolean):Node[]{
-  const host=el('div',{class:'home-today-view'});let all=false,drawn='';
+export function todayView(data:Row,today:string,zone:string,navigate:(path:string)=>unknown,phone:boolean,kept:TodayKept):Node[]{
+  const host=el('div',{class:'home-today-view'});let {all}=kept,drawn='';
   const nameOf=(id:string)=>String(data.people[id]?.display_name||'');
   const tip=(s:Row)=>`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}`;
   // The now line never runs through a count or a time: just after a start the count stands past it, near the end the time goes.
@@ -135,7 +147,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
     const names=Math.min(12,Math.max(3,Math.floor(24/Math.max(1,inView.filter(c=>c.people.length).length))));
     const line=()=>nowIn(m)?key.mark(el('span',{class:'home-strip-line','aria-hidden':'true'}),'line','lg-now-line','Now',3):null;
     const grid=()=>m.ticks.map(t=>at(el('span',{class:'home-strip-tick','aria-hidden':'true'}),'--x',share(m,t.at)));
-    const nowAt=share(m,m.at),strip=el('div',{class:'home-strip'});
+    const nowAt=share(m,m.at),strip=el('div',{class:'home-strip','data-all':all});
     at(strip,'--now',nowAt);
     const block=(g:TodayGroup)=>{
       const x=share(m,g.start),w=share(m,g.end)-x,gaps=gapWords(g),duties=[...new Set(g.list.map(s=>String(s.type_snapshot.name)))].join(', ');
@@ -168,7 +180,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
       el('span',{},'Now')),
       el('ul',{class:'home-strip-rows','aria-label':'Today by clinic'},...inView.map(c=>{
         const track=el('div',{class:'home-strip-track'},...grid(),line(),...c.groups.map(block));track.style.setProperty('--lanes',String(c.lanes));
-        return el('li',{class:'home-strip-row '+c.state},el('strong',{class:'home-strip-clinic'},c.name),track,el('div',{class:'home-chips home-strip-now'},...nowCell(c)));})));
+        return el('li',{class:'home-strip-row '+c.state,'data-row':c.name},el('strong',{class:'home-strip-clinic'},c.name),track,el('div',{class:'home-chips home-strip-now'},...nowCell(c)));})));
     const showAll=hidden?button(`Show all ${m.clinics.length} clinics`,()=>{all=true;draw(todayModel(data,today,zone,Date.now()));host.querySelector<HTMLElement>('.home-strip-rows li:last-child button')?.focus();},'',{class:'link-button home-strip-all'}):null;
     return [strip,...(showAll?[showAll]:[]),key.root];
   }
@@ -184,27 +196,23 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
         list.length>LIMIT?` +${list.length-LIMIT}`:'');};
     return [el('ul',{class:'home-duty-list home-today-list'},...shown.map(g=>{
       const words=gapWords(g),time=el('span',{class:'muted home-today-when'},when(g)),name=el('span',{class:'home-clinic'},g.clinic);
-      if(!words.length)return el('li',{},el('span',{class:'home-today-main'},name,time),people(g),el('span',{class:'muted home-today-count'},`${g.on} on duty`));
+      const place={'data-row':`${g.clinic} ${g.label}`};
+      if(!words.length)return el('li',place,el('span',{class:'home-today-main'},name,time),people(g),el('span',{class:'muted home-today-count'},`${g.on} on duty`));
       const row=el('button',{type:'button',class:'home-today-row','aria-label':`Open ${g.clinic}, ${g.label}, ${words[0]}${g.short.length>1?`, ${plural(g.short.length,'short session')}`:''}`},
         el('span',{class:'home-today-main'},name,time),el('span',{class:'rp open'},words[0]),icon('chevronRight'));
       row.addEventListener('click',()=>openGroup(g,zone,navigate));
-      return el('li',{class:'home-today-short'},row,people(g));}),
+      return el('li',{class:'home-today-short',...place},row,people(g));}),
       rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')}${m.coverKnown?' · all filled':''}`):null)];
   }
 
   draw(todayModel(data,today,zone,Date.now()));
-  // The now line moves by itself; the rows change only when someone comes on or goes off. Home drawn again, or left,
-  // ends this card's clock.
-  const left=pageReadSignal();let mounted=false;
-  const clock=setInterval(()=>{
-    if(!host.isConnected){if(mounted)clearInterval(clock);return;}
-    mounted=true;
+  // The now line moves by itself; the rows change only when someone comes on or goes off, and never under an open menu.
+  keepTime(host,()=>{
     const m=todayModel(data,today,zone,Date.now());
-    if(state(m)!==drawn){draw(m);return;}
+    if(state(m)!==drawn){if(!host.querySelector('.is-open'))kept.hold(()=>draw(m));return;}
     const strip=host.querySelector<HTMLElement>('.home-strip'),time=host.querySelector('.home-strip-clock');
     if(strip&&time&&nowIn(m)){at(strip,'--now',share(m,m.at));time.textContent=formatTime(new Date(m.at).toISOString(),zone);}
-  },30_000);
-  left.addEventListener('abort',()=>clearInterval(clock),{once:true});
+  });
   if(phone)return [host];
 
   // Every session's names, built when first shown: a department-scale day stays small until someone asks.
@@ -214,7 +222,9 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
       el('div',{class:'home-chips'},...g.list.flatMap(s=>(s.participants as Row[]).slice().sort((a,b)=>nameOf(a.person_id).localeCompare(nameOf(b.person_id)))
         .map(p=>personChip(p.person_id,nameOf(p.person_id),p,key,tip(s),navigate))),
         ...gapWords(g).map(w=>el('span',{class:'home-gap-words'},w)),!g.on&&!g.short.length?el('span',{class:'muted'},'Nobody'):null)])),key.root);};
-  const show=button('Show people',()=>{const on=box.hidden;if(on&&!box.childElementCount)build();
-    box.hidden=!on;show.setAttribute('aria-expanded',String(on));show.textContent=on?'Hide people':'Show people';},'',{class:'link-button','aria-expanded':'false','aria-controls':'home-today-people'});
+  const toggle=()=>{const on=box.hidden;if(on&&!box.childElementCount)build();
+    box.hidden=!on;show.setAttribute('aria-expanded',String(on));show.textContent=on?'Hide people':'Show people';};
+  const show=button('Show people',toggle,'',{class:'link-button','aria-expanded':'false','aria-controls':'home-today-people'});
+  if(kept.people)toggle();
   return [host,el('div',{class:'home-today-tools'},show),box];
 }

@@ -21,7 +21,7 @@ PRIOR_HEX = "1" * 64
 TARGET_HEX = "2" * 64
 PRIOR_DIGEST = f"sha256:{PRIOR_HEX}"
 TARGET_DIGEST = f"sha256:{TARGET_HEX}"
-REPO = "ghcr.io/shiftez-ai/shiftez"
+REPO = "ghcr.io/shiftez-ai/shiftez-public"
 TARGET_REF = f"{REPO}@{TARGET_DIGEST}"
 COMMIT_SHA = "a" * 40
 
@@ -109,6 +109,16 @@ fi
 
 if [[ "${cmd}" == "inspect" ]]; then
   cid="${@: -1}"
+  if [[ "$*" == *RestartCount* ]]; then
+    # One inspection before the soak loop, then one per poll.
+    seen="$(grep -c "RestartCount.* ${cid}\\$" "${MOCK_LOG}")"
+    if [[ "${cid}" == "cid-${MOCK_SOAK_BAD_SERVICE:-none}-${TARGET_HEX}" ]] && (( seen >= 3 )); then
+      printf '%s\\n' "${MOCK_SOAK_BAD_STATE}"
+    else
+      printf 'running healthy 4\\n'
+    fi
+    exit 0
+  fi
   if [[ -n "${MOCK_UNHEALTHY_SERVICE:-}" && "${cid}" == "cid-${MOCK_UNHEALTHY_SERVICE}-${TARGET_HEX}" ]]; then
     printf 'unhealthy\\n'
     exit 0
@@ -169,6 +179,18 @@ exit 0
         """#!/usr/bin/env bash
 set -euo pipefail
 printf 'curl [APP=%s] %s\\n' "${APP_IMAGE_SHA256:-}" "$*" >> "${MOCK_LOG}"
+if [[ "$*" == */health/service ]]; then
+  printf '%s\\n%s' "${MOCK_SERVICE_BODY-}" "${MOCK_SERVICE_CODE:-200}"
+  [[ "${MOCK_SERVICE_CODE:-200}" == "200" ]] || exit 22
+  exit 0
+fi
+if [[ -n "${MOCK_READY_FAIL_CODE:-}" && "${APP_IMAGE_SHA256:-}" == "${TARGET_HEX}" ]]; then
+  # Call 1 is the initial readiness probe and call 2 the first soak poll.
+  if (( $(grep -c '^curl .*/health/ready$' "${MOCK_LOG}") >= 3 )); then
+    printf '%s' "${MOCK_READY_FAIL_CODE}"
+    exit 22
+  fi
+fi
 case "${MOCK_CURL_BEHAVIOR:-always_200}" in
   always_200)
     printf '200'
@@ -588,10 +610,19 @@ def test_deploy_digest_verifies_repo_digest_and_oci_revision_before_migrations(
 @pytest.mark.parametrize(
     ("extra_args", "error_fragment"),
     [
-        (["--digest", "ghcr.io/shiftez-ai/shiftez:latest"], "sha256"),
+        (["--digest", "ghcr.io/shiftez-ai/shiftez-public:latest"], "sha256"),
         (["--digest", "sha256:short"], "Invalid target sha256"),
         (["--digest", TARGET_REF, "--expected-commit", "not-a-sha"], "40 lowercase hex"),
         (["--digest", TARGET_REF, "--confirm-destructive", "bad;rm -rf /"], "comma-separated migration IDs"),
+        *(
+            (["--digest", TARGET_REF, "--soak-seconds", bad], "soak-seconds must be")
+            for bad in ("", "-1", "30s", "1.5", "1801", "10000", "3 0", "a[$(id)]")
+        ),
+        *(
+            (["--digest", TARGET_REF, "--soak-interval", bad], "soak-interval must be")
+            for bad in ("", "0", "-5", "5s", "1000")
+        ),
+        (["--digest", TARGET_REF, "--service-health-url", "ftp://x.invalid"], "service-health-url must be"),
     ],
 )
 def test_deploy_digest_rejects_invalid_inputs_before_docker(tmp_path, extra_args, error_fragment):
@@ -606,6 +637,101 @@ def test_deploy_digest_rejects_invalid_inputs_before_docker(tmp_path, extra_args
     assert res.returncode != 0
     assert error_fragment in res.stderr
     assert not log_file.exists()
+
+
+def _run_soak(tmp_path, *extra_args, mock_env=None, **sandbox_kwargs):
+    compose_file, state_file, _smoke_script, log_file, env = _setup_sandbox(tmp_path, **sandbox_kwargs)
+    res = subprocess.run(
+        [
+            BASH, str(SCRIPT),
+            "--digest", TARGET_REF,
+            "--compose-file", str(compose_file),
+            "--state-file", str(state_file),
+            "--health-url", "https://staging.example.invalid/health/ready",
+            *extra_args,
+        ],
+        env={**env, "MOCK_SERVICE_BODY": '{"status":"ready"}', **(mock_env or {})},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    return res, state_file.read_text(encoding="utf-8").strip(), log_file.read_text(encoding="utf-8").splitlines()
+
+
+SERVICE_HEALTH_ARGS = ("--service-health-url", "https://staging.example.invalid/health/service")
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_soak_passes_after_sustained_health(tmp_path):
+    # The leading zero must be read as decimal, not octal.
+    res, state, calls = _run_soak(tmp_path, "--soak-seconds", "03", "--soak-interval", "1", *SERVICE_HEALTH_ARGS)
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert "Soak check passed after 3s." in res.stdout
+    assert state == f"{TARGET_DIGEST} 0148_current"
+    ready = [line for line in calls if line.startswith("curl ") and line.endswith("/health/ready")]
+    service = [line for line in calls if line.startswith("curl ") and line.endswith("/health/service")]
+    assert len(service) >= 2
+    assert len(ready) == len(service) + 1  # plus the initial readiness probe
+    for name in ("api", "worker"):
+        inspections = [line for line in calls if "RestartCount" in line and line.endswith(f"cid-{name}-{TARGET_HEX}")]
+        assert len(inspections) == len(service) + 1  # plus the baseline
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("extra_args", [(), ("--soak-seconds", "0", *SERVICE_HEALTH_ARGS)])
+def test_deploy_digest_soak_is_off_by_default(tmp_path, extra_args):
+    res, state, calls = _run_soak(tmp_path, *extra_args)
+    assert res.returncode == 0, res.stderr + res.stdout
+    assert state == f"{TARGET_DIGEST} 0148_current"
+    assert "soak check" not in res.stdout.lower()
+    assert sum(line.startswith("curl ") for line in calls) == 1
+    assert not any("RestartCount" in line for line in calls)
+
+
+SOAK_FAILURES = [
+    ({"MOCK_READY_FAIL_CODE": "500"}, "HTTP '500'"),
+    ({"MOCK_READY_FAIL_CODE": "503"}, "HTTP '503'"),
+    ({"MOCK_SOAK_BAD_SERVICE": "api", "MOCK_SOAK_BAD_STATE": "running healthy 5"}, "restarted or was replaced"),
+    ({"MOCK_SOAK_BAD_SERVICE": "worker", "MOCK_SOAK_BAD_STATE": "running healthy 5"}, "restarted or was replaced"),
+    ({"MOCK_SOAK_BAD_SERVICE": "worker", "MOCK_SOAK_BAD_STATE": "restarting unhealthy 4"}, "'worker' is not running and healthy"),
+    ({"MOCK_SOAK_BAD_SERVICE": "api", "MOCK_SOAK_BAD_STATE": "running unhealthy 4"}, "'api' is not running and healthy"),
+    ({"MOCK_SOAK_BAD_SERVICE": "api", "MOCK_SOAK_BAD_STATE": "exited none 4"}, "'api' is not running and healthy"),
+    ({"MOCK_SERVICE_CODE": "503", "MOCK_SERVICE_BODY": ""}, "Service health URL probe failed (HTTP '503')"),
+    ({"MOCK_SERVICE_BODY": '{"status":"unavailable"}'}, "did not report status 'ready'"),
+    ({"MOCK_SERVICE_BODY": "<html>ok</html>"}, "did not report status 'ready'"),
+]
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize(("mock_env", "detail"), SOAK_FAILURES)
+def test_deploy_digest_soak_failure_rolls_back_automatically(tmp_path, mock_env, detail):
+    # The long window proves a failure ends the soak at once; the run itself times out at 60s.
+    res, state, calls = _run_soak(
+        tmp_path, "--soak-seconds", "1800", "--soak-interval", "1", *SERVICE_HEALTH_ARGS, mock_env=mock_env
+    )
+    assert res.returncode != 0
+    assert detail in res.stdout + res.stderr
+    assert "post-cutover soak check failed" in res.stderr
+    assert f"automatic rollback to {PRIOR_DIGEST} succeeded" in res.stderr
+    assert state == f"{PRIOR_DIGEST} 0148_current"
+    assert any(f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and line.endswith("api worker") for line in calls)
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_soak_failure_after_migration_requires_roll_forward(tmp_path):
+    res, state, calls = _run_soak(
+        tmp_path,
+        "--soak-seconds", "1800", "--soak-interval", "1",
+        mock_env={"MOCK_READY_FAIL_CODE": "503"},
+        rev_before="0147_prev",
+        rev_after="0148_next",
+    )
+    assert res.returncode != 0
+    assert "ROLL-FORWARD REQUIRED" in res.stderr
+    assert "post-cutover soak check failed" in res.stderr
+    assert state == f"{PRIOR_DIGEST} 0147_prev"
+    assert not any(f"[APP={PRIOR_HEX} SWAP={PRIOR_HEX}]" in line and " up -d" in line for line in calls)
 
 
 @pytest.mark.skipif(not BASH, reason="bash is unavailable")
@@ -710,10 +836,17 @@ def test_release_workflow_contracts_and_security_hygiene():
     data = yaml.safe_load(release_text)
     # PyYAML parses top-level `on:` as boolean True under YAML 1.1.
     triggers = data.get("on", data.get(True))
-    assert "workflow_run" in triggers
-    assert triggers["workflow_run"]["workflows"] == ["CI"]
-    assert triggers["workflow_run"]["types"] == ["completed"]
-    assert triggers["workflow_run"]["branches"] == ["main"]
+    # A workflow_run release compared main's current head with the commit CI had verified, so it skipped every release
+    # while pull requests merged faster than CI finished. ci.yml now calls this workflow for the commit it verified.
+    assert set(triggers) == {"workflow_call", "push", "workflow_dispatch"}
+    call_inputs = triggers["workflow_call"]["inputs"]
+    assert {name: (spec["required"], spec["type"]) for name, spec in call_inputs.items()} == {
+        "ci_run_id": (True, "string"),
+        "ci_head_sha": (True, "string"),
+    }
+    assert "github.event.workflow_run" not in release_text
+    # A called workflow sees its caller's event, so this comparison would never be true.
+    assert "github.event_name == 'workflow_call'" not in release_text
     assert triggers["push"]["tags"] == ["v*"]
     assert "workflow_dispatch" in triggers
 
@@ -746,8 +879,8 @@ def test_release_workflow_contracts_and_security_hygiene():
 
     # 1. plan-release: red-main fail-closed gate, fetch-depth: 0, rollback provenance verify, run_dev/stg/prod outputs
     plan_job = jobs["plan-release"]
-    assert "github.event.workflow_run.conclusion == 'success'" in plan_job["if"]
-    assert "github.sha == github.event.workflow_run.head_sha" in plan_job["if"]
+    assert "github.ref == 'refs/heads/main'" in plan_job["if"]
+    assert "github.sha == inputs.ci_head_sha" in plan_job["if"]
     assert plan_job["runs-on"] == "ubuntu-24.04"
     assert plan_job["permissions"] == {"contents": "read", "packages": "read", "attestations": "read"}
     plan_checkout = plan_job["steps"][0]
@@ -772,8 +905,8 @@ def test_release_workflow_contracts_and_security_hygiene():
     build_job = jobs["build-and-publish"]
     assert build_job["needs"] == ["plan-release"]
     assert "needs.plan-release.outputs.mode == 'build'" in build_job["if"]
-    assert "github.event.workflow_run.conclusion == 'success'" in build_job["if"]
-    assert "github.sha == github.event.workflow_run.head_sha" in build_job["if"]
+    assert "github.ref == 'refs/heads/main'" in build_job["if"]
+    assert "github.sha == inputs.ci_head_sha" in build_job["if"]
     assert build_job["runs-on"] == "ubuntu-24.04"
     checkout_step = build_job["steps"][0]
     assert checkout_step["with"]["ref"] == "${{ github.sha }}"
@@ -792,11 +925,12 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped'" in dev_job["if"]
     assert dev_job["environment"] == "dev"
     assert dev_job["concurrency"] == {"group": "deploy-dev", "cancel-in-progress": False}
-    assert dev_job["timeout-minutes"] == 15
+    assert dev_job["timeout-minutes"] == 45
     assert dev_job["runs-on"] == "ubuntu-24.04"
-    assert dev_job["outputs"] == {"dev_deployed": "${{ steps.deploy.outputs.dev_deployed }}"}
-    dev_deploy_step = next(step for step in dev_job["steps"] if "run" in step)
-    assert dev_deploy_step["id"] == "deploy"
+    assert dev_job["outputs"] == {
+        name: f"${{{{ steps.deploy.outputs.{name} }}}}" for name in ("dev_deployed", "superseded", "deploy_seconds")
+    }
+    dev_deploy_step = next(step for step in dev_job["steps"] if step.get("id") == "deploy")
     assert dev_deploy_step["env"]["DEPLOY_ENV_NAME"] == "dev"
     assert "needs.plan-release.outputs.mode == 'rollback'" in dev_deploy_step["env"]["IMAGE_REF"]
     assert "needs.plan-release.outputs.mode == 'rollback'" in dev_deploy_step["env"]["DIGEST"]
@@ -816,11 +950,12 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "needs.plan-release.outputs.run_dev != 'true' && needs.deploy-dev.result == 'skipped'" in stg_job["if"]
     assert stg_job["environment"] == "stg"
     assert stg_job["concurrency"] == {"group": "deploy-stg", "cancel-in-progress": False}
-    assert stg_job["timeout-minutes"] == 15
+    assert stg_job["timeout-minutes"] == 45
     assert stg_job["runs-on"] == "ubuntu-24.04"
-    assert stg_job["outputs"] == {"staging_deployed": "${{ steps.deploy.outputs.staging_deployed }}"}
-    stg_deploy_step = next(step for step in stg_job["steps"] if "run" in step)
-    assert stg_deploy_step["id"] == "deploy"
+    assert stg_job["outputs"] == {
+        name: f"${{{{ steps.deploy.outputs.{name} }}}}" for name in ("staging_deployed", "superseded", "deploy_seconds")
+    }
+    stg_deploy_step = next(step for step in stg_job["steps"] if step.get("id") == "deploy")
     assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["IMAGE_REF"]
     assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["DIGEST"]
     assert 'staging_deployed=false' in stg_deploy_step["run"]
@@ -843,8 +978,11 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "inputs.promote_production" in prod_job["if"]
     assert "inputs.rollback_target == 'prod'" in prod_job["if"]
     assert prod_job["environment"] == "prod"
+    assert prod_job["timeout-minutes"] == 45
     assert prod_job["runs-on"] == "ubuntu-24.04"
-    prod_deploy_step = next(step for step in prod_job["steps"] if "run" in step)
+    prod_deploy_step = next(
+        step for step in prod_job["steps"] if step.get("name") == "Promote verified digest to production"
+    )
     assert "needs.plan-release.outputs.mode == 'rollback'" in prod_deploy_step["env"]["IMAGE_REF"]
     assert "needs.plan-release.outputs.mode == 'rollback'" in prod_deploy_step["env"]["DIGEST"]
 
@@ -855,10 +993,10 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert lkgr_job["permissions"] == {"contents": "read"}
     assert "always()" in lkgr_job["if"]
     assert "!cancelled()" in lkgr_job["if"]
-    assert "github.event_name == 'workflow_run'" in lkgr_job["if"]
-    assert "github.event.workflow_run.conclusion == 'success'" in lkgr_job["if"]
-    assert "github.event.workflow_run.head_branch == 'main'" in lkgr_job["if"]
-    assert "github.sha == github.event.workflow_run.head_sha" in lkgr_job["if"]
+    assert "inputs.ci_run_id != ''" in lkgr_job["if"]
+    assert "github.event_name == 'push'" in lkgr_job["if"]
+    assert "github.ref == 'refs/heads/main'" in lkgr_job["if"]
+    assert "github.sha == inputs.ci_head_sha" in lkgr_job["if"]
     assert "needs.plan-release.outputs.mode == 'build'" in lkgr_job["if"]
     assert "needs.deploy-dev.result == 'success'" in lkgr_job["if"]
     assert "needs.deploy-staging.result == 'success'" in lkgr_job["if"]
@@ -869,6 +1007,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert lkgr_checkout["with"]["fetch-depth"] == 0
     lkgr_step = next(step for step in lkgr_job["steps"] if step.get("id") == "lkgr")
     # P1 #6: must consume plan-release's snapshot, not re-read vars.SHIFTEZ_LKGR_STATE
+    assert lkgr_step["env"]["WORKFLOW_RUN_ID"] == "${{ inputs.ci_run_id }}"
     assert lkgr_step["env"]["PRIOR_LKGR_JSON"] == "${{ needs.plan-release.outputs.prior_lkgr_json }}"
     assert lkgr_step["env"]["PRIOR_SHA"] == "${{ needs.plan-release.outputs.lkgr_prior_sha }}"
     # P1 #4: explicit live-deploy flags passed from deploy-dev and deploy-staging
@@ -1025,6 +1164,8 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
         dev_res: str = "success",
         stg_res: str = "success",
         cancelled: bool = False,
+        ci_run_id: str = "",
+        ci_head_sha: str = "",
     ) -> dict[str, object]:
         return {
             "_cancelled": cancelled,
@@ -1033,16 +1174,10 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
                 "ref": ref,
                 "ref_name": ref_name,
                 "sha": COMMIT_SHA,
-                "event": {
-                    "workflow_run": {
-                        "conclusion": "success",
-                        "event": "push",
-                        "head_branch": "main",
-                        "head_sha": COMMIT_SHA,
-                    }
-                },
             },
             "inputs": {
+                "ci_run_id": ci_run_id,
+                "ci_head_sha": ci_head_sha,
                 "skip_deploy": skip_deploy,
                 "promote_production": promote_production,
                 "rollback_target": rollback_target,
@@ -1062,6 +1197,31 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
                 "deploy-staging": {"result": stg_res},
             },
         }
+
+    # 0. A call from ci.yml keeps the caller's push event. It releases only main, and only the verified commit.
+    from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA}
+    released = ("plan-release", "build-and-publish", "deploy-dev", "deploy-staging", "record-lkgr")
+    ci_ctx = make_ctx(**from_ci)
+    assert [name for name in jobs if _eval_gha_expr(jobs[name]["if"], ci_ctx)] == list(released)
+    for wrong in (
+        {"ci_head_sha": "f" * 40},
+        {"ci_head_sha": ""},
+        {"ci_run_id": ""},
+        {"ci_run_id": "", "ci_head_sha": ""},  # A plain push to main is not a release
+        {"ref": "refs/heads/release/v0.1", "ref_name": "release/v0.1"},
+        {"event_name": "pull_request"},
+        {"event_name": "schedule"},
+    ):
+        wrong_ctx = make_ctx(**{**from_ci, **wrong})
+        for name in ("plan-release", "record-lkgr"):
+            assert _eval_gha_expr(jobs[name]["if"], wrong_ctx) is False, (name, wrong)
+    for allowed in (
+        {"event_name": "push", "ref": "refs/tags/v0.1.3", "ref_name": "v0.1.3"},
+        {"event_name": "workflow_dispatch"},
+        {"event_name": "workflow_dispatch", "ref": "refs/heads/release/v0.1", "ref_name": "release/v0.1"},
+    ):
+        for name in ("plan-release", "build-and-publish"):
+            assert _eval_gha_expr(jobs[name]["if"], make_ctx(**allowed)) is True, (name, allowed)
 
     # 1. Tier 2 backport / version tag push (v0.1.3): skips deploy-dev, runs deploy-staging -> deploy-production
     tag_ctx = make_ctx(
@@ -1160,7 +1320,7 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
     assert _eval_gha_expr(jobs["deploy-staging"]["if"], dev_failed_ctx) is False
     assert _eval_gha_expr(jobs["deploy-production"]["if"], dev_failed_ctx) is False
     dev_failed_main_ctx = make_ctx(
-        event_name="workflow_run",
+        **from_ci,
         mode="build",
         run_dev="true",
         run_stg="true",
@@ -1201,7 +1361,7 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
     assert _eval_gha_expr(jobs["deploy-dev"]["if"], cancelled_ctx) is False
     assert _eval_gha_expr(jobs["deploy-staging"]["if"], cancelled_ctx) is False
     assert _eval_gha_expr(jobs["deploy-production"]["if"], cancelled_ctx) is False
-    assert _eval_gha_expr(jobs["record-lkgr"]["if"], {**cancelled_ctx, "github": {**cancelled_ctx["github"], "event_name": "workflow_run"}}) is False
+    assert _eval_gha_expr(jobs["record-lkgr"]["if"], make_ctx(**from_ci, cancelled=True)) is False
 
 
 def test_delivery_doc_covers_lkgr_schema_pinned_rollback_and_three_tier_runbook():
@@ -1334,14 +1494,14 @@ exit 0
         kv = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines() if "=" in line)
         return proc, kv, summary.read_text(encoding="utf-8")
 
-    # 1. Unset SHIFTEZ_LKGR_STATE on workflow_run -> fail-closed mode=build, run_dev=true, run_stg=true, run_prod=false
+    # 1. Unset SHIFTEZ_LKGR_STATE on a call from ci.yml -> fail-closed mode=build, run_dev=true, run_stg=true, run_prod=false
     git("checkout", "--quiet", sha1)
     _, kv1, _ = run_bash(
         plan_script,
         {
-            "EVENT_NAME": "workflow_run",
+            "EVENT_NAME": "workflow_call",
             "GITHUB_SHA": sha1,
-            "EXPECTED_WORKFLOW_RUN_SHA": sha1,
+            "EXPECTED_CI_HEAD_SHA": sha1,
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "",
@@ -1426,9 +1586,9 @@ exit 0
     _, kv2, sum2 = run_bash(
         plan_script,
         {
-            "EVENT_NAME": "workflow_run",
+            "EVENT_NAME": "workflow_call",
             "GITHUB_SHA": sha2,
-            "EXPECTED_WORKFLOW_RUN_SHA": sha2,
+            "EXPECTED_CI_HEAD_SHA": sha2,
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "",
@@ -1477,9 +1637,9 @@ exit 0
     _, kv3, _ = run_bash(
         plan_script,
         {
-            "EVENT_NAME": "workflow_run",
+            "EVENT_NAME": "workflow_call",
             "GITHUB_SHA": sha3,
-            "EXPECTED_WORKFLOW_RUN_SHA": sha3,
+            "EXPECTED_CI_HEAD_SHA": sha3,
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "",
@@ -1556,7 +1716,7 @@ exit 0
             "GITHUB_SHA": sha3,
             "GITHUB_REF": "refs/tags/v0.1.4",
             "GITHUB_REF_NAME": "v0.1.4",
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "",
@@ -1576,7 +1736,7 @@ exit 0
             "GITHUB_SHA": sha3,
             "GITHUB_REF": "refs/tags/v0.1.4-rc.1",
             "GITHUB_REF_NAME": "v0.1.4-rc.1",
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "",
@@ -1595,7 +1755,7 @@ exit 0
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
             "GITHUB_REF": "refs/heads/main",
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "true",
             "ROLLBACK_DIGEST": "",
@@ -1614,7 +1774,7 @@ exit 0
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
             "GITHUB_REF": "refs/heads/release/v0.1",
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "true",
             "ROLLBACK_DIGEST": "",
@@ -1632,7 +1792,7 @@ exit 0
         {
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": "sha256:not-valid",
@@ -1649,7 +1809,7 @@ exit 0
         {
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": PRIOR_DIGEST,
@@ -1667,7 +1827,7 @@ exit 0
         {
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": PRIOR_DIGEST,
@@ -1686,7 +1846,7 @@ exit 0
         {
             "EVENT_NAME": "workflow_dispatch",
             "GITHUB_SHA": sha3,
-            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "EXPECTED_CI_HEAD_SHA": "",
             "SKIP_DEPLOY": "false",
             "PROMOTE_PRODUCTION": "false",
             "ROLLBACK_DIGEST": PRIOR_DIGEST,
@@ -1710,7 +1870,7 @@ exit 0
             {
                 "EVENT_NAME": "workflow_dispatch",
                 "GITHUB_SHA": sha3,
-                "EXPECTED_WORKFLOW_RUN_SHA": "",
+                "EXPECTED_CI_HEAD_SHA": "",
                 "SKIP_DEPLOY": "false",
                 "PROMOTE_PRODUCTION": "false",
                 "ROLLBACK_DIGEST": PRIOR_DIGEST,

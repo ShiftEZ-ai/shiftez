@@ -11,10 +11,11 @@ from .undo_cases import CASES
 from .undo_client import UndoClient, undo_registry
 from .unit_seed import SqliteScenarioPool
 
-# What happened stays recorded, a run keeps what became of it, and sign-ins and requests are counted: an Undo adds to
+# What happened stays recorded, a run or an uploaded file keeps what became of it, and sign-ins and requests are counted: an Undo adds to
 # these, it is not measured by them.
 EVIDENCE = {'record_insertions', 'audit_events', 'command_receipts', 'definition_history', 'change_sets', 'swap_events',
-            'rule_source_bindings', 'outbox', 'jobs', 'sessions', 'rate_limits', 'login_attempts', 'auth_login_events'}
+            'rule_source_bindings', 'outbox', 'jobs', 'import_batches', 'staff_import_batches', 'sessions', 'rate_limits',
+            'login_attempts', 'auth_login_events'}
 DERIVED = {'workspace_read_projections', 'read_projection_warm_cursors', 'branding_icon_artifacts'}  # rebuilt from the records
 # Undo adds these again as a new row (a swap or a delegation closes and continues in its successor): they are the same when
 # what names them, and all they hold, is the same.
@@ -29,7 +30,7 @@ APPROVED = {'policies', 'catalogue_conversions', 'scheduling_facts'}
 
 def moves_on(name):
     """What every change moves, the reverse one included: counters, times, a rota's check and what the last change replaced."""
-    return name in {'updated_at', 'validation', 'previous_definition'} or name.endswith('revision')
+    return name in {'updated_at', 'validation', 'previous', 'previous_definition'} or name.endswith('revision')
 
 
 def settled(key, old, new):

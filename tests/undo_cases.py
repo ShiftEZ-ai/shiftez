@@ -381,10 +381,10 @@ def _(h, kind):
         db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
                              role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
     names = {'app_name': 'Synthetic rota', 'institution_name': 'Synthetic institution', 'reason': REASON}
-    if kind == 'branding.update':
-        return Change('admin', names, bare(1))
-    saved = h.command('admin', 'branding.update', names, revision=1)
-    return Change('admin', {'reason': REASON}, bare(saved['branding']['revision']))
+    saved = bare(h.command('admin', 'branding.update', names, revision=1)['branding']['revision'])
+    if kind == 'branding.update':  # from a saved name: the first save stores every default
+        return Change('admin', {**names, 'app_name': 'Synthetic second name'}, saved)
+    return Change('admin', {'reason': REASON}, saved)
 
 
 @case('notification.policy.update')

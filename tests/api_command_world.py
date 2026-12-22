@@ -51,13 +51,16 @@ def build_world(h):
         db.add(neighbour)
         db.flush()
         people = {LOCAL: local.id, SIBLING: neighbour.id}
-        rank = m.Category(department_id=sibling['id'], name='Synthetic sibling rank', starts_on=date(2020, 1, 1))
-        db.add(rank)
-        db.flush()
+        # Every neighbour is on its own department's roster, so that it can stand in for a person of this one.
+        for scope, members in ((sibling['id'], [neighbour.id]), (other['department_id'], other['people'])):
+            rank = m.Category(department_id=scope, name='Synthetic neighbour rank', starts_on=date(2020, 1, 1))
+            db.add(rank)
+            db.flush()
+            db.add_all(m.Membership(department_id=scope, person_id=person, category_id=rank.id, starts_on=date(2020, 1, 1))
+                       for person in members)
         # Creating the sibling made the seeded administrator its first one: keep that sign-in to one department.
         db.scalar(select(m.RoleBinding).where(m.RoleBinding.department_id == sibling['id'],
             m.RoleBinding.identity_id == h.seed['identities']['admin'])).revoked = True
-        db.add(m.Membership(department_id=sibling['id'], person_id=neighbour.id, category_id=rank.id, starts_on=date(2020, 1, 1)))
     for prefix, scope in ((LOCAL, department), (SIBLING, sibling['id']), (OTHER, other['department_id'])):
         for role in s.ROLE_NAMES:
             if prefix + role not in h.seed['identities']:

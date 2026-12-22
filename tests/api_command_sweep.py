@@ -59,8 +59,6 @@ EXPECTED = {
                      'request.decide:withdraw', 'wish.create', 'wish.restore', 'wish.update', 'wish.withdraw', 'rotation.request_change'), OWN_ONLY),
     'notification.preferences.update': {'colleague': (409, 'STALE_REVISION')},  # it only ever writes the caller's own
     'policy.group': neighbours((409, 'GROUP_CHANGED'), single={'policies': (409, 'GROUP_CHANGED')}),
-    # The stand-in rule of the other organisation is in force already, and the batch stops there.
-    'policy.activate_many': {'single': {'policies': (409, 'WORKFLOW_STATE')}},
     **dict.fromkeys(('planning_group.create', 'planning.settings'), neighbours((422, 'PLANNING_EDITOR_ACCESS'), single={
         'identities': (422, 'PLANNING_EDITOR_ACCESS')})),
     # A programme lead acts only in the programmes they lead; an administrator is told that the programme does not exist.
@@ -124,4 +122,4 @@ def check_command(prepared, name):
         return client.post('/api/commands', headers=headers(world, client, csrf), json=value)
 
     refuse_then_accept(world, change.role, body, older(body) if older(body) != body else None, send,
-                       Expected(change.allowed or COMMAND_ROLE_EXPECTATIONS[wire(name)], **EXPECTED.get(name, {})))
+                       Expected(change.allowed or COMMAND_ROLE_EXPECTATIONS[wire(name)], stand_ins=change.stand_ins, **EXPECTED.get(name, {})))

@@ -41,6 +41,7 @@ class Expected:
     neighbours: dict = field(default_factory=dict)
     # table -> the other organisation's answer when only this department's record in that table is left in the request
     single: dict = field(default_factory=dict)
+    stand_ins: dict = field(default_factory=dict)  # table -> ids of the other organisation that fit this request
     colleague: tuple | None = NOT_FOUND  # the same role on somebody else's own record; None: it is addressed to them too
     stale: tuple | None = STALE_REVISION  # None: this request deliberately takes no revision
     reads: bool = False  # it stores nothing, so every other role the table allows can make it too
@@ -149,7 +150,7 @@ def prepared(worlds, monkeypatch, tmp_path):
         yield prepare
 
 
-def stand_ins(world, table, count):
+def stand_ins(world, table, count, given):
     """Records the other organisation has in this table, with their revision, to put in the place of this department's."""
     owners, columns = world.setup.seed['neighbours']['organisation'], table.columns
     if 'department_id' in columns:
@@ -158,6 +159,8 @@ def stand_ins(world, table, count):
         where = columns.organisation_id == owners['organisation_id']
     else:
         return []
+    if table.name in given:
+        where = columns.id.in_(given[table.name])
     with world.owner.connect() as db:
         revision = columns.revision if 'revision' in columns else literal(None)
         return db.execute(select(columns.id, revision).where(where).order_by(columns.id).limit(count)).all()
@@ -171,14 +174,14 @@ def substitute(value, replaced):
     return replaced.get(value, value) if isinstance(value, str) else value
 
 
-def one_foreign_record(world, request):
+def one_foreign_record(world, request, given):
     """The request with only one of this department's records left in it, once for each record it names.
 
     A request that names several is refused by the first check it meets; these reach the others."""
     tables = {}
     for ident, table in named_records(world, request).items():
         tables.setdefault(table, []).append(ident)
-    theirs = {ident: own for table, idents in tables.items() for ident, own in zip(sorted(idents), stand_ins(world, table, len(idents)))}
+    theirs = {ident: own for table, idents in tables.items() for ident, own in zip(sorted(idents), stand_ins(world, table, len(idents), given))}
     target = request.get('target_id')
     for table, idents in tables.items():
         for ident in sorted(idents):
@@ -230,7 +233,7 @@ def refuse_then_accept(world, username, request, stale, send, expected):
                     who = scope if held == role else scope + ':admin'
                     refused(who, world.client(prefix + held), expected.neighbours.get(who, expected.neighbours.get(scope, NOT_FOUND)))
             held = 'admin' if 'admin' in expected.allowed and role != 'staff' else role
-            for table, single in one_foreign_record(world, request):
+            for table, single in one_foreign_record(world, request, expected.stand_ins):
                 refused(f'organisation, only {table} foreign', world.client(SCOPES['organisation'] + held),
                         expected.single.get(table, NOT_FOUND), single)
             # 3. A colleague with the same role, for what belongs to one member of staff.

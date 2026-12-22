@@ -19,7 +19,7 @@ NEIGHBOURS = ('organisation', 'sibling')
 ELSEWHERE = {'own_scope': {}}  # names no stored record; the same request works in the neighbour's own department
 INSTALLATION = {'installation': True}
 # People of another department are left out of the answer, as if they did not exist; the sweep checks that no name appears.
-LEFT_OUT = {'neighbours': dict.fromkeys(NEIGHBOURS, (200, None))}
+LEFT_OUT = {'neighbours': dict.fromkeys(NEIGHBOURS, (200, None)), 'single': dict.fromkeys(('people', 'leave_types'), (200, None))}
 EXPECTED = {
     **dict.fromkeys((('HEAD', '/auth/session'), ('POST', '/auth/refresh'), ('POST', '/auth/logout'), ('POST', '/api/feedback'),
                      ('POST', '/api/bulk/leave-file'), ('POST', '/api/conditions/parse-date'),

@@ -29,6 +29,8 @@ class Change:
     allowed: frozenset | None = None  # the roles this payload admits, where they differ from the kind's own
     patches: tuple = ()  # (module, name, replacement) for a remote service the command would call
     environ: dict = field(default_factory=dict)  # deployment secrets it reads
+    # table -> ids the other organisation could send in the same request, where not just any of its records would do
+    stand_ins: dict = field(default_factory=dict)
 
     @property
     def target(self):
@@ -709,8 +711,8 @@ def _(h, kind):
 
 # ---- Rules: proposals, activation, retirement and the catalogue ----
 
-def proposal(h, hours=12):
-    return h.command('coordinator', 'policy.create', {'name': f'Synthetic rule {hours}', 'owner': 'Synthetic owner',
+def proposal(h, hours=12, role='coordinator'):
+    return h.command(role, 'policy.create', {'name': f'Synthetic rule {hours}', 'owner': 'Synthetic owner',
         'source': 'Constructed fixture', 'starts_on': '2020-01-01', 'definition': {
             'rule': {'kind': 'max_hours', 'hours': hours, 'window_days': 7}, 'scope': {}, 'severity': 'mandatory',
             'exception_allowed': False}})['record']
@@ -731,7 +733,8 @@ def _(h, kind):
 @case('policy.activate_many')
 def _(h, kind):
     return Change('approver', {'reason': REASON, 'items': [
-        {'policy_id': row['id'], 'expected_revision': row['revision']} for row in (proposal(h, 12), proposal(h, 24))]})
+        {'policy_id': row['id'], 'expected_revision': row['revision']} for row in (proposal(h, 12), proposal(h, 24))]},
+        stand_ins={'policies': [proposal(h, hours, 'b_coordinator')['id'] for hours in (12, 24)]})
 
 
 @case('policy.retire')
@@ -800,6 +803,18 @@ def fact_value(h, family):
                      'settings': {'allocation_overtime': {'required_policy_ids': [limit['id']]}}}}
 
 
+def their_overtime_cap(h):
+    """The other organisation's own person and overtime cap, as fact_value makes them here."""
+    with transaction(h.app.state.engine) as db:
+        person = db.get(m.Identity, h.seed['identities']['b_staff']).person_id
+    row = h.command('b_coordinator', 'policy.create', {'name': 'Synthetic overtime cap', 'owner': 'Synthetic owner',
+        'source': 'Constructed fixture', 'starts_on': '2020-01-01', 'definition': {'rule': {'kind': 'block_quota',
+            'starts_on': '2026-10-04', 'ends_on': '2026-10-18', 'metric': 'duties', 'comparison': 'maximum', 'amount': 2,
+            'overtime': 'only'}, 'scope': {'person_id': person}, 'severity': 'mandatory', 'exception_allowed': False}})['record']
+    h.command('b_approver', 'policy.activate', {'reason': REASON}, row['id'], row['revision'])
+    return {'people': [person], 'policies': [row['id']]}
+
+
 FACTS = ('person.workload', 'person.overtime', 'calendar.protection')
 
 
@@ -807,6 +822,8 @@ FACTS = ('person.workload', 'person.overtime', 'calendar.protection')
 def _(h, kind):
     family, action = kind.rsplit('.', 1)
     value = fact_value(h, family)
+    if family == 'person.overtime' and action == 'propose':
+        return Change('coordinator', value, stand_ins=their_overtime_cap(h))
     if action == 'propose':
         return Change('coordinator', value)
     row = h.command('coordinator', family + '.propose', value)['fact']

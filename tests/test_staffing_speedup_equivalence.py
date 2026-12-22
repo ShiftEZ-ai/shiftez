@@ -1579,9 +1579,15 @@ def test_edit_undo_different_edit_never_collides_on_restored_content_revision(h,
     """Undo restores workspace.content_revision while workspace.revision strictly rises.
     Prove edit (n+1) -> read -> Undo (n) -> different edit (n+1) -> read never hits stale
     _STAFFING_INDEX_CACHE, _WHY_SOURCE_CACHE, or _WHY_RESULT_CACHE entries."""
-    w, sup_shift_id, plain_shift_id, _, supervisors, trainees = _seed_rich_draft(h, n_extra=6, n_days=16)
+    w, sup_shift_id, plain_shift_id, _, supervisors, trainees = _seed_rich_draft(h, n_extra=12, n_days=16)
     client = h.client('coordinator')
-    person_a, person_b = trainees[1], trainees[2]
+    initial_fill = client.post('/api/planner/fill-options', json={
+        'workspace_id': w['id'], 'shift_id': plain_shift_id, 'expected_revision': w['revision'],
+    })
+    assert initial_fill.status_code == 200, initial_fill.text
+    ok_people = [c['person_id'] for c in initial_fill.json()['candidates'] if c['status'] == 'ok']
+    assert len(ok_people) >= 2
+    person_a, person_b = ok_people[0], ok_people[1]
 
     def shift_row(ws, sid):
         return next(r for r in h.detail(ws)['shifts'] if r['id'] == sid)

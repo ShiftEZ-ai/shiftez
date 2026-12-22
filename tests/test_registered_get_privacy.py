@@ -109,7 +109,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
     assert len(routes) == len(registered), 'Duplicate GET registrations can shadow a route'
     assert (queries.keys() | public_errors.keys() | contracts.keys() | mounts.keys() | PUBLIC_SHELLS.keys()
             | PUBLIC_PNGS | PUBLIC_MANIFESTS | {'/sw.js', '/health/live', '/health/ready', '/health/service',
-                                              '/auth/callback'}) <= registered
+                                              '/metrics', '/auth/callback'}) <= registered
 
     with TestClient(app, base_url=h.settings.public_origin, follow_redirects=False) as client:
         # The health contract can be checked with a warm application and without a running worker.
@@ -119,7 +119,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
             scope = {'type': 'http', 'method': 'GET', 'path': path, 'root_path': ''}
             assert next(r for r in routes if r.matches(scope)[0] is Match.FULL) is route, template
             response = client.get(path, params=queries.get(template))
-            if template == AGENT_PATH:
+            if template in {AGENT_PATH, '/metrics'}:
                 assert response.status_code == 404 and not response.content and not response.cookies
             elif template in public_errors:
                 code, message = public_errors[template]

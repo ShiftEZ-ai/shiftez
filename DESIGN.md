@@ -573,6 +573,10 @@ and a desktop window narrowed below it gets the same rule at once.
   column heads stay in sight; its group heads stick under the day header at one height (the tallest), so one stuck
   over another never shows the other beneath it. `tests/test_browser_sticky.py` sweeps every screen for it, and the
   Schedule's Week, Month and People with each docked panel open (Fix list, rules, session).
+- **A press always ends in what it asked for, or in words.** A live update never costs it: a list forgotten while a press
+  reads it is read again (`readFixList`), and a press that began on a top-bar button the redraw replaced acts on the same
+  button drawn again (`keepPresses`). One that has to stop (the rota moved on, its check is running) says so and what to
+  do; only a page left, a sign-out or a withdrawn role ends it quietly.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
   shown a state stays at least 400 ms; content fades in (rows ~80 ms apart), never pops; waits are aria-busy and said once
   in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px

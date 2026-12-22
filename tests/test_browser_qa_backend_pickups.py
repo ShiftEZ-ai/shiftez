@@ -17,7 +17,7 @@ def test_empty_rota_has_no_score_and_is_not_all_clear(browser, live_server, h):
         navigate(page, 'planner')
         # The footer uses the same empty-rota prerequisite as submission.
         expect(page.get_by_text('Add a session before submitting', exact=True).first).to_be_attached()
-        expect(page.get_by_role('button', name=re.compile('^Schedule score'))).to_have_count(0)
+        expect(page.get_by_role('button', name=re.compile(r' score\b'))).to_have_count(0)
         expect(page.locator('.health-pill.ok')).to_have_count(0)
     finally:
         context.close()

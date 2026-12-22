@@ -6,6 +6,7 @@ from playwright.sync_api import expect
 from .test_announcement_receipts import notice
 from .test_browser import browser, live_server, navigate, reads_settled, sign_in  # noqa: F401
 from .test_browser_held_press import FRAMES, Press
+from .test_browser_inbox import notify_all
 from .test_browser_requests import new_request, published
 
 pytestmark = pytest.mark.browser
@@ -38,6 +39,13 @@ def box(control):
     return control.evaluate('n => {const r = n.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round);}')
 
 
+def under_the_messages(page, control):
+    """Scrolled so that `control` lies where the next message appears, just above the footer."""
+    control.evaluate("""n => {const r = n.getBoundingClientRect(), foot = document.querySelector('.app-footer').getBoundingClientRect().top;
+        scrollBy({top: r.top + r.height / 2 - (foot - 40), behavior: 'instant'});}""")
+    page.evaluate(FRAMES)
+
+
 def to_end(page, root):
     """Scrolled to its end, and the messages placed for it."""
     root.evaluate(TO_END)
@@ -49,6 +57,7 @@ def to_end(page, root):
 def on_phone(browser, live_server, h, width, height, role='staff', **options):
     published(h)
     notice(h, {'roles': ['staff']}, name='A required notice', importance='must_acknowledge')
+    notify_all(h, h.seed['identities'][role])
     return sign_in(browser, live_server, role, viewport={'width': width, 'height': height}, **options)
 
 
@@ -57,7 +66,7 @@ def on_phone(browser, live_server, h, width, height, role='staff', **options):
 def test_every_phone_pages_last_control_can_be_pressed_while_messages_show(browser, live_server, h, width, height, text, role):
     context, page = on_phone(browser, live_server, h, width, height, role)
     try:
-        problems = {}
+        problems, checked = {}, set()
         for key in PAGES[role]:
             navigate(page, key)
             if text:
@@ -69,12 +78,16 @@ def test_every_phone_pages_last_control_can_be_pressed_while_messages_show(brows
                 main = page.locator('#main')
                 to_end(page, main)
                 found = main.evaluate(CONTROLS)
-                assert found['controls'] and found['messages'] == len(words), (key, found)
+                assert found['messages'] == len(words), (key, found)
+                if not found['controls']:
+                    continue
+                checked.add(key)
                 if found['covered']:
                     problems[f'{key}, {len(words)}'] = found['covered']
                 last = main.evaluate_handle(LAST).as_element()
                 last.click(trial=True)
         assert not problems
+        assert checked >= {'home', 'inbox', 'requests'}, checked
         if role != 'staff':
             return
         navigate(page, 'home')
@@ -87,7 +100,7 @@ def test_every_phone_pages_last_control_can_be_pressed_while_messages_show(brows
 
 
 def test_nothing_on_the_page_moves_when_a_message_arrives_or_leaves(browser, live_server, h):
-    context, page = on_phone(browser, live_server, h, 390, 844)
+    context, page = on_phone(browser, live_server, h, 390, 568)
     try:
         navigate(page, 'home')
         reads_settled(page)
@@ -115,12 +128,12 @@ def test_nothing_on_the_page_moves_when_a_message_arrives_or_leaves(browser, liv
 
 @pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
 def test_a_message_that_lands_on_a_held_button_leaves_it_its_press(browser, live_server, h, pointer):
-    context, page = on_phone(browser, live_server, h, 390, 844, has_touch=pointer == 'touch')
+    context, page = on_phone(browser, live_server, h, 390, 568, has_touch=pointer == 'touch')
     try:
         navigate(page, 'home')
         reads_settled(page)
-        to_end(page, page.locator('#main'))
         acknowledge = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+        under_the_messages(page, acknowledge)
         acknowledge.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
         before = box(acknowledge)
         press = Press(page, pointer, acknowledge)

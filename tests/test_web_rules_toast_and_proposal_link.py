@@ -103,6 +103,7 @@ function runCase({innerWidth, innerHeight, phone, inDialog, footer, legends, pan
   globalThis.phoneQuery = { matches: phone };
   const rootStyle = makeStyle();
   const host = {
+    querySelector: () => null,
     querySelectorAll(sel) {
       if (sel.includes('.view-legend')) return legends;
       if (sel.includes('.app-footer')) return footer ? [footer] : [];

@@ -22,9 +22,9 @@ class Press:
     """One press held down on `button` until `release`."""
     def __init__(self, page, pointer, button):
         self.page, self.pointer = page, pointer
-        button.scroll_into_view_if_needed()
-        box = button.bounding_box()
-        x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+        # In one step: the page may draw the button again at any moment.
+        x, y = button.evaluate('''n => {n.scrollIntoView({block: 'nearest'}); const r = n.getBoundingClientRect();
+            return [r.left + r.width / 2, r.top + r.height / 2];}''')
         if pointer == 'keyboard':
             button.focus()
             page.keyboard.down('Space')
@@ -102,6 +102,7 @@ def test_a_side_panels_button_counts_when_a_save_elsewhere_redraws_the_page_duri
     w = h.shift(h.workspace('Held side panel'), people=h.seed['people'][:1])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', has_touch=pointer == 'touch')
     try:
+        reads_settled(page)
         with holding(page) as held:
             held.hold(EVENTS)  # the page's own stream brings the save when the test says so
             page.reload()
@@ -131,15 +132,16 @@ def read_again(page):
 
 
 def posted(page):
-    """The commands the page sends from now on, each as its kind and target."""
+    """The commands the page sends from now on, each as its kind (a run or a check by which it is) and target."""
     sent = []
     page.on('request', lambda r: r.method == 'POST' and r.url.endswith('/api/commands')
-            and sent.append((r.post_data_json['kind'], r.post_data_json.get('target_id'))))
+            and sent.append((r.post_data_json['payload'].get('kind') if r.post_data_json['kind'] == 'job.create' else r.post_data_json['kind'],
+                             r.post_data_json.get('target_id'))))
     return sent
 
 
 @pytest.mark.parametrize('pointer', ['mouse', 'touch', 'keyboard'])
-@pytest.mark.parametrize('name,kind', [('Run auto-schedule', 'job.create'), ('Check the whole rota', 'job.create'),
+@pytest.mark.parametrize('name,kind', [('Run auto-schedule', 'generation'), ('Check the whole rota', 'validation'),
                                        ('Apply 1 change', 'generation.apply'), ('Undo', 'workspace.undo')])
 def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_again_during_the_press(browser, cp_server, h, name, kind, pointer):
     w = _seed_sunday_and_monday(h, 'Held panel')
@@ -162,8 +164,9 @@ def test_an_auto_schedule_button_sends_its_command_once_when_the_panel_reads_aga
         press.release()
         wait_until(page, lambda: sent, 'the press was lost', 15)
         reads_settled(page)
-        # The page may cancel or start its own automatic check beside it.
-        assert [k for k, _ in sent if k in ('job.create', 'generation.apply', 'workspace.undo')] == [kind], sent
+        # After a change the page starts its own check: that is no second press.
+        own = ('generation', 'generation.apply', 'workspace.undo') + (('validation',) if kind == 'validation' else ())
+        assert [k for k, _ in sent if k in own] == [kind], sent
     finally:
         context.close()
 
@@ -223,7 +226,7 @@ def test_continue_never_continues_another_run_that_took_its_place_during_the_pre
 def test_a_top_bar_press_acts_once_on_its_own_button_only(browser, live_server, h, replaced, pointer):
     """The top bar is drawn again at once, so its press moves to the same button drawn again. After a touch the browser
     also sends a click of its own, to whatever lies there: that is no second press, and none of another rota's button."""
-    context, page = sign_in(browser, live_server, 'coordinator', has_touch=pointer == 'touch')
+    context, page = sign_in(browser, live_server, 'admin', has_touch=pointer == 'touch')
     try:
         open_config(page, 'Department settings')
         page.evaluate("""async () => {const {keepPresses} = await importBundle('dom.js'); window.ran = []; window.taps = 0;
@@ -258,7 +261,7 @@ def test_a_top_bar_press_acts_once_on_its_own_button_only(browser, live_server, 
 def test_a_second_finger_leaves_the_first_ones_press_alone(browser, live_server, h):
     """One finger holds a message's Undo, another goes down on the page and up again: the message stays under the first
     finger, and its letting go still counts, once."""
-    context, page = sign_in(browser, live_server, 'coordinator', has_touch=True)
+    context, page = sign_in(browser, live_server, 'admin', has_touch=True)
     try:
         open_config(page, 'Department settings')
         page.evaluate("""async () => {const {notify} = await importBundle('dom.js'); window.ran = 0;

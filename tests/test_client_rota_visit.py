@@ -103,3 +103,19 @@ m.loadChanges(['pub'],()=>drawn++);await settle();waiting.splice(0).forEach(f=>f
 console.log(JSON.stringify({late,stale,held,drawn,reads,holds:m.holdsChanges(),now:m.stagedCoverage({coverage:row}).coverage[0].status}));process.exit(0);""")
     assert (got['late'], got['stale'], got['held']) == (0, 'gap', False)
     assert (got['drawn'], got['reads'], got['holds'], got['now']) == (1, 2, True, 'cancelled')
+
+
+def test_an_opening_submit_or_publish_ends_when_what_is_open_closes(client_modules):
+    """A role is lost and the page stays: a step still reading its rota never opens its dialog afterwards, and what is
+    pressed next never joins its read. An export of the published rota stays open."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node(client_modules, cut(source, r'\n(const dropSteps = \(\) => \{.*?\n?\};)') + '\n'
+               + cut(source, r'\n(function closeOpened\(keeps\) \{.*?\n\})\n') + r"""
+const log=[],reviewRuns=new Map([['schedule|w1','submit']]),stepReads=new Map([['w1',Promise.resolve()]]);
+const dropRun=(runs,key)=>{runs.delete(key);log.push('dropped '+key);},forgetWholeRead=id=>log.push('forgot '+id);
+const exported={querySelector:()=>({})},form={querySelector:()=>null},exportServerState={rota:{draft:false}};
+const document={querySelector:()=>null,querySelectorAll:q=>q.startsWith('dialog')?[exported,form]:[]};
+const dockDirty=()=>false,dockKey=()=>'',typedWords=()=>[],dropHoverCard=()=>{},closePopover=()=>{},closeDock=()=>{};
+const closeDialog=d=>log.push(d===form?'form closed':'export closed'),showTyped=()=>{},ACCESS_CHANGED='';
+closeOpened(()=>true);console.log(JSON.stringify([log,reviewRuns.size,stepReads.size]));process.exit(0);""")
+    assert got == [['dropped schedule|w1', 'forgot w1', 'form closed'], 0, 0]

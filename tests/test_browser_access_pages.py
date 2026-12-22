@@ -79,14 +79,16 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
         duty(page, h, 0).click()
     elif open_ == 'export':
         dialog = open_export(page)
-        # The page says what changed only after it has followed the new roles (app.ts sayLiveChanges).
-        page.evaluate("() => addEventListener('live-changes', () => {window.followed = true;})")
+        # A message with an action goes in the same step that decides what stays open (app.ts closeOpened).
+        page.evaluate("""() => {const tray = document.querySelector('#toast-tray') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'toast-tray'}));
+            tray.append(Object.assign(document.createElement('div'), {className: 'toast with-action', id: 'offer'}));}""")
+        expect(page.locator('#offer')).to_have_count(1)
     elif open_ == 'form':
         page.get_by_role('button', name='New rota', exact=True).click()
         expect(page.locator('dialog[open] form')).to_be_visible()
     reader.lose('coordinator')
     if open_ == 'export':
-        page.wait_for_function('() => window.followed')
+        expect(page.locator('#offer')).to_have_count(0)
         expect(dialog).to_be_visible()
         page.keyboard.press('Escape')
     else:
@@ -123,10 +125,10 @@ def test_the_page_kept_for_new_roles_can_be_used_again(browser, live_server, h, 
             wait_held(page, held[SESSIONS])
         reader.lose('coordinator')
         expect(page.locator('#main > [inert], #main > div > [inert]')).to_have_count(1, timeout=RELOADED)
-        wait_held(page, held[SESSIONS], 2 if order == 'redraw first' else 1)
+        wait_held(page, held[SESSIONS], count=2 if order == 'redraw first' else 1)
         if order == 'redraw second':
             redraw()
-            wait_held(page, held[SESSIONS], 2)
+            wait_held(page, held[SESSIONS], count=2)
         if order == 'read fails':
             for route in held.routes.pop(SESSIONS):
                 route.abort()

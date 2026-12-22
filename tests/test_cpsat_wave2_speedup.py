@@ -373,7 +373,7 @@ def test_solver_control_immutable_mapping_proxy_poll_tracks_updates():
     control.search_budget = 60
     control.poll()
     assert control.search_budget == 120 and not control.stopped
-    # Identical proxy reference hits fast path.
+    # Repeated polls on the same immutable proxy remain consistent.
     control.poll()
     assert control.search_budget == 120 and not control.stopped
     # Swapping to a new immutable proxy is observed immediately.

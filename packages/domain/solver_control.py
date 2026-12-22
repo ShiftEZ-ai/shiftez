@@ -2,7 +2,6 @@
 import threading
 import time
 from math import isfinite
-from types import MappingProxyType
 from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
@@ -22,14 +21,6 @@ class StopGraceExpired(TimeLimit):
     pass
 
 
-def _no_cancel():
-    return False
-
-
-def _no_search_control():
-    return {}
-
-
 class SolverControl:
     SCORE_INTERVAL_SECONDS = 2
 
@@ -38,7 +29,7 @@ class SolverControl:
         self.check_budget = check_budget
         self.has_progress = progress is not None
         self.progress = progress or (lambda update: None)
-        self.cancelled = cancelled or _no_cancel
+        self.cancelled = cancelled or (lambda: False)
         self.started = time.monotonic()
         self.deadline = None
         self.reserve_seconds = 0
@@ -57,8 +48,7 @@ class SolverControl:
         self.last_search = {}
         # Shown with every update: search budget, when the search began, which objective is being improved.
         self.context = {}
-        self.search_control = search_control or _no_search_control
-        self._last_poll_key = None
+        self.search_control = search_control or (lambda: {})
         self.close_search = close_search
         self.checkpoint_solution = checkpoint_solution
         self.flush_checkpoint_solution = None
@@ -220,15 +210,7 @@ class SolverControl:
                 'open_places': sum(open_by_shift.values()), 'warnings': None, 'truncated': truncated}
 
     def poll(self):
-        if self.search_control is _no_search_control:
-            return
-        update = self.search_control()
-        if not update:
-            return
-        immutable = type(update) is MappingProxyType
-        poll_key = (update, self.search_budget is not None) if immutable else None
-        if immutable and poll_key == self._last_poll_key:
-            return
+        update = self.search_control() or {}
         if self.search_budget is not None and update.get('minutes') is not None:
             self.search_budget = update['minutes'] * 60
             self.context['time_limit_seconds'] = self.search_budget
@@ -239,8 +221,6 @@ class SolverControl:
                 age = (max(0, (utc_now() - aware(update['stop_requested_at'])).total_seconds())
                        if update.get('stop_requested_at') is not None else 0)
                 self.stop_deadline = time.monotonic() + max(0, self.stop_grace_seconds - age)
-        if immutable:
-            self._last_poll_key = poll_key
 
     def check_stop_grace(self):
         if self.stop_deadline is not None and time.monotonic() >= self.stop_deadline:
@@ -266,15 +246,13 @@ class SolverControl:
     def check(self):
         if self.check_budget is not None:
             self.check_budget()
-        if self.cancelled is not _no_cancel and self.cancelled():
+        if self.cancelled():
             raise Cancelled()
-        if self.search_control is not _no_search_control:
-            self.poll()
-        if self.stop_deadline is not None and time.monotonic() >= self.stop_deadline:
-            raise StopGraceExpired()
+        self.poll()
+        self.check_stop_grace()
         if self.stopped and self.search_budget is None and self._phase == 'preparation':
             raise TimeLimit()
-        if self.search_budget is None and self.deadline is not None and time.monotonic() >= self.deadline:
+        if self.search_budget is None and self.remaining() <= 0:
             raise TimeLimit()
 
     def stage(self, stage, **details):

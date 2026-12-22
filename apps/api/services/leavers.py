@@ -220,4 +220,6 @@ def anonymise(db, actor, command, settings):
         for username in usernames:
             written(lambda: users.remove(username))
     bump_inputs(db, actor)
+    from .read_projections import forget_names
+    forget_names(db, actor.organisation_id)
     return {"record": record(person), "scrubbed": scrubbed, "affected_count": affected}

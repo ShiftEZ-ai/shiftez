@@ -7,7 +7,7 @@ import os
 import sys
 import socket
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 from pathlib import Path
 import time
@@ -1153,9 +1153,9 @@ def _record_attempt(job, *, worker_id=None, release=..., started_at=..., complet
     if isinstance(resolved_release, str) and resolved_release.strip():
         updated["worker_release"] = resolved_release
     phase_timings = {}
-    if job.created_at is not None and resolved_started is not None:
+    if isinstance(job.created_at, datetime) and isinstance(resolved_started, datetime):
         phase_timings["queue_wait_ms"] = round(max(0.0, (aware(resolved_started) - aware(job.created_at)).total_seconds()) * 1000, 2)
-    if resolved_started is not None and resolved_completed is not None:
+    if isinstance(resolved_started, datetime) and isinstance(resolved_completed, datetime):
         phase_timings["total_ms"] = round(max(0.0, (aware(resolved_completed) - aware(resolved_started)).total_seconds()) * 1000, 2)
     raw_phases = (job.progress or {}).get("phase_timings") if isinstance(job.progress, Mapping) else None
     if isinstance(raw_phases, Mapping):

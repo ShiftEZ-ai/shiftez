@@ -522,13 +522,14 @@ def test_goals_say_how_they_share_and_planners_read_days_available_without_a_rea
     published = session(h, h.workspace('Rota with leave', '2026-10-04', '2026-10-11'), 4, [a, b])
     h.publish(published)
     url = '/api/fairness/goals?workspace_id=' + published['id']
-    [workload] = [g for g in h.get('coordinator', url)['goals'] if g['metric'] == 'workload']
+    body = h.get('coordinator', url)
+    [workload] = [g for g in body['goals'] if g['metric'] == 'workload']
     assert workload['share_by'] == 'equal' and len({p['expected'] for p in workload['people']}) == 1
-    assert {p['person_id']: p['rota_days_available'] for p in workload['people']} == {a: 7, b: 7, c: 4}
-    text = json.dumps(workload)
+    assert body['rota_days_available'] == {a: 7, b: 7, c: 4}
+    text = json.dumps(body)
     assert 'recorded_leave' not in text and 'private_reason' not in text
     own = h.get('staff', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')
-    assert own['goals'] and 'rota_days_available' not in json.dumps(own)
+    assert own['goals'] and own['rota_days_available'] == {}
 
 
 def test_compare_detail_per_component_goal_and_person(h):

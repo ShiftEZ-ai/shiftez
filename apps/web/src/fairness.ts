@@ -973,7 +973,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const bound=(r:Row):number=>r.status==='below'?r.low??r.expected:r.high??r.expected,most=Math.max(1e-9,...rows.map(r=>Math.max(r.actual,bound(r))));
       const key=legend(),What=(MEASURED[unit]||measureLabel(goal.metric).toLowerCase()).replace(/^./,c=>c.toUpperCase());
       const rotaDays=Math.round((Date.parse(g.workspace.ends_on)-Date.parse(g.workspace.starts_on))/864e5);
-      const here=(r:Row)=>r.rota_days_available==null?'':`Available ${r.rota_days_available} of ${plural(rotaDays,'day')}`;
+      const here=(r:Row)=>g.rota_days_available?.[r.person_id]==null?'':`Available ${g.rota_days_available[r.person_id]} of ${plural(rotaDays,'day')}`;
       const load=(r:Row)=>{const fill=el('span',{class:'fx-fill '+r.status}),mark=el('span',{class:'fx-exp'}),bar=el('span',{class:'fx-track','aria-hidden':'true'},fill,mark);
         bar.style.setProperty('--v',String(r.actual/most));bar.style.setProperty('--e',String(bound(r)/most));
         key.mark(fill,'load:'+r.status,el('span',{class:'lg-bar fx-fill '+r.status,'aria-hidden':'true'}),`${What}, ${r.status==='above'?'over the limit':r.status==='below'?'under the minimum':'within the goal'}`,0);

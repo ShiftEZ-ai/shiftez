@@ -1020,7 +1020,7 @@ def test_the_departments_goal_answers_first_with_its_limit(browser, live_server,
         # Fair share is set to share equally here, so the page says what it leaves out and asks before duties move.
         expect(said).to_contain_text('Shared equally: not adjusted for leave, days away or part-time work.')
         for p in rows:
-            expect(lead.locator('.fx-load').filter(has_text=p['name'])).to_contain_text(f"Available {p['rota_days_available']} of 7 days")
+            expect(lead.locator('.fx-load').filter(has_text=p['name'])).to_contain_text(f"Available {report['rota_days_available'][p['person_id']]} of 7 days")
         expect(lead.locator('.fx-next')).to_contain_text('Before you move duties, check who can take more.')
         for width in (1440, 1100, 390):
             page.set_viewport_size({'width': width, 'height': 900})

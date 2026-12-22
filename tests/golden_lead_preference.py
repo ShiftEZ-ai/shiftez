@@ -380,6 +380,45 @@ def check_least_used_lead(data, ids, spec):
         assert not any(f['code'] == expected['saved_warning'] for f in finding_observations(evaluate(solved)))
         items = allocation_score_items({**saved, 'policies': active_rules(saved['policies'], context=saved)})
         assert any(item['label'] == 'lead with fewer turns' and item['loss'] == SCALE for item in items)
+
+    # Whole-day alternation and sequence_starts_on on least_used_lead: AM+PM on same day keep the same lead.
+    whole_day = copy.deepcopy(cycle)
+    whole_day['policies'] = [p for p in whole_day['policies'] if p['id'] != pressure['id']]
+    first_shift = shift(whole_day, first)
+    pm_id = _id('golden-lead-rotation', 'first-day-pm')
+    pm_start = aware(first_shift['start']) + timedelta(hours=5)
+    pm_end = aware(first_shift['end']) + timedelta(hours=5)
+    pm_shift = {
+        **copy.deepcopy(first_shift), 'id': pm_id,
+        'start': pm_start.isoformat(), 'end': pm_end.isoformat(),
+        'participants': [{**p, 'id': _id('golden-lead-rotation', 'pm-p', p['person_id']),
+                          'shift_id': pm_id, 'start': pm_start.isoformat(), 'end': pm_end.isoformat()}
+                         for p in first_shift['participants']],
+    }
+    whole_day['shifts'].append(pm_shift)
+    whole_day['focus_ids'] = [*whole_day['focus_ids'], pm_id]
+    share_wd = next(p for p in whole_day['policies'] if p['id'] == ids['share'])
+    for line in share_wd['definition']['rule']['lines']:
+        goal = line.get('settings', {}).get('balance_goal', {})
+        if goal.get('aim') == 'least_used_lead':
+            goal['alternation_unit'] = 'day'
+            goal['sequence_starts_on'] = first_day.isoformat()
+    wd_solved = feasible(whole_day, solve(whole_day, seeds[0]))
+    assert lead(wd_solved, first) == lead(wd_solved, pm_id)
+    assert lead(wd_solved, first) != lead(wd_solved, second)
+    # Setting sequence_starts_on to the second day excludes the first day from warning.
+    late_start = copy.deepcopy(wd_solved)
+    for p in shift(late_start, pm_id)['participants']:
+        p['team_lead'] = p['person_id'] == (ids['p0'] if lead(wd_solved, first) == ids['p1'] else ids['p1'])
+    share_ls = next(p for p in late_start['policies'] if p['id'] == ids['share'])
+    for line in share_ls['definition']['rule']['lines']:
+        goal = line.get('settings', {}).get('balance_goal', {})
+        if goal.get('aim') == 'least_used_lead':
+            goal['sequence_starts_on'] = (first_day + timedelta(days=1)).isoformat()
+    assert not any(f['code'] == expected['saved_warning'] and f['shift_id'] == pm_id
+                   for f in finding_observations(evaluate(late_start)))
+
     assertions = {'first_group', 'fallback_group', 'earlier_turns', 'protected_lead', 'saved_warning',
-                  'prior_turns', 'weighted_control', 'seed_robustness', 'ordered_rotation'}
+                  'prior_turns', 'weighted_control', 'whole_day_alternation', 'sequence_start',
+                  'seed_robustness', 'ordered_rotation'}
     return {'assertions': assertions, 'bindings': {'share': len(seeds) + 1}}

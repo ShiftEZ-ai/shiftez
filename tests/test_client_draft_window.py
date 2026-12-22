@@ -479,6 +479,8 @@ const newTbar={querySelectorAll:()=>[now.tbarAdd]};
 const w={id:'w',content_revision:1},schedSubPage=()=>'';
 let planDay='2026-10-04',schedView='week',plannerMemo={id:'w'},latestRender=Promise.resolve();
 let renderSerial=1,workspaceId='w',view='schedule',reads=0,redraws=0,busied=0,released=0,cached=false,redrawn=false,answer;
+let step;
+const openingStep=()=>step,reviewRun=(...a)=>a.join('|'),reviewRuns=new Map(),dropRun=()=>{step=undefined;dropped++;},stepReads=new Map();let dropped=0;
 const mySerial=renderSerial,wholeSeen=new Set(),announced=[],errors=[],toasts=[],retries=[],busyButtons=[];
 const held=()=>cached?{workspace:w}:null;
 async function wholeRota(){reads++;await new Promise(done=>{answer=done;});cached=true;}
@@ -563,12 +565,30 @@ console.log(JSON.stringify({
     }
 
 
+@pytest.mark.parametrize('reading', [True, False], ids=['rota', 'review'])
+@pytest.mark.parametrize('steps', ["loadWhole(autoBtn,()=>calls.push('auto'),true);", "pressTbar();", "press(lock);",
+                                   "press(other,'dragstart');"])
+def test_a_submit_still_opening_holds_every_write_and_lets_it_go_with_its_end(client_modules, steps, reading):
+    """From the press to the dialog or the words, in both reads: a write shows the wait, starts no load and never runs
+    later; when the step ends its button is back and the same press works."""
+    got = node(combined_load_code(client_modules) + f"let end;step=new Promise(done=>{{end=done;}});if({json.dumps(reading)})stepReads.set('w',step);"
+               + steps + r"""
+const during={reads,busied,said:messages.length,loading:!!loadingWhole};
+await Promise.resolve();step=undefined;stepReads.clear();end();await new Promise(done=>setTimeout(done));
+const after={calls:[...calls],reads,releasedEqual:released===busied};
+""" + steps + r"""
+const p=loadingWhole;answer();await p;
+console.log(JSON.stringify({during,after,dropped,again:reads}));""")
+    assert got == {'during': {'reads': 0, 'busied': 1, 'said': 0, 'loading': False},
+                   'after': {'calls': [], 'reads': 0, 'releasedEqual': True}, 'dropped': 0, 'again': 1}
+
+
 LOAD_IO = r"""
 const w={id:'w',content_revision:1},schedSubPage=()=>'';let planDay='2026-10-04',schedView='week',plannerMemo={id:'w'},latestRender=Promise.resolve();
 const WHOLE_LOADING='Loading the whole rota…',wholeSeen=new Set(),panel={
   setAttribute(key){if(key==='aria-busy')this.busy=true;},removeAttribute(key){if(key==='aria-busy')this.busy=false;},busy:false},announced=[],errors=[],toasts=[],retries=[];
 let renderSerial=1,workspaceId='w',view='schedule',reads=0,redraws=0,replays=0,released=0,busied=0,opened=null,chip=null;
-const mySerial=renderSerial;
+const mySerial=renderSerial,openingStep=()=>undefined,stepReads=new Map();
 const document={activeElement:null,querySelector:s=>s==='#schedule-view'?panel:chip},CSS={escape:s=>s},
   say=s=>announced.push(s),busy=()=>{busied++;return ()=>{released++;};},
   openCardTarget=()=>opened,showHoverOn=()=>{shown++;},reportError=e=>errors.push(e.message),
@@ -708,7 +728,7 @@ def test_top_bar_actions_receive_whole_data_from_the_drawn_or_held_copy_or_one_r
     got = node(f"const source={json.dumps(source)};" + r"""
 let reads=0;const w={id:'w'},full={workspace:{revision:4},shifts:['whole']},
   whole=source==='drawn'?full:null,windowDraft=source==='window',readDraft=async()=>{reads++;return full;},
-  held=()=>source==='drawn'||(!windowDraft||reads)?full:null,reportError=e=>{throw e;};
+  held=()=>source==='drawn'||(!windowDraft||reads)?full:null,reportError=e=>{throw e;},stepWait=()=>undefined;
 async function loadWhole(_,act){await readDraft();return act();}
 """ + with_draft + r"""
 const used=await withDraft(d=>({revision:d.workspace.revision,shifts:d.shifts}))();console.log(JSON.stringify({reads,used}));""")
@@ -720,10 +740,10 @@ def test_a_submit_on_the_window_opens_on_the_rota_read_whole_or_says_it_no_longe
     """One opening from the press to the dialog, over the whole read and the redraw it brings: it is never pressed again
     on the redrawn bar (which that opening holds), and never runs as another step (a draft submitted meanwhile)."""
     compiled = (client_modules / 'app.js').read_text(encoding='utf-8')
-    parts = cut(compiled, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\)\);\n)') + cut(compiled, r'\n    (const withDraft = .*?;)\n')
+    parts = cut(compiled, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\);\n)') + cut(compiled, r'\n    (const withDraft = .*?;)\n')
     got = node(f"const {{joinRun,dropRun}}=await import({json.dumps((client_modules / 'loading.js').as_uri())}),status={json.dumps(status)};" + r"""
 const ran=[],w={id:'w',status:'draft'},full={workspace:{...w,status,revision:4},shifts:[]},whole=null,windowDraft=true,held=()=>full,reportError=e=>{throw e;},
-  view='schedule',workspaceId='w',onSessionReset=()=>{},notify=message=>ran.push(message),publishDialog=async d=>{ran.push('dialog '+d.workspace.revision);};
+  view='schedule',workspaceId='w',schedSubPage=()=>false,onSessionReset=()=>{},notify=message=>ran.push(message),publishDialog=async d=>{ran.push('dialog '+d.workspace.revision);},stepWait=()=>undefined;
 async function loadWhole(_,act){return act();}
 """ + parts + r"""
 const press=()=>openStep(w,open=>withDraft(open)()),first=press();press();await first;

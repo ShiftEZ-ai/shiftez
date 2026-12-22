@@ -32,6 +32,8 @@ from apps.api import live
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
                          is_transient_database_error, make_engine, retry_write, transaction)
 from apps.api.logging_setup import configure_logging
+from apps.api.tracing import start_span, bind_trace, reset_trace, trace_context, current_trace
+from apps.api import metrics
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
@@ -527,6 +529,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             bound_org = event_org
         elif event_org != bound_org:
             continue
+        event_trace = (event.payload or {}).get("_trace", {}) if isinstance(event.payload, Mapping) else {}
+        event_trace_token = bind_trace(start_span(event_trace.get("traceparent"), correlation_id=event_trace.get("correlation_id") or event.id))
         try:
             if event.kind == duty_reminders.KIND:
                 # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot
@@ -574,6 +578,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
             log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,
                                                          "state": event.state, "error_code": event.last_error})
+        finally:
+            reset_trace(event_trace_token)
         event.revision += 1
         departments.add(event.department_id)
         live.signal(db, event.department_id, scope="inbox", id=event.id)
@@ -1392,7 +1398,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             "department_id": job.department_id, "requested_by": job.requested_by, "lease_started": lease_started,
             "queued_at": job.created_at,
             "resume_state": job.resume_state, 'resume_checkpoint': job.resume_checkpoint,
-            "search_control": job.search_control, "progress": job.progress}
+            "search_control": job.search_control, "progress": job.progress, "read_metadata": job.read_metadata}
 
 
 def check_inputs_unchanged(db, workspace, stamp):
@@ -1766,7 +1772,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                     department_id=job.department_id, actor_id=job.requested_by,
                     action=event_action(command.kind, result), target_id=job.workspace_id,
                     reason=command.payload['reason'], detail={**subject_detail(db, command.kind, result), 'job_id': job.id,
-                        'input_changes': list(db.info.get('_input_changes', {}).values())}, correlation_id=job.id)))
+                        'input_changes': list(db.info.get('_input_changes', {}).values())}, correlation_id=current_trace().get("correlation_id") or job.id)))
         except Problem as rejected:
             if not record_merge_refusal:
                 raise
@@ -2421,7 +2427,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         claim['resume_days'] = settings.generation_resume_days
         result, error, error_detail = None, None, None
         started = time.monotonic()
+        trace_info = (claim.get("read_metadata") or {}).get("_trace", {}) if isinstance(claim.get("read_metadata"), Mapping) else {}
+        trace_token = bind_trace(start_span(trace_info.get("traceparent"), correlation_id=trace_info.get("correlation_id") or claim["id"]))
         _memory_probe('before_job', claim)
+        metrics.record_job(claim["kind"], "started")
         log.info("job_started", extra={"job_id": claim["id"], "kind": claim["kind"], "attempt": claim["attempt"],
                                        "lane": lane})
         stopped, finished = threading.Event(), threading.Event()
@@ -3044,6 +3053,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             final_error = finish_exception['error_code'] if finish_exception else error
             if '_generation_finish' in claim:
                 final_error = claim['_generation_finish'][2][0]['error_code']
+            metrics.record_job(claim["kind"], "failed" if final_error else "succeeded")
+            if claim["kind"] == "generation" and isinstance(result, Mapping):
+                metrics.record_solver(result.get("solver_status", "UNKNOWN"), max(0.0, computed - started))
             log.log(logging.WARNING if final_error else logging.INFO, "job_finished",
                     extra={"job_id": claim["id"], "kind": claim["kind"], "status": "failed" if final_error else "succeeded",
                            "error_code": final_error, "lane": lane, "duration_ms": round((completed - started) * 1000, 2),
@@ -3063,6 +3075,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             # All closures now see only the probe identity after durable finish.
             claim = probe_claim
             _release_job_memory(probe_claim)
+            reset_trace(trace_token)
     if interactive:
         return bool(claim)
     if claim_first or check_first:
@@ -3260,7 +3273,7 @@ def main():
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--push-only", action="store_true", help="Run inbox fan-out and leased push delivery without solver work")
     args = parser.parse_args()
-    configure_logging()
+    configure_logging(service="worker")
     from apps.api.services.score_check_isolation import protect_parent
     protect_parent()
     settings = Settings.from_env()

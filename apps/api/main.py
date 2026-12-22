@@ -54,6 +54,8 @@ from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
+from .tracing import start_span, trace_context, current_trace
+from . import metrics
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
@@ -203,6 +205,7 @@ def legacy_web_client(request, route):
 
 def create_app(settings: Settings | None = None, engine=None):
     settings = settings or Settings.from_env()
+    configure_logging(service="api")
     settings.check(require_proxy=True)
     engine = engine or make_engine(settings.database_url, settings=settings)
     schema_revision = supported_revision()
@@ -325,7 +328,12 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        correlation = secrets.token_hex(12)
+        correlation = request.headers.get("x-correlation-id", "")[:128]
+        if not re.fullmatch(r"[A-Za-z0-9._:-]+", correlation):
+            correlation = secrets.token_hex(12)
+        trace = start_span(request.headers.get("traceparent"), correlation_id=correlation)
+        trace_token = __import__("apps.api.tracing", fromlist=["bind_trace"]).bind_trace(trace)
+        request.state.traceparent = trace["traceparent"]
         request.state.correlation_id = correlation
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
@@ -346,7 +354,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
         path = next((route.path for route in app.routes if route.matches(request.scope)[0] == Match.FULL), "unmatched")
         safe_method = request.method in {"GET", "HEAD", "OPTIONS"}
-        log.info("http_request_started", extra={"method": request.method, "path": path, "correlation_id": correlation,
+        log.info("http_request_started", extra={"method": request.method, "path": path, "trace_id": trace["trace_id"], "correlation_id": correlation,
                  **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
                  "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
         client_aborted = False
@@ -377,7 +385,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 request.state.error_code = "CLIENT_ABORTED"
                 response = Response(status_code=499)
             except Exception:
-                log.exception("unhandled_error", extra={"correlation_id": correlation, "method": request.method, "path": path})
+                log.exception("unhandled_error", extra={"correlation_id": correlation, "trace_id": trace["trace_id"], "method": request.method, "path": path})
                 response = JSONResponse({"error": {"code": "INTERNAL_ERROR", "message": INTERNAL_ERROR_MESSAGE},
                                          "correlation_id": correlation}, status_code=500)
         if request.method == "POST" and request.url.path == "/auth/login" and not getattr(request.state, "password_login_audited", False):
@@ -404,7 +412,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
             response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
             response.headers["X-Server-Time"] = m.now().isoformat()
-        response.headers.update({"X-Correlation-ID": correlation, "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
+        response.headers.update({"X-Correlation-ID": correlation, "traceparent": trace["traceparent"], "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
                                  "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
                                  "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
                                  "X-Permitted-Cross-Domain-Policies": "none",
@@ -416,10 +424,11 @@ def create_app(settings: Settings | None = None, engine=None):
         # Ids and codes only: no query strings, headers, cookies or bodies.
         response_body = getattr(response, "body", None)
         response_bytes = len(response_body) if isinstance(response_body, (bytes, bytearray)) else None
-        fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status,
+        fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status, "trace_id": trace["trace_id"],
                   "duration_ms": round((time.monotonic() - started) * 1000, 2), "correlation_id": correlation,
                   "response_bytes": response_bytes if response_bytes is not None else int(response.headers.get("content-length", 0) or 0),
                   "db_time_ms": round(db_work.ms, 2)}
+        metrics.record_http(request.method, fields["route"], status, fields["duration_ms"] / 1000, db_work.ms / 1000)
         if refresh_correlation:
             fields["refresh_correlation_id"] = refresh_correlation
         fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
@@ -429,6 +438,7 @@ def create_app(settings: Settings | None = None, engine=None):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
         notification_service.NOTICE_KINDS.reset(kinds_token)
+        __import__("apps.api.tracing", fromlist=["reset_trace"]).reset_trace(trace_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
@@ -2922,7 +2932,12 @@ def create_app(settings: Settings | None = None, engine=None):
                              request.headers.get("idempotency-key"), command, request.state.correlation_id)
             return project_reply_seats(request, result)
 
-        result = await run_in_threadpool(handle)
+        try:
+            result = await run_in_threadpool(handle)
+            metrics.record_command(logged_command_kind(command.kind), "succeeded")
+        except Exception:
+            metrics.record_command(logged_command_kind(command.kind), "failed")
+            raise
         request.state.session_authenticated = True
         return await run_in_threadpool(JSONResponse, result)
 
@@ -4895,6 +4910,34 @@ def create_app(settings: Settings | None = None, engine=None):
             return service_operations.observe(db, actor, engine.dialect.name, settings.environment, offset, state, kind, q,
                                               collection_filter=collection_filter)
 
+    @app.get("/api/system/metrics")
+    def system_metrics(request: Request):
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "system.operations")
+            metrics.operational_fault_metrics(operational_faults(engine))
+            for status in ("queued", "running", "expired"):
+                metrics.REGISTRY.set_gauge("shiftez_worker_jobs", db.scalar(select(func.count()).select_from(m.Job).where(m.Job.department_id == actor.department_id, m.Job.status == status)) or 0, status=status)
+            metrics.REGISTRY.set_gauge("shiftez_outbox_due", db.scalar(select(func.count()).select_from(m.Outbox).where(m.Outbox.department_id == actor.department_id, m.Outbox.state.in_(("queued", "retry")), m.Outbox.next_attempt_at <= m.now())) or 0)
+            try:
+                metrics.REGISTRY.set_gauge("shiftez_workers_live", service_operations.worker_state(db, m.now()).get("workers_running", 0))
+            except Exception:
+                pass
+        if request.query_params.get("format") == "prometheus" or "text/plain" in request.headers.get("accept", ""):
+            return Response(metrics.prometheus(), media_type="text/plain; version=0.0.4")
+        return metrics.snapshot_json()
+
+    @app.get("/metrics")
+    def prometheus_metrics(request: Request):
+        token = settings.rota_metrics_token
+        if not token:
+            return Response(status_code=404)
+        supplied = request.headers.get("authorization", "")
+        if not supplied.startswith("Bearer ") or not secrets.compare_digest(supplied[7:], token):
+            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        metrics.operational_fault_metrics(operational_faults(engine))
+        return Response(metrics.prometheus(), media_type="text/plain; version=0.0.4")
+
     @app.get("/api/system/monitor-integration", response_model=s.MonitorIntegrationStatus)
     def monitor_integration(request: Request):
         with transaction(engine) as db:
@@ -5122,7 +5165,7 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database.write_intent = True
         require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
                 'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
-        fields = {"correlation_id": request.state.correlation_id, "command_kind": logged_command_kind(command.kind)}
+        fields = {"correlation_id": request.state.correlation_id, "trace_id": current_trace().get("trace_id"), "command_kind": logged_command_kind(command.kind)}
         queued = time.monotonic()
         log.info("command_dispatch_queued", extra=fields)
 
@@ -5444,5 +5487,5 @@ if __name__ == "__main__":
     contract_app = create_app(Settings(environment="test", database_url="sqlite:///:memory:"))
     print(json.dumps([tool.declaration() for tool in tool_routes(contract_app.routes).values()]))
 else:
-    configure_logging()
+    configure_logging(service="api")
     app = create_app()

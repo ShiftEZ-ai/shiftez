@@ -13,7 +13,8 @@ import {kindLabel} from './config_kinds.js';
 import {pushStatus,pushInstallationPage,forgetPushStatus,deviceState,deviceNotes,onInstallChange,turnOn,turnOff,turnedOn,sendTest,removeDevice,isThisInstallation,thisDevice,install,installWay,
   tabAlertsWanted,toggleTabAlerts,ios,android,standalone,type PushStatus,type Installation,type DeviceState,type Detail,type Switch,
   type Channels,type Prefs,type PrefEvent} from './pwa.js';
-import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import {DUTY_REMINDER_EVENT_ID,DUTY_REMINDER_LIMITS,type DutyReminderRange} from './generated.js';
+import {field,inlineCheck,segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 
 export const DETAILS:{value:Detail;label:string}[]=[{value:'generic',label:'Generic'},{value:'event',label:'Event'},{value:'event_date',label:'Event and date'}];
 /** How a person hears of one event: alert and/or email. Email choices exist only where the department has email
@@ -177,7 +178,7 @@ export function notificationsPanel(departmentId:string){
       const {s,state}=result;
       device.replaceChildren(el('h3',{id:'np-device'},'This device'),
         ...deviceNotes().map(issue=>note(issue,'error')),thisDeviceRow(s,state,()=>void draw(true)));
-      if(s?.enabled&&s.preferences)drawPrefs(prefs,s.preferences,departmentId,()=>void draw(true));else prefs.replaceChildren();
+      if(s?.preferences)drawPrefs(prefs,s.preferences,departmentId,()=>void draw(true),s.enabled);else prefs.replaceChildren();
       list.replaceChildren();
       if(s){
         view=firstPage(s);
@@ -250,20 +251,48 @@ function otherRow(i:Installation,redraw:()=>void){
     armed(button('Remove',async()=>{await removeDevice(i);notify(`${i.label||'Device'} removed. It gets no more alerts.`);redraw();},'ghost small'),'Remove?'));
 }
 
-function drawPrefs(host:HTMLElement,p:Prefs,departmentId:string,reread:()=>void){
+export function dutyReminderControls(range:DutyReminderRange,current:number|null,save:(minutes:number|null)=>Promise<void>){
+  const {minimum,maximum}=range;
+  const minutes=field('Minutes before my duty','number',current??'',{min:minimum,max:maximum,step:1,inputmode:'numeric',
+    placeholder:'Off','aria-describedby':'np-lead-help'});
+  const paused=current!==null&&(current<minimum||current>maximum);
+  const hint=minimum===maximum?`Enter ${minimum}.`:`Choose ${minimum} to ${maximum} minutes.`;
+  const valid=()=>Number.isInteger(Number(minutes.input.value))&&Number(minutes.input.value)>=minimum&&Number(minutes.input.value)<=maximum;
+  let submitted=false;
+  const check=inlineCheck(minutes,()=>(submitted||minutes.input.value)&&!valid()?hint:'');
+  const set=button(current===null?'Set reminder':'Save reminder',()=>{
+    if(!valid()){submitted=true;check();minutes.input.focus();return;}
+    return save(Number(minutes.input.value));
+  },'secondary small');
+  return el('li',{},el('div',{class:'np-t'},minutes.wrap,
+    el('small',{id:'np-lead-help'},paused?'Reminder paused until your time is within the department range.':`One reminder per published duty. ${hint}`),
+    el('div',{class:'actions'},set,current===null?null:button('Turn off reminder',()=>save(null),'ghost small'))));
+}
+
+function drawPrefs(host:HTMLElement,p:Prefs,departmentId:string,reread:()=>void,enabled:boolean){
   const email=p.email_configured,cap=level(p.detail_cap),shown=p.detail&&level(p.detail)<=cap?p.detail:DETAILS[cap].value;
   // Each change is a new version of this person's choices; Undo restores the version before it.
-  const save=async(change:{event_channels?:Record<string,Channels>;detail?:Detail|null},said:string)=>{
-    let reply:{revision:number;previous_version_id:string|null};const before={event_channels:p.event_channels,detail:p.detail};
-    try{reply=await command('notification.preferences.update',{department_id:departmentId,event_overrides:change.event_channels||p.event_channels,
-      detail:change.detail===undefined?p.detail:change.detail,reason:'Changed in My notifications'},undefined,p.revision);
+  const save=async(change:{duty_reminder_minutes?:number|null;event_channels?:Record<string,Channels>;detail?:Detail|null},said:string)=>{
+    let reply:{revision:number;previous_version_id:string|null};
+    const before={event_channels:p.event_channels,detail:p.detail,duty_reminder_minutes:p.duty_reminder_minutes??p.paused_duty_reminder_minutes};
+    // A reminder time alone sends only itself: the server keeps every other choice, even one email can no longer send.
+    const timingOnly=change.duty_reminder_minutes!==undefined&&!change.event_channels&&change.detail===undefined;
+    try{reply=await command('notification.preferences.update',timingOnly
+      ?{department_id:departmentId,duty_reminder_minutes:change.duty_reminder_minutes,reason:'Changed in My notifications'}
+      :{department_id:departmentId,event_overrides:change.event_channels||p.event_channels,
+        detail:change.detail===undefined?p.detail:change.detail,reason:'Changed in My notifications'},undefined,p.revision);
       // The reread redraws this panel a moment later: a second change made before it lands saves on this new version.
-      p.revision=reply.revision;if(change.event_channels)p.event_channels=change.event_channels;if(change.detail!==undefined)p.detail=change.detail;}
+      p.revision=reply.revision;if(change.event_channels)p.event_channels=change.event_channels;if(change.detail!==undefined)p.detail=change.detail;
+      if(change.duty_reminder_minutes!==undefined){p.duty_reminder_minutes=change.duty_reminder_minutes;p.paused_duty_reminder_minutes=null;}}
     finally{forgetPushStatus();reread();}
-    notify(said,'success',{label:'Undo',run:async()=>{
-      await (reply.previous_version_id?command('notification.preferences.undo',{department_id:departmentId,version_id:reply.previous_version_id,reason:'Undo in My notifications'},undefined,reply.revision)
-        :command('notification.preferences.update',{department_id:departmentId,event_overrides:before.event_channels,detail:before.detail,reason:'Undo in My notifications'},undefined,reply.revision));
-      forgetPushStatus();reread();notify('Undone.');}});
+    // Version Undo restores channels and detail but never the reminder; a reminder time goes back by its own command.
+    // Turning reminders off offers no Undo: only an intentional choice opts in again.
+    const undo=timingOnly
+      ?(change.duty_reminder_minutes===null?null:()=>command('notification.preferences.update',{department_id:departmentId,
+        duty_reminder_minutes:before.duty_reminder_minutes??null,reason:'Undo in My notifications'},undefined,reply.revision))
+      :()=>reply.previous_version_id?command('notification.preferences.undo',{department_id:departmentId,version_id:reply.previous_version_id,reason:'Undo in My notifications'},undefined,reply.revision)
+        :command('notification.preferences.update',{department_id:departmentId,event_overrides:before.event_channels,detail:before.detail,reason:'Undo in My notifications'},undefined,reply.revision);
+    notify(said,'success',undo?{label:'Undo',run:async()=>{await undo();forgetPushStatus();reread();notify('Undone.');}}:undefined);
   };
   const fail=(e:unknown)=>notify((e as Error).message,'error',undefined,e);
   const row=(ev:PrefEvent)=>{
@@ -276,12 +305,21 @@ function drawPrefs(host:HTMLElement,p:Prefs,departmentId:string,reread:()=>void)
     pick.addEventListener('change',()=>{const c=CHOICES.find(x=>x.value===pick.value)!;
       void save({event_channels:{...p.event_channels,[ev.id]:{...p.event_channels[ev.id],push:c.push,...(email?{email:c.email}:{})}}},`${ev.label}: ${c.label}.`).catch(fail);});
     return el('li',{},text,pick);};
+  const reminder=p.events.find(ev=>ev.id===DUTY_REMINDER_EVENT_ID);
+  const events=p.events.filter(ev=>ev!==reminder);
+  const timing=reminder&&p.duty_reminder_range?el('section',{'aria-labelledby':'np-reminder'},
+    el('h3',{id:'np-reminder'},'Duty reminder'),
+    el('ul',{class:'np-list'},dutyReminderControls(p.duty_reminder_range,p.duty_reminder_minutes??p.paused_duty_reminder_minutes??null,
+      minutes=>save({duty_reminder_minutes:minutes},minutes===null?'Duty reminders off.':`Reminder set for ${minutes} min before each duty.`)),
+      // Email reaches people without alerts on this device, so its choice shows whenever either channel can send.
+      (enabled||email)&&p.duty_reminder_minutes?row(reminder):null)):null;
+  if(!enabled){host.replaceChildren(...(timing?[timing]:[]));return;}
   // My duties: events that reach staff; Needs my decision: the rest (they ask someone to act).
-  const groups:[string,PrefEvent[]][]=[['My duties',p.events.filter(e=>e.roles.includes(roleForCapability(CAPABILITY.STAFF)))],['Needs my decision',p.events.filter(e=>!e.roles.includes(roleForCapability(CAPABILITY.STAFF)))]];
+  const groups:[string,PrefEvent[]][]=[['My duties',events.filter(e=>e.roles.includes(roleForCapability(CAPABILITY.STAFF)))],['Needs my decision',events.filter(e=>!e.roles.includes(roleForCapability(CAPABILITY.STAFF)))]];
   // Each choice saves at once, so arrows only move (manual): Space or a click chooses.
   const levels=segmented('On the lock screen',DETAILS.map((d,i)=>[d.value,d.label,i>cap?{disabled:true,tip:'More than your department allows'}:{}]),shown,
     v=>{void save({detail:v},`On the lock screen: ${DETAILS.find(d=>d.value===v)!.label}.`).catch(fail);},{labelledBy:'np-lock',activation:'manual'});
-  host.replaceChildren(...groups.filter(([,list])=>list.length).map(([label,list],n)=>el('section',{'aria-labelledby':`np-g${n}`},
+  host.replaceChildren(...(timing?[timing]:[]),...groups.filter(([,list])=>list.length).map(([label,list],n)=>el('section',{'aria-labelledby':`np-g${n}`},
       el('div',{class:'np-head'},el('h3',{id:`np-g${n}`},label),n===0?help(email?'Alert: on this device’s lock screen and in its notification list. Email: to your work address. The inbox keeps everything.'
         :'Alert: on this device’s lock screen and in its notification list. The inbox keeps everything.'):null),
       el('ul',{class:'np-list'},...list.map(row)))),
@@ -334,6 +372,17 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
     const readyWord=()=>draft.push_enabled?'Ready':'Ready to turn on';
     const ready=missing?badge(`Not ready · ${missing}`,'warn','',{icon:'alert'}):badge(readyWord(),'ok');
     const head=el('section',{class:'panel dn-switch'},el('label',{id:'dn-switch',class:'dn-switch-label'},'Alerts on phones and computers'),onOff,el('span',{class:'grow'}),ready);
+    const bounds=pol.duty_reminder_range;
+    const rangeField=(label:string,value:number)=>field(label,'number',value,{
+      min:DUTY_REMINDER_LIMITS.minimum,max:DUTY_REMINDER_LIMITS.maximum,step:1,required:true});
+    const low=bounds&&rangeField('Minimum minutes before duty',bounds.minimum);
+    const high=bounds&&rangeField('Maximum minutes before duty',bounds.maximum);
+    const range=()=>low&&high?{minimum:Number(low.input.value),maximum:Number(high.input.value)}:undefined;
+    if(low&&high){
+      const check=inlineCheck(high,()=>Number(low.input.value)>Number(high.input.value)?'Enter at least the minimum minutes.':'');
+      low.input.addEventListener('input',()=>{check();changed();});
+      high.input.addEventListener('input',changed);
+    }
     const rows=ids.map(id=>{
       const ev=pol.events[id],d=draft.events[id];
       // D28: a required event's alert cannot be turned off; it may still be urgent.
@@ -355,16 +404,20 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
       for(const id of ids){const label=pol.events[id].label,d=draft.events[id];
         if(d.alert!==alertOf(id))out.push([`${label} · Alert`,alertWord(alertOf(id)),alertWord(d.alert)]);
         if(d.email!==(pol.events[id].email==='on'))out.push([`${label} · Email`,word(!d.email),word(d.email)]);}
+      const next=range();
+      if(bounds&&next&&(bounds.minimum!==next.minimum||bounds.maximum!==next.maximum))
+        out.push(['Duty reminder (minutes)',`${bounds.minimum}–${bounds.maximum}`,`${next.minimum}–${next.maximum}`]);
       if(draft.detail!==pol.lock_screen_detail)out.push(['On the lock screen',DETAILS[level(pol.lock_screen_detail)].label,DETAILS[level(draft.detail)].label]);
       return out;}
     function review(){
+      if(low&&high&&(!low.input.reportValidity()||!high.input.reportValidity()))return;
       const list=el('ul',{class:'dn-diff'},...changes().map(([what,was,now])=>el('li',{},`${what}: `,el('del',{},was),' → ',el('ins',{},now))));
       const defaults=Object.fromEntries(ids.map(id=>{const d=draft.events[id];
         return [id,{...pol.event_defaults[id],push:d.alert==='off'?'off':'on',email:email?(d.email?'on':'off'):(pol.event_defaults[id]?.email||'inherit'),
           urgency:d.alert==='urgent'?'high':'normal'}];}));
       confirmAction('Save notifications','Applies to the next alert sent.',async reason=>{
         try{await command('notification.policy.update',{department_id:departmentId,push_enabled:draft.push_enabled,lock_screen_detail:draft.detail,
-          event_defaults:defaults,...(pol.retry?{retry:pol.retry}:{}),...(pol.delivery?{delivery:pol.delivery}:{}),reason},undefined,revision);}
+          duty_reminder_range:range(),event_defaults:defaults,...(pol.retry?{retry:pol.retry}:{}),...(pol.delivery?{delivery:pol.delivery}:{}),reason},undefined,revision);}
         catch(e){if(stale.refused(e))return;throw e;}
         notify('Notifications saved.');s=(await pushStatus(true))||st;draw(s);},'Save',list);}  // said first: its message carries the Undo
     // SW3-D-07: the shared history, with Restore (the server's undo to any version, saved as a new one).
@@ -381,6 +434,9 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
     const keepFoot=!foot.parentElement||foot.parentElement===target;
     target.replaceChildren(sectionHead(kindLabel('notifications'),'',history,undo),
       revision>1?el('p',{class:'dn-ver'},`Version ${revision}`):'',conflict,head,
+      low&&high?el('section',{class:'panel dn-panel'},el('h3',{},'Duty reminder times'),
+        el('p',{class:'muted'},'Staff choose one reminder for their own published duties. Times outside this range are paused.'),
+        el('div',{class:'form-grid'},low.wrap,high.wrap)):'',
       el('section',{class:'panel dn-panel'},el('div',{class:'np-head'},el('h3',{},'Events'),help('Who hears it follows who an event involves and who may act on it; this page can narrow it, never widen it. Urgent sends at once with a short lifetime; it does not break through Focus or Do Not Disturb.')),
         table(['Event','Who hears it','Alert',...(email?['Email']:[])],rows,'No events.')),
       el('section',{class:'panel dn-panel'},el('div',{class:'np-head'},el('h3',{id:'dn-lock'},'On the lock screen'),help('The most an alert may show before the device is unlocked. People may choose less. No level shows a colleague’s name, a clinic note, a reason or patient data.')),cards),

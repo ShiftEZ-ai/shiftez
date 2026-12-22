@@ -16,7 +16,7 @@ from .db import DatabaseWriteTimeout, retry_write, transaction
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
-from .serialization import bulk_result_rows, compact_reply, json_value, record, without_round_evidence
+from .serialization import bulk_result_rows, compact_reply, json_value, without_round_evidence
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, staff_import
@@ -594,9 +594,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         event = scoped(db, m.Outbox, command.target_id, actor)
         expected(event, command.expected_revision)
         require(event.state == "failed", "OUTBOX_STATE", "Only a failed event can be retried", 409)
-        from .services.published_cover_alerts import UNCONFIRMED
-        require(event.last_error != UNCONFIRMED, 'OUTBOX_STATE',
-                'The provider may have accepted this cover alert. Retrying could send it twice', 409)
+        from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
+        require(event.last_error not in TIMED_DUTY_UNCONFIRMED.values(), 'OUTBOX_STATE',
+                'The provider may have accepted this alert. Retrying could send it twice', 409)
         if event.kind == 'email' and event.last_error == 'GRAPH_THROTTLED':
             from packages.domain.time import aware
             require(aware(event.next_attempt_at) <= m.now(), 'EMAIL_THROTTLED',
@@ -608,7 +608,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
                 delivery.state, delivery.error_code = 'queued', None
                 delivery.revision += 1
         event.revision += 1
-        return {"event": record(event, exclude=("payload",))}
+        # The reply and its stored receipt use the operations list's metadata-only projection: no payload or raw key.
+        from .services.operations import outbox_diagnostic
+        return {"event": outbox_diagnostic(event)}
     require(False, "UNKNOWN_COMMAND", "The requested command is not supported")
 
 
@@ -865,6 +867,11 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
     """Return safe receipt outcomes while retaining the original stored evidence."""
     if kind != 'generation.apply':
         result = without_round_evidence(result)
+    if kind in {'notification.policy.update', 'notification.policy.undo',
+                'notification.preferences.update', 'notification.preferences.undo'}:
+        # Repeats and command status replay a receipt an activated release stored in the previous format.
+        from .services.pwa import receipt_reply
+        result = receipt_reply(result)
     if kind == 'department.create' and settings is not None:
         from .services.departments import require_test_administrator, require_test_deployment
         require_test_deployment(settings)

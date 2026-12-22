@@ -1,0 +1,282 @@
+"""Record how long tests take and which repository files they use, and merge those records between main runs.
+
+As a pytest plugin (-p scripts.ci_test_history) this appends JSON lines to CI_HISTORY_DIR. Each process writes its own
+file straight away, because the browser tests' API server is a forked process that is stopped without cleanup.
+"""
+import argparse
+from collections import defaultdict
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+SEED = ROOT / "scripts/ci_test_durations.json"
+PREFIX = str(ROOT) + os.sep
+SOURCES = ("apps/", "packages/", "scripts/", "migrations/", "tests/", "infra/", "requirements/")
+WEB_BUILD = "apps/web/dist/"
+
+
+def empty():
+    return {"files": {}, "sources": {}}
+
+
+def seconds(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
+
+
+def clean(record):
+    """A file record with only well-formed fields, or None. Planning trusts every field it reads."""
+    if not isinstance(record, dict) or not seconds(record.get("seconds")):
+        return None
+    kept = {"seconds": record["seconds"]}
+    if seconds(record.get("unit")):
+        kept["unit"] = record["unit"]
+    kept.update((key, record[key]) for key in ("postgres", "web") if isinstance(record.get(key), bool))
+    if isinstance(record.get("signature"), str):
+        kept["signature"] = record["signature"]
+    for key, valid in (("items", seconds), ("cases", lambda count: seconds(count) and isinstance(count, int))):
+        if isinstance(record.get(key), dict):
+            kept[key] = {name: value for name, value in record[key].items() if isinstance(name, str) and valid(value)}
+    return kept
+
+
+def load(*paths):
+    """Later files replace earlier records. A missing or damaged cache, or damaged entries, only mean less history."""
+    history = empty()
+    for path in paths:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            files, sources = dict(data["files"]), dict(data.get("sources", {}))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"No usable test history in {path}: {type(error).__name__}", file=sys.stderr)
+            continue
+        records = {name: record for name, record in ((name, clean(record)) for name, record in files.items())
+                   if isinstance(name, str) and record is not None}
+        if len(records) < len(files):
+            print(f"Ignored {len(files) - len(records)} damaged test records in {path}", file=sys.stderr)
+        history["files"].update(records)
+        sources = {name: [test for test in tests if isinstance(test, str)] for name, tests in sources.items()
+                   if isinstance(name, str) and isinstance(tests, list)}
+        history["sources"] = sources or history["sources"]
+    return history
+
+
+class Recorder:
+    """Records for one process. Recording is a best effort: any failure turns it off with one warning, never a test
+    failure. Its hooks use only attributes, because they can still fire while the interpreter exits."""
+
+    def __init__(self, directory):
+        self.test, self.seen, self.output, self.pid = None, set(), None, None
+        self.tool, self.monitoring, self.disable_event, self.active, self.warned = None, None, None, False, False
+        self.open, self.write_bytes, self.getpid, self.dumps = os.open, os.write, os.getpid, json.dumps
+        self.fspath, self.absolute, self.path_types = os.fspath, os.path.abspath, (str, os.PathLike)
+        self.prefix, self.sources, self.separator, self.stderr = PREFIX, SOURCES, os.sep, sys.stderr
+        self.flags, self.shard = os.O_WRONLY | os.O_CREAT | os.O_APPEND, os.environ.get("CI_SHARD", "local")
+        try:
+            self.directory = Path(directory)
+            self.directory.mkdir(parents=True, exist_ok=True)
+            self.active = True
+        except Exception as error:
+            self.fail(error)
+
+    def fail(self, error):
+        self.active, self.test = False, None
+        try:
+            if self.tool is not None:
+                self.monitoring.set_events(self.tool, 0)
+        except Exception:
+            pass
+        if not self.warned:
+            self.warned = True
+            try:
+                print(f"Test history recording is off: {type(error).__name__}: {error}", file=self.stderr, flush=True)
+            except Exception:
+                pass
+
+    def write(self, *row):
+        if not self.active:
+            return
+        try:
+            pid = self.getpid()
+            if self.pid != pid:
+                self.output = self.open(str(self.directory / f"{self.shard}-{pid}.jsonl"), self.flags, 0o644)
+                self.pid = pid
+            self.write_bytes(self.output, (self.dumps(row) + "\n").encode())
+        except Exception as error:
+            self.fail(error)
+
+    def use(self, path):
+        if self.test is None or not path.startswith(self.prefix):
+            return
+        name = path[len(self.prefix):].replace(self.separator, "/")
+        if name.startswith(self.sources) and name != self.test and name not in self.seen:
+            self.seen.add(name)
+            self.write("use", self.test, name)
+
+    def called(self, code, _offset):
+        try:
+            if self.active and code.co_flags & 0x1:  # Function code; module and class bodies run once, at first import.
+                self.use(code.co_filename)
+        except Exception as error:
+            self.fail(error)
+        return self.disable_event  # Once per function and test file keeps this almost free.
+
+    def audited(self, event, arguments):
+        if event != "open" or self.test is None:
+            return
+        try:
+            if isinstance(arguments[0], self.path_types):
+                path = self.fspath(arguments[0])
+                # Importing opens Python sources too; calls into them are recorded above instead.
+                if isinstance(path, str) and not path.endswith((".py", ".pyc")):
+                    self.use(self.absolute(path))
+        except Exception as error:
+            self.fail(error)
+
+    def start(self):
+        """Watch function calls and file opens."""
+        if not self.active:
+            return
+        try:
+            monitoring = self.monitoring = sys.monitoring
+            self.disable_event = monitoring.DISABLE
+            tool = next((tool for tool in (3, 4) if monitoring.get_tool(tool) is None), None)
+            if tool is None:
+                raise RuntimeError("sys.monitoring tools 3 and 4 are both in use")
+            monitoring.use_tool_id(tool, "ci-test-history")
+            self.tool = tool
+            monitoring.register_callback(tool, monitoring.events.PY_START, self.called)
+            monitoring.set_events(tool, monitoring.events.PY_START)
+            sys.addaudithook(self.audited)  # Audit hooks cannot be removed; stop() leaves this one idle.
+        except Exception as error:
+            self.fail(error)
+
+    def stop(self):
+        self.test = None
+        try:
+            if self.tool is not None:
+                self.monitoring.set_events(self.tool, 0)
+                self.monitoring.free_tool_id(self.tool)
+                self.tool = None
+        except Exception:
+            pass
+
+    def enter(self, test):
+        if not self.active or test == self.test:
+            return
+        try:
+            self.test, self.seen = test, set()
+            if self.tool is not None:
+                self.monitoring.restart_events()
+        except Exception as error:
+            self.fail(error)
+
+
+recorder = None
+
+
+def pytest_configure(config):
+    global recorder
+    if os.environ.get("CI_HISTORY_DIR"):
+        recorder = Recorder(os.environ["CI_HISTORY_DIR"])
+        try:
+            if hasattr(config, "workerinput") or not getattr(config.option, "numprocesses", None):
+                recorder.start()
+        except Exception as error:
+            recorder.fail(error)
+
+
+def pytest_unconfigure(config):
+    if recorder:
+        recorder.stop()
+
+
+def pytest_runtest_logstart(nodeid):
+    # The xdist controller also reports starts, but only processes that run tests record what they use.
+    if recorder:
+        recorder.enter(nodeid.partition("::")[0])
+
+
+def pytest_runtest_logreport(report):
+    # An xdist worker forwards its reports to the controller, which would otherwise count them twice.
+    if not recorder or not recorder.active or "PYTEST_XDIST_WORKER" in os.environ:
+        return
+    try:
+        path, _, name = report.nodeid.partition("::")
+        layer = "unit" if "unit" in report.keywords else "postgres" if "postgres" in report.keywords else ""
+        recorder.write("time", path, re.split(r"\[|::", name)[0], round(report.duration, 4), layer, report.failed,
+                       report.when == "setup")
+    except Exception as error:
+        recorder.fail(error)
+
+
+def web_source(name):
+    """The repository file behind a built web asset, so a web change selects the browser tests that load it."""
+    asset = re.sub(r"^assets/[0-9a-f]{64}/", "", name.removeprefix(WEB_BUILD)).removesuffix(".gz")
+    for candidate in (f"apps/web/src/{asset.removesuffix('.js')}.ts", f"apps/web/public/assets/{asset}",
+                      f"apps/web/public/{asset}"):
+        if (ROOT / candidate).is_file():
+            return candidate
+    return None
+
+
+def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_file()):
+    """Fold a run's records into the history. Tests that did not run keep their earlier records."""
+    times, layers, uses = defaultdict(lambda: defaultdict(float)), defaultdict(lambda: defaultdict(float)), defaultdict(set)
+    failed, cases = set(), defaultdict(lambda: defaultdict(int))
+    for record in sorted(Path(directory).rglob("*.jsonl")):
+        for line in record.read_text(encoding="utf-8").splitlines():
+            try:
+                kind, path, *rest = json.loads(line)
+            except ValueError:
+                continue  # A killed server process can leave half a line.
+            if kind == "use":
+                uses[path].add(rest[0])
+            else:
+                name, seconds, layer, failure, started = rest
+                cases[path][name] += started
+                times[path][name] += seconds
+                layers[path][layer] += seconds
+                if failure:
+                    failed.add(path)
+    files = {path: record for path, record in history["files"].items() if exists(path)}
+    for path in sorted(set(times)):
+        if not exists(path):
+            continue
+        current, record = signature(path), files.get(path, {})
+        # An edited file may have lost tests; an unchanged one may be missing a shard that never reported.
+        items = dict(record.get("items", {})) if record.get("signature") == current else {}
+        items.update((name, round(value, 2)) for name, value in times[path].items())
+        files[path] = {
+            "seconds": round(sum(items.values()), 2), "unit": round(layers[path]["unit"], 2), "items": items,
+            "cases": {name: count for name, count in cases[path].items() if count > 1},
+            "signature": current, "postgres": "postgres" in layers[path],
+            # A failure may mean the web build was missing, so the next run provides it.
+            "web": path in failed or any(name.startswith(WEB_BUILD) for name in uses[path]),
+        }
+    sources = defaultdict(set)
+    for source, tests in history["sources"].items():
+        sources[source].update(test for test in tests if test not in times and exists(test))
+    for path in times:
+        for name in uses[path]:
+            source = web_source(name) if name.startswith(WEB_BUILD) else name
+            if source and exists(path):
+                sources[source].add(path)
+    return {"files": files, "sources": {source: sorted(tests) for source, tests in sorted(sources.items()) if tests}}
+
+
+if __name__ == "__main__":
+    from scripts.ci_select_tests import Repository
+
+    parser = argparse.ArgumentParser(description="Merge the records of a main run into the cached history.")
+    parser.add_argument("--records", type=Path, required=True)
+    parser.add_argument("--history", type=Path, required=True)
+    options = parser.parse_args()
+    merged = merge(load(SEED, options.history), options.records, Repository().signature)
+    options.history.parent.mkdir(parents=True, exist_ok=True)
+    options.history.write_text(json.dumps(merged, separators=(",", ":"), sort_keys=True), encoding="utf-8")
+    print(f"Recorded {len(merged['files'])} test files and {len(merged['sources'])} source files")

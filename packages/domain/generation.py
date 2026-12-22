@@ -1806,6 +1806,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     # Every rule as the checks read it: a catalogue rule's lines are the kinds they write.
     raw_policies = list(data['policies'])
     data['policies'] = active_rules(raw_policies, context=data)
+    data['_catalogue_v2_materialized'] = True
     data['_overtime_originals'] = {p['id']: p for p in raw_policies}
     leadership.prepare(data)
     rule_kinds = {p['definition']['rule']['kind'] for p in data['policies']}

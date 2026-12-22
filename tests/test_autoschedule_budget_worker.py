@@ -13,7 +13,8 @@ from ortools.sat.python import cp_model
 from sqlalchemy import event, select
 
 from apps.api import models as m
-from apps.api.db import DatabaseWriteTimeout, make_engine, retry_write, transaction
+from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseReplyLost, DatabaseWriteTimeout, make_engine, retry_write,
+                         transaction)
 from apps.api.main import create_app
 from apps.worker import main as worker
 from packages.domain import cp_sat, solver_control
@@ -662,6 +663,52 @@ def test_search_close_with_expired_lease_leaves_added_time_for_recovery(h, monke
         row = db.get(m.Job, job_id)
         assert row.status == 'succeeded' and row.attempts == 2
         assert row.search_control['minutes'] == 6 and row.search_control['spent_seconds'] == 360
+
+
+@pytest.mark.parametrize('phase', ['checkpoint', 'search_close'])
+def test_an_unconfirmed_checkpoint_or_search_close_is_never_written_again(h, monkeypatch, phase):
+    job_id = unscoped_generation_job(h)
+    engine = h.app.state.engine
+    name = {'checkpoint': 'checkpoint_job', 'search_close': 'close_generation_search'}[phase]
+    write, do_commit = getattr(worker, name), engine.dialect.do_commit
+    writes, finishes, seen, armed = [], [], [], threading.local()
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
+
+    def lose_first_reply(db, *args, **kwargs):
+        writes.append(True)
+        armed.lost = len(writes) == 1  # this write's COMMIT is the one whose reply is lost
+        return write(db, *args, **kwargs)
+
+    def commit_then_lose_the_reply(dbapi_connection):
+        do_commit(dbapi_connection)  # the database applied the write
+        if getattr(armed, 'lost', False):
+            armed.lost = False
+            raise DatabaseReplyLost()
+
+    def solve(snapshot, *, checkpoint, close_search, cancelled, **kwargs):
+        state = {'key': 'lost-reply', 'hint': [1], 'has_solution': True, 'search_elapsed_seconds': 1}
+        if phase == 'checkpoint':
+            checkpoint(state)
+        else:
+            try:
+                close_search(300, 300)
+            except DatabaseCommitUnconfirmed:
+                seen.append('unconfirmed')
+        seen.append(cancelled())
+        checkpoint({**state, 'search_elapsed_seconds': 2})  # a later write of this attempt never runs either
+        return {'status': 'needs_more_time', 'additions': [], 'removals': []}
+
+    monkeypatch.setattr(worker, name, lose_first_reply)
+    monkeypatch.setattr(worker, 'finish_job', lambda *args, **kwargs: finishes.append(True))
+    monkeypatch.setattr(engine.dialect, 'do_commit', commit_then_lose_the_reply)
+    monkeypatch.setattr(cp_sat, 'generate', solve)
+    assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'))
+    # The attempt stops: no checkpoint, heartbeat, search close, staged result or finish replays the unknown one.
+    assert seen == (['unconfirmed', True] if phase == 'search_close' else [True])
+    assert writes == [True] and finishes == []
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running' and row.result is None and row.error_code is None
 
 
 @pytest.mark.postgres

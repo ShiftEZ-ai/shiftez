@@ -104,7 +104,7 @@ def read_selection(db, actor, command, *, full_check):
                 for addition, removal in promotions.values()),
             'INCOMPLETE_REPLACEMENT', 'Select both parts of the team lead change', 422)
     before = workspace_content(db, workspace)
-    current = domain_snapshot(db, workspace, own_shifts=before['shifts'])
+    current = domain_snapshot(db, workspace, own_shifts=before['shifts'], complete_own_shifts=True)
     captured = deepcopy(current)
     stamp = preparation_stamp(db, workspace)
     frozen = job.input_snapshot

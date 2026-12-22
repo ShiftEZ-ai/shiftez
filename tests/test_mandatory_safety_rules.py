@@ -1,9 +1,10 @@
 """Enforcement and authoring of mandatory safety rules."""
 from datetime import timedelta
+import json
 
 import pytest
 
-from packages.contracts.schemas import PolicyDefinition
+from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS, SAFETY_KEEP_BOTH, SAFETY_STRICTNESS, PolicyDefinition
 from packages.domain.cp_sat import generate
 from packages.domain.generation import generate as greedy_generate
 from packages.domain.rule_groups import is_cap
@@ -358,3 +359,148 @@ def test_advisory_block_quota_cap_does_not_block(h, monkeypatch):
     data['people'] = {person: data['people'][person]}
     assert generate(data, 5, feasibility_only=True)['status'] == 'candidate_feasible'
     assert h.publish(workspace)['publication_id']
+
+
+# Issue 195: a per-item draft configuration reset or keep never relaxes an always-mandatory safety kind.
+def _rewrite_safety_rule(h, policy_id, change):
+    from apps.api import models as m
+    from apps.api.db import transaction
+
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Policy, policy_id)
+        definition = change(json.loads(json.dumps(row.definition)))
+        if definition['rule']['kind'] != 'catalogue':
+            definition = PolicyDefinition.model_validate(definition).model_dump(mode='json')
+        row.definition = definition
+        row.revision += 1
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+
+def _safety_change(kind, person, *, looser):
+    """One department change per kind: a looser or a stricter value for the same obligation."""
+    def change(definition):
+        rule = definition['rule']
+        if rule['kind'] == 'catalogue':
+            for line in rule['lines']:
+                numbers = line['numbers']
+                if 'max' in numbers:  # team leads: a higher cap is looser
+                    numbers['max']['value'] = 2 if looser else 1
+                else:  # handover overlap: fewer minutes together is looser
+                    numbers['min']['value'] = 10 if looser else 30
+        elif kind in SAFETY_STRICTNESS:
+            for field, direction in SAFETY_STRICTNESS[kind].items():
+                if field in rule:
+                    stricter = 1 if direction == 'max' else -1
+                    rule[field] += -stricter if looser else 2 * stricter
+        else:
+            definition['scope'] = {'person_ids': [person]} if looser else {}
+        return definition
+    return change
+
+
+def _effective_rows(h, draft, policy_id):
+    snapshot = h.snapshot(draft)
+    return [row for row in snapshot['policies'] if policy_id in (row['id'], row.get('_source_policy_id'))]
+
+
+def _live_rows(h, policy_id):
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from apps.api.snapshots import snapshot_inputs
+
+    with transaction(h.app.state.engine) as db:
+        current = snapshot_inputs(db, db.get(m.Organisation, h.seed['organisation_id']))
+        return [row for row in current['policies'] if row['id'] == policy_id]
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('kind', sorted(ALWAYS_MANDATORY_KINDS))
+def test_draft_item_reset_and_keep_never_weaken_a_safety_kind(h, kind):
+    from datetime import date
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from packages.domain.rule_lines import mandatory_safety_copies
+    from tests.test_rule_safety_audit import safety_policy
+
+    person = h.seed['people'][0]
+    policy = safety_policy(h, kind)
+    item = f"policies.{policy['id']}"
+
+    def row(draft):
+        preview = h.get('coordinator', f"/api/workspaces/{draft['id']}/inputs")
+        return next(entry for entry in preview['items'] if entry['item'] == item)
+
+    def at_least_live(draft):
+        effective = _effective_rows(h, draft, policy['id'])
+        assert not weakens_safety_rules(_live_rows(h, policy['id']), effective)
+        copies = list(mandatory_safety_copies(effective))
+        assert copies and all(copy['definition'].get('severity', 'mandatory') == 'mandatory' for copy in copies)
+
+    # The department loosens. A reset to its value adopts it, and the solver input is never weaker than live.
+    loosened = h.workspace(f'Loosened {kind}')
+    _rewrite_safety_rule(h, policy['id'], _safety_change(kind, person, looser=True))
+    found = row(loosened)
+    # Keep-both kinds bind both obligations, so a different department scope always binds beside the draft.
+    assert found['safety'] and found['default_changed'] and found['department_binds'] == (kind in SAFETY_KEEP_BOTH)
+    with transaction(h.app.state.engine, write=True) as db:
+        approver = h.seed['identities']['approver']
+        db.add(m.DepartmentDraftSettings(department_id=h.seed['department_id'], revision=1, status='active',
+            safety_use_default='needs_approval', actor_id=approver, proposed_by=approver, approved_by=approver,
+            approved_at=m.now(), starts_on=date(2020, 1, 1), reason='Synthetic safety reset approval'))
+    payload = {'items': [item], 'comparison_hash': found['comparison_hash'], 'reason': 'Use the department safety rule'}
+    refused = h.command('coordinator', 'workspace.input.use_default', payload, loosened['id'], loosened['revision'],
+                        status=409)
+    assert refused['error']['code'] == 'SAFETY_RULE' and refused['error']['details'] == {'items': [item]}
+    # Use all defaults passes the same gate: under needs_approval it never adopts the looser value either.
+    effective = _effective_rows(h, loosened, policy['id'])
+    whole = h.get('coordinator', f"/api/workspaces/{loosened['id']}/inputs")
+    refused = h.command('coordinator', 'workspace.input.use_all_defaults', {
+        'baseline_hash': whole['baseline_hash'], 'comparison_hash': whole['comparison_hash'], 'reason': 'Use every department default'},
+        loosened['id'], loosened['revision'], status=409)
+    assert refused['error']['code'] == 'SAFETY_RULE' and refused['error']['details'] == {'items': [item]}
+    assert _effective_rows(h, loosened, policy['id']) == effective
+    with transaction(h.app.state.engine, write=True) as db:
+        approver = h.seed['identities']['approver']
+        db.add(m.DepartmentDraftSettings(department_id=h.seed['department_id'], revision=2, status='active',
+            actor_id=approver, proposed_by=approver, approved_by=approver, approved_at=m.now(),
+            reason='Synthetic default safety reset setting'))
+    reset = h.command('coordinator', 'workspace.input.use_default', payload, loosened['id'], loosened['revision'])
+    at_least_live(reset['workspace'])
+
+    # The department tightens. Keep leaves the draft value, and the live value still binds.
+    tightened = h.workspace(f'Tightened {kind}')
+    _rewrite_safety_rule(h, policy['id'], _safety_change(kind, person, looser=False))
+    found = row(tightened)
+    assert found['safety'] and found['default_changed'] and found['department_binds']
+    kept = h.command('coordinator', 'workspace.input.keep', {
+        'items': [item], 'comparison_hash': found['comparison_hash'], 'reason': 'Keep the draft rule'},
+        tightened['id'], tightened['revision'])
+    assert row(kept['workspace'])['kept'] and row(kept['workspace'])['department_binds']
+    at_least_live(kept['workspace'])
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_draft_item_reset_refuses_a_retired_safety_rule_and_group_commands_are_all_or_nothing(h):
+    from tests.governance_support import retire_rule
+
+    safety = h.policy({'kind': 'min_rest', 'hours': 12})
+    other = h.policy({'kind': 'max_hours', 'hours': 12, 'window_days': 7})
+    draft = h.workspace('Retired safety rule')
+    retire_rule(h, safety, 'Synthetic safety retirement')
+    retire_rule(h, other, 'Synthetic retirement')
+    preview = h.get('coordinator', f"/api/workspaces/{draft['id']}/inputs")
+    rows = {entry['item']: entry for entry in preview['items']}
+    assert {f"policies.{safety['id']}", f"policies.{other['id']}"} <= rows.keys()
+    for payload in ({'items': [f"policies.{safety['id']}"],
+                     'comparison_hash': rows[f"policies.{safety['id']}"]['comparison_hash']},
+                    {'group': 'rules', 'comparison_hash': preview['groups']['rules']['comparison_hash']}):
+        refused = h.command('coordinator', 'workspace.input.use_default', {**payload, 'reason': 'Use the department'},
+                            draft['id'], draft['revision'], status=409)
+        assert refused['error']['code'] == 'SAFETY_RULE'
+        assert refused['error']['details'] == {'items': [f"policies.{safety['id']}"]}
+    assert h.detail(draft)['workspace'].get('input_entries') is None
+    assert safety['id'] in {row['id'] for row in _effective_rows(h, draft, safety['id'])}
+    applied = h.command('coordinator', 'workspace.input.use_all_defaults', {
+        'baseline_hash': preview['baseline_hash'], 'comparison_hash': preview['comparison_hash'],
+        'reason': 'Adopt the retirement'}, draft['id'], draft['revision'])
+    assert not _effective_rows(h, applied['workspace'], safety['id'])

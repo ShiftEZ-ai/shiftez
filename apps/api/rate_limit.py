@@ -10,7 +10,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from . import models as m
 from .auth import digest
-from .db import liveness_write
+from .db import liveness_write, transaction
 from .errors import Problem
 
 
@@ -34,8 +34,9 @@ def hit(conn, scope: str, subject: str, window: int, moment):
     return hits, ends
 
 
-def enforce(engine, scope: str, subjects, limit: int, window: int, message: str):
-    """Raise 429 once any subject exceeds `limit` hits in the current `window` seconds; limit <= 0 disables."""
+def enforce(engine, scope: str, subjects, limit: int, window: int, message: str, *, deadline=None):
+    """Raise 429 once any subject exceeds `limit` hits in the current `window` seconds; limit <= 0 disables.
+    With ``deadline`` (the request's), the count waits for its row no longer than the request has left."""
     subjects = [s for s in subjects if s]
     if limit <= 0 or not subjects:
         return
@@ -49,14 +50,19 @@ def enforce(engine, scope: str, subjects, limit: int, window: int, message: str)
 
     # The upsert locks only this counter row; it never needs the rota advisory writer.
     problem = liveness_write(engine, lambda db: count(db.connection()),
-                             context={"rate_limit_scope": scope})
+                             context={"rate_limit_scope": scope}, deadline=deadline)
     if problem:
         raise problem  # Commit every counted subject before refusing the request.
 
 
-def session_identity(engine, token: str | None) -> str | None:
-    """Identity behind a session cookie, so all of one person's sessions share a limit. Bad tokens fail later in authentication."""
+def session_identity(engine, token: str | None, *, deadline=None) -> str | None:
+    """Identity behind a session cookie, so all of one person's sessions share a limit. Bad tokens fail later in authentication.
+    With ``deadline`` (the request's), the lookup's checkout and statement end by it."""
     if not token:
         return None
+    query = select(m.Session.identity_id).where(m.Session.token_hash == digest(token))
+    if deadline is not None:
+        with transaction(engine, deadline=deadline) as db:
+            return db.scalar(query)
     with engine.connect() as conn:
-        return conn.scalar(select(m.Session.identity_id).where(m.Session.token_hash == digest(token)))
+        return conn.scalar(query)

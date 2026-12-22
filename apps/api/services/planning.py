@@ -1,4 +1,5 @@
 import copy
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, delete, exists, func, insert, inspect, or_, select, tuple_, update
@@ -783,14 +784,16 @@ def observation_neutral_edit(db, workspace, before):
     from apps.api.db import overtime_offer_organisations
     from .overtime_availability import draft_observations_unchanged
     if not overtime_offer_organisations(db, {workspace.department_id}):
-        return False  # Nothing observes this department's drafts; the flush stamps nothing either way.
+        # Nothing observes this department's drafts, so the flush that saves this edit need not ask again.
+        # Edits a batch holds back from the query prove nothing: that flush asks for itself.
+        return db.autoflush
     return draft_observations_unchanged(db, workspace, before)
 
 
 def changed(db, actor, workspace, before, reason, *, content_changed=True, undoable=True,
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
             staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None,
-            edit_sources=None):
+            edit_sources=None, session_count=None):
     """Every draft edit: one ChangeSet (one Undo) and an admission check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
@@ -819,6 +822,9 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             marks[workspace.id] = workspace.content_revision
         else:
             marks.pop(workspace.id, None)
+    if (parents := db.info.get('_request_parents')) is not None:
+        # The command bus stamps the reply from this row's saved revision: keep it rather than read it again.
+        parents[m.Workspace, workspace.id] = workspace
     if not review_rejection:
         workspace.last_edited_by = actor.identity_id
     else:
@@ -841,7 +847,9 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         db.add(change)
         if bulk is not None and undoable:
             changes[workspace.id] = change
-    count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id))
+    # `session_count`: a caller that read every session in this transaction and knows exactly how many it added.
+    count = session_count if session_count is not None else db.scalar(
+        select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id))
     require(count <= MAX_SHIFTS, "WORKSPACE_LIMIT", f"A workspace is bounded to {MAX_SHIFTS} sessions")
     now, captured = [], []  # reuse the check's batched inputs for flags and both changed peers
     overlap_witness = {}
@@ -871,7 +879,10 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         result, data = prepared
         proposed = data
         if not assignment_prepared:
-            data = with_series_state({**data, 'shifts': workspace_shifts(db, workspace.id) +
+            # The caller has written its sessions and people. The rota row waits, to be saved once with its check below.
+            with db.no_autoflush if generation_apply else nullcontext():
+                saved = workspace_shifts(db, workspace.id)
+            data = with_series_state({**data, 'shifts': saved +
                     [s for s in data['shifts'] if s['id'] not in set(data['focus_ids'])]})
         from packages.domain.input_manifest import FIELDS, manifest, project, shift_input
         if not pending_reply:
@@ -897,6 +908,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         now.extend(s for s in data['shifts'] if s['id'] in focus_ids)
         captured.append(data)
         if result.get('scope') == 'command_changes':
+            db.flush()  # The queued check and the stored state name this saved change.
             delta_scope = result.get('_command_scope') or {}
             overlap_focus = result['_command_scope']['shifts']
             result = defer_complete_check(db, actor, workspace, previous, result, data, change)
@@ -904,6 +916,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             captured[-1] = {**data, '_changed_overlap_focus': overlap_focus}
         else:
             workspace.validation = result
+            db.flush()  # The rota, its check and this change set together; later readers name the change by its id.
     data = captured[0]
     current_fingerprint = data.get('fingerprint') or ''
     current_organisation = data.get('organisation') or {}
@@ -1276,10 +1289,46 @@ def _currency_matches(actual, stored, *, allow_extra_rotas=False):
     return all(stored['revisions'].get(wid) == rev for wid, rev in expected.items())
 
 
+def _proved_catalogue_targets(db, actor, undo, targets):
+    """Of `targets`, the department catalogue records this reader may list now: the selection list's own read
+    (`bulk_selection._base_query`: the catalogue's read roles, announcements and events for their managers only, this
+    department, live rows, a programme lead's own programmes) narrowed by the catalogue list's author visibility
+    (`source_visibility`). The reply's own Undo names each catalogue row's catalogue; a row it does not name, or one
+    whose read is refused, stays unproved (people are proved on their own). One query per catalogue named."""
+    from .bulk_selection import _base_query
+    from .common import CATALOGUES
+    from .notification_audience import source_visibility
+    by_catalogue = {}
+    undo_payload = undo.get('payload') if isinstance(undo, dict) else None
+    items = undo_payload.get('items') if isinstance(undo_payload, dict) else None
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        payload = item.get('payload')
+        catalogue = payload.get('catalogue') if isinstance(payload, dict) else None
+        if (str(item.get('item_kind') or '').startswith('catalogue.') and item.get('target_id') in targets
+                and catalogue in CATALOGUES and catalogue != 'people'):
+            by_catalogue.setdefault(catalogue, set()).add(item['target_id'])
+    proved = set()
+    for catalogue, ids in sorted(by_catalogue.items()):
+        try:
+            query = _base_query(db, actor, catalogue)
+        except Problem:
+            continue
+        model = CATALOGUES[catalogue]
+        if model in (m.DepartmentContent, m.Event):
+            visible = source_visibility(db, actor, model)
+            if visible is not True:
+                query = query.where(visible)
+        proved.update(db.scalars(query.with_only_columns(model.id).where(model.id.in_(sorted(ids)))))
+    return proved
+
+
 def _filter_current_bulk(db, actor, result, workspaces):
     """For a current bulk reply: keep every proved row as it is, and reduce any row whose target is neither a proved
-    rota/session/department person, a row carrying a proved child, nor (for a staged row) present in a restored stage
-    payload to `{index, result}`, removing dropped targets from `undo` and `warnings` too."""
+    rota/session/department person/department catalogue record the reader may read, a row carrying a proved child,
+    nor (for a staged row) present in a restored stage payload to `{index, result}`, removing dropped targets from
+    `warnings` and withholding the whole `undo` once any row is reduced."""
     from apps.api.auth import department_person
     groups = bulk_rows(result)
     if not groups:
@@ -1301,7 +1350,9 @@ def _filter_current_bulk(db, actor, result, workspaces):
     proved_people = set(db.scalars(select(m.Person.id).where(
         m.Person.id.in_(sorted(remaining)),
         department_person(actor.organisation_id, actor.department_id)))) if remaining else set()
-    proved_records = proved_rotas | proved_sessions | proved_people
+    remaining -= proved_people
+    proved_records = (proved_rotas | proved_sessions | proved_people
+                      | _proved_catalogue_targets(db, actor, result.get('undo'), remaining))
 
     def row_proved(row):
         target = row.get('target_id')
@@ -1329,12 +1380,10 @@ def _filter_current_bulk(db, actor, result, workspaces):
         filtered[key] = next_rows
     dropped = all_targets - kept_targets
     if dropped:
-        undo = filtered.get('undo')
-        if (isinstance(undo, dict) and isinstance(undo.get('payload'), dict)
-                and isinstance(undo['payload'].get('items'), list)):
-            filtered['undo'] = {**undo, 'payload': {**undo['payload'], 'items': [
-                item for item in undo['payload']['items']
-                if not (isinstance(item, dict) and item.get('target_id') in dropped)]}}
+        # A bulk Undo is one atomic inverse, accepted only whole (`bulk._authorize_undo`), and its items need not
+        # share their rows' targets (a create's inverse names the record it made): beside any reduced row, none.
+        if filtered.get('undo') is not None:
+            filtered['undo'] = None
         warnings = filtered.get('warnings')
         if isinstance(warnings, list):
             filtered['warnings'] = [
@@ -1413,10 +1462,17 @@ def seat_projections(db, actor, result):
             for value in groups.values() for row in value]
     rows = duty_ranks(db, actor.department_id, rows, zone)
     # As the full detail read (`main.get_workspace`): every seat carries its list, empty when no funded wish applies
-    # to it or the rota has none at all.
+    # to it or the rota has none at all. A seat's effects come only from its own person's wishes, and every expanded
+    # wish (live, standing or frozen in a publication) derives from a stored wish row of the rota's department, which is
+    # never deleted: when no seated person has one there, the expansion could give no seat an effect, so it is skipped
+    # and each list stays empty.
+    seated_people = {p['person_id'] for row in rows for p in row['participants'] if p.get('person_id')}
+    any_wish = bool(seated_people) and db.scalar(select(m.StaffWish.id).where(
+        m.StaffWish.department_id == workspace.department_id,
+        m.StaffWish.person_id.in_(sorted(seated_people))).limit(1)) is not None
     planner_effects({'workspace': {'starts_on': workspace.starts_on, 'ends_on': workspace.ends_on},
-                     'wishes': snapshot_wishes(db, [workspace.department_id], workspace), 'shifts': rows},
-                    zone, outcomes=False)
+                     'wishes': snapshot_wishes(db, [workspace.department_id], workspace) if any_wish else [],
+                     'shifts': rows}, zone, outcomes=False)
     result, offset = {key: value for key, value in result.items() if key != 'seat_currency'}, 0
     for key, value in groups.items():
         projected, offset = rows[offset:offset + len(value)], offset + len(value)
@@ -2102,6 +2158,7 @@ def create_workspace(db, actor, command, settings):
             copy_snapshot_into(db, actor, workspace, copied, session_map=fork_session_map)
             workspace.rule_adjustments = copy.deepcopy(source.rule_adjustments or [])
             workspace.target_overrides = copy.deepcopy(source.target_overrides or [])
+            workspace.input_entries = copy.deepcopy(source.input_entries) or None
             setup['created'] = len(copied['shifts'])
         zone = db.get(m.Organisation, actor.organisation_id).timezone
         local_zone = ZoneInfo(zone)
@@ -2139,12 +2196,18 @@ def create_workspace(db, actor, command, settings):
                 start=start, end=end, participants=participants), batch=batch)
             setup['created'] += 1
     flush_shift_batch(db, batch)
+    copied_rows = None
     if value.source_workspace_id and value.copy_people:
         # Copied people bring their named supervisors onto the new rota's days: carried links need authority there.
-        require_pairing_authority(db, actor, workspace, workspace_content(db, workspace)['shifts'], lambda row: None)
+        copied_rows = workspace_content(db, workspace)['shifts']
+        require_pairing_authority(db, actor, workspace, copied_rows, lambda row: None)
     from apps.api.workspace_baselines import capture_draft_baseline
     baseline = capture_draft_baseline(db, workspace, actor.identity_id, baseline_scope,
                                       reason="Captured draft baseline on creation")
+    if workspace.input_entries:
+        # A fork keeps its source's entries only for the groups its own baseline captures.
+        from .workspace_inputs import captured_entries
+        workspace.input_entries = captured_entries(workspace.input_entries, baseline.included_sources) or None
     shared_inputs = None if baseline.omitted_sources else baseline.canonical_payload
     edit_sources = {'shared_inputs': shared_inputs} if shared_inputs is not None else {}
     if fork_source is not None and value.purpose == 'sandbox' and fork_session_map:
@@ -2185,8 +2248,11 @@ def create_workspace(db, actor, command, settings):
             _queue_edit_validation(db, actor, workspace, data, action='workspace.create')
         result = None
     else:
-        result = revalidate(db, workspace, edit_sources=edit_sources,
-                            final_compute=not value.generate_assignments)
+        # The saved sessions the supervisor check just read are the ones to check, unless templates added more since.
+        own_shifts = None if value.series_ids else copied_rows
+        result = revalidate(db, workspace, final_compute=not value.generate_assignments,
+                            acquired_data=domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
+                                                          complete_own_shifts=own_shifts is not None))
     if value.generate_assignments:
         from .jobs import create_job
         create_job(db, actor, s.Command(kind='job.create', expected_revision=workspace.revision,
@@ -2346,6 +2412,15 @@ def rule_adjust(db, actor, command):
     from .policies import effective_source
     value = s.RuleAdjustmentInput.model_validate(command.payload)
     workspace = draft(db, actor, command.target_id, command.expected_revision)
+    if value.adjustment_id is not None:
+        # The stored identity clears a stale adjustment (ADJUSTMENT_STALE lists them) without re-reading the rule or
+        # line it named, which a later department version may have retired or removed. Clearing never weakens a rule.
+        rows = [row for row in workspace.rule_adjustments
+                if (row.get('id'), row['policy_id']) != (value.adjustment_id, value.policy_id)]
+        require(len(rows) < len(workspace.rule_adjustments), "ADJUSTMENT_MISSING", "This rota has no adjustment for that rule")
+        before = workspace_content(db, workspace)
+        workspace.rule_adjustments = rows
+        return changed(db, actor, workspace, before, value.reason)
     row = db.scalar(select(m.Policy).where(m.Policy.id == value.policy_id, m.Policy.department_id == actor.department_id))
     if row is None:
         from . import scheduling_facts
@@ -3285,6 +3360,14 @@ def describe_undo_target(db, actor, workspace, target, *, action=None, show_name
     ).model_dump(mode='json')
 
 
+def with_baseline_marker(db, workspace, current, snapshot):
+    """An Undo or Redo across Use all defaults records the baseline it replaces, so the next step restores it."""
+    if not snapshot.get('_baseline_id'):
+        return current
+    from apps.api.workspace_baselines import latest
+    return {**current, '_baseline_id': latest(db, workspace.id, include_payload=False).id}
+
+
 def put_back(db, actor, workspace, snapshot, current):
     """Make the draft what `snapshot` recorded (Undo and Redo). Only the sessions that differ are rewritten (proportional
     to the edit); returns whether the content changed."""
@@ -3299,6 +3382,12 @@ def put_back(db, actor, workspace, snapshot, current):
     prior = snapshot['workspace']
     workspace.target_overrides = prior.get('target_overrides', [])
     workspace.rule_adjustments = prior.get('rule_adjustments', [])
+    from .workspace_inputs import VALUE_ACTIONS, restore_baseline
+    entries_before = [row for row in current['workspace'].get('input_entries') or () if row['action'] in VALUE_ACTIONS]
+    workspace.input_entries = copy.deepcopy(prior.get('input_entries')) or None
+    # Use all defaults recorded the baseline it replaced; this step's own edit is the next revision.
+    restored_baseline = (restore_baseline(db, actor, workspace, snapshot['_baseline_id'], revision=workspace.revision + 1)
+                         if snapshot.get('_baseline_id') else None)
     workspace.accepted_issues = prior.get('accepted_issues', [])
     workspace.starts_on = date.fromisoformat(str(prior['starts_on']))  # a placement beside a published rota is undone too
     workspace.replaces_publication_id = prior.get('replaces_publication_id')
@@ -3314,9 +3403,11 @@ def put_back(db, actor, workspace, snapshot, current):
     workspace.context_draft_id = context_id
     restored = record(workspace)
     copy_snapshot_into(db, actor, workspace, {'shifts': [r for i, r in before_shifts.items() if i not in same]}, preserve_ids=True)
+    entries_after = [row for row in workspace.input_entries or () if row['action'] in VALUE_ACTIONS]
     return (len(same) != len(before_shifts) or len(same) != len(current['shifts']) or any(
         current['workspace'][key] != restored[key]
-        for key in ('target_overrides', 'rule_adjustments', 'starts_on', 'replaces_publication_id', 'context_draft_id')))
+        for key in ('target_overrides', 'rule_adjustments', 'starts_on', 'replaces_publication_id', 'context_draft_id'))
+        or entries_before != entries_after or restored_baseline is not None)
 
 
 def undo(db, actor, command):
@@ -3331,8 +3422,10 @@ def undo(db, actor, command):
             "STALE_UNDO", "This edit can no longer be undone", 409)
     require(target is not None, "NO_UNDO", "Nothing left to undo", 409)
     change = db.get(m.ChangeSet, target.id)
-    current = workspace_content(db, workspace)
+    current = with_baseline_marker(db, workspace, workspace_content(db, workspace), change.before_snapshot)
     require_change_authority(db, actor, workspace, current, after=change.before_snapshot)
+    from .workspace_inputs import require_history_safety
+    require_history_safety(db, workspace, current, change.before_snapshot)
     content_changed = put_back(db, actor, workspace, change.before_snapshot, current)
     change.undone = True
     unapplied = []
@@ -3458,13 +3551,15 @@ def redo(db, actor, command):
     step = db.scalar(latest_change(workspace, m.ChangeSet))
     require(step is not None and step.before_snapshot.get('_undo_of') and step.actor_id == actor.identity_id, 'NO_REDO',
             'Nothing to redo: Redo follows your own Undo, until the rota changes again', 409)
-    current = workspace_content(db, workspace)
+    current = with_baseline_marker(db, workspace, workspace_content(db, workspace), step.before_snapshot)
     require_change_authority(db, actor, workspace, current, after=step.before_snapshot)
     # Redo places people again: every association it restores needs authority now, before REDO_BLOCKED can name
     # anyone. A cancelled session's links count too: Reopen later makes them active without naming anyone again.
     present = {row['id']: row for row in current['shifts']}
     require_pairing_authority(db, actor, workspace, [row for row in step.before_snapshot['shifts']
                                                      if present.get(row['id']) != row], saved_sessions(current))
+    from .workspace_inputs import require_history_safety
+    require_history_safety(db, workspace, current, step.before_snapshot)
     require_redo_placements(db, actor, workspace, step.before_snapshot, current)
     content_changed = put_back(db, actor, workspace, step.before_snapshot, current)
     # An auto-schedule proposal its Undo took off the draft is applied again, at the content Redo just made.
@@ -3556,8 +3651,9 @@ def expand_series(db, actor, command):
     skipped_people, batch, created_ids = [], {'inputs': {'organisation': organisation}}, []
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prime_series_batch(db, actor, batch, series_rows)
+    series_ids = {r.id for r in series_rows}
     previous_rows = list(db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace.id,
-        m.Shift.series_id.in_([r.id for r in series_rows]))))
+        m.Shift.series_id.in_(series_ids)))) if any(r['series_id'] in series_ids for r in before['shifts']) else []
     for series in series_rows:
         require(series.active, "SERIES_INACTIVE", "This recurring series is inactive")
         start, end = max(workspace.starts_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
@@ -3585,7 +3681,8 @@ def expand_series(db, actor, command):
                    if _department_has_absence_closure_policy(db, actor.department_id) else [])
     # Only this draft's sessions changed; reuse its catalogues and published rows within the same write lock.
     result = changed(db, actor, workspace, before, "Materialise reviewed recurring series",
-                     external_snapshot=template_data, edit_sources=edit_sources)
+                     external_snapshot=template_data, edit_sources=edit_sources,
+                     session_count=len(before['shifts']) + count)
     result["created_count"] = count
     result['template_skipped'] = skipped_people
     if auto_closed:

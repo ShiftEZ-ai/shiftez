@@ -570,6 +570,75 @@ def test_finish_job_stops_retrying_before_lease_expiry(h, monkeypatch, caplog):
         assert row.status == 'running' and row.result is None and row.error_code is None
 
 
+def test_an_unconfirmed_finish_is_never_written_again_or_reported_finished(h, monkeypatch, caplog):
+    job_id = generation_job(h)
+    engine = h.app.state.engine
+    finish_job, do_commit = worker.finish_job, engine.dialect.do_commit
+    finishes, armed = [], []
+
+    def finish(db, *args, **kwargs):
+        finishes.append(True)
+        armed.append(True)  # this transaction's COMMIT is the one whose reply is lost
+        return finish_job(db, *args, **kwargs)
+
+    def commit_then_lose_the_reply(dbapi_connection):
+        do_commit(dbapi_connection)  # the database applied the finish
+        if armed:
+            armed.clear()
+            raise database.DatabaseReplyLost()  # and its reply never arrived: the outcome is unknown to the worker
+
+    monkeypatch.setattr(worker, 'finish_job', finish)
+    monkeypatch.setattr(engine.dialect, 'do_commit', commit_then_lose_the_reply)
+    with caplog.at_level(logging.INFO):
+        assert worker.process_one(engine, scheduler=lambda *args, **kwargs: {'status': 'candidate_feasible'})
+    messages = [record.getMessage() for record in caplog.records]
+    # Never written again, even with lease time left, and never reported as finished: what is stored decides.
+    assert finishes == [True]
+    assert 'job_result_commit_unconfirmed' in messages and 'job_finished' not in messages, messages
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None
+
+
+def test_an_unconfirmed_heartbeat_stops_the_attempt_and_writes_nothing_more(h, monkeypatch, caplog):
+    job_id = generation_job(h)
+    engine = h.app.state.engine
+    heartbeat_job, do_commit = worker.heartbeat_job, engine.dialect.do_commit
+    renewals, finishes, stopped, armed = [], [], [], threading.local()
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
+
+    def renew(db, claim, progress):
+        renewals.append(True)
+        armed.lost = len(renewals) == 1  # this renewal's COMMIT is the one whose reply is lost
+        return heartbeat_job(db, claim, progress)
+
+    def commit_then_lose_the_reply(dbapi_connection):
+        do_commit(dbapi_connection)  # the database applied the renewal
+        if getattr(armed, 'lost', False):
+            armed.lost = False
+            raise database.DatabaseReplyLost()
+
+    def solve(snapshot, *, progress, cancelled):
+        deadline = time.monotonic() + 5
+        while not cancelled() and time.monotonic() < deadline:
+            time.sleep(.01)
+        stopped.append(cancelled())
+        return {'status': 'candidate_feasible', 'additions': [], 'removals': []}
+
+    monkeypatch.setattr(worker, 'heartbeat_job', renew)
+    monkeypatch.setattr(worker, 'finish_job', lambda *args, **kwargs: finishes.append(True))
+    monkeypatch.setattr(engine.dialect, 'do_commit', commit_then_lose_the_reply)
+    with caplog.at_level(logging.INFO):
+        assert worker.process_one(engine, scheduler=solve)
+    messages = [record.getMessage() for record in caplog.records]
+    # The solve stops; neither the renewal nor any later job write runs again, and nothing is reported finished.
+    assert stopped == [True] and renewals == [True] and finishes == []
+    assert 'job_finished' not in messages and 'job_heartbeat_write_timeout' not in messages, messages
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running' and row.result is None and row.error_code is None
+
+
 @pytest.mark.parametrize('ownership_change', ['cancelled', 'new_attempt'])
 def test_finish_retry_does_not_overwrite_lost_ownership(h, monkeypatch, ownership_change):
     job_id = generation_job(h)

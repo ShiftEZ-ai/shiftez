@@ -251,7 +251,9 @@ def test_department_rule_map(department_rule_map_measurement):
     assert result['checked'] is False and result['fresh'] is False
     unchecked = {'state': 'unchecked', 'errors': 0, 'warnings': 0}
     for actual, original in zip(result['rules'], expected['rules'], strict=True):
-        assert actual == {**original, 'status': unchecked, 'short_days': [], 'proposal': None}
+        remediation = 'override' if (not original.get('safety') and original.get('exception_allowed')) else 'schedule'
+        assert actual == {**original, 'status': unchecked, 'remediation_type': remediation,
+                          'short_days': [], 'proposal': None}
     assert approver_name and len(expected['markers']) == person_lines == 3
     for marker in expected['markers']:
         assert marker['rule_id'] == U('Scale duty quota')
@@ -314,3 +316,42 @@ def test_department_scale_reuses_the_mentorship_sql_expression(scale_harness, mo
     assert len(response.json()['shifts']) >= 500
     assert len(predicates) > 1
     assert len({id(predicate) for predicate in predicates}) == 1
+
+
+@pytest.fixture(scope='module', params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def draft_items_measurement(request, scale_harness):
+    """Issue 195: the per-item read at about 150 people, 500 sessions and 1,000 rules with one changed item."""
+    from sqlalchemy import select
+    from apps.api import snapshots
+
+    h = scale_harness(request.param)
+    w = h.refresh_draft_baseline(read_department(h))
+    with transaction(h.app.state.engine, write=True) as db:
+        policy = db.scalar(select(m.Policy).where(m.Policy.name == 'Scale read rule 0'))
+        policy.definition = {**policy.definition, 'rule': {**policy.definition['rule'], 'hours': 60}}
+        policy.revision += 1
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+        item = f'policies.{policy.id}'
+    h.client('coordinator')
+    calls = []
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        original = snapshots._snapshot_context
+        monkeypatch.setattr(snapshots, '_snapshot_context', lambda *a, **k: calls.append(1) or original(*a, **k))
+        result, metrics = measure(h, 'draft-items', lambda: h.get('coordinator', f'/api/workspaces/{w["id"]}/inputs'),
+                                  monkeypatch)
+    return item, result, metrics, calls
+
+
+def test_department_draft_items_read(draft_items_measurement):
+    item, result, metrics, calls = draft_items_measurement
+    assert [row['item'] for row in result['items']] == [item]
+    assert result['groups']['rules']['total'] >= 1000 and result['groups']['rules']['default_changed'] == 1
+    assert all(counts['changed'] == 0 for group, counts in result['groups'].items() if group != 'rules')
+    assert calls == [], 'the read builds no domain snapshot and runs no validation or solver'
+    assert metrics['sql'].get('SELECT', 0) < 40, metrics
+
+
+@pytest.mark.cpu_budget
+def test_department_draft_items_read_time(draft_items_measurement):
+    _, _, metrics, _ = draft_items_measurement
+    assert metrics['cpu_seconds'] < python_budget(2), metrics

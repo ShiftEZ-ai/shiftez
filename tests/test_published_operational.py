@@ -1500,7 +1500,11 @@ def test_schedule_source_warnings_reuse_the_visible_duty_overlap_evaluation(h, m
     assert flagged_ids == {r['shift_id'] for r in warnings} == {ids[2]}
     evaluated.clear()
     assert client.get(url, headers={'if-none-match': response.headers['etag']}).status_code == 304
-    assert len(evaluated) == 1
+    assert len(evaluated) == 0  # Warm 304 short-circuits via _schedule_etags without recomputing overlaps.
+    schedule_view._schedule_etags.clear()
+    schedule_view._operational_cache.clear()
+    assert client.get(url, headers={'if-none-match': response.headers['etag']}).status_code == 304
+    assert len(evaluated) == 1  # Cold 304 still reuses one overlap evaluation for duties and source warnings.
 
 
 def test_all_roles_only_receive_authorized_warnings_and_actions(h):
@@ -1702,6 +1706,7 @@ def test_changed_or_missing_amendment_demand_has_no_invented_target_and_refreshe
                 row.attributes = {'synthetic_demand': 'changed'}
             else:
                 row.type_snapshot = {**row.type_snapshot, 'name': 'Changed demand definition'}
+            row.revision += 1
             # Raw fixture writes bypass command stamps; discard disposable read projections.
             db.execute(delete(m.WorkspaceReadProjection))
     action = warning_action(h, pub, ids[0])

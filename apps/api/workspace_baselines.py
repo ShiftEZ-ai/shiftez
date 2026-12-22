@@ -1677,6 +1677,9 @@ def workspace_generation_defaults(db, workspace, department, *, frozen_settings=
         if key not in memo:
             seed_generation_defaults(db, [workspace])
         frozen_settings = memo[key]
+    if workspace.input_entries:
+        from .services.workspace_inputs import entry_department_settings
+        frozen_settings = entry_department_settings(dict(frozen_settings), workspace, {"generation_defaults"})
     return (generation_defaults_record(frozen_settings["generation_defaults"]) or {}
             if "generation_defaults" in frozen_settings else current)
 
@@ -1804,6 +1807,8 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
         "workspace": {"id": snapshot.get("workspace", {}).get("id", row.workspace_id),
                       "revision": snapshot.get("workspace", {}).get("revision", row.workspace_revision)},
         "baseline": baseline_reference(row),
+        # The draft's inputs the run used: its baseline with its store entries (issue 195); None for older runs.
+        "effective_inputs": snapshot.get("effective_inputs"),
         "sources": {"requested": info["requested_sources"], "included": info["included_sources"],
                     "omitted": info["omitted_sources"], "dependency_closure": info["dependency_closure"],
                     "revisions": info["source_revisions"], "hashes": source_hashes},
@@ -1922,6 +1927,10 @@ def _known_group(group, base):
 
 def _diff(row, workspace, current, *, people_labels=None, tag_labels=None):
     base = verify(row)
+    if workspace.input_entries:
+        # Compare the draft's own values: its captured baseline with its store entries.
+        from .services.workspace_inputs import apply_input_entries
+        apply_input_entries(base, workspace.input_entries, workspace.department_id)
     included = set(row.included_sources or ())
     adjustments = workspace.rule_adjustments or []
     changes, unknown, department_hashes = [], [], {}
@@ -2623,6 +2632,9 @@ def refresh_preview(db, actor, command):
 
 
 def refresh(db, actor, command):
+    from .services.planning_groups import guard_change_authority
+    from .snapshots import workspace_content
+
     payload = dict(command.payload)
     if "snapshot_hash" in payload and "expected_baseline_hash" not in payload:
         payload["expected_baseline_hash"] = payload.pop("snapshot_hash")
@@ -2676,14 +2688,23 @@ def refresh(db, actor, command):
             for key in SOURCE_KEYS[source] - LIVE_DRIFT_KEYS - {"departments"}:
                 if key in base:
                     merged[key] = deepcopy(base[key])
+    if row is not None:
+        from .services.workspace_inputs import require_safety_gate
+        require_safety_gate(db, workspace, base, merged, included, live=current)
+    before = workspace_content(db, workspace)
     workspace.revision += 1
-    # Refreshing immutable department inputs does not edit the rota content;
-    # preserve the latest Undo/Redo change-set's content revision.
+    # The new capture holds the draft's entry values for kept groups, so the store starts empty again.
+    workspace.input_entries = None
     workspace.last_edited_by = actor.identity_id
     workspace.validation = None
     scope = {"mode": row.scope_mode, "sources": row.requested_sources} if row is not None else None
     new_row = capture_draft_baseline(db, workspace, actor.identity_id, scope, payload=merged,
                                      reason="Refreshed draft baseline after reviewed source decisions")
+    guard_change_authority(db, actor, workspace, before, after={**before, "_baseline_id": new_row.id})
+    # Earlier history was recorded against a different baseline. End that chain without moving the content revision.
+    db.add(m.ChangeSet(workspace_id=workspace.id, before_snapshot=before,
+                       resulting_content_revision=workspace.content_revision, actor_id=actor.identity_id,
+                       reason=value.reason, undone=True))
     from .services.people import with_adjustment_names
     workspace_record = with_adjustment_names(db, actor, record(workspace, exclude=("validation",)))
     return {"workspace_id": workspace.id, "revision": workspace.revision, "applied": True, "decisions": selected,

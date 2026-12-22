@@ -2158,6 +2158,7 @@ def create_workspace(db, actor, command, settings):
             copy_snapshot_into(db, actor, workspace, copied, session_map=fork_session_map)
             workspace.rule_adjustments = copy.deepcopy(source.rule_adjustments or [])
             workspace.target_overrides = copy.deepcopy(source.target_overrides or [])
+            workspace.input_entries = copy.deepcopy(source.input_entries) or None
             setup['created'] = len(copied['shifts'])
         zone = db.get(m.Organisation, actor.organisation_id).timezone
         local_zone = ZoneInfo(zone)
@@ -2203,6 +2204,10 @@ def create_workspace(db, actor, command, settings):
     from apps.api.workspace_baselines import capture_draft_baseline
     baseline = capture_draft_baseline(db, workspace, actor.identity_id, baseline_scope,
                                       reason="Captured draft baseline on creation")
+    if workspace.input_entries:
+        # A fork keeps its source's entries only for the groups its own baseline captures.
+        from .workspace_inputs import captured_entries
+        workspace.input_entries = captured_entries(workspace.input_entries, baseline.included_sources) or None
     shared_inputs = None if baseline.omitted_sources else baseline.canonical_payload
     edit_sources = {'shared_inputs': shared_inputs} if shared_inputs is not None else {}
     if fork_source is not None and value.purpose == 'sandbox' and fork_session_map:
@@ -2407,6 +2412,15 @@ def rule_adjust(db, actor, command):
     from .policies import effective_source
     value = s.RuleAdjustmentInput.model_validate(command.payload)
     workspace = draft(db, actor, command.target_id, command.expected_revision)
+    if value.adjustment_id is not None:
+        # The stored identity clears a stale adjustment (ADJUSTMENT_STALE lists them) without re-reading the rule or
+        # line it named, which a later department version may have retired or removed. Clearing never weakens a rule.
+        rows = [row for row in workspace.rule_adjustments
+                if (row.get('id'), row['policy_id']) != (value.adjustment_id, value.policy_id)]
+        require(len(rows) < len(workspace.rule_adjustments), "ADJUSTMENT_MISSING", "This rota has no adjustment for that rule")
+        before = workspace_content(db, workspace)
+        workspace.rule_adjustments = rows
+        return changed(db, actor, workspace, before, value.reason)
     row = db.scalar(select(m.Policy).where(m.Policy.id == value.policy_id, m.Policy.department_id == actor.department_id))
     if row is None:
         from . import scheduling_facts
@@ -3346,6 +3360,14 @@ def describe_undo_target(db, actor, workspace, target, *, action=None, show_name
     ).model_dump(mode='json')
 
 
+def with_baseline_marker(db, workspace, current, snapshot):
+    """An Undo or Redo across Use all defaults records the baseline it replaces, so the next step restores it."""
+    if not snapshot.get('_baseline_id'):
+        return current
+    from apps.api.workspace_baselines import latest
+    return {**current, '_baseline_id': latest(db, workspace.id, include_payload=False).id}
+
+
 def put_back(db, actor, workspace, snapshot, current):
     """Make the draft what `snapshot` recorded (Undo and Redo). Only the sessions that differ are rewritten (proportional
     to the edit); returns whether the content changed."""
@@ -3360,6 +3382,12 @@ def put_back(db, actor, workspace, snapshot, current):
     prior = snapshot['workspace']
     workspace.target_overrides = prior.get('target_overrides', [])
     workspace.rule_adjustments = prior.get('rule_adjustments', [])
+    from .workspace_inputs import VALUE_ACTIONS, restore_baseline
+    entries_before = [row for row in current['workspace'].get('input_entries') or () if row['action'] in VALUE_ACTIONS]
+    workspace.input_entries = copy.deepcopy(prior.get('input_entries')) or None
+    # Use all defaults recorded the baseline it replaced; this step's own edit is the next revision.
+    restored_baseline = (restore_baseline(db, actor, workspace, snapshot['_baseline_id'], revision=workspace.revision + 1)
+                         if snapshot.get('_baseline_id') else None)
     workspace.accepted_issues = prior.get('accepted_issues', [])
     workspace.starts_on = date.fromisoformat(str(prior['starts_on']))  # a placement beside a published rota is undone too
     workspace.replaces_publication_id = prior.get('replaces_publication_id')
@@ -3375,9 +3403,11 @@ def put_back(db, actor, workspace, snapshot, current):
     workspace.context_draft_id = context_id
     restored = record(workspace)
     copy_snapshot_into(db, actor, workspace, {'shifts': [r for i, r in before_shifts.items() if i not in same]}, preserve_ids=True)
+    entries_after = [row for row in workspace.input_entries or () if row['action'] in VALUE_ACTIONS]
     return (len(same) != len(before_shifts) or len(same) != len(current['shifts']) or any(
         current['workspace'][key] != restored[key]
-        for key in ('target_overrides', 'rule_adjustments', 'starts_on', 'replaces_publication_id', 'context_draft_id')))
+        for key in ('target_overrides', 'rule_adjustments', 'starts_on', 'replaces_publication_id', 'context_draft_id'))
+        or entries_before != entries_after or restored_baseline is not None)
 
 
 def undo(db, actor, command):
@@ -3392,8 +3422,10 @@ def undo(db, actor, command):
             "STALE_UNDO", "This edit can no longer be undone", 409)
     require(target is not None, "NO_UNDO", "Nothing left to undo", 409)
     change = db.get(m.ChangeSet, target.id)
-    current = workspace_content(db, workspace)
+    current = with_baseline_marker(db, workspace, workspace_content(db, workspace), change.before_snapshot)
     require_change_authority(db, actor, workspace, current, after=change.before_snapshot)
+    from .workspace_inputs import require_history_safety
+    require_history_safety(db, workspace, current, change.before_snapshot)
     content_changed = put_back(db, actor, workspace, change.before_snapshot, current)
     change.undone = True
     unapplied = []
@@ -3519,13 +3551,15 @@ def redo(db, actor, command):
     step = db.scalar(latest_change(workspace, m.ChangeSet))
     require(step is not None and step.before_snapshot.get('_undo_of') and step.actor_id == actor.identity_id, 'NO_REDO',
             'Nothing to redo: Redo follows your own Undo, until the rota changes again', 409)
-    current = workspace_content(db, workspace)
+    current = with_baseline_marker(db, workspace, workspace_content(db, workspace), step.before_snapshot)
     require_change_authority(db, actor, workspace, current, after=step.before_snapshot)
     # Redo places people again: every association it restores needs authority now, before REDO_BLOCKED can name
     # anyone. A cancelled session's links count too: Reopen later makes them active without naming anyone again.
     present = {row['id']: row for row in current['shifts']}
     require_pairing_authority(db, actor, workspace, [row for row in step.before_snapshot['shifts']
                                                      if present.get(row['id']) != row], saved_sessions(current))
+    from .workspace_inputs import require_history_safety
+    require_history_safety(db, workspace, current, step.before_snapshot)
     require_redo_placements(db, actor, workspace, step.before_snapshot, current)
     content_changed = put_back(db, actor, workspace, step.before_snapshot, current)
     # An auto-schedule proposal its Undo took off the draft is applied again, at the content Redo just made.

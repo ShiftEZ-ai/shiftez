@@ -13,7 +13,7 @@ from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
 from .test_browser import (
     open_add_session, auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
-    open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_run_created,
+    open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_held, wait_run_created,
 )
 from .test_browser_cp_sat import cp_server, _process_and_poll, _review, _finish, _job, _still, _apply
 from .browser_acceptance_support import shot
@@ -995,20 +995,28 @@ def test_one_press_is_one_run_row_and_a_queued_run_says_queued(browser, cp_serve
 
 def test_applied_run_says_why_undo_is_gone(browser, cp_server, h):
     """SR-27: after Apply, a later edit takes the run's Undo away; Recent runs says so on that run instead of dropping it
-    silently, also when the rota check that followed Apply (BE-18) is listed above it."""
-    w = h.shift(h.workspace('Undo gone after an edit'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    silently, also when the rota check that followed Apply (BE-18) is listed above it.
+    The edit comes from elsewhere at the worst moment: the page has just asked for the draft (the check after Apply
+    ended) and the answer, from before the edit, arrives after it. The forked SQLite server pushes no pulse for the edit
+    (_process_and_poll), so only opening the rota again can find it: a late answer must not pass for a fresh one."""
+    w = h.shift(h.workspace('Later edit elsewhere'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
+    late, draft = [], f"**/api/workspaces/{w['id']}?view=schedule*"
     try:
         _run(page, h, panel)
+        page.route(draft, lambda route: late.append((route, route_fetch(route))))
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         expect(_undo(panel)).to_be_visible()
-        # Let the post-apply rota check (BE-18) finish before fast-forwarding keptReads so its response cannot refresh k.at after fast_forward.
         expect(panel.locator('.run-list li').filter(has_text='Full rota check')).to_be_visible()
+        wait_held(page, late)
         h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
-        # The edit comes from elsewhere: the forked SQLite server pushes no pulse for it (_process_and_poll), and a kept
-        # reply younger than fresh_ms is shown without a check (api.ts keptReply). Age the kept draft so the reopened
-        # page reads it again, instead of racing the real clock.
+        # A kept answer younger than fresh_ms is shown without a check (api.ts keptReply): this one was asked longer ago.
         page.clock.fast_forward(WEB_KEPT_READS['fresh_ms'])
+        page.unroute(draft)
+        for route, before_the_edit in late:
+            with page.expect_response(lambda r: r.url == route.request.url) as arrived:
+                route.fulfill(response=before_the_edit)
+            arrived.value.finished()
         open_rota(page, w['id'])
         auto_result(page.locator('#auto-panel'))  # Recent runs
         row = page.locator('#auto-panel .run-list li').filter(has_text='Auto-schedule')

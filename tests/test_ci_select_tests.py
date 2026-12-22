@@ -338,7 +338,9 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
         "${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60')"
         " || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}")
-    assert jobs["plan"]["permissions"] == {"contents": "read", "actions": "read"}
+    # The gate reads this run's job times and checks out no code.
+    assert jobs["plan"]["permissions"] == jobs["ci-gate"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert not [step for step in jobs["ci-gate"]["steps"] if "uses" in step]
     step, = [step for step in jobs["plan"]["steps"] if step.get("id") == "plan"]
     # A pull request's own code runs in this step, so it gets no token.
     assert step["env"]["GH_TOKEN"] == "${{ github.event_name != 'pull_request' && github.token || '' }}"
@@ -421,10 +423,12 @@ def test_workflow_gates_every_job_with_pinned_actions():
     assert workflow[True]["push"]["branches"] == ["main", "release/*"]
     assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
     assert "format('ci-push-{0}', github.ref_name)" in workflow["concurrency"]["group"]
-    assert {job["runs-on"] for job in jobs.values()} == {"ubuntu-24.04"}
+    # The release job runs no steps itself: it calls release.yml, whose own tests check its runners and actions.
+    assert {job["runs-on"] for name, job in jobs.items() if name != "release"} == {"ubuntu-24.04"}
     # The organisation allows only GitHub's own actions (and a few named others), so a third-party action fails the
     # whole run before any job starts. uv is installed from its hash-pinned lock instead.
-    assert all(re.fullmatch(r"actions/[\w./-]+@[0-9a-f]{40}", use) for use in re.findall(r"uses: (\S+)", source))
+    assert all(re.fullmatch(r"actions/[\w./-]+@[0-9a-f]{40}", use) for use in re.findall(r"uses: (\S+)", source)
+               if use != "./.github/workflows/release.yml")
     # The browser job shares the test job's steps, so its install is the same script.
     installs = {step["run"] for job in jobs.values() for step in job.get("steps", [])
                 if "uv pip install" in step.get("run", "")}
@@ -434,7 +438,8 @@ def test_workflow_gates_every_job_with_pinned_actions():
 
 def gate_passes(event, *results):
     """Run the real ci-gate script the way GitHub does, with bash -e."""
-    step, = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
+    step, report = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
+    assert report["continue-on-error"] is True  # Speed never decides the gate.
     names = ("EVENT_NAME", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
     assert set(step["env"]) == set(names) and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
     return subprocess.run(["bash", "-e", "-c", step["run"]], env=dict(zip(names, (event, *results), strict=True)),
@@ -480,7 +485,7 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
     assert set(guard["needs"]) == {"plan", "static", "tests", "browser", "ci-gate"}
     assert not [name for name, job in jobs.items() if "red-main-guard" in job.get("needs", [])]
     assert guard["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
-    assert not [name for name, job in jobs.items() if name not in ("plan", "red-main-guard") and "permissions" in job]
+    assert not [name for name, job in jobs.items() if name not in ("plan", "ci-gate", "red-main-guard", "release") and "permissions" in job]
     # The write token reaches only the steps that call GitHub, never the retried tests.
     assert guard["steps"][0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     assert [step["name"] for step in guard["steps"] if "GH_TOKEN" in step.get("env", {})] == [
@@ -489,7 +494,7 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
 
 def test_workflow_scripts_never_interpolate_expressions():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    scripts = [step["run"] for job in jobs.values() for step in job["steps"] if "run" in step]
+    scripts = [step["run"] for job in jobs.values() for step in job.get("steps", []) if "run" in step]
     assert scripts and not [script for script in scripts if "${{" in script]
 
 

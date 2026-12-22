@@ -1,10 +1,18 @@
 name: Release
 
 on:
-  workflow_run:
-    workflows: ['CI']
-    types: [completed]
-    branches: [main]
+  # ci.yml calls this after ci-gate passes on main. A called workflow keeps the caller's github context, so
+  # github.event_name is 'push' here, never 'workflow_call': only a set ci_run_id marks a release from CI.
+  workflow_call:
+    inputs:
+      ci_run_id:
+        description: 'Verified green main CI workflow run ID'
+        required: true
+        type: string
+      ci_head_sha:
+        description: 'Verified green main commit SHA'
+        required: true
+        type: string
   push:
     tags:
       - 'v*'
@@ -45,13 +53,16 @@ env:
 jobs:
   plan-release:
     name: Plan release & check scope
-    # Fail closed: never build, advance LKGR, or deploy from a red main CI run,
-    # and never attest a stale workflow_run whose head_sha differs from GITHUB_SHA.
+    # Fail closed: ci.yml calls this only after ci-gate passes, and the call must be a push to main for exactly
+    # the verified commit. Without both CI inputs, only a version tag or a manual dispatch may release.
     if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
-       github.sha == github.event.workflow_run.head_sha)
+      (inputs.ci_run_id != '' &&
+       github.event_name == 'push' &&
+       github.ref == 'refs/heads/main' &&
+       github.sha == inputs.ci_head_sha) ||
+      (inputs.ci_run_id == '' && inputs.ci_head_sha == '' &&
+       (github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -74,6 +85,7 @@ jobs:
       lkgr_prior_digest: ${{ steps.plan.outputs.lkgr_prior_digest }}
       lkgr_prior_image_ref: ${{ steps.plan.outputs.lkgr_prior_image_ref }}
       prior_lkgr_json: ${{ steps.plan.outputs.prior_lkgr_json }}
+      started_at: ${{ steps.plan.outputs.started_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -115,8 +127,8 @@ jobs:
       - name: Plan release mode, verify rollback digest, and detect deployable changes
         id: plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          EXPECTED_WORKFLOW_RUN_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+          EVENT_NAME: ${{ inputs.ci_run_id != '' && 'workflow_call' || github.event_name }}
+          EXPECTED_CI_HEAD_SHA: ${{ inputs.ci_head_sha }}
           SKIP_DEPLOY: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_deploy && 'true' || 'false' }}
           PROMOTE_PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_production && 'true' || 'false' }}
           ROLLBACK_DIGEST: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_digest || '' }}
@@ -125,6 +137,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          started_at="$(date +%s)"
 
           commit_sha="$(git rev-parse HEAD)"
           [[ "${commit_sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "Unexpected commit SHA: ${commit_sha}" >&2; exit 1; }
@@ -277,9 +290,9 @@ jobs:
           - **Build Provenance Attestation:** Verified against \`${GITHUB_REPOSITORY}\`
           - **Image Commit Revision:** \`${target_commit_sha:-<not-labeled>}\`
           EOF
-          elif [[ "${EVENT_NAME}" == "workflow_run" ]]; then
-            if [[ -z "${EXPECTED_WORKFLOW_RUN_SHA}" || "${commit_sha}" != "${EXPECTED_WORKFLOW_RUN_SHA}" ]]; then
-              echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_WORKFLOW_RUN_SHA})." >&2
+          elif [[ "${EVENT_NAME}" == "workflow_call" ]]; then
+            if [[ -z "${EXPECTED_CI_HEAD_SHA}" || "${commit_sha}" != "${EXPECTED_CI_HEAD_SHA}" ]]; then
+              echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_CI_HEAD_SHA})." >&2
               exit 1
             fi
             if [[ "${lkgr_prior_valid}" == "true" ]]; then
@@ -375,27 +388,25 @@ jobs:
             echo "lkgr_prior_digest=${lkgr_prior_digest}"
             echo "lkgr_prior_image_ref=${lkgr_prior_image_ref}"
             echo "prior_lkgr_json=${prior_lkgr_json}"
+            echo "started_at=${started_at}"
           } >> "${GITHUB_OUTPUT}"
 
   build-and-publish:
     name: Build, scan, and publish image
     needs: [plan-release]
-    # Fail closed: never publish or deploy a red main CI run, never attest
-    # a stale workflow_run whose head_sha differs from GITHUB_SHA, and skip
-    # builds on change-aware skip_build or Tier 0 rollback runs.
+    # Fail closed: a release from CI attests only the verified main commit. Change-aware
+    # skip_build and Tier 0 rollback runs skip the build.
     if: >-
       needs.plan-release.result == 'success' &&
       needs.plan-release.outputs.mode == 'build' &&
       (
-        github.event_name != 'workflow_run' ||
-        (github.event.workflow_run.conclusion == 'success' &&
-         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
-         github.sha == github.event.workflow_run.head_sha)
+        inputs.ci_run_id == '' ||
+        (github.ref == 'refs/heads/main' && github.sha == inputs.ci_head_sha)
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:
-      group: release-build-${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.ref }}
+      group: release-build-${{ inputs.ci_head_sha || github.ref }}
       cancel-in-progress: false
     outputs:
       digest: ${{ steps.push.outputs.digest }}
@@ -430,8 +441,8 @@ jobs:
       - name: Compute image metadata
         id: meta
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          EXPECTED_WORKFLOW_RUN_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+          EVENT_NAME: ${{ inputs.ci_run_id != '' && 'workflow_call' || github.event_name }}
+          EXPECTED_CI_HEAD_SHA: ${{ inputs.ci_head_sha }}
         run: |
           commit_sha="$(git rev-parse HEAD)"
           case "${commit_sha}" in
@@ -442,9 +453,9 @@ jobs:
             echo "Checked-out commit (${commit_sha}) does not match GITHUB_SHA (${GITHUB_SHA})" >&2
             exit 1
           fi
-          if [[ "${EVENT_NAME}" == "workflow_run" ]]; then
-            if [[ -z "${EXPECTED_WORKFLOW_RUN_SHA}" || "${commit_sha}" != "${EXPECTED_WORKFLOW_RUN_SHA}" ]]; then
-              echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_WORKFLOW_RUN_SHA})" >&2
+          if [[ "${EVENT_NAME}" == "workflow_call" ]]; then
+            if [[ -z "${EXPECTED_CI_HEAD_SHA}" || "${commit_sha}" != "${EXPECTED_CI_HEAD_SHA}" ]]; then
+              echo "Checked-out commit (${commit_sha}) does not match verified CI head_sha (${EXPECTED_CI_HEAD_SHA})" >&2
               exit 1
             fi
           fi
@@ -595,12 +606,16 @@ jobs:
       id-token: write
     outputs:
       dev_deployed: ${{ steps.deploy.outputs.dev_deployed }}
+      superseded: ${{ steps.deploy.outputs.superseded }}
+      deploy_seconds: ${{ steps.deploy.outputs.deploy_seconds }}
     steps:
       - name: Checkout verified commit for deploy helper
         if: vars.DEPLOY_ENABLED == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.plan-release.outputs.checkout_sha }}
+          # The forward-only check compares commits, so it needs the history.
+          fetch-depth: ${{ needs.plan-release.outputs.mode == 'build' && inputs.ci_run_id != '' && '0' || '1' }}
           persist-credentials: false
 
       - name: Connect ephemeral Tailscale node
@@ -659,6 +674,9 @@ jobs:
         env:
           DEPLOY_ENV_NAME: dev
           DEPLOY_MODE: ${{ needs.plan-release.outputs.mode }}
+          RELEASE_TRIGGER: ${{ inputs.ci_run_id != '' && 'workflow_call' || github.event_name }}
+          PRIOR_SHA: ${{ needs.plan-release.outputs.lkgr_prior_sha }}
+          LIVE_LKGR_JSON: ${{ vars.SHIFTEZ_LKGR_STATE }}
           DEPLOY_ENABLED: ${{ vars.DEPLOY_ENABLED }}
           DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
           DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
@@ -727,9 +745,48 @@ jobs:
 
           ssh_port="${DEPLOY_SSH_PORT:-22}"
           [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Invalid DEPLOY_SSH_PORT." >&2; exit 1; }
-          [[ -z "${DEPLOY_SOAK_SECONDS}" || "${DEPLOY_SOAK_SECONDS}" =~ ^[0-9]{1,4}$ ]] || { echo "DEPLOY_SOAK_SECONDS must be an integer from 0 to 1800." >&2; exit 1; }
+          [[ -z "${DEPLOY_SOAK_SECONDS}" ]] || { [[ "${DEPLOY_SOAK_SECONDS}" =~ ^[0-9]{1,4}$ ]] && (( 10#${DEPLOY_SOAK_SECONDS} <= 1800 )); } || { echo "DEPLOY_SOAK_SECONDS must be an integer from 0 to 1800." >&2; exit 1; }
           [[ -z "${DEPLOY_SOAK_INTERVAL}" || "${DEPLOY_SOAK_INTERVAL}" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "DEPLOY_SOAK_INTERVAL must be an integer from 1 to 999." >&2; exit 1; }
           soak_note="${DEPLOY_SOAK_SECONDS}"
+
+          # Forward only: an older green main run that finishes late, or is re-run, must not replace a newer deploy.
+          # A Tier 0 rollback goes backwards on purpose, so it skips this check.
+          if [[ "${DEPLOY_MODE}" == "build" && "${RELEASE_TRIGGER}" == "workflow_call" ]]; then
+            live_sha="$(python3 - <<'PY'
+          import json, os, re
+          try:
+              sha = json.loads(os.environ["LIVE_LKGR_JSON"])["commit_sha"]
+          except (KeyError, TypeError, ValueError):
+              sha = ""
+          print(sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else "")
+          PY
+          )"
+            for prior_sha in "${PRIOR_SHA}" "${live_sha}"; do
+              [[ -n "${prior_sha}" ]] || continue
+              [[ "${prior_sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid prior LKGR commit SHA." >&2; exit 1; }
+              ancestry=0
+              git merge-base --is-ancestor "${prior_sha}" "${COMMIT_SHA}" || ancestry=$?
+              if (( ancestry == 1 )); then
+                {
+                  echo "dev_deployed=false"
+                  echo "superseded=true"
+                } >> "${GITHUB_OUTPUT}"
+                cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
+          ### Dev Deployment Summary (Out of Order)
+
+          Skipped out-of-order deploy to preserve monotonicity.
+
+          - **Environment:** \`${DEPLOY_ENV_NAME}\`
+          - **Newer Verified Commit (LKGR):** \`${prior_sha}\`
+          - **Skipped Commit:** \`${COMMIT_SHA}\`
+          EOF
+                exit 0
+              elif (( ancestry != 0 )); then
+                echo "Cannot compare ${COMMIT_SHA} with the prior LKGR commit ${prior_sha}, so nothing is deployed. If main's history was rewritten, reset SHIFTEZ_LKGR_STATE." >&2
+                exit 1
+              fi
+            done
+          fi
 
           key_file="$(mktemp)"
           known_hosts_file="$(mktemp)"
@@ -787,7 +844,10 @@ jobs:
               "cd ${q_dir} && ${sudo_prefix}bash -s -- ${q_args}" < scripts/deploy_digest.sh
           fi
 
-          echo "dev_deployed=true" >> "${GITHUB_OUTPUT}"
+          {
+            echo "dev_deployed=true"
+            echo "deploy_seconds=${SECONDS}"
+          } >> "${GITHUB_OUTPUT}"
           cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
           ### Dev Deployment Summary
 
@@ -797,6 +857,11 @@ jobs:
           - **Image:** \`${IMAGE_REF}\`
           - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
           EOF
+          target=120
+          [[ "${DEPLOY_MODE}" != "rollback" ]] || target=60
+          verdict="within"
+          (( SECONDS <= target )) || verdict="over"
+          echo "- **Speed budget:** ${DEPLOY_MODE} took ${SECONDS}s, any soak included (${verdict} the ${target}s target)" >> "${GITHUB_STEP_SUMMARY}"
           [[ -z "${soak_note}" ]] || echo "- **DEPLOY_SOAK_SECONDS:** ${soak_note}" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Disconnect ephemeral Tailscale node
@@ -839,12 +904,16 @@ jobs:
       id-token: write
     outputs:
       staging_deployed: ${{ steps.deploy.outputs.staging_deployed }}
+      superseded: ${{ steps.deploy.outputs.superseded }}
+      deploy_seconds: ${{ steps.deploy.outputs.deploy_seconds }}
     steps:
       - name: Checkout verified commit for deploy helper
         if: vars.DEPLOY_ENABLED == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.plan-release.outputs.checkout_sha }}
+          # The forward-only check compares commits, so it needs the history.
+          fetch-depth: ${{ needs.plan-release.outputs.mode == 'build' && inputs.ci_run_id != '' && '0' || '1' }}
           persist-credentials: false
 
       - name: Connect ephemeral Tailscale node
@@ -903,6 +972,9 @@ jobs:
         env:
           DEPLOY_ENV_NAME: stg
           DEPLOY_MODE: ${{ needs.plan-release.outputs.mode }}
+          RELEASE_TRIGGER: ${{ inputs.ci_run_id != '' && 'workflow_call' || github.event_name }}
+          PRIOR_SHA: ${{ needs.plan-release.outputs.lkgr_prior_sha }}
+          LIVE_LKGR_JSON: ${{ vars.SHIFTEZ_LKGR_STATE }}
           DEPLOY_ENABLED: ${{ vars.DEPLOY_ENABLED }}
           DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
           DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
@@ -971,9 +1043,48 @@ jobs:
 
           ssh_port="${DEPLOY_SSH_PORT:-22}"
           [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Invalid DEPLOY_SSH_PORT." >&2; exit 1; }
-          [[ -z "${DEPLOY_SOAK_SECONDS}" || "${DEPLOY_SOAK_SECONDS}" =~ ^[0-9]{1,4}$ ]] || { echo "DEPLOY_SOAK_SECONDS must be an integer from 0 to 1800." >&2; exit 1; }
+          [[ -z "${DEPLOY_SOAK_SECONDS}" ]] || { [[ "${DEPLOY_SOAK_SECONDS}" =~ ^[0-9]{1,4}$ ]] && (( 10#${DEPLOY_SOAK_SECONDS} <= 1800 )); } || { echo "DEPLOY_SOAK_SECONDS must be an integer from 0 to 1800." >&2; exit 1; }
           [[ -z "${DEPLOY_SOAK_INTERVAL}" || "${DEPLOY_SOAK_INTERVAL}" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "DEPLOY_SOAK_INTERVAL must be an integer from 1 to 999." >&2; exit 1; }
           soak_note="${DEPLOY_SOAK_SECONDS}"
+
+          # Forward only: an older green main run that finishes late, or is re-run, must not replace a newer deploy.
+          # A Tier 0 rollback goes backwards on purpose, so it skips this check.
+          if [[ "${DEPLOY_MODE}" == "build" && "${RELEASE_TRIGGER}" == "workflow_call" ]]; then
+            live_sha="$(python3 - <<'PY'
+          import json, os, re
+          try:
+              sha = json.loads(os.environ["LIVE_LKGR_JSON"])["commit_sha"]
+          except (KeyError, TypeError, ValueError):
+              sha = ""
+          print(sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else "")
+          PY
+          )"
+            for prior_sha in "${PRIOR_SHA}" "${live_sha}"; do
+              [[ -n "${prior_sha}" ]] || continue
+              [[ "${prior_sha}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid prior LKGR commit SHA." >&2; exit 1; }
+              ancestry=0
+              git merge-base --is-ancestor "${prior_sha}" "${COMMIT_SHA}" || ancestry=$?
+              if (( ancestry == 1 )); then
+                {
+                  echo "staging_deployed=false"
+                  echo "superseded=true"
+                } >> "${GITHUB_OUTPUT}"
+                cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
+          ### Staging Deployment Summary (Out of Order)
+
+          Skipped out-of-order deploy to preserve monotonicity.
+
+          - **Environment:** \`${DEPLOY_ENV_NAME}\`
+          - **Newer Verified Commit (LKGR):** \`${prior_sha}\`
+          - **Skipped Commit:** \`${COMMIT_SHA}\`
+          EOF
+                exit 0
+              elif (( ancestry != 0 )); then
+                echo "Cannot compare ${COMMIT_SHA} with the prior LKGR commit ${prior_sha}, so nothing is deployed. If main's history was rewritten, reset SHIFTEZ_LKGR_STATE." >&2
+                exit 1
+              fi
+            done
+          fi
 
           key_file="$(mktemp)"
           known_hosts_file="$(mktemp)"
@@ -1031,7 +1142,10 @@ jobs:
               "cd ${q_dir} && ${sudo_prefix}bash -s -- ${q_args}" < scripts/deploy_digest.sh
           fi
 
-          echo "staging_deployed=true" >> "${GITHUB_OUTPUT}"
+          {
+            echo "staging_deployed=true"
+            echo "deploy_seconds=${SECONDS}"
+          } >> "${GITHUB_OUTPUT}"
           cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
           ### Staging Deployment Summary
 
@@ -1041,6 +1155,11 @@ jobs:
           - **Image:** \`${IMAGE_REF}\`
           - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
           EOF
+          target=120
+          [[ "${DEPLOY_MODE}" != "rollback" ]] || target=60
+          verdict="within"
+          (( SECONDS <= target )) || verdict="over"
+          echo "- **Speed budget:** ${DEPLOY_MODE} took ${SECONDS}s, any soak included (${verdict} the ${target}s target)" >> "${GITHUB_STEP_SUMMARY}"
           [[ -z "${soak_note}" ]] || echo "- **DEPLOY_SOAK_SECONDS:** ${soak_note}" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Disconnect ephemeral Tailscale node
@@ -1220,7 +1339,7 @@ jobs:
 
           ssh_port="${DEPLOY_SSH_PORT:-22}"
           [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Invalid DEPLOY_SSH_PORT." >&2; exit 1; }
-          [[ -z "${DEPLOY_SOAK_SECONDS}" || "${DEPLOY_SOAK_SECONDS}" =~ ^[0-9]{1,4}$ ]] || { echo "DEPLOY_SOAK_SECONDS must be an integer from 0 to 1800." >&2; exit 1; }
+          [[ -z "${DEPLOY_SOAK_SECONDS}" ]] || { [[ "${DEPLOY_SOAK_SECONDS}" =~ ^[0-9]{1,4}$ ]] && (( 10#${DEPLOY_SOAK_SECONDS} <= 1800 )); } || { echo "DEPLOY_SOAK_SECONDS must be an integer from 0 to 1800." >&2; exit 1; }
           [[ -z "${DEPLOY_SOAK_INTERVAL}" || "${DEPLOY_SOAK_INTERVAL}" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "DEPLOY_SOAK_INTERVAL must be an integer from 1 to 999." >&2; exit 1; }
           soak_note="${DEPLOY_SOAK_SECONDS}"
 
@@ -1289,6 +1408,11 @@ jobs:
           - **Image:** \`${IMAGE_REF}\`
           - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
           EOF
+          target=120
+          [[ "${DEPLOY_MODE}" != "rollback" ]] || target=60
+          verdict="within"
+          (( SECONDS <= target )) || verdict="over"
+          echo "- **Speed budget:** ${DEPLOY_MODE} took ${SECONDS}s, any soak included (${verdict} the ${target}s target)" >> "${GITHUB_STEP_SUMMARY}"
           [[ -z "${soak_note}" ]] || echo "- **DEPLOY_SOAK_SECONDS:** ${soak_note}" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Disconnect ephemeral Tailscale node
@@ -1305,16 +1429,15 @@ jobs:
   record-lkgr:
     name: Record immutable LKGR pointer
     needs: [plan-release, build-and-publish, deploy-dev, deploy-staging]
-    # Fail closed: advance LKGR only on verified green main CI workflow_run
+    # Fail closed: advance LKGR only when ci.yml calls this for a verified green main push,
     # after build+dev+staging succeed or change-aware skip_build cleanly skips all three.
     if: >-
       always() &&
       !cancelled() &&
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.sha == github.event.workflow_run.head_sha &&
+      inputs.ci_run_id != '' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      github.sha == inputs.ci_head_sha &&
       needs.plan-release.result == 'success' &&
       (
         (needs.plan-release.outputs.mode == 'build' &&
@@ -1347,10 +1470,10 @@ jobs:
       - name: Compute verified LKGR record
         id: lkgr
         env:
-          CI_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          CI_CONCLUSION: success # ci.yml makes the call only after ci-gate succeeds
+          HEAD_BRANCH: ${{ github.ref_name }}
           COMMIT_SHA: ${{ needs.plan-release.outputs.checkout_sha }}
-          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_ID: ${{ inputs.ci_run_id }}
           MODE: ${{ needs.plan-release.outputs.mode }}
           DEPLOYABLE_CHANGED: ${{ needs.plan-release.outputs.deployable_changed }}
           LKGR_PRIOR_VALID: ${{ needs.plan-release.outputs.lkgr_prior_valid }}
@@ -1362,6 +1485,7 @@ jobs:
           REUSED_DIGEST: ${{ needs.plan-release.outputs.digest }}
           DEV_DEPLOYED: ${{ needs.deploy-dev.outputs.dev_deployed == 'true' && 'true' || 'false' }}
           STAGING_DEPLOYED: ${{ needs.deploy-staging.outputs.staging_deployed == 'true' && 'true' || 'false' }}
+          SUPERSEDED: ${{ (needs.deploy-dev.outputs.superseded == 'true' || needs.deploy-staging.outputs.superseded == 'true') && 'true' || 'false' }}
         run: |
           set -euo pipefail
 
@@ -1371,29 +1495,37 @@ jobs:
             exit 1
           }
 
-          if [[ "${LKGR_PRIOR_VALID}" == "true" && -n "${PRIOR_SHA}" ]]; then
+          [[ "${WORKFLOW_RUN_ID}" =~ ^[0-9]{1,20}$ ]] || { echo "Invalid WORKFLOW_RUN_ID: must be 1 to 20 digits." >&2; exit 1; }
+
+          frozen=""
+          if [[ "${SUPERSEDED:-false}" == "true" ]]; then
+            frozen="a newer verified commit was already live, so this one was not deployed"
+          elif [[ "${LKGR_PRIOR_VALID}" == "true" && -n "${PRIOR_SHA}" ]]; then
             [[ "${PRIOR_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid PRIOR_SHA: ${PRIOR_SHA}" >&2; exit 1; }
             if ! git merge-base --is-ancestor "${PRIOR_SHA}" "${GITHUB_SHA}"; then
-              echo "Refusing to move LKGR backwards: prior LKGR commit (${PRIOR_SHA}) is not an ancestor of ${GITHUB_SHA}." >&2
-              {
-                echo "status=frozen"
-                echo "advanced=false"
-                echo "reused_image=false"
-                echo "reason=prior_lkgr_not_ancestor"
-                echo "dev_deployed=${DEV_DEPLOYED}"
-                echo "staging_deployed=${STAGING_DEPLOYED}"
-              } >> "${GITHUB_OUTPUT}"
-              {
-                echo "### LKGR Pointer Preserved (No Backwards Movement)"
-                echo ""
-                echo "- **Status:** Frozen — prior LKGR commit \`${PRIOR_SHA}\` is not an ancestor of \`${GITHUB_SHA}\`"
-                echo "- **Mode:** \`${MODE}\`"
-                echo "- **Target Commit:** \`${GITHUB_SHA}\`"
-                echo "- **Dev Live Deploy:** \`${DEV_DEPLOYED}\`"
-                echo "- **Staging Live Deploy:** \`${STAGING_DEPLOYED}\`"
-              } >> "${GITHUB_STEP_SUMMARY}"
-              exit 0
+              frozen="prior LKGR commit \`${PRIOR_SHA}\` is not an ancestor of \`${GITHUB_SHA}\`"
             fi
+          fi
+          if [[ -n "${frozen}" ]]; then
+            echo "Refusing to move LKGR backwards: ${frozen}." >&2
+            {
+              echo "status=frozen"
+              echo "advanced=false"
+              echo "reused_image=false"
+              echo "reason=prior_lkgr_not_ancestor"
+              echo "dev_deployed=${DEV_DEPLOYED}"
+              echo "staging_deployed=${STAGING_DEPLOYED}"
+            } >> "${GITHUB_OUTPUT}"
+            {
+              echo "### LKGR Pointer Preserved (No Backwards Movement)"
+              echo ""
+              echo "- **Status:** Frozen — ${frozen}"
+              echo "- **Mode:** \`${MODE}\`"
+              echo "- **Target Commit:** \`${GITHUB_SHA}\`"
+              echo "- **Dev Live Deploy:** \`${DEV_DEPLOYED}\`"
+              echo "- **Staging Live Deploy:** \`${STAGING_DEPLOYED}\`"
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
           fi
 
           args=(
@@ -1536,3 +1668,45 @@ jobs:
           else
             echo "Note: Could not update repository variable SHIFTEZ_LKGR_STATE (HTTP ${status:-err}; token may lack repository variables:write scope); LKGR record remains preserved in the lkgr-state artifact and Step Summary."
           fi
+
+      # Information only: a slow release is still a good release.
+      - name: Report release speed budgets
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          STARTED_AT: ${{ needs.plan-release.outputs.started_at }}
+          DEV_SECONDS: ${{ needs.deploy-dev.outputs.deploy_seconds }}
+          STAGING_SECONDS: ${{ needs.deploy-staging.outputs.deploy_seconds }}
+        run: |
+          number='^[0-9]{1,12}$'
+          row() {
+            local seen="n/a" verdict="not measured"
+            if [[ "$2" =~ ${number} ]]; then
+              seen="${2}s" verdict="within target"
+              (( $2 <= $3 )) || verdict="**over target**${4:+: $4}"
+            fi
+            echo "| $1 | ${seen} | <= ${3}s | ${verdict} |"
+          }
+          release="" slowest=""
+          # Re-running failed jobs keeps the first attempt's start time, which would count the wait in between.
+          if [[ "${STARTED_AT}" =~ ${number} && "${GITHUB_RUN_ATTEMPT:-1}" == "1" ]]; then
+            release=$(( $(date +%s) - STARTED_AT ))
+            dev=0 staging=0
+            [[ ! "${DEV_SECONDS}" =~ ${number} ]] || dev=${DEV_SECONDS}
+            [[ ! "${STAGING_SECONDS}" =~ ${number} ]] || staging=${STAGING_SECONDS}
+            rest=$(( release - dev - staging ))
+            slowest="build and job start-up took ${rest}s"
+            (( dev <= rest )) || { slowest="deploy-dev took ${dev}s"; rest=${dev}; }
+            (( staging <= rest )) || slowest="deploy-staging took ${staging}s"
+          fi
+          {
+            echo "### Release speed budgets"
+            echo ""
+            echo "| Measure | Observed | Target | Result |"
+            echo "|---|---:|---:|---|"
+            row "Release" "${release}" 480 "${slowest}"
+            row "Deploy dev, any soak included" "${DEV_SECONDS}" 120 "deploy-dev"
+            row "Deploy staging, any soak included" "${STAGING_SECONDS}" 120 "deploy-staging"
+            echo ""
+            echo "A rollback (target <= 60s) reports its time in its own deploy summary."
+          } >> "${GITHUB_STEP_SUMMARY}"

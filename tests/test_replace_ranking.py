@@ -20,7 +20,7 @@ from packages.domain import leadership
 from packages.domain.validation import evaluate, finding_observations, named_people, index_person_rows, policy_group_tiers
 from tests.scheduler_departments import department
 from tests.test_resolve_issues import department_rota
-from tests.test_performance_budget import python_budget
+from tests.test_performance_budget import check_budgets
 from tests.unit_seed import SqliteScenarioPool, fast_publish, fast_shift, fast_workspace, restore_scenario
 
 
@@ -853,6 +853,6 @@ def test_a_50_issue_replace_ranks_once_per_preview_within_budget(replace_ranking
 
 
 @pytest.mark.cpu_budget
-def test_a_50_issue_replace_ranking_time(replace_ranking_measurement):
+def test_a_50_issue_replace_ranking_time(replace_ranking_measurement, record_property):
     *_, elapsed = replace_ranking_measurement
-    assert elapsed < python_budget(1), f'{elapsed:.2f} CPU s'
+    check_budgets(record_property, {'ranking': (elapsed, 1)})

@@ -243,7 +243,7 @@ class Studio:
         """(the first role that sees the screen, None), or (None, why nobody does at this width)."""
         if screen.role and viewport == "desktop" or screen.role == GUEST or not screen.hashed:
             return screen.role, None
-        first = [screen.role] if screen.role else [role for role in FIRST_ROLES[viewport] if role in ROLE_NAMES]
+        first = [screen.role] if screen.role else FIRST_ROLES[viewport]
         desktop_only = False
         for role in dict.fromkeys([*first, *([] if screen.role else ROLE_NAMES)]):
             if desktop_only and role not in first:
@@ -291,7 +291,7 @@ class Studio:
 
     def _undisturbed(self, visit, screen, viewport, role, states, tries=3):
         """Take the pictures; again if this machine's own network changed meanwhile, which drops the page's requests."""
-        for attempt in range(tries):
+        for _ in range(tries):
             records = {state: _record(screen, viewport, state, role) for state in states}
             context = self.context(role, viewport)
             try:
@@ -300,9 +300,9 @@ class Studio:
                 try:
                     visit(page, traffic, screen, records)
                 except (AssertionError, PlaywrightError) as error:
-                    for record in records.values():
-                        if not record["images"]:
-                            _lost(record, error)
+                    unfinished = [record for record in records.values() if len(record["images"]) < len(THEMES) and not record["reason"]]
+                    for record in unfinished or [*records.values()][-1:]:
+                        _lost(record, error)
             finally:
                 context.close()
             if not traffic.disturbed:

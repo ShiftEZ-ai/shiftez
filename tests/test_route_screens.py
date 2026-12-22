@@ -109,6 +109,21 @@ def test_a_few_screens_can_be_named_by_part():
     assert wanted(found, "") == found
 
 
+@pytest.mark.parametrize("pictures", [0, 1, 2])
+def test_a_visit_that_fails_part_way_is_never_silent(monkeypatch, pictures):
+    from . import route_screens
+    monkeypatch.setattr(route_screens, "Traffic", lambda *_, **__: SimpleNamespace(disturbed=False))
+    studio = route_screens.Studio.__new__(route_screens.Studio)
+    studio.context = lambda *_: SimpleNamespace(new_page=lambda: None, close=lambda: None)
+
+    def visit(_page, _traffic, _screen, records):
+        records["populated"]["images"].update(dict(list({"light": "a.png", "dark": "b.png"}.items())[:pictures]))
+        raise AssertionError("stopped at /invite/secret-token")
+
+    row, = studio._undisturbed(visit, route_screens.Screen("home", "/#home"), "desktop", "staff", ("populated",))
+    assert row["findings"] == [{"kind": "not-captured", "detail": "stopped at /invite/…"}]
+
+
 def test_seeded_ids_and_instants_repeat():
     from uuid import uuid4
     from packages.domain.time import now

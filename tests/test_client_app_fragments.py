@@ -59,6 +59,7 @@ def test_succeeded_sequence_step_has_no_standalone_review_controls(client_module
     panel = cut(source, r'else (if \(latestRead && sequenceStepResult\(latestRead\)\) \{.*?\}\s*)else if \(latestRead\)')
     got = node(r"""
 const data={workspace:{id:'draft',status:'draft'}},editable=true,target={hidden:true};
+const outcome=(_tone,_label,action)=>action,allocationQualityHeld=receipt=>receipt?.status==='allocation_quality_held';
 const currency=()=>'',nothingToApply=()=>false,dismissedJobs=new Set(),DONE_JOB=['succeeded','applied'];
 let job,lastJobs,finished,wasRunning;
 const ours=x=>x,get=async()=>({job}),liveHooks=()=>({}),scoreDelta=()=>0;
@@ -66,7 +67,7 @@ const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
 """ + '\n'.join((linked, jobs_helpers, current, waiting, finish)) + r"""
 function panelActions(latestRead){
   const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
-  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,outcome=(_tone,_label,action)=>action;
+  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label;
   let latestRun,staleNote;
 """ + panel + r"""
   return actions;
@@ -560,6 +561,7 @@ let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redr
   deferredPulse=null,seenActivity=5,catalogues={_versions:{policies:'v1'}},catalogueDirty=0,catalogueClean=0,hydrating=null,
   inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now();
 let view='schedule',routeParts=[],workspaceId='w1',workspaceListOffset=0,plannerMemo={id:'w1',offset:0};
+const checkViewDraft=()=>workspaceId;
 let popoverOpen=true;
 const LIST_SCOPES=['catalogue','people','rules','access'],LIST_ROLES=['coordinator'],missingCatalogueIds=new Set();
 const permits=()=>true,ownChange=()=>false,savingNow=()=>false,editingNow=()=>false;
@@ -610,7 +612,14 @@ const unhydratedLoad={loads:listLoads.length,hydrated:hydrated()};
 popoverOpen=false;
 await onPulse(deferredPulse);
 const replayedAfterClose={held:!!deferredPulse,refreshes:refreshes.slice()};
-console.log(JSON.stringify({afterHeld,inPlaceWhileOpen,differentRota,navRefresh,afterClose,unhydratedLoad,replayedAfterClose}));""")
+// A foreign edit with no session rows waits behind the same popover, then invalidates this rota's Fix list.
+const discarded=[],forgetDraftFixes=id=>discarded.push(id);
+popoverOpen=true;
+await onPulse({activity:9,input_revision:4,availability_revision:1,roles:['coordinator'],changes:[{scope:'workspace',id:'w2'}]});
+const waiting=[discarded.length,refreshes.length];
+popoverOpen=false;await onPulse(deferredPulse);
+const bare={waiting,discarded,refreshes:refreshes.slice(1)};
+console.log(JSON.stringify({afterHeld,inPlaceWhileOpen,differentRota,navRefresh,afterClose,unhydratedLoad,replayedAfterClose,bare}));""")
     assert got == {
         'afterHeld': {'held': True, 'refreshes': 0, 'loads': 0, 'dirty': True},
         'inPlaceWhileOpen': {'loads': 0, 'dirty': True},
@@ -619,6 +628,7 @@ console.log(JSON.stringify({afterHeld,inPlaceWhileOpen,differentRota,navRefresh,
         'afterClose': {'loads': 3, 'dirty': False},
         'unhydratedLoad': {'loads': 4, 'hydrated': True},
         'replayedAfterClose': {'held': False, 'refreshes': [['catalogue']]},
+        'bare': {'waiting': [0, 1], 'discarded': ['w2'], 'refreshes': [['workspace']]},
     }, got
 
 
@@ -2697,3 +2707,34 @@ console.log(JSON.stringify({
         'fatalAfterEarlierHold': {'timers': [], 'redrawOwed': False, 'adopted': []},
         'settled': {'timers': [], 'redrawOwed': False, 'adopted': ['j1']},
     }, got
+
+
+def test_linked_hold_explains_the_saved_round_in_both_views(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    linked = cut(source, r'\n(const LINKED_STEP_RESULT = .*?;\nconst sequenceStepResult = .*?;)\n')
+    panel = cut(source, r'else (if \(latestRead && sequenceStepResult\(latestRead\)\) \{.*?\}\s*)else if \(latestRead\)')
+    details = cut(source, r'else (if \(sequenceStepResult\(result\).*?)\s*else if \(reviewable\)')
+    module = json.dumps((client_modules / 'autoschedule_result.js').as_uri())
+    got = node(DOM_GLOBALS + f"const {{outcome,allocationQualityHeld,allocationQualityMessage}}=await import({module});"
+               + linked + r"""
+const name=()=> 'Room A', button=label=>label, solverReceipt=()=>null;
+function views(quality){
+  const r={validation:{valid:true},allocation_quality:[]},result={status:'succeeded',sequence_bound:true,result:r,
+    reconciliation:{status:'allocation_quality_held',allocation_quality:[quality]}};
+  const latestRead=result,feedback=new N('div'),body=new N('div'),sub={},w={},st=()=>({step:3});
+  let latestRun,staleNote;
+""" + panel + '\n' + details + r"""
+  return [feedback.textContent,body.textContent];
+}
+const held={policy_name:'Allocation order',scope:'allocation_round',metric:'allocation_places',
+  decision:'over_limit',apply_max_deficit:1,worst_deficit:2,
+  worst_row:{rank:10,week_start:'2026-10-05',location_id:'room',available:3,filled:1}};
+console.log(JSON.stringify([views(held),views({...held,decision:'missing_measurement',worst_row:null,worst_deficit:null})]));
+""")
+    held, missing = got
+    for text in held:
+        assert 'rank 10' in text and 'Room A' in text and 'week of 5 Oct 2026' in text
+        assert '1 of 3' in text and 'deficit 2, limit 1' in text and 'exceeds' in text
+    for text in missing:
+        assert 'could not be checked' in text and 'limit of 1' in text and 'deficit 0' not in text
+    assert 'View run details' in held[0]

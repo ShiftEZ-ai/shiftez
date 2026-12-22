@@ -26,8 +26,9 @@ from .validation import (effective_type_definition, forbidden_transition_pairs, 
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
 from .generation import (allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed, keep_assignment,
-                         replacement_summary, citation_finding_key, coverage_findings, lead_options, generation_protection,
-                         has_supervisor_preference, repair_minima)
+                         replacement_summary, citation_finding_key, coverage_findings, can_promote_usual_assignee,
+                         companion_pairing_required, companion_selectors, recorded_pair_fixed,
+                         lead_options, generation_protection, has_supervisor_preference, repair_minima)
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps
 from .conditions import (active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reported_rule_id,
                          safety_scope_inputs, scope_matches_throughout)
@@ -1340,8 +1341,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         for policy in counting_views(data, [p for p in data['policies']
                                            if p['definition']['rule']['kind'] == 'staffing_combinations']):
             combination_staffing[policy['department_id']].append((policy, session_scope(policy['definition']['scope'])))
-    paired_staffing = [(p, session_scope(p['definition']['scope'])) for p in staffing
-                       if p['definition']['rule'].get('companion_count') == 'supervisor']
+    paired_staffing = companion_selectors(staffing)
     data['_staffing_selection_cache'] = {}
     supervision_limits = counting_views(data, [p for p in data['policies']
         if p['definition']['rule']['kind'] == 'supervision_limit'])
@@ -1676,12 +1676,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                    and not is_open_extra_cover(definition) and all(not r['capabilities'] for r in definition['requirements']))
         places_to_fill = requested_places = 0
         maximum_places = len(mutable_people)
-        companion_pairing = supervision and any(
-            p['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
-            and cover_trigger_ids(data, p['definition']['rule'], shift, by_shift[sid])
-            and any(within_dates(p, lo, hi, zone) and scope_matches_throughout(data, selector, None, shift, lo, hi)
-                    for lo, hi in duty_intervals)
-            for p, selector in paired_staffing)
+        companion_pairing = supervision and companion_pairing_required(
+            data, shift, by_shift[sid], duty_intervals, paired_staffing)
         round_members = {}
         if supervision and round_rules:
             for pid in by_shift[sid]:
@@ -1715,15 +1711,16 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             for pid, intervals in required_intervals.items():
                 if not intervals:
                     continue
+                original = next((p for p in shift['participants'] if p['person_id'] == pid), None)
+                keep_pair = original and recorded_pair_fixed(
+                    data, shift, original, named=bool(original.get('supervisor_person_id')),
+                    companion=companion_pairing, weekly=pid in round_members)
                 pairs = []
                 for supervisor in by_shift[sid]:
                     if supervisor == pid or not all(is_supervisor(sid, supervisor, a, b) for a, b in intervals):
                         continue
                     pair = model.new_bool_var(f'pair:{sid}:{pid}:{supervisor}')
-                    original = next((p for p in shift['participants'] if p['person_id'] == pid), None)
-                    keep_recorded_pair = ((companion_pairing or pid in round_members) and original and original.get('supervisor_person_id')
-                                          and keep_assignment(data, shift, original))
-                    if original and (assignment_fixed(shift, original) or protects_existing(data, shift, original) or keep_recorded_pair):
+                    if keep_pair:
                         model.add(pair == int(original.get('supervisor_person_id') == supervisor))
                     if any(rank_for(data, policies, shift, pid, supervisor) is None
                            for policies in round_members.get(pid, {}).values()):
@@ -2118,14 +2115,26 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     components = {}
     score_baseline = {}
     score_program = None
-    from .fill_priority import trainee_place_pairs, trainee_place_rows, weighted_trainee_place_rows
-    place_shifts = {}
+    from .fill_priority import (RoundBookings, eligible_trainee_pair, trainee_place_pairs,
+                                trainee_place_rows, weighted_trainee_place_rows)
+    place_shifts, place_pairs = {}, {}
     place_rows = []
     if not feasibility_only and any(trainee_place_ordinal(p['definition']['rule']) for p in order_rules):
         place_shifts = {sid: shift_lookup[sid] for sid in focus if sid in shift_lookup}
         place_pairs = {key: pair for key, pair in pairings.items() if key[0] in place_shifts}
-        place_rows = trainee_place_rows(data, place_shifts,
-            trainee_place_pairs(data, place_shifts, place_pairs, editable), order_rules, model)
+        # A retained breach can survive generation. Keep the pairing constraints
+        # intact, but do not count ineligible links in the weekly matching.
+        credit_pairs = trainee_place_pairs(data, place_shifts, place_pairs, editable)
+        for sid, pid, supervisor in list(credit_pairs):
+            control.check()
+            if (sid, pid) in decisions and (sid, supervisor) in decisions:
+                continue
+            duty = place_shifts[sid]
+            if not eligible_trainee_pair(data, duty, effective_type_definition(data, duty), pid,
+                    trainee_intervals(data, duty, participants[sid, pid]), participants[sid, supervisor],
+                    presence(sid, supervisor)):
+                del credit_pairs[sid, pid, supervisor]
+        place_rows = trainee_place_rows(data, place_shifts, credit_pairs, order_rules, model)
     for (sid, pid), flag in tiered_trainee_flags.items():
         if flag is None:
             continue
@@ -2147,13 +2156,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     lead_group_losses, lead_turn_losses = [], []
 
     def compile_components(target_model, target_data, target_options, *, stability, staffing_targets=None,
-                           lead_objectives=None):
+                           lead_objectives=None, saved_source=None):
         from .cp_sat_score_preferences import add_score_preferences
         from .cp_sat_goals import add_score_goals
         q = ScoreModel(target_model, target_options.scoring.model_dump())
         levels = target_options.scoring.strengths.model_dump()
-        scored_places = weighted_trainee_place_rows(target_data, place_shifts, order_rules, place_rows,
-                                                   target_options.allocation_order, choices, participants)
+        saved = saved_source is not None and bool(place_shifts)
+        scored_places = weighted_trainee_place_rows(
+            target_data, place_shifts, order_rules, target_options.allocation_order,
+            compiled_rows=place_rows, choices=choices, participants=participants,
+            math=q, bookings=RoundBookings(target_data, saved_source,
+                fixed_choices=choices.keys() - decisions) if saved else None,
+            saved_pairs=place_pairs if saved else None)
         place_items = []
         for policy, available, filled in scored_places:
             loss = q.ratio(q.maximum([0, available - filled]), available)
@@ -2350,15 +2364,18 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             placement_model['round_scores'] = rounds
             placement_model['round_cell_counts'] = round_cell_counts
         return placement_model
-    from .score import schedule_score
+    from .score import run_protection, saved_draft, saved_rota_score, saved_round_source, selected_audience
     # Public scores use the saved rota's context; measure once and reuse the unchanged before score.
     before_data = canonical_order({**snapshot, **snapshot.get('score_context', {}), '_check_budget': control.check})
     context_changed = any(before_data.get(key) != data.get(key) for key in ('wishes', 'lead_balance', 'fairness_history'))
-    before_validation = protected_validation if keep_all and protected_validation is not None and not context_changed else evaluate(
-        before_data, explain_findings=False, _skip_rounds=True)
+    # The current draft's quota/fairness audience excludes this run's selection until Apply records it.
+    run_audience = selected_audience(before_data)
+    before_validation = (protected_validation if keep_all and protected_validation is not None and not context_changed
+                         and not run_audience else evaluate(saved_draft(before_data, applied=False) if run_audience
+                                                            else before_data, explain_findings=False, _skip_rounds=True))
     scoring = snapshot.get('generation_defaults') or options.model_dump(mode='json')
     scoring_started = time.monotonic()
-    before_score = schedule_score(before_data, before_validation, scoring)
+    before_score = saved_rota_score(before_data, before_validation, scoring, applied=False)
     # Two proposal scores remain, in addition to the validation/summary allowance measured above.
     control.reserve_seconds += 2 * validation_reserve(data, time.monotonic() - scoring_started) / 3
     if not feasibility_only:
@@ -2368,23 +2385,85 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         publication_stability = publication_baseline(before_data) is not None
         footer_options = GenerationOptions.model_validate(scoring)
         score_model, footer_components, footer_assigned = model, components, any_assignment
-        if context_changed or (footer_options.scoring != options.scoring
-                               or footer_options.allocation_order != options.allocation_order
-                               or footer_options.balance_measure != options.balance_measure):
+        # A new seat can reserve other duties on the saved rota even with identical settings.
+        saved_places = place_shifts and any(trainee_place_ordinal(p['definition']['rule'])
+            and trainee_place_placement(p, footer_options.allocation_order) == 'weighted' for p in order_rules)
+        if (saved_places or context_changed or run_protection(data) or footer_options.scoring != options.scoring
+                or footer_options.allocation_order != options.allocation_order
+                or footer_options.balance_measure != options.balance_measure):
             # Footer settings/history can differ from the search objective; record them without changing its model.
+            # Run selection and search freezes constrain the search only; the footer scores the saved draft.
             score_model = model.clone()
             begin_score_program(score_model, score_variable_start)
-            footer_data = {key: value for key, value in data.items()
+            footer_data = {key: value for key, value in saved_draft(data).items()
                            if not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS}
             footer_data.update(snapshot.get('score_context', {}))
             footer_data.update(generation_options=footer_options.model_dump(mode='json'),
                 _score_options=footer_options.model_dump(mode='json'),
-                _allocation_strengths=footer_options.scoring.strengths.model_dump(), _check_budget=control.check)
+                _allocation_strengths=footer_options.scoring.strengths.model_dump(), _check_budget=control.check,
+                _supervision_commitments=data['_supervision_commitments'])
             try:
-                footer_components, _, footer_assigned = compile_components(score_model, footer_data,
-                                                                          footer_options, stability=publication_stability)
+                footer_components, _, footer_assigned = compile_components(
+                    score_model, footer_data, footer_options, stability=publication_stability,
+                    saved_source=saved_round_source(before_data, scoring))
             except (ScorePrecisionError, PairLimitBudgetExceeded):
                 footer_components = None
+        if run_audience and footer_components is not None:
+            def proposal_changes():
+                # An empty edit must keep every attendee. With those people fixed, translate
+                # the original flags and links once to check times, segments and counted pairs.
+                differences = []
+                for shift in shifts:
+                    sid = shift['id']
+                    if sid not in editable:
+                        continue
+                    control.check()
+                    old = {p['person_id']: p for p in shift['participants']}
+                    if any((sid, pid) not in choices for pid in old):
+                        return 1
+                    differences.extend(1 - choices[sid, pid] if pid in old else choices[sid, pid]
+                                       for pid in by_shift[sid])
+                    counted = counted_shifts.get(sid)
+                    if counted:
+                        trainees, caps, _ = counted
+                        if sum(pid in old for pid in trainees) > sum(cap for pid, cap in caps.items() if pid in old):
+                            return 1
+                    pairs, overtime, leads = {}, {}, {}
+                    for pid, seat in old.items():
+                        if protects_existing(data, shift, seat):
+                            continue
+                        key = (sid, pid)
+                        for field, variables, flags in (('overtime', overtime_choices, overtime),
+                                                        ('team_lead', lead_vars, leads)):
+                            if key in variables:
+                                flags[key] = bool(seat.get(field))
+                                differences.append(1 - variables[key] if flags[key] else variables[key])
+                        supervisor = seat.get('supervisor_person_id')
+                        for other, pair in pairs_by_trainee.get(key, {}).items():
+                            if other != supervisor:
+                                differences.append(pair)
+                            elif participants[key].get('supervisor_person_id') != supervisor:
+                                # Without this explicit pair the translated booking loses its link.
+                                pairs[key] = supervisor
+                                differences.append(1 - pair)
+                    _, added, removed = _translate_participants(data, shift, old, participants,
+                                                               pairs, overtime, leads, counted)
+                    if added or removed:
+                        return 1
+                return footer_math.temporary('positive', [sum(differences)])
+
+            # Only the reporting program selects between the draft and the applied audience.
+            # Record current + changed * (proposed - current) without adding search variables.
+            footer_math = ScoreModel(score_model)
+            changed = proposal_changes()
+
+            def saved_value(proposed, current):
+                return {**footer_math.temporary('mul', [changed, proposed - current]), 'offset': current}
+
+            for name, (loss, present) in footer_components.items():
+                current = before_score['components'][name]['value']
+                current_loss = round((1 - current) * SCORE_SCALE) if current is not None else 0
+                footer_components[name] = saved_value(loss, current_loss), saved_value(present, int(current is not None))
         if footer_components is not None:
             score_program = finish_score_program(score_model,
                 {name: pair for name, pair in footer_components.items()
@@ -2392,6 +2471,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if score_program is not None:
                 score_program['has_sessions'] = any(s['id'] in focus for s in shifts)
                 score_program['publication_stability'] = publication_stability
+                if run_audience:
+                    score_program['scoped_edits'] = True
     return {
         'result': result,
         'data': data,
@@ -2827,7 +2908,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, record_strict_attempts=False, score_program=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
-    from .score import publication_baseline, schedule_score
+    from .score import publication_baseline, saved_rota_score, selected_audience
     if not deterministic:
         # Install the bounded search budget before proposal validation can poll a stopped continuation.
         control.search_budget = time_budget_seconds
@@ -2841,7 +2922,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     control.live_solutions({pair: variable for pair, variable in choices.items() if pair[0] in focus},
         {(s['id'], p['person_id']) for s in shifts if s['id'] in focus for p in s['participants']},
         live_coverage, animation.max_updates_per_second)
-    if (publication_baseline(before_data) is not None) != ((score_program or {}).get('publication_stability') is True):
+    if ((publication_baseline(before_data) is not None) != ((score_program or {}).get('publication_stability') is True)
+            or selected_audience(before_data) and (score_program or {}).get('scoped_edits') is not True):
         score_program = None
     control.score_program, control.score_options = (score_program
         if control.has_progress or control.target_score is not None else None), scoring
@@ -3651,8 +3733,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     'additions': [], 'removals': [], 'optimality_proven': False,
                     'message': 'Strict weekly trainee rounds remain unverified. More search time is needed.'}
         round_proof = {row['name']: -row['value'] for row in tiers if row['name'].startswith('weekly_round:')}
+    launch = {**snapshot, 'generation_options': data['generation_options']}
+    original = snapshot.get('_allocation_round_source') or launch
     validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap, '_round_baseline': snapshot},
-                          _round_proof=round_proof, _skip_rounds=feasibility_only)
+                          _round_proof=round_proof, _skip_rounds=feasibility_only, allocation_round_source=original)
     control.check()
     result['phase_timings']['validation_seconds'] = time.monotonic() - solved
     workspace_id = (data.get('workspace') or {}).get('id')
@@ -3754,7 +3838,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             control.validated_result['warnings'] = result['warnings'].copy()
     if not feasibility_only:
         from .score import schedule_score
-        result['objective_components'] = schedule_score(data, validation, options.model_dump(mode='json'), baseline=score_baseline)['components']
+        result['objective_components'] = schedule_score(data, validation, options.model_dump(mode='json'),
+            baseline=score_baseline, allocation_round_source=launch)['components']
         control.validated_result['objective_components'] = result['objective_components']
         def incumbent_value(expression):
             if isinstance(expression, int):
@@ -3779,10 +3864,14 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         from .solver_summary import summarise
         result['summary'] = summarise(data, validation, evidence, editable, diagnostics=result.get('diagnostics', []))
         result['summary'].update(replacement_summary(data, result['removals']))
-        after_data = {**before_data, 'shifts': data['shifts']}
-        after_validation = evaluate(after_data, explain_findings=False, _skip_rounds=True) if context_changed else validation
         result['summary']['score_before'] = before_score
-        saved = schedule_score(after_data, after_validation, scoring)
+        if selected_audience(before_data) and not (result['additions'] or result['removals']):
+            # Apply refuses an empty proposal, so the saved rota stays the current draft and its own audience.
+            saved = {**before_score}
+        else:
+            after_data = {**before_data, 'shifts': data['shifts']}
+            after_validation = evaluate(after_data, explain_findings=False, _skip_rounds=True) if context_changed else validation
+            saved = saved_rota_score(after_data, after_validation, scoring)
         result['score_completed'] = compiled_score_complete
         result['summary']['score_saved'] = saved
         result['summary']['score'] = saved  # Compatibility alias for existing clients and stored-result readers.

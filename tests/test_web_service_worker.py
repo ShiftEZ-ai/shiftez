@@ -93,6 +93,10 @@ assert.deepEqual(shown.map(n=>[n.title,n.body,n.data.url]),[['Duty changed','Ope
   ['Rota published','December',origin+'/#schedule'],['Elsewhere','You have a rota update',origin+'/#inbox']]);
 assert.equal(shown[0].tag,'duty-n1');assert.equal(shown[1].tag,undefined);assert.equal(shown[0].icon,'/api/pwa/apple-touch-icon.png');
 assert.deepEqual(badges,[3,0]);
+// A current worker badges the count a current tab shows; `unread` stays the predecessor tab's count.
+await push(JSON.stringify({v:1,notification_id:'n2',title:'Duty reminder',body:'Open Rota',url:'/n/n2',
+  unread:{count:2,revision:1,scope:'department',department_id:'d'},unread_current:3}));
+assert.deepEqual(badges,[3,0,3]);
 const click=(data,action='')=>fire('notificationclick',{action,notification:{data,close(){}}});
 await click({url:origin+'/#requests'});assert.deepEqual(opened,[origin+'/#requests']);
 tabs=[{url:origin+'/#home',postMessage:m=>posted.push(m),focus:async()=>'focused'},{url:'https://other.test/',postMessage:()=>assert.fail('foreign tab')}];

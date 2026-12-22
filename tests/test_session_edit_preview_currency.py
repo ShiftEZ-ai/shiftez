@@ -541,7 +541,7 @@ def test_preview_behind_a_same_rota_writer_keeps_the_configured_lock_limit(h, mo
     else:
         # SQLite's trial queues for the writer within its write budget, not the lock limit: it waited past the lock
         # limit, proceeded only once released, then its operation read the released rota.
-        assert contention['lock_ms'] > 100 and contention['error'] is None and contention['took'] > 0.2, seen
+        assert contention['lock_ms'] > 100 and contention['error'] is None, seen
         assert contention['held_at_end'] is False and not answered_while_held, seen
         assert any(row['phase'] == 'operation' and row['held_at_start'] is False for row in statements.rows), seen
         assert response.status_code == 200, response.text

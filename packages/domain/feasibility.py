@@ -341,6 +341,15 @@ def _repair_evidence(snapshot, baseline, proposed, comparison):
             'proposed_solver_status': proposed['solver_status'], 'safety': 'preserved'}
 
 
+def check_outcome(proposed):
+    feasible = proposed == 'candidate_feasible'
+    conflict = proposed == 'requirements_conflict'
+    return ('feasible' if feasible else 'requirements_conflict' if conflict else
+            'implementation_error' if proposed in {'model_invalid', 'translation_error'} else
+            'configuration_needs_attention' if proposed in {'invalid_inputs', 'unsupported_rules', 'unsupported_size'} else
+            'inconclusive')
+
+
 def _saved_evaluation(data):
     return evaluate({**data, '_skip_rounds': True, '_quota_feasibility_only': True})
 
@@ -473,15 +482,11 @@ def check(snapshot, *, progress=None, cancelled=None):
                 findings = _saved_evaluation(snapshot['proposed'])['findings']
             protected_conflicts = [f for f in findings
                                    if f['severity'] == 'error' and f['rule_id'] in changed]
-    outcome = ('feasible' if feasible else 'requirements_conflict' if conflict else
-               'implementation_error' if proposed in {'model_invalid', 'translation_error'} else
-               'configuration_needs_attention' if proposed in {'invalid_inputs', 'unsupported_rules', 'unsupported_size'} else
-               'inconclusive')
     effect = {'status': 'unresolved'}
     if len(evaluations) == 2:
         from .rule_effects import observed_effect
         effect = observed_effect(evaluations['baseline'], evaluations['proposed'])
-    return {'status': outcome,
+    return {'status': check_outcome(proposed),
         'effect': effect,
         **comparison,
         'saved_assignments_compared': saved_assignments_compared,

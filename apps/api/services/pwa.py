@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import io
 import json
+from copy import deepcopy
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,8 @@ from apps.api.data_crypto import encrypt_secret, decrypt_secret, data_key_from_s
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts import schemas as s
+from packages.contracts import duty_reminder_settings as reminder_store
+from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED, duty_reminders_active
 from packages.domain.time import aware
 from . import branding, notifications, pwa_transport as transport
 from .common import expected, history
@@ -61,7 +64,7 @@ def push_enabled_at_enqueue(db, event):
 
 def preferences(db, department_id, identity_id):
     row = latest(db, m.NotificationPreferenceVersion, department_id, identity_id)
-    return s.NotificationPreferences.model_validate(row.definition if row else {}).model_dump(mode='json'), row
+    return preference_value(row.definition if row else {}), row
 
 
 def email_configured(db, department_id):
@@ -82,15 +85,89 @@ def unread(db, actor):
     return notifications.unread_snapshot(db, actor)
 
 
+def _validate_reminder(db, actor, value, definition):
+    if duty_reminders_active() and definition.get('duty_reminder_minutes') is not None:
+        from .swaps import own_person
+        own_person(db, actor)
+        require(reminder_store.in_range(definition['duty_reminder_minutes'], value['duty_reminder_range']),
+                'DUTY_REMINDER_RANGE', 'Choose a reminder time within the department range.')
+
+
+# Each versioned configuration's reminder settings and the event map that may hold the reminder's channels.
+REMINDER_SETTINGS = {m.NotificationPolicyVersion: reminder_store.POLICY,
+                     m.NotificationPreferenceVersion: reminder_store.PREFERENCE}
+REMINDER_REPLY_FIELDS = ('duty_reminder_range', 'duty_reminder_minutes', 'paused_duty_reminder_minutes')
+# Notice kinds a current tab can project safely (it names them in NOTICE_KINDS_HEADER).
+NOTICE_KINDS = (s.DUTY_REMINDER_EVENT_ID,)
+
+
+def preference_value(definition):
+    """A stored personal definition as every reader sees it: the settings schema only. No reminder consent is read
+    from version JSON (packages/contracts/duty_reminder_settings.py)."""
+    return s.NotificationPreferences.model_validate(definition or {}).model_dump(mode='json')
+
+
+def stored_format(cls, definition):
+    """What a reader shows and replays: until activation no reply, history or default holds a reminder setting."""
+    if duty_reminders_active() or cls not in REMINDER_SETTINGS:
+        return definition
+    return reminder_store.strip(REMINDER_SETTINGS[cls], definition)
+
+
+def _keep_reminder(cls, definition, source):
+    """Gated C only (behind the activation constant): Undo keeps the latest version's reminder settings and channels
+    verbatim, so a restored old version never opts anyone back in. A never calls it: A writes only the legacy shape."""
+    fields, events = REMINDER_SETTINGS[cls]
+    source = source or {}
+    result = reminder_store.strip(REMINDER_SETTINGS[cls], definition)
+    for key in fields:
+        if key in source:
+            result[key] = deepcopy(source[key])
+    channels = source.get(events)
+    if isinstance(channels, dict) and s.DUTY_REMINDER_EVENT_ID in channels:
+        result[events] = {**(result.get(events) or {}),
+                          s.DUTY_REMINDER_EVENT_ID: deepcopy(channels[s.DUTY_REMINDER_EVENT_ID])}
+    return result
+
+
+def receipt_reply(result):
+    """A policy or preference receipt an activated release stored replays in the previous format until activation."""
+    if duty_reminders_active():
+        return result
+    reply = dict(result)
+    if isinstance(reply.get('policy'), dict):
+        reply['policy'] = stored_format(m.NotificationPolicyVersion, reply['policy'])
+    shown = reply.get('preferences')
+    if isinstance(shown, dict) and isinstance(shown.get('events'), list):
+        # The effective projection an update replies with.
+        shown = {key: value for key, value in shown.items() if key not in REMINDER_REPLY_FIELDS}
+        shown['events'] = [event for event in shown['events'] if event.get('id') != s.DUTY_REMINDER_EVENT_ID]
+        for key in ('event_overrides', 'event_channels'):
+            if isinstance(shown.get(key), dict):
+                shown[key] = {event: value for event, value in shown[key].items() if _offered(event)}
+        reply['preferences'] = shown
+    elif isinstance(shown, dict):
+        # The stored definition an Undo replies with.
+        reply['preferences'] = stored_format(m.NotificationPreferenceVersion, shown)
+    return reply
+
+
+def _offered(event_id):
+    return event_id != s.DUTY_REMINDER_EVENT_ID or duty_reminders_active()
+
+
 def effective_events(db, actor):
     value, row = policy(db, actor.department_id)
     pref, pref_row = preferences(db, actor.department_id, actor.identity_id)
     email = email_configured(db, actor.department_id)
+    active = duty_reminders_active()
     events = []
     for event in s.PWA_NOTIFICATION_EVENTS:
         if not actor.permits(*event['roles']):
             continue
         ident = event['id']
+        if ident == s.DUTY_REMINDER_EVENT_ID and not (active and actor.person_id):
+            continue
         defaults = value['event_defaults'].get(ident, {})
         overrides = pref['event_overrides'].get(ident, {})
         channels = {}
@@ -101,9 +178,17 @@ def effective_events(db, actor):
             channels[channel] = 'on' if channel == 'push' and event['required'] else state
         events.append({**event, 'channels': channels, 'defaults': defaults,
                        'allowed_channels': ['push', 'email'] if email else ['push']})
+    selected = pref['duty_reminder_minutes'] if actor.person_id and actor.permits('staff') else None
+    # Hidden until activation: A clients see exactly the previous projection. No saved time is ever reported as active,
+    # behind the constant too: minutes alone pause (packages/contracts/duty_reminder_settings.py), so it shows as paused.
+    reminder = {'duty_reminder_range': value['duty_reminder_range'], 'duty_reminder_minutes': None,
+                'paused_duty_reminder_minutes': selected} if active else {}
     return {'revision': pref_row.revision if pref_row else 1, 'events': events,
-            'event_overrides': {key: channels['push'] for key, channels in pref['event_overrides'].items()},
-            'event_channels': pref['event_overrides'], 'detail': detail_cap(value, pref) if pref['detail'] else None,
+            'event_overrides': {key: channels['push'] for key, channels in pref['event_overrides'].items()
+                                if _offered(key)},
+            **reminder,
+            'event_channels': {key: channels for key, channels in pref['event_overrides'].items() if _offered(key)},
+            'detail': detail_cap(value, pref) if pref['detail'] else None,
             'detail_cap': value['lock_screen_detail'], 'email_configured': email,
             'policy_revision': row.revision if row else 1}
 
@@ -128,11 +213,13 @@ def installation_rows(db, actor, limit=100, offset=0):
 def public_policy(value, revision):
     events = {}
     for event in s.PWA_NOTIFICATION_EVENTS:
+        if not _offered(event['id']):
+            continue
         channels = value['event_defaults'].get(event['id'], {})
         events[event['id']] = {**event, 'mandatory': event['required'],
             'push': 'on' if event['required'] else channels.get('push', 'inherit'),
             'email': channels.get('email', 'inherit')}
-    return {**value, 'revision': revision, 'events': events}
+    return {**stored_format(m.NotificationPolicyVersion, value), 'revision': revision, 'events': events}
 
 
 def status(db, actor, settings, limit=100, offset=0):
@@ -157,10 +244,15 @@ def _save_version(db, actor, cls, definition, command, reason, *, personal=False
     expected(previous or SimpleNamespace(revision=1), command.expected_revision or command.payload.get('expected_revision'))
     if previous is None:
         defaults = s.PwaSystemSettings() if global_config else s.NotificationPreferences() if personal else s.NotificationPolicy()
-        previous = cls(**scope, definition=defaults.model_dump(mode='json'), actor_id=actor.identity_id,
+        previous = cls(**scope, definition=stored_format(cls, defaults.model_dump(mode='json')), actor_id=actor.identity_id,
                        reason='Initial disabled/default configuration', effective_from=m.now(), revision=1)
         db.add(previous); db.flush()
         history(db, actor, cls.__tablename__, previous, previous.reason)
+    if cls in REMINDER_SETTINGS and not duty_reminders_active():
+        # Reader: ordinary saves and generic Undo write only the legacy shape. No reminder setting or channel reaches a
+        # new version, whatever the edit, the previous version or the Undo target holds; nothing is carried from older
+        # reminder-bearing JSON. Retained B and C state is not stored here (packages/contracts/duty_reminder_settings.py).
+        definition = reminder_store.strip(REMINDER_SETTINGS[cls], definition)
     row = cls(**scope, definition=definition, actor_id=actor.identity_id, reason=reason,
               previous_id=previous.id, effective_from=m.now(), revision=previous.revision + 1)
     db.add(row); db.flush()
@@ -172,28 +264,63 @@ def update_policy(db, actor, command):
     require_role(actor, 'admin')
     value = s.NotificationPolicyInput.model_validate(command.payload)
     require(value.department_id == actor.department_id, 'NOT_FOUND', 'Department not found', 404)
+    active = duty_reminders_active()
+    require(active or not ({'duty_reminder_range'} & value.model_fields_set or s.DUTY_REMINDER_EVENT_ID in value.event_defaults),
+            'DUTY_REMINDERS_INACTIVE', 'Duty reminders are not available yet. Reload this page to save.', 409)
     definition = value.model_dump(mode='json', exclude={'department_id', 'expected_revision', 'reason'})
+    current = policy(db, actor.department_id)[0]
     if not email_configured(db, actor.department_id):
         require(not any(c['email'] == 'on' for c in definition['event_defaults'].values()),
                 'EMAIL_NOT_CONFIGURED', 'Configure department email first', 409)
+    if 'duty_reminder_range' not in value.model_fields_set:
+        definition['duty_reminder_range'] = current['duty_reminder_range']
+    if active and s.DUTY_REMINDER_EVENT_ID not in definition['event_defaults'] and (
+            kept := current['event_defaults'].get(s.DUTY_REMINDER_EVENT_ID)) is not None:
+        # A tab that does not show the reminder omits it from the map: omission keeps the department default.
+        definition['event_defaults'][s.DUTY_REMINDER_EVENT_ID] = kept
     row = _save_version(db, actor, m.NotificationPolicyVersion, definition, command, value.reason)
-    return {'policy': definition, 'revision': row.revision, 'version_id': row.id, 'previous_version_id': row.previous_id}
+    return {'policy': stored_format(m.NotificationPolicyVersion, row.definition), 'revision': row.revision,
+            'version_id': row.id, 'previous_version_id': row.previous_id}
 
 
 def update_preferences(db, actor, command):
     value = s.NotificationPreferencesInput.model_validate(command.payload)
     require(value.department_id == actor.department_id, 'NOT_FOUND', 'Department not found', 404)
-    cap = policy(db, actor.department_id)[0]['lock_screen_detail']
+    current = policy(db, actor.department_id)[0]
+    cap = current['lock_screen_detail']
     require(value.detail is None or DETAIL[value.detail] <= DETAIL[cap], 'PUSH_DETAIL_CAP', 'Choose no more than the department detail level')
-    if not email_configured(db, actor.department_id):
-        require(not any(c.email == 'on' for c in value.event_overrides.values()), 'EMAIL_NOT_CONFIGURED', 'Configure department email first', 409)
+    active = duty_reminders_active()
+    # A reader writes no reminder setting, not even an off: B is the first release that may revoke.
+    require(active or ('duty_reminder_minutes' not in value.model_fields_set
+                       and s.DUTY_REMINDER_EVENT_ID not in value.event_overrides),
+            'DUTY_REMINDERS_INACTIVE', 'Duty reminders are not available yet. Reload this page to save.', 409)
     definition = value.model_dump(mode='json', exclude={'department_id', 'expected_revision', 'reason'})
     previous = preferences(db, actor.department_id, actor.identity_id)[0]
+    if (active and 'event_overrides' in value.model_fields_set and s.DUTY_REMINDER_EVENT_ID not in value.event_overrides
+            and s.DUTY_REMINDER_EVENT_ID in previous['event_overrides']):
+        # Omission is not revocation: a map without the reminder keeps its channels.
+        definition['event_overrides'][s.DUTY_REMINDER_EVENT_ID] = previous['event_overrides'][s.DUTY_REMINDER_EVENT_ID]
+    # A client may change one choice (a reminder time) without resending the others.
+    for field in ('event_overrides', 'detail'):
+        if field not in value.model_fields_set:
+            definition[field] = previous[field]
+    if not email_configured(db, actor.department_id):
+        # Only a new email opt-in needs email. Kept choices and every opt-out save after email is switched off.
+        require(not any(c['email'] == 'on' and previous['event_overrides'].get(event_id, {}).get('email') != 'on'
+                        for event_id, c in definition['event_overrides'].items()),
+                'EMAIL_NOT_CONFIGURED', 'Configure department email first', 409)
+    if 'duty_reminder_minutes' in value.model_fields_set:
+        _validate_reminder(db, actor, current, definition)
+    else:
+        definition['duty_reminder_minutes'] = previous['duty_reminder_minutes']
     for event_id, raw in command.payload.get('event_overrides', {}).items():
         if isinstance(raw, str):
             definition['event_overrides'][event_id] = {**previous['event_overrides'].get(event_id, {}),
                 **definition['event_overrides'][event_id],
                 'email': previous['event_overrides'].get(event_id, {}).get('email', 'inherit')}
+    # ponytail: behind the activation constant this gated writer stores minutes only. Minutes alone pause: no release
+    # reads them as consent, so this never grants delivery. Upgrade path: C writes explicit consent to an integrated
+    # per-setting store (packages/contracts/duty_reminder_settings.py) behind its own reader-first release.
     row = _save_version(db, actor, m.NotificationPreferenceVersion, definition, command, value.reason, personal=True)
     return {'preferences': effective_events(db, actor), 'revision': row.revision, 'version_id': row.id,
             'previous_version_id': row.previous_id}
@@ -223,9 +350,13 @@ def rollback(db, actor, command):
     row = db.get(cls, value.version_id)
     require(row is not None and row.department_id == actor.department_id and
             (not personal or row.identity_id == actor.identity_id), 'NOT_FOUND', 'Configuration version not found', 404)
-    new = _save_version(db, actor, cls, row.definition, command, value.reason, personal=personal)
+    restored = row.definition
+    if duty_reminders_active():
+        current = latest(db, cls, actor.department_id, actor.identity_id if personal else None)
+        restored = _keep_reminder(cls, row.definition, current.definition if current else {})
+    new = _save_version(db, actor, cls, restored, command, value.reason, personal=personal)
     return {'revision': new.revision, 'version_id': new.id, 'previous_version_id': new.previous_id,
-            'preferences' if personal else 'policy': new.definition}
+            'preferences' if personal else 'policy': stored_format(cls, new.definition)}
 
 
 def context(sub, field):
@@ -366,10 +497,10 @@ def queue_for_event(db, event):
     for sub, install in subs:
         indexed.setdefault(install.identity_id, []).append((sub, install))
     count, children, deliveries = 0, [], []
-    from apps.api.auth import department_roles
-    roles = department_roles(db, event.department_id)
+    from apps.api.auth import roles_of
+    roles = roles_of(db, event.department_id, identities)
     expires = aware(event.created_at) + timedelta(seconds=value['delivery']['ttl_seconds'])
-    if event.kind == s.COVER_ALERT_EVENT_ID:
+    if event.kind in TIMED_DUTY_UNCONFIRMED:
         expires = min(expires, aware(event.payload['duty_start']))
     for note in notes:
         identity = identities[note.identity_id]
@@ -377,7 +508,7 @@ def queue_for_event(db, event):
         if event_id not in CATALOGUE or identity.disabled:
             continue
         pref_row = prefs.get(identity.id)
-        pref = s.NotificationPreferences.model_validate(pref_row.definition if pref_row else {}).model_dump(mode='json')
+        pref = preference_value(pref_row.definition if pref_row else {})
         if not channel_allowed(db, event.department_id, identity.id, event_id, 'push', policy_value=value, pref_value=pref):
             continue
         for sub, install in indexed.get(identity.id, []):
@@ -511,13 +642,27 @@ def versions(db, actor, cls, limit, offset):
             query = query.where(cls.identity_id == actor.identity_id)
         else:
             require_role(actor, 'admin')
-    return {'versions': [record(row) for row in db.scalars(query.order_by(cls.revision.desc()).offset(offset).limit(limit))]}
+    rows = [record(row) for row in db.scalars(query.order_by(cls.revision.desc()).offset(offset).limit(limit))]
+    for row in rows:
+        row['definition'] = stored_format(cls, row['definition'])
+    return {'versions': rows}
 
 
-def destination(db, actor, notification_id):
-    rows = notifications._rows(db, actor, m.Notification.id == notification_id, limit=1)
+def destination(db, actor, notification_id, *, kinds=None):
+    rows = notifications._rows(db, actor, m.Notification.id == notification_id, *notifications.shown(kinds), limit=1)
     require(bool(rows), 'NOT_FOUND', 'Notification not found in this department', 404)
-    require(notification_reaches(db, db.get(m.Notification, notification_id)), 'NOT_FOUND', 'This notification destination is no longer available', 404)
+    note = db.get(m.Notification, notification_id)
+    require(notification_reaches(db, note, viewer=actor), 'NOT_FOUND', 'This notification destination is no longer available', 404)
+    if rows[0]['kind'] == s.DUTY_REMINDER_EVENT_ID:
+        # A tab raises a toast or desktop alert without a push subscription. Only a reminder whose original start,
+        # lead and consent still hold is due; a desktop alert also needs this person's push choice for it.
+        due = notification_reaches(db, note)
+        rows[0]['reminder_due'] = due
+        source = db.get(m.Outbox, note.outbox_id)
+        value = policy(db, actor.department_id)[0]
+        if (due and value['push_enabled'] and system(db)[0].enabled and push_enabled_at_enqueue(db, source)
+                and channel_allowed(db, actor.department_id, actor.identity_id, source.kind, 'push', policy_value=value)):
+            rows[0]['tab_alert'] = value['generic_message']
     # Reuse the inbox's access-redacted link projection; the frontend already routes these links.
     return {'notification_id': notification_id, 'department_id': actor.department_id, 'url': '/#inbox', 'notification': rows[0]}
 
@@ -566,7 +711,7 @@ def reach_channels(db, department, identity_ids, settings):
                or_(identity.person_id.is_(None), person.id.is_not(None))))
     result = {}
     for identity_id, accepted, definition, work_email, account_email in rows:
-        prefs = s.NotificationPreferences.model_validate(definition or {}).model_dump(mode='json')
+        prefs = preference_value(definition)
         has_email = email_ready and bool(recipient_address(work_email, account_email))
         channels = {'policy_value': policy_value, 'pref_value': prefs}
         for event_id in ('publication', 'duty_changed'):
@@ -583,7 +728,7 @@ def reach_channels(db, department, identity_ids, settings):
 
 
 
-def notification_reaches(db, note):
+def notification_reaches(db, note, *, viewer=None):
     """Current source authorization shared by every external channel and deep-link projection."""
     if note is None:
         return False
@@ -592,8 +737,14 @@ def notification_reaches(db, note):
     if source is None or source.state not in ('available_in_app', 'queued', 'retry') or identity is None or identity.disabled:
         return False
     from .notification_audience import filter_recipients
-    from . import published_cover_alerts
+    from . import duty_reminders, published_cover_alerts
     roles = current_roles(db, identity.id, source.department_id)
+    if source.kind == duty_reminders.KIND:
+        if identity.id != source.payload['recipient_id'] or 'staff' not in roles:
+            return False
+        duty = duty_reminders.resolve(db, source.department_id, {source.id: source.payload}, viewer=viewer).get(source.id)
+        return bool(duty and filter_recipients(db, source, {identity.id}, {identity.id: identity},
+                                               audit=False, live_publication_id=duty.publication_id))
     if source.kind == published_cover_alerts.KIND:
         if 'coordinator' not in roles or (duty := published_cover_alerts.current_duty(db, source)) is None:
             return False

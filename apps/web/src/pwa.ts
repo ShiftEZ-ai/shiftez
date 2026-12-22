@@ -6,7 +6,7 @@
 import {el,button,iconButton,icon,notify,showDialog,brandEmblem,type Child} from './dom.js';
 import {get,command,ApiError,onSessionReset,sessionChanged,sessionKey,SESSION_CHANGED_MESSAGE} from './api.js';
 import {brand} from './brand.js';
-import {PWA_DETAIL_LEVELS,type PwaEventChannels,type PwaInstallationSummary,type PwaStatus} from './generated.js';
+import {PWA_DETAIL_LEVELS,type PwaEventChannels,type PwaInstallationSummary,type PwaStatus,type DutyReminderRange} from './generated.js';
 
 // ---- Device-local memory: offers dismissed with Not now (D31: never repeated) and this device's installation hint.
 const DISMISSED='rota.offer.dismissed',HINT='rota.push.hint',BOUND='rota.push.bound',KEY='rota.push.key';
@@ -85,10 +85,10 @@ export type Switch=NonNullable<PwaEventChannels['push']>;
 export type Channels=PwaEventChannels;
 export type Installation=PwaInstallationSummary;
 export interface PrefEvent {id:string;label:string;audience:string;roles:string[];required:boolean;channels:Channels}
-export interface Prefs {revision:number;events:PrefEvent[];event_channels:Record<string,Channels>;detail:Detail|null;
+export interface Prefs {paused_duty_reminder_minutes?:number|null;duty_reminder_minutes?:number|null;duty_reminder_range?:DutyReminderRange;revision:number;events:PrefEvent[];event_channels:Record<string,Channels>;detail:Detail|null;
   detail_cap:Detail;email_configured:boolean}
 export interface PolicyEvent {id:string;label:string;audience:string;mandatory:boolean;push:Switch;email:Switch}
-export interface Policy {push_enabled:boolean;lock_screen_detail:Detail;event_defaults:Record<string,Channels>;
+export interface Policy {duty_reminder_range?:DutyReminderRange;push_enabled:boolean;lock_screen_detail:Detail;event_defaults:Record<string,Channels>;
   retry?:Record<string,number>;delivery?:Record<string,number>;revision:number;events:Record<string,PolicyEvent>}
 /** GET /api/me/push (PwaStatus): readiness, the public subscribing key, own installations, the department policy and
  *  this person's effective preferences (the two maps the generated type leaves open, typed here as the contract says). */

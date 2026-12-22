@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 from alembic import command
-from sqlalchemy import event, func, insert, inspect, select, text
+from sqlalchemy import event, func, insert, inspect, null, select, text, update
 from sqlalchemy.orm import Session
 
 from apps.api import db as database, models as m
@@ -239,6 +239,72 @@ def test_evidence_formats_return_the_same_pages_and_permissions(request, backend
         h.get(role, external + '/evidence', status=403)
     problem = h.get('coordinator', '/api/jobs/missing-evidence/evidence', status=404)
     assert problem['error']['code'] == 'EVIDENCE_NOT_FOUND'
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('storage', ['inline', 'external', 'legacy'])
+@pytest.mark.parametrize('changed', ['attempts', 'revision'])
+def test_page_refuses_a_new_attempt_between_scope_and_evidence_reads(pg, monkeypatch, storage, changed):
+    from apps.api.services import job_reads
+
+    h = pg
+    engine = h.app.state.engine
+    workspace = fast_workspace(h)
+    old, new = ([{'person_id': prefix + str(i), 'shift_id': shift, 'exclusions': []}
+                 for i, shift in enumerate(('clinic', 'other', 'clinic'))] for prefix in ('old', 'new'))
+    with transaction(engine, write=True) as db:
+        job = m.Job(department_id=h.seed['department_id'], workspace_id=workspace['id'],
+                    requested_by=h.seed['identities']['coordinator'], kind='generation', status='succeeded',
+                    input_fingerprint='first', input_snapshot={'fingerprint': 'first', 'generation_engine': 'legacy'},
+                    result={'status': 'candidate_feasible', 'candidate_evidence': old})
+        db.add(job)
+        db.flush()
+        job_id = job.id
+        if storage == 'external':
+            attach_evidence(db, job, old)
+        elif storage == 'legacy':
+            db.execute(update(m.Job.__table__).where(m.Job.id == job_id).values(read_metadata=null()))
+    path = f'/api/jobs/{job_id}/evidence?shift_id=clinic&offset=1&limit=1'
+    first = h.get('coordinator', path)
+    assert first['candidates'] == old[2:] and first['total'] == 2
+    assert first['input_fingerprint'] == (None if storage == 'legacy' else 'first')
+    page = job_reads.evidence_page
+
+    def replace_between_reads(reader, scoped_job, **kwargs):
+        assert scoped_job.input_fingerprint == 'first' and 'result' in inspect(scoped_job).unloaded
+        with transaction(engine, write=True) as writer:
+            current = writer.get(m.Job, job_id)
+            setattr(current, changed, getattr(current, changed) + 1)
+            current.input_snapshot = {**current.input_snapshot, 'fingerprint': 'second'}
+            current.input_fingerprint = 'second'
+            current.result = {'status': 'candidate_feasible', 'candidate_evidence': new}
+            if storage == 'external':
+                writer.execute(m.JobCandidateEvidence.__table__.delete().where(m.JobCandidateEvidence.job_id == job_id))
+                attach_evidence(writer, current, new)
+        return page(reader, scoped_job, **kwargs)
+
+    with monkeypatch.context() as transition:
+        transition.setattr(job_reads, 'evidence_page', replace_between_reads)
+        refused = h.get('coordinator', path, status=409)
+        assert refused['error']['code'] == 'EVIDENCE_CHANGED' and 'candidates' not in refused
+    latest = h.get('coordinator', path)
+    assert latest['input_fingerprint'] == 'second'
+    assert latest['candidates'] == new[2:] and latest['total'] == 2 and not latest['has_more']
+
+
+@pytest.mark.parametrize('external', [False, True])
+def test_followup_refuses_malformed_exclusions_even_with_a_matching_digest(followup, external):
+    engine, claim, rows = followup
+    damaged = [{**rows[0], 'exclusions': [None]}]
+    m.JobCandidateEvidence.__table__.create(engine)
+    with Session(engine) as db, db.begin():
+        job = db.get(m.Job, 'strict')
+        if external:
+            attach_evidence(db, job, damaged)
+            assert job.result[CANDIDATE_EVIDENCE_REF]['digest'] == digest(damaged)
+        else:
+            job.result = {**job.result, 'candidate_evidence': damaged}
+    assert candidate_evidence_for_followup(engine, claim) is None
 
 
 def test_followup_reuses_exact_evidence_in_both_formats(followup):
@@ -1321,7 +1387,8 @@ def test_repeated_stop_during_generation_finish_is_idempotent(request, backend, 
 
 @pytest.mark.parametrize('stage', GENERATION_SEARCH_FINISHED_STAGES)
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_stop_after_search_finished_does_not_reprepare_generation_finish(request, backend, monkeypatch, stage):
+@pytest.mark.parametrize('display', [{}, {'events': [None]}])
+def test_stop_after_search_finished_does_not_reprepare_generation_finish(request, backend, monkeypatch, stage, display):
     h = request.getfixturevalue(backend)
     job_id = _cached_generation_job(h)
     engine = h.app.state.engine
@@ -1333,16 +1400,27 @@ def test_stop_after_search_finished_does_not_reprepare_generation_finish(request
         nonlocal preparations
         with transaction(engine, write=True) as db:
             job = db.get(m.Job, job_id)
-            job.progress = {**(job.progress or {}), 'stage': stage}
+            job.progress = {**(job.progress or {}), 'stage': stage, **display}
         plan = prepare(*args, **kwargs)
         preparations += 1
         with transaction(engine) as db:
-            before = db.get(m.Job, job_id).revision
+            row = db.get(m.Job, job_id)
+            before, controls, progress = row.revision, row.search_control, row.progress
+            assert progress['stage'] == stage
+            if display:
+                assert progress['events'] == [None]
         for attempt in range(2):
             reply = h.command('coordinator', 'job.stop_keep_best',
                               {'reason': f'Late stop during {stage} ({attempt})'}, job_id)['job']
             assert reply['revision'] == before
             assert reply['search_control']['stop'] is False
+        with transaction(engine) as db:
+            row = db.get(m.Job, job_id)
+            assert (row.revision, row.search_control, row.progress) == (before, controls, progress)
+            # Both successful no-op commands remain audited without changing the lease.
+            reasons = db.scalars(select(m.AuditEvent.reason).where(
+                m.AuditEvent.target_id == job_id, m.AuditEvent.action == 'job.stop_keep_best')).all()
+            assert sorted(reasons) == [f'Late stop during {stage} ({attempt})' for attempt in range(2)]
         return plan
 
     monkeypatch.setattr(worker, 'prepare_generation_finish', stop_after_search)
@@ -1503,18 +1581,14 @@ def test_failed_generation_attempt_keeps_previous_finish_and_stamps_current_once
             2, 'failed', 'STALE_INPUTS', commit_time.isoformat())
 
 
-@pytest.mark.parametrize('case', [
-    'valid',
-    'stale_fingerprint',
-    'stale_role_binding',
-    'stale_archived',
-    'revoked_disabled',
-    'revoked_role',
-    'stale_refusal_detail',
-    'revoked_refusal_detail',
+@pytest.mark.parametrize('case,path', [
+    *((case, 'prepared') for case in ('valid', 'stale_fingerprint', 'stale_role_binding', 'stale_archived',
+                                      'revoked_role', 'stale_refusal_detail')),
+    *((case, path) for case in ('revoked_disabled', 'revoked_refusal_detail', 'revoked_superseded_detail')
+      for path in ('direct', 'prepared')),
 ])
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_recovered_checkpoint_cleared_on_stale_input_and_revoked_access(request, backend, case):
+def test_recovered_checkpoint_cleared_on_stale_input_and_revoked_access(request, backend, case, path):
     h = request.getfixturevalue(backend)
     _use_cp_sat(h)
     engine = h.app.state.engine
@@ -1538,7 +1612,10 @@ def test_recovered_checkpoint_cleared_on_stale_input_and_revoked_access(request,
     prior_evidence = [{'shift_id': claim['input']['shifts'][0]['id'], 'person_id': 'prior', 'exclusions': []}]
     with transaction(engine, write=True) as db:
         job = db.get(m.Job, job_id)
-        job.search_control = {**(job.search_control or {}), 'attempts_before_requeue': 0}
+        job.attempts += 1
+        claim['attempt'] = job.attempts
+        job.search_control = {**(job.search_control or {}), 'attempts_before_requeue': job.attempts - 1,
+                              'requeued_at': m.now().isoformat()}
         db.add(m.JobCandidateEvidence(job_id=job_id, ordinal=0, shift_id=prior_evidence[0]['shift_id'],
                                       payload=prior_evidence[0]))
 
@@ -1569,7 +1646,7 @@ def test_recovered_checkpoint_cleared_on_stale_input_and_revoked_access(request,
         with transaction(engine, write=True) as db:
             job = db.get(m.Job, job_id)
             db.get(m.Workspace, job.workspace_id).archived_at = m.now()
-    elif case in {'revoked_disabled', 'revoked_refusal_detail'}:
+    elif case in {'revoked_disabled', 'revoked_refusal_detail', 'revoked_superseded_detail'}:
         with transaction(engine, write=True) as db:
             job = db.get(m.Job, job_id)
             db.get(m.Identity, job.requested_by).disabled = True
@@ -1589,11 +1666,16 @@ def test_recovered_checkpoint_cleared_on_stale_input_and_revoked_access(request,
         error_detail = {'code': 'STALE_INPUTS', 'message': 'Frozen inputs are stale',
                         'details': [{'field': 'input_fingerprint'}]}
 
-    prepared = worker.prepare_generation_finish(engine, claim, terminal, error_arg,
-                                                progress=None, error_detail=error_detail)
-    assert prepared is not None
-    assert retry_write(engine, lambda db: finish_job(
-        db, {**claim, '_generation_finish': prepared}, terminal, error_arg, error_detail=error_detail))
+    supplied_detail = error_detail
+    if case == 'revoked_superseded_detail':
+        error_arg = 'STALE_INPUTS'
+        supplied_detail = {'code': error_arg, 'message': 'Earlier refusal', 'details': [{'field': 'input_fingerprint'}]}
+    if path == 'prepared':
+        prepared = worker.prepare_generation_finish(engine, claim, terminal, error_arg,
+                                                    progress=None, error_detail=supplied_detail)
+        assert prepared is not None
+        claim = {**claim, '_generation_finish': prepared}
+    assert retry_write(engine, lambda db: finish_job(db, claim, terminal, error_arg, error_detail=supplied_detail))
 
     evidence_rows = select(m.JobCandidateEvidence).where(m.JobCandidateEvidence.job_id == job_id)
     with transaction(engine) as db:
@@ -1629,5 +1711,37 @@ def test_recovered_checkpoint_cleared_on_stale_input_and_revoked_access(request,
             assert job.result is None
             assert job.result_summary is None
             assert meta_result.get('status') is None
+            assert 'error_detail' not in meta_result
         if case.startswith('revoked'):
+            assert '_candidate_preparation_key' not in job.read_metadata
             assert job.resume_state is None and job.resume_checkpoint is None
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+@pytest.mark.parametrize('bad', [
+    {'events': [{'adds': [], 'removes': []}]},
+    {'events': [{'seq': [], 'adds': [], 'removes': []}]},
+    {'solution': {'pairs': []}},
+    {'solution': {'seq': True, 'pairs': []}},
+    {'precheck_issues': [{'code': [], 'samples': []}]},
+])
+def test_display_damage_in_live_callback_cannot_abort_finish(request, backend, bad):
+    h = request.getfixturevalue(backend)
+    job_id = _cached_generation_job(h)
+    engine = h.app.state.engine
+    calls = []
+
+    def schedule(snapshot, *, progress, **kwargs):
+        calls.append(snapshot['fingerprint'])
+        progress({'stage': 'checking', **bad})
+        progress({'stage': 'validating', 'events': [{'seq': 1, 'adds': [], 'removes': []}],
+                  'solution': {'seq': 1, 'pairs': []}})
+        return {'status': 'requirements_conflict', 'input_fingerprint': snapshot['fingerprint'],
+                'candidate_evidence': [{'shift_id': 'duty', 'exclusions': []}]}
+
+    assert worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'), scheduler=schedule)
+    with transaction(engine) as db:
+        job = db.get(m.Job, job_id)
+        assert job.status == 'succeeded' and job.error_code is None and job.attempts == 1
+        assert calls == [job.input_fingerprint]
+        assert job.result['status'] == 'requirements_conflict'

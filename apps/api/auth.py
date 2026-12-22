@@ -242,6 +242,15 @@ def department_roles(db, department_id: str, effective: bool = True, *, day=None
     return {identity: _effective(roles) if effective else frozenset(roles) for identity, roles in held.items()}
 
 
+def roles_of(db, department_id: str, identity_ids, *, day=None) -> dict[str, frozenset[str]]:
+    """department_roles for named identities only: one indexed read, not the whole department."""
+    ids = list(identity_ids)
+    if not ids:
+        return {}
+    bindings = list(db.scalars(_department_grants(department_id).where(RoleBinding.identity_id.in_(ids))))
+    return department_roles(db, department_id, day=day, bindings=bindings)
+
+
 def _session_lookup(db, token_hash):
     marks = session_activity.table(db.connection())
     return (select(Session, Department, Identity, marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at)

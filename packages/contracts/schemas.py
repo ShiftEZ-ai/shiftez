@@ -11,7 +11,7 @@ from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
-from .notification_audiences import COVER_ALERT_EVENT_ID, audience_definition
+from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
 from packages.domain.time import DEFAULT_TIME_ZONE
 from packages.domain.worker_contract import OUTBOX_STATES
 
@@ -517,11 +517,15 @@ class MeDutyType(Schema):
 
 # Enable only after every rollback target can read the new supervision formats.
 SUPERVISION_WRITES = False
+# Reader first (DELIVERY.md, Rollback-safe stored formats): rules may hold per-line overtime limits and
+# converted overtime pins, but nothing writes them until a follow-up enables this after every rollback target reads them.
+OVERTIME_LINE_LIMIT_WRITES = False
 
 
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
     supervision_writes: bool = False
+    overtime_line_limit_writes: bool = False
 
     identity_id: ID
     display_name: str
@@ -980,7 +984,7 @@ class PersonFairnessGoal(Schema):
 class PersonFairness(Schema):
     person_id: ID
     peers_visible: bool
-    workspace: PersonRecordWorkspace | None
+    workspace: PersonRecordWorkspace | None = None
     goals: list[PersonFairnessGoal]
 
 
@@ -1053,7 +1057,7 @@ class PersonWorkloadTotals(Schema):
     overtime_hours: float
     overtime_offered_hours: float
     lead_turns: int
-    nights: None
+    nights: None = None
 
 
 class PersonWorkloadWeekend(Schema):
@@ -1074,8 +1078,8 @@ class PersonWorkloadLimit(Schema):
     actual: float
     maximum: float
     group_by: Literal['all', 'weekday', 'supervisor']
-    group: str | int | None
-    line_id: str | None
+    group: str | int | None = None
+    line_id: str | None = None
 
 
 class PersonWorkloadPeriod(Schema):
@@ -1095,7 +1099,7 @@ class PersonWorkload(Schema):
     timezone: str
     basis: str
     rule_basis: str
-    workspace: PersonRecordWorkspace | None
+    workspace: PersonRecordWorkspace | None = None
     periods: list[PersonWorkloadPeriod]
     unsupported_metrics: list[str]
 
@@ -3999,6 +4003,8 @@ class RuleLine(Schema):
     note: str = Field(default='', max_length=500, json_schema_extra={"bulk": True})
     apply_max_deficit: float | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     source_bindings: dict[str, RuleSourceBinding] = Field(default_factory=dict, max_length=6)
+    # Original required limit -> current grouped holder on a converted offer.
+    overtime_pins: dict[ID, ID] = Field(default_factory=dict, max_length=100, exclude_if=lambda value: not value)
     source_default: 'RuleLine | None' = None
     # Editor inputs translate once; persisted snapshots contain only canonical primitive settings.
     mode: Literal['count', 'no_duties'] | None = Field(default=None, exclude=True)
@@ -4238,7 +4244,7 @@ class CatalogueRule(Schema):
                         raise ValueError(f'Line {n}: a staffing combination needs more people than the maximum')
                 if self.catalogue_version == 2 and line.source_bindings.get(key) and line.source_bindings[key].exception_allowed and chosen['kind'] in NEVER_OVERRIDDEN:
                     raise ValueError('Safety source bindings cannot grant person exceptions')
-            if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots)):
+            if line.apply_max_deficit is not None and (issue := apply_deficit_issue(entry, measured_slots, line.numbers)):
                 path, message = issue
                 _setting_errors([(path, 'invalid_apply_max_deficit', message)], ('lines', n - 1))
             if issue := exact_line_issue(entry, self.settings, line):
@@ -4305,7 +4311,7 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 # Settings a line may set for itself (a rule for its lines only): a staffing level's line may apply only when named
 # people are on duty; an allocation order's line may prefer sessions those supervisors lead; a supervision limit's line
 # says which trainee ranks, and how.
-LINE_SETTINGS = {'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
+LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
                  'spread_evenly': ['holder', 'within', 'mode'],
                  'block_quota': ['maximum_amount', 'target_amount']}
@@ -4392,6 +4398,7 @@ def safety_rule(definition, *, catalogue_slot=None):
 
 class LineSettings(Schema):
     """A line's own settings (LINE_SETTINGS says which a rule's lines may set); empty: the rule's."""
+    required_policy_ids: list[ID] | None = Field(default=None, max_length=100, exclude_if=lambda value: value is None)
     when_person_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -4562,6 +4569,8 @@ class PolicyDefinition(Schema):
             allowed = set(LINE_SETTINGS.get(self.rule.kind, ())) if self.listed_only or self.rule.kind in ANY_LINE_SETTINGS else set()
             if not set(own) <= allowed:
                 raise ValueError(f"Line {n}: a line of this rule cannot set its own {', '.join(sorted(set(own) - allowed)).replace('_', ' ')}")
+            if 'required_policy_ids' in own and not set(own['required_policy_ids']) <= set(self.rule.required_policy_ids):
+                raise ValueError(f'Line {n}: select the required overtime limits on the rule first')
             if row.amount is not None and self.rule.kind == 'supervision_limit' and {**base, **own}['mode'] == 'allowed_ranks':
                 raise ValueError(f'Line {n}: a list of allowed ranks has no number; leave it empty')
             try:
@@ -4573,6 +4582,12 @@ class PolicyDefinition(Schema):
                     row.amount = getattr(validated, field)
                 if row.settings and row.settings.target_amount is not None:
                     row.settings.target_amount = validated.target_amount
+        if self.rule.kind == 'allocation_overtime' and self.listed_only:
+            referenced = {i for row in self.per_person for i in (
+                row.settings.required_policy_ids if row.settings and row.settings.required_policy_ids is not None
+                else self.rule.required_policy_ids)}
+            if referenced != set(self.rule.required_policy_ids):
+                raise ValueError('Each selected overtime limit must be required by at least one line')
         return self
 
     @model_validator(mode="after")
@@ -5469,16 +5484,26 @@ class AllocationQualityScope(Schema):
     count_bucket: list[list[str]] | None = None
 
 
+class AllocationRoundScope(Schema):
+    week_start: date
+    location_id: ID | None
+    rank: int
+    trainee_place: int | None
+    available: int
+    filled: int
+    count_bucket: list[list[str]] | None = None
+
+
 class AllocationQualityReceipt(Schema):
     policy_id: ID
     policy_revision: int
     policy_name: str
     line_id: ID
-    metric: WorkloadMeasure
+    metric: WorkloadMeasure | Literal['allocation_places', 'trainee_places', 'distinct_trainees']
     apply_max_deficit: float
     worst_deficit: float | None
-    scope: Literal['person_window'] = 'person_window'
-    worst_row: AllocationQualityScope | None
+    scope: Literal['person_window', 'allocation_round'] = 'person_window'
+    worst_row: AllocationQualityScope | AllocationRoundScope | None
     decision: Literal['passed', 'over_limit', 'missing_measurement']
 
 
@@ -9391,6 +9416,7 @@ PwaDetail = Annotated[Literal['generic', 'event', 'event_date'], BeforeValidator
 CalendarFeedSettingsInput.model_rebuild()
 PWA_ICON_PROFILE = {'version': 1, 'variants': [('any', 192), ('any', 512), ('maskable', 192), ('maskable', 512), ('apple', 180)]}
 PWA_NOTIFICATION_EVENTS = [
+    {'id': DUTY_REMINDER_EVENT_ID, 'label': 'Duty reminder', 'audience': audience_definition(DUTY_REMINDER_EVENT_ID).description, 'roles': ['staff'], 'required': False},
     {'id': 'duty_changed', 'label': 'A duty of mine changed', 'audience': audience_definition('duty_changed').description, 'roles': ['staff'], 'required': True},
     {'id': 'absence_reported', 'label': ABSENCE_REPORT_LABEL + " reported", 'audience': audience_definition('absence_reported').description, 'roles': ['coordinator'], 'required': True},
     {'id': 'publication', 'label': 'Rota published', 'audience': audience_definition('publication').description, 'roles': list(ROLE_NAMES), 'required': False},
@@ -9508,7 +9534,23 @@ class PwaDeliverySettings(Schema):
     concurrency: int = Field(default=4, ge=1, le=16)
 
 
+DUTY_REMINDER_LIMITS = {'minimum': 1, 'maximum': 7 * 24 * 60}
+ReminderMinutes = Annotated[int, Field(strict=True, ge=DUTY_REMINDER_LIMITS['minimum'], le=DUTY_REMINDER_LIMITS['maximum'])]
+
+
+class DutyReminderRange(Schema):
+    minimum: ReminderMinutes
+    maximum: ReminderMinutes
+
+    @model_validator(mode='after')
+    def ordered(self):
+        if self.minimum > self.maximum:
+            raise ValueError('Minimum reminder time must not exceed the maximum')
+        return self
+
+
 class NotificationPolicy(Schema):
+    duty_reminder_range: DutyReminderRange = Field(default_factory=lambda: DutyReminderRange(minimum=1, maximum=24 * 60))
     push_enabled: bool = False
     lock_screen_detail: PwaDetail = 'generic'
     event_defaults: dict[str, PwaEventChannels] = Field(default_factory=dict, max_length=len(PWA_EVENT_IDS), validate_default=True)
@@ -9539,6 +9581,7 @@ class NotificationPolicyInput(NotificationPolicy):
 
 
 class NotificationPreferences(Schema):
+    duty_reminder_minutes: ReminderMinutes | None = None
     event_overrides: dict[str, PwaEventChannels] = Field(default_factory=dict, max_length=len(PWA_EVENT_IDS))
     detail: PwaDetail | None = None
 
@@ -11216,7 +11259,7 @@ def _bulk_collection(label, cls=None, *, catalogue=None, actions=None, parent_of
         columns.update({name: {'label': _bulk_label(name, cls.model_fields[name]),
                               'read_only': name not in fields}
                         for name, prop in schema['properties'].items()
-                        if name not in {'private_reason', 'reason', 'source_bindings', 'source_default'}
+                        if name not in {'private_reason', 'reason', 'source_bindings', 'source_default', 'overtime_pins'}
                         and not prop.get('writeOnly') and not cls.model_fields[name].exclude})
     return {'label': label, 'schema': cls.__name__ if cls else None, 'catalogue': catalogue,
             'item_kinds': tuple(dict.fromkeys(a['kind'] for a in declared.values())), 'fields': fields,

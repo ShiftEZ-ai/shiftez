@@ -171,6 +171,13 @@ def test_explicit_solver_workers_win_and_are_validated(monkeypatch, configured):
             worker._solver_worker_count()
 
 
+@pytest.mark.parametrize('configured', ['', ' ', 'abc', '2.5', '-1'])
+def test_explicit_solver_workers_rejects_malformed_values(monkeypatch, configured):
+    monkeypatch.setenv('ROTA_SOLVER_WORKERS', configured)
+    with pytest.raises(RuntimeError, match='ROTA_SOLVER_WORKERS must be between 1 and 8'):
+        worker._solver_worker_count()
+
+
 @pytest.mark.parametrize('lease_seconds,heartbeat_seconds,pool_timeout,starts', [
     (600, 3, 5, True),
     (600, 3, 596, True),

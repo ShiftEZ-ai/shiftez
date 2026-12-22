@@ -81,8 +81,10 @@ def test_scale_preparation_acquires_inputs_outside_writer_once(harness, monkeypa
     if action == 'undo':
         restored = h.snapshot(result['workspace'])
         assert restored['shifts'] == data['shifts']
+    # PostgreSQL adds per-transaction RLS set_config (4), writer lock (1), and live pg_notify (5 undo / 2 apply).
+    pg_overhead = {'edit': 0, 'undo': 10, 'apply': 7}[action] if h.app.state.engine.dialect.name == 'postgresql' else 0
     # shortcut: target <=60 SELECTs (three preparation stages remain in edit); tighten when the follow-up lands
-    assert sql['SELECT'] <= {'edit': 135, 'undo': 93, 'apply': 82}[action], dict(sql)
+    assert sql['SELECT'] <= {'edit': 135, 'undo': 93, 'apply': 82}[action] + pg_overhead, dict(sql)
 
 
 def test_replayed_snapshots_are_detached_and_equal_to_canonical_inputs(harness):

@@ -97,16 +97,16 @@ import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
-import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
+import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
-import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityWords,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
+import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
 import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
-import {COVER_ALERT_EVENT_ID,COVER_ALERT_LEAD_TIMES,PWA_NOTIFICATION_EVENTS} from './generated.js';
+import {COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,COVER_ALERT_LEAD_TIMES,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS} from './generated.js';
 import type {AuthConfig,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
@@ -165,6 +165,7 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
 import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet,releaseHold} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
+import {departmentDateTime} from './dom.js';  // a duty reminder's current start
 import {type PlannerScrollAxes,PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
 
 applyTheme();
@@ -526,6 +527,7 @@ const checkRefresh=new Map<string,ResultsMark>();
 /** A draft edit's receipt checked in full while it saved (no worker to defer to): it carries this revision's check, so
  *  none is owed (rota-saved) and its sessions are drawn provisionally until the rota is read (refreshDraft). */
 function savedChecked(result:Row|null|undefined){
+  if(result?.workspace_reread_required===true)return false;
   const v=result?.validation;
   return Array.isArray(result?.shifts)&&!!v?.fingerprint&&!!v.evaluated_at&&!serverChecking(result?.workspace?.validation||v);
 }
@@ -636,9 +638,10 @@ function patchDraft(r:Row,kind:string):boolean{
   // redraws in that state reading only the rota, not the whole rota list (minutes under load, and a failed read left
   // "Waiting for approval" with Approve still offered after the approval).
   // SW3-B-03b: a return or a reopen too (workspace.reopen); a refused decision's re-read rota as well (rota-conflict).
-  const lifecycle=ROTA_DECISIONS.has(kind)&&kind!=='workspace.publish';
+  const reread=r?.workspace_reread_required===true;
+  const lifecycle=!reread&&ROTA_DECISIONS.has(kind)&&kind!=='workspace.publish';
   const drawn=plannerMemo?.window?.workspace.id===id?plannerMemo.window:undefined;
-  if(kind==='workspace.approve'&&id){
+  if(!reread&&kind==='workspace.approve'&&id){
     const next=applyDecision(held,row,drawn,r,knownRevision(id));
     if(next){
       if(next.draft)scheduleCache.drafts.set(id,next.draft);else scheduleCache.drafts.delete(id);
@@ -659,7 +662,7 @@ function patchDraft(r:Row,kind:string):boolean{
   }
   if(lifecycle)forgetChanges(r?.workspace?.base_publication_id);
   // Final swap approval can publish the rota in the same command. Hand off both publication replies before refreshing.
-  if((kind==='workspace.publish'||kind==='workspace.approve')&&r?.publication_id){
+  if(!reread&&(kind==='workspace.publish'||kind==='workspace.approve')&&r?.publication_id){
     if(id&&workspaceId===id&&view==='schedule'&&!schedSubPage()&&location.hash===routeSeen){
       workspaceId='';sourcePublication='';draftNone=true;
       writeRoute();
@@ -683,6 +686,9 @@ function patchDraft(r:Row,kind:string):boolean{
     if(drawn&&plannerMemo)plannerMemo.window=undefined;
     dropWindowsBehind(id,latest);return true;
   }
+  // A committed receipt without a current projection is identity only. The save's normal refresh
+  // must read the rota, even if older servers also supplied rows, a check or a health summary.
+  if(reread){forgetWholeRead(id);return false;}
   const was=row||held?.workspace||drawn?.workspace;
   if(!r?.health&&!lifecycle||!was||was.starts_on!==r.workspace.starts_on||was.ends_on!==r.workspace.ends_on)return false;
   // A new row, not the old one changed: the draft on screen shares it until the draft is read again.
@@ -1690,7 +1696,7 @@ window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as Cus
   lastSaved=Date.now();saveError='';saveUnconfirmed=false;saveErrorIn=null;paintSave();
   const ws=d?.result?.workspace;
   if(ws?.id&&CHECK_DEFERS.has(d.kind)){
-    const deferred=serverChecking(d.result.validation)||serverChecking(ws.validation);
+    const deferred=d.result.workspace_reread_required!==true&&(serverChecking(d.result.validation)||serverChecking(ws.validation));
     if(deferred)saveCheckClock.since(String(ws.id),d.result.validation?.stale_since||ws.validation?.stale_since);
     releaseSteps(deferred,String(ws.id));
   }
@@ -2976,7 +2982,7 @@ window.addEventListener('rota-saved',e=>{const {kind,payload,result}=(e as Custo
   if(revision<(knownRevision(id)??0))return;
   // #3846: a draft edit checked in full while it saved already carries this revision's check: asking for another would
   // only repeat it (savedChecked).
-  if(ws.status!=='draft'||ws.archived_at||savedChecked(result))checkOwed.delete(id);
+  if(result.workspace_reread_required===true||ws.status!=='draft'||ws.archived_at||savedChecked(result))checkOwed.delete(id);
   else if(kind&&!automatic(kind,payload)){
     // Only a pending edit receipt can name its own job. Older servers coalesce through job.create.
     const delta=result.delta,jobId=delta?.validation_job_id;
@@ -6573,9 +6579,19 @@ const doneOf=(c:FixCause,data:WorkspaceData)=>{const d=fixFocus?.rota===data.wor
  *  (the server's truth, no read), and the sessions it took out of a cause become that cause's ✓ chips. The complete
  *  check still follows; its result is read when it lands. */
 window.addEventListener('rota-saved',e=>applyFixReply((e as CustomEvent).detail?.result));
+/** Neither a lean list nor a pending read can supply details missing from this edit. */
+function forgetDraftFixes(id:string,revision=Infinity){
+  forgetFixList(id,revision);
+  if(Number(fixCache.get(id)?.list.revision)>revision)return;
+  fixReading.delete(id);fixCache.delete(id);
+  if(fixPanelRota===id)fixDraws++;
+}
 /** An edit's reply (this page's own, or another person's carried on its pulse): its fix_list_delta updates the Fix list held. */
-function applyFixReply(r:Row|null|undefined){const d=fixDeltaOf(r),id:string|undefined=r?.workspace?.id;
-  if(!d?.complete||!id)return;const was=fixCache.get(id)?.list||lastFixList(id);if(!was)return;
+function applyFixReply(r:Row|null|undefined){
+  const id:string|undefined=r?.workspace?.id;if(!id)return;
+  if(r?.workspace_reread_required===true){forgetDraftFixes(id,Number(r.workspace.revision));return;}
+  const d=fixDeltaOf(r);if(!d?.complete)return;
+  const was=fixCache.get(id)?.list||lastFixList(id);if(!was)return;
   // An Undo is one more edit with its own delta (maintenance): the same path, so its sessions come back into their causes.
   const now={...applyFixDelta(was,d),revision:Number(r!.workspace.revision)};
   // The delta is from the server's previous stored check, not from the list held here: a result that does not count what
@@ -6593,7 +6609,8 @@ function applyFixReply(r:Row|null|undefined){const d=fixDeltaOf(r),id:string|und
   const patched=scheduleCache.drafts.get(id)?.workspace;
   fixReading.delete(id);
   fixCache.set(id,{key:patched?fixKey(patched.revision,patched.validation as Row|undefined)
-    :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});}
+    :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});
+}
 /** A rota change the whole draft held already includes (a whole read that landed after the edit): nothing to read again. */
 function heldAlready(c:LiveChange):boolean{
   const edit=remoteEdit(c);
@@ -6672,6 +6689,7 @@ function fillBox(c:FixCause,s:Row,data:WorkspaceData,again:()=>void):HTMLElement
       more:()=>{queueFill(id,s.id,undefined,issue);toCalendar(s);void redraw();},
       // Refused because the rota moved on: forget the draft and Fix list held, and read both again.
       stale:async()=>{scheduleCache.drafts.delete(id);fixCache.delete(id);await refresh();},
+      reread:()=>refresh(),
       // A checked choice that resolves this cause fills its chip on save. A later whole check can reopen it.
       done:async (who,resolves)=>{const list=fixCache.get(id)?.list,focus=fixFocus?.rota===id?fixFocus:null;
         const fixed=focus?.done.get(s.id);if(fixed)fixed.who=who;
@@ -6769,6 +6787,7 @@ async function drawFixPanel(force=false){
       permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR)&&!request?.expired&&!checkSuperseded(id,revision))
       reportError(e,couldntLoad('the Fix list')+' ');
     return;}
+
   if(n!==fixDraws||fixPanelRota!==id)return;
   // The footer said other counts (drawn before this read): draw it again from this list, once per list.
   {const f=footerFrom.get(id);if(f!==undefined&&(f?.must!==l.summary.must||f?.could!==l.summary.could)&&!footerRedrawn.has(l)){footerRedrawn.add(l);void redraw();}}
@@ -8615,7 +8634,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
     if(!entries.length&&!add)return null;
     const impactNotice=(message:string,result?:Impacts)=>notifyPublishedImpact(message,result,kind==='grants'?'grant':'eligibility',zone());
     const verb=kind==='grants'?'Revoke':'End',live=(r:Row)=>['Current','Upcoming'].includes(stateOf(r));
-    const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,kind==='grants'?'The skill is revoked immediately.':'The earlier record stays in the history.',form=>{
+    const end=(r:Row)=>can&&kind!=='programme_memberships'&&live(r)?button(verb,()=>formDialog(`${verb} ${named(r[key])}`,kind==='grants'?'The skill is revoked immediately.':'',form=>{
       const day=field('Last day','date',r.starts_on>today?String(r.starts_on):today,{required:true,min:r.starts_on}),reason=area('Reason','');
       reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;form.append(day.wrap,reason.wrap);
       let result:Impacts|undefined;
@@ -10484,6 +10503,12 @@ function supersededRun(e:unknown,workspace:string,here?:()=>void):never{
   throw new ApiError('PAGE_LEFT','',0);
 }
 const LINKED_STEP_RESULT='Linked scheduling step';
+const linkedStepOutcome=(job:Row,...actions:Child[])=>{
+  const receipt=job.reconciliation??job.result?.reconciliation;
+  return allocationQualityHeld(receipt)
+    ?outcome('warn','Linked scheduling stopped before Apply',allocationQualityMessage(receipt.allocation_quality,id=>name('locations',id)),...actions)
+    :outcome('neutral',LINKED_STEP_RESULT,...actions);
+};
 const sequenceStepResult=(job:Row)=>job.status==='succeeded'&&!!job.sequence_bound;
 /** Only a current standalone candidate can change a draft through review. */
 // A proposal the rota changed under stays reviewable when the server re-checks it on Apply (maintenance currency
@@ -10796,8 +10821,10 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
       openConflictingPlacements:()=>openReceipt('conflicting_placements','reconciliation')}:{})}):null;
   const drift=driftNote(job)||'';
   const driftMore=data&&job.id?driftChangesAction(job,()=>openReceipt('changed_facts','input_changes')):'';
-  const quotaHold=allocationQualityHeld(facts.reconciliation)
-    ?outcome('warn','Last Apply was held by a quota limit',allocationQualityWords(facts.reconciliation?.allocation_quality)):'';
+  const location=(id:string)=>name('locations',id);
+  const applyLimits=allocationQualityHeld(facts.reconciliation)
+    ?outcome('warn','Last Apply was held by a deficit limit',allocationQualityMessage(facts.reconciliation?.allocation_quality,location))
+    :allocationReview(r.allocation_quality,location);
 
   const review=facts.reconciliation;
   const reviewed=review?.validation_current&&review.current_fingerprint===data?.current_fingerprint?review:null;
@@ -10818,14 +10845,14 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // dialog); a run continued past a rule conflict says its breaks are must-fixes.
   const breaks=breaksNote(r);
   // The outcome leads (A3); the breaks, like the basic scheduler's fact, are the line after the numbers.
-  if(fixed)return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,quotaHold,...(changed?changed.nodes:[fixed.nodes[0]]),...fixed.nodes.slice(1),breaks,basicFact,clash,supervision,
+  if(fixed)return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,applyLimits,...(changed?changed.nodes:[fixed.nodes[0]]),...fixed.nodes.slice(1),breaks,basicFact,clash,supervision,
     data?stillToFix(facts,fixHooks(data.workspace.id,data),()=>{close();openIssues(data.workspace.id);},retained):'',completionLine(job),
     o.panel?changesByCause(facts,changes)||changesSection(changeGroups(r,(data?.workspace.validation?.findings||[]) as Row[])):'',basicHow);
   // #1160: a stopped run's score is unfinished (the solver receipt says so): no Score of its own beside it.
   const reviewStatus=facts.fixListMissing
     ?outcome('warn',facts.fixListMissing,'Run auto-schedule again to get the detailed Fix list.')
     :status;
-  return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,quotaHold,...(changed?.nodes||[reviewStatus]),breaks,clash,supervision,
+  return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,applyLimits,...(changed?.nodes||[reviewStatus]),breaks,clash,supervision,
     basicFact,resultMetrics(r.score_completed===false?{...s,score_saved:null,score:null}:s,changes,Number(r.validation?.error_count??findings.filter(f=>f.severity==='error').length),data?.workspace.validation?.score,o.strict!==false),
     o.panel?changesSection(changeGroups(r,(data?.workspace.validation?.findings||[]) as Row[])):'',
     needs?el('section',{class:'auto-needs'},el('h3',{},`Needs you · ${head}`),
@@ -10899,7 +10926,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   const reviewable=!sequenceStepResult(result)&&!!r.validation&&['candidate_feasible','candidate_with_gaps','unknown_time_limit'].includes(r.status);
   if(r.status==='requirements_conflict'){const facts=runFacts(result);body.append(shortfallBlock(r,'',Infinity),isClash(facts)&&rota?clashCard(facts.conflict!,clashHooks(rota,close)):'');}
   else if(r.status==='needs_more_time')body.append(outcome('neutral','More search time needed',result.sequence_bound?'The linked scheduling step stopped.':GENERATION_RESUME_NOTE));
-  else if(sequenceStepResult(result)&&r.validation)body.append(outcome('neutral',LINKED_STEP_RESULT));
+  else if(sequenceStepResult(result)&&r.validation)body.append(linkedStepOutcome(result));
   else if(reviewable)body.append(proposalSummary(stale?null:rota,result,{editable,strict:!!rota&&currentGeneration(result,rota)&&strictlyCurrent(result,rota.current_fingerprint),optimality:candidateOptimality(result,!!rota&&currentGeneration(result,rota)&&strictlyCurrent(result,rota.current_fingerprint)),panel:false,close}));
   else body.append(outcome(r.status==='unknown_time_limit'?'neutral':'err',r.status==='unknown_time_limit'?'No valid proposal was found within the search time':'No proposal to apply',
     r.status==='unknown_time_limit'?'The rota is unchanged; the result does not establish that its rules conflict.':`The rota is unchanged. ${nothingWhy(r,keptExisting(result))}`));
@@ -10972,7 +10999,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         selectionHint.hidden=true;proposal=null;
         actions.replaceWith(outcome('warn',SUPERSEDED.state,STALE_WORDS.superseded,button(SUPERSEDED.next,()=>{close();reviewLatestRun(result.workspace_id);},'secondary small')));});
       if(allocationQualityHeld(reply?.reconciliation)){
-        applyStatus.replaceChildren(outcome('warn','Suggestions were not applied',allocationQualityWords(reply?.reconciliation?.allocation_quality)));
+        applyStatus.replaceChildren(outcome('warn','Suggestions were not applied',allocationQualityMessage(reply?.reconciliation?.allocation_quality,id=>name('locations',id))));
         proposal=null;await refresh();return;
       }
       // Nothing written: the dialog stays, saying so where Apply was (nothing is left to apply).
@@ -11090,7 +11117,7 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
     :state==='inconclusive'?outcome('neutral','No answer within the search time','The result does not establish that the later draft’s rules conflict.')
     :state==='stale'?outcome('warn','A draft changed',button('Check again',()=>void run(),'secondary small'))
     :state==='proposal'?outcome('warn','The draft changed since this proposal was made',button('Review again',()=>{close();void inspectSchedulingJob(result);},'secondary small'))
-    :state==='allocation_quality_held'?outcome('warn','The earlier draft’s quota limit stopped this check',allocationQualityWords(e instanceof ApiError?e.details:undefined))
+    :state==='allocation_quality_held'?outcome('warn','The earlier draft’s Apply limit stopped this check',allocationQualityMessage(e instanceof ApiError?e.details:undefined,id=>name('locations',id)))
     :state==='superseded'?outcome('warn',SUPERSEDED.state,STALE_WORDS.superseded,button(SUPERSEDED.next,()=>{close();reviewLatestRun(result.workspace_id);},'secondary small'))
     :state==='busy'?outcome('neutral','Another check is running',button('Check again',()=>void run(),'secondary small'))
     :outcome('err','The later draft could not be checked',errorWords(e)));
@@ -11141,7 +11168,7 @@ async function sendGenerationApply(job:Row,pick?:{addition_indexes:number[];remo
 }
 const applyJob=async(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]})=>{
   const reply=await sendGenerationApply(job,pick);proposal=null;
-  if(allocationQualityHeld(reply?.reconciliation)){await refresh();throw new Error(allocationQualityWords(reply?.reconciliation?.allocation_quality));}
+  if(allocationQualityHeld(reply?.reconciliation)){await refresh();throw allocationQualityError(reply?.reconciliation?.allocation_quality,id=>name('locations',id));}
   if(nothingApplied(reply)){await refresh();throw new Error(nothingAppliedWords(reply).join('. '));}
   if(applyNeedsReview(reply)){await refresh();throw new Error(APPLY_NOT_CONFIRMED.join('. '));}};
 /** SW3-A-04: an apply whose answer was lost (a gateway timeout under load, a dropped connection) may have been made all
@@ -11972,7 +11999,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       if(!st().step)st().step=3;
       const receipt=solverReceipt(latestRead);
       if(receipt)feedback.append(receipt);
-      feedback.append(outcome('neutral',LINKED_STEP_RESULT,button('View run details',()=>inspectSchedulingJob(latestRead),'link-button')));
+      feedback.append(linkedStepOutcome(latestRead,button('View run details',()=>inspectSchedulingJob(latestRead),'link-button')));
     }else if(latestRead){
       const latest=latestRead;latestRun=latest;
       const result=latest.result;
@@ -12155,6 +12182,7 @@ const NOTE_KIND:Record<string,[IconName,string,string]>={feedback:['message','te
   bulk_review:['shield','indigo','Review'],returned:['shield','amber','Returned'],request:['leave','sky','Request'],availability:['leave','amber','Leave or absence'],swap:['swap','pink','Swap'],
   announcement:['bell','teal','Announcement'],self_approval:['shield','slate','Self-approval'],rule:['rules','indigo','Rule'],
   generation_finished:['sparkle','teal',TERMS.autoSchedule],
+  [DUTY_REMINDER_EVENT_ID]:['bell','teal',PWA_NOTIFICATION_EVENTS.find(event=>event.id===DUTY_REMINDER_EVENT_ID)!.label],
   [COVER_ALERT_EVENT_ID]:['bell','amber',PWA_NOTIFICATION_EVENTS.find(event=>event.id===COVER_ALERT_EVENT_ID)!.label]};
 const noteKindOf=(n:Row)=>NOTE_KIND[n.kind]||['bell','slate','Other'] as [IconName,string,string];
 const ackNote=(n:Row)=>command('notification.ack',{reason:'Explicit acknowledgement by recipient'},n.id,n.revision);
@@ -12182,7 +12210,7 @@ async function readNote(n:Row):Promise<boolean>{
 /** Open what a notification is about (and mark it read). */
 async function openNote(n:Row){
   if(!noteRead(n))await readNote(n);
-  if(n.kind===COVER_ALERT_EVENT_ID){
+  if(n.kind===COVER_ALERT_EVENT_ID||n.kind===DUTY_REMINDER_EVENT_ID){
     const current=await alertNotification(new URL('/n/'+n.id,location.origin));
     if(current)openNoteTarget(current as Row);else navigate('inbox');
     return;
@@ -12195,7 +12223,7 @@ function openNoteTarget(n:Row){
   const l=n.link||{};
   if(l.staged_id){void openStaged(String(l.staged_id)).catch(e=>{if(!sessionChanged(e))notify((e as Error).message,'error',undefined,e);});void loadNavBadges(true);return;}  // a change sent for independent review
   if(n.kind==='generation_finished'&&l.workspace_id)void rotaMeta(l.workspace_id).then(d=>openPaletteRota(d.workspace,true)).catch(reportError);
-  else if(n.kind===COVER_ALERT_EVENT_ID&&l.shift_id&&l.duty_date)
+  else if(l.shift_id&&l.duty_date)
     navigate(routeHash('schedule',['week',l.duty_date],{edit:'none',shift:l.shift_id,panel:'session'}).slice(1));
   else if(l.feedback_report_id)navigate('feedback?open='+encodeURIComponent(l.feedback_report_id));
   else if(l.publication_id){publicationId=l.publication_id;navigate('published');}
@@ -12208,10 +12236,13 @@ function openNoteTarget(n:Row){
 /** A rule notice names its rule (ruleNotice) from the notice's `link.policy_id` and `link.policy_name` (maintenance contract). */
 const ruleNoticeOf=(n:Row)=>ruleNotice(n.link?.policy_id,id=>find('policies',id),n.link?.policy_name);
 const noteTitle=(n:Row)=>n.kind==='rule'?ruleNoticeOf(n).text:String(n.title);
+/** A duty reminder's stored text names no time; its current start comes only from the live Inbox link. */
+const noteMessage=(n:Row)=>n.kind===DUTY_REMINDER_EVENT_ID&&n.link?.duty_start
+  ?`Your published duty starts ${departmentDateTime(String(n.link.duty_start))}.`:String(n.message||'');
 function noteItem(n:Row,after:()=>void,tag:'li'|'div'='li'){
   const [glyph,tone,label]=noteKindOf(n),title=noteTitle(n),read=noteRead(n),owed=!!n.acknowledgement_required&&!n.acknowledged_at;
   const item=el(tag,{class:'note-item'+(read?' read':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
-    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),el('span',{class:'note-msg','data-ctip':n.message},n.message)),
+    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),el('span',{class:'note-msg','data-ctip':noteMessage(n)},noteMessage(n))),
     owed?button('I acknowledge',async()=>{await acknowledge(n);after();},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
       :read?el('span',{class:'note-read muted','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack'}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
@@ -13123,7 +13154,9 @@ let stream:EventSource|null=null,streamSeen=0,seenGeneration:number|undefined,st
 function listen(){
   stream?.close();stream=null;if(!me||typeof EventSource==='undefined')return;
   const query=new URLSearchParams();for(const id of watchedJobs())query.append('job_id',id);
-  const renew=sessionRecovery(),source=new EventSource('/api/events'+(query.size?'?'+query:''));stream=source;
+  // EventSource cannot send headers: the stream's unread count names the notice kinds this tab shows in its query.
+  query.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);
+  const renew=sessionRecovery(),source=new EventSource('/api/events?'+query);stream=source;
   source.addEventListener('pulse',e=>{if(stream!==source)return;streamSeen=Date.now();streamFailures=0;const pulse=JSON.parse((e as MessageEvent).data);
     // A running auto-schedule reported progress (planners only): its panel reads the job at once (polling is the fallback).
     if(pulse.generation_progress!==undefined)seenGeneration=pulse.generation_progress;
@@ -13212,12 +13245,32 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
     for(const item of arrivals){
       // The account, the tab's visibility or the server's push switch may change while the browser call runs.
       if(inboxAlerts!==alerts||session!==sessionKey()||!document.hidden||!tabAlertsOn(tabPushEnabled))return;
+      if(item.kind===DUTY_REMINDER_EVENT_ID){
+        const url=new URL('/n/'+item.id,location.origin),current=await alertNotification(url);
+        if(!current?.tab_alert||inboxAlerts!==alerts||session!==sessionKey()||!document.hidden||!tabAlertsOn(tabPushEnabled))continue;
+        const options={body:String(current.tab_alert),tag:'rota-'+item.id,icon:'/api/pwa/apple-touch-icon.png',data:{url:url.href}};
+        if(worker)await worker.showNotification(brand().short_name,options);
+        else new Notification(brand().short_name,options).onclick=async()=>{
+          window.focus();
+          if(session!==sessionKey())return;
+          const target=await alertNotification(url);
+          if(session===sessionKey()){if(target)openNoteTarget(target as Row);else navigate('inbox');}
+        };
+        continue;
+      }
       const title=item.kind==='rule'?noteTitle(item):String(item.title);
       const options={body:String(item.message||''),tag:'rota-'+item.id,icon:'/api/pwa/apple-touch-icon.png'};
       if(worker)await worker.showNotification(title,options);else new Notification(title,options);
     }
   }else if(view!=='inbox'){
     for(const item of arrivals)if(!runShown(item)){
+      if(item.kind===DUTY_REMINDER_EVENT_ID){
+        // Recheck at arrival: a stale reminder stays silent; a due one opens its current duty directly.
+        const current=await alertNotification(new URL('/n/'+item.id,location.origin));
+        if(!current?.reminder_due||inboxAlerts!==alerts||session!==sessionKey())continue;
+        notify(noteTitle(item),'info',{label:'Open duty',run:()=>{void openNote(item);}});
+        continue;
+      }
       const rule=item.kind==='rule';
       const title=rule?noteTitle(item):String(item.title);
       const action=rule&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
@@ -13295,7 +13348,14 @@ async function onPulse(given?:Row){
     // kept answers of each consumer by the scopes it names (naming none: all). Any non-own named change (including
     // people-only updates that leave pulse.activity unchanged) forgets kept replies when the pulse is applied.
     const keptScopes=rawChanges?.length?new Set(foreign!.map(c=>c.scope)):null;
-    const forgetting=()=>{applyDriftInputs();if(moved||foreign?.length)forgetReads(keptScopes,keptScopes&&foreign);if(forget)forgetSchedule();};
+    const forgetting=()=>{
+      applyDriftInputs();
+      if(moved||foreign?.length)forgetReads(keptScopes,keptScopes&&foreign);
+      if(forget){
+        for(const c of changes||[])if(c.scope==='workspace'&&c.id&&!c.job_id&&!remoteEdit(c))forgetDraftFixes(c.id);
+        forgetSchedule();
+      }
+    };
     const hold=(p:Row)=>{held=true;deferPulse(p);};
     if(!busy)forgetting();
     const needed=changes?.filter(c=>!own(c)&&liveNeeds(c));

@@ -2355,7 +2355,7 @@ def _impact_sources(db, actor, value, items, *, cover=None):
             _problem(error)
             pass  # The ordinary per-row path diagnoses inaccessible or malformed sources without snapshots.
     if cover is not None:
-        targets, totals = catalogue_preview.scope(db, actor, cover_only=not impactful)
+        targets, totals = catalogue_preview.scope(db, actor, cover_only=not impactful or cover['cover_limited'])
         cover['cover_partial'] = totals['partial']
     else:
         targets = list(creation_targets.values()) if creation_only else catalogue_preview.candidates(db, actor) if impactful else []
@@ -2747,8 +2747,13 @@ def preview(db, actor, command, settings):
         cover = ({"cover_limited": not actor.permits(*s.PERMISSIONS["schedule.read_team"])}
                  if _cover_requested(value, items) else None)
         rows, warnings, impacts = _check_rows(db, actor, value, items, settings, only, undo_source, cover=cover)
+        team = actor.permits(*s.PERMISSIONS["schedule.read_team"])
         for row in rows:
             row.pop("_refusal_details", None)
+            if not team:
+                for reply in row.get("results", ()):
+                    reply.pop("published_impact", None)
+                    reply.pop("draft_impact", None)
             if row["result"] == "skipped":
                 row["result"] = "unchanged"
         counts, groups = _summary(rows)

@@ -849,7 +849,7 @@ def _goal_people(data, policy, *, preload=False):
         known_who = data.get('_known_goal_people')
         if known_who is not None:
             rule = policy['definition']['rule']
-            if rule['metric'] not in ('supervision', 'pair_exposure'):
+            if rule['metric'] not in ('supervision', 'pair_exposure') and rule.get('distribution', 'people') == 'people':
                 gid = goal_identity(policy)
                 if gid in known_who:
                     # Legacy workload depends on assigned people; keep full resolution for legacy snapshots.

@@ -3194,7 +3194,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         findings.extend(f for f in partial['previous']['findings']
                         if f['code'] in ('ROTATION_LEAVE_NEEDS_APPROVAL', 'ROTATION_LEAVE_NOT_ALLOWED'))
     else:
-        findings.extend(rotation_leave_findings(data, people=partial['people'] if partial is not None and not complete_partial else None))
+        findings.extend(rotation_leave_findings(data))
 
     boundary_inputs = (data['_trial_boundary_inputs'] if '_trial_boundary_inputs' in data else
                        coverage_boundary_inputs(data)) if checked_sessions else None
@@ -4489,6 +4489,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         known_who = {g['goal_id']: [r['person_id'] for r in g['people']]
                      for g in partial['previous']['goals']
                      if g.get('goal_id') and not g.get('quota_target') and not g.get('pairs')
+                     and not g.get('distribution')
                      and g.get('metric') not in ('supervision', 'pair_exposure')
                      and isinstance(g.get('people'), list)}
         if known_who:

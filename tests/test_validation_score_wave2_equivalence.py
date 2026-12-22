@@ -1039,8 +1039,8 @@ def test_is_universal_scope_rejects_unknown_falsy_keys():
         assert conditions.is_universal_scope(unknown) is False, unknown
 
 
-def test_recorded_origin_main_02a3ce32b_baseline_parity():
-    """Prove exact bit-for-bit parity against pre-change origin/main (02a3ce32b) recorded outputs (full & incremental)."""
+def test_recorded_origin_main_baseline_parity():
+    """Prove exact bit-for-bit parity against unmodified origin/main (803c43c6a8ba) recorded outputs (full & incremental)."""
     from collections import Counter
     import hashlib
 
@@ -1052,7 +1052,7 @@ def test_recorded_origin_main_02a3ce32b_baseline_parity():
     d1['input_manifest'] = input_manifest.manifest(d1)
     d1['fingerprint'] = d1['input_manifest']['token']
 
-    # Recorded verbatim from unmodified origin/main commit 02a3ce32b4ab (PYTHONHASHSEED=0).
+    # Recorded verbatim from unmodified origin/main commit 803c43c6a8ba (PYTHONHASHSEED=0).
     expected = [
         {
             'valid': False, 'errors': 5, 'warnings': 22, 'n_findings': 27,
@@ -1062,7 +1062,7 @@ def test_recorded_origin_main_02a3ce32b_baseline_parity():
             'score': 59, 'publishable': False,
             'components': {'coverage': 1.0, 'rules': 0.9231, 'fairness': 0.5929, 'preferences': 0.5549, 'stability': None},
             'n_alloc_items': 37, 'alloc_sha': 'a7409669f6880e84',
-            'pub_sha': '438e219fba2d7525', 'score_sha': '50cf3cb2e589536a',
+            'pub_sha': '3d4d75e9dee36a7d', 'score_sha': '50cf3cb2e589536a',
         },
         {
             'valid': False, 'errors': 5, 'warnings': 25, 'n_findings': 30,
@@ -1072,7 +1072,7 @@ def test_recorded_origin_main_02a3ce32b_baseline_parity():
             'score': 59, 'publishable': False,
             'components': {'coverage': 1.0, 'rules': 0.9231, 'fairness': 0.5929, 'preferences': 0.5429, 'stability': None},
             'n_alloc_items': 37, 'alloc_sha': '668bfd0c7d9a18b9',
-            'pub_sha': 'dfd87ac503f54d7f', 'score_sha': '5c01accb0983740b',
+            'pub_sha': '2c58fb81a941cecf', 'score_sha': '5c01accb0983740b',
         },
     ]
 
@@ -1399,4 +1399,89 @@ def test_extended_features_programmes_cohorts_mentorships_date_sets_resources_se
     full = validation.evaluate(mutated, session_parts=True)
     assert _public(inc) == _public(full)
     assert score.schedule_score(mutated, inc) == score.schedule_score(mutated, full)
+
+
+@pytest.mark.parametrize('strength', ['medium', 'off'])
+def test_mandatory_share_cap_incremental_and_partial_parity(strength):
+    """Mandatory share caps (#4048) must never drop a newly assigned person in incremental or partial swap checks."""
+    data = _rich_department(n_people=6, n_days=5, shifts_per_day=2, include_overlaps=False, include_rot_leave=False)
+    dept = data['workspace']['department_id']
+    people = sorted(data['people'])
+    types = sorted(data['types'])
+    capped_type = types[0]
+    uncapped_type = _id(f'scap:{strength}:uncapped-type')
+    data['types'][uncapped_type] = {
+        **copy.deepcopy(data['types'][capped_type]),
+        'id': uncapped_type, 'name': 'Uncapped Clinic',
+    }
+    p_existing, p_new = people[0], people[1]
+
+    # Put only p_existing on initial shifts (2 capped + 2 uncapped = 50% <= 50%); p_new starts with 0 duties.
+    for idx, sh in enumerate(data['shifts'][:4]):
+        sh['assignment_type_id'] = capped_type if idx % 2 == 0 else uncapped_type
+        sh['type_snapshot'] = {'id': sh['assignment_type_id'], 'revision': 1,
+                               'definition': copy.deepcopy(data['types'][sh['assignment_type_id']]['definition'])}
+        sh['participants'] = [{
+            'id': _id(f'scap:{strength}:init:{idx}'), 'person_id': p_existing,
+            'start': sh['start'], 'end': sh['end'], 'participation': 'staff', 'overtime': False,
+        }]
+    data['shifts'] = data['shifts'][:4]
+    data['focus_ids'] = [s['id'] for s in data['shifts']]
+    data['policies'] = [{
+        'id': _id(f'scap:{strength}:pol'), 'name': 'Mandatory 50% capped clinic share', 'kind': 'balance_goal',
+        'department_id': dept, 'status': 'active', 'active': True, 'revision': 1,
+        'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': PolicyDefinition.model_validate({
+            'rule': {
+                'kind': 'balance_goal', 'metric': 'duties', 'distribution': 'share',
+                'share_bound': 'maximum', 'target_share': 0.5, 'period': 'rota', 'aim': 'equal_share',
+                'within': {'match': 'all', 'conditions': [
+                    {'field': 'assignment_type_ids', 'op': 'any', 'values': [capped_type]},
+                ]},
+            },
+            'scope': {},
+            'severity': 'mandatory',
+            'strength': strength,
+        }).model_dump(mode='json'),
+    }]
+    data['input_manifest'] = input_manifest.manifest(data)
+    data['fingerprint'] = data['input_manifest']['token']
+
+    prev = validation.evaluate(data, session_parts=True)
+    assert prev['valid'] is True
+    assert all(r['person_id'] != p_new for g in prev.get('goals', []) for r in g.get('people', []))
+
+    # Assign previously unassigned p_new onto a capped_type shift -> 1/1 = 100% > 50% mandatory share cap!
+    before_shifts = copy.deepcopy(data['shifts'])
+    mutated = copy.deepcopy(data)
+    mutated['shifts'][0]['participants'] = [{
+        'id': _id(f'scap:{strength}:new'), 'person_id': p_new,
+        'start': mutated['shifts'][0]['start'], 'end': mutated['shifts'][0]['end'],
+        'participation': 'staff', 'overtime': False,
+    }]
+    mutated['input_manifest'] = input_manifest.manifest(mutated)
+    mutated['fingerprint'] = mutated['input_manifest']['token']
+
+    full = validation.evaluate(mutated, session_parts=True)
+    assert full['valid'] is False
+    assert any(f['code'] == 'BALANCE_GOAL' and f['severity'] == 'error' and f['person_id'] == p_new
+               for f in full['findings'])
+
+    scope = validation.incremental_edit_scope(
+        mutated, {'workspace': data['workspace'], 'shifts': before_shifts},
+        _stamp_previous(json.loads(json.dumps(prev)), data), {},
+    )
+    assert scope is not None
+    inc = validation.evaluate({**mutated, '_partial': scope}, session_parts=True)
+    assert _public(inc) == _public(full)
+    assert score.schedule_score(mutated, inc) == score.schedule_score(mutated, full)
+
+    # Also verify non-complete partial swap check with _balance_focus catches p_new's mandatory share cap error.
+    part = validation.evaluate({
+        **mutated,
+        '_partial': {'shifts': {mutated['shifts'][0]['id']}, 'people': {p_new}, 'dates': set()},
+        '_balance_focus': list(mutated['focus_ids']),
+    })
+    assert any(f['code'] == 'BALANCE_GOAL' and f['severity'] == 'error' and f['person_id'] == p_new
+               for f in part['person_findings'])
 

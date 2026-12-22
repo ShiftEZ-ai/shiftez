@@ -21,7 +21,6 @@ from .test_api_write_and_command_sweep import COMMAND_ROLE_EXPECTATIONS
 
 # Kinds without a valid request here, each with its reason. A kind in neither list fails the first test below.
 UNEXERCISED_COMMAND_KINDS = {
-    'score_check.add_missing': 'A permission name only: the command endpoint answers it with UNKNOWN_COMMAND',
     'import.reference_preview': 'Reads a column mapping that only a deployment holds; without it no source row is found',
     **dict.fromkeys(('score_import.upload', 'score_import.add_files', 'score_check.upload'),
                     'Files come as multipart forms: proven at /api/score-imports in test_api_valid_write_route_sweep.py'),
@@ -67,6 +66,14 @@ EXPECTED = {
     'notification.preferences.update': {'colleague': (409, 'STALE_REVISION')},  # it only ever writes the caller's own
     'policy.group': neighbours((409, 'GROUP_CHANGED')),
     **dict.fromkeys(('planning_group.create', 'planning.settings'), neighbours((422, 'PLANNING_EDITOR_ACCESS'))),
+    # A programme lead acts only in the programmes they lead; an administrator is told that the programme does not exist.
+    'catalogue.create:programme_memberships': {'neighbours': {'organisation': FORBIDDEN, 'sibling': FORBIDDEN,
+        'organisation:admin': (404, 'NOT_FOUND'), 'sibling:admin': (404, 'NOT_FOUND')}},
+    # A feed belongs to a person: the administrators here have no person record.
+    'calendar_feed.settings': {'neighbours': {'organisation:admin': (409, 'PERSON_REQUIRED'), 'sibling:admin': (409, 'PERSON_REQUIRED')}},
+    'department.leave_balance_settings': neighbours((404, 'LEAVE_TYPE_NOT_FOUND')),
+    # The other department's operator serves the same organisation: only the review stamp is not theirs.
+    'department.create': {'neighbours': {'sibling': (409, 'STALE_PREVIEW')}},
     'bulk.apply': neighbours((409, 'NOT_FOUND')),
     # Staging only keeps the caller's own unapplied draft; bulk.apply refuses the foreign person when it is used.
     'bulk.stage': neighbours((200, None)),
@@ -74,7 +81,7 @@ EXPECTED = {
     'department_content.seen': neighbours((200, None), colleague=None),
     'event.rsvp': {'colleague': None},
     # Undo of a creation and removal keep a record that has changed since, and say so in a successful answer.
-    **dict.fromkeys(('membership.undo_create', 'eligibility.undo_create', 'grant.undo_create', 'rotation.undo_plan',
+    **dict.fromkeys(('eligibility.undo_create', 'grant.undo_create', 'rotation.undo_plan',
                      'rotation.remove'), {'stale': (200, None)}),
     'swap.offer': {'colleague': (404, 'SWAP_ASSIGNMENT_NOT_FOUND')},
     **dict.fromkeys(('workspace.baseline.refresh.preview', 'workspace.input.preview'), {'reads': True, 'stale': None}),

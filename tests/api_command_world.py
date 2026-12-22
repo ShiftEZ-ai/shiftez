@@ -16,7 +16,7 @@ from sqlalchemy.engine import make_url
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
-from apps.api.db import transaction
+from apps.api.db import make_engine, transaction
 from packages.contracts import schemas as s
 from .api_security_support import ActorClient
 from .conftest import TEST_PASSWORD, Harness, postgres_database
@@ -155,6 +155,16 @@ def runtime_roles(engine, schema):
 
 
 @contextmanager
+def administration(worker_url):
+    engine = make_engine(worker_url)
+    try:
+        with engine.begin() as db:
+            yield db
+    finally:
+        engine.dispose()
+
+
+@contextmanager
 def postgres_worlds(worker_url, template):
     template_url, seed = template
     parsed = make_url(template_url)
@@ -175,6 +185,8 @@ def postgres_worlds(worker_url, template):
                     roles = [login['username'], login['username'] + '_worker']
             finally:
                 _release(builder)
+            with administration(worker_url) as db:  # a template may have no session left, such as a background reader's
+                db.execute(text('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :base'), {'base': base})
 
             @contextmanager
             def world():
@@ -194,11 +206,6 @@ def postgres_worlds(worker_url, template):
             yield world
     finally:
         if roles:
-            from apps.api.db import make_engine
-            engine = make_engine(worker_url)
-            try:
-                with engine.begin() as db:
-                    for name in reversed(roles):
-                        db.execute(text('DROP ROLE ' + name))
-            finally:
-                engine.dispose()
+            with administration(worker_url) as db:
+                for name in reversed(roles):
+                    db.execute(text('DROP ROLE ' + name))

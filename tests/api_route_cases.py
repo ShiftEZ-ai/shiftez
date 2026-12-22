@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
-from .api_command_cases import (REASON, at, catalogue_rule, draft, proposal, relation, residency, scoring,
+from .api_command_cases import (REASON, at, catalogue_rule, closable, draft, proposal, relation, residency, scoring,
                                 service, with_accounts)
 
 ROUTES = {}
@@ -45,8 +45,8 @@ def _(h, method, path):
 def _(h, method, path):
     from .test_accounts import PASSWORD, accepted, sign_in
     with_accounts(h)
-    accepted(h)
-    sign_in(h, 'new.person', PASSWORD)
+    h.seed['identities']['new.person'] = accepted(h)
+    h.clients['new.person'], _ = sign_in(h, 'new.person', PASSWORD)
     return Send('new.person', {'current_password': PASSWORD, 'new_password': 'A separate synthetic password 53'})
 
 
@@ -85,6 +85,7 @@ def _(h, method, path):
 @route('POST /api/admin/branding/images')
 def _(h, method, path):
     from .test_branding_configuration import raster
+    h.client(s.INSTALLATION_ADMIN_ROLE)
     return Send(s.INSTALLATION_ADMIN_ROLE, options={'content': raster(), 'headers': {'content-type': 'image/png'}})
 
 
@@ -92,8 +93,10 @@ def _(h, method, path):
 def _(h, method, path):
     from datetime import date
     with transaction(h.app.state.engine, write=True) as db:  # an administrator who also holds the installation role
-        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
-                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
+        for name, department in (('admin', h.seed['department_id']), ('sibling_admin', h.seed['neighbours']['sibling']['department_id']),
+                                 ('b_admin', h.seed['neighbours']['organisation']['department_id'])):
+            db.add(m.RoleBinding(identity_id=h.seed['identities'][name], department_id=department,
+                                 role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
     return Send('admin', {'enabled': True, 'note': 'Synthetic pilot'}, path={'flag_key': 'pilot_planner'})
 
 
@@ -139,7 +142,13 @@ def _(h, method, path):
 
 # ---- Previews of a change ----
 
-@route('POST /api/catalogue/preview', 'POST /api/commands/preview')
+@route('POST /api/commands/preview')
+def _(h, method, path):
+    from .api_command_cases import CASES
+    return Send('coordinator', {'kind': 'bulk.apply', 'payload': CASES['bulk.apply'](h, 'bulk.apply').payload})
+
+
+@route('POST /api/catalogue/preview')
 def _(h, method, path):
     row = service(h)
     return Send('admin', {'kind': 'catalogue.update', 'target_id': row['id'], 'expected_revision': row['revision'],
@@ -276,7 +285,7 @@ def _(h, method, path):
 
 @route('POST /api/workspaces/{workspace_id}/reconcile-closures')
 def _(h, method, path):
-    workspace, _ = draft(h)
+    workspace = closable(h)
     return Send('coordinator', params={'expected_revision': workspace['revision']}, path={'workspace_id': workspace['id']})
 
 

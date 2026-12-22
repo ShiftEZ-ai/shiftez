@@ -337,7 +337,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
     # Wishes with competing wish detail on own_wish.
     own_wish = wish(h, "2026-10-12")["wish"]
     peer_wish = wish(h, "2026-10-13", role="coordinator", person=peer)["wish"]
-    wish(h, "2026-10-12", role=sibling_staff)
+    wish(h, "2026-10-12", role=sibling_staff, person=sibling_person)
     wish(h, "2026-10-12", role=OTHER + "staff", person=other["people"][0])
 
     # Recorded leave with unique private reasons.

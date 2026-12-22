@@ -14,7 +14,28 @@ UNEXERCISED_WRITE_ROUTES = {
     ('POST', '/api/commands'): 'One case per command kind in test_api_valid_command_tenant_sweep.py',
 }
 # What each route answers where that is not the usual refusal (see Expected). Every entry was read against the handler.
-EXPECTED = {}
+NEIGHBOURS = ('organisation', 'sibling')
+ELSEWHERE = {'own_scope': {}}  # names no stored record; the same request works in the neighbour's own department
+INSTALLATION = {'installation': True}
+# People of another department are left out of the answer, as if they did not exist; the sweep checks that no name appears.
+LEFT_OUT = {'neighbours': dict.fromkeys(NEIGHBOURS, (200, None))}
+EXPECTED = {
+    **dict.fromkeys((('HEAD', '/auth/session'), ('POST', '/auth/refresh'), ('POST', '/auth/logout'), ('POST', '/api/feedback'),
+                     ('POST', '/api/bulk/leave-file'), ('POST', '/api/conditions/parse-date'),
+                     ('POST', '/api/conditions/resolve-operand'), ('POST', '/api/conditions/resolve-operands'),
+                     ('POST', '/api/time/resolve'), ('POST', '/api/score-imports'), ('PUT', '/api/system/monitor-integration')), ELSEWHERE),
+    **dict.fromkeys((('PUT', '/api/admin/auth-config'), ('DELETE', '/api/admin/auth-config'), ('POST', '/api/admin/auth-config/undo'),
+                     ('POST', '/api/admin/auth-config/test-connection'), ('POST', '/api/admin/branding/images')), INSTALLATION),
+    **dict.fromkeys((('POST', '/api/bulk/leave-file/check'), ('POST', '/api/bulk/resolve'), ('POST', '/api/bulk/rows'),
+                     ('POST', '/api/people/properties'), ('POST', '/api/account-onboarding/preview'),
+                     ('POST', '/api/rules/catalogue/{catalogue_id}/check'),
+                     ('POST', '/api/rules/catalogue/{catalogue_id}/effect')), LEFT_OUT),
+    # The review stamp belongs to the reviewer's department, whose own preview does not know these people.
+    ('POST', '/api/account-onboarding/apply'): {'neighbours': dict.fromkeys(NEIGHBOURS, (409, 'STALE_PREVIEW'))},
+    # An organisation-wide switch needs an administrator who also holds the installation role there.
+    ('PUT', '/api/organisation/feature-flags/{flag_key}'): {**ELSEWHERE, 'together': True,
+        'role_refusal': (403, 'ORGANISATION_ADMIN_REQUIRED')},
+}
 
 
 def test_every_write_route_has_a_valid_request_or_a_reason(h):

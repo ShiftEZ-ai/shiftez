@@ -8,7 +8,7 @@ import re
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import String, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -31,14 +31,18 @@ REVISION_FIELDS = ('revision', 'expected_revision', 'department_revision', 'othe
 @dataclass
 class Expected:
     """The reviewed answers for one request, where they differ from the usual ones."""
-    allowed: frozenset  # every other role gets 403 FORBIDDEN
+    allowed: frozenset  # every other role gets `role_refusal`
+    role_refusal: tuple = (403, 'FORBIDDEN')
+    together: bool = False  # it takes all of `allowed` at once: each of them alone is refused as well
     own_scope: dict | None = None  # it names no stored record: a neighbour's answer in its own department, 200 by default
     installation: bool = False  # it changes what every organisation on the deployment shares, so it has no neighbour
-    # scope, or scope:admin for an administrator there -> answer, 404 NOT_FOUND by default. A success must have no effect here.
+    # scope, or scope:admin where an administrator there gets another answer -> answer, 404 NOT_FOUND by default.
+    # A success must have no effect here.
     neighbours: dict = field(default_factory=dict)
     colleague: tuple | None = NOT_FOUND  # the same role on somebody else's own record; None: it is addressed to them too
     stale: tuple | None = STALE_REVISION  # None: this request deliberately takes no revision
-    reads: bool = False  # it stores nothing
+    reads: bool = False  # it stores nothing, so every other role the table allows can make it too
+    limited: frozenset = frozenset()  # allowed roles that only read their own records
     csrf: bool = True  # a read sent as POST needs no token
 
 
@@ -53,7 +57,7 @@ def older(value):
 def outcome(reply):
     if reply.status_code < 400:
         return reply.status_code, None
-    return reply.status_code, reply.json()['error']['code'] if reply.headers['content-type'].startswith('application/json') else None
+    return reply.status_code, reply.json()['error']['code'] if reply.content else None
 
 
 def headers(world, client, csrf=True):
@@ -74,7 +78,8 @@ def named_records(world, request):
     if not ids:
         return ids
     with world.owner.connect() as db:
-        return {found for table in m.Base.metadata.tables.values() if 'id' in table.columns
+        return {found for table in m.Base.metadata.tables.values()
+                if 'id' in table.columns and isinstance(table.columns.id.type, String)
                 for found in db.scalars(select(table.columns.id).where(table.columns.id.in_(ids)))}
 
 
@@ -149,7 +154,7 @@ def refuse_then_accept(world, username, request, stale, send, expected):
 
     def refused(who, client, answer, value=request, csrf=True):
         reply = send(client, value, csrf)
-        if outcome(reply) != answer:
+        if (outcome(reply) if reply.content else (reply.status_code, answer[1])) != answer:  # HEAD has no body to read
             problems.append(f'{who}: {outcome(reply)} instead of {answer}')
         if who not in {'no CSRF token', 'another revision', 'colleague'} and (told := [name for name in private if name in reply.text]):
             problems.append(f'{who}: the answer names {told}')
@@ -160,8 +165,8 @@ def refuse_then_accept(world, username, request, stale, send, expected):
         refused('no CSRF token', owner, (403, 'CSRF_FAILED'), csrf=False)
     refused('former member', world.client(NONMEMBER), (403, 'FORBIDDEN'))
     for other in s.ROLE_NAMES:
-        if other not in expected.allowed:
-            refused('role ' + other, world.client(LOCAL + other), (403, 'FORBIDDEN'))
+        if other not in expected.allowed or expected.together:
+            refused('role ' + other, world.client(LOCAL + other), expected.role_refusal)
 
     # 2. The same role elsewhere, when the request names a record of this department.
     own_scope = expected.own_scope is not None
@@ -170,9 +175,9 @@ def refuse_then_accept(world, username, request, stale, send, expected):
             problems.append('own_scope belongs to exactly the requests that name no stored record')
         if not own_scope:
             for scope, prefix in SCOPES.items():
-                for held in sorted({role, 'admin'} & expected.allowed):
+                for held in sorted({role, 'admin'} & expected.allowed, key=lambda held: held != role):
                     who = scope if held == role else scope + ':admin'
-                    refused(who, world.client(prefix + held), expected.neighbours.get(who, NOT_FOUND))
+                    refused(who, world.client(prefix + held), expected.neighbours.get(who, expected.neighbours.get(scope, NOT_FOUND)))
             # 3. A colleague with the same role, for what belongs to one member of staff.
             if role == 'staff' and expected.colleague is not None:
                 refused('colleague', world.client(LOCAL + 'staff'), expected.colleague)
@@ -188,6 +193,10 @@ def refuse_then_accept(world, username, request, stale, send, expected):
     assert reply.status_code in {200, 202}, reply.text
     stores = changed(before, stored(world), ATTEMPT_RECORDS | RECEIPTS)
     assert bool(stores) != expected.reads, f'the accepted request stored {stores}'
+    if expected.reads:
+        turned_away = {other: outcome(got) for other in sorted(expected.allowed - expected.limited)
+                       if (got := send(world.client(LOCAL + other), request, True)).status_code not in {200, 202}}
+        assert not turned_away, f'the reviewed table allows roles the product refuses: {turned_away}'
     if not expected.installation:
         for scope in SCOPES:
             assert changed(neighbours[scope], department_digest(world, scope)) == [], f'the accepted request reached the {scope}'

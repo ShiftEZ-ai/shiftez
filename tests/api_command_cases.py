@@ -1017,7 +1017,7 @@ def _(h, kind):
 
 
 @case('workspace.validate', 'workspace.submit', 'workspace.approve', 'workspace.publish', 'workspace.reopen',
-      'workspace.reconcile_closures', 'workspace.designate', 'workspace.share')
+      'workspace.designate', 'workspace.share')
 def _(h, kind):
     action = kind.removeprefix('workspace.')
     if action == 'share':
@@ -1032,8 +1032,25 @@ def _(h, kind):
         workspace = h.lifecycle(workspace, 'submit')['workspace']
     if action == 'publish':
         workspace = h.lifecycle(workspace, 'approve', 'approver')['workspace']
-    payload = {'reason': REASON, **({'workspace_id': workspace['id']} if action == 'reconcile_closures' else {})}
-    return Change('approver' if action in {'approve', 'reopen'} else 'coordinator', payload, workspace)
+    return Change('approver' if action in {'approve', 'reopen'} else 'coordinator', {'reason': REASON}, workspace)
+
+
+def closable(h):
+    """A draft with one session whose only usual person is away, under a rule that closes such sessions."""
+    from .test_absence_closure_automation import _absence_policy, _series_with_type, _zero_min_type, away_all_week, materialise
+    person = h.seed['people'][0]
+    clinic = _series_with_type(h, 'Synthetic clinic', 0, [person], 0, type_id=_zero_min_type(h), close_when_all_usual_unavailable=True)
+    away_all_week(h, person)
+    workspace = materialise(h, clinic, h.workspace())
+    _absence_policy(h, scope={}, allow_closure=True, auto_close=True, exclude_from_workload_targets=True,
+                    block_when_mandatory_cover_affected=True)
+    return workspace
+
+
+@case('workspace.reconcile_closures')
+def _(h, kind):
+    workspace = closable(h)
+    return on_rota(workspace, workspace_id=workspace['id'])
 
 
 @case('workspace.baseline.capture')

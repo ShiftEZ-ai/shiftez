@@ -112,7 +112,7 @@ import {segmented} from './dom.js';  // the one segmented choice (UX › control
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
-import {fairnessPage,resetFairness,restoreFairnessViews,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
+import {fairnessPage,resetFairness,restoreFairnessViews,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,workloadAnswer,answerLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
 import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
@@ -10111,7 +10111,8 @@ async function workloadPage(target:HTMLElement){
   const maxHours=Math.max(1,...report.rows.map((r:any)=>Number(r.scheduled_hours)||0));
   // Hours as a bar against the busiest person, so imbalance shows at a glance.
   const hoursBar=(h:number,max:number)=>{const bar=el('span',{class:'hbar','aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('width',Math.round(h/max*100)+'%');return el('span',{class:'hbar-cell'},bar,el('span',{class:'num'},String(h)));};
-  const head=el('div',{class:'panel-head'},el('h2',{class:'panel-title'},'Scheduled workload'),el('span',{class:'muted'},report.overtime_marked_shifts?plural(Number(report.overtime_marked_shifts),'overtime-marked session'):''),report.current?null:badge('Superseded','warn'));
+  const answer=mine?null:workloadAnswer(report.rows,reportGrouping);
+  const title=el('div',{class:'panel-head'},el('h2',{class:'panel-title'},'Scheduled workload'),el('span',{class:'muted'},report.overtime_marked_shifts?plural(Number(report.overtime_marked_shifts),'overtime-marked session'):''),report.current?null:badge('Superseded','warn')),head=answer?el('div',{},title,answerLine(answer)):title;
   const stack=insightsStack(
     // Just your own row: say it in a line rather than a one-row table.
     // Otherwise the collection toolbar sits outside the card in the shared Insights stack (matching Fairness).
@@ -10159,8 +10160,8 @@ async function exportsPage(target:HTMLElement){
   // Staff mostly want their duties in their own calendar: the subscription comes first for them.
   // The committed page adopts the visit's panel. A discarded live redraw must leave the visible controls usable.
   const subscription=me?.person_id?el('div',{'data-calendar-subscription':''}):null;
-  const full=holdsLists(catalogues);
-  if(subscription&&!full)target.append(subscription);
+  const full=holdsLists(catalogues),page=el('div',{class:'exports-grid'});target.append(page);
+  if(subscription&&!full)page.append(subscription);
   if(!pub)target.append(nothingPublished(allowed('schedule')?button('Open Schedule',()=>navigate('schedule'),'secondary'):null));
   else{
     const grouping=breakdownSelect(),q=()=>reportGrouping?'&grouping='+reportGrouping:'',base='/api/reports/'+pub.id;
@@ -10171,7 +10172,7 @@ async function exportsPage(target:HTMLElement){
       personalCalendarExportRow({full,base,selfPersonId:me?.person_id,people,failed,onDownload:download});
     const pending=full||me?.person_id?calendar(null):'';
     // I-20: a staff member (no people list) needs their own calendar only; the department's files are the planners'.
-    target.append(el('section',{class:'panel'},el('h2',{class:'panel-title'},'Downloads'),el('ul',{class:'export-list'},
+    page.append(el('section',{class:'panel export-panel'},el('h2',{class:'panel-title'},'Downloads'),el('ul',{class:'export-list'},
       ...(full?[row('Workload CSV','','scheduled-workload.csv',()=>`${base}?format=csv${q()}`,grouping),
       row('Duties CSV','','published-assignments.csv',()=>`${base}?format=assignments`),
       // No commitments report for this version: no row, rather than a button that cannot work.
@@ -10183,10 +10184,10 @@ async function exportsPage(target:HTMLElement){
       .then(d=>pending.replaceWith(calendar(choices(Object.values(d.snapshot.people||{}),true))))
       .catch(e=>{if(!sessionChanged(e))pending.replaceWith(calendar(null,true));});
   }
-  if(subscription&&full)target.append(subscription);
+  if(subscription&&full)page.append(subscription);
   else if(!me?.person_id){
     const linkBtn=allowed('access')&&tabsFor('access').some(t=>t.key==='people')?button('Open Access & approvals',()=>navigate('access/people'),'secondary'):null;
-    target.append(el('section',{class:'panel subscription-unlinked'},el('h2',{class:'panel-title'},'Personal calendar subscription'),
+    page.append(el('section',{class:'panel subscription-unlinked'},el('h2',{class:'panel-title'},'Personal calendar subscription'),
       el('p',{class:'muted'},EXPORTS_UNLINKED_LINE),
       ...(linkBtn?[el('div',{class:'actions'},linkBtn)]:[])));
   }

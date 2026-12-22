@@ -557,6 +557,55 @@ export function fairnessFooterText(opts:{
   return opts.planner&&opts.schedule?.score!=null?`Schedule score ${num(opts.schedule.score)} / 100 · ${goals}`:goals;
 }
 
+/** The Distribution's answer in words, from the same rows and bands it draws (no figure of its own): how many people
+ *  are inside their expected range, who is furthest outside, and who could not be compared. Null: nothing to answer. */
+export function fairnessAnswer(d:Row,planner:boolean):{tone:'ok'|'out'|'none';text:string;more:string}|null{
+  const goal=d.basis==='goal',rows=((d.people||[]) as Row[]).map(r=>goal?{...r,value:r.actual}:r) as Row[];
+  if(!rows.length||rows.every(r=>r.expected==null)||rows.every(r=>!r.value&&!r.expected))return null;  // the section says why
+  const what=measureLabel(d.metric).toLowerCase(),range=goal?'the goal’s range':'the expected range',basis=goal?'':'Reference, not a goal',judged=rows.filter(r=>['within','above','below'].includes(r.status));
+  const unknown=rows.length-judged.length;
+  if(!planner){const r=rows[0],has=`You have ${countUnit(r.value,d.unit)}`;
+    if(r.expected==null)return {tone:'none',text:`${has}.`,more:'No expected share: no days available in this period.'};
+    const about=`${num(r.expected)} expected`;
+    return r.status==='above'||r.status==='below'?{tone:'out',text:`${has}, ${r.status} ${range}.`,more:about}
+      :{tone:r.status==='within'?'ok':'none',text:r.status==='within'?`${has}, within ${range}.`:`${has}.`,more:about};}
+  if(!judged.length)return null;
+  const above=judged.filter(r=>r.status==='above'),below=judged.filter(r=>r.status==='below'),out=[...above,...below];
+  const left=unknown?`${plural(unknown,'person','people')} not compared (no expected share)`:'';
+  if(!out.length)return {tone:'ok',text:judged.length===1?`1 person is within ${range} for ${what}.`:`All ${plural(judged.length,'person','people')} are within ${range} for ${what}.`,more:[basis,left].filter(Boolean).join(' · ')};
+  const far=out.reduce((a,b)=>Math.abs(b.value-b.expected)>Math.abs(a.value-a.expected)?b:a);
+  const sides=[above.length?`${above.length} above`:'',below.length?`${below.length} below`:''].filter(Boolean).join(', ');
+  return {tone:'out',text:`${out.length} of ${plural(judged.length,'person','people')} ${out.length===1?'is':'are'} outside ${range} for ${what}: ${sides}.`,
+    more:[basis,`Furthest: ${personName(far.person_id,far.name)}, ${countUnit(far.value,d.unit)} of ${num(far.expected)} expected`,left].filter(Boolean).join(' · ')};
+}
+/** The department's own targets, in words: they lead the reference above whenever there are any. Goals that apply to
+ *  nobody are said, never counted as met. `title`: the name each goal has on its card. */
+export function goalsAnswer(goals:Row[],title:(goal:Row)=>string):{tone:'ok'|'out'|'none';text:string;more:string}|null{
+  if(!goals.length)return null;
+  const rowsOf=(g:Row)=>((g.pairs?.length?g.pairs:g.people)||[]) as Row[],outOf=(g:Row)=>rowsOf(g).filter(r=>r.status!=='within').length;
+  const used=goals.filter(g=>rowsOf(g).length),missed=used.filter(outOf).sort((a,b)=>outOf(b)-outOf(a)),idle=goals.length-used.length;
+  const more=idle?`${plural(idle,'goal applies','goals apply')} to nobody`:'';
+  if(!used.length)return {tone:'none',text:goals.length===1?'The balance goal applies to nobody.':`None of the ${goals.length} balance goals applies to anybody.`,more:''};
+  if(!missed.length)return {tone:'ok',text:used.length===1?`Everyone is within the band of ${title(used[0])}.`:`Everyone is within the band of all ${used.length} balance goals.`,more};
+  const worst=missed[0],n=outOf(worst),all=rowsOf(worst).length,noun=worst.pairs?.length?plural(all,'pair'):plural(all,'person','people');
+  const first=`${n} of ${noun} outside the band of ${title(worst)}`;
+  return used.length===1?{tone:'out',text:`${n} of ${noun} ${n===1?'is':'are'} outside the band of ${title(worst)}.`,more}
+    :{tone:'out',text:`${missed.length} of ${used.length} balance goals ${missed.length===1?'has':'have'} someone outside the band.`,more:[`Most: ${first}`,more].filter(Boolean).join(' · ')};
+}
+/** Workload's answer: how far apart the scheduled hours are, from the rows it lists. It says these hours take no account
+ *  of leave or part-time work, so a short bar is never read as unfair by itself. */
+export function workloadAnswer(rows:Row[],grouping:string):{text:string;more:string}|null{
+  const hours=rows.map(r=>Number(r.scheduled_hours)).filter(Number.isFinite);
+  if(rows.length<2||hours.length!==rows.length)return null;
+  const lo=Math.min(...hours),hi=Math.max(...hours),each=grouping==='week'?' a week':grouping==='month'?' a month':'';
+  const people=plural(new Set(rows.map(r=>r.person_id)).size,'person','people');
+  return {text:lo===hi?`${people} ${people.startsWith('1 ')?'has':'each have'} ${num(lo)} scheduled hours${each}.`:`${people} have between ${num(lo)} and ${num(hi)} scheduled hours${each}.`,
+    more:'Not adjusted for leave or part-time work; Fairness compares each person with their own expected share.'};
+}
+/** The answer line at the top of an Insights tab. */
+export const answerLine=(a:{tone?:'ok'|'out'|'none';text:string;more:string})=>el('p',{class:'fx-answer '+(a.tone||'none')},
+  a.tone==='ok'?icon('check'):a.tone==='out'?icon('alert'):null,el('strong',{},a.text),a.more?el('span',{class:'muted'},a.more):null);
+
 // ---- the page ----------------------------------------------------------------------------------------------------
 
 export async function fairnessPage(ctx:Context,target:HTMLElement,links:FairnessLinks){
@@ -630,6 +679,12 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     if(keepToolbar&&root.firstElementChild){while(root.lastElementChild!==root.firstElementChild)root.lastElementChild!.remove();bar?.sync();paintScope();}
     else{keepFocus(root,()=>root.replaceChildren(toolbar(first,last)));if(root.isConnected)closeOrphanPopover();}
     const hasSections=SECTIONS.some(([k])=>show(k));
+    // The answer first, in words, from the Distribution's own read; without that section there is nothing to answer from.
+    // The department's own goals lead; the reference follows. Each line loads, or leaves, with its section.
+    const slot=()=>el('div',{class:'fx-answer-slot'},skeleton('line','Loading the summary…')),goalSlot=slot(),answer=slot();
+    if(show('distribution')||show('goals'))root.append(el('div',{class:'fx-answers'},planner&&show('goals')?goalSlot:null,show('distribution')?answer:null));
+    const fill=(slot:HTMLElement,a:ReturnType<typeof fairnessAnswer>|undefined)=>{if(!live())return;if(a)slot.replaceChildren(answerLine(a));else slot.remove();};
+    const answered=(d:Row|null)=>fill(answer,d&&fairnessAnswer(d,planner));
     if(!hasSections)root.append(empty('Every section is hidden','Choose sections to show under View.',null,'sliders'));
     const grid=el('div',{class:'fx-grid'});root.append(grid);
     for(const [k] of SECTIONS)if(show(k))(k==='score'||k==='goals'?grid:root).append(slots[k]);
@@ -678,6 +733,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         }
       }
       if(live())footStatus.textContent=fairnessFooterText({planner,workspace:g.workspace,schedule:g.schedule,goalsCount:visibleGoals((g.goals||[]) as Row[]).shown.length});
+      if(show('goals')&&planner&&g.workspace){const v=visibleGoals((g.goals||[]) as Row[]);fill(goalSlot,goalsAnswer(v.shown,v.title));}else fill(goalSlot,null);
       if(need('score'))done('score',()=>scoreSection(g,action));
       if(need('goals'))done('goals',()=>goalsSection(g,first,last,need('score')?null:action));
       settle();
@@ -695,8 +751,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     // A chosen goal reads its own figures with the goal cards' exact query, so the two can never differ.
     // The picker's goals come from the goals read whenever it answers: the distribution never waits for it.
     if(need('distribution'))read(goalPick?'/api/fairness/distribution?'+query({...common,goal_id:goalPick}):grouped)
-      .then(d=>done('distribution',()=>distributionSection(d,first,last,groupNote,goalsRead.then(g=>(g.goals||[]) as Row[]))))
-      .catch(e=>{if(goalPick&&(e as ApiError).status===404){goalPick='';draw(true);return;}fail('distribution')(e);});  // the goal is gone: back to the reference
+      .then(d=>{answered(d);done('distribution',()=>distributionSection(d,first,last,groupNote,goalsRead.then(g=>(g.goals||[]) as Row[])));})
+      .catch(e=>{answered(null);if(goalPick&&(e as ApiError).status===404){goalPick='';draw(true);return;}fail('distribution')(e);});  // the goal is gone: back to the reference
+    else answered(null);
     if(need('people')){const answers=keptAnswers(PUBLISHED_READS),url=chosen?spreadUrl(chosen,''):answers.has(plain)||!need('distribution')?plain:grouped;
       read(url).then(d=>done('people',()=>peopleSection(d,first,last))).catch(fail('people'));
       if(url===grouped&&grouped!==plain){answers.set(plain,answers.get(grouped)!);wanted.add(plain);}}

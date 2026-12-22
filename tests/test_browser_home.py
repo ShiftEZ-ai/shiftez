@@ -211,7 +211,7 @@ def check_home(page, role):
         expect(heading(name)).to_have_count(1 if role in PLANNERS else 0)
     status = page.locator('.app-footer .page-status')
     if role in PLANNERS:
-        expect(main.locator('.home-today table')).to_be_visible()
+        expect(main.locator('.home-today .home-strip')).to_be_visible()
         expect(status).not_to_contain_text('Published to')  # no dates in the footer reviewed
         if role in ('approver', 'programme', 'auditor'):  # D-099: a draft's status is for whoever plans it
             expect(main.locator('.home-rota :is(.home-month, .home-none)').first).to_be_visible()
@@ -266,26 +266,26 @@ def test_every_role_desktop_and_phone_light_and_dark(browser, live_server, h, ro
             expect(months.nth(0)).to_contain_text('Published')
             expect(main.locator('.home-month .home-now')).to_have_count(1)
             expect(main.locator('.home-month').filter(has_text=re.compile(r'Draft · .*0% filled')).get_by_role('button', name='Open Home draft rota')).to_be_visible()
-            # Today: a row per clinic, a column per part of the day, the people on duty (D14: never a ratio); the
-            # names, with their TL and OT tags, behind Show people.
+            # Today: a row per clinic, a block per session time with the people on duty (D14: never a ratio), and who is
+            # there now by name; everyone, with their TL and OT tags, behind Show people. It is 09:00.
             today = main.locator('.home-today')
-            # Columns are the sessions' own times (no invented day parts); the night duty still running names its day.
             yesterday = (local_today() - timedelta(days=1)).strftime('%a')
-            expect(today.locator('thead th')).to_have_text([re.compile(n) for n in
-                ('Clinic', f'{yesterday} 22:00–06:00', '08:00–12:00', '13:00–17:00', '17:00–21:00')])
-            expect(today.locator('tbody tr')).to_have_count(2)
-            expect(today.locator('.rp.person')).to_have_count(0)
-            count = today.locator('tbody tr').filter(has_text='Continuity clinic').locator('.home-filled').first
-            expect(count.locator('[aria-hidden=true]')).to_have_text('1')
-            expect(count.locator('.sr-only')).to_have_text('1 on duty')
+            expect(today.locator('.home-strip-clinic')).to_have_text(['Continuity clinic', 'Review clinic'])
+            expect(today.locator('.home-today-now strong')).to_have_text('2 people on duty now')
+            expect(today.locator('.home-today-now')).to_contain_text('Next 13:00 · Review clinic, 1 person')
+            row = today.locator('.home-strip-row').filter(has_text='Continuity clinic')
+            for label, on in ((f'{yesterday} 22:00–06:00', 1), ('08:00–12:00', 2), ('17:00–21:00', 1)):  # the night names its day
+                expect(row.get_by_role('button', name=re.compile(rf'^Continuity clinic, {label}, .*, {on} on duty\. Open in Schedule$'))).to_have_count(1)
+            expect(row.locator('.rp.person')).to_have_count(2)
+            expect(today.locator('.home-strip-row').filter(has_text='Review clinic').locator('.home-strip-now')).to_have_text('From 13:00')
             expect(today).not_to_contain_text(re.compile(r'\d+/\d+'))
             today.get_by_role('button', name='Show people', exact=True).click()
             expect(today.get_by_role('button', name='Hide people', exact=True)).to_have_attribute('aria-expanded', 'true')
+            expect(today.locator('.home-today-people thead th')).to_have_text(['Time', 'Clinic', 'On duty'])
             expect(today.locator('.home-today-people tbody tr').filter(has_text='Continuity clinic').locator('.rp.person')).to_have_count(4)
             expect(today.locator('table .wk-tag.lead')).to_have_text('TL')
             expect(today.locator('table .wk-tag.ot')).to_have_text('OT')
             expect(today.get_by_role('list', name='Tags')).to_contain_text('Team lead')
-            expect(today.locator('table').first.locator('tbody tr').filter(has_text='Review clinic').locator('td').nth(1)).to_have_text('—')
             away = main.locator('.home-away-list li')
             expect(away).to_have_count(1)
             expect(away).to_contain_text('Staff 03(test)')
@@ -413,7 +413,7 @@ def test_failure_shows_retry_and_recovers(browser, live_server, h):
         # The failure is said inside its card; the footer keeps the rota's own status, which wins over the counts (H-14).
         expect(page.locator('.app-footer .page-status')).to_contain_text(re.compile(r'(draft|rota) (\d+%|·)'))
         # The rest of Home still works without it.
-        expect(main.locator('.home-today table')).to_be_visible()
+        expect(main.locator('.home-today .home-strip')).to_be_visible()
         page.unroute('**/api/home')
         # Its Retry reads only what needs you (H-13), named like every card's Retry; the reader keeps their place (H-12).
         main.get_by_role('button', name='Retry loading what needs you', exact=True).click()
@@ -437,7 +437,7 @@ def test_failure_shows_retry_and_recovers(browser, live_server, h):
         for title in ('Rota', 'Today', 'Away today', 'Notices'):
             main.get_by_role('button', name=f'Retry loading {title.lower()}').click()
             expect(main.get_by_role('region', name=title, exact=True).get_by_role('alert')).to_have_count(0)
-        expect(main.locator('.home-today table')).to_be_visible()
+        expect(main.locator('.home-today .home-strip')).to_be_visible()
         expect(main.locator('.home-month')).to_have_count(4)
         expect(main.locator('.home-notice-list li')).to_contain_text('Ramadan hours from 1 Mar')
     finally:
@@ -472,7 +472,7 @@ def test_rota_months_name_the_published_days_and_start_keeps_the_month(browser, 
 
 
 def test_open_places_today_show_as_a_dashed_chip(browser, live_server, h):
-    """A gap in today's published check reads "1 open" beside the people of that session (from the stored coverage)."""
+    """A gap in today's published check reads "1 open" with its time beside that clinic (from the stored coverage)."""
     populated(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -487,7 +487,7 @@ def test_open_places_today_show_as_a_dashed_chip(browser, live_server, h):
         expect_loaded(page, 'home')
         chip = page.locator('.home-today .rp.open')
         expect(chip).to_have_count(1)
-        expect(chip).to_have_text('1 open')
+        expect(chip).to_have_text(re.compile(r'^1 open · \d\d:\d\d$'))
     finally:
         context.close()
 
@@ -533,19 +533,21 @@ def test_department_scale(browser, live_server, h):
         # One row per draft (home.py), each its own Fix list's must-fix causes (D9), never the places summed.
         gaps = main.locator('.home-needs-list li').filter(has_text='Must fix before submitting')
         expect(gaps).to_have_count(3)
-        # Today: a row per clinic with counts per part of the day in use (H-01), never 72 name chips; the names on request.
+        # Today: a row per clinic with one count per session time (H-01), never 72 name chips: the first dozen on duty now,
+        # the rest behind +N, everyone on request.
         today = main.locator('.home-today')
-        expect(today.locator('tbody tr')).to_have_count(2)
-        expect(today.locator('.rp.person')).to_have_count(0)
-        filled = today.locator('.home-filled [aria-hidden=true]').all_inner_texts()
-        assert filled and all(re.fullmatch(r'\d+', f) for f in filled), filled
-        assert sum(map(int, filled)) == 72, filled
-        expect(today.locator('.home-filled .sr-only')).to_have_text([f'{f} on duty' for f in filled])
+        expect(today.locator('.home-strip-clinic')).to_have_count(2)
+        filled = today.locator('.home-block .home-filled').all_inner_texts()
+        assert len(filled) == 4 and sum(map(int, filled)) == 72, filled
+        expect(today.locator('.home-today-now strong')).to_have_text('18 people on duty now')
+        expect(today.locator('.home-strip .rp.person')).to_have_count(12)
+        today.get_by_role('button', name=re.compile(r'^Everyone on duty now at .*: 18$')).click()
+        expect(page.locator('.home-now-people .rp.person')).to_have_count(18)
+        page.keyboard.press('Escape')
         today.get_by_role('button', name='Show people', exact=True).click()
-        expect(today.locator('.rp.person')).to_have_count(72)
+        expect(today.locator('.home-today-people .rp.person')).to_have_count(72)
         today.get_by_role('button', name='Hide people', exact=True).click()
         expect(today.locator('.home-today-people')).to_be_hidden()
-        expect(today.locator('table').first.locator('thead th')).to_have_text([re.compile(n) for n in ('Clinic', '06:00–10:00', '10:00–14:00', '14:00–18:00', '18:00–22:00')])
         expect(main.locator('.home-month')).to_have_count(4)
         expect(main.locator('[role=alert]')).to_have_count(0)
         page.set_viewport_size(PHONE)
@@ -1022,15 +1024,14 @@ def _configured_and_unset_minima(h):
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])
 def test_today_says_people_on_duty_never_a_ratio(browser, live_server, h, scheme):
-    """D14 (B6): each cell is the people on duty, with or without a configured minimum; no "2/2" ratio or bar."""
+    """D14 (B6): each block is the people on duty, with or without a configured minimum; no "2/2" ratio or bar."""
     _configured_and_unset_minima(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, color_scheme=scheme)
     try:
         navigate(page, 'home')
         today = page.locator('.home-today')
-        expect(today.locator('.home-filled[title="2 on duty"] [aria-hidden=true]')).to_have_text('2')
-        expect(today.locator('.home-filled[title="1 on duty"] [aria-hidden=true]')).to_have_text('1')
-        expect(today.locator('.home-bar-mini')).to_have_count(0)
+        for n in (1, 2):
+            expect(today.get_by_role('button', name=re.compile(rf', {n} on duty\. Open in Schedule$')).locator('.home-filled')).to_have_text(str(n))
         expect(today.locator('.rp.open')).to_have_count(0)  # nobody short: no open chip
         expect(today).not_to_contain_text(re.compile(r'\d+/\d+'))
     finally:
@@ -1292,9 +1293,11 @@ def test_home_greeting_wraps_without_truncation_on_phone(browser, live_server, h
         context.close()
 
 
-def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, live_server, h):
-    """Issue 2967 S6: on Approver Home at 1440 wide, a long wrapped rota status keeps all month headings and status
-    bars aligned horizontally and never renders a visible leading middle dot at the start of a wrapped line."""
+@pytest.mark.parametrize('width', [1440, 1100, 760])
+def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, live_server, h, width):
+    """Issue 2967 S6: on Approver Home a long wrapped rota status keeps every month's heading and bar aligned (stacked beside
+    the day, their bars start on one line; in a wide card, side by side, they sit on one row) and never renders a visible
+    leading middle dot at the start of a wrapped line."""
     start, end = month_start(local_today(), 1), month_start(local_today(), 2)
     w = h.shift(
         h.workspace('Clinical Department Extended Rota For Review', start.isoformat(), end.isoformat()),
@@ -1303,7 +1306,7 @@ def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, l
     )['workspace']
     w = h.command('coordinator', 'workspace.validate', {'reason': 'Ready to submit'}, w['id'], w['revision'])['workspace']
     h.command('coordinator', 'workspace.submit', {'reason': 'Submitted for review'}, w['id'], w['revision'])
-    context, page = sign_in(browser, live_server, 'approver', viewport=DESKTOP)
+    context, page = sign_in(browser, live_server, 'approver', viewport={**DESKTOP, 'width': width})
     try:
         navigate(page, 'home')
         months = page.locator('#main .home-month')
@@ -1323,12 +1326,12 @@ def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, l
                 // A wrapped part starting at the left edge must have its separator clipped outside state's left edge.
                 return pr.left <= sr.left + 2 && sepr.right > sr.left + 1;
             }).length : 0;
-            return {headTop: Math.round(head.top), barTop: Math.round(bar.top), visibleLeadingDots};
+            return {headTop: Math.round(head.top), headLeft: Math.round(head.left), barTop: Math.round(bar.top), barLeft: Math.round(bar.left), visibleLeadingDots};
         })""")
-        head_tops = [c['headTop'] for c in layout]
-        bar_tops = [c['barTop'] for c in layout]
-        assert max(head_tops) - min(head_tops) <= 1, layout
-        assert max(bar_tops) - min(bar_tops) <= 1, layout
+        stacked = layout[1]['headTop'] > layout[0]['headTop'] + 10
+        assert stacked or width < 1160, layout  # beside the day the months always stack
+        edges = ('headLeft', 'barLeft') if stacked else ('headTop', 'barTop')
+        assert all(max(c[e] for c in layout) - min(c[e] for c in layout) <= 1 for e in edges), layout
         assert all(c['visibleLeadingDots'] == 0 for c in layout), layout
     finally:
         context.close()

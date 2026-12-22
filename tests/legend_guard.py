@@ -51,6 +51,7 @@ MARKS = ", ".join([
     ".rk-list :is(.rk-dot, .rk-mark, .rk-lockmark)",  # the Planner’s rules panel: a rule’s state dot, safety lock and an exception’s mark
     ".wk-day.sd-ctx",              # Week/Month: a day outside the draft's dates (one grey, "Outside this rota")
     ".home-bar > .fill", ".home-now",  # Home rota strip: published, draft, review, approved and today marks
+    ".home-block", ".home-strip-line",  # Home Today: on duty now, earlier or later, an open place, the time now
 ])
 
 _ROW = """k => {

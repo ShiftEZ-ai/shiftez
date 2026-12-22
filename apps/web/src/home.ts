@@ -1,6 +1,6 @@
 import {brand} from './brand.js';
 import {skeleton,swap} from './loading.js';
-import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
+import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
@@ -15,7 +15,8 @@ import {fixSummaryOf,checkedAgo,couldWords} from './fix_list.js';
 import type {Row} from './types.js';
 import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
-import {personLink,personRef,nameText,personName} from './person_label.js';
+import {todayView} from './home_today.js';
+import {personLink,personRef,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
 import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
 import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
@@ -129,8 +130,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
     if(!phone&&canActOnSetup(ctx))void setupCounts(ctx).then(counts=>{if(!counts)return;hooks.setupProgress?.(data.rotas,counts);const card=setupCard(ctx,counts,data.rotas,new Set(data.attention.map(i=>i.key)),hooks.openCatalogue);if(!card)return;if(head.parentNode===target)head.after(card);else target.prepend(card);},()=>{});
   });
   const rota=planner?rotaStrip(ctx,today,say):null;
-  if(rota)main.append(rota.node);
-  if(showToday)main.append(todayTable(ctx,today,phone));
+  if(showToday)main.append(todayCard(ctx,today,phone));
   // One useful card for the roles whose Home was nearly empty (UX review H-04).
   if(!phone&&can(CAPABILITY.CREDENTIALER))main.append(expiringCard(ctx));
   if(!phone&&can(CAPABILITY.APPROVER)&&!can(CAPABILITY.COORDINATOR)&&hooks.allowed('requests'))main.append(decidedCard(ctx));
@@ -141,13 +141,16 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
     const waiting=data.my_requests.filter(r=>r.stage==='waiting'||r.stage==='reply');
     if(waiting.length)mine.replaceWith(myRequests(ctx,waiting,data.my_requests.length));});
 
+  // The rota months stand beside the day: the side column always has its card, whoever is away (or nobody).
+  if(rota)side.append(rota.node);
   if(duties)side.append(duties.list);else if(me.person_id)side.append(calendarCard(hooks));
   side.append(mine);
   if(showToday)side.append(awayToday(ctx,today));
   // A notice to acknowledge is work for the reader: Needs you lists it too (H-18).
-  side.append(noticesCard(pending=>needs.notices(pending)));
+  // With nothing else beside it, Notices joins the main column: never an empty column.
+  (side.querySelector('.panel')?side:main).append(noticesCard(pending=>needs.notices(pending)));
 
-  const parts=[main,side].filter(p=>p.childElementCount);
+  const parts=[main,side].filter(p=>p.querySelector('.panel'));
   target.append(parts.length>1?el('div',{class:'home-grid'},...parts):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
   // Cards read before Home's grid exists (H-09): failures that came first are said once it is drawn.
   const early=offlineError;offlineError=null;if(early)showOffline(early);
@@ -598,108 +601,15 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
   }};
 }
 
-// ---- Today by clinic ----
+// ---- Today ----
 
-/** Today's published sessions, including any still running from yesterday: a row per clinic, a column per session time
-/** Today's published sessions, including any still running from yesterday: a row per clinic, a column per session time
- *  as the rota sets it ("08:30–12:00"; one that began yesterday names its day), each cell "N on duty" (owner decision
- *  D14: no ratios), with open places as a dashed "1 open" chip only when it is short; a gap that is not headcount
- *  (a lead, a skill) is named by the check's own finding.
- *  Names, with their TL and OT tags, come behind Show people. On a phone (B6) a short list: every short session, then
- *  what is on now or next, then how many other clinics are all filled. One read of /api/schedule/sessions for today. */
-function todayTable(ctx:Context,today:string,phone=false){
-  const zone=ctx.me.organisation.timezone;
+/** Today's published sessions, including any still running from yesterday (home_today.ts): one read for one day. */
+function todayCard(ctx:Context,today:string,phone:boolean){
   return card('today','Today',async()=>{
     const data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));
-    const shifts=(data.shifts as Row[]).filter(s=>!isClosed(s)).sort((a,b)=>a.start.localeCompare(b.start)||a.end.localeCompare(b.end));
-    if(!shifts.length)return [emptyLine('No published sessions today.',null,'home-none')];
-    const key=legend('Tags');
-    const name=(id:string)=>data.people[id]?.display_name||'Someone';
-    const clinic=(s:Row)=>(s.service_ids as string[]).map(id=>data.services[id]?.name).filter(Boolean).join(' + ')||data.locations[s.location_id]?.name||s.type_snapshot.name;
-    const weekday=(iso:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:zone}).format(new Date(iso));
-    const part=(s:Row)=>(toLocal(s.start,zone).slice(0,10)<today?weekday(s.start)+' ':'')+`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
-    // Open places are headcount short of the minimum; a gap with enough people (a missing lead or skill) is named by the
-    // check's first blocking finding on that session, never counted as places.
-    const open=new Map<string,number>(),named=new Map<string,string>();
-    for(const c of data.coverage as Row[])if(c.status==='gap'){const short=(Number(c.required)||0)-(Number(c.scheduled)||0);
-      if(short>0)open.set(c.shift_id,Math.max(open.get(c.shift_id)||0,short));else named.set(c.shift_id,'');}
-    for(const f of (data.findings||[]) as Row[])if(named.get(f.shift_id)===''&&f.severity==='error'&&f.message)named.set(f.shift_id,String(f.message));
-    const columns=[...new Set(shifts.map(part))];  // in start order (shifts are sorted)
-    const rows=new Map<string,Row[][]>();
-    for(const s of shifts){const r=rows.get(clinic(s))||columns.map(()=>[]);r[columns.indexOf(part(s))].push(s);rows.set(clinic(s),r);}
-    const where=(s:Row)=>`${s.type_snapshot.name} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
-    // The server's staffing per session (maintenance: on_duty, places_open); before it, the stored check's coverage.
-    const short=(s:Row)=>Number(s.staffing?s.staffing.places_open:open.get(s.id)||0);
-    const openChip=(s:Row)=>short(s)>0?el('span',{class:'rp open',title:where(s)},`${short(s)} open`)
-      :named.has(s.id)?el('span',{class:'rp open',title:`${where(s)} · ${named.get(s.id)||'Open place'}`},named.get(s.id)||'Open place'):null;
-    const heads=(list:Row[])=>list.reduce((n,s)=>n+Number(s.staffing?.on_duty??(s.participants as Row[]).length),0);
-    // A short figure for the eye, its words for a screen reader (a span's aria-label is not reliably read).
-    const said=(cls:string,shown:string,words:string)=>el('span',{class:cls,title:words},el('span',{'aria-hidden':'true'},shown),el('span',{class:'sr-only'},words));
-    const isShort=(s:Row)=>short(s)>0||named.has(s.id);
-    const count=(list:Row[])=>{if(!list.length)return el('span',{class:'muted'},'—');const on=heads(list);
-      return el('div',{class:'home-chips'},...list.map(openChip).filter((x):x is HTMLSpanElement=>!!x),said('home-filled mono',String(on),`${on} on duty`));};
-    if(phone){const now=new Date().toISOString();
-      const groups=[...rows].flatMap(([name,cells])=>cells.filter(l=>l.length).map(list=>({name,list,start:String(list[0].start),end:String(list[0].end),
-        open:list.reduce((n,s)=>n+short(s),0),shortList:list.filter(isShort)})));
-      const gaps=groups.filter(g=>g.shortList.length&&g.end>now),shown=[...gaps,...groups.filter(g=>!g.shortList.length&&g.end>now).sort((a,b)=>a.start.localeCompare(b.start))].slice(0,Math.max(3,gaps.length));
-      const rest=new Set(groups.filter(g=>!shown.some(x=>x.name===g.name)).map(g=>g.name)).size;
-      // Tapping a short row opens that published duty directly when one duty is short, or opens that day, time and
-      // service on the published Schedule with every short duty in the group marked.
-      const openShort=(g:typeof groups[number])=>{
-        const first=g.shortList[0],day=toLocal(first.start,zone).slice(0,10);
-        if(g.shortList.length===1){
-          ctx.navigate(`schedule/day/${day}?edit=none&shift=${encodeURIComponent(String(first.id))}&panel=session`);
-          return;
-        }
-        const q=new URLSearchParams({edit:'none'});
-        const services=[...new Set(g.shortList.flatMap(s=>(s.service_ids as string[])||[]))];
-        if(services.length)q.set('service',services.join(','));
-        else{
-          const locations=[...new Set(g.shortList.map(s=>String(s.location_id||'')).filter(Boolean))];
-          if(locations.length===1)q.set('location',locations[0]);
-          else{
-            const types=[...new Set(g.shortList.map(s=>String(s.assignment_type_id||'')).filter(Boolean))];
-            if(types.length===1)q.set('type',types[0]);
-          }
-        }
-        q.set('shifts',g.shortList.map(s=>String(s.id)).join(','));
-        q.set('time',`${formatTime(first.start,zone)}–${formatTime(first.end,zone)}`);
-        ctx.navigate(`schedule/day/${day}?${q.toString()}`);
-      };
-      return [el('ul',{class:'home-duty-list home-today-list'},...shown.map(g=>{
-        const startLabel=part(g.list[0]).split('–')[0];
-        const statusNode=g.open?el('span',{class:'rp open'},`${g.open} open`):g.shortList.length?openChip(g.shortList[0])!:el('span',{class:'muted'},`${heads(g.list)} on duty`);
-        if(!g.shortList.length)return el('li',{},el('span',{class:'home-clinic',title:g.name},g.name),el('span',{class:'mono muted'},startLabel),statusNode);
-        const gapWords=statusNode.textContent||'Open place';
-        const label=g.shortList.length===1
-          ?`Open ${g.name}, ${part(g.list[0])}, ${gapWords}`
-          :`Open ${g.name}, ${part(g.list[0])}, ${gapWords}, ${plural(g.shortList.length,'short session')}`;
-        const rowButton=el('button',{type:'button',class:'home-today-row','aria-label':label},
-          el('span',{class:'home-today-main'},el('span',{class:'home-clinic',title:g.name},g.name),el('span',{class:'mono muted'},startLabel),statusNode),
-          icon('chevronRight'));
-        rowButton.addEventListener('click',()=>openShort(g));
-        return el('li',{class:'home-today-short'},rowButton);
-      }),
-        rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')} · all filled`):null)];}
-    const people=(list:Row[])=>list.length?el('div',{class:'home-chips'},...list.flatMap(s=>[
-      ...(s.participants as Row[]).slice().sort((a,b)=>name(a.person_id).localeCompare(name(b.person_id))).map(p=>personChip(p.person_id,data.people[p.person_id]?.display_name||'',p,key,`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}`,ctx.navigate)),
-      openChip(s)])):el('span',{class:'muted'},'—');
-    const sorted=[...rows].sort(([a],[b])=>a.localeCompare(b)),head=()=>['Clinic',...columns.map(c=>el('span',{class:'mono'},c))];
-    const grid=(fill:(list:Row[])=>HTMLElement)=>table(head(),sorted.map(([name,cells])=>[el('span',{class:'rp place',title:name},name),...cells.map(fill)]));
-    // The names are built when first shown: a department-scale day stays a small table until someone asks.
-    const names=el('div',{class:'home-today-people',id:'home-today-people',hidden:true});
-    const show=button('Show people',()=>{const on=names.hidden;if(on&&!names.childElementCount)names.append(grid(people),key.root);
-      names.hidden=!on;show.setAttribute('aria-expanded',String(on));show.textContent=on?'Hide people':'Show people';},'',{class:'link-button','aria-expanded':'false','aria-controls':'home-today-people'});
-    return [grid(count),el('div',{class:'home-today-tools'},show),names];
+    if(!(data.shifts as Row[]).some(s=>!isClosed(s)))return [emptyLine('No published sessions today.',null,'home-none')];
+    return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,phone);
   },phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${today}`)));
-}
-
-/** A person on duty: the department's label as a shared person link, with the full name and duty in its tip. */
-function personChip(id:string,known:string,p:Row,key:Legend,tip:string,navigate:(path:string)=>unknown){
-  const link=personRef(id,known,navigate,{class:'rp person',missing:'Someone'});
-  link.replaceChildren(...nameText(id,known,{missing:'Someone'}).childNodes);
-  link.dataset.tip=`${known||'Someone'} · ${tip}`;
-  return el('span',{class:'home-person'},link,p.team_lead?key.tag('lead'):null,p.overtime?key.tag('ot'):null);
 }
 
 // ---- My next duties (Coming up) and the staff hero ----
@@ -829,14 +739,43 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
     member:x=>{const id=x.p.person_id;return id!==me&&pairs[id]?personPill({base:personLink(id,nameOf(id),ctx.navigate,pairs[id]),label:nameOf(id)}):personPill({label:nameOf(id),full:fullName(id)});}});
   const calendar=calendarButton(hooks.subscription);
   const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
-  const facts=el('p',{},...joinNodes([clinic,withWhoNodes.length?withWhoNodes:null]),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
+  if(offer)withIcon(offer as HTMLButtonElement,'swap');
+  // The place first, then the duty's own name when the place does not already say it.
+  const duty=String(e.label||'');
+  const facts=el('p',{class:'home-hero-place'},icon('place'),el('strong',{},clinic),duty&&duty!==clinic?el('span',{class:'home-hero-duty'},duty):null,withWhoNodes.length?el('span',{},...withWhoNodes):null,e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
   const turnaround=turnaroundNode(e.turnaround,'home-hero-turnaround');
   const reported=e.own_report_status;
   const status=reported==='approved'?'Reported · approved':'Reported · waiting for approval';
+  const others=colleaguesLine(ctx,e,new Set([me,sup,...kids].filter((id):id is string=>!!id)));
   hero.replaceChildren(el('small',{class:'home-hero-when'},reported?`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`:when),
-    el('h2',{id:'home-hero-title'},span),facts,...(turnaround?[turnaround]:[]),...(box?[box]:[]),
+    el('h2',{id:'home-hero-title'},span),facts,...(box?[box]:[]),others,...(turnaround?[turnaround]:[]),
     reported?el('div',{class:'home-hero-status'},badge(status,'warn','',{icon:'clock'})):el('div',{class:'actions'},offer,calendar,cant),key.root);
   hero.hidden=false;
+}
+
+/** Who else is on this duty: one read of the duty's own day (the published sessions this person may already open), after
+ *  the hero is drawn. The supervisor and trainees its team box names are not said twice. A read that fails says so here
+ *  alone; the duty and its actions stay. */
+function colleaguesLine(ctx:Context,e:Row,said:Set<string>){
+  const zone=ctx.me.organisation.timezone,day=toLocal(e.start,zone).slice(0,10),LIMIT=6;
+  const line=el('div',{class:'home-hero-with'});
+  const load=async()=>{
+    line.replaceChildren(skeleton('line','Loading who you’re with…'));
+    try{
+      const data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:day,end:addDays(day,1)}));
+      const shift=(data.shifts as Row[]).find(s=>s.id===e.shift_id),names:Row={...data.people,...data.colleague_people};
+      const ids=[...new Set([...(shift?.participants||[]),...(shift?.colleagues||[])].map((p:Row)=>String(p.person_id)))].filter(id=>!said.has(id));
+      if(!ids.length){line.remove();return;}
+      ids.sort((a,b)=>String(names[a]?.display_name||'').localeCompare(String(names[b]?.display_name||'')));
+      const shown=ids.length===LIMIT+1?ids:ids.slice(0,LIMIT);
+      line.replaceChildren(icon('people'),el('span',{},'With ',...shown.flatMap((id,i)=>[i?', ':'',personRef(names[id]?id:null,names[id]?.display_name||'',ctx.navigate,{full:true,missing:'a colleague'})]),
+        ids.length>shown.length?` and ${ids.length-shown.length} more`:''));
+    }catch(err){if(sessionChanged(err as Error))return;
+      if(refused(err as Error)){line.remove();return;}
+      line.replaceChildren(el('span',{class:'muted'},'Couldn’t load who you’re with. '),link('Retry',()=>void load(),{'aria-label':'Retry loading who you’re with'}));}
+  };
+  void load();
+  return line;
 }
 
 /** Offer swap is always offered for a duty ahead: whether a colleague can receive it is said by the swap sheet itself

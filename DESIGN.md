@@ -208,20 +208,31 @@ name and tooltip, the same number the Inbox says: `unreadCount`). One page
 per subject; a page that merged several old ones uses tabs, each tab with the roles of the page it replaced, and the open
 tab lives in the address (`#system/audit`). Old addresses redirect through one alias map (`apps/web/src/routes.ts`).
 Home is everyone's landing page (the approved coordinator and staff Home mockups; `home.ts`), never a wall of tiles: main column
-and a 340px side column (one column on phones). **Needs you** is one ranked list (server priority order): a tone count pill,
-a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. Planners also get
-**Rota** (last, this and the next two months: the published days teal where they fall and named as ranges, the draft
+and a 340px side column (one column on phones; with Today on the page the side cards go below it under 1160px of page width, so the day keeps its room). **Needs you** is one ranked list (server priority order): a tone count pill,
+a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. **Today** follows it (`home_today.ts`;
+one read of today's published sessions, a duty still running from yesterday included with its day) and answers three questions. One line says
+them: how many people are on duty now, what starts next, and the open places ("No open places" only when the check covers every session still
+ahead; otherwise nothing is claimed). Then a row per clinic: a **strip of the day** with a block per session time (the people on duty, never a
+ratio; teal while it runs; dashed red for an open place or another gap; flat-edged where it runs past the strip) and the now line, beside a
+**Now** column with the people there by name, each gap as a dashed "1 open · 13:30" button, or else "From 14:00" / "Finished 12:00". A clinic with a gap still to
+come is first and never hidden, then who is on now, what is next, what is over; ten clinics, then **Show all**. A small department names everyone on duty, a large one
+the first few of each clinic and "+N". A block or a gap opens that published duty; **Show people** lists every session's people in a table. The strip
+redraws when a duty starts or ends and its line moves each half minute, with no read. A phone lists every gap still to come, then up to five sessions on now or next, with "Until" or "From" and names.
+Long clinic and people's names wrap, never cut. Planners also get
+**Rota** at the top of the side column (last, this and the next two months, stacked there and side by side in a wide card: the published days teal where they fall and named as ranges, the draft
 amber by sessions filled, today marked, Open / Start for that month; after its months, one line for each submitted rota
-outside them that is not yet decided or published, with its one status badge and Open) and **Today** (the shared table: a row per clinic, a
-column per session time as the rota sets it, a duty still running from yesterday included with its day, each cell the
-people on duty against its places ("90/90"), a dashed red "1 open" pill for an open place; the names
-as `.rp` person pills behind **Show people**, and Open in Schedule for that day). The setup card shows only to someone who
+outside them that is not yet decided or published, with its one status badge and Open). The setup card shows only to someone who
 can act on its next step and never repeats a Needs you row; a credentialer gets **Expiring in 30 days**, an approver who
 is not a coordinator **Decided requests**. Needs you holds only what this person may act
-on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column holds **My next duties**
-(staff: **Coming up**, after a hero card for the next duty with Offer swap and Add to calendar), **My requests** (own,
+on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column then holds **My next duties**
+(staff: **Coming up**, after a hero card for the next duty: when, the place, the duty, who they are with, then Offer swap, Add to calendar and Can’t make it; the colleagues come from one read of that duty's day, which fails and retries on its own line), **My requests** (own,
 waiting), **Away today** (a dot per kind, "N people"; the reason only as Department settings allow) and **Notices**. Every card loads, fails and retries alone; a planner's footer
 is empty unless a draft or an amendment has something to say, then it says that one line. Staff Home: no screen status in the footer — the hero card already shows the next duty.
+With nothing else for the side column, Notices joins the main column, so no column stands empty.
+**Insights**: each tab leads with its answer in words (`answerLine`), worked out only from figures the tab already shows. Fairness says first how many people are outside
+the band of the department's own Balance goals, then, quieter and marked "Reference, not a goal", how many are outside the expected range for the chosen measure and who is furthest;
+people with no expected share are said to be not compared, and staff read their own figure. Workload says the lowest and highest scheduled hours and that they are not adjusted for leave or part-time
+work; its bars start on one line. An answer loads and leaves with its section. Exports sets the files and the calendar subscription side by side.
 A person or a request opens in a side panel with tabs, not a dialog. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): today's duty as one quiet card (`--sub`, no border; its team box keeps the team style without a second border unless a problem changes it); every contact the reader may see as one grouped list like a native contact card (`--sub`, hairlines starting at the text, no borders or nested boxes): the type's label over the value in full, then right-aligned icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone; and **More** (a text button, More / Show less) with next duty, hours, fairness, can work, leave and rules, exactly as `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
 docked beside the content, which reflows (never floating over it), carry no coloured edge stripe and resize from a grip
 on their left edge (drag, double-click resets, ←/→ when focused; width kept per panel in this browser); narrower screens

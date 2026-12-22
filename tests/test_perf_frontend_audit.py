@@ -33,6 +33,7 @@ let generation=0,drops=0,me={roles:['coordinator']},accessRead={},inPlace=scenar
 const savedKinds=new Set(scenario==='local'?['shift.update']:[]);
 const sessionKey=()=>generation,pageStep=()=>'people/',readAfresh=()=>{},redraw=()=>calls.push('redraw'),
     background=path=>{calls.push(path);return account.promise;},
+    followAccess=roles=>calls.push('access:'+roles),accessLost=null,  // what a withdrawal closes: test_client_fix_gate_check.py
     applyDisplay=()=>calls.push('display'),manualAccessRead=()=>{},loadNavBadges=()=>calls.push('badges'),
     readerBusy=()=>scenario==='quiet',renderPage=()=>calls.push('render'),refreshRelated=async()=>undefined,showStale=()=>{},
     sessionChanged=e=>e.code==='SESSION_CHANGED',showConnection=ok=>calls.push(ok?'online':'offline'),
@@ -60,7 +61,8 @@ if(['local','no-account'].includes(scenario)){
   if(scenario==='account-failure')account.reject(new Error('account unavailable'));
   else account.resolve({roles:scenario==='roles'?['staff']:['coordinator']});
   await flush();
-  if(scenario!=='account-failure')assert.deepEqual(calls,['/api/me','display','catalogues']);
+  // The new roles are followed before anything is drawn or read with them.
+  if(scenario!=='account-failure')assert.deepEqual(calls,['/api/me','access:'+(scenario==='roles'?'staff':'coordinator'),'display','catalogues']);
   if(scenario==='roles')assert.deepEqual(me.roles,['staff']);  // the lists were asked for as the new account
   if(scenario==='signout-after-account'){generation++;me=null;lists.reject(Object.assign(new Error('signed out'),{code:'SESSION_CHANGED'}));}
   else if(scenario==='list-failure')lists.reject(new Error('lists unavailable'));

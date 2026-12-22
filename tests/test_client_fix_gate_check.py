@@ -1086,7 +1086,15 @@ def test_a_withdrawal_read_by_any_refresh_expires_the_press_before_a_regrant_is_
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh_once = cut(source, r'\n(async function refreshOnce\(.*?\n\})\n')
     render_page = cut(source, r'\n(function renderPage\(.*?)\nasync function drawPage\(')
-    got = node(manual_check_harness(client_modules) + r"""
+    # The real access rule (followAccess, with the permissions it asks about and its message), so an account read here
+    # is withdrawn and given back as in the app. Only what it closes on screen is left out.
+    access = cut(source, r'\n(const may = .*?;)\n') + '\n' + cut(source, r'\n(const ROTA_PERMISSIONS = .*?\nfunction sayAccessLost\(\) \{.*?\n\})\n')
+    url = client_modules.as_uri()
+    got = node(f"const {{grants}} = await import('{url}/dom.js'), {{endRotaVisit}} = await import('{url}/rota_visit.js');"
+               f"const {{forgetAllChanges}} = await import('{url}/published_changes.js');" + manual_check_harness(client_modules) + r"""
+let lastScheduleLayer = null, scheduleExport = null, exportSessions = [];
+const onSessionReset = () => {}, closeDockKey = () => {}, closeUnchanged = () => {}, dockDirty = () => false, dockLeave = () => {};
+const forgetSchedule = () => {}, pageTitle = () => null, note = text => text, allowed = () => true;
 let inPlace = false, refreshScopes, refreshChanges = [], accessRead = null, refreshForeground = null, drops = 0;
 let refreshSkipped = false, plannerMemo = null, redrawOwed = false, foregroundRender = false;
 const savedKinds = new Set(), ME_SCOPES = ['settings', 'access', 'catalogue', 'people'], LIST_SCOPES = ['catalogue', 'people', 'rules', 'access'];
@@ -1099,11 +1107,11 @@ const loadCatalogues = () => catalogues ? catalogues.promise : Promise.resolve()
 const readerBusy = () => busy;
 const draws = [];
 const drawPage = async () => {draws.push(manualPress ? 'live' : 'retired');};
-""" + refresh_once + '\n' + render_page + r"""
+""" + access + '\n' + refresh_once + '\n' + render_page + r"""
 const coordinator = {identity_id:'u1', roles:['coordinator']}, withdrawn = {identity_id:'u1', roles:[]};
 const out = {};
 for (const mode of ['regranted', 'overtaken', 'kept']) {
-  calls.length = 0;draws.length = 0;manualPress = null;manualRequests.clear();me = {identity_id:'u1'};roles = ['coordinator'];
+  calls.length = 0;draws.length = 0;manualPress = null;manualRequests.clear();accessLost = null;me = {identity_id:'u1', roles:['coordinator']};roles = ['coordinator'];
   routeParts = ['week'];workspaceId = 'w';fixPanelRota = '';refreshFailed = false;pageFailed = false;busy = false;catalogues = null;
   const answer = deferred();
   command = async kind => {calls.push(kind);await answer.promise;return {workspace:{...receipt, validation}, validation};};
@@ -1132,7 +1140,9 @@ console.log(JSON.stringify(out));
 """)
     assert got['kept'] == {'calls': ['workspace.validate', CHECKED], 'draws': ['live'], 'busy': True, 'after': 0, 'failed': False}, got
     for mode in ('regranted', 'overtaken'):
-        assert got[mode] == {'calls': ['workspace.validate'], 'draws': ['retired'], 'busy': False, 'after': 0, 'failed': False}, (mode, got)
+        # The withdrawal is said once (followAccess); the press itself never speaks.
+        assert got[mode] == {'calls': ['workspace.validate', 'You no longer have access to this rota.'], 'draws': ['retired'],
+                             'busy': False, 'after': 0, 'failed': False}, (mode, got)
 
 
 def test_closing_the_docked_panel_never_leaves_the_footer_alone_to_confirm(client_modules):

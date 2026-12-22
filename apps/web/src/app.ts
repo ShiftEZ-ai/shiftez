@@ -71,7 +71,7 @@ import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,s
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
-import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
+import {rowOpen,dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
@@ -8478,6 +8478,12 @@ async function peoplePage(target:HTMLElement){
     // A rank in its own tint (C21; the chip names it); skills carry no colour, so they stay neutral; clinics keep their hue.
     return pillList(unique.map(id=>el('span',{class:`${cls} duty-${kind==='categories'?rankColour(id):kind==='capabilities'?'slate':colourOf(find(kind,id),id)}`,'data-ctip':name(kind,id),...(kind==='categories'?{'data-lg-self':''}:{})},el('span',{class:'chip-text'},bidi(name(kind,id))))),{label});};
   const none=()=>el('span',{class:'muted'},'—');
+  // Where someone can work, read at a glance down the list: every clinic, all but one or two (named), else the first few.
+  // The names are in its tip, and in the person's own record.
+  const clinicsOf=(ids:string[])=>{
+    const have=new Set(ids),every=rows('services').filter(s=>activeOn(s,activeDay())),missing=every.filter(s=>!have.has(s.id));
+    const told=!missing.length?`All ${every.length} clinics`:missing.length<=2&&every.length-missing.length>=4?'All but '+missing.map(s=>labelOf(s)).join(' and '):'';
+    return every.length>1&&told?el('span',{class:'tag-chip clinics-all','data-ctip':[...have].map(id=>name('services',id)).join(', ')},el('span',{class:'chip-text'},bidi(told))):chipsOf('services',ids,['clinic','clinics']);};
   // A person carries a tag by membership or (older records) by its name: either finds a picked tag.
   const tagIds=new Map(rows('tags').map(t=>[String(t.name).toLowerCase(),t.id as string]));
   const tagIdsOf=(p:Row)=>[...tagsFor(ctx(),'people',p.id).map(t=>t.id as string),...((p.tags||[]) as string[]).map(t=>tagIds.get(t.toLowerCase())||'')];
@@ -8487,7 +8493,7 @@ async function peoplePage(target:HTMLElement){
     {key:'rank',label:'Current rank',ordered:rows('categories').map(r=>name('categories',r.id)),groupFirst:true,text:p=>of(p).ranks.map(id=>name('categories',id)).join(' '),terms:p=>of(p).ranks.map(id=>name('categories',id)),facet:p=>of(p).ranks.length?of(p).ranks.map(id=>name('categories',id)):['No current rank'],ids:p=>of(p).ranks,
       cell:p=>of(p).ranks.length?chipsOf('categories',of(p).ranks,['rank','ranks']):badge('No current rank','warn')},  // a scheduling gap (P-25)
     {key:'services',label:'Clinical eligibility',text:p=>of(p).services.map(id=>name('services',id)).join(' '),terms:p=>of(p).services.map(id=>name('services',id)),facet:p=>of(p).services.length?of(p).services.map(id=>name('services',id)):['No current eligibility'],ids:p=>of(p).services,sort:p=>of(p).services.length,
-      cell:p=>of(p).services.length?chipsOf('services',of(p).services,['clinic','clinics']):badge('No current eligibility','warn')},
+      cell:p=>of(p).services.length?clinicsOf(of(p).services):badge('No current eligibility','warn')},
     // Search reads skills, programmes and tags as related records (a picked one by id), each name on its own.
     {key:'skills',label:'Skills',text:p=>of(p).skills.map(id=>name('capabilities',id)).join(' '),search:'related',terms:p=>of(p).skills.map(id=>name('capabilities',id)),refs:{kind:'capabilities',ids:p=>of(p).skills},facet:p=>of(p).skills.map(id=>name('capabilities',id)),sort:p=>of(p).skills.length,
       cell:p=>of(p).skills.length?chipsOf('capabilities',of(p).skills,['skill','skills'],'tag-chip'):none()},
@@ -8584,7 +8590,7 @@ async function peoplePage(target:HTMLElement){
     empty:manager?['No people yet','Add people, then give them a rank and clinical eligibility so they can be scheduled.']:['No people yet','Contacts appear here once people are added.'],
     columns:[
       {key:'name',label:'Person',text:p=>[p.display_name,...(p.aliases||[]),full?shortCode(p):'',...(p.tags||[])].join(' '),terms:p=>[p.display_name,...(p.aliases||[]),full?shortCode(p):''],sort:p=>String(p.display_name),
-        cell:p=>el('div',{class:'person-cell'},el('div',{},full?el('span',{class:`code-chip duty-${colourOf(p)}`,'aria-label':'Short code '+shortCode(p)},shortCode(p)):null,el('strong',{},nameText(p.id,String(p.display_name)))),p.active===false?el('div',{class:'tag-row'},statusBadge('inactive','Inactive')):null)},
+        cell:p=>el('div',{class:'person-cell'},el('div',{},full?el('span',{class:`code-chip duty-${colourOf(p)}`,'aria-label':'Short code '+shortCode(p)},shortCode(p)):null,el('strong',{},rowOpen(nameText(p.id,String(p.display_name)),'Open '+p.display_name,()=>personDetails(p,table.position(p.id))))),p.active===false?el('div',{class:'tag-row'},statusBadge('inactive','Inactive')):null)},
       ...records,
       // Works in: the areas worked over the line's window (the main one first); Group puts a person under the main one.
       ...(timeline?[{key:'works_in_area',label:'Works in',groupFirst:true,text:(p:Row)=>timeline.worksIn(p.id).join(' '),terms:(p:Row)=>timeline.worksIn(p.id),facet:(p:Row)=>timeline.worksIn(p.id),
@@ -8602,11 +8608,10 @@ async function peoplePage(target:HTMLElement){
     // Active people by default (leavers stay one filter away); the directory keeps its own order.
     defaults:{hidden:[...hidden,...extraContacts.map(c=>c.key),...(timeline?['works_in_area']:[])],...(full?{filters:{status:['Active']}}:{sort:['order','asc']})},
     bulk:permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.CREDENTIALER)?ids=>peopleBulkActions(ids):undefined,
-    // The row opens the person's side panel; one visible button per row.
+    // The row, and the person's name in it, opens their side panel.
     onOpen:(p,position)=>personDetails(p,position),
     // One person editor: the side panel reviewed; its sections open the forms.
-    rowButtons:p=>manager?[button('Open',()=>personDetails(p),'secondary small',{'aria-label':'Open '+p.display_name})]:[],
-    // QA-043b: the row (and its Open button) opens the panel, so the ⋯ menu offers where to go in it (the panel's own
+    // QA-043b: the row (and its name) opens the panel, so the ⋯ menu offers where to go in it (the panel's own
     // sections for this reader, personSections) and what this reader may do, by the contract's permissions.
     rowActions:p=>{if(!full)return [];
       const open=personSections(ctx(),p,holdsLists(catalogues)&&canLookupRules()).map(([key,label,icon])=>({label,icon,run:():void=>personDetails(p,table.position(p.id),key)}));
@@ -12335,7 +12340,9 @@ function noteWhen(a:NonNullable<NoteAbout>):string{
   const s=toLocal(a.start,zone()),e=toLocal(a.end,zone()),whole=s.slice(11,16)==='00:00'&&e.slice(11,16)==='00:00';
   const first=s.slice(0,10),last=whole?lastIncludedDate(e.slice(0,10)):e.slice(0,10),day=(d:string,year=false)=>formatDay(d,'UTC',year);
   const days=first===last?day(first,true):`${day(first,first.slice(0,4)!==last.slice(0,4))} – ${day(last,true)}`;
-  return whole?`${days} · ${plural(Math.round((Date.parse(last)-Date.parse(first))/864e5)+1,'day')}`:first===last?`${days} · ${formatTime(a.start,zone())}–${formatTime(a.end,zone())}`:days;}
+  if(whole)return `${days} · ${plural(Math.round((Date.parse(last)-Date.parse(first))/864e5)+1,'day')}`;
+  const at=(v:string)=>formatTime(v,zone());
+  return first===last?`${days} · ${at(a.start)}–${at(a.end)}`:`${day(first,first.slice(0,4)!==last.slice(0,4))} ${at(a.start)} – ${day(last,true)} ${at(a.end)}`;}
 /** The one next step a notice offers, in words; opening the notice takes it too. */
 const NOTE_STEPS:Record<string,string>={publication:'Open schedule',review:'Open review',bulk_review:'Open review',returned:'Open draft',swap:'Open swap',generation_finished:'See result',rule:'Open rule',feedback:'Open feedback'};
 function noteStep(n:Row,need:NoteNeed):[string,()=>unknown]|null{
@@ -12710,38 +12717,36 @@ function jobsInState(state:string,count:number):HTMLElement{
 async function operationsPage(target:HTMLElement){
   const data=await get(outboxQuery()),m=data.metrics;
   opsBusy=m.job_states.queued+m.job_states.running+m.outbox_states.queued+m.outbox_states.retry>0;
-  // Health at a glance: tiles coloured by state, one queue grid, and the measurement notes on demand.
-  const age=(v:number|null)=>v===null?'None':duration(v);
-  const tile=(label:string,value:string,tone:'ok'|'warn'|'err'|'na',sub='')=>el('div',{class:'ov-stat ops-tile '+tone},el('span',{class:'ov-stat-label'},el('span',{class:'ops-dot','aria-hidden':'true'}),label),el('strong',{class:/^[\d.]+( \w+)?$/.test(value)?'':'text'},value.replace(/^./,c=>c.toUpperCase())),sub?el('small',{},sub):null);
-  const slots=m.worker_slots as WorkerSlotUsage|undefined;
-  const slotTile=(s:WorkerSlotUsage)=>{
-    const inUse=s.department_interactive_in_use+s.department_long_solve_in_use;
-    const limit=s.interactive_limit+s.long_solve_limit;
-    const full=(s.interactive_limit>0&&s.department_interactive_in_use>=s.interactive_limit)||(s.long_solve_limit>0&&s.department_long_solve_in_use>=s.long_solve_limit);
-    return tile('Worker slots',`${inUse}/${limit} in use`,full?'warn':'ok',`Short ${s.department_interactive_in_use}/${s.interactive_limit} · Long ${s.department_long_solve_in_use}/${s.long_solve_limit} · CPU cap ${s.cpu_cap}`);
-  };
-  target.append(el('div',{class:'ov-stats ops-stats'},
-    tile('Service',me?.deployment==='production'?'Production':'Test','ok',`Database ${data.database_backend} · notifications ${String(data.notification_channel).replaceAll('_',' ')}`),
-    tile('Worker',({running:'Running',not_responding:'Not responding',never_seen:'Never started'} as Record<string,string>)[m.worker_liveness]||String(m.worker_liveness),m.worker_liveness==='running'?'ok':'warn',m.worker_liveness==='running'?plural(m.workers_running,'worker')+' checked in within a minute':m.worker_last_seen_age_seconds!=null?`Last seen ${Math.round(m.worker_last_seen_age_seconds/60)} min ago — notifications paused`:'No worker yet — notifications paused'),
-    ...(slots?[slotTile(slots)]:[]),
-    tile('Notifications due',String(m.outbox_due_count),m.outbox_due_count?'warn':'ok',m.outbox_oldest_due_age_seconds===null?'Nothing waiting':`Oldest waiting ${age(m.outbox_oldest_due_age_seconds)}`),
-    tile('Background jobs',m.oldest_queued_job_age_seconds===null?'Nothing queued':age(m.oldest_queued_job_age_seconds),m.expired_running_job_leases||m.running_jobs_without_lease_start?'err':'ok',m.expired_running_job_leases||m.running_jobs_without_lease_start?`${m.expired_running_job_leases} expired · ${m.running_jobs_without_lease_start} not started`:'No stuck jobs'),
-    tile('Imports',m.latest_import_received_age_seconds===null?'No imports yet':age(m.latest_import_received_age_seconds)+' ago',m.source_completeness==='unqualified'?'na':'ok',m.source_completeness==='unqualified'?'Source not yet verified':`Source ${String(m.source_completeness).replaceAll('_',' ')}`)));
-  const queues:[string,string][]=[['outbox_states','Notifications'],['job_states','Scheduling jobs'],['import_states','Imports']];
-  const bad=new Set(['failed','retry','cancelled']);
+  // The answer first (is anything wrong, and what), then one card per part of the service, each fact once: its state, what
+  // waits in it and since when. The queues' states sit in the card of their queue.
+  const age=(v:number|null)=>v===null?'None':duration(v),bad=new Set(['failed','retry','cancelled']),slots=m.worker_slots as WorkerSlotUsage|undefined;
+  const running=m.worker_liveness==='running',stuck=m.expired_running_job_leases+m.running_jobs_without_lease_start;
+  const short=slots?slots.department_interactive_in_use>=slots.interactive_limit&&slots.interactive_limit>0:false,long=slots?slots.department_long_solve_in_use>=slots.long_solve_limit&&slots.long_solve_limit>0:false;
+  const failed=(key:string)=>Number((m[key] as Record<string,number>).failed||0);
+  const wrong=[running?'':m.worker_last_seen_age_seconds!=null?`The worker stopped ${Math.round(m.worker_last_seen_age_seconds/60)} min ago: checks, auto-schedule and notifications wait`:'No worker has started: checks, auto-schedule and notifications wait',
+    stuck?plural(stuck,'background job is','background jobs are')+' stuck':'',failed('job_states')?plural(failed('job_states'),'scheduling job')+' failed':'',
+    failed('outbox_states')?plural(failed('outbox_states'),'notification')+' failed':'',failed('import_states')?plural(failed('import_states'),'import')+' failed':''].filter(Boolean);
   const measurements:HTMLButtonElement=iconButton('How these are measured','help',()=>popover(measurements,panel=>panel.append(
-    el('div',{class:'popover-section'},el('p',{},'Counts are read from the database when the page loads; each queue is read separately, so they can differ by a few seconds. Worker slot counts show live job leases in this department against the shared worker limits.'))),{label:'How these are measured'}),{class:'bare'});
-  // Only the states that hold something; a queue with nothing in it says so once.
-  target.append(el('section',{class:'panel'},sectionHead('Queue observations',`Observed ${formatDate(m.observed_at,zone())} ${formatTime(m.observed_at,zone())}`,measurements),
-    el('div',{class:'ops-queues'},...queues.map(([key,label])=>{const held=Object.entries(m[key] as Record<string,number>).filter(([,count])=>count>0);
-      return el('div',{class:'ops-queue'},el('h3',{},label),el('div',{class:'ops-states'},...(held.length?held.map(([state,count])=>
-        key==='job_states'&&bad.has(state)&&permits(CAPABILITY.OPERATOR,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?jobsInState(state,count)
-          :el('span',{class:'ops-state'+(bad.has(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' '))):[el('span',{class:'muted'},'Nothing queued')])));}))));
-  const limits:WorkerSlotUsage|undefined=m.worker_slots;
-  if(limits)target.append(el('section',{class:'panel'},sectionHead('Deployment-wide worker limits','These settings apply across all departments.'),
-    el('dl',{class:'request-facts'},el('dt',{},'Interactive job slots'),el('dd',{},String(limits.interactive_limit)),
-      el('dt',{},'Long solve slots'),el('dd',{},String(limits.long_solve_limit)),
-      el('dt',{},'Worker CPU cap'),el('dd',{},String(limits.cpu_cap)))));
+    el('div',{class:'popover-section'},el('p',{},'Counts are read from the database when the page loads; each queue is read separately, so they can differ by a few seconds. Worker slot counts show live job leases in this department against the worker limits, which every department shares.'))),{label:'How these are measured'}),{class:'bare'});
+  const statesOf=(key:string)=>{const held=Object.entries(m[key] as Record<string,number>).filter(([,count])=>count>0);
+    return held.length?el('div',{class:'ops-states'},...held.map(([state,count])=>key==='job_states'&&bad.has(state)&&permits(CAPABILITY.OPERATOR,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?jobsInState(state,count)
+      :el('span',{class:'ops-state'+(bad.has(state)?' err':' busy')},el('b',{},String(count)),state.replaceAll('_',' ')))):null;};
+  const card=(label:string,value:string,tone:'ok'|'warn'|'err'|'na',...more:Child[])=>el('section',{class:'ops-queue ops-tile '+tone},el('h3',{},el('span',{class:'ops-dot','aria-hidden':'true'}),label),el('strong',{},value),...more);
+  const small=(text:string)=>el('small',{},text);
+  target.append(el('section',{class:'panel ops-now'},
+    el('div',{class:'ops-head'},el('span',{class:'ops-verdict '+(wrong.length?'warn':'ok'),'aria-hidden':'true'},icon(wrong.length?'alert':'check')),
+      el('div',{},el('h2',{},wrong.length?`${plural(wrong.length,'thing needs','things need')} attention`:'Everything is running'),
+        wrong.length?el('ul',{class:'ops-wrong'},...wrong.map(x=>el('li',{},x))):null,
+        el('small',{class:'muted ops-facts'},[me?.deployment==='production'?'Production':'Test',`database ${data.database_backend}`,`notifications ${String(data.notification_channel).replaceAll('_',' ')}`,`observed ${formatDate(m.observed_at,zone())} ${formatTime(m.observed_at,zone())}`].join(' · '))),measurements),
+    el('div',{class:'ops-queues'},
+      card('Worker',({running:'Running',not_responding:'Not responding',never_seen:'Never started'} as Record<string,string>)[m.worker_liveness]||String(m.worker_liveness),running&&!short&&!long?'ok':'warn',
+        running?small(plural(m.workers_running,'worker')+' checked in within a minute'):null,
+        slots?el('dl',{class:'ops-slots'},el('dt',{},'Short jobs'),el('dd',{},`${slots.department_interactive_in_use} of ${slots.interactive_limit} in use`),el('dt',{},'Long solves'),el('dd',{},`${slots.department_long_solve_in_use} of ${slots.long_solve_limit} in use`),el('dt',{},'Processor limit'),el('dd',{},plural(slots.cpu_cap,'core'))):null,
+        slots?small('Limits are shared by all departments.'):null),
+      card('Notifications',m.outbox_due_count?`${m.outbox_due_count} due`:'Nothing waiting',failed('outbox_states')?'err':m.outbox_due_count?'warn':'ok',m.outbox_oldest_due_age_seconds===null?null:small(`Oldest waiting ${age(m.outbox_oldest_due_age_seconds)}`),statesOf('outbox_states')),
+      card('Scheduling jobs',m.oldest_queued_job_age_seconds===null?'Nothing queued':`Oldest waiting ${age(m.oldest_queued_job_age_seconds)}`,stuck||failed('job_states')?'err':'ok',stuck?small(`${m.expired_running_job_leases} expired · ${m.running_jobs_without_lease_start} not started`):null,statesOf('job_states')),
+      card('Imports',m.latest_import_received_age_seconds===null?'No imports yet':age(m.latest_import_received_age_seconds).replace(/^./,(c:string)=>c.toUpperCase())+' ago',failed('import_states')?'err':m.source_completeness==='unqualified'?'na':'ok',
+        small(m.source_completeness==='unqualified'?'Source not yet verified':`Source ${String(m.source_completeness).replaceAll('_',' ')}`),statesOf('import_states')))));
   const rows:Row[]=[...data.outbox],kinds:string[]=[...data.kinds],readStatus=el('div');
   // The toolbar counts the events; only a list of several server pages says which part is shown.
   const say=(r:Row)=>r.has_more||r.offset?`${Math.min(r.offset+1,r.total)}–${Math.min(r.offset+r.outbox.length,r.total)} of ${r.total}`:'';

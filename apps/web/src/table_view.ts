@@ -846,6 +846,10 @@ function searchOptionControls(o:SearchOptionsSpec,input:HTMLInputElement,typed:(
  *  holds before the search and filters, or undefined when the server applied them, and the noun): the toolbar then
  *  says what they hide, none left included ("Filtered: 9 of 43 people shown · Show all"), so no list filtered to
  *  nothing is a dead end. */
+/** A row's own words as the button that opens it (a person's name): read as `label`, drawn as the words. In a card, whose
+ *  own button is as large as the card, they are words again (`opener`). */
+export function rowOpen(words:Child,label:string,open:()=>void):HTMLButtonElement{
+  const b=el('button',{type:'button',class:'row-open','aria-label':label},words);b.addEventListener('click',open);return b;}
 /** The folded rows a person opened on a phone, by toolbar (`<key>:search`, `<key>:tools`): a redraw keeps them. */
 const foldsOpen=new Set<string>();
 export function collectionToolbar(spec:ToolbarSpec):{root:HTMLElement;strip:HTMLElement;sync:()=>void;search:HTMLInputElement|null;searchPending:()=>boolean;shown:(count:number,of:number|undefined,noun:[string,string])=>void}{
@@ -1649,6 +1653,7 @@ export function dataTable<T>(spec:TableSpec<T>){
     // A card is no button itself (its ⋯, boxes and links are buttons of their own): one button behind its content, as large
     // as the card and first in it, opens it from the keyboard and is where focus returns when its panel closes.
     if(node.tagName==='ARTICLE'){
+      for(const b of node.querySelectorAll('.row-open'))b.replaceWith(...b.childNodes);
       // Each part of the title apart ("SST Staff 01", "1 Dec 2026 07:00–09:30"), as it is drawn.
       const wordsIn=(n:ChildNode|null):string=>n?.childNodes?.length?[...n.childNodes].map(wordsIn).join(' '):n?.textContent||'';
       const titleText=wordsIn(node.querySelector('.dt-card-title')).replace(/\s+/g,' ').trim()||spec.noun[0];

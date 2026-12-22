@@ -193,13 +193,15 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
 
   // ---- Header: two scale rows and Today ----
   // A narrow period (a quarter at a long zoom) ends its label in "…", the whole label as its tooltip.
-  const cell=(a:string,b:string,text:string,now:boolean)=>place(el('span',{class:'tl-cell'+(now?' now':''),title:text},el('span',{class:'truncate'},text)),a,b);
+  const cell=(a:string,b:string,text:string,now:boolean,shown=text)=>place(el('span',{class:'tl-cell'+(now?' now':''),title:text},el('span',{class:'truncate'},shown)),a,b);
   // One line at 9 or 12 months: months only (approved v2), no quarter row.
   const months=spec.oneLine&&!weekly;
   const top=months?[]:weekly?units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,fmt(a,{month:'short',year:'numeric'}),false))
-    :units(spec.start,spec.end,'quarter').map(([a,b])=>cell(a,b,`Q${Math.floor((Number(a.slice(5,7))-1)/3)+1} ${a.slice(0,4)}`,false));
+    :units(spec.start,spec.end,'quarter').map(([a,b])=>cell(a,b,// A quarter the period only just reaches has room for its name, not its year (its tip has both).
+      `Q${Math.floor((Number(a.slice(5,7))-1)/3)+1} ${a.slice(0,4)}`,false,dayNumber(b)-dayNumber(a)<45?`Q${Math.floor((Number(a.slice(5,7))-1)/3)+1}`:undefined));
   const sub=weekly?units(spec.start,spec.end,'week').map(([a,b])=>cell(a,b,shortDay(a),today>=a&&today<b))
-    :units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,fmt(a,{month:'short'})+(a.slice(5,7)==='01'||a===spec.start?' '+a.slice(0,4):''),today.slice(0,7)===a.slice(0,7)));
+    :units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,// The quarters above say the year; with months alone, the first one and each January do.
+      fmt(a,{month:'short'})+(months&&(a.slice(5,7)==='01'||a===spec.start)?' '+a.slice(0,4):''),today.slice(0,7)===a.slice(0,7)));
   const inView=today>=spec.start&&today<spec.end;
   const head=el('div',{class:'tl-head'},el('div',{class:'tl-corner'},spec.corner),
     el('div',{class:'tl-scale'+(months?' months':''),'aria-hidden':'true'},months?null:el('div',{class:'tl-r1'},...top),el('div',{class:'tl-r2'},...sub),

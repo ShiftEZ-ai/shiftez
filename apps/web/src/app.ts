@@ -1287,7 +1287,7 @@ useNames({rows,person:personById,label:defaultLabel});
 /** Sidebar and command-menu label: the page title up to ' & ' (Workload & reports → Workload), so both always start with the same word. */
 /** Sidebar and command-menu label: the page title up to ' & ' (Programmes & rotations → Programmes), so both always start with the same word. */
 const navLabel=(id:string)=>id==='access'?paths[id].title:paths[id].title.split(' & ')[0];
-const navIcons:Record<string,IconName>={home:'grid',schedule:'calendar',requests:'leave',people:'people',programmes:'book',insights:'chart',configuration:'settings',rules:'rules',inbox:'inbox',access:'shield',system:'monitor'};  // System is not Configuration: its own icon (G-04)
+const navIcons:Record<string,IconName>={home:'home',schedule:'calendar',requests:'hand',people:'people',programmes:'book',insights:'chart',configuration:'gear',rules:'rules',inbox:'inbox',access:'shield',system:'monitor'};  // System is not Configuration: its own icon (G-04)
 // Ten pages. Merged pages keep working through ROUTE_ALIASES (routes.ts).
 const navGroups:[string,string[]][]=[['Work',['home','schedule','requests']],['Team',['people','programmes','insights']],['Setup',['rules','configuration','access','system']]];
 // The inbox is personal, not admin: the bell in the top bar opens it (with its unread count), so it has no sidebar entry.
@@ -1766,7 +1766,9 @@ function shell(){
   const pin=iconButton(pinned?'Unpin sidebar':'Pin sidebar open','pin',()=>{setNavPinned(!navPinned());shellRoot.dataset.nav=navPinned()?'pinned':'rail';pin.setAttribute('aria-pressed',String(navPinned()));const l=navPinned()?'Unpin sidebar':'Pin sidebar open';pin.setAttribute('aria-label',l);pin.setAttribute('data-tip',l);},{class:'bare pin-button','aria-pressed':String(pinned)});
   const searchTrigger=el('button',{type:'button',class:'search-trigger','aria-label':'Search or jump to'},icon('search'),el('span',{},'Search or jump to…'),el('kbd',{},'Ctrl K'));
   searchTrigger.addEventListener('click',openCommandMenu);
-  const account=el('button',{type:'button',class:'account-button','aria-haspopup':'dialog','aria-expanded':'false','aria-label':'Account menu, '+me.display_name},
+  // Named by what it shows (the initials, then the name and roles where there is room), so saying either one opens it.
+  const accountName=['Account menu',avatar(me.display_name).textContent,me.display_name,me.roles.map(roleLabel).join(' · ')].filter(Boolean).join(', ');
+  const account=el('button',{type:'button',class:'account-button','aria-haspopup':'dialog','aria-expanded':'false','aria-label':accountName},
     avatar(me.display_name),el('span',{class:'who'},el('strong',{},me.display_name),el('small',{},me.roles.map(roleLabel).join(' · '))),icon('chevronUp'));
   account.addEventListener('click',()=>accountMenu(account));
   const sidebar=el('aside',{class:'sidebar','aria-label':'Navigation'},
@@ -1799,7 +1801,7 @@ function shell(){
   const scrim=el('div',{class:'nav-scrim','aria-hidden':'true'});scrim.addEventListener('click',()=>drawer(false,true));
   menu.append(el('span',{class:'sr-only'},'Menu'));
   const bell=iconButton('Inbox','bell',()=>notificationsMenu(bell),{class:'bare bell','aria-haspopup':'dialog'});
-  const mobileAccount=el('button',{type:'button',class:'account-button mobile-account','aria-haspopup':'dialog','aria-expanded':'false','aria-label':'Account menu, '+me.display_name},avatar(me.display_name));
+  const mobileAccount=el('button',{type:'button',class:'account-button mobile-account','aria-haspopup':'dialog','aria-expanded':'false','aria-label':accountName},avatar(me.display_name));
   mobileAccount.addEventListener('click',()=>accountMenu(mobileAccount));
   const actions=fitted(el('div',{class:'page-actions'}));
   const top=el('header',{class:'topbar'},menu,pageTitle(),actions,el('div',{class:'actions'},bell,mobileAccount));
@@ -4602,7 +4604,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const changeChip=pubHooks&&!scope.hidePlanningBadges?changesChip(changePubs,pubHooks,w?.id):null;  // L11: not for the amendment on screen (its badge says its state)
 
   // ---- Top bar: the editable draft (or the page title), its status and its actions ----
-  const switcher=el('button',{type:'button',class:'rota-switcher',...popup('dialog'),'aria-label':w?'Switch draft · '+w.name:'Choose a draft'},el('h1',{},w?w.name:'Schedule'),icon('chevronDown'));
+  const switcher=el('button',{type:'button',class:'rota-switcher',...popup('dialog'),'aria-label':w?'Switch draft · '+w.name:'Choose a draft · Schedule'},el('h1',{},w?w.name:'Schedule'),icon('chevronDown'));
   const chooseDraft=(id:string)=>{draftWhy='';workspaceId=id;sourcePublication='';draftNone=!id;draftsShown=!!id;selected.clear();jumpToDraft=true;if(compareId===id)compareId='';if(!id)layerMode='edit';renderPage();};
   // The shared picker (picker.ts): search, keyboard and placement as every dropdown; the drafts' actions sit under the list.
   const NO_DRAFT='published-only';
@@ -6342,7 +6344,7 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
     const pill=scorePill(id,score||{score:shown,publishable:false,blocking_count:s.must},pid=>name('people',pid),sid=>{const x=byId.get(sid);if(x&&!openSession(x))readOnlySession(x);},
       w?.status==='draft'&&!w.archived_at?reviewScores(id):undefined,loadWhole?()=>void loadWhole(()=>document.querySelector<HTMLElement>('.app-footer .score-pill')?.click()):undefined);
     const said=`Schedule score ${shown} of 100, capped while anything must be fixed: ${mustWords(s.must)}`;
-    pill.setAttribute('aria-label',said);pill.dataset.ctip=said;
+    pill.setAttribute('aria-label',`${shown} score, capped while anything must be fixed: ${mustWords(s.must)}`);pill.dataset.ctip=said;
     pill.append(el('span',{class:'pill-extra score-blocking','aria-hidden':'true'},' · capped'));pills.append(pill);}
   return pills;
 }

@@ -57,7 +57,7 @@ def test_saved_table_view_update_and_delete_undo_restore_query_selection_and_rel
         assert restored['definition'] == original['definition']
         menu = toolbar(page, 'Saved views')
         menu.get_by_role('menuitem', name='Delete “My recovered people”', exact=True).click()
-        expect(page.get_by_role('button', name='Saved views', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Saved views: Default view', exact=True)).to_be_visible()
         assert h.get('coordinator', '/api/table-views?table=people')['views'] == []
         page.locator('.toast').filter(has_text='View deleted.').get_by_role('button', name='Undo', exact=True).click()
         expect(page.get_by_role('button', name='Saved views: My recovered people', exact=True)).to_be_visible()

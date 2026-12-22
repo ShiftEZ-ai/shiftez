@@ -466,9 +466,6 @@ export type AutoschedulePrecheckReference = {
   "shift_id"?: string | null;
   "person_id"?: string | null;
   "rule_id"?: string | null;
-  "start"?: string | null;
-  "end"?: string | null;
-  "message"?: string | null;
 };
 
 export type AutoscheduleProgress = {

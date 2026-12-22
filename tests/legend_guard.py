@@ -28,6 +28,7 @@ MARKS = ", ".join([
     ".tl-heatmap",                 # duty density
     ".ra-strip > i",               # Who's available strip marks
     ".sd-dot",                     # Year dots
+    ".sd-now",                     # Day: the Now line
     ".wk-tag", ".clash-tag",       # chip tags (TL, OT) and double booking
     ".pchip.absent", ".pchip.gap", ".pchip.proposed-add", ".pchip.proposed-remove", ".sd-greychip",
     ".pg-chip", ".pg-leave", ".pg-wish", ".pg-bar.over",

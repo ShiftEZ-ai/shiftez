@@ -3718,6 +3718,20 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                        explain=causes.quota if causes else None, contribution_cache=contribution_cache,
                                        draft_assignment_save=draft_assignment_save,
                                        **({'person_shifts': person_shifts} if person_shifts is not None else {})) if subjects else None
+        if (subjects and data.get('workspace') and not data.get('_skip_staffing_quota')
+                and data.get('_balance_focus') is not None
+                and any(p['status'] == 'active'
+                        and p['definition'].get('severity') == 'mandatory'
+                        and p['definition']['rule'].get('kind') == 'balance_goal'
+                        and p['definition']['rule'].get('distribution') == 'share'
+                        and p['definition']['rule'].get('share_bound') == 'maximum'
+                        for p in counted_policies)):
+            from .fairness import evaluate_goals
+            balance_focus = data.get('_balance_focus')
+            goal_focus = (sorted(balance_focus) if balance_focus is not None
+                          else sorted({s['id'] for s in data['shifts']}))
+            evaluate_goals({**data, 'focus_ids': goal_focus, '_distribution_people': set(subjects)},
+                           add, quota_report={}, mandatory_share_caps_only=True)
         # Which check each finding came from: the sessions' own checks, or the people's (overlaps, limits, quotas).
         return {"session_findings": grouped_rule_findings([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"], data['policies'], tiers=data.get('_policy_group_tiers')),
                 "person_findings": grouped_rule_findings([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:], data['policies'], tiers=data.get('_policy_group_tiers')),

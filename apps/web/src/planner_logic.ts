@@ -214,6 +214,19 @@ export function coverageProjection(rows:readonly Row[],findings:readonly Row[],c
   return {labels,headcount,qualification,advisory,known:true};
 }
 export const coverageText=(projection:CoverageProjection)=>projection.labels.join(' | ');
+/** What a Coverage cell leads with. A gap says it in words ("1 open", "Role gap", "Advisory gap"); a covered cell and one
+ *  whose check is not current say nothing beyond their count (`lead` ''), so the gaps are what stands out. The full words
+ *  stay in the cell's accessible name and tip. `gaps`: its sessions short of people or of a role. */
+export type CoverageCell={kind:'covered'|'unchecked'|'short'|'role'|'advisory'|'over';lead:string;note:string};
+export function coverageCell(t:Pick<StaffingTally,'open'|'over'>,labels:readonly string[],gaps:number,checked=true):CoverageCell{
+  const role=labels.includes('Mandatory qualification gap')?'Role gap':'',advisory=labels.includes('Advisory gap')?'Advisory gap':'';
+  const note=(...words:string[])=>words.filter(Boolean).join(' · '),open=t.open||(checked?0:gaps);
+  if(open)return {kind:'short',lead:`${open} open`,note:note(role,advisory)};
+  if(gaps||role)return {kind:'role',lead:'Role gap',note:advisory};
+  if(advisory)return {kind:'advisory',lead:advisory,note:t.over?'Overfilled':''};
+  if(t.over)return {kind:'over',lead:'Overfilled',note:''};
+  return {kind:checked&&labels.includes('Covered')&&!labels.includes('Unknown')?'covered':'unchecked',lead:'',note:''};
+}
 /** Whether a session of this duty type needs a clinic: the server's rule (planning.py SERVICE_REQUIRED, a staffed duty),
  *  read from the type's definition (TypeDefinition.purpose, "staffed" when unset, as before a type is chosen). */
 export const needsClinic=(type:Row|null|undefined)=>(type?.definition?.purpose||'staffed')==='staffed';

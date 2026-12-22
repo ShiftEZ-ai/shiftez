@@ -200,8 +200,7 @@ def part(db, actor, workspace, query, settings):
             and (not row.get('start') or not row.get('end') or (aware(row['start']) < hi and aware(row['end']) > lo))]
         total = len(rows)
         projected = finding_actions(db, actor, {'findings': rows[query.offset:query.offset + limit]})
-        disclose_leave(db, actor, projected)
-        items = projected['findings']
+        items = disclose_leave(db, actor, projected)['findings']
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'part': query.part,
         'start': query.start, 'end': query.end, 'items': items, 'total': total, 'offset': query.offset,
         'limit': limit, 'has_more': query.offset + len(items) < total,

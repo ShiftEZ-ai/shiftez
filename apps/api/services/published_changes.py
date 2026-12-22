@@ -27,7 +27,7 @@ from .common import bump_inputs, expected, history, outbox, scoped
 from .workspace_access import access_record
 from . import notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
-from .leave_disclosure import leave_wording
+from .leave_disclosure import leave_wording, with_leave_wording
 
 
 PUBLISHED_CHECK_VERSION = 9
@@ -530,8 +530,8 @@ def pending(db, actor, publication_id, *, settings=None):
             for change in changes:
                 if change['id'] in reach:
                     change['reach'] = reach[change['id']]
-    return {'workspace': workspace_record, 'changes': changes,
-            'urgent_route': urgent_route(db, workspace)}
+    return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes,
+                                           'urgent_route': urgent_route(db, workspace)})
 
 
 def _reach_change_sets(pending):

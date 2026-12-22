@@ -14,6 +14,7 @@ Every pull request and every push to `main` or a `release/*` hotfix branch runs 
 - **Plan:** `scripts/ci_select_tests.py` chooses the tests and `scripts/ci_shard_tests.py` packs them into shards of equal duration, using the durations and file use recorded by the last `main` run (a committed seed in `scripts/ci_test_durations.json` until then).
 - **Python test suite:** Unit and integration tests via `pytest` (including PostgreSQL and migration/safety tests). Pushes to `main` and `release/*`, nightly and manual runs run every file. A pull request runs the tests marked `invariant`, the test files it changes, and the tests closest to its changed code.
 - **Browser tests:** End-to-end UI journeys via Playwright against a running API and database. A pull request runs those it changes, plus those specific to the web files it changes.
+- **Other engines:** `python -m pytest tests/cross_browser_smoke.py --browser-engine webkit` (phone and tablet) and `--browser-engine firefox` (desktop) run the core journeys outside Chromium. The default run never collects them; install the engine first with `python -m playwright install --with-deps webkit` (or `firefox`).
 - **`ci-gate`:** Single aggregate status check gating merges into `main`.
 
 Repository variables size the runs: `CI_MAIN_MAX_WORKERS` (120, for full runs), `CI_PR_MAX_WORKERS` (16) and `CI_TARGET_SHARD_SECONDS` (120 on full runs, 60 on pull requests).

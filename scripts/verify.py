@@ -24,7 +24,7 @@ from playwright.sync_api import sync_playwright
 from apps.api.settings import env_alias_names
 from packages.domain.time import pin_clock
 from scripts.dev import BIND_HOST, api_origin, development_processes
-from tests.conftest import CHROMIUM_ARGS, Harness, TEST_PASSWORD, disposable_postgres_url, postgres_template
+from tests.conftest import BROWSER_ENGINES, Harness, TEST_PASSWORD, disposable_postgres_url, launch_browser, postgres_template
 from tests.governance_support import identity
 from tests.test_browser import Clocked, _wait_for_live_server
 from tests.verify_journeys import JOURNEYS, MAP_PATH, THEMES, WIDTHS, VerificationError, failed_step, render_map, require, run_journey
@@ -138,6 +138,7 @@ def main(argv=None):
     parser.add_argument("--journey", choices=("all", *(journey.id for journey in JOURNEYS)), default="all")
     parser.add_argument("--width", type=int, choices=WIDTHS, default=WIDTHS[0])
     parser.add_argument("--theme", choices=THEMES, default=THEMES[0])
+    parser.add_argument("--browser-engine", choices=BROWSER_ENGINES, default=BROWSER_ENGINES[0])
     parser.add_argument("--out", type=Path)
     parser.add_argument("--base-url")
     parser.add_argument("--write-map", action="store_true",
@@ -158,9 +159,7 @@ def main(argv=None):
             origin, harness, credentials = (synthetic_target(args.base_url, stack) if args.base_url
                                              else stack.enter_context(disposable_target()))
             playwright = stack.enter_context(sync_playwright())
-            executable = os.getenv("CHROMIUM_EXECUTABLE") or None
-            raw = playwright.chromium.launch(executable_path=executable, channel=None if executable else "chromium",
-                                             headless=True, args=CHROMIUM_ARGS)
+            raw = launch_browser(playwright, args.browser_engine)
             stack.callback(raw.close)
             browser = Clocked(raw)
             for journey in selected:

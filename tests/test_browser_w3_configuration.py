@@ -7,9 +7,9 @@ import time
 import pytest
 from playwright.sync_api import expect
 
-from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
+from packages.contracts.schemas import FINDING_MESSAGES, INSTALLATION_ADMIN_ROLE
 from .governance_support import identity
-from .test_browser import auto_setup, browser, live_server, sign_in, navigate, open_config, open_scheduling, save_dialog  # noqa: F401
+from .test_browser import auto_setup, browser, fill_catalogue, live_server, sign_in, navigate, open_config, open_scheduling, save_dialog  # noqa: F401
 from .test_browser_configuration_shell import expect_coordinator_sections
 from .test_browser_audit_date_units import stored_theme
 from .test_browser_cp_sat import cp_server  # noqa: F401 (one fixture: server and in-test worker both on CP-SAT)
@@ -438,3 +438,70 @@ def test_configuration_opens_quickly_at_department_scale(department_scale_config
 def test_department_scale_configuration_cpu_budget(department_scale_configuration):
     _, timings = department_scale_configuration
     assert max(timings.values()) < 10, timings  # generous: shared CI hosts; typical well under 1 s
+
+
+def test_pooled_equipment_on_a_duty_type_saves_edits_and_reports_a_pool_too_small(browser, live_server, h):
+    pools = {name: h.configure('resource_pools', {'name': name, 'starts_on': '2020-01-01', 'capacity': capacity})['record']['id']
+             for name, capacity in (('Portable scanners', 2), ('Treatment rooms', 5))}
+
+    def stored():
+        duty, = (r for r in h.get('admin', '/api/catalogues')['assignment_types'] if r['name'] == 'Scanner clinic')
+        return duty
+
+    def need(pool, units, start, end):
+        return {'resource_pool_id': pools[pool], 'units': units, 'from_minute': start, 'to_minute': end}
+
+    def expect_row(form, index, pool, units, start, end):
+        for label, value in (('Resource pool', pools[pool]), ('Required resource units', units),
+                             ('Start after session begins - minutes', start), ('End after session begins - minutes', end)):
+            expect(form.get_by_label(label, exact=True).nth(index)).to_have_value(str(value))
+
+    def reopen(page):
+        page.goto(f'{live_server}/#configuration/assignment_types?open={stored()["id"]}')
+        page.reload()
+        form = page.get_by_role('dialog', name='Edit duty type', exact=True)
+        expect(form.get_by_role('heading', name='Pooled equipment and resources', exact=True)).to_be_visible()
+        return form
+
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Duty types')
+        page.get_by_role('button', name='New duty type', exact=True).click()
+        form = fill_catalogue(page, 'Scanner clinic')
+        for index, (pool, units, start, end) in enumerate((('Portable scanners', 2, 30, 90), ('Treatment rooms', 1, None, None))):
+            form.get_by_role('button', name='Add resource requirement', exact=True).click()
+            form.get_by_label('Resource pool', exact=True).nth(index).select_option(label=pool)
+            form.get_by_label('Required resource units', exact=True).nth(index).fill(str(units))
+            if start is not None:
+                form.get_by_label('Start after session begins - minutes', exact=True).nth(index).fill(str(start))
+                form.get_by_label('End after session begins - minutes', exact=True).nth(index).fill(str(end))
+        save_dialog(form)
+        # A blank end is the session's end, stored as no minute rather than zero.
+        assert stored()['definition']['resources'] == [need('Portable scanners', 2, 30, 90), need('Treatment rooms', 1, 0, None)]
+        draft = h.shift(h.workspace('Rota that needs scanners'), typ=stored()['id'])['workspace']
+
+        form = reopen(page)
+        expect_row(form, 0, 'Portable scanners', 2, 30, 90)
+        expect_row(form, 1, 'Treatment rooms', 1, 0, '')
+        form.get_by_role('button', name='Remove resource requirement', exact=True).nth(1).click()
+        expect(form.get_by_label('Resource pool', exact=True)).to_have_count(1)
+        form.get_by_label('Required resource units', exact=True).fill('3')
+        form.get_by_label('End after session begins - minutes', exact=True).fill('120')
+        # The pool holds two: the impact check says so before anything is saved.
+        form.get_by_role('button', name='Preview impact', exact=True).click()
+        expect(form.get_by_role('cell', name=FINDING_MESSAGES['POOLED_RESOURCE_CAPACITY'], exact=True)).to_be_visible(timeout=20000)
+        expect(form.get_by_role('row').filter(has_text=draft['name'])).to_contain_text(re.compile('0 → [1-9]'))
+        assert len(stored()['definition']['resources']) == 2
+        form.get_by_label('Change reason', exact=True).fill('Three scanners for each clinic')
+        save_dialog(form)
+        assert stored()['definition']['resources'] == [need('Portable scanners', 3, 30, 120)]
+
+        form = reopen(page)
+        expect_row(form, 0, 'Portable scanners', 3, 30, 120)
+        form.get_by_role('button', name='Remove resource requirement', exact=True).click()
+        form.get_by_label('Change reason', exact=True).fill('Scanners are no longer pooled')
+        save_dialog(form)
+        assert stored()['definition']['resources'] == []
+        expect(reopen(page).get_by_label('Resource pool', exact=True)).to_have_count(0)
+    finally:
+        context.close()

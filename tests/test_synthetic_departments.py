@@ -219,7 +219,7 @@ def test_largest_size_seeds_within_the_default_rate_limit(h):
 
 
 def rate_limited_server(limit, retry_after=lambda left: str(left)):
-    """A command endpoint with a fixed 60-second window for each caller, on a clock that only `sleep` moves."""
+    """A command endpoint with a fixed 60-second window for each caller, on a clock that only `advance` moves."""
     clock, hits, taken = [0], {}, []
 
     def answer(request):
@@ -231,12 +231,12 @@ def rate_limited_server(limit, retry_after=lambda left: str(left)):
         taken.append(request.headers['Idempotency-Key'])
         return httpx.Response(200, json={})
 
-    def sleep(seconds):
+    def advance(seconds):
         clock[0] += seconds
     transport = httpx.MockTransport(answer)
     clients = {role: httpx.Client(transport=transport, base_url='http://test', headers={'X-Role': role})
                for role in golden_department.ROLES}
-    return clients, sleep, clock, taken
+    return clients, advance, clock, taken
 
 
 def test_all_commands_of_the_largest_size_arrive_once_and_in_order():

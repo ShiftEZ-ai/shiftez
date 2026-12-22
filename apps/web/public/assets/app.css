@@ -1847,7 +1847,7 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 .prio .weights-total{margin:var(--space-2) 0 0}
 .prio-fixed{display:flex;align-items:center;gap:var(--space-1-5);margin:var(--space-3) 0 0;font-size:var(--text-sm);color:var(--ink-2)}
 .prio-fixed svg{flex:none;width:14px;height:14px;color:var(--muted)}
-@media(max-width:720px){.prio-parts{grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr))}}
+@media(max-width:1099px){.prio-parts{grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr))}}
 @media(prefers-reduced-motion:reduce){.share-bar>i{transition:none}}
 /* A run's time to scale: searched, what Add time can still add, and what ends it sooner. */
 .run-time{margin:0 0 var(--space-3);max-width:640px}.run-time.unknown>:not(.set-lead){visibility:hidden}
@@ -1893,8 +1893,8 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 .set-week .checkbox:has(input:checked){z-index:1}
 /* Lead times as marks on a line that ends at the duty. */
 .set-leads-line{display:flex;align-items:center;justify-content:flex-end;gap:0;width:100%}
-.set-leads-line .set-leads{flex:0 1 auto;flex-wrap:wrap}.set-leads-line .set-leads li{position:relative;margin-right:var(--space-2)}
-.set-leads-line .set-leads li::after{content:'';position:absolute;top:50%;left:100%;width:var(--space-3-5);height:2px;background:var(--line-2)}
+.set-leads-line .set-leads{flex:0 1 auto;flex-wrap:wrap;padding-right:var(--space-3)}
+@media(min-width:721px){.set-leads-line .set-leads{background:linear-gradient(var(--line-2),var(--line-2)) center/100% 2px no-repeat}}  /* the line itself, seen between the marks */
 .set-leads-end{flex:none;padding:0 var(--space-2-5);min-height:32px;display:inline-flex;align-items:center;border-radius:var(--r);background:var(--accent-soft);color:var(--accent-text);font-size:var(--text-sm);font-weight:600}
 /* Auto-schedule & scoring: its tabs stand over the settings, which keep their own cards. */
 .auto-settings .tab-panels{padding-top:var(--space-4)}

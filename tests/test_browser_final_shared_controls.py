@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, expect_loaded, live_server, navigate, planner_tool, sign_in  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, navigate, planner_tool, sign_in, pause_clock  # noqa: F401
 from .test_browser_qa_planner import checked_rota, settled
 from .test_browser_requests import leave
 from .test_browser_schedule_export import open_export
@@ -19,11 +19,6 @@ def capture(page, tmp_path, name):
     folder = Path(os.getenv('PW_TRACE_DIR', str(tmp_path))).parent / 'screenshots'
     folder.mkdir(parents=True, exist_ok=True)
     page.screenshot(path=str(folder / (name + '.png')), animations='disabled')
-
-
-def pause_clock(page):
-    # The canonical browser fixture already installed Playwright's clock before navigation.
-    page.clock.pause_at(page.evaluate('new Date(Date.now()+1000).toISOString()'))
 
 
 def test_toolbar_updates_state_now_applies_once_and_releases_detached_work(browser, live_server):

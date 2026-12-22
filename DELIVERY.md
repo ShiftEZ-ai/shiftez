@@ -11,14 +11,41 @@
 Every pull request and every push to `main` or a `release/*` hotfix branch runs the GitHub Actions CI suite. Pushes are never cancelled part way:
 
 - **Static checks:** TypeScript typecheck (`npm run typecheck`), contract sync (`python scripts/generate_contracts.py --check`), frontend build (`npm run build`), Python lint (`ruff`), and tenancy/migration safety checks.
-- **Plan:** `scripts/ci_select_tests.py` chooses the tests and `scripts/ci_shard_tests.py` packs them into shards of equal duration, using the durations and file use recorded by the last `main` run (a committed seed in `scripts/ci_test_durations.json` until then).
-- **Python test suite:** Unit and integration tests via `pytest` (including PostgreSQL and migration/safety tests). Pushes to `main` and `release/*`, nightly and manual runs run every file. A pull request runs the tests marked `invariant`, the test files it changes, and the tests closest to its changed code.
+- **Plan:** `scripts/ci_select_tests.py` chooses the tests and `scripts/ci_shard_tests.py` packs them into shards of equal duration, using the durations and file use recorded by recent `main` runs (a committed seed in `scripts/ci_test_durations.json` until then). A runner's speed varies, so a new measurement of an unchanged test is averaged with its history. A long file is split into test functions, and a long parametrised function into slices of its cases; the pieces go to different shards, and each shard starts its longest files first.
+- **Python test suite:** Unit and integration tests via `pytest` (including PostgreSQL and migration/safety tests). Pushes to `main` and `release/*`, nightly and manual runs run every file. A pull request runs the tests marked `invariant`, the test files it changes, and the tests closest to its changed code. The tests named after a changed file always run, and the closest tests keep a quarter of the time budget when the required tests have used it up.
 - **Browser tests:** End-to-end UI journeys via Playwright against a running API and database. A pull request runs those it changes, plus those specific to the web files it changes.
 - **`ci-gate`:** Single aggregate status check gating merges into `main`.
+- **`release`:** On a push to `main`, calls `release.yml` once `ci-gate` has passed. `ci-gate` never waits for it.
 
-Repository variables size the runs: `CI_MAIN_MAX_WORKERS` (120, for full runs), `CI_PR_MAX_WORKERS` (16) and `CI_TARGET_SHARD_SECONDS` (120 on full runs, 60 on pull requests).
+A browser shard restores Chromium and its system packages from the cache. When the packages install and the cached browser is complete, it skips `playwright install`; otherwise it downloads the browser again.
+
+Each shard's matrix entry says which services it needs. Only shards with `needs_web: true` install Node and build the web client. A file that runs Node or reads the web client (`WEB_REQUIRED` in `scripts/ci_select_tests.py`) always needs it, whatever its history says.
+
+A test that hangs fails by name after 600 seconds, or 400 in a browser shard (`TEST_TIMEOUT_SECONDS` in `scripts/ci_shard_tests.py`). `@pytest.mark.timeout(...)` replaces the limit for one test, `PYTEST_TIMEOUT` for a whole run. A test stuck inside native code, such as a solver call, only ends with the 30-minute job limit.
+
+Repository or organisation variables size the runs:
+
+- `CI_MAIN_MAX_WORKERS` (120) and `CI_PR_MAX_WORKERS` (16): the most shards for a full run and for a pull request.
+- `CI_MAIN_TARGET_SHARD_SECONDS` (90) and `CI_PR_TARGET_SHARD_SECONDS` (60), or `CI_TARGET_SHARD_SECONDS` for both: the wall time of a shard's pytest step, start-up included. The worker limit comes first, so shards of a full run take longer than this until there are enough runners. A pull request selects tests for its workers' whole target, without deducting start-up.
+- `CI_ORG_CONCURRENCY` (unset): the organisation's limit on concurrent jobs. When set, a full run takes `CI_ORG_CONCURRENCY - busy and queued jobs - CI_PR_BUFFER` workers, from 60 up to the smaller of `CI_ORG_CONCURRENCY` and 256. It counts this repository's jobs only. If the value is invalid or GitHub does not answer in time, the run uses `CI_MAIN_MAX_WORKERS`.
+- `CI_PR_BUFFER` (16): the runners such a run leaves free for pull requests.
 
 Mark a guard that every pull request must run with `pytest.mark.invariant`. With `guards=(...)`, its integration layer runs only when a path with one of those prefixes changes.
+
+### Speed & Skew Budgets
+
+Step summaries compare each run with these targets. They are information only: a missed target never fails a run.
+
+| Measure | Target | Reported by |
+|---|---:|---|
+| Pull request run | 2 minutes | `ci-gate` |
+| `main` run, up to `ci-gate` | 6 minutes | `ci-gate` |
+| Shard skew (longest over average) | 1.35x | `ci-gate` by job time, `Save test history` by test time |
+| Release | 8 minutes | `record-lkgr` |
+| Deploy to one environment, any soak included | 2 minutes | `record-lkgr` and the deploy job |
+| Rollback of one environment | 60 seconds | the deploy job |
+
+When a target is missed, `ci-gate` names the slowest job or straggler shard, and `Save test history` names that shard's slowest test. Re-runs report no total time, because it would include the wait between attempts.
 
 ## Releases & Continuous Deployment
 
@@ -26,14 +53,19 @@ Mark a guard that every pull request must run with `pytest.mark.invariant`. With
 
 Deployments follow a strict 3-environment progression across the `dev`, `stg`, and `prod` GitHub Environments with **`dev >= stg >= prod`** monotonicity: `dev` tracks verified green `main` first, `stg` promotes the exact same verified `@sha256:...` digest after `dev` succeeds, and `prod` promotes that exact digest only behind required owner approval.
 
-Every push to `main` is verified by the full `CI` workflow (`static`, `tests`, `full-suite`, `browser`, `ci-gate`). Only when the entire `CI` workflow finishes with `conclusion == 'success'` and `github.sha == workflow_run.head_sha` does `.github/workflows/release.yml` run for that exact verified commit SHA:
+Every push to `main` is verified by the full `CI` workflow (`static`, `tests`, `full-suite`, `browser`, `ci-gate`). Once `ci-gate` succeeds, the `release` job in `ci.yml` calls `.github/workflows/release.yml` (`workflow_call`) with its own run ID and commit. The release runs only when `github.ref == 'refs/heads/main'` and `github.sha == inputs.ci_head_sha`, so it always releases the exact commit that run verified, however many pull requests have merged since. The release is part of the `CI` run, so a failed release turns that run red, and the next `main` run starts only after the release ends. To retry, re-run the failed jobs.
+
+A called workflow keeps its caller's event, so `github.event_name` is `push` in these releases. `release.yml` recognises them by `inputs.ci_run_id`.
+
+The steps are:
 
 1. **`plan-release` (change-aware gate, `< 15s`):** Checks out full git history (`fetch-depth: 0`), reads and snapshots the prior Last Known Good Release (LKGR) JSON record from repository variable `vars.SHIFTEZ_LKGR_STATE` (`scripts/ci_lkgr_revert.py lkgr-check`), and runs `scripts/ci_change_scope.py` against `prior_lkgr_sha..GITHUB_SHA` (failing closed as `deployable_changed=true` whenever `SHIFTEZ_LKGR_STATE` is unset, invalid, or the diff cannot be computed). Outputs explicit environment flags (`run_dev`, `run_stg`, `run_prod`) and the captured `prior_lkgr_json`.
    - **Docs/tests-only green `main` commits (`deployable_changed=false` with valid prior LKGR):** Enters `mode=skip_build`, skips `build-and-publish`, `deploy-dev`, and `deploy-staging` in seconds, and advances the LKGR commit pointer while reusing the existing verified immutable `@sha256:...` digest.
    - **Deployable changes (`deployable_changed=true`):** Enters `mode=build` and runs the full build, scan, attest, `deploy-dev`, and `deploy-staging` pipeline (`run_dev=true`, `run_stg=true`, `run_prod=false`).
-2. **`build-and-publish`:** Builds the production container image once from `infra/Dockerfile`, scans it with Trivy (`CRITICAL,HIGH`, ignoring unfixed), generates an SPDX SBOM, runs an import smoke check (`apps.api.main`), publishes to `ghcr.io/shiftez-ai/shiftez:sha-<short>` (+ `:vX.Y.Z` on version tags), extracts its exact registry `@sha256:...` digest, and attaches build provenance + SBOM attestations.
+2. **`build-and-publish`:** Builds the production container image once from `infra/Dockerfile`, scans it with Trivy (`CRITICAL,HIGH`, ignoring unfixed), generates an SPDX SBOM, runs an import smoke check (`apps.api.main`), publishes to `ghcr.io/shiftez-ai/shiftez-public:sha-<short>` (+ `:vX.Y.Z` on version tags), extracts its exact registry `@sha256:...` digest, and attaches build provenance + SBOM attestations. The image label `ai.shiftez.database-roles-sha256` holds the SHA-256 of `infra/database-roles.sql`, so a deploy host can confirm its own copy matches before it runs migrations.
 3. **`deploy-dev`:** Automatically deploys that exact `@sha256:...` digest (zero rebuild) to the `dev` GitHub Environment when `run_dev == 'true'` and `vars.DEPLOY_ENABLED == 'true'`, emitting `dev_deployed=true` only after a live deploy succeeds (`false` on dry-run summary). Skipped automatically on `v*` tag pushes and non-`main` dispatches so backports never downgrade `dev`.
 4. **`deploy-staging`:** Automatically promotes that exact `@sha256:...` digest (zero rebuild) to the `stg` GitHub Environment after `deploy-dev` succeeds (or was intentionally skipped when `run_dev != 'true'`), emitting `staging_deployed=true` only after a live deploy succeeds (`false` on dry-run summary), running pre-migration checks (`check-migrations`), additive migrations (`migrate`), zero-downtime `api-next` swap (`infra/compose.yml`), `/health/ready` + worker heartbeat verification, and schema-pinned automatic rollback (`PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER` with no migration applied; failing closed loudly for roll-forward whenever a migration ran or the prior schema revision is missing/mismatched) (`scripts/deploy_digest.sh`).
+   - **Forward only (`deploy-dev` and `deploy-staging`):** Just before SSH, a release from `CI` compares its commit with the LKGR commit read by `plan-release` and with `SHIFTEZ_LKGR_STATE` as the deploy job sees it. If either is not an ancestor (`git merge-base --is-ancestor`), the job skips the out-of-order deploy, reports `dev_deployed=false` or `staging_deployed=false`, and LKGR stays where it is. If the commits cannot be compared, the job fails. Tier 0 rollbacks, version tags, and manual dispatches skip this check. It needs `SHIFTEZ_LKGR_STATE`, so it does nothing until `SHIFTEZ_LKGR_VAR_TOKEN` is configured.
 5. **`record-lkgr`:** Runs only on verified green `main` after `build-and-publish` + `deploy-dev` + `deploy-staging` succeed (or cleanly skip on `skip_build`), verifies commit monotonicity (`git merge-base --is-ancestor "$PRIOR_SHA" "$GITHUB_SHA"`) using `plan-release`'s captured `prior_lkgr_json` so an older slower run can never move LKGR backwards, computes the immutable LKGR JSON record via `scripts/ci_lkgr_revert.py lkgr-advance`, records `dev_deployed` and `staging_deployed` explicitly in the Step Summary and `lkgr-metadata.json`, uploads `lkgr-state.json` + `lkgr-metadata.json` in the `lkgr-state` workflow artifact, and optionally updates repository variable `SHIFTEZ_LKGR_STATE` when `secrets.SHIFTEZ_LKGR_VAR_TOKEN` is configured (re-checking live monotonicity under the `lkgr-state-main` concurrency lock, and logging a one-line note without failing the run if the token is unset or lacks repository variable write scope).
 
 ### Red-`main` Fail-Closed Gate & Guarded Revert Engine
@@ -61,6 +93,39 @@ git push origin vX.Y.Z
 
 Self-hosted deployments pull published images strictly by SHA-256 digest (`infra/compose.yml`). Deployment configuration, environment files, host addresses, and secrets live solely in GitHub Environments and on deployment hosts—never in this repository.
 
+### Optional Post-Cutover Soak Check
+
+After a deploy passes its readiness and smoke checks, `scripts/deploy_digest.sh` can keep watching it before recording it as good. Set these variables on each GitHub Environment:
+
+| Variable | Value |
+|---|---|
+| `DEPLOY_SOAK_SECONDS` | How long to watch, from `0` to `1800`; the deploy jobs reject anything else before SSH. For example, `30` on `dev` and `180` on `stg` and `prod`. Unset or `0` turns the soak off. |
+| `DEPLOY_SOAK_INTERVAL` | Seconds between checks, from `1` to `999` (default `10`). |
+
+Each check needs HTTP 200 from `DEPLOY_HEALTH_URL` (when set) and healthy `api` and `worker` containers that have not restarted or been replaced. The first failure triggers the same schema-pinned rollback as a failed readiness check. Hosts can also pass `--service-health-url` to check the worker heartbeat through `/health/service`.
+
+When `DEPLOY_COMMAND` is set, the soak values are not sent, because the host-local wrapper accepts a fixed set of arguments. To soak there, have the wrapper set `DEPLOY_SOAK_SECONDS` when it calls `scripts/deploy_digest.sh`.
+
+### Optional Tailscale Connectivity (GitHub OIDC)
+
+When a deploy host is reachable only over Tailscale, `deploy-dev`, `deploy-staging`, and `deploy-production` can join the tailnet for the length of the job. No Tailscale secret is stored: `scripts/ci_tailscale_oidc.py` exchanges the job's GitHub OIDC token for a short-lived API token, then mints a single-use, ephemeral, preauthorized auth key that expires after 5 minutes. The job checks that the host is reachable, deploys over SSH as usual, and always logs the node out.
+
+Set these variables on each GitHub Environment (`dev`, `stg`, `prod`):
+
+| Variable | Value |
+|---|---|
+| `DEPLOY_TAILSCALE_CLIENT_ID` | Client ID of the Tailscale federated identity. Leave it unset to deploy over direct SSH. |
+| `DEPLOY_TAILSCALE_AUDIENCE` | Audience shown for that identity, normally `api.tailscale.com/<client ID>`. |
+| `DEPLOY_TAILSCALE_TAG` | Tag for the temporary node, such as `tag:ci-deploy`. |
+
+Once the client ID is set, the other two are required, and the job stops before SSH if any value is missing or malformed. `DEPLOY_SSH_HOST` must then be the host's Tailscale name or IP address. Nothing here runs unless `DEPLOY_ENABLED` is `true`.
+
+In Tailscale, for each environment:
+
+1. Create a federated identity for the GitHub Actions issuer with only the `auth_keys` write scope and that environment's tag.
+2. Restrict its subject to this repository and environment, never a wildcard. Repositories with immutable subjects use `repo:<owner>@<owner ID>/<repo>@<repo ID>:environment:<environment>`; others use `repo:<owner>/<repo>:environment:<environment>`.
+3. Allow the tag to reach only the deploy host's SSH port in the tailnet policy.
+
 ## 3-Tier Hotfix & Emergency Rollback Runbook
 
 When a production incident occurs, choose the lowest tier that safely restores service without violating Hard Product Invariants (clinical safety rules, multi-tenant isolation, append-only migrations):
@@ -77,7 +142,7 @@ Use when service must be restored immediately and the target image is compatible
      - `stg` (default): rolls back `stg` only (`run_dev=false, run_stg=true, run_prod=false`).
      - `prod`: rolls back `prod` directly after `plan-release` (`run_dev=false, run_stg=false, run_prod=true`) — still strictly gated on `environment: prod` required reviewer approval — without touching or downgrading `dev` or `stg`.
      - `all`: rolls back `dev` -> `stg` -> owner-approved `prod` (`run_dev=true, run_stg=true, run_prod=true`).
-   - `plan-release` strictly validates `^sha256:[0-9a-f]{64}$` and `rollback_target`, verifies the digest exists in `ghcr.io/shiftez-ai/shiftez` via `docker buildx imagetools inspect`, verifies build provenance attestation via `gh attestation verify` against this repository (failing closed on unverified or foreign-repo images), skips `build-and-publish` completely (zero rebuild), and routes the exact verified digest directly to the selected environment(s).
+   - `plan-release` strictly validates `^sha256:[0-9a-f]{64}$` and `rollback_target`, verifies the digest exists in `ghcr.io/shiftez-ai/shiftez-public` via `docker buildx imagetools inspect`, verifies build provenance attestation via `gh attestation verify` against this repository (failing closed on unverified or foreign-repo images), skips `build-and-publish` completely (zero rebuild), and routes the exact verified digest directly to the selected environment(s).
    - `scripts/deploy_digest.sh` swaps cleanly via `api-next` when the database `alembic_version` matches the rollback digest's schema. Under expand/contract migrations, if the database schema already moved forward to a revision the older image does not contain, `check-migrations` fails closed loudly before touching live containers — proceed to Tier 1 or Tier 2 to roll forward.
 
 ### Tier 1 — Default Hotfix (Roll Forward from `main`)
@@ -85,7 +150,7 @@ Use when service must be restored immediately and the target image is compatible
 Use whenever `main` is releasable (the default path, and mandatory whenever an irreversible/forward schema migration already ran):
 
 1. Open a minimal fix PR + regression test targeting `main` and merge once `ci-gate` is green.
-2. Full `main` CI runs and triggers `.github/workflows/release.yml` automatically, deploying the new verified digest through `dev` -> `stg` with smoke verification and advancing LKGR.
+2. Full `main` CI runs and calls `.github/workflows/release.yml` automatically, deploying the new verified digest through `dev` -> `stg` with smoke verification and advancing LKGR.
 3. Cut and push the next annotated release tag `vX.Y.Z` (or run `Release` `workflow_dispatch` with `promote_production=true`) to queue owner-approved promotion of that exact verified digest to `prod`.
 
 ### Tier 2 — Emergency Backport (`release/vX.Y` When `main` Cannot Ship)

@@ -1,4 +1,6 @@
 """A pull request runs the invariant guards, the tests it changes and the tests closest to its changed code."""
+import io
+import json
 import os
 from pathlib import Path
 import re
@@ -9,7 +11,8 @@ import pytest
 import yaml
 
 from scripts import ci_select_tests, ci_test_history
-from scripts.ci_select_tests import Repository, invariant_guards, select
+from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
+from scripts.ci_shard_tests import matrix, plan_shards
 
 ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
@@ -17,7 +20,8 @@ ALWAYS = {f"tests/test_{name}.py" for name in (
     "web_design", "version")}
 SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
-HEAVY = SOLVER | {ISOLATION, DATA_SAFETY}
+FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
+HEAVY = SOLVER | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}
 BUDGET = 16 * 60 * 4
 
 
@@ -79,12 +83,12 @@ def test_an_unreadable_guard_list_always_runs_in_full(source, expected):
 @pytest.mark.parametrize("changed,escalated", [
     ("README.md", set()),
     ("apps/api/commands.py", set()),
-    ("migrations/env.py", {ISOLATION, DATA_SAFETY}),
-    ("apps/api/auth.py", {ISOLATION, DATA_SAFETY}),
+    ("migrations/env.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
+    ("apps/api/auth.py", {ISOLATION, DATA_SAFETY, FEATURE_FLAGS}),
     ("apps/api/services/test_classification.py", {ISOLATION, DATA_SAFETY}),
-    ("apps/api/services/access.py", {ISOLATION}),
+    ("apps/api/services/access.py", {ISOLATION, FEATURE_FLAGS}),
     ("packages/domain/cp_sat.py", SOLVER),
-    ("packages/contracts/schemas.py", SOLVER),
+    ("packages/contracts/schemas.py", SOLVER | {FEATURE_FLAGS}),
     ("packages/contracts/tenancy.py", HEAVY),
     ("tests/conftest.py", HEAVY),
     ("requirements/test.lock", HEAVY),
@@ -103,7 +107,7 @@ def test_indirect_callers_are_selected_within_the_budget(repository, seed):
     for changed in ("apps/api/commands.py", "apps/api/services/notifications.py"):
         chosen = select([changed], repository, seed, BUDGET)
         assert chosen["tests/test_bulk_command_permissions.py"] == "full"
-        spent = sum(seed["files"][path].get("unit", 0) if depth == "unit" else seed["files"].get(path, {}).get("seconds", 60)
+        spent = sum(seed["files"].get(path, {}).get("unit", 0) if depth == "unit" else seed["files"].get(path, {}).get("seconds", 60)
                     for path, depth in chosen.items())
         assert spent < 1.1 * BUDGET
         assert not any(map(ci_select_tests.is_browser, chosen))
@@ -126,6 +130,40 @@ def test_closest_tests_come_first_and_unrelated_ones_never(small):
     known = history(files=small.tests)
     assert select(changed, small, known, budget=10) == {**guards, "tests/test_direct.py": "full", "tests/test_far.py": "full"}
     assert select(changed, small, known, budget=3) == {**guards, "tests/test_direct.py": "full"}
+
+
+def test_required_tests_never_starve_the_changed_codes_own_and_closest_tests(small):
+    small.tests += ["tests/test_service.py", "tests/test_large.py", "tests/test_small.py"]
+    small.text.update({"tests/test_service.py": "", "tests/test_large.py": "import apps.api.service",
+                       "tests/test_small.py": "import apps.api.service"})
+    small.importers["apps/api/service.py"] |= {"tests/test_large.py", "tests/test_small.py"}
+    known = history(files=small.tests)
+    for path, seconds in {"tests/test_guard.py": 500, "tests/test_service.py": 90, "tests/test_large.py": 30}.items():
+        known["files"][path]["seconds"] = seconds
+    chosen = select(["apps/api/service.py"], small, known, budget=400)
+    # The test named after the file runs whatever it costs. It leaves 10s of the closest tests' 100s, and a test that is
+    # further away gets nothing.
+    assert {path for path, depth in chosen.items() if depth == "full"} == {
+        "tests/test_guard.py", "tests/test_heavy.py", "tests/test_service.py", "tests/test_direct.py", "tests/test_small.py"}
+
+
+@pytest.mark.parametrize("changed", [
+    ["packages/contracts/schemas.py"], ["packages/domain/conditions.py"],
+    ["packages/contracts/tenancy.py", "packages/domain/cp_sat.py", "migrations/env.py", "tests/conftest.py"]])
+def test_the_real_plan_keeps_direct_tests_beside_heavy_guards(repository, seed, tmp_path, changed):
+    plan = tmp_path / "plan.json"
+    subprocess.run([sys.executable, "-m", "scripts.ci_select_tests", "--history", str(tmp_path / "none"), "--plan", str(plan),
+                    "--changed", *changed], cwd=ROOT, check=True, capture_output=True,
+                   env={**os.environ, "CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", "GITHUB_OUTPUT": ""})
+    shards = [shard for bucket in ("tests", "browser") for shard in json.loads(plan.read_text(encoding="utf-8"))[bucket]]
+    planned = {argument.partition("::")[0] for shard in shards for argument in shard["full"]}
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    # Packing leaves room for start-up. Selection does not, or the guards would push these tests out.
+    assert planned == {path for path, depth in select(changed, repository, seed, 16 * 60 * cores).items() if depth == "full"}
+    near = {path for path, distance in repository.distances([path for path in changed if path != "tests/conftest.py"]).items()
+            if distance == 1 and path in repository.tests}
+    assert len(planned & near - HEAVY - ALWAYS) >= 20
+    assert len(shards) <= 16
 
 
 def test_recorded_use_selects_callers_that_no_import_shows(small):
@@ -182,6 +220,165 @@ def test_every_client_module_test_keeps_the_web_build(repository):
     assert all(needs(path)[1] for path in users)
 
 
+@pytest.mark.parametrize("line", [
+    "SRC = ROOT / 'apps' / 'web' / 'src'", 'SRC = ROOT.joinpath("apps", "web")', "load('generated.js')", "NAME = 'generated.ts'",
+    "run(['node', script])", "run(['npm', 'test'])", "shutil.which('node')", "run('node --check x.js', shell=True)",
+    "def test_a(client_modules): pass", "PATH = 'apps/web/src/dom.ts'", "from playwright.sync_api import Page"])
+@pytest.mark.parametrize("where", ["tests/test_unrelated.py", "tests/support.py"])
+def test_anything_that_reads_the_web_client_keeps_needs_web_whatever_its_history_says(small, line, where):
+    path = "tests/test_unrelated.py"
+    small.text[where] = small.text.get(where, "") + f"\n{line}\n"
+    small.imports[path] = {where} - {path}
+    small.imports.setdefault(where, set())
+    record = {"seconds": 1, "signature": small.signature(path), "postgres": False, "web": False}
+    history = {"files": {path: record}, "sources": {}}
+    assert small.needs(history)(path) == (False, True)
+    planned = plan_shards({path: "full"}, history, small.needs(history), max_workers=1, target=60, cores=4)
+    assert matrix(planned["tests"]) == [{"shard": 1, "postgres": False, "needs_web": True}]
+
+
+def test_a_plain_test_and_every_browser_test_get_the_right_web_flag(small):
+    paths = ["tests/test_unrelated.py", "tests/test_browser_page.py"]
+    history = {"files": {path: {"seconds": 1, "signature": small.signature(path), "web": False} for path in paths}, "sources": {}}
+    planned = plan_shards(dict.fromkeys(paths, "full"), history, small.needs(history), max_workers=2, target=60, cores=4)
+    assert [matrix(planned[bucket])[0]["needs_web"] for bucket in ("tests", "browser")] == [False, True]
+
+
+@pytest.fixture
+def full_run(monkeypatch):
+    """A push to main on an idle organisation of 180 runners."""
+    for name, value in {"EVENT_NAME": "push", "CI_MAX_WORKERS": "120", "CI_ORG_CONCURRENCY": "180"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("CI_PR_BUFFER", raising=False)
+    monkeypatch.setattr(ci_select_tests, "busy_jobs", lambda: 0)
+    return monkeypatch
+
+
+@pytest.mark.parametrize("total,busy,buffer,expected", [
+    ("180", 0, None, 164), ("180", 2, "", 162), ("180", 60, "16", 104), ("180", 0, "0", 180),
+    ("180", 170, None, 60), ("180", 900, None, 60), ("500", 0, None, 256), ("500", 300, None, 184), ("40", 0, None, 40),
+])
+def test_a_full_run_takes_the_free_runners(full_run, total, busy, buffer, expected):
+    full_run.setenv("CI_ORG_CONCURRENCY", total)
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: busy)
+    if buffer is not None:
+        full_run.setenv("CI_PR_BUFFER", buffer)
+    for event in ("push", "schedule", "workflow_dispatch"):
+        full_run.setenv("EVENT_NAME", event)
+        assert worker_limit() == expected
+
+
+@pytest.mark.parametrize("name,value", [
+    ("CI_ORG_CONCURRENCY", ""), ("CI_ORG_CONCURRENCY", " "), ("CI_ORG_CONCURRENCY", "many"), ("CI_ORG_CONCURRENCY", "0"),
+    ("CI_ORG_CONCURRENCY", "-5"), ("CI_ORG_CONCURRENCY", "1.5"), ("CI_PR_BUFFER", "few"), ("CI_PR_BUFFER", "-1"),
+    ("EVENT_NAME", "pull_request")])
+def test_without_a_usable_capacity_the_fixed_limit_applies(full_run, name, value):
+    full_run.setenv(name, value)
+    assert worker_limit() == 120
+    full_run.setenv("CI_MAX_WORKERS", "900")
+    assert worker_limit() == 256
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), OSError("no route"), KeyError("total_count"), ValueError("not JSON")])
+def test_a_failed_capacity_request_never_fails_the_plan(full_run, capsys, error):
+    def fail():
+        raise error
+
+    full_run.setattr(ci_select_tests, "busy_jobs", fail)
+    assert worker_limit() == 120
+    assert "::warning::Using 120 workers" in capsys.readouterr().out
+
+
+def answer_with(monkeypatch, answer):
+    for name, value in {"GH_TOKEN": "synthetic", "GITHUB_REPOSITORY": "example/synthetic",
+                        "GITHUB_API_URL": "https://api.example.test"}.items():
+        monkeypatch.setenv(name, value)
+    requests = []
+
+    def urlopen(request, timeout):
+        assert 0 < timeout <= ci_select_tests.API_SECONDS and request.get_header("Authorization") == "Bearer synthetic"
+        requests.append(request.full_url.removeprefix("https://api.example.test/repos/example/synthetic/actions/runs"))
+        return io.BytesIO(json.dumps(answer(requests[-1])).encode())
+
+    monkeypatch.setattr(ci_select_tests, "urlopen", urlopen)
+    return requests
+
+
+def test_busy_jobs_are_counted_over_every_active_run_and_page(monkeypatch):
+
+    def answer(path):
+        if path.startswith("?status="):
+            # A run that starts between the two requests is listed by both, and counts once.
+            runs = [{"id": 1}, {"id": 2}] if "in_progress" in path else [{"id": 2}]
+            return {"total_count": len(runs), "workflow_runs": runs}
+        if path.startswith("/2/"):
+            return {"total_count": 3, "jobs": [{"status": status} for status in ("queued", "completed", "in_progress")]}
+        return {"total_count": 130, "jobs": [{"status": "in_progress"}] * (100 if path.endswith("&page=1") else 30)}
+
+    requests = answer_with(monkeypatch, answer)
+    assert ci_select_tests.busy_jobs() == 132
+    assert len(requests) == len(set(requests)) == 5
+
+
+def test_an_unreadable_or_slow_api_answer_is_an_error_not_a_count(monkeypatch):
+    answer_with(monkeypatch, lambda path: {"message": "Not Found"})
+    with pytest.raises(KeyError):
+        ci_select_tests.busy_jobs()
+    monkeypatch.setattr(ci_select_tests, "API_SECONDS", 0)
+    with pytest.raises(TimeoutError):
+        ci_select_tests.busy_jobs()
+
+
+def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in_the_plan():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    for job in ("tests", "browser"):
+        steps = {step.get("name") or step["uses"].partition("@")[0]: step for step in jobs[job]["steps"]}
+        assert steps["Build web assets for tests"]["if"] == steps["actions/setup-node"]["if"] == "matrix.needs_web"
+    assert not any(step.get("if") for step in jobs["static"]["steps"])
+    assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
+        "${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60')"
+        " || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}")
+    # The gate reads this run's job times and checks out no code.
+    assert jobs["plan"]["permissions"] == jobs["ci-gate"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert not [step for step in jobs["ci-gate"]["steps"] if "uses" in step]
+    step, = [step for step in jobs["plan"]["steps"] if step.get("id") == "plan"]
+    # A pull request's own code runs in this step, so it gets no token.
+    assert step["env"]["GH_TOKEN"] == "${{ github.event_name != 'pull_request' && github.token || '' }}"
+    assert step["env"]["CI_ORG_CONCURRENCY"] == "${{ vars.CI_ORG_CONCURRENCY }}"
+    assert step["env"]["CI_PR_BUFFER"] == "${{ vars.CI_PR_BUFFER }}"
+    assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
+        "ci.yml", "dependency-review.yml", "release.yml"]
+
+
+@pytest.mark.parametrize("cached,installs,expected", [
+    (False, True, ["sudo apt-get clean", "python -m playwright install --with-deps chromium"]),
+    (True, True, ["sudo dpkg -i", "python -m playwright install chromium"]),
+    (True, False, ["sudo dpkg -i", "sudo apt-get update", "sudo apt-get install -f -y", "sudo apt-get clean",
+                   "python -m playwright install --with-deps chromium"]),
+])
+def test_chromium_packages_that_do_not_install_are_repaired_and_downloaded(tmp_path, cached, installs, expected):
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["browser"]["steps"]
+    step, = [step for step in steps if step.get("name") == "Install Chromium"]
+    cache, = [step for step in steps if "playwright-debs" in str(step.get("with"))]
+    assert "${{ runner.arch }}" in cache["with"]["key"] and "steps.playwright.outputs.image" in cache["with"]["key"]
+    package = tmp_path / ".cache/playwright-debs/synthetic.deb"
+    if cached:
+        package.parent.mkdir(parents=True)
+        package.write_text("", encoding="utf-8")
+    log, commands = tmp_path / "log", tmp_path / "bin"
+    commands.mkdir()
+    for name in ("sudo", "python"):
+        fails = "" if installs else 'case "$*" in "dpkg -i"*) exit 1;; esac\n'
+        (commands / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n{fails}', encoding="utf-8")
+        (commands / name).chmod(0o755)
+    subprocess.run(["bash", "-e", "-c", step["run"]], check=True, capture_output=True,
+                   env={"HOME": str(tmp_path), "PATH": f"{commands}:{os.environ['PATH']}"})
+    ran = log.read_text(encoding="utf-8").splitlines()
+    assert len(ran) == len(expected) and all(map(str.startswith, ran, expected))
+    assert package.exists() == (cached and installs)
+
+
 def git(root, *arguments):
     return subprocess.run(["git", "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", *arguments],
                           cwd=root, check=True, capture_output=True, text=True).stdout.strip()
@@ -227,10 +424,12 @@ def test_workflow_gates_every_job_with_pinned_actions():
     assert workflow[True]["push"]["branches"] == ["main", "release/*"]
     assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
     assert "format('ci-push-{0}', github.ref_name)" in workflow["concurrency"]["group"]
-    assert {job["runs-on"] for job in jobs.values()} == {"ubuntu-24.04"}
+    # The release job runs no steps itself: it calls release.yml, whose own tests check its runners and actions.
+    assert {job["runs-on"] for name, job in jobs.items() if name != "release"} == {"ubuntu-24.04"}
     # The organisation allows only GitHub's own actions (and a few named others), so a third-party action fails the
     # whole run before any job starts. uv is installed from its hash-pinned lock instead.
-    assert all(re.fullmatch(r"actions/[\w./-]+@[0-9a-f]{40}", use) for use in re.findall(r"uses: (\S+)", source))
+    assert all(re.fullmatch(r"actions/[\w./-]+@[0-9a-f]{40}", use) for use in re.findall(r"uses: (\S+)", source)
+               if use != "./.github/workflows/release.yml")
     # The browser job shares the test job's steps, so its install is the same script.
     installs = {step["run"] for job in jobs.values() for step in job.get("steps", [])
                 if "uv pip install" in step.get("run", "")}
@@ -240,7 +439,8 @@ def test_workflow_gates_every_job_with_pinned_actions():
 
 def gate_passes(event, *results):
     """Run the real ci-gate script the way GitHub does, with bash -e."""
-    step, = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
+    step, report = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
+    assert report["continue-on-error"] is True  # Speed never decides the gate.
     names = ("EVENT_NAME", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
     assert set(step["env"]) == set(names) and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
     return subprocess.run(["bash", "-e", "-c", step["run"]], env=dict(zip(names, (event, *results), strict=True)),
@@ -286,7 +486,7 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
     assert set(guard["needs"]) == {"plan", "static", "tests", "browser", "ci-gate"}
     assert not [name for name, job in jobs.items() if "red-main-guard" in job.get("needs", [])]
     assert guard["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
-    assert not [name for name, job in jobs.items() if name != "red-main-guard" and "permissions" in job]
+    assert not [name for name, job in jobs.items() if name not in ("plan", "ci-gate", "red-main-guard", "release") and "permissions" in job]
     # The write token reaches only the steps that call GitHub, never the retried tests.
     assert guard["steps"][0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     assert [step["name"] for step in guard["steps"] if "GH_TOKEN" in step.get("env", {})] == [
@@ -295,7 +495,7 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
 
 def test_workflow_scripts_never_interpolate_expressions():
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
-    scripts = [step["run"] for job in jobs.values() for step in job["steps"] if "run" in step]
+    scripts = [step["run"] for job in jobs.values() for step in job.get("steps", []) if "run" in step]
     assert scripts and not [script for script in scripts if "${{" in script]
 
 

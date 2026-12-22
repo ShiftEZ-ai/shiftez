@@ -381,7 +381,11 @@ export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|n
   const coverage=exact
     ?replaceScoped(old.coverage,d!.coverage&&{...d!.coverage,items:scheduleCoverage(d!.coverage.items||[])},false,shown)
     :patchCommittedCoverage(held,old.coverage,rows,removed,reply,overlaps);
-  const quotaReport=exact?patchQuotaReport(old.quota_report,d!.quota_report):old.quota_report;
+  const rawDelta=reply.delta as EditDelta|null|undefined;
+  const quotaPatch=exact?d!.quota_report
+    :rawDelta&&rawDelta.stale!==true&&Number(rawDelta.base_revision)===Number(held.workspace.revision)&&Number(rawDelta.revision)===Number(w.revision)
+      ?rawDelta.quota_report:undefined;
+  const quotaReport=quotaPatch?patchQuotaReport(old.quota_report,quotaPatch):old.quota_report;
   const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings:findings||[],coverage:coverage||[],...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
   return {
     ...held,

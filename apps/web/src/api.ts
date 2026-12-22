@@ -1085,10 +1085,26 @@ const inflight=new Map<string,Promise<unknown>>();
 // whole app (the session, lists in memory, the live pulse, inbox checks, sidebar counts) use `background`.
 let pageReads=new AbortController();
 export const pageReadSignal=()=>pageReads.signal;
+const latestControllers=new Map<string,AbortController>();
+/** Aborts any prior in-flight request in `slotKey` and returns a fresh AbortSignal linked to the current page. */
+export function latestSignal(slotKey:string):AbortSignal{
+  const prev=latestControllers.get(slotKey);
+  if(prev){latestControllers.delete(slotKey);prev.abort();}
+  const next=new AbortController();
+  if(pageReads.signal.aborted){next.abort();return next.signal;}
+  latestControllers.set(slotKey,next);
+  return next.signal;
+}
+/** Aborts any in-flight request in `slotKey` without starting a replacement. When `expectedSignal` is supplied, only
+ *  aborts if that signal is still the active controller for the slot. */
+export function abortSlot(slotKey:string,expectedSignal?:AbortSignal){
+  const prev=latestControllers.get(slotKey);
+  if(prev&&(!expectedSignal||prev.signal===expectedSignal)){latestControllers.delete(slotKey);prev.abort();}
+}
 // A left page's reads end with PAGE_LEFT wherever they were awaited, including fire-and-forget loads: that is the
 // intended outcome, not an error, so it is never reported as an unhandled rejection. Every other rejection still is.
 if(typeof window!=='undefined')window.addEventListener('unhandledrejection',e=>{if(e.reason instanceof ApiError&&e.reason.code==='PAGE_LEFT')e.preventDefault();});
-export function leavePage(){pageReads.abort();pageReads=new AbortController();pageUndo=null;for(const key of [...inflight.keys()])if(key.startsWith('page|'))inflight.delete(key);}
+export function leavePage(){for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;for(const key of [...inflight.keys()])if(key.startsWith('page|'))inflight.delete(key);}
 /** The top bar's reads reviewed. While a page the person opened is
  *  loading (app.ts renderPage: a new page or address, their Refresh), the page reads it starts are that wait, until they
  *  have all answered; a read started later (polling, a live update) or marked quiet (the whole rota behind a drawn
@@ -1171,7 +1187,7 @@ export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_U
  *  catalogue): the server answered and refused before doing anything, never a lost connection. Its read timeout stays
  *  transient: asked again, the read can answer. */
 export const serverRefused=(e:unknown)=>e instanceof ApiError&&e.status===503&&definiteRefusal(e.code)&&e.code!=='DATABASE_READ_TIMEOUT';
-export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number}={}):Promise<J|null>{
+export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{every=1000,seen,stop,retryWindowMs=CONFIRM_WINDOW_MS,signal}:{every?:number;seen?:(job:J)=>void;stop?:()=>boolean;retryWindowMs?:number;signal?:AbortSignal}={}):Promise<J|null>{
   // H-02: the worker announces every job change on the live stream (scope "jobs"), which wakes the wait at once; the
   // status read is only the fallback, so it backs off (every → 2× … ≤ 10 s) instead of asking each second for minutes.
   // Transient network/gateway drops retry with bounded backoff and wake on reconnect instead of aborting a live job.
@@ -1180,7 +1196,9 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
   const onReset=()=>{wakeWait?.();};
   sessionResets.add(onReset);
   const waitFor=(ms:number,reconnect=false)=>new Promise<void>(done=>{
+    if(signal?.aborted){done();return;}
     const off=()=>{window.clearTimeout(t);window.removeEventListener?.('jobs-changed',onJobs);
+      signal?.removeEventListener('abort',finish);
       if(reconnect){window.removeEventListener?.('online',finish);window.removeEventListener?.('server-health',onHealth);}
       wakeWait=null;};
     const finish=()=>{off();done();};
@@ -1189,22 +1207,23 @@ export async function awaitJob<J extends {id:string;[k:string]:any}>(job:J,{ever
     const t=window.setTimeout(finish,ms);
     wakeWait=finish;
     window.addEventListener?.('jobs-changed',onJobs);
+    signal?.addEventListener('abort',finish,{once:true});
     if(reconnect){window.addEventListener?.('online',finish);window.addEventListener?.('server-health',onHealth);}
   });
   let transientSince=0,transientAttempts=0,delay=every;
   try{for(let n=0;['queued','running'].includes(job.status);){
-    if(generation!==sessionGeneration||stop?.())return null;
+    if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
     await waitFor(delay,transientAttempts>0);
-    if(generation!==sessionGeneration||stop?.())return null;
+    if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
     try{job=(await get<{job:J}>('/api/jobs/'+job.id+'/status',{fresh:true})).job;
       transientSince=0;transientAttempts=0;n++;delay=Math.min(every*2**n,Math.max(every,10_000));}
-    catch(e){if(generation!==sessionGeneration||sessionChanged(e))return null;
+    catch(e){if(generation!==sessionGeneration||signal?.aborted||sessionChanged(e))return null;
       if(!transientRead(e))throw e;
       const now=Date.now();if(!transientSince)transientSince=now;
       const wait=Math.min(every*2**transientAttempts++,Math.max(every,10_000));
       if(now-transientSince+wait>retryWindowMs)throw e;
       delay=wait;continue;}
-    if(generation!==sessionGeneration||stop?.())return null;
+    if(generation!==sessionGeneration||signal?.aborted||stop?.())return null;
     seen?.(job);}
   return job;}finally{sessionResets.delete(onReset);release();}
 }
@@ -1476,4 +1495,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
-export function clearSessionState(){nextSession();sessionBinding=null;pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);}
+export function clearSessionState(){nextSession();sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);}

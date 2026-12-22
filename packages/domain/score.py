@@ -448,7 +448,7 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
         reports = reports + quota_goal_reports(data, validation.get('quota_report') or {})
     for report in reports:
         check()
-        if not report.get('score_present', True):
+        if not report.get('score_present', True) or report.get('severity') == 'mandatory':
             continue
         source = {row['person_id']: [provenance(item) for item in row.get('sources') or [{**report, 'severity': 'advisory'}]]
                   for row in report['people'] + report['pairs']}

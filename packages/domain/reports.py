@@ -38,7 +38,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
     shared_leads = (lead_turn_pairs(snapshot) if version != "scheduled-v1" and
                     snapshot.get('policies') and snapshot.get('organisation') else None)
     segmented = version != "scheduled-v1"
-    rows = defaultdict(lambda: {"assignments": 0, "scheduled_hours": 0.0, "workload_credit": 0.0,
+    rows = defaultdict(lambda: {"assignments": 0, "session_units": 0.0, "scheduled_hours": 0.0, "workload_credit": 0.0,
                                 "training_credit": 0.0, "planned_overtime_assignments": 0,
                                 "planned_overtime_hours": 0.0, "lead_turns": 0, "intervals": [], "overtime_intervals": [], "reserved_intervals": []})
     overtime_shift_ids = set()
@@ -61,6 +61,11 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
                 reserved = (max(reserved[0], start), min(reserved[1], end))
             hours = union_hours(intervals)
             row["assignments"] += int(counted)
+            units = definition.get("session_units", 1) if counted else 0.0
+            if definition.get("session_unit_basis", "fixed") == "proportional":
+                shift_hours = duration_hours(aware(shift.get("start", p["start"])), aware(shift.get("end", p["end"])))
+                units = definition.get("session_units", 1) * hours / shift_hours if shift_hours > 0 else 0.0
+            row["session_units"] += units
             row["lead_turns"] += int(counted and bool(p.get("team_lead")) and
                                       (shared_leads is None or (shift['id'], pid) in shared_leads))
             row["intervals"].extend(intervals)
@@ -92,10 +97,12 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
         row["planned_overtime_hours"] = round(union_hours(row.pop("overtime_intervals")), 4)
         reserved = union_hours(row.pop("reserved_intervals"))
         if segmented:
+            row["session_units"] = round(row["session_units"], 4)
             row["reserved_hours"] = round(reserved, 4)
             row["off_cover_hours"] = round(max(0, reserved - row["scheduled_hours"]), 4)
         else:
             del row["lead_turns"]  # issued scheduled-v1 reports stay exactly as issued
+            del row["session_units"]
         if version == METRIC_VERSION:
             row.setdefault('overtime_offered_hours', 0.0)
         row["workload_credit"], row["training_credit"] = round(row["workload_credit"], 4), round(row["training_credit"], 4)
@@ -108,6 +115,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
                       "training_credit": "configured scheduled educational credits, not completed training",
                       "lead_turns": "duties where the person is the named team lead",
                       **({"scheduled_hours": "elapsed planned presence hours, excluding explicit off-cover gaps",
+                          "session_units": "configured session units per duty",
                           "reserved_hours": "full duty envelopes; conflict/rest/reserved-hours rule basis",
                           "off_cover_hours": "reserved but not planned presence; no payroll or break-entitlement inference"}
                          if segmented else {})},
@@ -417,13 +425,13 @@ def report_csv(report: dict, publication_id: str, sequence: int) -> str:
         columns += ["overtime_offered_hours"]
         keys += ["overtime_offered_hours"]
     if report["metric_version"] != "scheduled-v1":
-        columns += ["reserved_hours", "off_cover_hours", "lead_turns"]
-        keys += ["reserved_hours", "off_cover_hours", "lead_turns"]
+        columns += ["session_units", "reserved_hours", "off_cover_hours", "lead_turns"]
+        keys += ["session_units", "reserved_hours", "off_cover_hours", "lead_turns"]
     if report.get('grouping'):
         columns = ['period_start', 'period_end_exclusive'] + columns
         keys = ['period_start', 'period_end'] + keys
     rows.append(columns)
-    rows.extend([r[k] for k in keys] for r in report["rows"])
+    rows.extend([r.get(k, 0.0) if k == "session_units" else r[k] for k in keys] for r in report["rows"])
     return csv_text(rows)
 
 

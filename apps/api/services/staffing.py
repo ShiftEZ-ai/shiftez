@@ -77,12 +77,16 @@ def _candidate_finding_key(finding):
         'required_hours', 'actual_hours', 'capacity', 'scheduled_sessions', 'trainees',
         'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display', 'rule_tier'}}
     if (direction := quota_deviation_direction(finding)) is not None:
-        # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound.
+        # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound;
+        # per-assignment attribution varies as duties are added or removed.
+        for field in ('affected_shift_ids', 'contributing_assignments'):
+            detail_identity.pop(field, None)
         detail_identity.update(amount=detail.get('amount'), direction=direction)
     if _quota_balance_finding(finding):
         detail_identity.pop('planned', None)
     # Window and duty-pair findings cite a focused duty; their window or explicit pair identifies the obligation.
-    cited = (finding.get('code') in {'MAX_DUTIES', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
+    cited = (direction is not None
+             or finding.get('code') in {'MAX_DUTIES', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
              or {'previous_shift_id', 'next_shift_id'} <= detail.keys()
              or {'from_shift_id', 'to_shift_id'} <= detail.keys())
     shift_id = None if cited else finding.get('shift_id')
@@ -457,18 +461,21 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     def prohibits_override(person_id, finding):
         if finding['severity'] != 'error':
             return False
-        if assignment_limit_key({'person_id': person_id, **finding}):
-            return True
-        if finding['code'] in EDIT_NON_REFUSING_CODES:
-            return False
         if finding.get('kind') == 'NOT ELIGIBLE' or finding['code'] == 'TIME_OVERLAP':
             return True
         detail = finding.get('detail') or {}
         if (finding.get('rule_id'), detail.get('line'), detail.get('slot')) in safety:
             return True
-        return not assignment_override_allowed(source, {'person_id': person_id, **finding,
+        candidate_finding = {'person_id': person_id, **finding,
             'start': finding.get('start') or base['slot']['start'],
-            'end': finding.get('end') or base['slot']['end']}, change_list=change_list)
+            'end': finding.get('end') or base['slot']['end']}
+        if assignment_override_allowed(source, candidate_finding, change_list=change_list):
+            return False
+        if assignment_limit_key(candidate_finding):
+            return True
+        if finding['code'] in EDIT_NON_REFUSING_CODES:
+            return False
+        return True
 
     def ready_rows(rows):
         for row in rows:

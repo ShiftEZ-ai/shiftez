@@ -2838,6 +2838,7 @@
               "spread_evenly",
               "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -4069,6 +4070,42 @@
   },
   "JobInput": {
     "$defs": {
+      "AbsenceClosurePolicy": {
+        "additionalProperties": false,
+        "description": "Configurable policy governing closure of recurring sessions when all usual assignees are unavailable.",
+        "properties": {
+          "kind": {
+            "const": "absence_closure",
+            "title": "Kind",
+            "type": "string"
+          },
+          "allow_closure": {
+            "default": true,
+            "title": "Allow Closure",
+            "type": "boolean"
+          },
+          "auto_close": {
+            "default": false,
+            "title": "Auto Close",
+            "type": "boolean"
+          },
+          "exclude_from_workload_targets": {
+            "default": true,
+            "title": "Exclude From Workload Targets",
+            "type": "boolean"
+          },
+          "block_when_mandatory_cover_affected": {
+            "default": true,
+            "title": "Block When Mandatory Cover Affected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "AbsenceClosurePolicy",
+        "type": "object"
+      },
       "AbsoluteOperand": {
         "additionalProperties": false,
         "properties": {
@@ -4664,6 +4701,11 @@
             ],
             "default": null,
             "title": "Tolerance Units"
+          },
+          "exclude_fixed_schedule": {
+            "default": false,
+            "title": "Exclude Fixed Schedule",
+            "type": "boolean"
           },
           "alternation_unit": {
             "default": "session",
@@ -6662,6 +6704,7 @@
           "rule": {
             "discriminator": {
               "mapping": {
+                "absence_closure": "#/$defs/AbsenceClosurePolicy",
                 "allocation_overtime": "#/$defs/AllocationOvertime",
                 "allocation_preference": "#/$defs/AllocationPreference",
                 "balance_goal": "#/$defs/BalanceGoal",
@@ -6748,6 +6791,9 @@
               },
               {
                 "$ref": "#/$defs/TeamLeadRequirement"
+              },
+              {
+                "$ref": "#/$defs/AbsenceClosurePolicy"
               },
               {
                 "$ref": "#/$defs/AllocationPreference"
@@ -7462,6 +7508,7 @@
               "spread_evenly",
               "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -15487,7 +15534,7 @@
         "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
         "properties": {
           "key": {
-            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "pattern": "^(hours|duties|session_units|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
             "title": "Key",
             "type": "string"
           },
@@ -16501,7 +16548,7 @@
         "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
         "properties": {
           "key": {
-            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "pattern": "^(hours|duties|session_units|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
             "title": "Key",
             "type": "string"
           },
@@ -18928,6 +18975,42 @@
   },
   "PolicyInput": {
     "$defs": {
+      "AbsenceClosurePolicy": {
+        "additionalProperties": false,
+        "description": "Configurable policy governing closure of recurring sessions when all usual assignees are unavailable.",
+        "properties": {
+          "kind": {
+            "const": "absence_closure",
+            "title": "Kind",
+            "type": "string"
+          },
+          "allow_closure": {
+            "default": true,
+            "title": "Allow Closure",
+            "type": "boolean"
+          },
+          "auto_close": {
+            "default": false,
+            "title": "Auto Close",
+            "type": "boolean"
+          },
+          "exclude_from_workload_targets": {
+            "default": true,
+            "title": "Exclude From Workload Targets",
+            "type": "boolean"
+          },
+          "block_when_mandatory_cover_affected": {
+            "default": true,
+            "title": "Block When Mandatory Cover Affected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "AbsenceClosurePolicy",
+        "type": "object"
+      },
       "AbsoluteOperand": {
         "additionalProperties": false,
         "properties": {
@@ -19523,6 +19606,11 @@
             ],
             "default": null,
             "title": "Tolerance Units"
+          },
+          "exclude_fixed_schedule": {
+            "default": false,
+            "title": "Exclude Fixed Schedule",
+            "type": "boolean"
           },
           "alternation_unit": {
             "default": "session",
@@ -21267,6 +21355,7 @@
           "rule": {
             "discriminator": {
               "mapping": {
+                "absence_closure": "#/$defs/AbsenceClosurePolicy",
                 "allocation_overtime": "#/$defs/AllocationOvertime",
                 "allocation_preference": "#/$defs/AllocationPreference",
                 "balance_goal": "#/$defs/BalanceGoal",
@@ -21353,6 +21442,9 @@
               },
               {
                 "$ref": "#/$defs/TeamLeadRequirement"
+              },
+              {
+                "$ref": "#/$defs/AbsenceClosurePolicy"
               },
               {
                 "$ref": "#/$defs/AllocationPreference"
@@ -21974,6 +22066,7 @@
               "spread_evenly",
               "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -23641,6 +23734,65 @@
   },
   "ScheduleSession": {
     "$defs": {
+      "ClosureSourceAbsence": {
+        "additionalProperties": false,
+        "description": "Structured provenance for an absence record that triggered a session closure.",
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "availability",
+              "rotation",
+              "event"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Id"
+          },
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Codes",
+            "type": "array"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "title": "Starts At",
+            "type": "string"
+          },
+          "ends_at": {
+            "format": "date-time",
+            "title": "Ends At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "source_kind",
+          "starts_at",
+          "ends_at"
+        ],
+        "title": "ClosureSourceAbsence",
+        "type": "object"
+      },
       "InstantInterval": {
         "additionalProperties": false,
         "properties": {
@@ -24229,6 +24381,39 @@
         ],
         "title": "Cancellation Reason"
       },
+      "closure_source_absences": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/ClosureSourceAbsence"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Closure Source Absences"
+      },
+      "closure_policy_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Closure Policy Id"
+      },
+      "auto_closed": {
+        "default": false,
+        "title": "Auto Closed",
+        "type": "boolean"
+      },
       "locked": {
         "title": "Locked",
         "type": "boolean"
@@ -24628,6 +24813,118 @@
         },
         "title": "DraftEditFindings",
         "type": "object"
+      },
+      "DraftEditQuotas": {
+        "additionalProperties": false,
+        "description": "Quota rows replaced by an edit delta for affected people, plus report metadata.",
+        "properties": {
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 200,
+            "title": "Rows",
+            "type": "array"
+          },
+          "complete": {
+            "default": true,
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "metric_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric Version"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timezone"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fingerprint"
+          },
+          "source_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source State"
+          },
+          "empty_policy_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Empty Policy Ids"
+          },
+          "absent": {
+            "default": false,
+            "title": "Absent",
+            "type": "boolean"
+          }
+        },
+        "title": "DraftEditQuotas",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -24699,6 +24996,17 @@
         "anyOf": [
           {
             "$ref": "#/$defs/DraftEditCoverage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "quota_report": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DraftEditQuotas"
           },
           {
             "type": "null"
@@ -34309,6 +34617,7 @@
               "spread_evenly",
               "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -36878,6 +37187,7 @@
               "spread_evenly",
               "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -51992,6 +52302,17 @@
             ],
             "default": null
           },
+          "quota_report": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/DraftEditQuotas"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "summary_counts": {
             "additionalProperties": {
               "type": "integer"
@@ -52084,6 +52405,118 @@
           }
         },
         "title": "DraftEditFindings",
+        "type": "object"
+      },
+      "DraftEditQuotas": {
+        "additionalProperties": false,
+        "description": "Quota rows replaced by an edit delta for affected people, plus report metadata.",
+        "properties": {
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "maxItems": 200,
+            "title": "Rows",
+            "type": "array"
+          },
+          "complete": {
+            "default": true,
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "metric_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Metric Version"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timezone"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Basis"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fingerprint"
+          },
+          "source_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source State"
+          },
+          "empty_policy_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Empty Policy Ids"
+          },
+          "absent": {
+            "default": false,
+            "title": "Absent",
+            "type": "boolean"
+          }
+        },
+        "title": "DraftEditQuotas",
         "type": "object"
       },
       "FindingRecitation": {
@@ -60946,6 +61379,7 @@
               "spread_evenly",
               "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -62286,6 +62720,7 @@
               "spread_evenly",
               "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -63347,7 +63782,7 @@
         "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
         "properties": {
           "key": {
-            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "pattern": "^(hours|duties|session_units|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
             "title": "Key",
             "type": "string"
           },
@@ -65698,7 +66133,7 @@
         "description": "One People total, in the view's order; a time of day or duty type that no longer exists is not drawn.",
         "properties": {
           "key": {
-            "pattern": "^(hours|duties|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
+            "pattern": "^(hours|duties|session_units|weekend_days|time:[A-Z0-9]|type:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$",
             "title": "Key",
             "type": "string"
           },
@@ -74632,6 +75067,67 @@
     "type": "object"
   },
   "ShiftAction": {
+    "$defs": {
+      "ClosureSourceAbsence": {
+        "additionalProperties": false,
+        "description": "Structured provenance for an absence record that triggered a session closure.",
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "availability",
+              "rotation",
+              "event"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Id"
+          },
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Codes",
+            "type": "array"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "title": "Starts At",
+            "type": "string"
+          },
+          "ends_at": {
+            "format": "date-time",
+            "title": "Ends At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "source_kind",
+          "starts_at",
+          "ends_at"
+        ],
+        "title": "ClosureSourceAbsence",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "workspace_id": {
@@ -74668,6 +75164,39 @@
         "minLength": 3,
         "title": "Reason",
         "type": "string"
+      },
+      "closure_source_absences": {
+        "anyOf": [
+          {
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "items": {
+                  "$ref": "#/$defs/ClosureSourceAbsence"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Closure Source Absences"
+      },
+      "closure_policy_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Closure Policy Id"
       }
     },
     "required": [
@@ -92735,6 +93264,7 @@
               "spread_evenly",
               "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -93940,6 +94470,7 @@
               "spread_evenly",
               "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -101817,6 +102348,65 @@
   },
   "ScheduleWindow": {
     "$defs": {
+      "ClosureSourceAbsence": {
+        "additionalProperties": false,
+        "description": "Structured provenance for an absence record that triggered a session closure.",
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "availability",
+              "rotation",
+              "event"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Id"
+          },
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Codes",
+            "type": "array"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "title": "Starts At",
+            "type": "string"
+          },
+          "ends_at": {
+            "format": "date-time",
+            "title": "Ends At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "source_kind",
+          "starts_at",
+          "ends_at"
+        ],
+        "title": "ClosureSourceAbsence",
+        "type": "object"
+      },
       "DateSetMarker": {
         "additionalProperties": false,
         "properties": {
@@ -102644,6 +103234,38 @@
             ],
             "title": "Cancellation Reason"
           },
+          "closure_source_absences": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ClosureSourceAbsence"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Closure Source Absences"
+          },
+          "closure_policy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Closure Policy Id"
+          },
+          "auto_closed": {
+            "default": false,
+            "title": "Auto Closed",
+            "type": "boolean"
+          },
           "locked": {
             "title": "Locked",
             "type": "boolean"
@@ -102963,24 +103585,6 @@
           },
           "places_open": {
             "title": "Places Open",
-            "type": "integer"
-          },
-          "supervisor_count": {
-            "default": 0,
-            "minimum": 0,
-            "title": "Supervisor Count",
-            "type": "integer"
-          },
-          "trainee_count": {
-            "default": 0,
-            "minimum": 0,
-            "title": "Trainee Count",
-            "type": "integer"
-          },
-          "pairing_credit": {
-            "default": 0,
-            "minimum": 0,
-            "title": "Pairing Credit",
             "type": "integer"
           }
         },
@@ -110108,6 +110712,7 @@
               "spread_evenly",
               "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",

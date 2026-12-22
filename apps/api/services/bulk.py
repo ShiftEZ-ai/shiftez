@@ -1179,9 +1179,14 @@ def _merge_edit_deltas(rows):
     findings, coverage = {}, {}
     finding_shift_scope, finding_person_scope = set(), set()
     coverage_scope, coverage_person_scope = set(), set()
+    quota_people, quota_rows, quota_meta, quota_absent = set(), {}, {}, False
 
     def row_key(row):
         return tuple(row.get(key) for key in ('id', 'shift_id', 'person_id', 'code', 'rule_id', 'service_id', 'start', 'end'))
+
+    def quota_row_key(row):
+        return (row.get('person_id'), row.get('policy_id'), row.get('starts_on'), row.get('ends_on'),
+                row.get('comparison'), row.get('line_id'), repr(row.get('count_bucket')))
 
     for index, delta in enumerate(entries):
         # The first child starts at the held client revision.  Each subsequent
@@ -1209,6 +1214,24 @@ def _merge_edit_deltas(rows):
         coverage_person_scope.update(c.get('person_ids') or [])
         for row in c.get('items', []):
             coverage[row_key(row)] = row
+        q = delta.get('quota_report')
+        if isinstance(q, dict):
+            if q.get('absent'):
+                quota_absent = True
+                quota_people.update(q.get('person_ids') or [])
+                quota_rows.clear()
+                quota_meta = {}
+            else:
+                quota_absent = False
+                replaced_people = set(q.get('person_ids') or [])
+                quota_people.update(replaced_people)
+                for key in [k for k, row in quota_rows.items() if row.get('person_id') in replaced_people]:
+                    quota_rows.pop(key, None)
+                for row in q.get('rows', []):
+                    quota_rows[quota_row_key(row)] = row
+                quota_meta = {k: q[k] for k in (
+                    'complete', 'metric_version', 'timezone', 'basis', 'fingerprint', 'source_state', 'empty_policy_ids')
+                    if k in q}
         merged['revision'] = delta.get('revision')
         expected_revision = merged['revision']
         merged['summary_counts'] = delta.get('summary_counts', {})
@@ -1220,7 +1243,8 @@ def _merge_edit_deltas(rows):
     if (len(shifts) > limits['shifts'] or len(removed) > limits['shifts']
             or len(findings) > limits['findings'] or len(coverage) > limits['coverage']
             or len(finding_shift_scope) > limits['coverage'] or len(finding_person_scope) > limits['coverage']
-            or len(coverage_scope) > limits['coverage'] or len(coverage_person_scope) > limits['coverage']):
+            or len(coverage_scope) > limits['coverage'] or len(coverage_person_scope) > limits['coverage']
+            or len(quota_people) > limits['coverage'] or len(quota_rows) > limits['findings']):
         return None
     merged.update(shifts=list(shifts.values()), removed_shift_ids=sorted(removed),
                   assignments=list(assignments.values()), removed_assignment_ids=sorted(removed_assignments),
@@ -1229,6 +1253,11 @@ def _merge_edit_deltas(rows):
                       'items': list(findings.values())},
                   coverage={'shift_ids': sorted(coverage_scope), 'person_ids': sorted(coverage_person_scope),
                             'items': list(coverage.values())})
+    if quota_absent:
+        merged['quota_report'] = {'person_ids': sorted(quota_people), 'rows': [], 'complete': True, 'absent': True}
+    elif quota_meta or quota_people:
+        merged['quota_report'] = {'person_ids': sorted(quota_people), 'rows': list(quota_rows.values()),
+                                  'complete': bool(quota_meta.get('complete', True)), **quota_meta}
     return merged
 
 

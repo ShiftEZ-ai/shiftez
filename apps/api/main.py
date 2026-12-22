@@ -2888,6 +2888,32 @@ def create_app(settings: Settings | None = None, engine=None):
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
                                               "ends_on": ends_on.isoformat(), "sessions": sessions}, category_only=True)
 
+    @app.post("/api/workspaces/{workspace_id}/reconcile-closures")
+    async def reconcile_workspace_closures(workspace_id: str, request: Request, expected_revision: int | None = None,
+                                           starts_on: s.date | None = None, ends_on: s.date | None = None,
+                                           reason: s.Reason | None = None):
+        """Apply policy-gated automatic closures to unlocked draft sessions via the audited command bus."""
+        request.state.database.write_intent = True
+        payload = {"workspace_id": workspace_id}
+        if starts_on is not None:
+            payload["starts_on"] = starts_on.isoformat()
+        if ends_on is not None:
+            payload["ends_on"] = ends_on.isoformat()
+        if reason is not None:
+            payload["reason"] = reason
+        command = s.Command(kind="workspace.reconcile_closures", target_id=workspace_id,
+                            expected_revision=expected_revision, payload=payload)
+
+        def handle():
+            limit_command_request(request.cookies.get(cookie_name), account=False)
+            result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
+                             request.headers.get("idempotency-key"), command, request.state.correlation_id)
+            return project_reply_seats(request, result)
+
+        result = await run_in_threadpool(handle)
+        request.state.session_authenticated = True
+        return await run_in_threadpool(JSONResponse, result)
+
     @app.get("/api/workspaces/{workspace_id}/rule-map", response_model=s.RuleMapResponse)
     def workspace_rule_map(workspace_id: str, request: Request):
         """Which rules touch which sessions, people and days of this rota, and the marks that explain them
@@ -3102,6 +3128,30 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, 'coordinator')
             return refresh_preview(db, actor, s.Command(kind='workspace.baseline.refresh.preview',
                                                         target_id=workspace_id, payload={}))
+
+    @app.get("/api/workspaces/{workspace_id}/quotas")
+    def workspace_quotas_export(workspace_id: str, request: Request, format: str = "csv", person_id: str | None = None):
+        limit_exports(request)
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "planning.read")
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            if person_id:
+                scoped(db, m.Person, person_id, actor)
+            from packages.domain.quotas import project_report, quota_csv
+            from .services.planning import command_evaluate
+            from .snapshots import domain_snapshot
+            snapshot = domain_snapshot(db, workspace)
+            report = command_evaluate(db, snapshot, quota_only=True).get("quota_report")
+            require(report is not None, "QUOTA_REPORT_NOT_AVAILABLE",
+                    "This workspace has no applicable block-quota report", 404)
+            projected = project_report(report, person_id)
+            if format == "json":
+                return projected
+            if format == "csv":
+                headers = {"Content-Disposition": f'attachment; filename="rota-draft-{workspace.revision}-quotas.csv"'}
+                return Response(quota_csv(projected, workspace.id, workspace.revision), media_type="text/csv", headers=headers)
+            raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are csv and json")
 
     @app.get("/api/workspaces/{workspace_id}/review")
     @app.get("/api/workspaces/{workspace_id}")

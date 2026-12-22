@@ -8,6 +8,7 @@ from apps.api import commands, models as m
 from apps.api.db import transaction
 from apps.api.services.job_reads import full_job_result
 from apps.api.errors import INTEGRITY_CONFLICT_MESSAGE, Problem
+from .test_approval_completeness import replace_check_evidence
 from .test_bulk import people_change, preview
 from .test_bulk_context_receipts import REASON, activation, assert_waiting, checked, scenario
 from .test_bulk_single_commands import relationship
@@ -47,14 +48,15 @@ def test_bulk_only_accepts_a_fresh_exact_subset_proof(h):
 
 
 def test_bulk_fact_union_requires_full_feasibility_even_when_acknowledged(h):
-    from copy import deepcopy
     workspace, facts = scenario(h, minimum=1)
     proof = checked(h, workspace, facts)
     with transaction(h.app.state.engine, write=True) as db:
+        # The proposed search ran out of time, so nothing establishes feasibility or a conflict.
         row = db.get(m.Job, proof["id"])
-        result = deepcopy(full_job_result(db, row))
-        result["full_feasibility_established"] = False
-        row.result = result
+        checks = full_job_result(db, row)["checks"]
+        timed_out = {**checks["proposed"], "status": "unknown_time_limit", "solver_status": "UNKNOWN"}
+        replace_check_evidence(db, row, status="inconclusive", checks={**checks, "proposed": timed_out},
+                               full_feasibility_established=False, comparison_complete=False, no_new_problems=False)
     value = {"items": [activation(fact, proof) for fact in facts], "reason": REASON}
     for item in value["items"]:
         item["payload"]["acknowledge_unresolved"] = True

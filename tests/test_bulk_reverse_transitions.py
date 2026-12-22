@@ -7,6 +7,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.job_reads import full_job_result
 from .governance_support import identity, retire_rule
+from .test_approval_completeness import replace_check_evidence
 from .test_availability_patterns import pattern
 from .test_staff_wishes import wish
 
@@ -238,7 +239,7 @@ def test_advisory_receipt_acknowledgement_offers_resolution_and_records_finding_
         result["new_or_worse_findings"] = [f for f in result["checks"]["proposed"]["findings"]
                                           if f["rule_id"] == policy["id"]]
         result["no_new_problems"] = False
-        job.result = result
+        replace_check_evidence(db, job, **result)
     single = transition(h, "approver", "policy.activate", policy, status=409,
                         payload={**REASON, "check_job_ids": [checked["id"]]})
     issue = single["error"]
@@ -278,12 +279,12 @@ def test_mandatory_or_unknown_findings_never_offer_apply_anyway(h, case):
             result.update(no_new_problems=False, new_or_worse_findings=findings)
             if case == "unknown":
                 result["comparison_complete"] = False
-                result["checks"]["baseline"]["status"] = "unknown_time_limit"
+                result["checks"]["baseline"].update(status="unknown_time_limit", solver_status="UNKNOWN")
             elif case == "mandatory_derived":
                 findings[0]["detail"]["derived_findings"] = [{"severity": "error", "detail": {"rule_severity": "mandatory"}}]
             else:
                 findings[0]["requirements"] = [{"kind": "duty", "definition": {}}]
-            job.result = result
+            replace_check_evidence(db, job, **result)
     single = transition(h, "approver", "policy.activate", policy, status=409,
                         payload={**REASON, "check_job_ids": [checked["id"]]})
     assert single["error"]["code"] == "RULE_CHECK_UNRESOLVED"

@@ -158,7 +158,7 @@ def _result(run):
 
 
 # These native entries have independent lines. They never translate a legacy entry or take over its identity.
-NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order'})
+NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order', 'absence_closure'})
 
 
 def _mixed_registry(legacy, native, rows, native_ids):

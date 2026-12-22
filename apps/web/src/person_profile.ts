@@ -224,6 +224,7 @@ function periodCards(ctx:Context,p:Row,period:Period,fair:PersonFairness|null,ro
       [top.g.name,`${aimText(top.g,top.r)}${tolerance(top.r)?' '+tolerance(top.r):''}`,span(ctx,top.g.starts_on,top.g.ends_on)].join(' · ')],true);
   const weekends=period.weekends[0]?.value??0;
   const cards=el('div',{class:'ov-stats pr-stats'},card('Duties',String(period.totals.duties),compare('duties',period.totals.duties)),
+    card('Session units',num(period.totals.session_units),compare('session_units',period.totals.session_units)),
     card('Hours',`${num(period.totals.hours)} h`,compare('hours',period.totals.hours)),card('Weekends',String(weekends),compare('weekends',weekends)),
     // Overtime they volunteered for in this period (approved offers); shown once there is some.
     period.totals.overtime_offered_hours?card('Overtime offered',`${num(period.totals.overtime_offered_hours)} h`,null):'',fairness||'');

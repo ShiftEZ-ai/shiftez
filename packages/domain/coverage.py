@@ -57,6 +57,27 @@ def coverage_rows(check):
     return result
 
 
+def session_supervision_counts(rows):
+    """Peak per-session supervision counts across coverage intervals of one session."""
+    supervisor_count = trainee_count = pairing_credit = 0
+    supervisors = []
+    for row in rows:
+        if row.get('status') in {'cancelled', 'closed'}:
+            continue
+        supervisor_count = max(supervisor_count, row.get('supervisor_count', 0))
+        trainee_count = max(trainee_count, row.get('trainee_count', 0))
+        row_credit = row.get('pairing_credit', 0)
+        if row.get('supervisors') and (not supervisors or row_credit >= pairing_credit):
+            supervisors = row['supervisors']
+        pairing_credit = max(pairing_credit, row_credit)
+    return {
+        'supervisor_count': supervisor_count,
+        'trainee_count': trainee_count,
+        'pairing_credit': pairing_credit,
+        **({'supervisors': supervisors} if supervisors else {}),
+    }
+
+
 def session_open_places(check, shift_id):
     """Open cover on a session, including a shared pool the session can contribute to."""
     from .validation import finding_observations

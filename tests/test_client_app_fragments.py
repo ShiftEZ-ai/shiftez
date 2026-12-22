@@ -105,6 +105,7 @@ def tab_alert_script(client_modules):
         "globalThis.document={cookie:'',hidden:false};"
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
+        f"const {{DUTY_REMINDER_EVENT_ID}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
         r"""
 const {freshInboxAlerts,beginInboxRise,takeInboxArrivals,failInboxRise}=n;
 let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0,unreadShown=0;
@@ -1483,6 +1484,7 @@ def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(cli
         "globalThis.document={cookie:'',hidden:false};"
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
+        f"const {{DUTY_REMINDER_EVENT_ID}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
         r"""
 const {freshInboxAlerts, setInboxBaseline, beginInboxRise, takeInboxArrivals, failInboxRise} = n;
 let inboxAlerts = freshInboxAlerts(), seenUnread = null, tabPushEnabled = false;

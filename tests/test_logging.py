@@ -4,7 +4,7 @@ import io
 import json
 import logging
 import pytest
-from apps.api.logging_setup import JsonFormatter
+from apps.api.logging_setup import CallbackSecretsFilter, JsonFormatter, configure_logging
 from packages.web_assets import bundle_directory
 
 
@@ -99,3 +99,11 @@ def test_client_disconnect_while_receiving_body_is_info_not_server_error(h):
     assert line["method"] == "POST" and line["error_code"] == "CLIENT_ABORTED" and "stack" not in line
     assert sent[0]["status"] == 499
     assert dict(sent[0]["headers"])[b"x-correlation-id"].decode() == line["correlation_id"]
+
+
+def test_configure_logging_keeps_httpx_clients_at_warning_with_callback_redaction():
+    configure_logging()
+    for name in ("httpx", "httpx2"):
+        logger = logging.getLogger(name)
+        assert logger.level == logging.WARNING
+        assert any(isinstance(item, CallbackSecretsFilter) for item in logger.filters)

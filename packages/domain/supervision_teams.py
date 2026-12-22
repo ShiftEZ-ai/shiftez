@@ -95,3 +95,59 @@ def own_and_paired(participants, person_id):
     supervisor = (mine or {}).get("supervisor_person_id")
     return [{key: value for key, value in p.items() if key != 'override_reason'} for p in participants
             if p["person_id"] in (person_id, supervisor) or p.get("supervisor_person_id") == person_id]
+
+
+def session_supervision_summary(participants, *, supervisors=None, trainees=None):
+    """Pure per-session supervision counts and per-supervisor named pairing breakdown.
+
+    When callers supply validated ``supervisors`` and ``trainees`` (e.g. from ``validation.evaluate``),
+    those authoritative sets are used directly. Otherwise, participants are classified from their
+    recorded ``participation`` and explicit ``supervisor_person_id`` links.
+    """
+    rows = [p for p in (participants or ()) if isinstance(p, dict) and p.get('person_id')]
+    if trainees is None:
+        trainee_rows = [
+            p for p in rows
+            if p.get('participation') == 'trainee'
+            or (p.get('supervisor_person_id') and p['supervisor_person_id'] != p['person_id'])
+        ]
+    else:
+        trainee_rows = [p for p in trainees if isinstance(p, dict) and p.get('person_id')]
+    trainee_ids = sorted({p['person_id'] for p in trainee_rows})
+    trainee_set = set(trainee_ids)
+    if supervisors is None:
+        paired_targets = {
+            p['supervisor_person_id'] for p in trainee_rows
+            if p.get('supervisor_person_id') and p['supervisor_person_id'] != p['person_id']
+        }
+        supervisor_ids = sorted({
+            p['person_id'] for p in rows
+            if p['person_id'] not in trainee_set
+            and (p.get('participation') == 'supervisor' or p['person_id'] in paired_targets)
+        })
+    else:
+        supervisor_ids = sorted({
+            (p['person_id'] if isinstance(p, dict) else p)
+            for p in supervisors
+            if (p['person_id'] if isinstance(p, dict) else p)
+        })
+    supervisor_set = set(supervisor_ids)
+    paired_by_supervisor = defaultdict(set)
+    for p in trainee_rows:
+        sup_id = p.get('supervisor_person_id')
+        if sup_id and sup_id != p['person_id'] and sup_id in supervisor_set:
+            paired_by_supervisor[sup_id].add(p['person_id'])
+    breakdown = [
+        {
+            'supervisor_person_id': sup_id,
+            'trainee_ids': sorted(paired_by_supervisor[sup_id]),
+            'pairing_credit': len(paired_by_supervisor[sup_id]),
+        }
+        for sup_id in supervisor_ids
+    ]
+    return {
+        'supervisor_count': len(supervisor_ids),
+        'trainee_count': len(trainee_ids),
+        'pairing_credit': sum(entry['pairing_credit'] for entry in breakdown),
+        'supervisors': breakdown,
+    }

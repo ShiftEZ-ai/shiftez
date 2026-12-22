@@ -3203,7 +3203,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 and (rule.get("include_overtime", True) or not p["overtime"])]
             if not focal:
                 if hours_by_person is not None and observed is None:
-                    hours_by_person[pid] = (focal, (), ())
+                    hours_by_person[pid] = (focal, (), (), ())
                 return
             targets = {s['id'] for s, _, _, _ in focal}
             if kind == 'forbidden_transition':
@@ -3236,9 +3236,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 selected, unknown_external = workload_selected(data, policy, pid, entries)
                 if hours_by_person is not None:
                     hour_windows = _max_hours_observations(data, rule, selected, focal, zone, workload_hours_cache)
-                    hours_by_person[pid] = focal, unknown_external, hour_windows
+                    hours_by_person[pid] = focal, unknown_external, hour_windows, selected
             else:
-                _, unknown_external, hour_windows = observed
+                _, unknown_external, hour_windows, selected = observed
             for r in unknown_external:
                 # External commitments represent known work, not leave/attendance.
                 # Their precise service/location/OT classification is not supplied.

@@ -3,12 +3,14 @@ page and data. What is saved is what the preview shows; choices last; staff get 
 its limit is said before Save, with a way on."""
 import csv
 import io
+from pathlib import Path
 import re
 
 import pytest
 from playwright.sync_api import expect
 
 from packages.contracts import schemas as s
+from packages.domain.reports import schedule_print
 
 from .test_browser import browser, live_server, navigate, planner_tool, sign_in  # noqa: F401
 from .test_browser_qa_planner import checked_rota, settled
@@ -188,5 +190,24 @@ def test_a_rota_download_past_its_limit_is_said_before_save_with_a_way_on(browse
         expect(preview.locator('.export-csv')).to_contain_text('Staff 01(test)')
         rows = list(csv.DictReader(io.StringIO(save(page, dialog, 'Save CSV', tmp_path).read_text(encoding='utf-8-sig'))))
         assert len(rows) == 2 and sum(int(r['Open places'] or 0) for r in rows) >= 1
+    finally:
+        context.close()
+
+
+def test_the_published_sheets_way_back_is_a_full_touch_target_on_a_phone(browser):
+    """The server's own print page: its one link is at least 44 px each way (WCAG 2.2 SC 2.5.5), and never printed."""
+    snapshot = {'workspace': {'name': 'Sample rota', 'starts_on': '2026-10-05', 'ends_on': '2026-10-12'}, 'shifts': [], 'timezone': 'UTC',
+                'week_start': 0, 'people': {}, 'locations': {}, 'services': {}}
+    css = (Path(__file__).resolve().parents[1] / 'apps/web/public/assets/print.css').read_text(encoding='utf-8')
+    context = browser.new_context(viewport={'width': 390, 'height': 800})
+    try:
+        page = context.new_page()
+        page.set_content(schedule_print(snapshot, 1, True, stylesheet_url='about:blank'))
+        page.add_style_tag(content=css)
+        back = page.get_by_role('link', name='Back to schedule', exact=True)
+        box = back.bounding_box()
+        assert box['height'] >= 44 and box['width'] >= 44
+        page.emulate_media(media='print')
+        expect(back).to_be_hidden()
     finally:
         context.close()

@@ -59,7 +59,7 @@ def item_names(source):
         else:
             for child in ast.walk(node):
                 bound = ([alias.asname or alias.name for alias in child.names
-                          if (getattr(child, "module", None), alias.name) not in NOT_COLLECTED]
+                          if getattr(child, "level", 0) or (getattr(child, "module", None), alias.name) not in NOT_COLLECTED]
                          if isinstance(child, (ast.Import, ast.ImportFrom)) else
                          [child.id] if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store) else
                          [child.name] if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else [])
@@ -172,9 +172,11 @@ def shard_bucket(units, count, spare=0, capacity=math.inf):
     keys = sorted(groups)
     shares = allocate([max(load(key), 0.001) for key in keys], count)
     for _ in range(min(spare, MATRIX_LIMIT - sum(shares))):
-        index = max(range(len(keys)), key=lambda i: (load(keys[i]) / shares[i], -i))
-        if load(keys[index]) / shares[index] <= capacity:
+        # A group with a shard for each of its units cannot use another.
+        over = [i for i, key in enumerate(keys) if shares[i] < len(groups[key]) and load(key) / shares[i] > capacity]
+        if not over:
             break
+        index = max(over, key=lambda i: (load(keys[i]) / shares[i], -i))
         shares[index] += 1
     shards = []
     for key, share in zip(keys, shares):

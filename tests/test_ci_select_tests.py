@@ -131,6 +131,40 @@ def test_closest_tests_come_first_and_unrelated_ones_never(small):
     assert select(changed, small, known, budget=3) == {**guards, "tests/test_direct.py": "full"}
 
 
+def test_required_tests_never_starve_the_changed_codes_own_and_closest_tests(small):
+    small.tests += ["tests/test_service.py", "tests/test_large.py", "tests/test_small.py"]
+    small.text.update({"tests/test_service.py": "", "tests/test_large.py": "import apps.api.service",
+                       "tests/test_small.py": "import apps.api.service"})
+    small.importers["apps/api/service.py"] |= {"tests/test_large.py", "tests/test_small.py"}
+    known = history(files=small.tests)
+    for path, seconds in {"tests/test_guard.py": 500, "tests/test_service.py": 90, "tests/test_large.py": 30}.items():
+        known["files"][path]["seconds"] = seconds
+    chosen = select(["apps/api/service.py"], small, known, budget=400)
+    # The test named after the file runs whatever it costs. It leaves 10s of the closest tests' 100s, and a test that is
+    # further away gets nothing.
+    assert {path for path, depth in chosen.items() if depth == "full"} == {
+        "tests/test_guard.py", "tests/test_heavy.py", "tests/test_service.py", "tests/test_direct.py", "tests/test_small.py"}
+
+
+@pytest.mark.parametrize("changed", [
+    ["packages/contracts/schemas.py"], ["packages/domain/conditions.py"],
+    ["packages/contracts/tenancy.py", "packages/domain/cp_sat.py", "migrations/env.py", "tests/conftest.py"]])
+def test_the_real_plan_keeps_direct_tests_beside_heavy_guards(repository, seed, tmp_path, changed):
+    plan = tmp_path / "plan.json"
+    subprocess.run([sys.executable, "-m", "scripts.ci_select_tests", "--history", str(tmp_path / "none"), "--plan", str(plan),
+                    "--changed", *changed], cwd=ROOT, check=True, capture_output=True,
+                   env={**os.environ, "CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", "GITHUB_OUTPUT": ""})
+    shards = [shard for bucket in ("tests", "browser") for shard in json.loads(plan.read_text(encoding="utf-8"))[bucket]]
+    planned = {argument.partition("::")[0] for shard in shards for argument in shard["full"]}
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    # Packing leaves room for start-up. Selection does not, or the guards would push these tests out.
+    assert planned == {path for path, depth in select(changed, repository, seed, 16 * 60 * cores).items() if depth == "full"}
+    near = {path for path, distance in repository.distances([path for path in changed if path != "tests/conftest.py"]).items()
+            if distance == 1 and path in repository.tests}
+    assert len(planned & near - HEAVY - ALWAYS) >= 20
+    assert len(shards) <= 16
+
+
 def test_recorded_use_selects_callers_that_no_import_shows(small):
     known = history({"apps/api/service.py": ["tests/test_client.py"], "apps/api/app.py": ["tests/test_client.py"]}, files=small.tests)
     assert select(["apps/api/service.py"], small, known, budget=10)["tests/test_client.py"] == "full"
@@ -301,6 +335,9 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
         steps = {step.get("name") or step["uses"].partition("@")[0]: step for step in jobs[job]["steps"]}
         assert steps["Build web assets for tests"]["if"] == steps["actions/setup-node"]["if"] == "matrix.needs_web"
     assert not any(step.get("if") for step in jobs["static"]["steps"])
+    assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
+        "${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60')"
+        " || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}")
     assert jobs["plan"]["permissions"] == {"contents": "read", "actions": "read"}
     step, = [step for step in jobs["plan"]["steps"] if step.get("id") == "plan"]
     # A pull request's own code runs in this step, so it gets no token.
@@ -309,6 +346,34 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
     assert step["env"]["CI_PR_BUFFER"] == "${{ vars.CI_PR_BUFFER }}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
         "ci.yml", "dependency-review.yml", "release.yml"]
+
+
+@pytest.mark.parametrize("cached,installs,expected", [
+    (False, True, ["sudo apt-get clean", "python -m playwright install --with-deps chromium"]),
+    (True, True, ["sudo dpkg -i", "python -m playwright install chromium"]),
+    (True, False, ["sudo dpkg -i", "sudo apt-get update", "sudo apt-get install -f -y", "sudo apt-get clean",
+                   "python -m playwright install --with-deps chromium"]),
+])
+def test_chromium_packages_that_do_not_install_are_repaired_and_downloaded(tmp_path, cached, installs, expected):
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["browser"]["steps"]
+    step, = [step for step in steps if step.get("name") == "Install Chromium"]
+    cache, = [step for step in steps if "playwright-debs" in str(step.get("with"))]
+    assert "${{ runner.arch }}" in cache["with"]["key"] and "steps.playwright.outputs.image" in cache["with"]["key"]
+    package = tmp_path / ".cache/playwright-debs/synthetic.deb"
+    if cached:
+        package.parent.mkdir(parents=True)
+        package.write_text("", encoding="utf-8")
+    log, commands = tmp_path / "log", tmp_path / "bin"
+    commands.mkdir()
+    for name in ("sudo", "python"):
+        fails = "" if installs else 'case "$*" in "dpkg -i"*) exit 1;; esac\n'
+        (commands / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n{fails}', encoding="utf-8")
+        (commands / name).chmod(0o755)
+    subprocess.run(["bash", "-e", "-c", step["run"]], check=True, capture_output=True,
+                   env={"HOME": str(tmp_path), "PATH": f"{commands}:{os.environ['PATH']}"})
+    ran = log.read_text(encoding="utf-8").splitlines()
+    assert len(ran) == len(expected) and all(map(str.startswith, ran, expected))
+    assert package.exists() == (cached and installs)
 
 
 def git(root, *arguments):

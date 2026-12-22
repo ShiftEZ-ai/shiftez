@@ -37,6 +37,7 @@ WEB_REQUIRED = re.compile(r"client_modules|compiled_client|web_assets|build_web|
 WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
 FULL_RUNS = ("push", "schedule", "workflow_dispatch")
 MIN_FULL_WORKERS = 60  # With fewer, a full run's shards could reach their 30-minute job limit.
+DIRECT_SHARE = 0.25  # Of the budget: what the closest tests may still use when the required ones have used it up.
 API_SECONDS = 15  # For all requests together: a page of 100 jobs can take 4. Planning goes on without the answer.
 # Until main has recorded which tests use which files, changes in these areas also run these tests' unit layer.
 COLD_AREAS = {
@@ -219,8 +220,13 @@ def select(changed, repository, history, budget):
         callers = [test for test in tests if is_browser(test)]
         if source.startswith("apps/web/") and len(callers) <= browser_tests / 10:
             rank.update((test, (1, 0, 0, breadth[test], cost(test), test)) for test in callers)
+    # Required tests alone can fill the workers. The changed code's own tests run even then, and so do its closest ones
+    # up to their share.
+    direct_budget = max(budget, spent + DIRECT_SHARE * budget)
     for test in sorted(rank, key=rank.get):
-        if chosen.get(test) != "full" and spent + cost(test) <= budget:
+        tier, unnamed, *_ = rank[test]
+        own = tier == 0 and not unnamed
+        if chosen.get(test) != "full" and (own or spent + cost(test) <= (budget if tier else direct_budget)):
             chosen[test] = "full"
             spent += cost(test)
 
@@ -321,8 +327,9 @@ def main():
     cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 4
     if workers < 1 or target <= 0:
         raise SystemExit("CI_MAX_WORKERS and CI_TARGET_SHARD_SECONDS must be positive")
-    # The target covers the whole pytest step, so only what is left after it has started is planned as test time.
-    target = max(target - STARTUP_SECONDS, target / 4)
+    # The target covers the whole pytest step, so shards are packed with what is left of it after start-up. The choice
+    # of tests keeps the whole target: start-up must not cost a pull request any coverage.
+    packed = max(target - STARTUP_SECONDS, target / 4)
     changed = options.changed
     if changed is None and os.environ.get("EVENT_NAME") == "pull_request":
         base = prepare_base(os.environ["BASE_REF"])
@@ -335,7 +342,7 @@ def main():
     else:
         repository = Repository(removed=[path for path in changed if path.endswith(".py")])
         selection = select(changed, repository, history, budget=workers * target * cores)
-    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=target, cores=cores)
+    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores)
     if changed is not None:
         plan["changed"] = changed
     options.plan.write_text(json.dumps(plan), encoding="utf-8")

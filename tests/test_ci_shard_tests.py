@@ -11,7 +11,7 @@ import pytest
 from scripts import ci_test_history
 from scripts.ci_shard_tests import (
     MATRIX_LIMIT, NO_TESTS_COLLECTED, STARTUP_SECONDS, allocate, commands, is_browser, item_names, matrix, pack,
-    plan_shards, run_order, run_shard, split_file,
+    plan_shards, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,7 +102,8 @@ def test_a_file_only_pytest_can_read_is_never_split(source):
 def test_a_file_that_imports_the_test_client_is_still_split(module):
     source = f"from {module} import TestClient\ndef test_a(): pass\ndef test_b(): pass\n"
     assert item_names(source) == ["test_a", "test_b"]
-    assert item_names(source.replace(module, "tests.other")) is None
+    for other in ("tests.other", f".{module}", f"..{module}"):
+        assert item_names(source.replace(module, other)) is None
     assert getattr(pytest.importorskip(module), "TestClient").__test__ is False
 
 
@@ -145,6 +146,15 @@ def test_a_group_over_the_target_takes_unused_workers():
     assert Counter(shard["web"] for shard in result) == {True: 3, False: 2}
     limited = plan(dict.fromkeys(files, "full"), files, needs=needs.get, target=15, max_workers=3)["tests"]
     assert len(limited) == 3
+
+
+def test_a_group_that_cannot_be_divided_leaves_unused_workers_to_others():
+    needs = {"tests/test_one.py": (False, True), **{f"tests/test_{number}.py": (False, False) for number in range(4)}}
+    files = {path: {"seconds": 100 if path == "tests/test_one.py" else 10} for path in needs}
+    units = [{"args": [path], "seconds": record["seconds"], "longest": 1, "depth": "full", "postgres": False,
+              "web": needs[path][1]} for path, record in files.items()]
+    shards = shard_bucket(units, 2, spare=3, capacity=12)
+    assert sorted(shard["full"] for shard in shards) == sorted([path] for path in needs)
 
 
 def test_workers_are_shared_by_total_time_within_the_matrix_limit():

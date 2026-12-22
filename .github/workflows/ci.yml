@@ -22,7 +22,7 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
   CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
-  CI_TARGET_SHARD_SECONDS: ${{ vars.CI_TARGET_SHARD_SECONDS || (github.event_name == 'pull_request' && '60' || '90') }}
+  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
 
 jobs:
   static:
@@ -215,7 +215,7 @@ jobs:
         if: github.job == 'browser'
         run: |
           echo "version=$(sed -nE 's/^playwright==([0-9.]+).*/\1/p' requirements/test.lock)" >> "$GITHUB_OUTPUT"
-          echo "image=$ImageVersion" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.job == 'browser'
@@ -223,7 +223,7 @@ jobs:
           path: |
             ~/.cache/ms-playwright
             ~/.cache/playwright-debs
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
 
       # The Ubuntu mirror sometimes stalls for minutes, so the system packages Chromium needs are cached for this exact
       # runner image. Anything unexpected falls back to downloading them.
@@ -231,15 +231,20 @@ jobs:
         if: github.job == 'browser'
         run: |
           debs="$HOME/.cache/playwright-debs"
-          if compgen -G "$debs/*.deb" > /dev/null && sudo dpkg -i --refuse-downgrade --skip-same-version "$debs"/*.deb; then
-            python -m playwright install chromium
-          else
-            sudo apt-get clean
-            sudo dpkg --configure -a || true
-            python -m playwright install --with-deps chromium
-            mkdir -p "$debs"
-            cp /var/cache/apt/archives/*.deb "$debs/" || true
+          if compgen -G "$debs/*.deb" > /dev/null; then
+            if sudo dpkg -i --refuse-downgrade --skip-same-version "$debs"/*.deb; then
+              python -m playwright install chromium
+              exit 0
+            fi
+            echo "::warning::The cached Chromium packages did not install, so they are downloaded again"
+            rm -rf "$debs"
+            # Finish or remove half-installed packages, which would block every later apt-get install.
+            sudo apt-get update && sudo apt-get install -f -y
           fi
+          sudo apt-get clean
+          python -m playwright install --with-deps chromium
+          mkdir -p "$debs"
+          cp /var/cache/apt/archives/*.deb "$debs/" || true
 
       - name: Make the base branch available to the golden coverage ratchet
         env:

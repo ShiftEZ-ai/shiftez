@@ -16,6 +16,7 @@ from packages.domain.cp_sat import generate
 from packages.domain.duty_relative_dates import date_effect, notices
 from packages.domain.validation import evaluate, finding_observations
 from scripts.manage import check_rule_dates
+from tests.rota_strategies import profile
 from tests.scheduler_departments import apply
 from tests.test_rule_catalogue_api import approve, line
 
@@ -162,6 +163,7 @@ def without_relative(tree):
     return {**tree, 'conditions': rows} if rows else None
 
 
+@profile(200)
 @given(trees)
 def test_the_stated_effect_is_what_the_real_evaluator_does(tree):
     data = {'organisation': {'timezone': 'Europe/London', 'week_start': 0}}

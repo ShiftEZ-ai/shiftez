@@ -54,8 +54,6 @@ from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
-from .tracing import bind_trace, current_trace, reset_trace, start_span
-from . import metrics
 from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, without_round_evidence
 from . import agent_transport
 from .services import agent_oauth
@@ -205,7 +203,6 @@ def legacy_web_client(request, route):
 
 def create_app(settings: Settings | None = None, engine=None):
     settings = settings or Settings.from_env()
-    configure_logging(service="api")
     settings.check(require_proxy=True)
     engine = engine or make_engine(settings.database_url, settings=settings)
     schema_revision = supported_revision()
@@ -329,9 +326,6 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.middleware("http")
     async def guard(request: Request, call_next):
         correlation = secrets.token_hex(12)
-        trace = start_span(request.headers.get("traceparent"), correlation_id=correlation)
-        trace_token = bind_trace(trace)
-        request.state.traceparent = trace["traceparent"]
         request.state.correlation_id = correlation
         refresh_correlation = request.headers.get("x-refresh-correlation-id", "")[:128]
         if refresh_correlation and not re.fullmatch(r"[A-Za-z0-9._:-]+", refresh_correlation):
@@ -347,102 +341,98 @@ def create_app(settings: Settings | None = None, engine=None):
         kinds_token = notification_service.NOTICE_KINDS.set(notification_service.notice_kinds(
             request.headers.get(s.NOTICE_KINDS_HEADER) or (request.query_params.get(s.NOTICE_KINDS_HEADER)
                                                            if request.url.path == '/api/events' else None)))
-        try:
-            started = time.monotonic()
-            limiter = current_default_thread_limiter()
-            # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
-            path = next((route.path for route in app.routes if route.matches(request.scope)[0] == Match.FULL), "unmatched")
-            safe_method = request.method in {"GET", "HEAD", "OPTIONS"}
-            log.info("http_request_started", extra={"method": request.method, "path": path, "trace_id": trace["trace_id"], "correlation_id": correlation,
-                     **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
-                     "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
-            client_aborted = False
-            foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
-            # Read-only previews must not write session activity or renew cookies.
-            foreground = foreground and path not in {
-                '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
-            monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
-            origin = request.headers.get("origin")
-            if bearer_endpoint:
-                rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
-            else:
-                rejects_origin = not safe_method and not monitor_webhook and origin != settings.public_origin
-            if bearer_endpoint and not app.state.settings.agent_access_enabled:
-                response = Response(status_code=404)
-            elif rejects_origin:
-                request.state.error_code = "ORIGIN_REJECTED"
-                # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
-                response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
-                                                   "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
-            else:
-                try:
-                    if foreground and db_work.has_session_cookie:
-                        db_work.activity_at = auth_clock.now()
-                    response = await call_next(request)
-                except ClientDisconnect:
-                    client_aborted = True
-                    request.state.error_code = "CLIENT_ABORTED"
-                    response = Response(status_code=499)
-                except Exception:
-                    log.exception("unhandled_error", extra={"correlation_id": correlation, "trace_id": trace["trace_id"], "method": request.method, "path": path})
-                    response = JSONResponse({"error": {"code": "INTERNAL_ERROR", "message": INTERNAL_ERROR_MESSAGE},
-                                             "correlation_id": correlation}, status_code=500)
-            if request.method == "POST" and request.url.path == "/auth/login" and not getattr(request.state, "password_login_audited", False):
-                # Rejected origins and malformed bodies have no trusted username; never parse their credentials for audit.
-                try:
-                    await run_in_threadpool(liveness_write, engine, lambda db: login_event(
-                        db, [login_digest("account:", settings),
-                             login_digest("peer:" + (request.client.host if request.client else "unknown"), settings)],
-                        getattr(request.state, "error_code", "LOGIN_REJECTED"), correlation,
-                        window=settings.password_login_window_seconds),
-                        context={"route": "auth.login", "phase": "fallback_audit"})
-                except (SQLAlchemyError, DatabaseWriteTimeout):
-                    log.error("login_audit_unavailable", extra={"correlation_id": correlation})
-            # Only sign-in/refresh writes auth cookies: an older API response must never overwrite a rotated token.
-            # Static app files (public code and styles, no data) may be kept but are revalidated on every load, so a
-            # reload costs 304s instead of the whole bundle and a new release is still picked up at once.
-            static = request.url.path.startswith("/assets/") and response.status_code < 400
-            route = request.scope.get("route")
-            cache_control = response.headers.get("Cache-Control", "no-cache" if static else "no-store")
-            # Server time (application and database) only on replies to a signed-in session, so a slow call can be split from
-            # its network path. Never on identity routes or any unauthenticated reply: separate timings there would sharpen
-            # account probing (OWASP information exposure).
-            if (getattr(request.state, "session_authenticated", False) and request.url.path.startswith("/api/")
-                    and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
-                response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
-                response.headers["X-Server-Time"] = m.now().isoformat()
-            response.headers.update({"X-Correlation-ID": correlation, "traceparent": trace["traceparent"], "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
-                                     "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
-                                     "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
-                                     "X-Permitted-Cross-Domain-Policies": "none",
-                                     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-                                     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"})
-            if secure:
-                response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
-            status = response.status_code
-            # Ids and codes only: no query strings, headers, cookies or bodies.
-            response_body = getattr(response, "body", None)
-            response_bytes = len(response_body) if isinstance(response_body, (bytes, bytearray)) else None
-            fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status, "trace_id": trace["trace_id"],
-                      "duration_ms": round((time.monotonic() - started) * 1000, 2), "correlation_id": correlation,
-                      "response_bytes": response_bytes if response_bytes is not None else int(response.headers.get("content-length", 0) or 0),
-                      "db_time_ms": round(db_work.ms, 2)}
-            metrics.record_http(request.method, fields["route"], status, fields["duration_ms"] / 1000, db_work.ms / 1000)
-            if refresh_correlation:
-                fields["refresh_correlation_id"] = refresh_correlation
-            fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
-            level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
-            log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
-            if reason := legacy_web_client(request, path):
-                log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
-            if after_response.tasks:
-                # call_next's response runs this list serially after forwarding the final body.
-                response.background = after_response
-            return response
-        finally:
-            request_database.reset(db_token)
-            notification_service.NOTICE_KINDS.reset(kinds_token)
-            reset_trace(trace_token)
+        started = time.monotonic()
+        limiter = current_default_thread_limiter()
+        # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
+        path = next((route.path for route in app.routes if route.matches(request.scope)[0] == Match.FULL), "unmatched")
+        safe_method = request.method in {"GET", "HEAD", "OPTIONS"}
+        log.info("http_request_started", extra={"method": request.method, "path": path, "correlation_id": correlation,
+                 **({"refresh_correlation_id": refresh_correlation} if refresh_correlation else {}),
+                 "threadpool_borrowed": limiter.borrowed_tokens, "threadpool_total": limiter.total_tokens})
+        client_aborted = False
+        foreground = path.startswith("/api/") and path not in {"/api/events", "/api/pulse"}
+        # Read-only previews must not write session activity or renew cookies.
+        foreground = foreground and path not in {
+            '/api/series/preview', '/api/series/{series_id}/preview', '/api/planner/continuation-preview'}
+        monitor_webhook = request.method == "POST" and request.url.path.rstrip("/") == "/api/system/monitor-events"
+        origin = request.headers.get("origin")
+        if bearer_endpoint:
+            rejects_origin = len(request.headers.getlist("origin")) > 1 or origin not in {None, settings.public_origin}
+        else:
+            rejects_origin = not safe_method and not monitor_webhook and origin != settings.public_origin
+        if bearer_endpoint and not app.state.settings.agent_access_enabled:
+            response = Response(status_code=404)
+        elif rejects_origin:
+            request.state.error_code = "ORIGIN_REJECTED"
+            # D15/F-D1: the configured address goes with the refusal, so the sign-in page can send the person there.
+            response = JSONResponse({"error": {"code": "ORIGIN_REJECTED", "message": "A same-origin request is required",
+                                               "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
+        else:
+            try:
+                if foreground and db_work.has_session_cookie:
+                    db_work.activity_at = auth_clock.now()
+                response = await call_next(request)
+            except ClientDisconnect:
+                client_aborted = True
+                request.state.error_code = "CLIENT_ABORTED"
+                response = Response(status_code=499)
+            except Exception:
+                log.exception("unhandled_error", extra={"correlation_id": correlation, "method": request.method, "path": path})
+                response = JSONResponse({"error": {"code": "INTERNAL_ERROR", "message": INTERNAL_ERROR_MESSAGE},
+                                         "correlation_id": correlation}, status_code=500)
+        if request.method == "POST" and request.url.path == "/auth/login" and not getattr(request.state, "password_login_audited", False):
+            # Rejected origins and malformed bodies have no trusted username; never parse their credentials for audit.
+            try:
+                await run_in_threadpool(liveness_write, engine, lambda db: login_event(
+                    db, [login_digest("account:", settings),
+                         login_digest("peer:" + (request.client.host if request.client else "unknown"), settings)],
+                    getattr(request.state, "error_code", "LOGIN_REJECTED"), correlation,
+                    window=settings.password_login_window_seconds),
+                    context={"route": "auth.login", "phase": "fallback_audit"})
+            except (SQLAlchemyError, DatabaseWriteTimeout):
+                log.error("login_audit_unavailable", extra={"correlation_id": correlation})
+        # Only sign-in/refresh writes auth cookies: an older API response must never overwrite a rotated token.
+        # Static app files (public code and styles, no data) may be kept but are revalidated on every load, so a
+        # reload costs 304s instead of the whole bundle and a new release is still picked up at once.
+        static = request.url.path.startswith("/assets/") and response.status_code < 400
+        route = request.scope.get("route")
+        cache_control = response.headers.get("Cache-Control", "no-cache" if static else "no-store")
+        # Server time (application and database) only on replies to a signed-in session, so a slow call can be split from
+        # its network path. Never on identity routes or any unauthenticated reply: separate timings there would sharpen
+        # account probing (OWASP information exposure).
+        if (getattr(request.state, "session_authenticated", False) and request.url.path.startswith("/api/")
+                and not request.url.path.startswith(("/api/account-links/", "/api/account/password"))):
+            response.headers["Server-Timing"] = f"app;dur={(time.monotonic() - started) * 1000:.1f}, db;dur={db_work.ms:.1f}"
+            response.headers["X-Server-Time"] = m.now().isoformat()
+        response.headers.update({"X-Correlation-ID": correlation, "Cache-Control": cache_control, "X-Content-Type-Options": "nosniff",
+                                 "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+                                 "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
+                                 "X-Permitted-Cross-Domain-Policies": "none",
+                                 "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+                                 "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'self'"})
+        if secure:
+            response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+        status = response.status_code
+        # Ids and codes only: no query strings, headers, cookies or bodies.
+        response_body = getattr(response, "body", None)
+        response_bytes = len(response_body) if isinstance(response_body, (bytes, bytearray)) else None
+        fields = {"method": request.method, "route": route.path if route else "unmatched", "status": status,
+                  "duration_ms": round((time.monotonic() - started) * 1000, 2), "correlation_id": correlation,
+                  "response_bytes": response_bytes if response_bytes is not None else int(response.headers.get("content-length", 0) or 0),
+                  "db_time_ms": round(db_work.ms, 2)}
+        if refresh_correlation:
+            fields["refresh_correlation_id"] = refresh_correlation
+        fields.update({k: v for k in ("error_code", "identity_id", "department_id") if (v := getattr(request.state, k, None))})
+        level = logging.INFO if client_aborted else logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
+        log.log(level, "client_aborted" if client_aborted else "http_request", extra=fields)
+        if reason := legacy_web_client(request, path):
+            log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
+        request_database.reset(db_token)
+        notification_service.NOTICE_KINDS.reset(kinds_token)
+        if after_response.tasks:
+            # call_next's response runs this list serially after forwarding the final body.
+            response.background = after_response
+        return response
 
     @app.exception_handler(Problem)
     async def problem_handler(request, exc):
@@ -4973,93 +4963,6 @@ def create_app(settings: Settings | None = None, engine=None):
             return service_operations.observe(db, actor, engine.dialect.name, settings.environment, offset, state, kind, q,
                                               collection_filter=collection_filter)
 
-    @app.get("/api/system/metrics")
-    def system_metrics(request: Request):
-        with transaction(engine) as db:
-            actor = actor_for(request, db)
-            require_permission(actor, "system.operations")
-            is_operator = actor.permits("operator")
-            now = m.now()
-            metrics.operational_fault_metrics(operational_faults(engine))
-            job_status = service_operations.reported_job_status(db, now)
-            extra_gauges = [
-                {"name": "shiftez_worker_jobs", "labels": {"status": status},
-                 "value": db.scalar(select(func.count()).select_from(m.Job).where(
-                     m.Job.department_id == actor.department_id, job_status == status)) or 0}
-                for status in ("queued", "running", "failed", "succeeded")
-            ]
-            # Derive multi-container worker & solver job totals from DB rows for this department.
-            for kind, status, count in db.execute(
-                select(m.Job.kind, job_status, func.count())
-                .where(m.Job.department_id == actor.department_id)
-                .group_by(m.Job.kind, job_status)
-            ).all():
-                extra_gauges.append({
-                    "name": "shiftez_worker_jobs_by_kind_status",
-                    "labels": {"kind": str(kind), "status": str(status)},
-                    "value": int(count),
-                })
-            solver_status_col = m.Job.result_summary["solver_status"].as_string()
-            for solver_status, count in db.execute(
-                select(solver_status_col, func.count())
-                .where(m.Job.department_id == actor.department_id, m.Job.kind == "generation",
-                       solver_status_col.is_not(None))
-                .group_by(solver_status_col)
-            ).all():
-                if solver_status in {"OPTIMAL", "FEASIBLE", "INFEASIBLE", "UNKNOWN"}:
-                    extra_gauges.append({
-                        "name": "shiftez_solver_runs_by_status",
-                        "labels": {"status": str(solver_status)},
-                        "value": int(count),
-                    })
-            extra_gauges.append({
-                "name": "shiftez_worker_jobs", "labels": {"status": "expired_lease"},
-                "value": db.scalar(select(func.count()).select_from(m.Job).where(
-                    m.Job.department_id == actor.department_id, m.Job.status == "running",
-                    service_operations.expired_lease(now))) or 0,
-            })
-            extra_gauges.append({
-                "name": "shiftez_outbox_due", "labels": {},
-                "value": db.scalar(select(func.count()).select_from(m.Outbox).where(
-                    m.Outbox.department_id == actor.department_id, m.Outbox.state.in_(("queued", "retry")),
-                    m.Outbox.next_attempt_at <= now)) or 0,
-            })
-            worker_summary = service_operations.worker_state(db, now)
-            extra_gauges.append({
-                "name": "shiftez_workers_live", "labels": {},
-                "value": worker_summary.get("workers_running", 0),
-            })
-            cutoff = service_operations.worker_heartbeat_cutoff(db, now)
-            worker_releases = [
-                {"worker_id": row.worker_id, "release": service_operations._label(row.release),
-                 "last_seen_at": json_value(row.last_seen_at)}
-                for row in db.execute(
-                    select(m.WorkerHeartbeat.worker_id, m.WorkerHeartbeat.release, m.WorkerHeartbeat.last_seen_at)
-                    .where(m.WorkerHeartbeat.last_seen_at >= cutoff)
-                    .order_by(m.WorkerHeartbeat.last_seen_at.desc(), m.WorkerHeartbeat.worker_id.asc())
-                ).all()
-            ]
-            build_info = service_operations._build_info()
-        # Only platform operators see process-wide cross-org RED counters/histograms; department auditors see
-        # strictly department-scoped gauges + build/worker health.
-        if request.query_params.get("format") == "prometheus" or "text/plain" in request.headers.get("accept", ""):
-            return Response(metrics.prometheus(extra_gauges=extra_gauges, include_global=is_operator),
-                            media_type="text/plain; version=0.0.4")
-        return {**metrics.snapshot_json(extra_gauges=extra_gauges, include_global=is_operator), "build": build_info,
-                "worker": {**worker_summary, "active_releases": worker_releases}}
-
-    @app.get("/metrics")
-    def prometheus_metrics(request: Request):
-        token = settings.rota_metrics_token
-        if not token:
-            return Response(status_code=404)
-        supplied = request.headers.get("authorization", "")
-        if not supplied.startswith("Bearer ") or not secrets.compare_digest(
-                supplied[7:].encode("utf-8"), token.encode("utf-8")):
-            return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
-        metrics.operational_fault_metrics(operational_faults(engine))
-        return Response(metrics.prometheus(), media_type="text/plain; version=0.0.4")
-
     @app.get("/api/system/monitor-integration", response_model=s.MonitorIntegrationStatus)
     def monitor_integration(request: Request):
         with transaction(engine) as db:
@@ -5373,7 +5276,7 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database.write_intent = True
         require(command.kind not in {'score_import.upload', 'score_import.add_files', 'score_check.upload'},
                 'UPLOAD_MULTIPART', 'Upload files through the multipart import endpoints')
-        fields = {"correlation_id": request.state.correlation_id, "trace_id": current_trace().get("trace_id"), "command_kind": logged_command_kind(command.kind)}
+        fields = {"correlation_id": request.state.correlation_id, "command_kind": logged_command_kind(command.kind)}
         queued = time.monotonic()
         log.info("command_dispatch_queued", extra=fields)
 
@@ -5390,12 +5293,7 @@ def create_app(settings: Settings | None = None, engine=None):
                              deadline=deadline)
             return project_reply_seats(request, result)
 
-        try:
-            result = await run_in_threadpool(handle)
-            metrics.record_command(logged_command_kind(command.kind), "succeeded")
-        except Exception:
-            metrics.record_command(logged_command_kind(command.kind), "failed")
-            raise
+        result = await run_in_threadpool(handle)
         request.state.session_authenticated = True
         # Validation receipts can contain a department-sized findings list.
         # Render that JSON off the event loop as well as computing the command.
@@ -5700,5 +5598,5 @@ if __name__ == "__main__":
     contract_app = create_app(Settings(environment="test", database_url="sqlite:///:memory:"))
     print(json.dumps([tool.declaration() for tool in tool_routes(contract_app.routes).values()]))
 else:
-    configure_logging(service="api")
+    configure_logging()
     app = create_app()

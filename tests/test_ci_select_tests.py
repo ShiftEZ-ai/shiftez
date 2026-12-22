@@ -277,8 +277,8 @@ def test_a_change_whose_guards_use_the_whole_budget_still_runs_related_tests(pag
     known["files"]["tests/test_heavy.py"]["seconds"] = 1000
     chosen = select(["apps/api/service.py"], repository, known, budget=16, edited="part-7")
     assert {"tests/test_direct.py", "tests/test_browser_7.py"} <= chosen.keys()
-    assert sum(known["files"][path]["seconds"] for path in chosen) <= 1001 + 16 * (
-        ci_select_tests.BROWSER_SHARE + ci_select_tests.DIRECT_SHARE)
+    # Every test but the heavy guard costs one second, so beside the two guards only the two shares are left to fill.
+    assert len(chosen) <= 2 + 16 * (ci_select_tests.BROWSER_SHARE + ci_select_tests.DIRECT_SHARE)
 
 
 def test_a_checkout_without_invariant_tests_is_refused(tmp_path):

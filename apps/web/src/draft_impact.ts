@@ -5,6 +5,7 @@ import {abortSlot,get,latestSignal,request,command,ownErrors,rotaMeta,ApiError,s
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {supervisorReads,MatchesSeat} from './supervisor_options.js';
+import type {OptimisticShiftHandle} from './optimistic_grid.js';
 import type {Row} from './types.js';
 import {findingNumbers,mandatoryFindingsRemain} from './findings.js';
 import {missingSetup} from './setup_guide.js';
@@ -137,7 +138,7 @@ let previewSlotSequence=0;
 /** `focus`: the sessions this change touches, whose checks lead a refusal (H-03). `without`: the form takes these people
  *  out and saves (the session editor, after PERSON_UNAVAILABLE). */
 export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live=false,focus:()=>string[]=()=>[],without?:(people:string[])=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
-  supervisorProblem?:(seats:MatchesSeat)=>string|undefined){
+  supervisorProblem?:(seats:MatchesSeat)=>string|undefined,optimistic?:(value:Command)=>OptimisticShiftHandle|null|undefined){
   refreshAfterDraftSave(form,ctx);
   const previewSlot=`planner-preview:${++previewSlotSequence}`;
   const reconcileSlot=`${previewSlot}:reconcile`;
@@ -454,34 +455,44 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const saveFingerprint=sameRetry?sameRetry.fingerprint:(seen?fingerprint:undefined);
       if(!sameRetry)recovery=undefined;
       retryAttempt={body:now,fingerprint:saveFingerprint};
-      const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged).catch(async error=>{
-        if(error instanceof ApiError&&error.status>0&&error.status<500){retryAttempt=null;recovery=undefined;}
-        if(error instanceof UnconfirmedSave){
-          if(session&&submitted===edits){
-            // “Not saved yet” is no longer known. Keep the original fingerprint only for a same-key retry.
-            recovery=error;captured='';fingerprint='';capturedPreview=null;output.replaceChildren();showProblem();
+      const optimisticEdit=optimistic?.(value)??null;
+      let reply:Row;
+      try{
+        reply=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged).catch(async error=>{
+          if(error instanceof ApiError&&error.status>0&&error.status<500){retryAttempt=null;recovery=undefined;}
+          if(error instanceof UnconfirmedSave){
+            if(session&&submitted===edits){
+              // “Not saved yet” is no longer known. Keep the original fingerprint only for a same-key retry.
+              recovery=error;captured='';fingerprint='';capturedPreview=null;output.replaceChildren();showProblem();
+            }
+            throw error;
           }
-          throw error;
-        }
-        if(!session&&error instanceof UnavailableChange){stopForReopen(error.message);throw new Error('');}
-        // A fingerprint can fail before the revision check. It describes only the proposal sent.
-        if(session&&staleSessionInputs(error,saveFingerprint)&&!unchanged?.())
-          throw new Error(session.problem()||'The earlier changes were not saved.');
-        const conflict=session?.conflict(error,saveFingerprint);
-        if(conflict){
-          if(session?.problem())disabledWhy(holdAfterPress(calculate,()=>true),conflict,[],undefined,true);
-          throw new Error(conflict);
-        }
-        const workspaceId=typeof value.payload?.workspace_id==='string'?value.payload.workspace_id:'';
-        if(!session&&workspaceId&&error instanceof ApiError&&error.status===409
-          &&['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS'].includes(error.code)){
-          return await reconcileStaleDraft(value,workspaceId,seen,unchanged);
-        }
-        if(started===epoch&&(!session||session.valid()))checkAccess(error,now);
-        if(session?.problem())throw new Error(session.problem());
-        // Said where a preview says it, with who to save without; an empty message: the form adds no second copy.
-        const who=saveWithout(error);if(!who.length)throw error;
-        output.replaceChildren(note((error as Error).message,'error',error),...who);refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');});
+          if(!session&&error instanceof UnavailableChange){stopForReopen(error.message);throw new Error('');}
+          // A fingerprint can fail before the revision check. It describes only the proposal sent.
+          if(session&&staleSessionInputs(error,saveFingerprint)&&!unchanged?.())
+            throw new Error(session.problem()||'The earlier changes were not saved.');
+          const conflict=session?.conflict(error,saveFingerprint);
+          if(conflict){
+            if(session?.problem())disabledWhy(holdAfterPress(calculate,()=>true),conflict,[],undefined,true);
+            throw new Error(conflict);
+          }
+          const workspaceId=typeof value.payload?.workspace_id==='string'?value.payload.workspace_id:'';
+          if(!session&&workspaceId&&error instanceof ApiError&&error.status===409
+            &&['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS'].includes(error.code)){
+            return await reconcileStaleDraft(value,workspaceId,seen,unchanged);
+          }
+          if(started===epoch&&(!session||session.valid()))checkAccess(error,now);
+          if(session?.problem())throw new Error(session.problem());
+          // Said where a preview says it, with who to save without; an empty message: the form adds no second copy.
+          const who=saveWithout(error);if(!who.length)throw error;
+          output.replaceChildren(note((error as Error).message,'error',error),...who);refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');});
+      }catch(saveError){
+        optimisticEdit?.rollback();
+        throw saveError;
+      }
+      const targetShiftId=typeof value.payload?.shift_id==='string'?value.payload.shift_id:'';
+      const confirmedShift=targetShiftId?((reply?.delta?.shifts||reply?.shifts) as Row[]|undefined)?.find(s=>String(s?.id)===targetShiftId):undefined;
+      optimisticEdit?.confirm(confirmedShift);
       retryAttempt=null;recovery=undefined;
       return reply;
     }).finally(()=>{saving=false;inFlightSave=null;});

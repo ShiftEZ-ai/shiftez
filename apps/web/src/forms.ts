@@ -2,6 +2,7 @@ import {skeleton,working} from './loading.js';
 import {fullNameOf} from './person_label.js';
 import {ruleReview} from './rule_review.js';
 import {draftImpact,refreshAfterSave} from './draft_impact.js';
+import {beginOptimisticShift} from './optimistic_grid.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
@@ -1364,7 +1365,16 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         assignNext=people[0];form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
       seats=>!rows.some(row=>row.matchesSeat(seats))?undefined
         :reads.unconfigured()?'Clear the refused supervisor link before choosing a replacement.'
-        :'Check supervisors again, then choose an eligible supervisor or clear the link.');
+        :'Check supervisors again, then choose an eligible supervisor or clear the link.',
+      shift?value=>{
+        if(value.kind!=='shift.update'||String(value.payload?.shift_id||'')!==String(shift.id))return null;
+        const priorByPerson=new Map(((shift.participants||[]) as Row[]).map(p=>[String(p.person_id),p]));
+        const nextParticipants=((value.payload?.participants||[]) as Row[]).map((p,i)=>{
+          const old=priorByPerson.get(String(p.person_id));
+          return {...(old||{}),...p,id:old?.id||`pending-${shift.id}-${i}`};
+        });
+        return beginOptimisticShift(String(shift.id),{...shift,...value.payload,participants:nextParticipants});
+      }:undefined);
     let assignNext='';
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.

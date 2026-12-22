@@ -23,6 +23,7 @@ import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './ge
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
 import type {ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName} from './table_menu.js';
+import {markShiftSaving,registerOptimisticRenderer,type OptimisticShiftRenderer} from './optimistic_grid.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
@@ -1073,6 +1074,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // The live auto-schedule view draws its chips through this grid's key (LiveHost.stamp; null: an open place): the same
   // colour rule and entries as the chips drawn here, so a live chip is keyed even for a duty type not on screen yet.
   const shiftOf=new Map(data.shifts.map(x=>[x.id,x]));
+  type OptimisticCellEntry={cell:HTMLElement;shifts:Row[];render:(nextShifts:Row[])=>void};
+  const cellsByShift=new Map<string,OptimisticCellEntry>();
   (grid as LiveHost).stamp=(n,s,p)=>{if(s===null){openKey(n);return;}const x=shiftOf.get(s);if(x)seenChip(x,p,n);};
   // SW3-C-17: a Month of only my own duties (codes in its cells) fits a phone's width instead of scrolling sideways.
   if(bands&&hooks.open&&visible.length&&visible.every(s=>s.participants.length===1&&s.participants[0].person_id===ctx.me.person_id))grid.classList.add('mine');
@@ -1207,13 +1210,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       },400);
       withMenu(rh,{shift:r.shifts[0],shifts:r.shifts.filter(s=>!isClosed(s))},`Actions for ${r.type} ${r.time}`);
       const row=el('div',{class:'wk-row',role:'row'},rh);
-      for(const day of days){
-        const cell=el('div',{class:'wk-cell'+dayCls(day),role:'gridcell'});
-        const here=r.shifts.filter(x=>dayOf(x)===day).sort((a,b)=>Number(searched(b))-Number(searched(a)));if(here.length)cell.dataset.session=here.map(s=>s.id).join(' ');
-        // A cell is selectable (the selection panel: its sessions' details, rules and issues). One with controls is reached
-        // by the keyboard through them; an empty one joins the grid's arrows itself. Its marks stay on its sessions.
-        if(!hooks.open&&!outside(day))tag(cell,{kind:'row',type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:`${r.type} · ${dayTitle(day)}`,
-          sub:`${r.time} · ${r.place}`,day,days:[day],shifts:here.map(x=>x.id)},{own:true,quiet:true,pin:here.length?'mouse':true});
+      const fillWeekCell=(cell:HTMLElement,day:string,here:Row[])=>{
         for(const s of here){cell.append(...cellContent(s));if(changed.has(s.id))cell.classList.add('is-changed');}
         // Only the cell's first line clears its selection box and session marker (D78); the lines below take the full width.
         cell.querySelector(':scope>:is(.pchip,.team-box,.wk-open-row)')?.classList.add('wk-first');
@@ -1224,6 +1221,19 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
           // it changes, so a click finds them again).
           const more=overflowMore(chips.length-CELL_LIMIT,CELL_MORE.noun,{...CELL_MORE,cls:'pchip more',attrs:{'data-limit':String(CELL_LIMIT),'data-cell':cellKey(r,day)}});
           chips[CELL_LIMIT-1].after(more);
+        }
+      };
+      for(const day of days){
+        const cell=el('div',{class:'wk-cell'+dayCls(day),role:'gridcell'});
+        const here=r.shifts.filter(x=>dayOf(x)===day).sort((a,b)=>Number(searched(b))-Number(searched(a)));if(here.length)cell.dataset.session=here.map(s=>s.id).join(' ');
+        // A cell is selectable (the selection panel: its sessions' details, rules and issues). One with controls is reached
+        // by the keyboard through them; an empty one joins the grid's arrows itself. Its marks stay on its sessions.
+        if(!hooks.open&&!outside(day))tag(cell,{kind:'row',type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:`${r.type} · ${dayTitle(day)}`,
+          sub:`${r.time} · ${r.place}`,day,days:[day],shifts:here.map(x=>x.id)},{own:true,quiet:true,pin:here.length?'mouse':true});
+        fillWeekCell(cell,day,here);
+        if(here.length){
+          const entry:OptimisticCellEntry={cell,shifts:here,render:next=>fillWeekCell(cell,day,next)};
+          for(const s of here)cellsByShift.set(String(s.id),entry);
         }
         row.append(cell);
       }
@@ -1255,19 +1265,27 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         const {all,byDay}=lanes.get(group)!;
         const row=el('div',{class:'wk-row',role:'row'},headHue(el('div',{class:`wk-rowhead duty-${groupHue(group.name,all)}`,role:'rowheader'},el('span',{class:'wk-swatch','aria-hidden':'true'}),el('span',{class:'clamp-2',title:group.name},group.name),
           rollUp(all.filter(x=>insideSet.has(dayOf(x))),`${group.name}, ${weekRowLabel(week)}`,x=>`${dayLabel(dayOf(x))} · ${x.type_snapshot.name}`)),all));
-        for(const d of week){
-          const cell=el('div',{class:'wk-cell'+(shown.has(d)?dayCls(d):' mo-out')+(isWeekend(d)?' weekend':''),role:'gridcell','aria-label':`${formatDate(d,zone)} · ${group.name}`});
-          if(isWeekend(d))weekendMark(cell);
-          // Counted, not drawn: only the chips that show are built (a busy month built ~1,900 chips to show 180).
-          const list=shown.has(d)?[...byDay.get(d)||[]].sort((a,b)=>Number(searched(b))-Number(searched(a))):[],total=list.reduce((n,s)=>n+chipCount(s),0);
-          // Marked as the Week's cells are: a cause's ring, the open session and the selection find the cell by its sessions.
-          if(list.length)cell.dataset.session=list.map(s=>s.id).join(' ');
+        const fillMonthCell=(cell:HTMLElement,d:string,list:Row[])=>{
+          const total=list.reduce((n,s)=>n+chipCount(s),0);
           // A session's marks a Month cell leaves out (its lock, clash and later chips) are not entered in the key.
           cell.append(...drawnMarks(()=>{const chips:HTMLElement[]=[];for(const s of list){if(chips.length>=limit)break;chips.push(...chipsOf([s]));}return chips.slice(0,limit);},c=>c));
           if(total>limit){
             const more=overflowMore(total-limit,['entry','entries'],{of:`on ${formatDate(d,zone)}, ${group.name}`,action:'show all',cls:'pchip more',
               attrs:{'data-sessions':list.map(s=>s.id).join(' '),'data-group':group.name,'data-day':formatDate(d,zone),'data-label':`${group.name}, ${formatDate(d,zone)}`}});
             cell.append(more);
+          }
+        };
+        for(const d of week){
+          const cell=el('div',{class:'wk-cell'+(shown.has(d)?dayCls(d):' mo-out')+(isWeekend(d)?' weekend':''),role:'gridcell','aria-label':`${formatDate(d,zone)} · ${group.name}`});
+          if(isWeekend(d))weekendMark(cell);
+          // Counted, not drawn: only the chips that show are built (a busy month built ~1,900 chips to show 180).
+          const list=shown.has(d)?[...byDay.get(d)||[]].sort((a,b)=>Number(searched(b))-Number(searched(a))):[];
+          // Marked as the Week's cells are: a cause's ring, the open session and the selection find the cell by its sessions.
+          if(list.length)cell.dataset.session=list.map(s=>s.id).join(' ');
+          fillMonthCell(cell,d,list);
+          if(list.length){
+            const entry:OptimisticCellEntry={cell,shifts:list,render:next=>fillMonthCell(cell,d,next)};
+            for(const s of list)cellsByShift.set(String(s.id),entry);
           }
           row.append(cell);
         }
@@ -1565,6 +1583,78 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const range=from<0?[boxes[at]]:boxes.slice(Math.min(from,at),Math.max(from,at)+1),on=from<0?!boxes[at].checked:true;
     for(const b of range)if(b.checked!==on){b.checked=on;b.dispatchEvent(new Event('change',{bubbles:true}));}
     anchor=id;});
+  const sameShiftCell=(a:Row,b:Row)=>dayOf(a)===dayOf(b)&&a.location_id===b.location_id&&a.assignment_type_id===b.assignment_type_id
+    &&Date.parse(String(a.start))===Date.parse(String(b.start))&&Date.parse(String(a.end))===Date.parse(String(b.end))
+    &&JSON.stringify([...(a.service_ids||[])].sort())===JSON.stringify([...(b.service_ids||[])].sort());
+  const optimisticRenderer:OptimisticShiftRenderer={
+    renderShift:(shiftId,nextShift,saving)=>{
+      const entry=cellsByShift.get(shiftId);
+      if(!entry||!entry.cell.isConnected)return null;
+      const {cell}=entry;
+      const prevShifts=entry.shifts.slice();
+      const oldShift=prevShifts.find(s=>String(s.id)===shiftId);
+      if(!oldShift)return null;
+      const savedNodes=Array.from(cell.childNodes);
+      const savedClass=cell.className;
+      const savedSaving=cell.getAttribute('data-saving');
+      const savedBusy=cell.getAttribute('aria-busy');
+      const escaped=typeof CSS!=='undefined'&&typeof CSS.escape==='function'?CSS.escape(shiftId):shiftId;
+      const savedChips=[...cell.querySelectorAll<HTMLElement>(`.pchip[data-shift="${escaped}"]`)].map(c=>({
+        el:c,label:c.getAttribute('aria-label'),cls:c.className,saving:c.getAttribute('data-saving'),busy:c.getAttribute('aria-busy'),
+      }));
+      const savedBoxes=[...cell.querySelectorAll<HTMLElement>('.team-box')].map(b=>({
+        el:b,label:b.getAttribute('aria-label'),saving:b.getAttribute('data-saving'),
+      }));
+      const mergedShift={...oldShift,...nextShift,type_snapshot:nextShift.type_snapshot||oldShift.type_snapshot};
+      if(sameShiftCell(oldShift,mergedShift)){
+        const nextShifts=prevShifts.map(s=>String(s.id)===shiftId?mergedShift:s);
+        entry.shifts=nextShifts;
+        shiftOf.set(shiftId,mergedShift as typeof data.shifts[number]);
+        cell.replaceChildren();
+        entry.render(nextShifts);
+        if(saving){
+          cell.setAttribute('data-saving','true');
+          cell.classList.add('is-saving');
+          markShiftSaving(cell,shiftId);
+        }else{
+          cell.removeAttribute('data-saving');
+          cell.classList.remove('is-saving');
+        }
+      }else if(saving){
+        cell.setAttribute('data-saving','true');
+        cell.classList.add('is-saving');
+        markShiftSaving(cell,shiftId);
+      }else{
+        cell.removeAttribute('data-saving');
+        cell.classList.remove('is-saving');
+        cell.querySelectorAll('[data-optimistic-saving]').forEach(n=>n.remove());
+      }
+      return {
+        restore:()=>{
+          entry.shifts=prevShifts;
+          shiftOf.set(shiftId,oldShift as typeof data.shifts[number]);
+          if(!cell.isConnected)return;
+          cell.replaceChildren(...savedNodes);
+          cell.className=savedClass;
+          if(savedSaving===null)cell.removeAttribute('data-saving');else cell.setAttribute('data-saving',savedSaving);
+          if(savedBusy===null)cell.removeAttribute('aria-busy');else cell.setAttribute('aria-busy',savedBusy);
+          for(const s of savedChips){
+            s.el.querySelectorAll('[data-optimistic-saving]').forEach(n=>n.remove());
+            s.el.className=s.cls;
+            if(s.label===null)s.el.removeAttribute('aria-label');else s.el.setAttribute('aria-label',s.label);
+            if(s.saving===null)s.el.removeAttribute('data-saving');else s.el.setAttribute('data-saving',s.saving);
+            if(s.busy===null)s.el.removeAttribute('aria-busy');else s.el.setAttribute('aria-busy',s.busy);
+          }
+          for(const b of savedBoxes){
+            if(b.label===null)b.el.removeAttribute('aria-label');else b.el.setAttribute('aria-label',b.label);
+            if(b.saving===null)b.el.removeAttribute('data-saving');else b.el.setAttribute('data-saving',b.saving);
+          }
+        },
+      };
+    },
+  };
+  registerOptimisticRenderer(grid,optimisticRenderer);
+  registerOptimisticRenderer(root,optimisticRenderer);
   layout.prepend(scroller);
   root.append(grid_key.root);
   return root;

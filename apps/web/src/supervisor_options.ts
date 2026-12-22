@@ -1,4 +1,4 @@
-import {ApiError,UnavailableChange,reopenForReview,knownRevision,onSessionChange,onSessionReset,request,sessionKey,signingOutNow,staleSessionInputs} from './api.js';
+import {abortSlot,ApiError,UnavailableChange,reopenForReview,knownRevision,latestSignal,onSessionChange,onSessionReset,request,sessionKey,signingOutNow,staleSessionInputs} from './api.js';
 import {alive,bidi,button,el,formatDutySpan,hasAccess,note,readFailed,select,type Choice,type Field} from './dom.js';
 import {recoveryAccountKey} from './signin_recovery.js';
 import type {Context} from './forms.js';
@@ -20,9 +20,12 @@ export function unsupervised(ctx:Context,typeId:string,shift?:Row){
 const questionOf=(value:SupervisorOptionsInput)=>JSON.stringify(!value.shift?value:{...value,shift:{...value.shift,
   participants:(value.shift.participants||[]).map(p=>p.person_id===value.trainee_person_id?{...p,supervisor_person_id:null}:p)}});
 
+let supervisorSlotSequence=0;
+
 /** A single pending or answered question for this form. Only an adopted account can resume its typed values. */
 export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'add'|'edit'|'move',managed:()=>boolean,ordinary=()=>false){
   const workspace=rota.id,opening=rota.revision;
+  const readSlot=`supervisor-options:${++supervisorSlotSequence}`;
   // D-139: only a new session without a choice, answer, preview or queued write can follow an Undo.
   let pinned:number|undefined=mode==='add'?undefined:opening,problem='';
   const latest=()=>Math.max(opening,rota.revision,knownRevision(workspace)??0);
@@ -33,11 +36,11 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
   const account=ctx.me.identity_id&&ctx.me.department?.id?recoveryAccountKey(ctx.me):undefined;
   const lifetime=new AbortController(),{signal}=lifetime;
   let generation=sessionKey(),queued=false;
-  type Asked={question:string;stop:AbortController;answer:Promise<SupervisorOptionsResult>;configured?:boolean};
+  type Asked={question:string;signal:AbortSignal;answer:Promise<SupervisorOptionsResult>;configured?:boolean};
   // `aside`: the question of the values before a local edit. It settles nothing unless the new values ask it again.
   let last:Asked|undefined,aside:Asked|undefined;
-  const drop=()=>{aside?.stop.abort();aside=undefined;};
-  const clear=()=>{drop();last?.stop.abort();last=undefined;};
+  const drop=()=>{if(aside){abortSlot(readSlot,aside.signal);aside=undefined;}};
+  const clear=()=>{drop();if(last){abortSlot(readSlot,last.signal);last=undefined;}else abortSlot(readSlot);};
   const setAside=()=>{if(last){drop();aside=last;last=undefined;}};
   const authorised=()=>!signal.aborted&&form.isConnected&&!signingOutNow()&&generation===sessionKey()
     &&!!ctx.me&&(!account||!!ctx.me.department&&account===recoveryAccountKey(ctx.me)&&ctx.permits('shift.update'));
@@ -120,9 +123,9 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     if(!last&&aside?.question===question){last=aside;aside=undefined;}
     if(last?.question===question)return last.answer;
     clear();
-    const stop=new AbortController();
+    const reqSignal=latestSignal(readSlot);
     const answer=request<SupervisorOptionsResult>('/api/planner/supervisor-options',{
-      method:'POST',question:true,signal:stop.signal,body:JSON.stringify(value)}).then(result=>{
+      method:'POST',question:true,signal:reqSignal,body:JSON.stringify(value)}).then(result=>{
       if(result.workspace_id!==workspace||result.expected_revision!==value.expected_revision||
         result.trainee_person_id!==value.trainee_person_id)throw new Error('The supervisor check does not match this session.');
       if(typeof result.supervision_configured!=='boolean'||typeof result.is_trainee!=='boolean'||
@@ -142,7 +145,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
       asked.configured=result.supervision_configured;
       return result;
     });
-    const asked:Asked={question,stop,answer};
+    const asked:Asked={question,signal:reqSignal,answer};
     last=asked;
     try{return await answer;}catch(error){
       if(aside===asked)aside=undefined;
@@ -372,7 +375,8 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
         return;
       }
       const choices:Choice[]=[],lines=el('div',{});
-      const person=(id:string)=>ctx.catalogues.people.find(p=>p.id===id);
+      let peopleRef=ctx.catalogues.people,peopleById=new Map(peopleRef.map(p=>[p.id,p]));
+      const person=(id:string)=>{if(ctx.catalogues.people!==peopleRef){peopleRef=ctx.catalogues.people;peopleById=new Map(peopleRef.map(p=>[p.id,p]));}return peopleById.get(id);};
       const next=new Set<string>();
       for(const decision of answer.decisions){
         const id=decision.supervisor_person_id,row=person(id);

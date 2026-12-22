@@ -9,28 +9,17 @@ from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_fairness_dashboard import group_by, october, published_month, section
 from .test_browser_home import PHONE, populated
 from .test_browser_home_today import changed, home
+from .test_browser_screens_accessibility import NAMES
 
 pytestmark = pytest.mark.browser
-
-# aria-hidden words still show, so they count; words in parentheses need not be said.
-NAMES = r"""root => {
-  const words = t => t.normalize('NFKD').replace(/\([^()]*\)/g, ' ').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
-  const seen = n => n.nodeType === 3 ? n.data + ' ' : n.nodeType !== 1 || n.matches('.sr-only,svg,[hidden]') || getComputedStyle(n).display === 'none'
-    || getComputedStyle(n).visibility === 'hidden' ? ' ' : [...n.childNodes].map(seen).join('');
-  const found = [...document.querySelectorAll(`${root} :is(button,a[href],[role=button])[aria-label]`)].filter(c => c.getClientRects().length);
-  return {kinds: [...new Set(found.flatMap(c => [...c.classList]))], bad: found.flatMap(c => {
-    const shown = words([...c.childNodes].map(seen).join('')), name = words(c.getAttribute('aria-label'));
-    const within = !shown.length || name.some((_, i) => shown.every((w, j) => name[i + j] === w));
-    return within ? [] : [`${c.className}: shows "${shown.join(' ')}", named "${c.getAttribute('aria-label')}"`];
-  })};
-}"""
 
 
 def named(page, root, *kinds):
     """Every control under `root` is named by its words; `kinds`: the classes this page is here to check."""
-    found = page.evaluate(NAMES, root)
-    assert set(kinds) <= set(found['kinds']), (kinds, found['kinds'])
-    assert not found['bad'], '\n'.join(found['bad'])
+    for kind in kinds:
+        expect(page.locator(f'{root} .{kind}[aria-label]:visible').first).to_be_visible()
+    bad = page.evaluate(NAMES, root)
+    assert not bad, '\n'.join(bad)
 
 
 def test_fairness_rows_bars_and_key_are_named_by_what_they_show(browser, live_server, h):

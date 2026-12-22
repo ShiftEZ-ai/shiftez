@@ -317,12 +317,17 @@ def weekly_only(test):
     return bool(WEEKLY_ONLY.search(test)) or JOBS.get(test.partition(":")[0]) == "weekly"
 
 
+def measured(test, row):
+    """Whether its times mean something: a test that passed, or a tool that ran to its end, whatever it then found."""
+    return row["outcome"] == "passed" or (test in JOBS and bool(row["properties"]))
+
+
 def lane_medians(runs, lane):
-    """{test: {timing: (median, how many runs)}} over the recent passes in one lane."""
+    """{test: {timing: (median, how many runs)}} over the recent measured results in one lane."""
     samples = defaultdict(lambda: defaultdict(list))
     for run in [run for run in runs if run["lane"] == lane][-RECENT_RUNS:]:
         for test, row in run["tests"].items():
-            if row["outcome"] == "passed":
+            if measured(test, row):
                 for name, value in timings(row).items():
                     samples[test][name].append(value)
     return {test: {name: (median(values), len(values)) for name, values in found.items()}
@@ -345,7 +350,7 @@ def compare(planned, results, statuses, plan):
             problems.append(f"{name} stopped with pytest exit status {statuses[number]}.")
     earlier = {name: next((run["tests"] for run in reversed(runs) if run["lane"] == name), {}) for name in LANES}
     failing = lambda rows: {test: row for test, row in rows.items() if row["outcome"] in ("failed", "error")}
-    slower = [(test, name, value, *medians[test][name]) for test, row in results.items() if row["outcome"] == "passed"
+    slower = [(test, name, value, *medians[test][name]) for test, row in results.items() if measured(test, row)
               for name, value in timings(row).items() if name in medians.get(test, {})
               and value > medians[test][name][0] * SLOWER_RATIO and value - medians[test][name][0] > margin(name)]
     return {

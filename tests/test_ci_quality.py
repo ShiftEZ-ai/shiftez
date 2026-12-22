@@ -191,6 +191,10 @@ def test_load_numbers_that_rise_between_weeks_are_shown():
     runs = [past(1, "weekly", **{"load-ramp": row(600, **{name: 200, "api_memory_mb_peak": 300, "database_connections_peak": 4})})]
     result = found({"load-ramp": row(600, **{name: 350, "api_memory_mb_peak": 500, "database_connections_peak": 9})}, runs, "weekly")
     assert {measure for _, measure, *_ in result["slower"]} == {name, "api_memory_mb_peak"} and is_green(result)
+    # A server fault makes a load run red but leaves its numbers whole, so they still show a slowdown.
+    red = lambda milliseconds: {"load-ramp": row(600, "failed", **{name: milliseconds})}
+    assert [measure for _, measure, *_ in found(red(350), [past(1, "weekly", **red(200))], "weekly")["slower"]] == [name]
+    assert not found({"load-ramp": row(5, "failed")}, [past(1, "weekly", **{"load-ramp": row(1, "failed")})], "weekly")["slower"]
 
 
 def test_the_summary_lists_failed_slower_and_missing_tests_as_inert_text():

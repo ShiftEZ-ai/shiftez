@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate  # noqa: F401
+from .test_browser import browser, live_server, navigate, route_fetch  # noqa: F401
 from .test_browser_rule_catalogue import flag, line
 from .test_browser_rule_catalogue_v2 import v2_rule
 from .test_browser_rules_in_words import in_words, item
@@ -24,17 +24,23 @@ def test_a_contradictory_pair_is_said_beside_both_lines_and_blocks_nothing(brows
     context, page = in_words(browser, live_server)
 
     def catalogue(route):
-        reply = route.fetch()
+        reply = route_fetch(route)
         route.fulfill(response=reply, json={**reply.json(), 'impossible': [{**pair, 'rule_id': rule['id'], 'catalogue_id': 'people_per_session'}]})
 
     def checked(route):
-        reply, sent = route.fetch(), route.request.post_data_json
+        reply, sent = route_fetch(route), route.request.post_data_json
         numbers = [next(iter(x['numbers'].items())) for x in sent['lines']]
         still = len(numbers) > 1 and numbers[0][1]['value'] > numbers[1][1]['value']
         route.fulfill(response=reply, json={**reply.json(), 'impossible': [pair] if still else []})
 
+    def detail(route):  # the rule's page reads the same check with it
+        reply = route_fetch(route)
+        body = reply.json()
+        route.fulfill(response=reply, json={**body, 'check': body['check'] and {**body['check'], 'impossible': [pair]}})
+
     try:
         page.route(re.compile(r'.*/api/rules/catalogue(\?.*)?$'), catalogue)
+        page.route(re.compile(r'.*/api/rules/catalogue/people_per_session/detail(\?.*)?$'), detail)
         page.route('**/api/rules/catalogue/people_per_session/check', checked)
         navigate(page, 'rules')
         row = item(page, 'people_per_session')
@@ -45,12 +51,15 @@ def test_a_contradictory_pair_is_said_beside_both_lines_and_blocks_nothing(brows
         page.get_by_role('button', name=re.compile(r'^Needs attention \d+$')).click()
         issue = page.locator('.rt-issue').filter(has_text='cannot both be met')
         expect(issue).to_contain_text(WHY)
+        # Long as it is, the reason wraps in its own column and never runs under the buttons.
+        assert issue.evaluate("""x => {const t = x.querySelector('.rt-what-text'), next = t.closest('td').nextElementSibling;
+            return t.getBoundingClientRect().right <= next.getBoundingClientRect().left + 1;}""")
         expect(issue.locator('input[type=checkbox]')).to_have_count(0)  # nothing to wave away: only a change ends it
         issue.get_by_role('button', name='Open People per session, line 2').click()
         expect(page).to_have_url(re.compile(f'#rules/people_per_session/{most["id"]}$'))
         panel = page.locator('.rc-line-panel')
         expect(panel).to_contain_text(WHY)
-        # Raising the maximum to 2 still cannot be met, and can still be kept and proposed.
+        # Any maximum below 3 still cannot be met, and can still be kept and proposed.
         panel.get_by_label('Maximum', exact=True).fill('1')
         expect(panel).to_contain_text(WHY)
         panel.get_by_role('button', name='Propose…', exact=True).click()

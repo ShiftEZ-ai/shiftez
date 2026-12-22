@@ -76,7 +76,8 @@ function asksOf(w:Words,e:RuleCatalogueEntry,l:RuleLine,st:Statement,rule:Settin
 }
 const fullDay=(l:RuleLine)=>(!l.start_time||l.start_time==='00:00')&&(!l.end_time||l.end_time==='24:00');
 const everyDay=(l:RuleLine)=>(l.weekdays?.length||7)===7;
-const LABEL_MAX=30;
+/** A chip is read at a glance: two things at most ("ENT · Mon"), and short. */
+const LABEL_MAX=24,LABEL_PARTS=2;
 /** One plain name: a single "is" on one value. Several names, an exception, a choice or a comparison take a sentence. */
 const oneName=(t:RuleLine['who'])=>{const c=t?.conditions?.length===1?t.conditions[0]:null;
   return !!c&&!('conditions' in c)&&c.value==null&&c.values.length===1&&!c.entry_names?.length&&!negativeOp(c.op)&&['any','all','is',undefined].includes(c.op as string|undefined);};
@@ -85,8 +86,8 @@ function labelOf(w:Words,l:RuleLine,names:Namer,side:'who'|'where'):string{
   const sides=[side,side==='who'?'where':'who'] as const,named=sides.filter(k=>l[k]?.conditions?.length);
   if(hasEach(l.who)||hasEach(l.where)||named.some(k=>!oneName(l[k])))return '';
   const when=everyDay(l)&&fullDay(l)?'':everyDay(l)?`${l.start_time||'00:00'}–${l.end_time||'24:00'}`:w.daysText(l),valid=w.validText(l);
-  const said=[...named.map(k=>w.scopeWords(l[k],k,names,false,1)),when,valid==='Always'?'':valid].filter(Boolean).join(' · ');
-  return said.length>LABEL_MAX?'':said;
+  const parts=[...named.map(k=>w.scopeWords(l[k],k,names,false,1)),when,valid==='Always'?'':valid].filter(Boolean),said=parts.join(' · ');
+  return parts.length>LABEL_PARTS||said.length>LABEL_MAX?'':said;
 }
 /** `st`: its sentence; `plain`: the sentence its number and time alone would make. Where the two differ, or a setting is
  *  listed beside it, the line says more than a number: it gets no chip and is no usual limit. */
@@ -99,8 +100,9 @@ export function glanceLine(w:Words,e:RuleCatalogueEntry,line:RuleLine,st:Stateme
 }
 /** The line with its number and time alone, for `glanceLine`'s `plain`. */
 export const plainLine=(l:RuleLine):RuleLine=>({...l,who:null,where:null,settings:{},calendar_entry_id:null,apply_max_deficit:undefined} as RuleLine);
-/** `lines`: those to show, in the order they are read; `today`: whether a line holds now (others are only counted). */
-export function glanceOf(lines:GlanceLine[],today:(l:RuleLine)=>boolean=()=>true):Glance{
+/** `lines`: those to show, in the order they are read; `today`: whether a line holds now (others are only counted);
+ *  `people`: how many it reaches today, as the server counts them. */
+export function glanceOf(lines:GlanceLine[],today:(l:RuleLine)=>boolean=()=>true,people:(l:RuleLine)=>number=()=>0):Glance{
   const all=lines.filter(x=>today(x.line)).flatMap(x=>x.asks.map(ask=>({x,ask}))).filter(y=>(y.ask.lo!==null||y.ask.hi!==null)&&y.ask.pref!==null);
   const broad=all.filter(y=>y.x.broad),first=broad.find(y=>!y.ask.pref)||broad[0],aim=(a:Ask)=>a.text.startsWith('≈');
   // Lines for everyone that count the same thing as strongly are one limit: a fewest and a most read "1–3". Two different
@@ -120,7 +122,10 @@ export function glanceOf(lines:GlanceLine[],today:(l:RuleLine)=>boolean=()=>true
     const k=JSON.stringify([x.label,ask.text,ask.unit,ask.pref]),c=chips.get(k)||{text:ask.text,unit:ask.unit,pref:ask.pref,label:x.label,lines:[]};
     if(!c.lines.includes(x))c.lines.push(x);chips.set(k,c);
   }
-  return {main,mainLines:[...new Set(mine.map(y=>y.x))],chips:[...chips.values()],lines};
+  // The first two are what a row shows: what must hold before what is preferred, then what holds for the most people.
+  const reach=(c:Chip)=>Math.max(0,...c.lines.map(x=>people(x.line)));
+  const order=[...chips.values()].sort((a,b)=>Number(!!a.pref)-Number(!!b.pref)||reach(b)-reach(a));
+  return {main,mainLines:[...new Set(mine.map(y=>y.x))],chips:order,lines};
 }
 /** Lines neither the number nor a drawn chip stands for. With those, always every line of the rule. */
 export function beyond(g:Glance,shown:number,total:number):number{

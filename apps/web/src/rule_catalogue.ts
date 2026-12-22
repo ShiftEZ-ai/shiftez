@@ -1058,7 +1058,7 @@ locked||e.safety&&!e.mixed_safety?marks.stamp(safetyMark(e,saved.filter(l=>effec
     // The server's check first: the same line twice or a line it refuses stops here.
     window.clearTimeout(timer);const [now]=await checkBeforeProposing([{e,body:{...draft,day:data.day}}],proposeDraft)||[];if(!now)return;
     const stop=[...now.duplicates,...now.issues];
-    if(stop.length){openRefused([...now.issues,...now.duplicates]);notify([...now.duplicates.map(d=>words.same(d)+'.'),...now.issues.map(x=>x.message)].join(' '),'error');return;}
+    if(stop.length){if(now.issues.length)openRefused(now.issues);notify([...now.duplicates.map(d=>words.same(d)+'.'),...now.issues.map(x=>x.message)].join(' '),'error');return;}
     const settingsChanged=JSON.stringify(draft.settings)!==JSON.stringify(settingsOf(e));
     const turned=draft.on!==isOn(e);
     const intro=el('div',{class:'span-2'},...(turned?[el('p',{},el('b',{},'~ '),draft.on?'Turns the rule on':'Turns the rule off')]:[]),...(settingsChanged?[settingsChange(ctx,names,settingsOf(e),draft.settings)||'']:[]),
@@ -1362,6 +1362,8 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
   let reached:LineReach|null=null,editing:RuleLine|null=null;
   let checkedLine:{key:string;messages:string[];applied:AppliedLine|undefined}|null=null;
   const applied=(l:RuleLine)=>checkedLine?.key===JSON.stringify(l)?checkedLine.applied:s.applied?.(l.id);
+  /** Messages standing beside their field in the open panel: told there, not again at its top. */
+  let placed=new Set<string>();
   const lineMessages=(l:RuleLine)=>JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&s.checkState()==='checked'?s.issues(l.id):
     checkedLine?.key===JSON.stringify(l)?checkedLine.messages:[];
   const earlyMatches=(l:RuleLine)=>earlyLineCheck(e,l,draft.lines,s.day);
@@ -1371,7 +1373,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
     const st=lineStatement(ctx,e,l,names,draft.settings),fresh=!draft.lines.some(x=>x.id===l.id);
     return el('span',{},st.subject||(l[st.side]?.conditions.some(c=>'conditions' in c)&&reached?.now()?reached.noun(st.side):scopeWords(l[st.side],st.side,names,true,2)),fresh&&st.side==='who'&&l.where?.conditions?.length?` ${placeLead(l.where,names)}${scopeWords(l.where,'where',names,false,2)}`:'',fresh?el('span',{class:'muted'},' · new line'):'',
       ok?el('span',{class:'rc-lp-ok',role:'img','aria-label':'No duplicate or overlap','data-tip':'No duplicate or overlap'},icon('check')):'');};
-  const status=(lineId:string)=>{const l=editing?.id===lineId?editing:draft.lines.find(x=>x.id===lineId),said=l?lineMessages(l):s.issues(lineId);return said.length?el('span',{class:'warn-text',role:'alert'},'⚠ '+said.join(' · ')):s.checkState()==='unavailable'?el('span',{class:'muted'},'Check unavailable'):'';};
+  const status=(lineId:string)=>{const l=editing?.id===lineId?editing:draft.lines.find(x=>x.id===lineId),said=(l?lineMessages(l):s.issues(lineId)).filter(x=>!placed.has(x));return said.length?el('span',{class:'warn-text',role:'alert'},'⚠ '+said.join(' · ')):s.checkState()==='unavailable'?el('span',{class:'muted'},'Check unavailable'):'';};
   /** The table's order when the panel was not opened from a row (a link, "Show the other line"). */
   // Over all of the rule's lines (every page of the table), as a row click counts them.
   const positionOf=(lineId:string):PanelPosition=>{const at=s.position(lineId);if(at)return at;const order=s.order();return {index:Math.max(0,order.indexOf(lineId)),total:order.length||draft.lines.length,noun:'line',go:i=>{const next=s.order()[i];if(next)open(next);}};};
@@ -1723,10 +1725,10 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         // refused proposal, whose field is also brought into view.
         const hosts:(part:string)=>HTMLElement|null=part=>part.startsWith('numbers')?numbers.querySelector<HTMLElement>(`[data-number="${CSS.escape(part.split('.')[1]||'')}"]`)||numbers
           :part.startsWith('who')?whoSection:part.startsWith('where')?whereSection:part.startsWith('settings')?settingsSection:/^(starts_on|ends_on)/.test(part)?valid.node:/^(weekdays|start_time|end_time)/.test(part)?days.node:null;
-        sayParts=(said,focus=false)=>{d.body.querySelectorAll('.rc-refused').forEach(x=>x.remove());let first:HTMLElement|null=null;
+        sayParts=(said,focus=false)=>{d.body.querySelectorAll('.rc-refused').forEach(x=>x.remove());placed=new Set(said.map(x=>x.message));let first:HTMLElement|null=null;
           for(const x of said){const host=hosts(x.part)||saysBox;host.append(el('p',{class:'rc-refused',role:'alert'},x.message));first??=host;}
           if(focus&&first){first.scrollIntoView?.({block:'center'});first.querySelector<HTMLElement>('input:not([type=hidden]),select,button')?.focus({preventScroll:true});}};
-        const refused=takeRefusal(e.id,next);
+        const refused=takeRefusal(e.id,next);placed=new Set();
         paint();paintOverlap();relate();
         if(refused)requestAnimationFrame(()=>{if(d.body.isConnected)sayParts([refused],true);});
       }});

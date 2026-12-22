@@ -5188,7 +5188,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rt-issues [data-col=issue-rule]{min-width:120px}
 .rt-issues [data-col=issue-what]{min-width:160px}
 /* A long explanation wraps; the lines it is about keep room to be read. */
-.rt-issues .rt-what-text{display:block;max-width:44ch}
+.rt-issues td .rt-what-text{display:block;max-width:44ch;white-space:normal}
 .rt-issues [data-col=issue-lines]{min-width:min(360px,40vw)}
 .rt-issues [data-col=issue-recommendation]{min-width:180px}
 .rt-issues td{vertical-align:top;overflow-wrap:normal}

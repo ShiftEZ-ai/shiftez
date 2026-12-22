@@ -10,17 +10,17 @@ ENT = tree(any_of('service_ids', 's-ent'))
 NURSE = tree(any_of('category_ids', 'c-nur'))
 
 
-def glance(client_modules, entry, lines, shown=2, idle=()):
+def glance(client_modules, entry, lines, shown=2, idle=(), people=None):
     """[limit, unit, preferred], the drawn chips, and what is counted beside them."""
     glance_js = json.dumps((client_modules / 'rule_glance.js').as_uri())
     lines = [{'id': f'l{i}', **line} for i, line in enumerate(lines)]
     return _run_node(client_modules, SCRIPT + f'const G=await import({glance_js});' + r"""
 const e=entry(payload.entry),told=l=>ruleCatalogue.lineStatement(ctx,e,l,names);
 const ls=payload.lines.map(full).map(l=>G.glanceLine(ruleCatalogue,e,l,told(l),told(G.plainLine(l)),names,{},'2026-12-22'));
-const g=G.glanceOf(ls,l=>!payload.idle.includes(l.id)),drawn=g.chips.slice(0,payload.shown);
+const g=G.glanceOf(ls,l=>!payload.idle.includes(l.id),l=>payload.people[l.id]||0),drawn=g.chips.slice(0,payload.shown);
 console.log(JSON.stringify({main:g.main&&[g.main.text,g.main.unit.trim(),g.main.pref],chips:drawn.map(c=>[c.label,c.text,c.pref]),rest:G.beyond(g,payload.shown,ls.length),
   told:new Set([...g.mainLines,...drawn.flatMap(c=>c.lines)].map(x=>x.line.id)).size,says:G.glanceSays(g,ls.length),text:clientDom.el('p',{},...G.glanceNodes(ruleCatalogue,g,ls.length)).textContent}));""",
-                     {'names': NAMES, 'entry': entry, 'lines': lines, 'shown': shown, 'idle': list(idle)})
+                     {'names': NAMES, 'entry': entry, 'lines': lines, 'shown': shown, 'idle': list(idle), 'people': people or {}})
 
 
 def test_the_limit_for_everyone_then_the_groups_that_differ(client_modules):
@@ -28,7 +28,7 @@ def test_the_limit_for_everyone_then_the_groups_that_differ(client_modules):
         {'numbers': {'min': n(1)}}, {'numbers': {'max': n(3)}}, {'numbers': {'max': n(6)}, 'where': ENT},
         {'numbers': {'target': n(2, 'medium')}, 'where': NIGHT}, {'numbers': {'max': n(9)}, 'where': tree(any_of('service_ids', 's-ped'))}])
     assert got['main'] == ['1–3', '', False]  # a fewest and a most for everyone are one limit
-    assert got['chips'] == [['ENT', '≤ 6', False], ['Night on-call', '≈ 2', True]] and got['rest'] == 1
+    assert got['chips'] == [['ENT', '≤ 6', False], ['Paediatrics', '≤ 9', False]] and got['rest'] == 1  # musts first; the preference is counted
     assert 'Every session: at least 1 person per session' in got['says']  # the sentence, in the row's accessible name
 
 
@@ -69,7 +69,7 @@ def test_a_preference_is_not_drawn_as_a_must_and_every_line_is_counted(client_mo
         got = glance(client_modules, 'days_in_a_row', lines, shown, idle=['l3'])
         assert got['told'] + got['rest'] == len(lines)
     # The same number as everyone's says nothing new; one that does not hold today is only counted.
-    assert got['chips'] == [['Nurse', '≤ 4', True], ['Consultant', '≤ 3', False]] and got['rest'] == 2
+    assert got['chips'] == [['Consultant', '≤ 3', False], ['Nurse', '≤ 4', True]] and got['rest'] == 2
     only_wish = glance(client_modules, 'days_in_a_row', [{'numbers': {'max': n(5, 'medium')}}])
     assert only_wish['main'] == ['≤ 5', '', True]
 
@@ -91,3 +91,11 @@ def test_a_chip_says_who_where_and_when_or_is_counted(client_modules):
     handover = glance(client_modules, 'handover_overlap', [{'numbers': {'min': n(15)}, 'settings': {'handover_overlap': {
         'service_id': 's-ent', 'from_type_id': 't-day', 'from_start': '08:00', 'to_type_id': 't-night', 'to_start': '20:00'}}}])
     assert handover['main'] is None and handover['text'] == '1 line'
+
+
+def test_the_two_chips_are_the_limits_that_matter_to_the_most_people(client_modules):
+    """What must hold before what is only preferred, then the most people; the rest is counted."""
+    lines = [{'numbers': {'max': n(value, level)}, 'who': tree(any_of('category_ids', rank))} for value, level, rank in (
+        (7, 'high', 'c-con'), (3, 'mandatory', 'c-res'), (5, 'mandatory', 'c-nur'), (4, 'mandatory', 'c-int'))]
+    got = glance(client_modules, 'days_in_a_row', lines, people={'l0': 90, 'l1': 4, 'l2': 40, 'l3': 12})
+    assert got['chips'] == [['Nurse', '≤ 5', False], ['Intern', '≤ 4', False]] and got['rest'] == 2

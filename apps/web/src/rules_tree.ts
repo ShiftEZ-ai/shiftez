@@ -625,7 +625,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const picked=el('span',{class:'rt-picked'},mine&&ls.length?`${mine} of ${ls.length} selected`:'');picks.push([picked,e]);
     const changes=ruleChanges(e),problems=issuesOf(e),att=attentionWords(problems),kept=ls.filter(l=>!ended(l)),asked=searching()?.asked;
     // What it says, once: a lock for safety, a number for its limit, a chip for each group that differs.
-    const g=glanceOf(glances(x),holdsToday(e)),said=glanceSays(g,x.lines.length),n=x.lines.length;
+    const g=glanceOf(glances(x),holdsToday(e),l=>e.reach[l.id]||0),said=glanceSays(g,x.lines.length),n=x.lines.length;
     const title=el('div',{class:'rt-title'},
       captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}),
       safe(e)&&kept.some(l=>lockedLine(e,l,inhOf(e)?.[l.id]))?lockMark(e,kept):'',
@@ -639,7 +639,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       'aria-label':`${e.name} lines: ${said}`},...nodes,count);
     if(ls.length)toggle.addEventListener('click',ev=>{if(x.hit&&onlyHit===e.id&&openNow){onlyHit='';setOpen([e.id],false);}else setOpen((ev as MouseEvent).altKey?rows.map(r=>r.e.id):[e.id],!openNow);});
     const decide=e.proposed&&ctx.permits(CAPABILITY.APPROVER)&&mayDecide(ctx.me,'rule.activate',e.proposed.created_by===ctx.me.identity_id);
-    const mark=(cls:string,glyph:IconName,text:string,label:string,run:()=>void,key:string,attrs:Record<string,string>={})=>{const b=badge('','',cls+' rg-mark',{as:'button',icon:glyph,tip:label,...(key?{'data-rule-mark':key}:{}),...attrs});b.append(el('span',{'aria-hidden':'true'},text),el('span',{class:'sr-only'},`${e.name}: ${label}`));b.addEventListener('click',run);return b;};
+    const mark=(cls:string,glyph:IconName,text:string,label:string,run:()=>void,key:string,attrs:Record<string,string>={})=>{const b=badge('','',cls+' rg-mark',{as:'button',icon:glyph,tip:label,...(key?{'data-rule-mark':key}:{}),...attrs});b.append(...(text?[el('span',{'aria-hidden':'true'},text)]:[]),el('span',{class:'sr-only'},`${e.name}: ${label}`));b.addEventListener('click',run);return b;};
     const conflicts=conflictsOf(e);
     const marksHere=el('div',{class:'rg-marks'},picked,
       changes?(()=>{const b=badge('','info','rg-mark',{icon:'edit',tip:`${plural(changes,'change')} not proposed`});b.append(el('span',{'aria-hidden':'true'},String(changes)),el('span',{class:'sr-only'},`${plural(changes,'change')} not proposed`));return b;})():'',
@@ -1059,7 +1059,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         catch(err){
           // The server names the line: its rule opens there, with the server's own words at the field; the draft is kept.
           const at=err instanceof ApiError?refusedAt(err.details,draftOf(e).lines):null;
-          if(at){holdRefusal(e.id,at);o.setLeave?.(null);notify(`${n?`${n} of ${rules.length} proposed. `:''}${e.name}: ${at.message||(err as Error).message}`,'error');go(`rules/${e.id}/${at.lineId}`);return;}
+          if(at){holdRefusal(e.id,at);o.setLeave?.(null);notify(`${n?`${n} of ${rules.length} proposed. `:''}${e.name}: ${at.message||(err as Error).message}`,'error',undefined,err);go(`rules/${e.id}/${at.lineId}`);return;}
           await refresh();throw new Error(`${n} of ${rules.length} proposed. Stopped at ${e.name}: ${(err as Error).message}`);}
       }
       applied.clear();o.setLeave?.(null);

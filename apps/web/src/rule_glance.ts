@@ -90,9 +90,11 @@ function labelOf(w:Words,l:RuleLine,names:Namer,side:'who'|'where'):string{
 }
 /** `st`: its sentence; `plain`: the sentence its number and time alone would make. Where the two differ, or a setting is
  *  listed beside it, the line says more than a number: it gets no chip and is no usual limit. */
-export function glanceLine(w:Words,e:RuleCatalogueEntry,l:RuleLine,st:Statement,plain:Statement,names:Namer,rule:Settings={}):GlanceLine{
+export function glanceLine(w:Words,e:RuleCatalogueEntry,line:RuleLine,st:Statement,plain:Statement,names:Namer,rule:Settings={},day=''):GlanceLine{
+  // Begun, with no end: its start date is behind it, and it simply applies.
+  const l=line.starts_on&&day&&line.starts_on<=day?{...line,starts_on:null}:line;
   const exact=st.what===plain.what&&st.tail===plain.tail&&!st.subject&&!st.facts.length;
-  return {line:l,asks:asksOf(w,e,l,st,rule),label:exact?labelOf(w,l,names,st.side):'',says:w.statementText(st,l,names,3)+st.facts.map(([k,v])=>` · ${k}: ${v}`).join(''),
+  return {line,asks:asksOf(w,e,l,st,rule),label:exact?labelOf(w,l,names,st.side):'',says:w.statementText(st,line,names,3)+st.facts.map(([k,v])=>` · ${k}: ${v}`).join(''),
     broad:exact&&!l.who?.conditions?.length&&!l.where?.conditions?.length&&everyDay(l)&&fullDay(l)&&w.validText(l)==='Always'};
 }
 /** The line with its number and time alone, for `glanceLine`'s `plain`. */

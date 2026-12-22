@@ -603,7 +603,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  is switched off, is only counted. */
   const glances=(x:Shown):GlanceLine[]=>{const rule=ruleView(x.e).settings,all=ruleSettingFacts(ctx,x.e,rule,names);
     // A setting for every line that no number says makes each of them more than a number too.
-    return placed(x).map(p=>{const st=sayOf(x.e,p.line);return glanceLine(words(),x.e,p.line,all.length?{...st,facts:[...st.facts,...all]}:st,lineStatement(ctx,x.e,plainLine(p.line),names),names,rule);});};
+    return placed(x).map(p=>{const st=sayOf(x.e,p.line);return glanceLine(words(),x.e,p.line,all.length?{...st,facts:[...st.facts,...all]}:st,lineStatement(ctx,x.e,plainLine(p.line),names),names,rule,data.day);});};
   // For everyone everywhere, no one today only means narrower lines cover all of them: it is still the usual limit.
   const holdsToday=(e:Entry)=>(l:RuleLine)=>effective(l)==='active'&&(!l.who?.conditions?.length&&!l.where?.conditions?.length||!reachesNoOne(e,l))&&!Object.values(l.numbers||{}).every(n=>n.level==='off');
   const conflictsOf=(e:Entry)=>captured||!e.rule?.id?[]:(byQuestion?.conflicts||[]).filter(c=>c.rule_ids.includes(String(e.rule!.id)));

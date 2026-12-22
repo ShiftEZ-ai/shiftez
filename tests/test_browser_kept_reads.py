@@ -176,7 +176,7 @@ def test_rules_reuses_explained_data_across_filter_clears_and_source_switches(br
         dialog = page.get_by_role('dialog')
         dialog.get_by_label('Reason').fill('Verify explained cache invalidation after rule write')
         dialog.get_by_role('button', name='Propose', exact=True).click()
-        expect(row.get_by_text('Waiting for approval', exact=True)).to_be_visible()
+        expect(row.get_by_role('button', name=re.compile('Waiting for approval'))).to_be_visible()
         assert len(explained) == base_explained + 2, explained
         assert f'workspace_id={draft["id"]}' not in explained[-1], explained[-1]
         assert not errors, errors

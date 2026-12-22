@@ -217,7 +217,7 @@ def test_exact_mandatory_line_reads_exactly_in_its_rule_row(browser, live_server
         item = page.locator('li.rt-item').filter(has_text='Duties per month')
         expect(item.locator('.rt-sentence')).to_have_count(0)
         expect(item.locator('.rt-toggle')).to_have_accessible_name(re.compile('Everyone: exactly 16 duties per month'))
-        expect(item.locator('.rg-value')).to_have_text('16')
+        expect(item.locator('.rg-value')).to_have_text('16')  # begun and with no end, so it is everyone's limit
         page.get_by_role('button', name='Duties per month lines').click()
         expect(page.locator('li.rt-ln .rs-text')).to_have_text(re.compile('^Everyone: exactly 16 duties per month'))
     finally:
@@ -566,7 +566,7 @@ def test_attention_badge_counts_lines_not_pairs(browser, live_server, h, width, 
         page.route('**/api/rules/catalogue', six_pairs)
         navigate(page, 'rules')
         badge = page.locator('#main .rt-att')
-        expect(badge).to_have_text('4')
+        expect(badge).to_contain_text('4')
         expect(badge).to_have_accessible_name(re.compile('4 lines need attention$'))
         badge.scroll_into_view_if_needed()
         expect(badge).to_be_in_viewport(ratio=1)

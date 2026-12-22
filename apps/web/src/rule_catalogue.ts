@@ -1954,7 +1954,7 @@ function settingFacts(ctx:Context,e:RuleCatalogueEntry,settings:Settings|undefin
   // A value that is the contract's default says nothing, unless it is set back from what the rule sets.
   // So does one that every number of its kind fixes here (Duties per month counts duties, by the month).
   const slots=(kind:string)=>Object.values(e.numbers).flat().filter(s=>s.kind===kind),fixed=(kind:string,f:string,x:unknown)=>slots(kind).length>0&&slots(kind).every(s=>(s.fixed as Record<string,unknown>)?.[f]===x);
-  const usual=(kind:string,f:string,x:unknown)=>over[kind]?.[f]===undefined&&(RULE_KIND_DEFAULTS[kind]?.[f]===x||fixed(kind,f,x));
+  const usual=(kind:string,f:string,x:unknown)=>over[kind]?.[f]===undefined&&(RULE_KIND_DEFAULTS[kind]?.[f]===x||(e.default_settings as Settings|undefined)?.[kind]?.[f]===x||fixed(kind,f,x));
   return kinds.flatMap(kind=>Object.entries(settings?.[kind]||{}).filter(([f,x])=>!said(kind,f)&&!NUMBER_FIELDS.has(f)&&!(e.measures&&COUNTED.includes(f))
       &&!emptySetting(x)&&!usual(kind,f,x))
     .map(([f,x]):[string,string]=>[settingWords(kind,f,e),f==='person_amounts'?plural(Object.keys(x as object).length,'person has their own number','people have their own number'):settingValue(ctx,names,f,x)]));

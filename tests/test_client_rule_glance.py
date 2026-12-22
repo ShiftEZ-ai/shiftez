@@ -16,7 +16,7 @@ def glance(client_modules, entry, lines, shown=2, idle=()):
     lines = [{'id': f'l{i}', **line} for i, line in enumerate(lines)]
     return _run_node(client_modules, SCRIPT + f'const G=await import({glance_js});' + r"""
 const e=entry(payload.entry),told=l=>ruleCatalogue.lineStatement(ctx,e,l,names);
-const ls=payload.lines.map(full).map(l=>G.glanceLine(ruleCatalogue,e,l,told(l),told(G.plainLine(l)),names,{}));
+const ls=payload.lines.map(full).map(l=>G.glanceLine(ruleCatalogue,e,l,told(l),told(G.plainLine(l)),names,{},'2026-12-22'));
 const g=G.glanceOf(ls,l=>!payload.idle.includes(l.id)),drawn=g.chips.slice(0,payload.shown);
 console.log(JSON.stringify({main:g.main&&[g.main.text,g.main.unit.trim(),g.main.pref],chips:drawn.map(c=>[c.label,c.text,c.pref]),rest:G.beyond(g,payload.shown,ls.length),
   told:new Set([...g.mainLines,...drawn.flatMap(c=>c.lines)].map(x=>x.line.id)).size,says:G.glanceSays(g,ls.length),text:clientDom.el('p',{},...G.glanceNodes(ruleCatalogue,g,ls.length)).textContent}));""",
@@ -38,6 +38,10 @@ def test_no_usual_limit_is_made_up(client_modules):
     assert groups['main'] is None and groups['chips'] == [['Resident', '≤ 4', False], ['Nurse', '≤ 6', False]]
     two = glance(client_modules, 'duty_spacing', [{'numbers': {'min': n(9)}}, {'numbers': {'min': n(12)}}])
     assert two['main'] is None and two['chips'] == [] and two['text'] == '2 lines'
+    # A start date behind it is no condition; one ahead, or an end, is.
+    begun, ahead, ending = (glance(client_modules, 'days_in_a_row', [{'numbers': {'max': n(5)}, **dates}]) for dates in (
+        {'starts_on': '2026-10-03'}, {'starts_on': '2027-01-03'}, {'starts_on': '2026-10-03', 'ends_on': '2027-02-01'}))
+    assert begun['main'] == ['≤ 5', '', False] and ahead['main'] is None and ending['main'] is None
     words = glance(client_modules, 'absence_closure', [{'numbers': {'apply': n()}}])
     assert words['main'] is None and words['text'] == '1 line'
     # A number with a setting it does not tell is not the usual limit either.

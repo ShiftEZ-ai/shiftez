@@ -272,7 +272,6 @@ def locked_cases():
                 yield entry['id'], key, slot['kind']
 
 
-@pytest.mark.invariant
 def test_always_mandatory_kinds_are_locked_and_nothing_else_is(client_modules):
     """Invariant 1: a line of an ALWAYS_MANDATORY kind has no strength to choose and its rule no off switch here; a cover
     target alone stays a preference and says so."""

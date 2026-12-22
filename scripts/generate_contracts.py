@@ -33,7 +33,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.DateSetEntryDeleteInput, s.DateSetAdjustmentInput, s.DateSetImportInput, s.DateSetCopyInput,
            s.GithubIntegrationStatus, s.GithubConnect, s.GithubDisconnect, s.GithubTest,
            s.MonitorTokenInput, s.MonitorIntegrationStatus, s.MonitorTokenResult, s.MonitorEvent, s.MonitorIncident,
-           s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles, s.WorkerSlotUsage,
+           s.MonitorEventList, s.MonitorEventReceipt, s.SystemStatusFiles, s.AuthLoginDayBucket, s.AuthLoginSummary, s.WorkerSlotUsage,
            s.EventTypeInput, s.EventInput, s.EventOccurrenceEdit, s.EventRSVP, s.EventOccurrenceRow, s.EventOccurrenceList, s.ScheduleEventRow,
            s.EventReceiptList, s.CalendarFeedChangeInput, s.CalendarFeedSettingsInput, s.EmailSettingsInput]
 CLASSES += [s.AvailabilityUpdate, s.AvailabilityUndoUpdate, s.RelationshipUpdateDates, s.BulkSettings, s.BulkSettingsInput,
@@ -79,7 +79,7 @@ CLASSES += [s.SelectionPreview, s.ContinuationPreviewInput, s.ContinuationPrevie
 CLASSES += [s.SupervisorOptionsInput, s.SupervisorOptionsResult]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
-CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList]
+CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.FeatureFlagList]
 CLASSES += [s.ConsoleOverview, s.ConsoleJobPage, s.ConsoleJobTrace, s.ConsoleRevisionPage, s.ConsoleIncidentPage]
 for collection in s.BULK_COLLECTIONS.values():

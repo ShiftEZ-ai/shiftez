@@ -2,7 +2,7 @@ import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconB
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request,sessionRefusal,UnavailableChange} from './api.js';
-import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
+import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
 import {draftImpact,stopDraftImpact,draftImpactSummary,previewFindings,refreshAfterDraftSave} from './draft_impact.js';
 import {relationshipForm,shiftForm,type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
@@ -314,9 +314,10 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
     }
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
-    const coverage=(s:Row)=>coverageProjection((v?.coverage||[]).filter((r:Row)=>r.shift_id===s.id),findingsOf.get(s.id)||[],!!v&&week.fresh!==false);
-    const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':!v||week.checks===false?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
-    const toneOf=(state:string):Tone|''=>state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')?'warn':'';
+    const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>(v?.coverage||[]).filter((r:Row)=>r.shift_id===s.id) as Row[];
+    const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current);
+    const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
+    const toneOf=(state:string):Tone|''=>state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||state==='Not fully covered'||/^\d+ places? open$/.test(state)?'warn':'';
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
     const placesById=byId(ctx.catalogues.locations),servicesById=byId(ctx.catalogues.services),peopleById=byId(ctx.catalogues.people);

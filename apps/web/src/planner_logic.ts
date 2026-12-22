@@ -214,6 +214,14 @@ export function coverageProjection(rows:readonly Row[],findings:readonly Row[],c
   return {labels,headcount,qualification,advisory,known:true};
 }
 export const coverageText=(projection:CoverageProjection)=>projection.labels.join(' | ');
+/** What someone who may not read the team's checks sees of a duty of theirs: only the cover the server sends them (its
+ *  rows, never its rule findings, which it withholds). "Covered" is about places and people, not rules; a gap the open
+ *  places do not explain is said as no more than that. Unknown while that cover is missing or not current. */
+export function ownDutyCoverage(rows:readonly Row[],current:boolean):string{
+  const c=coverageProjection(rows,[],current),open=Math.max(c.headcount,...rows.map(r=>Math.max(0,Number(r.places_open)||0)));
+  if(!current||!c.known)return 'Unknown';
+  return open?`${open} place${open===1?'':'s'} open`:c.qualification?'Not fully covered':'Covered';
+}
 /** Whether a session of this duty type needs a clinic: the server's rule (planning.py SERVICE_REQUIRED, a staffed duty),
  *  read from the type's definition (TypeDefinition.purpose, "staffed" when unset, as before a type is chosen). */
 export const needsClinic=(type:Row|null|undefined)=>(type?.definition?.purpose||'staffed')==='staffed';

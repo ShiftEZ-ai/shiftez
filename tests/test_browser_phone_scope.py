@@ -15,7 +15,7 @@ from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import authenticated, seeded
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
-from .test_browser import PRIOR_APP, browser, live_server, prior_app_server, new_context, open_app, sign_in, navigate, expect_loaded, save_dialog, fill_sign_in  # noqa: F401
+from .test_browser import PRIOR_APP, browser, live_server, prior_app_server, new_context, open_app, sign_in, navigate, unfold, expect_loaded, save_dialog, fill_sign_in  # noqa: F401
 from .test_browser_requests import published, day, new_request
 
 pytestmark = pytest.mark.browser

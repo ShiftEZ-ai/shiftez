@@ -5236,6 +5236,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 return seat_projections(db, actor, result)
             # One consistent snapshot for the authority, currency and every projected read; never the writer.
             with duty_reader() as read:
+                read.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
                 return seat_projections(read, actor_for(request, read), result)
         except Exception as error:
             # The class only: a database error's text can carry the values it was given.

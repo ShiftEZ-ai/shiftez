@@ -1,4 +1,5 @@
 import copy
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, delete, exists, func, insert, inspect, or_, select, tuple_, update
@@ -781,14 +782,16 @@ def observation_neutral_edit(db, workspace, before):
     from apps.api.db import overtime_offer_organisations
     from .overtime_availability import draft_observations_unchanged
     if not overtime_offer_organisations(db, {workspace.department_id}):
-        return False  # Nothing observes this department's drafts; the flush stamps nothing either way.
+        # Nothing observes this department's drafts, so the flush that saves this edit need not ask again.
+        # Edits a batch holds back from the query prove nothing: that flush asks for itself.
+        return db.autoflush
     return draft_observations_unchanged(db, workspace, before)
 
 
 def changed(db, actor, workspace, before, reason, *, content_changed=True, undoable=True,
             external_snapshot=None, shared_inputs=None, prepared=None, defer_assignments=False, review_rejection=False,
             staffed_creation=False, generation_apply=False, allow_large_reply_delta=False, edit_action=None,
-            edit_sources=None):
+            edit_sources=None, session_count=None):
     """Every draft edit: one ChangeSet (one Undo) and an admission check. The reply says what changed, the same for a forward
     edit, an undo and a Resolve issues batch: the rota and its health summary, the sessions changed or removed, and the
     issues that came and went, so the open page patches it in place instead of reading the rota again."""
@@ -817,6 +820,9 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             marks[workspace.id] = workspace.content_revision
         else:
             marks.pop(workspace.id, None)
+    if (parents := db.info.get('_request_parents')) is not None:
+        # The command bus stamps the reply from this row's saved revision: keep it rather than read it again.
+        parents[m.Workspace, workspace.id] = workspace
     if not review_rejection:
         workspace.last_edited_by = actor.identity_id
     else:
@@ -839,7 +845,9 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         db.add(change)
         if bulk is not None and undoable:
             changes[workspace.id] = change
-    count = db.scalar(select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id))
+    # `session_count`: a caller that read every session in this transaction and knows exactly how many it added.
+    count = session_count if session_count is not None else db.scalar(
+        select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id))
     require(count <= MAX_SHIFTS, "WORKSPACE_LIMIT", f"A workspace is bounded to {MAX_SHIFTS} sessions")
     now, captured = [], []  # reuse the check's batched inputs for flags and both changed peers
     overlap_witness = {}
@@ -869,7 +877,10 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         result, data = prepared
         proposed = data
         if not assignment_prepared:
-            data = with_series_state({**data, 'shifts': workspace_shifts(db, workspace.id) +
+            # The caller has written its sessions and people. The rota row waits, to be saved once with its check below.
+            with db.no_autoflush if generation_apply else nullcontext():
+                saved = workspace_shifts(db, workspace.id)
+            data = with_series_state({**data, 'shifts': saved +
                     [s for s in data['shifts'] if s['id'] not in set(data['focus_ids'])]})
         from packages.domain.input_manifest import FIELDS, manifest, project, shift_input
         if not pending_reply:
@@ -895,6 +906,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         now.extend(s for s in data['shifts'] if s['id'] in focus_ids)
         captured.append(data)
         if result.get('scope') == 'command_changes':
+            db.flush()  # The queued check and the stored state name this saved change.
             delta_scope = result.get('_command_scope') or {}
             overlap_focus = result['_command_scope']['shifts']
             result = defer_complete_check(db, actor, workspace, previous, result, data, change)
@@ -902,6 +914,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
             captured[-1] = {**data, '_changed_overlap_focus': overlap_focus}
         else:
             workspace.validation = result
+            db.flush()  # The rota, its check and this change set together; later readers name the change by its id.
     data = captured[0]
     current_fingerprint = data.get('fingerprint') or ''
     current_organisation = data.get('organisation') or {}
@@ -2134,9 +2147,11 @@ def create_workspace(db, actor, command, settings):
                 start=start, end=end, participants=participants), batch=batch)
             setup['created'] += 1
     flush_shift_batch(db, batch)
+    copied_rows = None
     if value.source_workspace_id and value.copy_people:
         # Copied people bring their named supervisors onto the new rota's days: carried links need authority there.
-        require_pairing_authority(db, actor, workspace, workspace_content(db, workspace)['shifts'], lambda row: None)
+        copied_rows = workspace_content(db, workspace)['shifts']
+        require_pairing_authority(db, actor, workspace, copied_rows, lambda row: None)
     from apps.api.workspace_baselines import capture_draft_baseline
     baseline = capture_draft_baseline(db, workspace, actor.identity_id, baseline_scope,
                                       reason="Captured draft baseline on creation")
@@ -2180,8 +2195,11 @@ def create_workspace(db, actor, command, settings):
             _queue_edit_validation(db, actor, workspace, data, action='workspace.create')
         result = None
     else:
-        result = revalidate(db, workspace, edit_sources=edit_sources,
-                            final_compute=not value.generate_assignments)
+        # The saved sessions the supervisor check just read are the ones to check, unless templates added more since.
+        own_shifts = None if value.series_ids else copied_rows
+        result = revalidate(db, workspace, final_compute=not value.generate_assignments,
+                            acquired_data=domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
+                                                          complete_own_shifts=own_shifts is not None))
     if value.generate_assignments:
         from .jobs import create_job
         create_job(db, actor, s.Command(kind='job.create', expected_revision=workspace.revision,
@@ -3549,8 +3567,9 @@ def expand_series(db, actor, command):
     skipped_people, batch, created_ids = [], {'inputs': {'organisation': organisation}}, []
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prime_series_batch(db, actor, batch, series_rows)
+    series_ids = {r.id for r in series_rows}
     previous_rows = list(db.scalars(select(m.Shift).where(m.Shift.workspace_id == workspace.id,
-        m.Shift.series_id.in_([r.id for r in series_rows]))))
+        m.Shift.series_id.in_(series_ids)))) if any(r['series_id'] in series_ids for r in before['shifts']) else []
     for series in series_rows:
         require(series.active, "SERIES_INACTIVE", "This recurring series is inactive")
         start, end = max(workspace.starts_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
@@ -3578,7 +3597,8 @@ def expand_series(db, actor, command):
                    if _department_has_absence_closure_policy(db, actor.department_id) else [])
     # Only this draft's sessions changed; reuse its catalogues and published rows within the same write lock.
     result = changed(db, actor, workspace, before, "Materialise reviewed recurring series",
-                     external_snapshot=template_data, edit_sources=edit_sources)
+                     external_snapshot=template_data, edit_sources=edit_sources,
+                     session_count=len(before['shifts']) + count)
     result["created_count"] = count
     result['template_skipped'] = skipped_people
     if auto_closed:

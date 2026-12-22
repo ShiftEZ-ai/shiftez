@@ -5984,6 +5984,102 @@ class WorkspaceBaselineRefreshInput(Schema):
     reason: Reason | None = None
 
 
+# Read contracts for immutable draft baselines and their row-level evidence.  The
+# aggregate baseline remains the scheduling authority.  Manifest rows are an
+# indexed explanation of which source rows were captured and may be paged by the
+# client without loading the full snapshot.
+class WorkspaceBaselineProjection(Schema):
+    id: ID
+    workspace_id: ID | None = None
+    hash: str | None = None
+    snapshot_hash: str | None = None
+    baseline_hash: str | None = None
+    schema_version: int | None = None
+    scope: str | None = None
+    requested_sources: list[str] = Field(default_factory=list)
+    included_sources: list[str] = Field(default_factory=list)
+    omitted_sources: list[str] = Field(default_factory=list)
+    dependency_closure: dict[str, Any] = Field(default_factory=dict)
+    source_revisions: dict[str, Any] = Field(default_factory=dict)
+    workspace_revision: int | None = None
+    created_at: str | None = None
+    provenance: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkspaceBaselineResponse(Schema):
+    workspace_id: ID
+    revision: int
+    baseline: WorkspaceBaselineProjection
+    snapshot_hash: str
+
+
+BaselineDependencyMode = Literal["captured", "captured_safety", "live", "safety_overlay", "derived"]
+
+
+class BaselineDependency(Schema):
+    id: ID | None = None
+    source_family: str
+    source: str | None = None
+    row_id: ID | None = None
+    row_revision: int | None = None
+    canonical_hash: str | None = None
+    mode: BaselineDependencyMode
+    field_scope: list[str] = Field(default_factory=list)
+    definition_history_id: ID | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkspaceBaselineManifest(Schema):
+    id: ID | None = None
+    baseline_id: ID
+    workspace_id: ID
+    manifest_hash: str | None = None
+    dependency_count: int = 0
+    captured_count: int = 0
+    live_count: int = 0
+    safety_overlay_count: int = 0
+    derived_count: int = 0
+    dependencies: list[BaselineDependency] = Field(default_factory=list)
+
+
+class WorkspaceBaselineDependenciesPage(Schema):
+    items: list[BaselineDependency] = Field(default_factory=list)
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+    manifest: WorkspaceBaselineManifest | None = None
+
+
+class BaselineRefreshPreview(Schema):
+    workspace_id: ID
+    revision: int | None = None
+    baseline: WorkspaceBaselineProjection | None = None
+    current_hash: str | None = None
+    baseline_hash: str | None = None
+    comparison_hash: str
+    changes: list[dict[str, Any]] = Field(default_factory=list)
+    unknown_sources: list[str] = Field(default_factory=list)
+    unknown_omitted_sources: list[str] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+    ready: bool = True
+    captured_initial: bool | None = None
+    local_adjustments: list[dict[str, Any]] = Field(default_factory=list)
+    target_overrides: list[dict[str, Any]] = Field(default_factory=list)
+    manifest: WorkspaceBaselineManifest | None = None
+
+
+class WorkspaceInputPreview(Schema):
+    workspace_id: ID
+    revision: int
+    read_only: bool
+    baseline: WorkspaceBaselineProjection
+    baseline_hash: str
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    groups: dict[str, Any] = Field(default_factory=dict)
+    comparison_hash: str
+
+
 # Per-item draft configuration (issue 195): one item is `family.key`, at most the 160-character item width.
 DRAFT_CONFIG_LIMITS = {"items": 200, "entries": 2000}
 DraftConfigItem = Annotated[str, StringConstraints(min_length=3, max_length=160, pattern=r"^[a-z_]+\.[A-Za-z0-9_.-]+$")]
@@ -9211,9 +9307,6 @@ class AutoschedulePrecheckReference(Schema):
     shift_id: ID | None = None
     person_id: ID | None = None
     rule_id: ID | None = None
-    start: str | None = None
-    end: str | None = None
-    message: str | None = None
 
 
 class AutoschedulePrecheckIssue(Schema):

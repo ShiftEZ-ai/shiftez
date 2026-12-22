@@ -28,10 +28,8 @@ def test_precheck_grouping_counts_all_findings_and_bounds_only_samples_and_group
     issues = precheck_issues(findings, 'protected')
     assert issues == [{'classification': 'protected', 'severity': 'warning', 'failure_class': 'configuration',
         'remediation_type': 'schedule', 'rule_version': None, 'code': 'TIME_OVERLAP', 'count': 6,
-        'samples': [{'shift_id': reference(i), 'person_id': reference(100),
-                     'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
-                     'message': 'Overlapping duty'} for i in range(3)]}]
-    assert all('detail' not in sample for sample in issues[0]['samples'])
+        'samples': [{'shift_id': reference(i), 'person_id': reference(100)} for i in range(3)]}]
+    assert all('detail' not in sample and 'message' not in sample for sample in issues[0]['samples'])
     blocking = precheck_issues([{'code': 'UNSUPPORTED_RULE', 'rule_id': reference(1)}], 'blocking')
     assert blocking[0]['severity'] == 'error' and blocking[0]['samples'] == [{'rule_id': reference(1)}]
     groups = precheck_issues([{'code': f'CODE_{i:03}'} for i in range(60)], 'unresolved')

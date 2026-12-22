@@ -127,6 +127,9 @@ jobs:
           # With CI_ORG_CONCURRENCY set, a full run takes the runners that are free now instead of CI_MAIN_MAX_WORKERS.
           CI_ORG_CONCURRENCY: ${{ vars.CI_ORG_CONCURRENCY }}
           CI_PR_BUFFER: ${{ vars.CI_PR_BUFFER }}
+          # A pull request that changes apps/web/ gets these workers instead of CI_PR_MAX_WORKERS. The script has the defaults.
+          CI_PR_WEB_MAX_WORKERS: ${{ vars.CI_PR_WEB_MAX_WORKERS }}
+          CI_PR_BROWSER_FLOOR: ${{ vars.CI_PR_BROWSER_FLOOR }}
           GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
         run: python3 -m scripts.ci_select_tests --history "$RUNNER_TEMP/ci-history/history.json" --plan "$RUNNER_TEMP/plan.json"
 

@@ -834,6 +834,22 @@ _STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
 _STAFF_UNAVAILABLE_MESSAGE = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
 _STAFF_OVERLAP_MESSAGE = 'Overlapping duties are scheduled at this time'
 _STAFF_LEAD_MESSAGE = 'Lead qualification requirement is not met for this duty'
+STAFF_SHARED_LINE = 'Shared rota check'
+
+
+def staff_finding_message(finding, person_id, own_shift_ids=None):
+    """The staff wording of one stored finding, or None when staff outputs leave it out."""
+    if not isinstance(finding, dict) or not person_id or finding.get('person_id') != person_id:
+        return None
+    code, sid = finding.get('code'), finding.get('shift_id')
+    if code not in (_STAFF_SAFE_PERIOD_CODES if sid is None else _STAFF_SAFE_SHIFT_CODES):
+        return None
+    if sid is not None and own_shift_ids is not None and sid not in own_shift_ids:
+        return None
+    return (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
+            else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
+            else _STAFF_LEAD_MESSAGE if code == 'LEAD_NOT_QUALIFIED'
+            else finding.get('message') or '')
 
 
 def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_id=None):
@@ -851,27 +867,13 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
     allowed_shifts = set(own_shift_ids) if own_shift_ids is not None else None
     projected = []
     for finding in raw_findings or ():
-        if not isinstance(finding, dict):
+        message = staff_finding_message(finding, target_person, allowed_shifts)
+        if message is None:
             continue
-        if finding.get('person_id') != target_person:
-            continue
-        code = finding.get('code')
-        sid = finding.get('shift_id')
-        if sid is None:
-            if code not in _STAFF_SAFE_PERIOD_CODES:
-                continue
-        else:
-            if code not in _STAFF_SAFE_SHIFT_CODES:
-                continue
-            if allowed_shifts is not None and sid not in allowed_shifts:
-                continue
+        code, sid = finding.get('code'), finding.get('shift_id')
         raw_detail = finding.get('detail') if isinstance(finding.get('detail'), dict) else None
         safe_detail = ({k: raw_detail[k] for k in _STAFF_SAFE_DETAIL_KEYS if k in raw_detail}
                        if raw_detail else None) or None
-        message = (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
-                   else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
-                   else _STAFF_LEAD_MESSAGE if code == 'LEAD_NOT_QUALIFIED'
-                   else finding.get('message') or '')
         projected.append({
             'code': code,
             'severity': finding.get('severity'),

@@ -18,7 +18,8 @@ from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
 from . import bulk_selection, leave_types, training
-from .leave_disclosure import leave_wording, staff_overlap_labels
+from .leave_disclosure import leave_wording
+from .schedule_view import staff_safe_findings
 
 
 LAYERS = (
@@ -616,13 +617,15 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
     findings = redact_rotation_leave_findings(findings, rotation_ids=visible_rotation_ids,
         availability_ids={row["id"] for row in data["availability"] if in_scope(row)},
         request_ids={row["id"] for row in requests})
+    # Before the staff view, which leaves the detail out.
+    findings = [finding for finding in findings if not (rotation_id := (finding.get("detail") or {}).get("rotation_id"))
+                or rotation_id in visible_rotation_ids]
     if not actor.permits(*s.TEAM_READER_ROLES):
-        findings = staff_overlap_labels(findings)
+        findings = staff_safe_findings(db, actor, findings)
+        for finding in findings:
+            finding.pop("leave", None)  # The leave item itself carries its own type here.
     for finding in findings:
         pid = finding.get("person_id")
-        rotation_id = (finding.get("detail") or {}).get("rotation_id")
-        if rotation_id and rotation_id not in visible_rotation_ids:
-            continue
         if pid in ids and (not finding.get("start") or _overlaps(finding, start, end, zone)) and (
                 led is None or not finding.get("start") or in_scope(finding)):
             people[pid]["conflicts"].append({**finding, "detail": finding.get("detail") or {}})

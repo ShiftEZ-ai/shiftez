@@ -29,12 +29,8 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
   CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
-<<<<<<< HEAD
-  CI_TARGET_SHARD_SECONDS: ${{ vars.CI_TARGET_SHARD_SECONDS || (github.event_name == 'pull_request' && '60' || '120') }}
-  QUALITY_LANE: ${{ github.event_name == 'workflow_dispatch' && inputs.quality_lane || 'daily' }}
-=======
   CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
->>>>>>> origin/main
+  QUALITY_LANE: ${{ github.event_name == 'workflow_dispatch' && inputs.quality_lane || 'daily' }}
 
 jobs:
   static:
@@ -210,8 +206,6 @@ jobs:
             -r requirements/policy.lock
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
-  QUALITY_LANE: ${{ github.event_name == 'workflow_dispatch' && inputs.quality_lane || 'daily' }}
         with: &node_options
           node-version: ${{ env.NODE_VERSION }}
           cache: npm

@@ -1,5 +1,7 @@
 """On a phone a message never keeps a control out of reach (issue 4121): what it lies over gets room at its end, and nothing
 on the screen moves when a message arrives or leaves."""
+from itertools import combinations
+
 import pytest
 from playwright.sync_api import expect
 
@@ -47,6 +49,14 @@ REACHED = """async n => {const card = n.closest('li,article,.dt-card') || n, fra
 
 def box(control):
     return control.evaluate('n => {const r = n.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round);}')
+
+
+def home_drawn(page):
+    """Every card of Home shows its content. A card draws a little after its reply (its waiting state stays at least 400 ms), and
+    the cards below it move then, message or not: reads_settled alone is too early to say what a message moved."""
+    reads_settled(page)
+    page.wait_for_function("() => document.querySelector('#main .home-card') && !document.querySelector('#main :is(.loading,[data-waiting],[aria-busy=true])')")
+    page.evaluate(FRAMES)
 
 
 def to_end(page, root):
@@ -106,7 +116,7 @@ def test_nothing_on_the_page_moves_when_a_message_arrives_or_leaves(browser, liv
     context, page = on_phone(browser, live_server, h, 390, 568)
     try:
         navigate(page, 'home')
-        reads_settled(page)
+        home_drawn(page)
         main = page.locator('#main')
         end = 'document.scrollingElement.scrollHeight'
         to_end(page, main)
@@ -133,7 +143,7 @@ def test_a_table_that_scrolls_in_a_fixed_page_keeps_its_height_under_a_message_a
     """A rule's page is as tall as the window and only its table of lines scrolls: a message takes no height from it, and once
     it is dismissed the first and the last line can be pressed."""
     flag(h)
-    catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 3 + n}}, note=f'Line {n}') for n in range(12)])
+    catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5}}, weekdays=list(days), note=f'Days {days}') for days in list(combinations(range(7), 2))[:12]])
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 900})
     try:
         page.evaluate("""async () => {const me = await fetch('/api/me').then(r => r.json());
@@ -172,7 +182,7 @@ def test_a_page_that_never_scrolled_gives_the_room_back_when_the_message_goes(br
     context, page = on_phone(browser, live_server, h, 390, 568)
     try:
         navigate(page, 'home')
-        reads_settled(page)
+        home_drawn(page)
         page.evaluate('() => scrollTo(0, 0)')
         end = 'document.scrollingElement.scrollHeight'
         height = page.evaluate(end)

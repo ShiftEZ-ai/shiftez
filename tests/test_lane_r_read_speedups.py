@@ -1,7 +1,6 @@
 """Deterministic query-budget, response-equivalence, and cache-isolation tests for Lane R read speedups."""
-from collections import Counter
 from copy import deepcopy
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from uuid import uuid4
 
 from fastapi.responses import JSONResponse
@@ -9,13 +8,11 @@ from sqlalchemy import event, select
 
 from apps.api import models as m, snapshots
 from apps.api.db import transaction
-from apps.api.serialization import fast_json_response, projection_json_value, record
+from apps.api.serialization import fast_json_response, projection_json_value
 from apps.api.services import (
-    availability,
     leadership,
     planner_tools,
     schedule_view,
-    swaps,
     workspace_reads,
 )
 from apps.api.services.read_projections import source_identity
@@ -445,35 +442,37 @@ def test_planner_tools_difference_equivalence():
     assert diff["ambiguous_pairing"] is False
 
 
-def test_swap_offered_duty_precheck_matches_pair_path(h, monkeypatch):
-    """Swaps _offered_duty_precheck returns identical eligibility verdicts to pair() for blocked recipients."""
-    freeze_clock(monkeypatch, datetime(2027, 2, 1, 9, 0, tzinfo=timezone.utc))
-    p0, p1 = h.seed["people"][0], h.seed["people"][1]
-    w = fast_workspace(h, "Swap eq", start="2027-02-01", end="2027-03-01")
-    r1 = fast_shift(h, w, "2027-02-10T08:00:00+00:00", "2027-02-10T12:00:00+00:00", people=[p0])
-    r2 = fast_shift(h, r1["workspace"], "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00", people=[p1])
-    pub = fast_publish(h, r2["workspace"])
+def test_process_caches_enforce_lru_bounds_engine_and_input_revision_isolation(h, monkeypatch):
+    """Process-level caches enforce LRU bounds, engine/org/dept/input-revision keys, and write-session bypass."""
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 30, tzinfo=timezone.utc))
+    with transaction(h.app.state.engine) as db:
+        org = db.get(m.Organisation, h.seed["organisation_id"])
+        before = workspace_reads.cached_shared_inputs(db, org)
+        # Second read in a clean session hits _SHARED_INPUTS_CACHE.
+        before_2 = workspace_reads.cached_shared_inputs(db, org)
+        assert before == before_2
 
-    # Block p1 during p0's offered duty with unavailability.
+    # Mutating a department catalogue input (Location) invalidates _SHARED_INPUTS_CACHE immediately.
     with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.Availability(
-            department_id=h.seed["department_id"], person_id=p1, kind="approved_leave",
-            start=datetime(2027, 2, 10, 8, 0, tzinfo=timezone.utc),
-            end=datetime(2027, 2, 10, 12, 0, tzinfo=timezone.utc),
-            counts_as_unavailable=True, retracted=False, private_reason="",
-            recorded_by=h.seed["identities"]["coordinator"],
-        ))
-        first_aid = db.scalar(select(m.Assignment.id).where(m.Assignment.shift_id == r1["shifts"][0]["id"]))
+        loc = db.get(m.Location, h.seed["locations"][0])
+        loc.name = "Renamed Synthetic Location"
+        loc.revision += 1
+        # Dirty/write session must bypass the cache and see the uncommitted edit.
+        org = db.get(m.Organisation, h.seed["organisation_id"])
+        in_write = workspace_reads.cached_shared_inputs(db, org)
+        assert in_write["locations"][loc.id]["name"] == "Renamed Synthetic Location"
 
     with transaction(h.app.state.engine) as db:
-        pub_row = db.scalar(select(m.Publication).where(m.Publication.workspace_id == r2["workspace"]["id"]))
-        elig = swaps.Eligibility(db, pub_row, audience=True)
-        for kind in ("give", "exchange"):
-            fast_res = elig.recipient(first_aid, p1, kind=kind)
-            # Disable precheck and compare against slow pair() path.
-            monkeypatch.setattr(elig, "_offered_duty_precheck", lambda *a, **kw: None)
-            slow_res = elig.recipient(first_aid, p1, kind=kind)
-            monkeypatch.undo()
-            assert fast_res["eligible"] == slow_res["eligible"] is False
-            assert {f["code"] for f in fast_res["findings"]} <= {f["code"] for f in slow_res["findings"]}
-            assert "UNAVAILABLE" in {f["code"] for f in fast_res["findings"]}
+        org = db.get(m.Organisation, h.seed["organisation_id"])
+        after = workspace_reads.cached_shared_inputs(db, org)
+        assert after["locations"][h.seed["locations"][0]]["name"] == "Renamed Synthetic Location"
+        # Old revision for the same (engine, org) was evicted rather than retained.
+        same_org_keys = [k for k in workspace_reads._SHARED_INPUTS_CACHE
+                         if k[0]() is h.app.state.engine and k[1] == org.id]
+        assert len(same_org_keys) == 1
+
+    # Verify bounded LRU caps across all Lane R process caches.
+    assert len(workspace_reads._SHARED_INPUTS_CACHE) <= 16
+    assert len(schedule_view._summaries) <= 64
+    assert len(schedule_view._operational_cache) <= 128
+    assert len(schedule_view._schedule_etags) <= 256

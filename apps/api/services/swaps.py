@@ -713,67 +713,27 @@ class Eligibility:
         }
         return reasons.get(finding['code'], 'This swap fails a required scheduling check. Ask the coordinator to arrange cover.')
 
-    def _offered_duty_precheck(self, first_id, person_id):
-        """Fast O(1) exclusion check on the offered duty before running evaluate()."""
-        one, first = self.assignments[first_id]
-        if (one['id'] not in self.focus or first.get('segments')
-                or aware(first['start']) != aware(one['start']) or aware(first['end']) != aware(one['end'])):
-            return None
-        from packages.domain.candidate_evidence import candidate_evidence
-        evidence = candidate_evidence(self.data, person_id, one)
-        if evidence['eligible_and_available']:
-            return None
-        findings = []
-        not_eligible = False
-        for exc in evidence['exclusions']:
-            code = exc['code']
-            if code in {'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED',
-                        'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING'}:
-                if not not_eligible:
-                    not_eligible = True
-                    finding = {'code': 'NOT_ELIGIBLE', 'person_id': person_id, 'shift_id': one['id'],
-                               'start': first['start'], 'end': first['end']}
-                    findings.append({'code': 'NOT_ELIGIBLE', 'message': self.explain(finding, {one['id']})})
-            elif code in {'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'}:
-                finding = {'code': code, 'person_id': person_id, 'shift_id': one['id'],
-                           'start': exc.get('start') or first['start'], 'end': exc.get('end') or first['end']}
-                findings.append({'code': code, 'message': self.explain(finding, {one['id']})})
-        if not findings:
-            return None
-        findings = list({(f['code'], f['message']): f for f in findings}.values())
-        return s.SwapEligibility(eligible=False, message=findings[0]['message'], findings=findings).model_dump()
-
     def recipient(self, first_id, person_id, expires_at=None, kind="exchange"):
         if kind == "give":
-            if blocked := self._offered_duty_precheck(first_id, person_id):
-                return blocked
             return self.pair(first_id, None, expires_at, recipient_id=person_id, public_only=True)
         one, _ = self.assignments[first_id]
-        now = m.now()
-        returns = []
+        failures = []
         for shift_id in sorted(self.by_person.get(person_id, set()) & self.focus):
             shift = self.shifts[shift_id]
             if shift_id == one["id"] or inactive(shift) or shift["locked"]:
                 continue
             for p in shift["participants"]:
-                if p["person_id"] == person_id and aware(p["start"]) > now:
-                    returns.append(p)
-        if not returns:
+                if p["person_id"] == person_id and aware(p["start"]) > m.now():
+                    result = self.pair(first_id, p["id"], expires_at, public_only=True)
+                    if result["eligible"]:
+                        return result
+                    failures.extend(result["findings"])
+                    if self.offered_blocked:
+                        # One trial per such colleague instead of one per return duty they hold.
+                        return s.SwapEligibility(eligible=False, message=result["message"],
+                                                 findings=result["findings"]).model_dump()
+        if not failures:
             failures = [{"code": "SWAP_RETURN_REQUIRED", "message": "This colleague has no future duty available to offer in return on this rota."}]
-            return s.SwapEligibility(eligible=False, message=failures[0]["message"], findings=failures).model_dump()
-        if expires_at is None or any(aware(expires_at) <= aware(p["start"]) for p in returns):
-            if blocked := self._offered_duty_precheck(first_id, person_id):
-                return blocked
-        failures = []
-        for p in returns:
-            result = self.pair(first_id, p["id"], expires_at, public_only=True)
-            if result["eligible"]:
-                return result
-            failures.extend(result["findings"])
-            if self.offered_blocked:
-                # One trial per such colleague instead of one per return duty they hold.
-                return s.SwapEligibility(eligible=False, message=result["message"],
-                                         findings=result["findings"]).model_dump()
         findings = list({(f["code"], f["message"]): f for f in failures}.values())
         return s.SwapEligibility(eligible=False, message=findings[0]["message"], findings=findings).model_dump()
 

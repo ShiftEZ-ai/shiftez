@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
 from sqlalchemy.orm import aliased, load_only
 from apps.api import models as m
-from apps.api.auth import department_person, require_role
+from apps.api.auth import can_read_rules, department_person, require_role
 from apps.api.serialization import record
 from apps.api.snapshots import collection_fresh_checks, inactive_series_shift_ids
 from packages.contracts.audit import NON_CHANGE_AUDIT_ACTIONS
@@ -240,9 +240,6 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                 conflicts.with_only_columns(P.display_name, A.person_id, A.id, A.start, A.end, W.id, W.name, S.id, func.min(R.id))
                 .join(P, P.id == A.person_id).group_by(A.id, P.display_name, A.start, A.end, W.id, W.name, S.id, S.start)
                 .order_by(S.start, A.id).limit(5))] if n else [])
-            from .duty_relative import department_notices
-            problems = department_notices(db, dept, today, waiting=False)
-            add(20, 'rule_problems', len({n['rule_id'] for n in problems}), sample=problems)
             stale = [w for w in live if w.id in outdated]
             add(30, "resubmit", len(stale), **first(stale))
             flags = schedule.flags(db, dept, live)
@@ -301,6 +298,11 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         if can("auditor") and not can("coordinator", "approver", "programme_lead"):
             submitted = [w for w in live if w.status == "submitted"]
             add(80, "in_review", len(submitted), **first(submitted))
+    if can_read_rules(actor):
+        # Everyone who may open the rules, so no such Home says "All clear" while a rule in force protects nobody.
+        from .duty_relative import department_notices
+        problems = department_notices(db, dept, today, waiting=False)
+        add(20, 'rule_problems', len({n['rule_id'] for n in problems}), sample=problems)
 
     from .published_changes import absence_attention
     absence = absence_attention(db, actor)

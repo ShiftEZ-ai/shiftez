@@ -530,7 +530,7 @@ def lean_fix_list(value):
             'summary': {key: summary.get(key) for key in summary_keys},
             'causes': [cause_row(cause) for cause in value['causes']],
             'review_items': value.get('review_items', []), 'planning_context': value.get('planning_context'),
-            **({'rule_notices': value['rule_notices']} if value.get('rule_notices') else {})}
+            **({'rule_notices': value['rule_notices']} if 'rule_notices' in value else {})}
 
 
 def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):

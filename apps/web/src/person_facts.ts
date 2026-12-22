@@ -16,8 +16,9 @@ import {levelWords} from './rule_view.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
+import {ruleProblemDetails,type RuleNotice} from './rule_notices.js';
 
-type Facts={active:Row[];proposed:Row[];history:Row[];effective:Row[];on:string};
+type Facts={active:Row[];proposed:Row[];history:Row[];effective:Row[];on:string;/** Records whose date does not do what it says. */rule_notices?:RuleNotice[]};
 const QUOTAS=['workload','target'],FAMILY:Record<string,string>={workload:'person.workload',target:'person.workload',overtime_offer:'person.overtime'};
 /** The catalogue entry a fact's line belongs to (overtime offers keep the v1 entry). */
 const entryOf=(f:Row):RuleCatalogueEntry|undefined=>catalogueEntryOf({kind:'catalogue',id:f.data.catalogue_id,catalogue_version:f.data.catalogue_version});
@@ -64,7 +65,8 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
   };
   const source=(f:Row)=>{const ref=f.data.goal_ref||Object.values(f.data.line.source_bindings||{})[0] as Row|undefined;
     return ref&&permits(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)?button('Source',()=>ctx.navigate(`rules?source=${encodeURIComponent(ref.policy_id)}`),'ghost small',{'aria-label':`Source of ${what(f)}`}):'';};
-  const row=(f:Row,state:Child,...actions:Child[])=>{const node=profileRow(what(f),detail(f),when(f),state,source(f),...actions);node.dataset.fact=f.id;node.tabIndex=-1;return node;};
+  const row=(f:Row,state:Child,...actions:Child[])=>{const node=profileRow(what(f),detail(f),when(f),state,source(f),...actions);node.dataset.fact=f.id;node.tabIndex=-1;node.append(...problems([f]));return node;};
+  const problems=(rows:Row[])=>ruleProblemDetails(facts.rule_notices?.filter(n=>rows.some(f=>f.id===n.rule_id)));
   const mine=(f:Row)=>f.proposed_by===ctx.me.identity_id;
   const goalFor=(f:Row)=>facts.effective.find(g=>g.policy_id===f.data.goal_ref?.policy_id&&(g.template_line?.id??null)===(f.data.goal_ref?.line_id??null));
   const pendingFor=(f:Row)=>facts.proposed.some(x=>x.replaces_id===f.id);

@@ -7,43 +7,49 @@ import type {DutyRelativeDateNotice} from './generated.js';
 
 export type RuleNotice=DutyRelativeDateNotice;
 type Notices=readonly RuleNotice[]|undefined;
-type Open=(n:RuleNotice)=>unknown;
+/** Opens a rule from its strongest notice, with everything said about it. */
+type Open=(n:RuleNotice,all:RuleNotice[])=>unknown;
 
 // The strongest first: a mandatory rule that protects nobody.
 const KINDS:[(n:RuleNotice)=>boolean,(n:number)=>string][]=[
   [n=>n.effect==='never'&&n.mandatory,n=>n===1?'1 rule protects no one':`${n} rules protect no one`],
   [n=>n.effect==='never_met',n=>n===1?'1 rule can never be met':`${n} rules can never be met`],
-  [n=>n.effect==='every_date',n=>n===1?'1 rule applies every day':`${n} rules apply every day`],
+  [n=>n.effect==='every_date',n=>n===1?'1 rule applies on every date':`${n} rules apply on every date`],
   [n=>n.effect==='never',n=>n===1?'1 rule never applies':`${n} rules never apply`],
-  [()=>true,n=>n===1?'1 rule has a date that does nothing':`${n} rules have a date that does nothing`]];
-const kindOf=(n:RuleNotice)=>KINDS.findIndex(([is])=>is(n));
+  [n=>n.effect==='no_effect',n=>n===1?'1 rule has a date that does nothing':`${n} rules have a date that does nothing`],
+  // Not in force: what it would do is said on the rule itself.
+  [()=>true,n=>n===1?'1 waiting rule cannot be approved':`${n} waiting rules cannot be approved`]];
+const kindOf=(n:RuleNotice)=>n.status==='proposed'?KINDS.length-1:KINDS.findIndex(([is])=>is(n));
 /** One notice per rule, by its strongest line. */
 export const rulesOf=(list:Notices)=>[...new Map([...list||[]].sort((a,b)=>kindOf(b)-kindOf(a)).map(n=>[n.rule_id,n])).values()].sort((a,b)=>kindOf(a)-kindOf(b));
-/** "1 rule protects no one · 2 rules apply every day", or '' when every rule does what it says. */
+/** "1 rule protects no one · 2 rules apply on every date", or '' when every rule does what it says. */
 export const ruleProblemWords=(list:Notices):string=>KINDS.map(([,words],k)=>{const n=rulesOf(list).filter(x=>kindOf(x)===k).length;return n?words(n):'';}).filter(Boolean).join(' · ');
 
+/** Everything said about the rule of one notice. */
+export const about=(list:Notices,n:RuleNotice)=>(list||[]).filter(x=>x.rule_id===n.rule_id);
 /** The mark on a page: its words and one button per rule. */
 export function ruleProblemMark(list:Notices,open?:Open|null):HTMLElement[]{
   const rules=rulesOf(list);
   return rules.length?[el('div',{class:'notice warning rule-problem',role:'note'},icon('alert'),el('strong',{},ruleProblemWords(list)),
-    ...(open?rules.map(n=>button(rules.length===1?'Open rule':n.name||'Personal limit',()=>open(n),'secondary small',{'aria-label':`Open ${n.name||'rule'}`})):[]))]:[];
+    ...(open?rules.map(n=>button(rules.length===1?'Open rule':n.name||'Personal limit',()=>open(n,about(list,n)),'secondary small',{'aria-label':`Open ${n.name||'rule'}`})):[]))]:[];
 }
 /** The mark in a footer: a press opens the one rule, or the list of them. */
 export function ruleProblemPill(key:string,list:Notices,open:Open):HTMLElement|null{
   const rules=rulesOf(list),words=ruleProblemWords(list);if(!rules.length)return null;
   const pill=el('button',{type:'button',class:'health-pill warn rule-problem','aria-label':words,'data-ctip':words},icon('alert'),el('span',{class:'label'},words)) as HTMLButtonElement;
-  footerAct(pill,'rule-problem:'+key,()=>rules.length===1?open(rules[0]):popover(pill,(panel,close)=>panel.append(...ruleProblemMark(list,n=>{close();open(n);})),{label:words,placement:'below'}));
+  footerAct(pill,'rule-problem:'+key,()=>rules.length===1?open(rules[0],about(list,rules[0])):popover(pill,(panel,close)=>panel.append(...ruleProblemMark(list,(n,all)=>{close();open(n,all);})),{label:words,placement:'below'}));
   return pill;
 }
 
 const dates=(n:RuleNotice)=>{const from=n.starts_on?formatDate(n.starts_on):'',to=n.ends_on?formatDate(lastIncludedDate(n.ends_on)):'';
   return from&&to?`${from} – ${to}`:from?`From ${from}`:to?`Until ${to}`:'All dates';};
-/** On the opened rule: what it does now, for which lines and dates, and how to correct it. */
-export function ruleProblemDetails(list:Notices,openLine?:((lineId:string)=>unknown)|null):HTMLElement[]{
+/** On the opened rule: what it does now, for which lines and dates, and how to correct it. `page`: a rule page, whose
+ *  own lines open, and which may show another rule of its kind by name. */
+export function ruleProblemDetails(list:Notices,page?:{openLine:(lineId:string)=>unknown;has:(lineId:string)=>boolean}):HTMLElement[]{
   const groups=new Map<string,RuleNotice[]>();
   for(const n of [...list||[]].sort((a,b)=>kindOf(a)-kindOf(b)))groups.set(n.message,[...(groups.get(n.message)||[]),n]);
   return [...groups].map(([message,items])=>el('div',{class:'notice warning rule-problem-details',role:'note'},el('strong',{},message),
-    el('ul',{},...items.map(n=>el('li',{},el('span',{},n.line==null?dates(n):`Line ${n.line+1} · ${dates(n)}`),
-      openLine&&n.line_id&&n.status!=='proposed'?button('Open line',()=>openLine(n.line_id!),'secondary small',{'aria-label':`Open line ${n.line!+1}`}):''))),
+    el('ul',{},...items.map(n=>el('li',{},el('span',{},[n.source_kind==='fact'?'':n.line!=null?`Line ${n.line+1}`:page?n.name:'',dates(n)].filter(Boolean).join(' · ')),
+      page&&n.line_id&&n.status!=='proposed'&&page.has(n.line_id)?button('Open line',()=>page.openLine(n.line_id!),'secondary small',{'aria-label':`Open line ${n.line!+1}`}):''))),
     el('span',{},items[0].correction)));
 }

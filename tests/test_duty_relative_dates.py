@@ -199,8 +199,11 @@ def store(h, monkeypatch):
     def keep(kind, payload, approved=True):
         with monkeypatch.context() as patch:
             patch.setattr(s, 'duty_relative_dates', lambda node: False)
-            row = h.command('coordinator', kind, payload)['record']
-            return approve(h, row) if approved else row
+            reply = h.command('coordinator', kind, payload)
+            if kind.startswith('person.'):
+                fact = reply['fact']
+                return h.command('approver', kind.replace('.propose', '.activate'), {'reason': 'Independent review'}, fact['id'], fact['revision'])['fact'] if approved else fact
+            return approve(h, reply['record']) if approved else reply['record']
     return keep
 
 
@@ -435,3 +438,57 @@ def test_the_rota_list_and_home_say_so_at_once_and_stop_when_it_is_retired(h, st
     assert said() == ([row['id']], [(1, row['id'])])
     h.command('approver', 'policy.retire', {'reason': 'It never applied'}, row['id'], row['revision'])
     assert said() == ([], [])
+
+
+def test_a_rota_list_kept_from_the_release_before_is_read_again(h, store, monkeypatch):
+    """That release sent no notices: its tag must not confirm the list it left in a browser."""
+    from apps.api.services import workspace_reads
+    store('policy.create', cover(NEVER))
+    h.shift(h.workspace())
+    client, tagged = h.client('coordinator'), workspace_reads.revision_etag
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace_reads, 'revision_etag', lambda name, *values: tagged(name.removesuffix('-2'), *values))
+        kept = client.get('/api/workspaces').headers['ETag']
+    reply = client.get('/api/workspaces', headers={'If-None-Match': kept})
+    assert reply.status_code == 200 and reply.json()['workspaces'][0]['rule_notices']
+
+
+def test_a_fix_list_without_one_says_so(h, store):
+    """An empty list, not a missing one: a page that holds an older answer replaces it."""
+    row = store('policy.create', {**cover(NEVER), 'definition': {  # not a safety rule, so one person can retire it
+        'scope': {'conditions': where('duty_week', NEVER)}, 'rule': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}}})
+    draft = h.shift(h.workspace())['workspace']
+    path = f"/api/workspaces/{draft['id']}/fix-list?view=lean"
+    assert len(h.get('coordinator', path)['rule_notices']) == 1
+    h.command('approver', 'policy.retire', {'reason': 'It never applied'}, row['id'], row['revision'])
+    assert h.get('coordinator', path)['rule_notices'] == []
+
+
+def test_home_says_it_to_everyone_who_may_read_the_rules_and_to_nobody_else(h, store):
+    from .test_home import identity
+    row = store('policy.create', cover(NEVER))
+    identity(h, 'programme', ['programme_lead'])
+    for role in ('coordinator', 'approver', 'auditor', 'programme', 'staff', 'credentialer'):
+        said = [item['sample'][0]['rule_id'] for item in h.get(role, '/api/home')['attention'] if item['key'] == 'rule_problems']
+        assert said == ([] if role in ('staff', 'credentialer') else [row['id']]), role
+
+
+def test_a_personal_limit_is_explained_to_those_who_read_the_rules_only(h, store):
+    person = h.seed['people'][0]
+    fact = store('person.workload.propose', {'kind': 'workload', 'catalogue_id': 'workload_limit', 'catalogue_version': 2, 'person_id': person,
+        'reason': 'Synthetic limit', 'line': line(numbers={'max': {'value': 2, 'level': 'mandatory'}}, where=where('duty_week', NEVER),
+                                                  settings={'max_duties': {'window': 'week'}})})
+    path = f'/api/people/{person}/scheduling-facts'
+    [notice] = h.get('coordinator', path)['rule_notices']
+    assert (notice['rule_id'], notice['person_id'], notice['effect']) == (fact['id'], person, 'never')
+    assert 'rule_notices' not in h.get('staff', path)
+
+
+def test_a_line_that_has_ended_is_explained_on_its_rule_page(h, store):
+    """An older rota names it, and Open rule leads to this page."""
+    body = catalogue_cover(NEVER)
+    body['lines'][1]['ends_on'] = '2026-10-05'
+    row = store('rule.propose', body)
+    assert h.get('coordinator', '/api/rules/catalogue?version=2&day=2026-10-10')['rule_notices'] == []
+    own = h.get('coordinator', '/api/rules/catalogue/people_per_session/detail?version=2&day=2026-10-10')['rule_notices']
+    assert [(notice['rule_id'], notice['line']) for notice in own] == [(row['id'], 1)]

@@ -21,10 +21,10 @@ ALLOWED = {
     'staff': {'my_swaps'},
     'coordinator': {'blocking', 'resubmit', 'overlap', 'open_places', 'ready_to_submit', 'unchecked', 'to_publish',
                     'leave_conflicts', 'patterns', 'swaps_to_apply', 'no_rank', 'rule_problems'},
-    'approver': {'reviews', 'to_publish', 'requests', 'rules', 'exceptions'},
-    'programme_lead': {'reviews', 'rotations_soon'},
+    'approver': {'reviews', 'to_publish', 'requests', 'rules', 'exceptions', 'rule_problems'},
+    'programme_lead': {'reviews', 'rotations_soon', 'rule_problems'},
     'credentialer': {'no_eligibility'},
-    'auditor': {'in_review', 'self_approved', 'failed_notifications', 'failed_runs'},
+    'auditor': {'in_review', 'self_approved', 'failed_notifications', 'failed_runs', 'rule_problems'},
     'operator': {'failed_notifications', 'failed_runs', 'self_approved', 'feedback'},
 }
 

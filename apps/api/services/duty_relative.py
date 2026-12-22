@@ -31,10 +31,11 @@ def _public(notice):
     return {key: value for key, value in notice.items() if key != 'department_id'}
 
 
-def department_notices(db, department_id, day, *, waiting=True):
-    """In force or waiting, for the Rules pages; a line whose dates have passed is left out, and so is a rule of one rota."""
+def department_notices(db, department_id, day, *, waiting=True, ended=False):
+    """In force or waiting, for the Rules pages; a line whose dates have passed is left out (not on its own rule's page, which
+    an older rota opens: `ended`), and so is a rule of one rota."""
     return [_public(notice) for notice in stored(db, [department_id], statuses=('active', 'proposed') if waiting else ('active',))
-            if within(notice, day) and notice['workspace_id'] is None]
+            if (ended or within(notice, day)) and notice['workspace_id'] is None]
 
 
 def rota_notices(db, department_id, workspaces):

@@ -155,7 +155,7 @@ export interface FixHooks{
   act?:(c:FixCause)=>unknown;
   openLine?:(l:FixRuleLine)=>unknown;
   ruleName?:(id:string)=>string;
-  /** Opens the rule a notice is about (rule_notices). */openNotice?:(n:RuleNotice)=>unknown;
+  /** Opens the rule a notice is about (rule_notices). */openNotice?:(n:RuleNotice,all?:RuleNotice[])=>unknown;
   /** Names for ids inside evidence rows (person_id → the person). */
   label?:(key:string,id:string)=>string;
   /** A session's start (ISO), for its chip's day and time in the one issue list (causeIssues). */
@@ -428,7 +428,7 @@ export function fixPanelNodes(list:FixList,h:FixHooks,step:FixStep='submit'):HTM
  *  when it opens; where there is no Fix list (the published rota) `lists` draws what each pill opens instead. A phone
  *  shows the numbers only (app.css). */
 export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>FixList|null;open?:()=>void;breakdown?:()=>void;hooks?:FixHooks;step:FixStep;
-  lists?:{must?:(close:()=>void)=>HTMLElement;could?:(close:()=>void)=>HTMLElement};clear?:string;
+  lists?:{must?:(close:()=>void)=>HTMLElement;could?:(close:()=>void)=>HTMLElement};/** null: something else beside these pills is wrong, so none of them says that all is well. */clear?:string|null;
   /** Read before a list first opens (the check's cause groups): never on every draw. */before?:()=>Promise<unknown>}):HTMLElement{
   const wrap=el('div',{class:'health-pills fix-pills',role:'group','aria-label':'Rota health'});
   if(s.submission_issue){wrap.append(el('span',{class:'health-pill neutral',role:'status'},s.submission_issue.message),
@@ -453,7 +453,7 @@ export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>Fi
     queueMicrotask(()=>adoptPopover(key,b));
     return b;};
   if(s.must)wrap.append(pill('err','alert',String(s.must),' must fix'+(s.added?` · ${s.added} new`:''),mustWords(s.must)+(s.added?` · ${s.added} new`:'')+(o.lists?'':' · open the fix list')));
-  else{const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
+  else if(o.clear!==null){const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
   // Could improve: the issue marker's gold circle (D78), on a draft and the published rota alike.
   if(s.could)wrap.append(pill('warn could','notice',String(s.could),' could improve',couldWords(s.could)));
   return wrap;
@@ -477,7 +477,7 @@ function fixHead(list:FixList,o:{open:()=>void;close:()=>void;score?:number|null
   // The score shows beside this popover's pill whenever the rota has one (its own pill, capped and saying so): no
   // "score shows once…" line here reviewed.
   if(must.length){if(s.population_note)body.append(el('p',{},s.population_note));}
-  else{body.append(fixGate({...s,checked_at:null},undefined,undefined,o.step),...ruleProblemMark(list.rule_notices,o.hooks?.openNotice&&(n=>{o.close();o.hooks!.openNotice!(n);})));
+  else{body.append(fixGate({...s,checked_at:null},undefined,undefined,o.step),...ruleProblemMark(list.rule_notices,o.hooks?.openNotice&&((n,all)=>{o.close();o.hooks!.openNotice!(n,all);})));
     if(o.score!=null&&!s.submission_issue)body.append(el('p',{class:'score-line'},el('b',{},String(o.score)),el('span',{class:'muted'},'score')));}
   const shown=must.length?must:could;
   if(shown.length)body.append(issueList(causeIssues(shown,o.hooks),{label:must.length?mustWords(must.length):couldWords(could.length),

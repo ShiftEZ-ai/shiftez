@@ -98,7 +98,7 @@ import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ruleProblemPill,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
-import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
+import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
@@ -6734,7 +6734,8 @@ type FixFocus={rota:string;cause?:string;shift?:string;/** Only these causes (an
   done:Map<string,{cause:string;who:string}>};
 // `fixClosedMidDraw`: a close of the docked Fix list called during drawFixPanel's synchronous redraw, decided at its end.
 let fixFocus:FixFocus|null=null,fixPanelRota='',fixDraws=0,fixRefreshing=false,fixClosedMidDraw:(()=>void)|null=null;
-const fixCache=new Map<string,{key:string;list:FixList}>(),fixChipsOpen=new Set<string>();
+/** `inputs`: the scheduling inputs' revision the list was read at; a rule changed since may have changed its rule_notices. */
+const fixCache=new Map<string,{key:string;list:FixList;inputs?:number}>(),fixChipsOpen=new Set<string>();
 const planOnDesk=()=>!phoneQuery.matches&&permits(CAPABILITY.COORDINATOR);
 const openIssuesPage=(workspace:string)=>navigate(routeHash('schedule',['issues'],{draft:workspace}).slice(1));
 function openIssues(workspace:string,focus:{cause?:string;shift?:string;only?:string[];chosen?:boolean}={}){
@@ -6805,7 +6806,7 @@ function applyFixReply(r:Row|null|undefined){
   const patched=scheduleCache.drafts.get(id)?.workspace;
   fixReading.delete(id);
   fixCache.set(id,{key:patched?fixKey(patched.revision,patched.validation as Row|undefined)
-    :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});
+    :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now,inputs:fixCache.get(id)?.inputs});
 }
 /** A rota change the whole draft held already includes (a whole read that landed after the edit): nothing to read again. */
 function heldAlready(c:LiveChange):boolean{
@@ -6941,12 +6942,12 @@ async function fixListFor(id:string,data:WorkspaceData|null,force=false):Promise
   // The rota's revision and its check's stamp (evaluated_at, and `scope` while only an edit's sessions were checked): the
   // complete check landing changes it; an edit's own revision is the delta's (never the client's checking flag).
   const key=fixKey(data?.workspace.revision,data?.workspace.validation as Row|undefined);
-  const now=fixCache.get(id);if(now?.key===key&&!force)return now.list;
+  const inputs=me?.organisation.input_revision,now=fixCache.get(id);if(now?.key===key&&!force&&!(Number(inputs)>Number(now.inputs)))return now.list;
   // Two draws asking at once share one read (the capture saw the second send an ETag the first had replaced).
   const pending=fixReading.get(id);if(pending?.key===key&&!force)return pending.read;
   const read=readFixList(id).then(l=>{
     if(fixReading.get(id)?.read!==read)return fixCache.get(id)?.list||l;
-    fixCache.set(id,{key,list:l});settleDone(id,l);return l;})
+    fixCache.set(id,{key,list:l,inputs});settleDone(id,l);return l;})
     .finally(()=>{if(fixReading.get(id)?.read===read)fixReading.delete(id);});
   fixReading.set(id,{key,read});return read;
 }
@@ -7257,14 +7258,16 @@ function otherFixes(c:FixCause,data:WorkspaceData|null):HTMLElement[]{
   return [...leaveActions,...fixActions(data,hints,()=>{},[],{except:c.action?.kind,quiet:true}),...(people?[people]:[])];
 }
 // A cause with sessions is shown in focus (R3); one about people only (a quota) marks them in the People view.
-const openNotice=(n:RuleNotice)=>void openRuleSource(n.rule_id,{personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind}).catch(reportError);
+const openNotice=(n:RuleNotice,notices:RuleNotice[]=[n])=>void openRuleSource(n.rule_id,{personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind,notices}).catch(reportError);
+/** The rule of a Fix list cause, with what this rota already says about it. */
+const openCauseRule=(rota:string,l:FixRuleLine,person?:string)=>void openRuleSource(l.rule_id,{personId:l.person_id||person||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision,notices:rotaNotices(rota)?.filter(n=>n.rule_id===l.rule_id)}).catch(reportError);
 /** The rules that do not do what they say on these rotas' days, from the list held or the rota list. */
-const rotaNotices=(id:string)=>fixCache.get(id)?.list?.rule_notices??rotaRows.find(r=>r.id===id)?.rule_notices as RuleNotice[]|undefined;
+const rotaNotices=(id:string)=>(Number(me?.organisation.input_revision)>Number(fixCache.get(id)?.inputs)?undefined:fixCache.get(id)?.list.rule_notices)??rotaRows.find(r=>r.id===id)?.rule_notices as RuleNotice[]|undefined;
 const fixHooks=(id:string,data:WorkspaceData|null,w:Row|null|undefined=data?.workspace):FixHooks=>{let starts:Map<string,string>|undefined;return {act:c=>fixAction(c,id,data),fixes:c=>otherFixes(c,data),
   addSession:w?.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?()=>(data?Promise.resolve(data):wholeRota(id)).then(d=>shiftForm(ctx(),d)).catch(reportError):undefined,
   show:(c,all)=>{if(causeShifts(c).length)focusCause(id,all,all.indexOf(c));else if(data){workspaceId=id;draftNone=false;showAffected(data,c.evidence as Row[]);}},
   shows:c=>causeShifts(c).length>0||!!data&&c.person_ids.length>0,
-  openLine:l=>void openRuleSource(l.rule_id,{personId:l.person_id??undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError),openNotice,ruleName:rid=>String(find('policies',rid)?.name||''),
+  openLine:l=>openCauseRule(id,l),openNotice,ruleName:rid=>String(find('policies',rid)?.name||''),
   label:(kind,x)=>{if(kind!=='shifts')return name(kind,x);const s=data?.shifts.find(y=>y.id===x);return s?`${s.type_snapshot?.name||'Session'} · ${dayName(s.start)} ${hours(s.start,s.end)}`:x;},
   start:x=>{starts??=new Map((data?.shifts||[]).map(s=>[s.id,String(s.start)]));return starts.get(x);}};};
 /** One cause's one action (maintenance action kinds), on its own rota. Nothing here changes the rota: each opens the step that
@@ -7279,7 +7282,7 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
   if(a.kind==='adjust_rota'){const l=c.rule_lines[0],w=data?.workspace||scheduleCache.drafts.get(id)?.workspace,one=sc.person_ids?.length===1?sc.person_ids[0]:'';
     if(a.available===false||l?.source_kind==='fact'||l?.adjustable===false){
       if(a.unavailable_reason)notify(a.unavailable_reason,'info');
-      if(l)void openRuleSource(l.rule_id,{personId:l.person_id||one||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError);
+      if(l)openCauseRule(id,l,one);
       return;
     }
     // One person: the rule line panel prefilled from the binding line (B4: Apply to this rota, its effect, or propose).
@@ -7288,7 +7291,7 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
     if(l&&w)adjustForRotaDialog({rule_id:l.rule_id,line_id:l.line_id,slot:l.slot,person_ids:sc.person_ids,starts_on:sc.starts_on,ends_on:sc.ends_on,
         expected_policy_revision:l.policy_revision,finding_key:c.finding_keys?.[0],evidence_hash:c.evidence_hash},w,
       {ruleName:rid=>String(find('policies',rid)?.name||''),person:pid=>name('people',pid),done:refresh});
-    else if(l)void openRuleSource(l.rule_id,{personId:l.person_id||one||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError);return;}
+    else if(l)openCauseRule(id,l,one);return;}
   // The server's exact fix hints (maintenance scope.prefills): the sessions the rule needs, or who may work them. Several
   // hints are alternatives, offered side by side (fixActions), never merged into one wider scope.
   if(a.kind==='add_sessions'||a.kind==='open_eligibility'){
@@ -7305,7 +7308,7 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
   if((a.kind as string)==='refresh_sessions'){const ids=causeShifts(c);if(!ids.length)return;
     void (data?Promise.resolve(data):rotaWhole(id)).then(d=>bulkImpactDialog(ctx(),d,ids,'refresh_types',()=>{})).catch(reportError);return;}
   if(a.kind==='open_line'||a.kind==='review_targets'){const l=c.rule_lines[0],one=sc.person_ids?.length===1?sc.person_ids[0]:c.person_ids?.length===1?c.person_ids[0]:undefined;
-    if(l)void openRuleSource(l.rule_id,{personId:l.person_id||one,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError);else navigate('rules');return;}
+    if(l)openCauseRule(id,l,one);else navigate('rules');return;}
   if(a.kind==='choose_cover'){const s=data?.shifts.find(x=>sc.shift_ids?.includes(x.id));
     if(s){workspaceId=id;draftNone=false;queueFill(id,s.id);toCalendar(s);navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));}else open();return;}
   // A scoped run (Plan their weeks, Rebalance): Auto-schedule opens on What to fill with these people and dates, keeping
@@ -7474,7 +7477,7 @@ function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<Schedul
   let wrap:HTMLElement=el('div',{class:'health-pills',role:'group','aria-label':'Rota health'});
   if(proposalShown(data))wrap.append(proposalPill(data));
   // The current absence warning is the server's, apart from any stored check: it shows with or without one.
-  if(!v){wrap.append(el('span',{class:'health-pill neutral'},icon('clock'),'Not checked yet'));if(absent.length)wrap.append(absencePill(absent,data.shifts));return wrap;}
+  if(!v){wrap.append(el('span',{class:'health-pill neutral'},icon('clock'),'Not checked yet'));if(absent.length)wrap.append(absencePill(absent,data.shifts));if(problem)wrap.append(problem);return wrap;}
   const byId=new Map(data.shifts.map(s=>[s.id,s]));
   const {sessions_with_gaps:gaps,blocking:errors,advisory:warnings,extra_cover_sessions:extra}=counts;
   // The lists group findings by cause: the check's cause groups are read when a list first opens (once per check),
@@ -7483,7 +7486,7 @@ function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<Schedul
   // Sessions short of people are must-fix causes too (the server counts them in `must`): one pill lists both, the open
   // places first, never a separate "need staff" count beside it.
   const must=counts.must||(errors?errors:0)||(gaps?gaps:0),could=counts.could||warnings;
-  if(must||could){const shown=wrap;wrap=fixPills({must,could,checking:false,submission_issue:null,score:null,checked_at:null} as unknown as FixSummary,{step:null,clear:fresh?'All clear':'Was clear',
+  if(must||could){const shown=wrap;wrap=fixPills({must,could,checking:false,submission_issue:null,score:null,checked_at:null} as unknown as FixSummary,{step:null,clear:problem?null:fresh?'All clear':'Was clear',
     lists:{must:close=>{const r=rotaIssues(data,close),xs=[...r.gaps,...r.otherErrors];
         return xs.length?issueList(xs,{label:mustWords(must),limit:60,done:close}):emptyLine('Nothing to show.',null,'popover-section');},
       could:close=>groupedWarnings(data,close)},before:causes});
@@ -9059,8 +9062,8 @@ function openFactSheet(fact:Row,opts:{requestedRevision?:number|null;revisionMis
     }});
 }
 /** Findings keep their approved source identity; its reviewed destination is navigation metadata only. */
-async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean})):Promise<boolean>{
-  const opts:RuleSourceTarget&{quiet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
+async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[]})):Promise<boolean>{
+  const opts:RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[]}=typeof target==='string'?{personId:target}:(target||{});
   type FactOpenOutcome='opened'|'not_found'|'handled';
   const openFact=async():Promise<FactOpenOutcome>=>{
     const handleFact=(fact:Row,personId?:string):FactOpenOutcome=>{
@@ -9142,7 +9145,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
       const noteText=revisionMismatch
         ?`This finding came from revision ${opts.revision}, while revision ${policy.revision} is now active.`
         :'The referenced line is no longer in the live revision of this rule.';
-      ruleSheet(policy,`${labelOf(policy)} · ${noteText}`);
+      ruleSheet(policy,`${labelOf(policy)} · ${noteText}`,{notices:opts.notices});
       return true;
     }
     if(opts.line!=null&&!revisionMismatch&&lines[opts.line]?.id){
@@ -9161,7 +9164,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
   const waiting=policy;
   const review=waiting.status==='proposed'&&may('policy.activate')?()=>ruleReview(waiting,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),mayDecide(me!,'rule.activate',waiting.created_by===me!.identity_id),
     refresh,name,zone(),false,[],labelOf(waiting),'',ctx()):undefined;
-  ruleSheet(policy,labelOf(policy),undefined,review);
+  ruleSheet(policy,labelOf(policy),{review,notices:opts.notices});
   return true;
 }
 const ruleDetailView=new Map<string,string>();
@@ -9321,7 +9324,7 @@ function draftHealth(policy:Row):HTMLElement{
   if(policy.status==='active'&&policy.active!==false)void currentDrafts().then(found=>{if(found)whenPageMounts(health,()=>offer(found));});
   return health;
 }
-function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),review?:()=>unknown,position?:PanelPosition){
+function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,position,notices}:{inForce?:Set<string>;review?:()=>unknown;position?:PanelPosition;/** What the page it was opened from already says about its dates. */notices?:RuleNotice[]}={}){
   const definition=policy.definition,rule=definition.rule,scope=definition.scope||{};
   const catalogueEntry=rule.kind==='catalogue'?catalogueEntryOf(rule):undefined;
   const canEdit=policy.status!=='retired'&&may('rule.propose')&&!catalogueEntry;
@@ -9330,9 +9333,12 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     const edit=()=>canEdit?compact(button('Edit',change,'ghost small'),'edit'):'';
     const buildDetails=()=>{
     const panel=el('div',{class:'rule-detail-content rl-sheet-body'});
-    // A date compared with the duty itself: what the rule does now, in the server's words (read only where one is stored).
+    // A date compared with the duty itself: what the rule does now, in the server's words (read only where one is stored
+    // and the page it was opened from does not know it: the Rules pages leave out an ended rule and one of a single rota).
     if(policy.status!=='retired'&&/"token":"(?:duty_|days_\w+_duty")/.test(JSON.stringify(definition))){const said=el('div');panel.append(said);
-      void readRuleCatalogue(ctx()).then(c=>said.replaceChildren(...ruleProblemDetails(c.rule_notices?.filter(n=>n.rule_id===policy.id)))).catch(()=>undefined);}
+      const read=()=>{said.replaceChildren();void readRuleCatalogue(ctx()).then(c=>said.replaceChildren(...ruleProblemDetails(c.rule_notices?.filter(n=>n.rule_id===policy.id))))
+        .catch(e=>{if(alive(said)&&!sessionChanged(e))said.replaceChildren(readFailed('what its dates do',e,read));});};
+      if(notices?.length)said.append(...ruleProblemDetails(notices));else read();}
     // Notes on how the rule behaves beyond who, when and its numbers.
     const notes:HTMLElement[]=[];
     if(policy._conversion_id)notes.push(el('div',{class:'actions'},el('span',{class:'muted'},'Retained source · current destinations:'),
@@ -10091,7 +10097,7 @@ async function rulesPage(target:HTMLElement){
       :[plural(family.length,'copy','copies'),`${formatDate(policy.starts_on)} – ${family.some(p=>!p.ends_on)?'no end':formatDate(lastIncludedDate(family.reduce((m,p)=>p.ends_on>m?p.ends_on:m,'')))}`]),
       policy.definition.workspace_id?'One rota only':'',policy.definition.calendar_entry_id?'Protected time':'',ruleName===title?'':ruleName].filter(Boolean).join(' · ');
     const review=waiting.length&&may('policy.activate')?()=>ruleReview(single?policy:waiting,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),mayDecide(me!,'rule.activate',waiting.some(p=>p.created_by===me!.identity_id)),refresh,name,zone(),false,waiting.flatMap(replacesFor),ruleName,plain,ctx()):undefined;
-    const open=()=>single?ruleSheet(policy,title,inForce,review,rulePosition(family)):familySheet(family,title,ruleName,rulePosition(family));
+    const open=()=>single?ruleSheet(policy,title,{inForce,review,position:rulePosition(family)}):familySheet(family,title,ruleName,rulePosition(family));
     const text=el('button',{type:'button',class:'rl-text'},el('strong',{},title),el('span',{},...states.map(s=>badge(single?s:`${family.filter(p=>ruleState(p)===s).length} ${s.toLowerCase()}`,'neutral','rl-state')),sub));
     text.addEventListener('click',open);
     // The pill spans the rule and its lines (copies): "1–2" when they differ.

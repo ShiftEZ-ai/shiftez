@@ -548,7 +548,11 @@ def read_person_facts(db, actor, person_id, on=None):
             "active": [r for r in rows if r["status"] == "active"],
             "proposed": [r for r in rows if r["status"] == "proposed"],
             "history": [r for r in rows if r["status"] in ("retired", "declined")], "effective": effective}
-    return result if actor.permits(*READERS) else _personal_projection(result, person_id)
+    if not actor.permits(*READERS):
+        return _personal_projection(result, person_id)
+    from packages.domain.duty_relative_dates import notices, within
+    return {**result, 'rule_notices': [notice for row in rows if row['status'] in ('active', 'proposed')
+                                       for notice in notices(row) if within(notice, day)]}
 
 
 def read_calendar_protections(db, actor, entry_id):

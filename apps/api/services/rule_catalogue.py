@@ -1617,14 +1617,14 @@ def catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue
                 building.set()
 
 
-def _rule_notices(db, actor, day, capture=None):
+def _rule_notices(db, actor, day, capture=None, ended=False):
     """Rule lines that do not do what they say. Apart from `attention`, because nobody can acknowledge them away."""
     if capture is not None:
         from packages.domain.duty_relative_dates import notices, within
         rows = [*capture.policies, *capture.inputs['scheduling_facts']]
         return [notice for row in rows if row['status'] == 'active' for notice in notices(row) if within(notice, day)]
     from .duty_relative import department_notices
-    return department_notices(db, actor.department_id, day, waiting=can_read_rules(actor))
+    return department_notices(db, actor.department_id, day, waiting=can_read_rules(actor), ended=ended)
 
 
 def attention_counts(issues):
@@ -1673,7 +1673,7 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
         reached = None
     shown = {row['id'] for row in (entry['rule'], entry['proposed'], *entry['also_in_force']) if row}
     return {'entry': entry, 'check': found, 'reach': reached, 'day': str(day),
-            'rule_notices': [notice for notice in _rule_notices(db, actor, day) if notice['rule_id'] in shown]}
+            'rule_notices': [notice for notice in _rule_notices(db, actor, day, ended=True) if notice['rule_id'] in shown]}
 
 
 def _history_keys():

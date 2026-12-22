@@ -23,7 +23,7 @@ const unwatchWidth=new WeakMap<Element,()=>void>();
 /** Watch the gripped headings under `root` (a heading row, or a page once it is shown). Observing again starts afresh: a
  *  page is drawn off-page and shown later (app.ts), and a heading observed before it had a layout can miss its first
  *  report, while a fresh observation of a laid-out heading always reports. */
-export function trackWidths(root:ParentNode){for(const g of root.querySelectorAll(':is(th,[role=columnheader])>.dt-resize')){const th=g.parentElement!;unwatchWidth.get(th)?.();unwatchWidth.set(th,observeSize(th,widthOf));}}
+export function trackWidths(root:ParentNode){for(const g of root.querySelectorAll('th>.dt-resize,[role=columnheader]>.dt-resize')){const th=g.parentElement!;unwatchWidth.get(th)?.();unwatchWidth.set(th,observeSize(th,widthOf));}}
 /**
  * A column's width grip (WAI-ARIA window splitter) on the right edge of its heading: drag it, ← → (Shift: larger
  * steps) or double-click it to fit the contents again. `size` draws a width (undefined: the content's), `keep` stores it.

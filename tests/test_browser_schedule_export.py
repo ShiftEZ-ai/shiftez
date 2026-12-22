@@ -810,6 +810,7 @@ def test_print_revalidates_warm_leave_from_the_published_duties(browser, live_se
           window.printedPrivate = doc.outerHTML.includes('Private absence note');
         }; }''', cell)
         dialog.get_by_role('button', name='Print…', exact=True).click()
+        page.wait_for_function('() => window.printedDays')  # the pages are laid out in steps, then printed
         assert page.evaluate('window.printedDays') == [new] and not page.evaluate('window.printedPrivate')
         assert moved['id'] == record['id']
     finally:

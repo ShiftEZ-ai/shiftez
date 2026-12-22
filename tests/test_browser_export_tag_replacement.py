@@ -120,6 +120,7 @@ def test_tag_forms_keep_team_names_actions_and_real_export(browser, live_server,
             page.evaluate('() => {window.print=()=>{};}')
             count = preview.locator('.export-page').count()
             dialog.get_by_role('button', name='Print…', exact=True).click()
+            expect(page.locator('#export-print .export-page')).to_have_count(count)
             pdf = page.pdf(path=str(tmp_path / 'tagged-long-team.pdf'), prefer_css_page_size=True, print_background=True)
             with pypdfium2.PdfDocument(pdf) as document:
                 assert len(document) == count == 1

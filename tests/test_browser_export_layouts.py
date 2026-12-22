@@ -292,7 +292,7 @@ def test_a_sheet_says_when_it_was_printed_on_the_departments_clock(browser, live
         page.clock.set_fixed_time('2026-10-04T22:30:00Z')
         assert page.evaluate('new Date().getDate()') == 4
         dialog, preview = open_export(page)
-        said = re.compile('Printed 5 Oct 2026 00:30 by ')
+        said, saved = re.compile('Printed 5 Oct 2026 00:30 by '), re.compile('Saved 5 Oct 2026 00:30 by ')
         expect(preview.locator('.export-foot').first).to_contain_text(said)  # as on screen, on paper
         choose(dialog, 'Layout', 'Services by day')
         choose(dialog, 'Format', 'Image (PNG)')
@@ -300,6 +300,6 @@ def test_a_sheet_says_when_it_was_printed_on_the_departments_clock(browser, live
         expect(preview.locator('.export-foot').first).to_contain_text(said)
         choose(dialog, 'Format', 'Web page (HTML)')
         expect(preview.locator('.xl-web .xl-table')).to_be_visible()
-        assert said.search(save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8'))
+        assert saved.search(save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8'))
     finally:
         context.close()

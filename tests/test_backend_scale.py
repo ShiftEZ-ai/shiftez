@@ -366,7 +366,9 @@ def test_department_interactive_paths(interactive_paths_measurement, request):
     # extra statement, not one per rule); add loads inputs twice, so it carries two more than before.
     # The department-scale preview measured 105 statements on SQLite and 107 on PostgreSQL (19 Dec 2026, this test's
     # recorded backend_scale metrics): three of its 110 are spare, so a change that adds statements must recheck it.
-    sql_budgets = dict(apply=90, publish=160, create=115, copy=100, preview=110, add=127, first_page=180, proposal=20)
+    # Apply measured 101 statements on SQLite and 104 on PostgreSQL (21 Dec 2026, after #3906 off-writer reply seat
+    # projection and #3904 per-transaction RLS set_config): four of its 108 are spare.
+    sql_budgets = dict(apply=108, publish=160, create=115, copy=100, preview=110, add=127, first_page=180, proposal=20)
     for name, measured in metrics.items():
         assert sum(measured['sql'].values()) <= sql_budgets[name], (name, measured)
 

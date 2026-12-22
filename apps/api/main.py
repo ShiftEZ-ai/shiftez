@@ -503,9 +503,9 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def readiness(service=False):
         def answer(body, status_code=200):
-            # Service health also names this process's operational faults (a quarantined connection, never lent
+            # Service health also names this app engine's operational faults (a quarantined connection, never lent
             # again), as codes and counts only, whether or not the service is ready.
-            if service and (faults := operational_faults()):
+            if service and (faults := operational_faults(engine)):
                 body = {**body, "faults": faults}
             return JSONResponse(body, status_code=status_code)
 

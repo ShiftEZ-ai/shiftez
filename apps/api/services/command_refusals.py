@@ -72,7 +72,7 @@ def _append(values, *, reconcile=False):
             return False
         insert = pg_insert if db.get_bind().dialect.name == 'postgresql' else sqlite_insert
         return db.execute(insert(m.AuditEvent).values(**values).on_conflict_do_nothing(
-            index_elements=['id'])).rowcount == 1
+            index_elements=['id']), execution_options={'preserve_rowcount': True}).rowcount == 1
     return operation
 
 
@@ -100,7 +100,7 @@ def record_refusal(engine, actor, command, error, key, correlation_id, *, deadli
         stored = liveness_write(engine, _append(values, reconcile=True), attempts=1, deadline=deadline,
                                 context=context)
     except Exception as failure:
-        record_fault(UNCONFIRMED)
+        record_fault(UNCONFIRMED, engine=engine)
         log.error(UNCONFIRMED, extra={**context, 'error_code': first, 'settle_error_code': _error_code(failure)})
         return False
     log.info('command_refusal_audit_settled', extra={**context, 'error_code': first,

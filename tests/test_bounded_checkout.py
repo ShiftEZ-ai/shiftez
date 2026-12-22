@@ -1620,13 +1620,16 @@ def test_a_close_that_fails_before_closing_releases_and_discards_the_connection(
 @pytest.fixture
 def fresh_faults(monkeypatch):
     """This process's fault record and quarantine, empty for the test and restored after it."""
+    from weakref import WeakKeyDictionary
     monkeypatch.setattr(database, '_faults', {})
+    monkeypatch.setattr(database, '_engine_faults', WeakKeyDictionary())
     monkeypatch.setattr(database, '_quarantined', set())
 
 
-def _service_faults(h):
-    # Service health reports the fault whether or not a worker is running (no worker runs here).
-    return TestClient(h.app, base_url=h.settings.public_origin).get('/health/service').json().get('faults')
+def _service_faults(h, engine=None):
+    # Service health reports the engine's fault whether or not a worker is running (no worker runs here).
+    app = create_app(h.settings, engine) if engine is not None else h.app
+    return TestClient(app, base_url=h.settings.public_origin).get('/health/service').json().get('faults')
 
 
 def _driver_closed(raw):
@@ -1665,8 +1668,9 @@ def test_a_failed_rollback_and_discard_quarantine_the_connection_and_keep_the_or
                     raise original
         assert refused.value is original
         # Quarantined once, and visible to service health as a code and count only.
-        assert database.operational_faults() == {'database_connection_quarantined': 1}
-        assert _service_faults(h) == {'database_connection_quarantined': 1}
+        assert database.operational_faults(engine) == {'database_connection_quarantined': 1}
+        assert _service_faults(h, engine) == {'database_connection_quarantined': 1}
+        assert _service_faults(h) is None
         # Never lent again: the next checkout gets a new connection, which works.
         with database.transaction(engine, deadline=monotonic() + 30) as db:
             assert db.scalar(text('SELECT 1')) == 1
@@ -1705,8 +1709,9 @@ def test_a_failed_cleanup_and_discard_after_a_confirmed_commit_quarantine_withou
                 # Committed and confirmed: the caller's outcome is success, whatever cleanup and discard did.
                 rate_limit.enforce(engine, scope, [subject], 1000, window, 'Too many', deadline=monotonic() + 30)
         keys.add(rate_limit.counter_key(scope, subject, window, m.now())[0])
-        assert database.operational_faults() == {'database_connection_quarantined': 1}
-        assert _service_faults(h) == {'database_connection_quarantined': 1}
+        assert database.operational_faults(engine) == {'database_connection_quarantined': 1}
+        assert _service_faults(h, engine) == {'database_connection_quarantined': 1}
+        assert _service_faults(h) is None
         with database.transaction(engine, deadline=monotonic() + 30) as db:
             hits = db.scalar(select(func.coalesce(func.sum(m.RateLimit.hits), 0)).where(m.RateLimit.key_hash.in_(keys)))
             fresh = db.connection().connection.dbapi_connection

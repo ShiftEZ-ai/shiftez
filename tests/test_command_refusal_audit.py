@@ -182,7 +182,7 @@ def test_an_unconfirmed_append_is_settled_by_its_event_id_within_the_same_deadli
 def test_a_refusal_event_unconfirmed_at_the_deadline_is_counted_and_never_reported_as_recorded(h, monkeypatch,
                                                                                                caplog):
     args, ident = _refusal(h)
-    before = database.operational_faults().get(command_refusals.UNCONFIRMED, 0)
+    before = database.operational_faults(h.app.state.engine).get(command_refusals.UNCONFIRMED, 0)
     used = _appends(monkeypatch)
     sent, stop_counting = _statements(h.app.state.engine)
     stop_failing = _failing('before_commit', _transient_failure, times=10)
@@ -197,7 +197,7 @@ def test_a_refusal_event_unconfirmed_at_the_deadline_is_counted_and_never_report
     assert deferred == []
     assert len(sent) == 3 + 1, sent
     assert _events(h, ident) == []
-    assert database.operational_faults()[command_refusals.UNCONFIRMED] == before + 1
+    assert database.operational_faults(h.app.state.engine)[command_refusals.UNCONFIRMED] == before + 1
     unconfirmed, = [record for record in caplog.records if record.getMessage() == command_refusals.UNCONFIRMED]
     assert (unconfirmed.audit_event_id, unconfirmed.error_code, unconfirmed.settle_error_code) == (
         ident, '08006', '08006')
@@ -207,7 +207,7 @@ def test_a_refusal_event_unconfirmed_at_the_deadline_is_counted_and_never_report
 @BOTH
 def test_no_audit_step_starts_after_the_deadline(h):
     args, ident = _refusal(h)
-    before = database.operational_faults().get(command_refusals.UNCONFIRMED, 0)
+    before = database.operational_faults(h.app.state.engine).get(command_refusals.UNCONFIRMED, 0)
     sent, stop_counting = _statements(h.app.state.engine, prefix='')
     try:
         with _a_reply() as deferred:
@@ -217,7 +217,7 @@ def test_no_audit_step_starts_after_the_deadline(h):
     # Neither the append nor its settlement sends a statement once the deadline has passed, and nothing is deferred.
     assert (sent, deferred) == ([], [])
     assert _events(h, ident) == []
-    assert database.operational_faults()[command_refusals.UNCONFIRMED] == before + 1
+    assert database.operational_faults(h.app.state.engine)[command_refusals.UNCONFIRMED] == before + 1
 
 
 @BOTH

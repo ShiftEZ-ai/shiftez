@@ -20,6 +20,7 @@ from threading import BoundedSemaphore, Event, Lock, Thread, get_native_id
 import time
 from typing import Callable
 import uuid
+from weakref import WeakKeyDictionary
 from sqlalchemy import and_, create_engine, event, exists, func, inspect, or_, select, text, tuple_
 from sqlalchemy.exc import (DisconnectionError, DontWrapMixin, OperationalError, SQLAlchemyError,
                             TimeoutError as PoolTimeout)
@@ -969,34 +970,50 @@ class DatabaseWriteDeferred(Exception):
     """A background pass yielded an occupied writer; no operation has run."""
 
 
-# Operational faults this process recorded, by sanitized code: service health reports them (operational_faults).
+# Operational faults recorded by sanitized code: service health reports them (operational_faults).
+# Faults tied to an engine stay scoped to its root Engine so independent apps or test harnesses never leak counts.
 _fault_guard = Lock()
 _faults: dict[str, int] = {}
+_engine_faults: WeakKeyDictionary = WeakKeyDictionary()
 # Driver connections whose discard failed. Every engine's pool refuses to lend one again (make_engine) until the pool
 # has closed it.
 _quarantined: set = set()
 
 
-def operational_faults():
-    """Each fault code this process recorded and how often. Codes only: no driver text, statement or address."""
+def _root_engine(engine):
+    while (proxied := getattr(engine, "_proxied", None)) is not None:
+        engine = proxied
+    return engine
+
+
+def operational_faults(engine=None):
+    """Each fault code recorded for ``engine`` (or the process when omitted) and how often. Codes only: no driver
+    text, statement or address."""
     with _fault_guard:
-        return dict(_faults)
+        counts = dict(_faults)
+        sources = (_engine_faults.get(_root_engine(engine), {}),) if engine is not None else _engine_faults.values()
+        for source in sources:
+            for code, count in source.items():
+                counts[code] = counts.get(code, 0) + count
+        return counts
 
 
-def record_fault(code):
+def record_fault(code, *, engine=None):
     """Count one operational fault by its sanitized ``code`` for service health (operational_faults)."""
     with _fault_guard:
-        _faults[code] = _faults.get(code, 0) + 1
+        target = _engine_faults.setdefault(_root_engine(engine), {}) if engine is not None else _faults
+        target[code] = target.get(code, 0) + 1
 
 
-def _quarantine(driver_connection, context):
+def _quarantine(driver_connection, context, *, engine=None):
     """Keep a connection whose discard failed from ever being lent again, and record the fault for service health.
 
     Its driver connection is closed here, so the server ends its transaction and releases its locks, and the pool
     refuses it at any later checkout, replacing it with a new one. The original error stays the caller's."""
     try:
         with _fault_guard:
-            _faults["database_connection_quarantined"] = _faults.get("database_connection_quarantined", 0) + 1
+            target = _engine_faults.setdefault(_root_engine(engine), {}) if engine is not None else _faults
+            target["database_connection_quarantined"] = target.get("database_connection_quarantined", 0) + 1
             if driver_connection is not None:
                 _quarantined.add(driver_connection)
         log.error("database_connection_quarantined", extra={**context, "known": driver_connection is not None})
@@ -1079,6 +1096,8 @@ class _DeadlineMutex:
 class _DeadlineQueuePool(QueuePool):
     # The pool keeps one configured timeout for all callers; only this checkout's own wait is capped.
     _queue_class = _DeadlineQueue
+    # Stay under sqlalchemy.pool (default WARNING) instead of inheriting root INFO with raw driver error text.
+    _sqla_logger_namespace = "sqlalchemy.pool.impl.QueuePool"
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -1327,6 +1346,10 @@ def _write_timeouts(connection, cursor, state):
                        (str(limits[0]) + "ms", str(limits[1]) + "ms"))
     else:
         cursor.execute(f"PRAGMA busy_timeout={limits[0]}")
+        # Drain the PRAGMA row so no active sqlite3_stmt keeps a write lock alive if the cursor's statement fails
+        # and SQLAlchemy invalidates (sqlite3_close_v2) the connection before the cursor is collected.
+        if hasattr(cursor, "fetchall"):
+            cursor.fetchall()
     state["limits"] = limits
     if bound is not None:
         _remaining(bound)  # setting the limits took a round trip; the statement itself still starts before the end
@@ -1998,7 +2021,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             except Exception as discard_error:
                 log.warning("transaction_discard_failed", extra={**state["context"],
                             "error_code": type(discard_error).__name__})
-                _quarantine(session.info.get(_DRIVER_CONNECTION), state["context"])
+                _quarantine(session.info.get(_DRIVER_CONNECTION), state["context"], engine=engine)
                 quarantined = True
         raise
     finally:
@@ -2036,7 +2059,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
                     log.warning("transaction_discard_failed", extra={**state["context"],
                                 "error_code": type(discard_error).__name__})
                     if not quarantined:
-                        _quarantine(session.info.get(_DRIVER_CONNECTION), state["context"])
+                        _quarantine(session.info.get(_DRIVER_CONNECTION), state["context"], engine=engine)
             if failure is None and not committed:
                 raise
         finally:

@@ -2500,6 +2500,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         delay = min(delay * 2, heartbeat_seconds)
             raise GenerationSearchCloseTimedOut()
         def renew(db, snapshot, current_progress):
+            if unconfirmed.is_set():
+                raise DatabaseCommitUnconfirmed()
             alive = heartbeat_job(db, claim, current_progress)
             if alive and snapshot is not None:
                 state, write_options = snapshot
@@ -2616,8 +2618,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 if isinstance(result.get('validation'), dict) and {'findings', 'coverage'} <= result['validation'].keys():
                     presentation_error = result.pop('_fix_list_presentation_error', None)
                     if validated_proposal(result, claim.get('input_fingerprint')):
-                        with checkpoint_write_lock:
-                            attempt_write(persist_generation_candidate, engine, claim, result, deadline=lease_deadline)
+                        # Do not block behind an in-flight heartbeat's checkpoint_write_lock; DB writer locking and
+                        # monotonic checkpoint_job guards protect the canonical candidate while attempt_write +
+                        # renew's unconfirmed check stop any write after an unconfirmed commit.
+                        attempt_write(persist_generation_candidate, engine, claim, result, deadline=lease_deadline)
                     from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
                     try:
                         projection = generation_fix_lists(claim['input'], result,

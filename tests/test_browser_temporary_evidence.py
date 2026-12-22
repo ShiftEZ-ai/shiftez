@@ -16,9 +16,9 @@ def evidence(tmp_path, group, only):
               and any(word in line for word in ("pictures", "passed", "failed", "FAILED"))]
     if (out / "head").exists():
         rows, new, after, missing = tool.compared(out / "base", out / "head")
-        registered = sorted({name for path in (out / "head").glob("*.json") for name in json.loads(path.read_text())["registered"]})
-        lines.append(f"compared {len(rows)} changed {sum(bool(row['share']) for row in rows)} new {len(new)} registered {len(registered)} {' '.join(registered)}")
-        lines += [f"changed {row['key']} {row['theme']} {row['share']}" for row in rows if row["share"]]
+        registered = sorted({name for path in (out / "head").glob("*.json") for name in json.loads(path.read_text())["wanted"]})
+        lines.append(f"compared {len(rows)} changed {sum(bool(row['share']) for row in rows)} new {len(new)} wanted {len(registered)}")
+        lines += [f"changed {row['key']} {row['theme']} {row['share']} {row['where']}" for row in rows if row["share"]]
         lines += [f"new {key} {finding}" for key, finding in new]
         faults = {}
         for key, row in sorted(after.items()):
@@ -41,12 +41,6 @@ def test_schedule(tmp_path):
 
 def test_people(tmp_path):
     evidence(tmp_path, "C", "people,programmes,requests,inbox,feedback")
-    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_timing_guard.py", "tests/test_wait_triggers.py",
-                           "tests/test_route_handlers.py", "tests/test_route_json.py", "tests/test_clock_guard.py", "tests/test_collection_markers.py",
-                           "tests/test_no_control_characters.py", "tests/test_web_ssot_guards.py", "tests/test_ci_select_tests.py", "tests/test_ci_shard_tests.py",
-                           "tests/test_postgres_markers.py", "tests/test_build_web.py", "tests/test_compiled_client.py", "tests/test_data_safety.py",
-                           "-m", "not (browser or postgres)"], cwd=ROOT, capture_output=True, text=True)
-    warnings.warn("\nEVIDENCE guards exit " + str(done.returncode) + " " + done.stdout[-1500:].replace("\n", " // "))
 
 
 def test_rest(tmp_path):

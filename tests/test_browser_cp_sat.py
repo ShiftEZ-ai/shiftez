@@ -2,10 +2,10 @@ import json
 import re
 import time
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
-from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover
+from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover, pause_clock
 from apps.api.main import create_app
 from apps.worker.main import process_one
 from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
@@ -228,8 +228,7 @@ def _apply_and_hold_check(page, cp_server, h, workspace, held, delivery):
         if delivery == 'live':
             # Pause the page clock only while processing and delivering the live SSE event so poll timers cannot
             # race ahead of the event, while keeping navigation/skeleton timers unpaused before and after.
-            clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
-            page.clock.pause_at(clock + timedelta(milliseconds=100))
+            pause_clock(page, 100)
             wait_until(page, lambda: in_flight_status == 0, 'in-flight status poll did not settle before worker run')
         try:
             assert process_one(h.app.state.engine, settings=h.settings)

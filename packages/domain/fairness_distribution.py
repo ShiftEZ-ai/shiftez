@@ -314,6 +314,7 @@ def marginal_priority(data, shift, participant, history=(), *, goals=None):
                     applies(data, policy, p['person_id'], shift, a, b) for p in shift['participants'])):
             continue
         weight_key = ('goal_weight', id(policy))
+        cache['policy', id(policy)] = policy  # kept, so another goal cannot get this address and its answers
         if weight_key not in cache:
             weights = report_weights(goal_report(data, policy, planned_values=({}, {})), strengths)
             cache[weight_key] = (sum(weights.values()) / len(weights) if weights else
@@ -331,6 +332,7 @@ def people_marginal_cost(data, policy, shift, participant):
     check = data.get('_check_budget', lambda: None)
     cache = data.get('_distribution_cache', {})
     key, revision = ('report', id(policy)), data.get('_distribution_revision', 0)
+    cache['policy', id(policy)] = policy  # kept, so another goal cannot get this address and its answers
     if (policy['definition']['rule']['metric'] == 'workload'
             or policy['definition']['rule'].get('share_by') == 'supervisable_sessions'):
         if key not in cache or cache[key][0] != revision:

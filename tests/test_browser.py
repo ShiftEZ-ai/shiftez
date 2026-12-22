@@ -954,6 +954,17 @@ def wait_until(page, done, failure, seconds=30):
     assert done(), failure() if callable(failure) else failure
 
 
+def pause_clock(page, ahead_ms=1000):
+    """Stop the page clock, then jump it `ahead_ms` on (a timer due by then fires once): what `clock.pause_at` does with a
+    moment that far ahead, except that the moment can never have passed already, however slow the machine is. The page's
+    time stands still from before the pause until it is made (its timers run on), so no real time comes in between."""
+    now=page.evaluate("new Date().toISOString()")
+    page.clock.set_fixed_time(now)
+    page.clock.pause_at(now)
+    page.clock.set_system_time(now)  # moves with the paused clock again
+    page.clock.fast_forward(ahead_ms)
+
+
 def reads_settled(page, held=(), seconds=30):
     """Until every request the page's context sent has its reply (all but the `held` routes' or requests), and two
     frames later none has started: the state `networkidle` stood for, without its fixed 500 ms of quiet (which in-page

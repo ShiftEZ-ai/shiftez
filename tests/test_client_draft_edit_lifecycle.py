@@ -46,10 +46,12 @@ globalThis.fetch=async(path,opts={})=>{
 };
 const save=draftImpact(form,ctx,read,true);
 const calcBtn=form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact');
+// The button is free again only when the calculation has dealt with its reply, however late that comes.
+const answered=async()=>{while(calcBtn.disabled)await settle();};
 
 // A local form error is actionable and must never be presented as a server delay.
 supervisor='';
-calcBtn.click();await settle();
+calcBtn.click();await answered();
 assert.match(form.querySelector('.notice.error')?.textContent||'',/Choose a supervisor/);
 assert.equal(previewCalls.length,0);
 await assert.rejects(()=>save(),/Choose a supervisor/);
@@ -57,7 +59,7 @@ supervisor='sup1';
 form.dispatchEvent(new Event('input'));
 
 // 1. Busy 503 DATABASE_READ_TIMEOUT preview renders warning tone (never red save error) and does not block Save.
-calcBtn.click();await settle();
+calcBtn.click();await answered();
 assert.equal(previewCalls.length,1);
 assert.equal(form.querySelector('.notice.error'),null);
 const warn=form.querySelector('.notice.warning');
@@ -69,7 +71,7 @@ assert.match(warn.textContent,/The system is busy\. Try again\./);
 previewResponder=()=>new Response(
   JSON.stringify({error:{code:'RATE_LIMITED',message:'Too many requests.'}}),
   {status:429,headers:{'content-type':'application/json'}});
-calcBtn.click();await settle();
+calcBtn.click();await answered();
 assert.equal(form.querySelector('.notice.error'),null);
 assert.match(form.querySelector('.notice.warning')?.textContent||'',/Preview unavailable.*nothing has been saved/i);
 
@@ -87,7 +89,7 @@ assert.equal(reply.workspace.revision,5);
 // Resolving the aborted preview late must not overwrite the form or throw.
 pendingPreview.send(new Response(JSON.stringify({error:{code:'DOUBLE_BOOKED',message:'Stale refusal'}}),
   {status:409,headers:{'content-type':'application/json'}}));
-await settle();
+await answered();
 assert.equal(form.querySelector('.notice.error'),null);
 """)
 
@@ -128,6 +130,8 @@ globalThis.fetch=async(path,opts={})=>{
 };
 const save=draftImpact(form,ctx,read,false);
 const calcBtn=form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact');
+// The button is free again only when the calculation has dealt with its reply, however late that comes.
+const answered=async()=>{while(calcBtn.disabled)await settle();};
 
 // 1. A slow preview error that arrives after the user changed form values is ignored (out-of-order guard).
 previewMode='slow';
@@ -136,20 +140,20 @@ supervisor='sup2';
 form.dispatchEvent(new Event('input',{bubbles:true}));await settle();
 slowPreview.send(new Response(JSON.stringify({error:{code:'DOUBLE_BOOKED',message:'Late refusal for old values'}}),
   {status:409,headers:{'content-type':'application/json'}}));
-await settle();
+await answered();
 assert.equal(form.querySelector('.notice.error'),null);
 
 // 2. Preview succeeds with fingerprint, first Save hits 500, then preview turns busy (clearing fingerprint),
 // and Retry still sends the exact same expected_fingerprint so api.ts reuses the exact same Idempotency-Key.
 previewMode='ok';
-calcBtn.click();await settle();
+calcBtn.click();await answered();
 await assert.rejects(()=>save(),/Temporary failure/);
 form.dispatchEvent(new Event('input')); // Unchanged values must still use the same receipt.
 assert.equal(commandKeys.length,1);
 assert.equal(commandBodies[0].expected_fingerprint,'fp-exact-1');
 
 previewMode='busy';
-calcBtn.click();await settle();
+calcBtn.click();await answered();
 assert.match(form.querySelector('.notice.warning')?.textContent||'',/Preview unavailable/);
 
 // Coalesce concurrent retries onto a single request too.
@@ -1302,6 +1306,45 @@ console.log(JSON.stringify({told,clock:/\d:\d\d/.test(footer.textContent),
         return
     assert got == {'told': True, 'clock': False, 'overlap': True, 'score': 'counts' not in expected, 'held': True, 'ticking': False, 'focus': True,
                    'counts': {'busy': None, 'label': '3 must fix · from the last check'}, **expected}
+
+
+@pytest.mark.parametrize('status', ['needs-a-check', 'counts-and-needs-a-check', 'waiting', 'counts-and-waiting', 'stopped'])
+@pytest.mark.parametrize('proof', ['current', 'newer', 'unproven'])
+def test_a_draw_begun_before_the_check_ended_never_says_it_is_still_needed(client_modules, status, proof):
+    """#1227: such a draw mounts after the check ended, under an open menu, with the status of the rota as it was. Its
+    footer and Submit take the ended check's words, by the same proof; a stopped check's own words and action stay."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node(PAGE + modules(client_modules,
+                              ('dom.js', 'el,icon,notYet,releaseHold,focusQuietly'),
+                              ('rule_check_api.js', 'checkingWords,waitingWord,CHECK_NOT_STARTED,CHECK_RESULTS_LOADING,CHECK_NEWER,'
+                               'CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_WAIT,CHECK_RESULTS_FOCUS,CHECK_INCOMPLETE,CHECK_WAIT'))
+        + f"const status={json.dumps(status)},proof={json.dumps(proof)};" + r"""
+const w={id:'w1',revision:5},checkUnstarted='',checkSync=false,autoCheckKey='w1:5:fp',ownSavingNow=()=>false,checkSuperseded=()=>false,
+  checkStopFor=()=>status==='stopped'?{}:null;
+""" + app_fn(source, 'staleHealth') + app_fn(source, 'resultsTarget') + app_fn(source, 'sayCheckEnded') + r"""
+// The footer as schedulePage builds it for a rota without a current check.
+const again=status==='stopped'?'Check stopped · Check again':'Needs a check';
+const validate=el('button',{class:'health-pill warn'},icon('clock'),el('span',{class:'label'},again));validate.dataset.checkRequest='';
+const pills=()=>el('div',{class:'health-pills fix-pills'},el('button',{class:'health-pill err','aria-haspopup':'dialog','aria-label':'3 must fix'},'3 must fix'));
+const counts=status.startsWith('counts');
+let health=status.endsWith('waiting')?(counts?pills():el('span',{class:'health-pill neutral'},'Waiting to check')):counts?staleHealth(pills(),validate):validate;
+if(counts&&status.endsWith('waiting'))health.append(el('span',{class:'muted fix-checking'},'Waiting to check'));
+resultsTarget(health);
+const footer=el('div',{class:'app-footer'},health),submit=el('button',{},'Submit for review…');
+submit.dataset.step='';submit.dataset.stepTip='Check it first';notYet(submit,'Needs a complete check',true);
+document.body.append(footer,el('div',{class:'rota-decisions'},submit));mirror(document.body);
+sayCheckEnded(autoCheckKey,w,status==='stopped'?undefined:{id:'j',status:'succeeded'},proof,true);
+const count=footer.querySelector('.err');
+console.log(JSON.stringify({words:footer.textContent.replace('3 must fix',''),count:count&&count.getAttribute('aria-label'),
+  held:submit.getAttribute('aria-disabled')==='true',tip:submit.dataset.tip}));process.exit(0);
+""")
+    if status == 'stopped':
+        assert got == {'words': 'Check stopped · Check again', 'count': None, 'held': True, 'tip': 'Needs a complete check'}
+        return
+    last = '3 must fix · from the last check' if status.startswith('counts') and proof != 'newer' else None
+    said = NEWER if proof == 'newer' else RESULTS
+    assert got == {'words': said['words'], 'count': last, 'held': proof != 'current',
+                   'tip': 'Check it first' if proof == 'current' else said['tip']}
 
 
 def test_inputs_that_moved_before_a_save_keep_the_checked_rota_unproven_until_it_is_read(client_modules):

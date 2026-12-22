@@ -16,7 +16,7 @@ from .time import LocalTimeUnresolved, aware, duration_hours, local_midnight, ov
 from .participation import presence_intervals
 from .date_sets import DateSetRangeError
 from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants,
-                         stored_series_definition, template_bookings, usable_occurrences)
+                         stored_series_definition, template_bookings, usable_occurrences, usual_assignee_ids)
 from . import leadership
 
 
@@ -719,7 +719,8 @@ class FindingCauses:
 
     def coverage(self, code, sid, a, b, detail, policy=None):
         from .conditions import cover_trigger_ids
-        from .validation import (_effective_type_definition_view, capabilities_for, is_trainee, staffing_credit, staffing_peers, matching_size, qualified,
+        from .validation import (_effective_type_definition_view, _prepared_draft_type, capabilities_for, is_trainee,
+                                 staffing_credit, staffing_peers, matching_size, qualified,
                                  qualified_supervisor, lead_qualified, participation_for, rule_coverage_people,
                                  available_for_coverage, scope_matches_throughout, trainee_cap)
         data, shift = self.data, self.shifts[sid]
@@ -731,9 +732,12 @@ class FindingCauses:
         definition = _effective_type_definition_view(data, shift)
         for peer in peers:
             # The coverage evaluator checks each authority/absence segment, not whole-duty eligibility.
-            key = peer['id'], a, b
+            # Shifts sharing type, services, location, start and usual assignees share the same hypothetical pool.
+            prepared = _prepared_draft_type(data, peer)
+            key = (peer['assignment_type_id'], peer.get('type_revision'), tuple(peer['service_ids']),
+                   peer.get('location_id'), peer.get('workspace_id'), peer.get('start'),
+                   usual_assignee_ids(peer), peer['id'] if prepared is not None else None, a, b)
             if key not in self.coverage_pools:
-                interval = a, b
                 keys = [(pid, a, b) for pid in data['people']]
                 if any(cache_key not in self.coverage_availability for cache_key in keys):
                     for pid in data['people']:
@@ -748,8 +752,9 @@ class FindingCauses:
                     self.coverage_roles[key] = {p['person_id']: p['participation']
                                                 for p in possible_peer['participants']}
                     presence = {(peer['id'], pid): [(a, b)] for pid in data['people']}
+                    peer_definition = _effective_type_definition_view(data, peer)
                     self.coverage_pools[key] = {p['person_id']: 1 for p in rule_coverage_people(
-                        data, possible_peer, a, b, presence=presence)}
+                        data, possible_peer, a, b, presence=presence, definition=peer_definition)}
             candidates = self.coverage_pools[key]
             if detail.get('capability_id'):
                 candidates = {pid: 1 for pid in candidates if detail['capability_id'] in capabilities_for(data, pid, peer, a, b)}

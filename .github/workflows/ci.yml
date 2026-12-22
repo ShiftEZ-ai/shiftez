@@ -7,6 +7,13 @@ on:
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
+    inputs:
+      quality_lane:
+        description: Scheduled quality lane
+        required: false
+        default: none
+        type: choice
+        options: [none, daily, weekly, proof]
 
 permissions:
   contents: read
@@ -23,6 +30,7 @@ env:
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
   CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
   CI_TARGET_SHARD_SECONDS: ${{ vars.CI_TARGET_SHARD_SECONDS || (github.event_name == 'pull_request' && '60' || '120') }}
+  QUALITY_LANE: ${{ github.event_name == 'workflow_dispatch' && inputs.quality_lane || 'daily' }}
 
 jobs:
   static:
@@ -163,6 +171,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.job != 'quality' && github.job != 'quality-proof'
         with:
           name: ci-plan
           path: ${{ runner.temp }}
@@ -190,13 +199,13 @@ jobs:
             -r requirements/policy.lock
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: matrix.web
+        if: matrix.web || github.job == 'quality' || github.job == 'quality-proof'
         with: &node_options
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
       - name: Build web assets for tests
-        if: matrix.web
+        if: matrix.web || github.job == 'quality' || github.job == 'quality-proof'
         run: &build_web |
           npm ci --ignore-scripts
           python scripts/build_web.py --skip-contracts
@@ -205,26 +214,28 @@ jobs:
 
       - name: Find the pinned Playwright version
         id: playwright
-        if: github.job == 'browser'
+        if: github.job == 'browser' || github.job == 'quality' || github.job == 'quality-proof'
         run: echo "version=$(sed -nE 's/^playwright==([0-9.]+).*/\1/p' requirements/test.lock)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: github.job == 'browser'
+        if: github.job == 'browser' || github.job == 'quality' || github.job == 'quality-proof'
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
 
       - name: Install Chromium
-        if: github.job == 'browser'
+        if: github.job == 'browser' || github.job == 'quality' || github.job == 'quality-proof'
         run: python -m playwright install --with-deps chromium
 
       - name: Make the base branch available to the golden coverage ratchet
+        if: github.job != 'quality' && github.job != 'quality-proof'
         env:
           BASE_REF: ${{ github.base_ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
         run: python -m scripts.ci_select_tests --prepare-base "$BASE_REF" --prepare-base "$DEFAULT_BRANCH"
 
       - name: Run shard
+        if: github.job != 'quality' && github.job != 'quality-proof'
         env:
           CI_HISTORY_DIR: ${{ github.ref == 'refs/heads/main' && format('{0}/ci-records', runner.temp) || '' }}
           CI_SHARD: ${{ github.job }}-${{ matrix.shard }}
@@ -252,6 +263,44 @@ jobs:
           if-no-files-found: ignore
           retention-days: 1
           overwrite: true
+
+      - name: Choose daily or weekly scheduled lane
+        if: github.job == 'quality' && github.event_name == 'schedule'
+        run: if [[ "$(date -u +%u)" == 7 ]]; then echo QUALITY_LANE=weekly >> "$GITHUB_ENV"; else echo QUALITY_LANE=daily >> "$GITHUB_ENV"; fi
+
+      - name: Run scheduled quality shard
+        if: github.job == 'quality'
+        run: python -m pytest -q -p scripts.ci_quality -m "cpu_budget or wall_benchmark" --junitxml="$RUNNER_TEMP/quality-${{ matrix.shard }}.xml"
+
+      - name: Run scheduled quality proof
+        if: github.job == 'quality-proof'
+        run: >-
+          python -m pytest -q -p scripts.ci_quality -m "cpu_budget or wall_benchmark"
+          tests/test_scheduler_performance.py::test_month_for_eighty_people_cpu_budget
+          tests/test_person_activity.py::test_person_swaps_department_scale_has_bounded_queries_cpu_budget
+          tests/test_browser_timeline.py::test_department_scale_board_cpu_budget
+          --junitxml="$RUNNER_TEMP/quality-proof.xml"
+
+      - name: Record scheduled proof JSON
+        if: github.job == 'quality-proof'
+        run: |
+          python scripts/ci_quality_history.py --records "$RUNNER_TEMP" --history "$RUNNER_TEMP/proof-history.json" --json "$RUNNER_TEMP/proof-history.json" --summary "$RUNNER_TEMP/proof-summary.md" --lane proof
+          python - "$RUNNER_TEMP/proof-history.json" <<'PY'
+          import json, sys
+          tests = json.load(open(sys.argv[1]))['runs'][-1]['tests']
+          assert len(tests) >= 3 and all(row['status'] == 'passed' for row in tests.values()), tests
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && (github.job == 'quality' || github.job == 'quality-proof')
+        with:
+          name: scheduled-quality-${{ github.job }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/quality-*.xml
+            ${{ runner.temp }}/proof-history.json
+            ${{ runner.temp }}/proof-summary.md
+          if-no-files-found: error
+          retention-days: 30
 
   browser:
     name: Browser tests (${{ matrix.shard }}/${{ strategy.job-total }})
@@ -298,6 +347,121 @@ jobs:
         with:
           path: ${{ runner.temp }}/ci-history
           key: test-history-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  quality:
+    name: Scheduled quality (${{ matrix.shard }}/8)
+    # Temporary PR coverage runs the full daily lane once. Remove the pull_request clause after that run.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.quality_lane != 'none') || github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {shard: 1, postgres: true, web: true}
+          - {shard: 2, postgres: true, web: true}
+          - {shard: 3, postgres: true, web: true}
+          - {shard: 4, postgres: true, web: true}
+          - {shard: 5, postgres: true, web: true}
+          - {shard: 6, postgres: true, web: true}
+          - {shard: 7, postgres: true, web: true}
+          - {shard: 8, postgres: true, web: true}
+    services: *services
+    env: *shard_env
+    steps: *shard_steps
+
+  quality-proof:
+    name: Scheduled quality proof
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.quality_lane == 'proof')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include: [{shard: 1, postgres: true, web: true}]
+    services: *services
+    env: *shard_env
+    steps: *shard_steps
+
+  scheduled-quality-history:
+    name: Record scheduled quality history
+    needs: [quality, quality-proof]
+    if: always() && (needs.quality.result != 'skipped' || needs.quality-proof.result != 'skipped')
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/scheduled-quality-history
+          key: scheduled-quality-history-${{ github.run_id }}
+          restore-keys: scheduled-quality-history-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: scheduled-quality-*
+          path: ${{ runner.temp }}/scheduled-quality-records
+          merge-multiple: true
+      - name: Merge scheduled records and compare medians
+        run: |
+          python scripts/ci_quality_history.py --records "$RUNNER_TEMP/scheduled-quality-records" \
+            --history "$RUNNER_TEMP/scheduled-quality-history/history.json" \
+            --json "$RUNNER_TEMP/scheduled-quality-history/history.json" \
+            --summary "$RUNNER_TEMP/scheduled-quality-summary.md" --lane "$QUALITY_LANE"
+          cat "$RUNNER_TEMP/scheduled-quality-summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: scheduled-quality-summary-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/scheduled-quality-history/history.json
+            ${{ runner.temp }}/scheduled-quality-summary.md
+          retention-days: 90
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/scheduled-quality-history
+          key: scheduled-quality-history-${{ github.run_id }}-${{ github.run_attempt }}
+
+  scheduled-quality-gate:
+    name: scheduled-quality-gate
+    needs: [quality, quality-proof]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require scheduled quality lane
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          QUALITY_LANE_INPUT: ${{ inputs.quality_lane }}
+          QUALITY: ${{ needs.quality.result }}
+          PROOF: ${{ needs.quality-proof.result }}
+        run: |
+          if [[ "$EVENT_NAME" == pull_request || "$QUALITY_LANE_INPUT" == proof ]]; then
+            test "$PROOF" = success
+          else
+            test "$QUALITY" = success
+          fi
+
+  scheduled-quality-alert:
+    name: Update scheduled quality alert
+    needs: [scheduled-quality-gate, scheduled-quality-history]
+    if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.quality_lane != 'none'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Reuse or close one alert issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GATE: ${{ needs.scheduled-quality-gate.result }}
+        run: |
+          number=$(gh issue list --state open --search 'in:title "Scheduled quality alert"' --json number --jq '.[0].number // empty')
+          if [[ "$GATE" == success ]]; then
+            [[ -z "$number" ]] || gh issue close "$number" --comment "Scheduled quality is green again. Run: $RUN_URL"
+          else
+            body=$(printf 'Scheduled quality failed on `%s`.\n\nRun: %s\n\nSee the workflow summary and artifacts for each failed test and duration.' "$GITHUB_SHA" "$RUN_URL")
+            if [[ -n "$number" ]]; then gh issue edit "$number" --body "$body"; else gh issue create --title 'Scheduled quality alert' --body "$body"; fi
+          fi
 
   ci-gate:
     name: ci-gate

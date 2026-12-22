@@ -458,7 +458,10 @@ def test_manifest_column_contract_requires_classifying_new_inputs():
         'memberships': {'created_at', 'revision', 'withdrawn'},
         'availability': {'created_at', 'department_id', 'leave_type', 'leave_type_id', 'manual_type_override',
                          'private_reason', 'recorded_by', 'request_id', 'revision'},
-        'shifts': {'cancellation_reason', 'created_at', 'type_snapshot'},
+        # auto_closed, closure_policy_id, and closure_source_absences are closure provenance metadata;
+        # closure state is carried by cancelled/closed in SHIFT_FIELDS and workload exclusion resolves from active policies
+        'shifts': {'auto_closed', 'cancellation_reason', 'closure_policy_id', 'closure_source_absences',
+                   'created_at', 'type_snapshot'},
         'participants': {'created_at', 'override_reason', 'revision', 'shift_id', 'source', 'source_actor_id', 'source_at', 'source_run_id'}}
     for kind, model in models.items():
         fields = SHIFT_FIELDS if kind == 'shifts' else PARTICIPANT_FIELDS if kind == 'participants' else FIELDS[kind]

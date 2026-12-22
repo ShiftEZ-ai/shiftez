@@ -3188,7 +3188,7 @@ function sayCheckEnded(key:string,w:Row,job:Row|null|undefined,proof:ReturnType<
       for(const b of pills.querySelectorAll<HTMLElement>('.health-pill[aria-busy]')){b.removeAttribute('aria-busy');
         b.querySelector('.spinner')?.replaceWith(icon(b.classList.contains('err')?'alert':b.classList.contains('could')?'notice':'check'));}
       staleHealth(pills,line);
-    }else if(pills)for(const b of pills.querySelectorAll<HTMLElement>('[data-footer-act^="fix-pill:"]')){focused||=b.contains(document.activeElement);b.remove();}
+    }else if(pills)for(const b of [...pills.querySelectorAll<HTMLElement>('.health-pill')].filter(b=>b.dataset.footerAct!=='overlap')){focused||=b.contains(document.activeElement);b.remove();}
     line.replaceWith(said);if(focused)focusQuietly(said);
   }
   for(const n of document.querySelectorAll<HTMLElement>('.fix-gate .fix-checking'))if(n.dataset.checkOwner===key){
@@ -3942,7 +3942,7 @@ function autoCheck(data:WorkspaceData,existing?:Row){
       // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
       if(checkBusy()){
         const shown=drawnDrafts.get(renderedSerial);
-        told||=sayCheckEnded(key,w,job,inputsMoved(shown)?'newer':checkOfShown(shown,heldNow,patched,job));
+        told||=sayCheckEnded(key,w,job,inputsMoved(shown)?'newer':checkOfShown(shown,job));
         window.clearTimeout(checkSettleTimer);checkSettleTimer=window.setTimeout(show,1500);return;}
       const ours=renderSerial+1;
       void redraw(true).then(()=>{
@@ -4419,8 +4419,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const button=document.querySelector<HTMLElement>(again);
     if(button)button.click();else notify('This action is no longer available.','info');};
   const withDraft=(f:(d:WorkspaceData)=>unknown,again?:string)=>()=>windowDraft?loadWhole(null,pressAgain(again,()=>f(held(w!.id)!))):
-    // The held copy first: a check that landed since this draw is in it (sayCheckEnded).
-    Promise.resolve(held(w!.id)||whole||readDraft(w!.id)).then(f).catch(reportError);
+    // A check that landed since this draw (sayCheckEnded) is in the held copy, or needs the rota read again.
+    Promise.resolve(held(w!.id)||(whole?.workspace.validation_current===true?whole:null)||readDraft(w!.id)).then(f).catch(reportError);
   // First use reads and redraws once. The pressed button uses the shared busy state, and a failure keeps the window. `replay`: the press that
   // asked, run again on the page drawn whole (onWholeUse). A name card still open when the whole rota lands is shown
   // again on its chip drawn whole, with its rota hours and rest; focus stays where it was.

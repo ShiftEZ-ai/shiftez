@@ -2014,6 +2014,18 @@ class AnnouncementReceiptList(Schema):
     total: int
 
 
+class NotificationAbout(Schema):
+    """Who, what and when an absence or request notice is about, as this reader may see the record itself now."""
+    person_id: ID
+    person_name: str
+    source: Literal['request', 'availability']
+    kind: str
+    start: datetime
+    end: datetime
+    stage: str = Field(description='Where it stands now: waiting, approved, declined or withdrawn; an absence is recorded or removed.')
+    asked: bool = Field(default=False, description='The notice says it was sent (not that it was decided).')
+
+
 class NotificationRow(Schema):
     id: str
     revision: int
@@ -2032,6 +2044,7 @@ class NotificationRow(Schema):
     replace_action: dict[str, Any] | None = None
     duty_changes: dict[str, list[dict[str, Any]]] | None = None
     published_impact: dict[str, Any] | None = None
+    about: NotificationAbout | None = None
 
 
 class NotificationList(Schema):
@@ -11792,7 +11805,7 @@ _TABLE_CONDITION_COLUMNS = {
     'shortages': 'duty,day,time:text,needs:number,can',
     'schedule-removals': 'person>person_ids,duty,day,time:text,reason:text',
     'schedule-additions': 'day,person>person_ids,duty,clinic>service_ids,location>location_ids,time:text,participation,overtime',
-    'inbox': 'note:text,day,kind,read',
+    'inbox': 'note:text,need,day,kind,read',
     'access': 'name:text,identity.display_name:text,issuer,roles>roles,status,last:date',
     'access-history': 'role>roles,person>person_ids,from:date,until:date,status',
     'outbox': 'kind,state,attempts:number,error:text',

@@ -117,7 +117,7 @@ import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
-import type {AccountTestClassification,CalendarFeedChangeInput,CalendarFeedSettingsInput,SelectionPreview,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
+import type {NotificationRow,AccountTestClassification,CalendarFeedChangeInput,CalendarFeedSettingsInput,SelectionPreview,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
@@ -131,7 +131,7 @@ import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
 import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
-import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedCollectionBlocked} from './terms.js';
+import {REQUEST_STAGES,type RequestStage,TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedCollectionBlocked} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
@@ -12284,10 +12284,47 @@ const noteTitle=(n:Row)=>n.kind==='rule'?ruleNoticeOf(n).text:String(n.title);
 /** A duty reminder's stored text names no time; its current start comes only from the live Inbox link. */
 const noteMessage=(n:Row)=>n.kind===DUTY_REMINDER_EVENT_ID&&n.link?.duty_start
   ?`Your published duty starts ${departmentDateTime(String(n.link.duty_start))}.`:String(n.message||'');
+/** What a notice wants of its reader, worked out from where its record stands now (`about`, the server's): a request to
+ *  decide, an absence whose cover to check, or nothing (it only tells). The Inbox groups by it. */
+type NoteNeed='decide'|'cover'|'info';
+const NOTE_NEEDS:Record<NoteNeed,string>={decide:'Waiting for your decision',cover:'Check who covers',info:'Good to know'};
+const AWAY_KINDS=['recorded_leave','approved_leave','actual_absence'];
+type NoteAbout=NotificationRow['about'];
+function noteNeed(n:Row):NoteNeed{
+  const a=n.about as NoteAbout,own=!!a&&a.person_id===me!.person_id;
+  if(!a||own)return n.replace_action?'cover':'info';
+  if(a.source==='request'&&a.stage==='waiting'&&permits(a.kind==='overtime_availability'?CAPABILITY.COORDINATOR:CAPABILITY.APPROVER))return 'decide';
+  if(n.replace_action||a.source==='availability'&&a.stage==='recorded'&&Date.parse(a.end)>Date.now()&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER))return 'cover';
+  return 'info';}
+/** Who and what in a few words, when the record says so; else the notice's own title. */
+function noteWho(n:Row):string{
+  const a=n.about as NoteAbout;if(!a||a.person_id===me!.person_id)return noteTitle(n);
+  if(a.source==='availability')return a.stage==='recorded'&&AWAY_KINDS.includes(a.kind)?`${a.person_name} is away`:noteTitle(n);
+  const asks=({leave:'asks for leave',rotation_change:'asks for a rotation change',overtime_availability:'offers overtime'} as Record<string,string>)[a.kind];
+  return a.asked&&asks?`${a.person_name} ${asks}`:noteTitle(n);}
+/** Its days ("Tue 5 Jan – Wed 6 Jan 2027 · 2 days"), or its hours on one day. */
+function noteWhen(a:NonNullable<NoteAbout>):string{
+  const s=toLocal(a.start,zone()),e=toLocal(a.end,zone()),whole=s.slice(11,16)==='00:00'&&e.slice(11,16)==='00:00';
+  const first=s.slice(0,10),last=whole?lastIncludedDate(e.slice(0,10)):e.slice(0,10),day=(d:string,year=false)=>formatDay(d,'UTC',year);
+  const days=first===last?day(first,true):`${day(first,first.slice(0,4)!==last.slice(0,4))} – ${day(last,true)}`;
+  return whole?`${days} · ${plural(Math.round((Date.parse(last)-Date.parse(first))/864e5)+1,'day')}`:first===last?`${days} · ${formatTime(a.start,zone())}–${formatTime(a.end,zone())}`:days;}
+/** The one next step a notice offers, in words; opening the notice takes it too. */
+const NOTE_STEPS:Record<string,string>={publication:'Open schedule',review:'Open review',bulk_review:'Open review',returned:'Open draft',swap:'Open swap',generation_finished:'See result',rule:'Open rule',feedback:'Open feedback'};
+function noteStep(n:Row,need:NoteNeed):[string,()=>unknown]|null{
+  const a=n.about as NoteAbout;
+  if(need==='decide')return ['Review',()=>openNote(n)];
+  if(need==='cover'&&!n.replace_action&&a)return ['See cover',async()=>{if(!noteRead(n))await readNote(n);navigate(routeHash('schedule',['week',toLocal(a.start,zone()).slice(0,10)],{edit:'none'}).slice(1));void loadNavBadges(true);}];
+  return !n.acknowledgement_required&&NOTE_STEPS[n.kind]&&Object.keys(n.link||{}).length?[NOTE_STEPS[n.kind],()=>openNote(n)]:null;}
 function noteItem(n:Row,after:()=>void,tag:'li'|'div'='li'){
-  const [glyph,tone,label]=noteKindOf(n),title=noteTitle(n),read=noteRead(n),owed=!!n.acknowledgement_required&&!n.acknowledged_at;
+  const [glyph,tone,label]=noteKindOf(n),about=n.about as NoteAbout,need=noteNeed(n),title=noteWho(n),read=noteRead(n),owed=!!n.acknowledgement_required&&!n.acknowledged_at;
+  // A decided or removed record says so, so nobody opens a request to find it done.
+  const stands=about&&about.source==='request'&&about.asked&&about.stage!=='waiting'?badge(REQUEST_STAGES[about.stage as RequestStage]||about.stage,about.stage==='approved'?'ok':''):null,step=noteStep(n,need);
   const item=el(tag,{class:'note-item'+(read?' read':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
-    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),el('span',{class:'note-msg','data-ctip':noteMessage(n)},noteMessage(n))),
+    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),stands,el('small',{class:'muted'},about?ago(n.created_at):`${label} · ${ago(n.created_at)}`)),
+      about?el('span',{class:'note-when'},noteWhen(about)):null,
+      // The stored sentence only where it says more than the title and the dates do.
+      about&&(need!=='info'||about.asked)&&!n.replace_action?null:el('span',{class:'note-msg','data-ctip':noteMessage(n)},noteMessage(n))),
+    step?button(step[0],step[1],(need==='decide'?'primary':'secondary')+' small',{'aria-label':`${step[0]}: ${title}`,class:`button ${need==='decide'?'primary':'secondary'} small note-step`}):null,
     owed?button('I acknowledge',async()=>{await acknowledge(n);after();},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
       :read?el('span',{class:'note-read muted','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack'}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
@@ -12418,12 +12455,14 @@ async function inboxPage(target:HTMLElement){
   const table=dataTable<Row>({id:'inbox',noun:['notification','notifications'],rows:messages,rowId:n=>n.id,searchLabel:'Search notifications',searchPlaceholder:'Title or message',
     searchIn:'notifications',onFilter:reload,onSearch:reload,loading:()=>reading>0,serverPaged:true,serverTotal:()=>totals.total??messages.length,  // every page read is drawn; Show more reads the next
     empty:['Your inbox is clear',''],
-    // Cards grouped by day, newest first.
-    defaults:{layout:'cards',group:'day',sort:['day','desc']},
+    // Grouped by what each wants of the reader, newest first; with nothing to do, by day.
+    defaults:{layout:'cards',group:messages.some(n=>noteNeed(n)!=='info')?'need':'day',sort:['day','desc']},
+    groupAction:(key,list)=>key===NOTE_NEEDS.decide&&list.length>1?button('Open in Requests',()=>navigate('requests'),'ghost small'):null,
     // The server's counts for both views (without capping either at one page of rows).
     views:()=>[{label:'All notifications',filters:{} as Record<string,string[]>,count:viewCount(false)},{label:'Unread',filters:{read:['Unread']},count:viewCount(true)}],
     columns:[
       {key:'note',label:'Notification',text:n=>`${n.title} ${n.message}`,cell:n=>noteItem(n,()=>void refresh(),'div')},
+      {key:'need',label:'Next step',hidden:true,ordered:Object.values(NOTE_NEEDS),facet:n=>NOTE_NEEDS[noteNeed(n)],cell:()=>null},
       {key:'day',label:'Day',hidden:true,ordered:true,facet:day,sort:n=>String(n.created_at),cell:()=>null},
       {key:'kind',label:'Kind',hidden:true,facet:n=>noteKindOf(n)[2],cell:()=>null},
       {key:'read',label:'Read',hidden:true,facet:n=>noteRead(n)?'Read':'Unread',options:['Unread','Read'],cell:()=>null},

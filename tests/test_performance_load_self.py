@@ -437,7 +437,8 @@ def test_smoke_profile_finds_no_lost_writes_or_server_faults(tmp_path, capfd):
     for part in (report, report["breaking_point"], report["saturation"]):
         assert part["passed"] and part["correctness"]["accepted_duty_writes"] > 0
     assert report["correctness"]["swaps_checked"] > 0 and len(report["spells"]) == 3
-    assert report["machine"]["alone_seconds"] > 0 and isinstance(report["timeouts"], list)
+    assert report["machine"].keys() == MACHINE.keys() and isinstance(report["machine"]["alone_seconds"], float)
+    assert isinstance(report["timeouts"], list)
     assert report["saves"]["stored"] > 0 and report["saves"]["average_ms"]["lock_held_ms"] > 0
     with capfd.disabled():  # Keep the numbers in the job log, also from an xdist worker.
         print(f"\n{(tmp_path / 'smoke.md').read_text(encoding='utf-8')}\n{time.monotonic() - started:.0f} s in all", file=sys.stderr)

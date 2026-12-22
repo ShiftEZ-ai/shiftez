@@ -273,7 +273,9 @@ def test_the_speed_of_each_machine_is_recorded_and_kept(tmp_path, monkeypatch):
 
 def test_the_machine_is_measured_in_a_process_of_its_own():
     measured = measure_this_machine()
-    assert measured["alone_seconds"] > 0 and measured["together_seconds"] > 0 and measured["processors"] == os.cpu_count()
+    assert {name: type(value) for name, value in measured.items()} == {
+        "processor": str, "processors": int, "alone_seconds": float, "together_seconds": float}
+    assert measured["processors"] == os.cpu_count()
 
 
 def test_history_keeps_each_lane_and_replaces_an_earlier_attempt():

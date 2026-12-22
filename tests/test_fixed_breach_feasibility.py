@@ -89,24 +89,69 @@ def test_rule_check_does_not_certify_a_rota_nobody_can_staff(h):
     assert result['pre_existing_conflict'] and not result['newly_introduced_contradiction']
 
 
-def test_a_rule_that_makes_a_staffed_rota_impossible_cannot_be_activated(h):
-    """The person already placed is the only cover, and the rule stops everyone working that day."""
-    h.get('approver', '/api/rules/catalogue')
-    use_checked_activation(h)
-    w = h.shift(h.workspace())['workspace']
-    rule = h.command('coordinator', 'policy.create', {'name': 'Synthetic closed day', 'owner': 'Synthetic owner',
-        'source': 'Constructed fixture', 'starts_on': '2020-01-01',
-        'definition': {'rule': {'kind': 'restriction', 'weekdays': [6]}, 'scope': {}}})['record']
+def proposed_rule(h, rule):
+    return h.command('coordinator', 'policy.create', {'name': 'Synthetic proposed rule', 'owner': 'Synthetic owner',
+        'source': 'Constructed fixture', 'starts_on': '2020-01-01', 'definition': {'rule': rule, 'scope': {}}})['record']
+
+
+def checked(h, w, rule):
+    """The rule's check on this rota, and a function that asks to activate it with that check."""
     job = h.command('approver', 'job.create', {'workspace_id': w['id'], 'kind': 'feasibility',
         'rule_changes': [{'policy_id': rule['id'], 'expected_revision': rule['revision']}]}, revision=w['revision'])['job']
     assert process_one(h.app.state.engine)
-    result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
-    assert (result['checks']['baseline']['status'], result['checks']['proposed']['status']) == (
-        'candidate_feasible', 'requirements_conflict')
+
+    def activate(status, acknowledge):
+        return h.command('approver', 'policy.activate', {'reason': 'Synthetic review', 'check_job_ids': [job['id']],
+            'acknowledge_unresolved': acknowledge}, rule['id'], rule['revision'], status=status)
+    return h.get('approver', '/api/jobs/' + job['id'])['job']['result'], activate
+
+
+def phases(result):
+    return [result['checks'][phase]['status'] for phase in ('baseline', 'proposed')]
+
+
+@pytest.fixture
+def checked_h(h):
+    h.get('approver', '/api/rules/catalogue')
+    use_checked_activation(h)
+    return h
+
+
+@pytest.mark.parametrize('placed', [True, False])
+def test_a_rule_that_makes_a_staffable_rota_impossible_cannot_be_activated(checked_h, placed):
+    """Anyone can cover the Sunday duty until the rule stops everyone working on Sundays, whoever holds it now."""
+    h = checked_h
+    w = h.shift(h.workspace(), people=None if placed else [])['workspace']
+    result, activate = checked(h, w, proposed_rule(h, {'kind': 'restriction', 'weekdays': [6]}))
+    assert phases(result) == ['candidate_feasible', 'requirements_conflict']
     assert result['newly_introduced_contradiction'] and not result['full_feasibility_established']
-    refused = h.command('approver', 'policy.activate', {'reason': 'Synthetic review', 'check_job_ids': [job['id']],
-        'acknowledge_unresolved': True}, rule['id'], rule['revision'], status=409)
-    assert refused['error']['code'] == 'RULE_INTRODUCES_CONFLICT'
+    assert activate(409, True)['error']['code'] == 'RULE_INTRODUCES_CONFLICT'
+
+
+@pytest.mark.parametrize('placed', [True, False])
+def test_an_unrelated_rule_can_be_activated_on_a_rota_nobody_can_staff(checked_h, placed):
+    """Nobody may work the Sunday duty already, so a rest rule does not introduce that conflict and is not blamed for it."""
+    h = checked_h
+    h.policy({'kind': 'restriction', 'weekdays': [6]})
+    w = h.shift(h.workspace(), people=None if placed else [], seed_restricted=placed)['workspace']
+    result, activate = checked(h, w, proposed_rule(h, {'kind': 'min_rest', 'hours': 11}))
+    assert phases(result) == ['requirements_conflict', 'requirements_conflict']
+    assert result['pre_existing_conflict'] and not result['newly_introduced_contradiction']
+    assert result['comparison_complete'] and result['no_new_problems'], result['new_or_worse_findings']
+    assert activate(200, True)['record']['status'] == 'active'
+
+
+def test_a_second_gap_on_an_impossible_rota_needs_acknowledgement(checked_h):
+    """The rota was impossible before, so the rule is not refused as the cause, but its own new problem must be accepted."""
+    h = checked_h
+    h.policy({'kind': 'restriction', 'weekdays': [6]})
+    w = h.shift(h.workspace(), seed_restricted=True)['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
+    result, activate = checked(h, w, proposed_rule(h, {'kind': 'restriction', 'weekdays': [0]}))
+    assert phases(result) == ['requirements_conflict', 'requirements_conflict']
+    assert not result['newly_introduced_contradiction'] and not result['no_new_problems']
+    assert activate(409, False)['error']['code'] == 'RULE_CHECK_UNRESOLVED'
+    assert activate(200, True)['record']['status'] == 'active'
 
 
 def test_pinned_absence_and_its_unfillable_place_stay_fixed_breaches(h):

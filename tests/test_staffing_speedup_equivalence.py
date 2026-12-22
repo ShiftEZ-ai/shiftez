@@ -1131,3 +1131,180 @@ def test_cache_memory_bounds_enforce_entry_and_shift_ceilings():
     assert staffing.WHY_SOURCE_CACHE_LIMIT == 4
     assert staffing.WHY_SOURCE_CACHE_MAX_SHIFTS == 6000
     assert staffing.WHY_CACHE_LIMIT == 8
+
+
+def test_recurring_blocking_events_warm_cache_and_invalidation(h, monkeypatch):
+    """Regression test for PR #4003 recurring-event blocker:
+    departments with recurring blocking events must never 500 on warm cache hits,
+    must match uncached answers identically across fill-options / supervisor-options / why,
+    and must invalidate immediately when a projected occurrence expires or a new recurring event is added."""
+    from .clock_support import freeze_clock
+    from .test_events import event, event_type, repeat
+
+    # Build a small supervised draft on 2026-10-04..2026-10-10 matching the default event window
+    supervised = h.configure('assignment_types', {
+        'name': 'Recurring event supervised clinic',
+        'starts_on': '2020-01-01',
+        'definition': {
+            'requirements': [{'minimum': 1, 'maximum': 4}],
+            'supervision': {
+                'trainee_category_ids': [h.seed['trainee_category']],
+                'capability_id': h.seed['supervisor_capability'],
+                'trainees_per_supervisor': 2,
+                'require_pairing': True,
+            },
+        },
+    })['record']['id']
+    trainee, supervisor_a, supervisor_b = h.seed['people'][:3]
+    with transaction(h.app.state.engine, write=True) as db:
+        dept_id = h.seed['department_id']
+        db.add(m.Membership(person_id=trainee, category_id=h.seed['trainee_category'],
+                            department_id=dept_id, starts_on=date(2020, 1, 1)))
+        for sup_id in (supervisor_a, supervisor_b):
+            db.add(m.CapabilityGrant(person_id=sup_id, capability_id=h.seed['supervisor_capability'],
+                                     department_id=dept_id, granted_by=h.seed['identities']['admin'],
+                                     evidence='Synthetic supervisor grant', starts_on=date(2020, 1, 1)))
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+    w = h.workspace('Recurring event draft', '2026-10-04', '2026-10-10')
+    sun_shift = h.shift(w, start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00',
+                        typ=supervised, people=[
+                            {'person_id': supervisor_a, 'start': '2026-10-04T08:00:00+02:00',
+                             'end': '2026-10-04T12:00:00+02:00', 'participation': 'supervisor'},
+                            {'person_id': trainee, 'start': '2026-10-04T08:00:00+02:00',
+                             'end': '2026-10-04T12:00:00+02:00', 'participation': 'trainee',
+                             'supervisor_person_id': supervisor_a},
+                        ])
+    w = sun_shift['workspace']
+    mon_shift = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00',
+                        typ=supervised, people=[
+                            {'person_id': supervisor_a, 'start': '2026-10-05T08:00:00+02:00',
+                             'end': '2026-10-05T12:00:00+02:00', 'participation': 'supervisor'},
+                            {'person_id': trainee, 'start': '2026-10-05T08:00:00+02:00',
+                             'end': '2026-10-05T12:00:00+02:00', 'participation': 'trainee',
+                             'supervisor_person_id': supervisor_a},
+                        ])
+    w = mon_shift['workspace']
+    sun_id, mon_id = sun_shift['shift_id'], mon_shift['shift_id']
+
+    # Pin clock BEFORE creating sessions so cookies remain valid across clock jumps
+    now = [datetime(2026, 10, 4, 7, 30, tzinfo=timezone.utc)]
+    freeze_clock(monkeypatch, lambda: now[0])
+    for role in list(h.clients):
+        h.clients.pop(role).close()
+
+    # Create a recurring blocking event targeting supervisor_b on Sun 2026-10-04 09:00..10:00+02:00 (= 07:00..08:00 UTC)
+    blocking_type = event_type(h, blocks_duties=True)
+    series = event(h, blocking_type, repeat=repeat(), repeat_until='2026-10-05',
+                   audience={'person_ids': [supervisor_b]})
+    with transaction(h.app.state.engine, write=True) as db:
+        # Delete the materialised occurrence so live clock-dependent projection runs until 08:00 UTC
+        occurrence = db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.event_id == series['id'])).one()
+        db.delete(occurrence)
+
+    client = h.client('coordinator')
+    detail = h.detail(w)
+    sun_row = next(r for r in detail['shifts'] if r['id'] == sun_id)
+    mon_row = next(r for r in detail['shifts'] if r['id'] == mon_id)
+
+    def sup_payload(shift_row):
+        # Propose supervisor_b also on the session so supervisor-options evaluates supervisor_b's eligibility
+        participants = [{k: p[k] for k in s.ParticipantInput.model_fields if k in p} for p in shift_row['participants']]
+        participants.append({
+            'person_id': supervisor_b, 'start': shift_row['start'], 'end': shift_row['end'],
+            'participation': 'supervisor', 'overtime': False, 'fixed': False, 'team_lead': False,
+            'supervisor_person_id': None, 'segments': [],
+        })
+        return {
+            'workspace_id': w['id'], 'expected_revision': w['revision'], 'shift_id': shift_row['id'],
+            'trainee_person_id': trainee,
+            'shift': {
+                'assignment_type_id': shift_row['assignment_type_id'], 'location_id': shift_row['location_id'],
+                'service_ids': shift_row['service_ids'], 'start': shift_row['start'], 'end': shift_row['end'],
+                'attributes': shift_row['attributes'], 'participants': participants,
+            },
+        }
+
+    def call_all(shift_row):
+        fill_r = client.post('/api/planner/fill-options', json={
+            'workspace_id': w['id'], 'shift_id': shift_row['id'], 'expected_revision': w['revision'],
+        })
+        assert fill_r.status_code == 200, fill_r.text
+        sup_r = client.post('/api/planner/supervisor-options', json=sup_payload(shift_row))
+        assert sup_r.status_code == 200, sup_r.text
+        why_r = client.post('/api/planner/why', json={
+            'workspace_id': w['id'], 'expected_revision': w['revision'], 'shift_ids': [shift_row['id']],
+        })
+        assert why_r.status_code == 200, why_r.text
+        fill_json = fill_r.json()
+        why_json = why_r.json()
+        fill_json.pop('evaluated_at', None)
+        why_json.pop('evaluated_at', None)
+        return fill_json, sup_r.json(), why_json
+
+    def call_uncached(shift_row):
+        with monkeypatch.context() as mp:
+            mp.setattr(staffing, '_STAFFING_INDEX_CACHE', staffing.OrderedDict())
+            mp.setattr(staffing, '_WHY_SOURCE_CACHE', staffing.OrderedDict())
+            mp.setattr(staffing, '_WHY_RESULT_CACHE', staffing.OrderedDict())
+            mp.setattr(staffing, '_staffing_index_key', lambda *a, **kw: (None, None))
+            return call_all(shift_row)
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+
+    # 1. Cold (1st) and warm (2nd) requests with recurring blocking event MUST both return 200 and match uncached
+    cold_sun = call_all(sun_row)
+    warm_sun = call_all(sun_row)
+    ref_sun = call_uncached(sun_row)
+    assert cold_sun == warm_sun == ref_sun
+
+    # Verify cache entries recorded a valid non-None event_window and flagged has_recurring_events=True
+    with staffing._STAFFING_INDEX_LOCK:
+        st_entries = [v for k, v in staffing._STAFFING_INDEX_CACHE.items() if k[3] == w['id']]
+    with staffing._WHY_CACHE_LOCK:
+        why_entries = [v for k, v in staffing._WHY_SOURCE_CACHE.items() if k[3] == w['id']]
+    assert st_entries and all(e['has_recurring_events'] and isinstance(e['event_window'], tuple)
+                              and len(e['event_window']) == 2 for e in st_entries)
+    assert why_entries and all(e['has_recurring_events'] and isinstance(e['event_window'], tuple)
+                               and len(e['event_window']) == 2 for e in why_entries)
+
+    # Confirm supervisor_b is blocked by the projected recurring blocking event at 07:30 UTC
+    sup_b_fill_before = next(c for c in warm_sun[0]['candidates'] if c['person_id'] == supervisor_b)
+    assert sup_b_fill_before['status'] == 'blocked'
+    assert supervisor_b not in warm_sun[1]['eligible_ids']
+
+    # 2. Advance clock 1 minute past projected occurrence end on the SAME local date (08:01 UTC):
+    # warm caches MUST invalidate via occurrences_unchanged_since and unblock supervisor_b
+    now[0] = datetime(2026, 10, 4, 8, 1, tzinfo=timezone.utc)
+    after_expiry = call_all(sun_row)
+    after_expiry_warm = call_all(sun_row)
+    ref_after_expiry = call_uncached(sun_row)
+    assert after_expiry == after_expiry_warm == ref_after_expiry
+    sup_b_fill_after = next(c for c in after_expiry[0]['candidates'] if c['person_id'] == supervisor_b)
+    assert sup_b_fill_after['status'] != 'blocked'
+    assert supervisor_b in after_expiry[1]['eligible_ids']
+
+    # 3. Advance clock to the NEXT local date (2026-10-05 07:30 UTC): event_local_date rotates cleanly
+    now[0] = datetime(2026, 10, 5, 7, 30, tzinfo=timezone.utc)
+    for role in list(h.clients):
+        h.clients.pop(role).close()
+    client = h.client('coordinator')
+    mon_cold = call_all(mon_row)
+    mon_warm = call_all(mon_row)
+    mon_ref = call_uncached(mon_row)
+    assert mon_cold == mon_warm == mon_ref
+    assert next(c for c in mon_warm[0]['candidates'] if c['person_id'] == supervisor_b)['status'] != 'blocked'
+
+    # 4. Adding a NEW recurring blocking event on Monday 2026-10-05 invalidates warm caches immediately
+    event(h, blocking_type,
+          start='2026-10-05T09:00:00+02:00', end='2026-10-05T10:00:00+02:00',
+          repeat=repeat(anchor='2026-10-05', days=[{'weekday': 0, 'start_time': '09:00', 'end_time': '10:00'}]),
+          repeat_until='2026-10-12', audience={'person_ids': [supervisor_b]})
+    mon_after_new = call_all(mon_row)
+    mon_after_new_warm = call_all(mon_row)
+    mon_after_new_ref = call_uncached(mon_row)
+    assert mon_after_new == mon_after_new_warm == mon_after_new_ref
+    assert next(c for c in mon_after_new[0]['candidates'] if c['person_id'] == supervisor_b)['status'] == 'blocked'
+    assert supervisor_b not in mon_after_new[1]['eligible_ids']

@@ -15,7 +15,7 @@ from apps.api.auth import require_role
 from apps.api.errors import require
 from apps.api.snapshots import (context_draft_hint, currency_match, domain_snapshot, fingerprints,
                                  hint_with_event_local_date, occurrences_unchanged_since, preparation_stamp,
-                                 snapshot_hash)
+                                 snapshot_department_ids, snapshot_hash)
 from packages.contracts import schemas as s
 from packages.domain.solver_summary import REASON_KIND  # reason tags shared with the auto-schedule summary
 from packages.domain.assignment_override import assignment_override_allowed
@@ -310,6 +310,32 @@ def _shallow_snapshot_copy(snapshot):
     return copied
 
 
+def _snapshot_event_window(source):
+    selection = (source.get('input_manifest') or {}).get('selection')
+    if not selection or not selection.get('start') or not selection.get('end'):
+        return None
+    return (selection['start'], selection['end'])
+
+
+def _has_recurring_blocking_events(db, department_ids, event_window):
+    """True when any active recurring blocking event could project clock-dependent occurrences into `event_window`."""
+    if not event_window or not department_ids:
+        return False
+    from datetime import datetime
+    from . import events
+    lo, hi = (datetime.fromisoformat(value) for value in event_window)
+    event_where = events.blocking_sources(department_ids, lo, hi)['events'][1]
+    return db.scalar(select(m.Event.id).where(event_where, m.Event.repeat.is_not(None)).limit(1)) is not None
+
+
+def _cached_events_current(db, workspace, *, cached_at, event_window, has_recurring_events):
+    if not has_recurring_events:
+        return True
+    if cached_at is None or event_window is None:
+        return False
+    return occurrences_unchanged_since(db, workspace, cached_at, event_window)
+
+
 def _staffing_index_key(db, actor, workspace):
     """Complete tenant/department/input currency key for process-local staffing index reuse."""
     if (domain_snapshot is not _DEFAULT_DOMAIN_SNAPSHOT
@@ -359,7 +385,7 @@ def _staffing_index_key(db, actor, workspace):
         quota_limits,
         pool_ref,
     )
-    return key, (stamp.get('event_local_date'), stamp.get('event_window'))
+    return key, (stamp.get('event_local_date'), dept_ids)
 
 
 def _checkout_staffing_index(base_index, *, target_shift=None):
@@ -409,8 +435,11 @@ def _get_staffing_bundle(db, actor, workspace):
         with _STAFFING_INDEX_LOCK:
             cached = _lru_get(_STAFFING_INDEX_CACHE, key)
         if cached is not None:
-            if cached['event_local_date'] is None or occurrences_unchanged_since(
-                    db, workspace, cached['cached_at'], cached['event_window']):
+            if _cached_events_current(
+                    db, workspace,
+                    cached_at=cached['cached_at'],
+                    event_window=cached['event_window'],
+                    has_recurring_events=cached['has_recurring_events']):
                 return cached
             with _STAFFING_INDEX_LOCK:
                 _STAFFING_INDEX_CACHE.pop(key, None)
@@ -439,7 +468,14 @@ def _get_staffing_bundle(db, actor, workspace):
     )
     shifts_by_id = {row['id']: row for row in source['shifts'] if row.get('workspace_id') == workspace.id}
     base_index = people_index(source)
-    event_local_date, event_window = event_meta if event_meta is not None else (None, None)
+    event_local_date, dept_ids = event_meta if event_meta is not None else (None, None)
+    event_window = _snapshot_event_window(source)
+    has_recurring_events = bool(
+        can_cache and (
+            event_local_date is not None
+            or _has_recurring_blocking_events(db, dept_ids, event_window)
+        )
+    )
     entry = {
         'source': source,
         'focus_ids': focus_ids,
@@ -451,6 +487,7 @@ def _get_staffing_bundle(db, actor, workspace):
         'cached_at': cached_at,
         'event_local_date': event_local_date,
         'event_window': event_window,
+        'has_recurring_events': has_recurring_events,
     }
     if can_cache:
         with _STAFFING_INDEX_LOCK:
@@ -473,8 +510,11 @@ def cached_supervisor_context(db, actor, workspace, own_shifts, target):
         entry = _lru_get(_STAFFING_INDEX_CACHE, key)
     if entry is None:
         return None
-    if entry['event_local_date'] is not None and not occurrences_unchanged_since(
-            db, workspace, entry['cached_at'], entry['event_window']):
+    if not _cached_events_current(
+            db, workspace,
+            cached_at=entry['cached_at'],
+            event_window=entry['event_window'],
+            has_recurring_events=entry['has_recurring_events']):
         with _STAFFING_INDEX_LOCK:
             _STAFFING_INDEX_CACHE.pop(key, None)
         return None
@@ -1822,33 +1862,56 @@ def prepare_why(db, actor, value: s.WhyInput):
                      and domain_snapshot is _DEFAULT_DOMAIN_SNAPSHOT)
     engine_ref, pool_ref = _engine_refs(db) if hasattr(db, 'get_bind') else (None, None)
     source_key = None
+    event_hint = None
     if can_cache_why:
         from apps.api.settings import quota_policy_limit
         shift_stamp = tuple(db.execute(select(
             func.count(m.Shift.id), func.min(m.Shift.id), func.max(m.Shift.id), func.coalesce(func.sum(m.Shift.revision), 0),
         ).where(m.Shift.workspace_id == workspace.id)).one())
+        event_hint = hint_with_event_local_date(db, workspace, context_draft_hint(db, workspace), organisation)
         source_key = (engine_ref, actor.organisation_id, actor.department_id, workspace.id, workspace.revision,
                       workspace.content_revision, organisation.revision, organisation.input_revision,
                       organisation.availability_revision, department.revision, department.catalogue_revision,
                       shift_stamp, quota_policy_limit(),
-                      snapshot_hash(hint_with_event_local_date(db, workspace, context_draft_hint(db, workspace), organisation)),
+                      snapshot_hash(event_hint),
                       pool_ref)
     source = None
     if can_cache_why:
         with _WHY_CACHE_LOCK:
             cached = _lru_get(_WHY_SOURCE_CACHE, source_key)
-            if cached is not None:
-                source = _shallow_snapshot_copy(cached)
+        if cached is not None:
+            if _cached_events_current(
+                    db, workspace,
+                    cached_at=cached['cached_at'],
+                    event_window=cached['event_window'],
+                    has_recurring_events=cached['has_recurring_events']):
+                source = _shallow_snapshot_copy(cached['source'])
+            else:
+                with _WHY_CACHE_LOCK:
+                    _WHY_SOURCE_CACHE.pop(source_key, None)
     if source is None:
+        cached_at = m.now() if can_cache_why else None
         source = domain_snapshot(db, workspace)
         if can_cache_why:
             stored = _shallow_snapshot_copy(source)
+            event_window = _snapshot_event_window(source)
+            dept_ids = snapshot_department_ids(db, organisation.id)
+            has_recurring_events = bool(
+                (event_hint or {}).get('event_local_date') is not None
+                or _has_recurring_blocking_events(db, dept_ids, event_window)
+            )
+            why_entry = {
+                'source': stored,
+                'cached_at': cached_at,
+                'event_window': event_window,
+                'has_recurring_events': has_recurring_events,
+            }
             with _WHY_CACHE_LOCK:
                 for old_key in [k for k in _WHY_SOURCE_CACHE if k[0]() is None or k[-1]() is None]:
                     _WHY_SOURCE_CACHE.pop(old_key, None)
-                _lru_set(_WHY_SOURCE_CACHE, source_key, stored, WHY_SOURCE_CACHE_LIMIT,
+                _lru_set(_WHY_SOURCE_CACHE, source_key, why_entry, WHY_SOURCE_CACHE_LIMIT,
                          max_weight=WHY_SOURCE_CACHE_MAX_SHIFTS,
-                         weight_fn=lambda s: len(s.get('shifts', ())))
+                         weight_fn=lambda e: len(e['source'].get('shifts', ())))
     require(len(source['focus_ids']) <= MAX_SCOPE_SHIFTS * 2, 'STAFFING_SCOPE_LIMIT', 'Narrow the planning period to see why.', 409)
     # Keep the evidence out of the public result, but let the pure Why phase
     # reuse it instead of evaluating the complete rota again.

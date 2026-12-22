@@ -8,6 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.serialization import record
+from apps.api.services.audit_log import former_staff_label
 from tests.test_bulk_nested_limits import limits
 from tests.governance_support import identity, second_department
 from tests.test_leaver_contacts import DATABASES, PEOPLE, REASON, anonymise, current, leave
@@ -86,8 +87,8 @@ def test_anonymising_empties_the_persons_rows_in_every_applied_import(database, 
 
     result = anonymise(h, leave(h, existing["id"]), bulk)
 
-    if not bulk:
-        assert result["scrubbed"]["staff_import_batches"] == len(batches)
+    counted = result["items"][0]["results"][0] if bulk else result
+    assert counted["scrubbed"]["staff_import_batches"] == len(batches)
     for name, batch in batches.items():
         after, old = stored(h, batch), before[name]
         assert after["rows"][0] == {"row_number": 2, "data": {}, "person_id": existing["id"]}, name
@@ -102,6 +103,8 @@ def test_anonymising_empties_the_persons_rows_in_every_applied_import(database, 
         assert shown["rows"][0]["person"] == {"id": existing["id"], "by": "import", "action": "removed", "changes": {}}
         assert shown["rows"][0]["errors"] == {}
     assert stored(h, foreign) == foreign
+    # The import and the audit log both name the person from the directory, in the one wording for removed people.
+    assert current(h, existing["id"])["display_name"] == former_staff_label(existing["id"])
     if not bulk:
         again = anonymise(h, current(h, existing["id"]))
         assert again["scrubbed"]["staff_import_batches"] == 0
@@ -190,21 +193,40 @@ def test_a_failed_anonymisation_keeps_every_import_row(database, bulk, monkeypat
     assert stored(h, batch) == before and before["rows"][0]["data"]["display_name"] == NAME
 
 
-def test_one_bulk_change_empties_several_people_in_the_same_import(database):
+def import_counts(reply):
+    """Each person's cleared staff imports and affected records, as the bulk reply says them."""
+    return {row["target_id"]: (part["scrubbed"]["staff_import_batches"], part["affected_count"])
+            for row in reply["items"] for part in row.get("results", []) if "scrubbed" in part}
+
+
+def test_one_bulk_change_counts_an_import_for_each_of_its_people_but_once_against_the_limit(database):
     h = database
+    second = "Synthetic second leaver"
     sheet = csv_of(row(display_name=NAME, staff_number=CELLS["staff_number"]),
-                   row(display_name="Synthetic second leaver", staff_number="SYNTH-SECOND"), row(**OTHER))
-    batch = apply(h, "coordinator", preview(h, sheet)["batch"])["batch"]
-    leavers = [leave(h, people(h, name)[0]["id"]) for name in (NAME, "Synthetic second leaver")]
-    batch_before = stored(h, batch)
-    body = {"item_kind": "person.anonymise", "items": [
-        {"target_id": person["id"], "expected_revision": person["revision"]} for person in leavers], **REASON}
-    # Two people and the one import they share are three affected records; the preview changes nothing.
-    limits(h, 2)
-    assert h.command("admin", "bulk.apply", body, status=422)["error"]["code"] == "BULK_ITEM_LIMIT"
+                   row(display_name=second, staff_number="SYNTH-SECOND"), row(**OTHER))
+    shared = apply(h, "coordinator", preview(h, sheet)["batch"])["batch"]
+    own = apply(h, "coordinator", preview(h, csv_of(row(display_name=NAME, staff_number=CELLS["staff_number"])))["batch"])["batch"]
+    leavers = [leave(h, people(h, name)[0]["id"]) for name in (NAME, second)]
+    colleague, = people(h, OTHER["display_name"])
+    before = {batch["id"]: stored(h, batch) for batch in (shared, own)}
+
+    def body(*chosen):
+        return {"item_kind": "person.anonymise", "items": [
+            {"target_id": person["id"], "expected_revision": person["revision"]} for person in chosen], **REASON}
+
+    def previewed(*chosen):
+        return h.client("admin").post("/api/commands/preview", json={"kind": "bulk.apply", "payload": body(*chosen)}).json()
+    # The first person is in both imports, the second in the shared one; each also counts as one affected record.
+    expected = {leavers[0]["id"]: (2, 3), leavers[1]["id"]: (1, 2)}
+    # Two people and two imports are four affected records of the change, although the people count three imports.
     limits(h, 3)
-    assert h.client("admin").post("/api/commands/preview", json={"kind": "bulk.apply", "payload": body}).json()["counts"]["problem"] == 0
-    assert stored(h, batch) == batch_before
+    assert h.command("admin", "bulk.apply", body(*leavers), status=422)["error"]["code"] == "BULK_ITEM_LIMIT"
+    limits(h, 4)
+    clean = previewed(*leavers)
+    assert clean["counts"]["problem"] == 0 and import_counts(clean) == expected
+    mixed = previewed(*leavers, colleague)  # one row is refused: the colleague has not left
+    assert mixed["counts"]["problem"] == 1 and import_counts(mixed) == expected
+    assert {batch_id: stored(h, {"id": batch_id}) for batch_id in before} == before
     reads = []
 
     def read(_connection, _cursor, statement, *_):
@@ -212,13 +234,18 @@ def test_one_bulk_change_empties_several_people_in_the_same_import(database):
             reads.append(statement)
     event.listen(h.app.state.engine, "before_cursor_execute", read)
     try:
-        h.command("admin", "bulk.apply", body)
+        key = m.uid()
+        done = h.command("admin", "bulk.apply", body(*leavers), key=key)
     finally:
         event.remove(h.app.state.engine, "before_cursor_execute", read)
     assert len(reads) == 1, "one pass over the imports, however many people"
-    after = stored(h, batch)
-    assert [bool(line["data"]) for line in after["rows"]] == [False, False, True]
-    assert after["revision"] == batch_before["revision"] + 1
+    assert import_counts(done) == import_counts(h.committed("admin", key)) == expected
+    assert absent(done) and second not in json.dumps(done)
+    assert all(set(part) == {"scrubbed", "affected_count"} for line in done["items"] for part in line["results"])
+    after = {batch_id: stored(h, {"id": batch_id}) for batch_id in before}
+    assert [bool(line["data"]) for line in after[shared["id"]]["rows"]] == [False, False, True]
+    assert [bool(line["data"]) for line in after[own["id"]]["rows"]] == [False]
+    assert all(after[batch_id]["revision"] == old["revision"] + 1 for batch_id, old in before.items())
 
 
 def test_receipts_hold_no_sheet_rows_and_repeated_replies_follow_the_import(database):
@@ -259,5 +286,6 @@ def test_session_import_rows_lose_the_person_and_note_and_keep_the_duty(database
         batch_id, before = batch.id, record(batch)
     result = anonymise(h, leave(h, leaver_id))
     assert result["scrubbed"]["import_batches"] == 1
+    assert anonymise(h, current(h, leaver_id))["scrubbed"]["import_batches"] == 0
     after = h.get("coordinator", "/api/imports/" + batch_id)["batch"]
     assert after["rows"] == [{**before["rows"][0], "data": {**data, "person": "", "source_note": ""}}, before["rows"][1]]

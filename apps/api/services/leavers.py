@@ -88,9 +88,13 @@ def _scrub_request_withdrawal(row):
 
 
 def scrub_imports(db, people):
+    """How many imports changed, and how many of each kind were cleared for each person (a shared one counts for each)."""
     from . import imports, staff_import
-    return {"staff_import_batches": staff_import.scrub_for_people(db, people),
-            "import_batches": imports.scrub_for_people(db, people)}
+    changed = {"staff_import_batches": staff_import.scrub_for_people(db, people),
+               "import_batches": imports.scrub_for_people(db, people)}
+    return (sum(map(len, changed.values())),
+            {person: {table: sum(person in cleared for cleared in batches) for table, batches in changed.items()}
+             for person in people})
 
 
 def anonymise(db, actor, command, settings):
@@ -177,11 +181,13 @@ def anonymise(db, actor, command, settings):
     scrubbed["leave_allowances"] = leave_balances.scrub_for_person(db, actor.organisation_id, person.id)
     affected += scrubbed["bulk_staged"] + scrubbed["leave_allowances"]
     if db.info.get("bulk"):
-        # The batch boundary empties the import rows of all its people in one pass (bulk._batch).
+        # The batch boundary empties the import rows of all its people in one pass (bulk._batch), then adds each
+        # person's imports to these counts (bulk._add_import_counts).
         db.info["bulk"].setdefault("import_people", set()).add(person.id)
     else:
-        scrubbed.update(imports := scrub_imports(db, {person.id}))
-        affected += sum(imports.values())
+        changed, counts = scrub_imports(db, {person.id})
+        scrubbed.update(counts[person.id])
+        affected += changed
     feeds = [row for row in _person_rows(db, m.CalendarFeed, person.id) if not row.revoked]
     for row in feeds:
         row.revoked = True

@@ -677,18 +677,23 @@ def receipt_result(result, *, db=None, actor=None):
 
 
 def scrub_for_people(db, people):
-    """Empty the sheet rows applied to these people and their earlier values kept for Undo; counts the imports changed.
+    """Empty the sheet rows applied to these people and their earlier values kept for Undo.
 
-    Only the person id recorded at apply decides. A row without one stays: its name or email may be somebody else's."""
-    batch, changed = m.StaffImportBatch, 0
+    Only the person id recorded at apply decides. A row without one stays: its name or email may be somebody else's.
+    Returns the people cleared from each changed import."""
+    batch, changed = m.StaffImportBatch, []
     # One pass over the applied imports, however many people; a few sheets are held at a time.
     for row in db.scalars(select(batch).where(batch.status != "preview").execution_options(yield_per=10)):
+        updates = [item for entry in row.applied.get("applications", []) for item in entry.get("people_updated", [])]
+        cleared = people & ({line.get("person_id") for line in row.rows if line["data"]}
+                            | {item["id"] for item in updates if item.get("previous")})
+        if not cleared:
+            continue
         rows = [{**line, "data": {}} if line.get("person_id") in people else line for line in row.rows]
         applied = {**row.applied, "applications": [
             {**entry, "people_updated": [{**item, "previous": {}} if item["id"] in people else item
                                          for item in entry["people_updated"]]} if "people_updated" in entry else entry
             for entry in row.applied.get("applications", [])]}
-        if (rows, applied) != (row.rows, row.applied):
-            row.rows, row.applied, row.revision = rows, applied, row.revision + 1
-            changed += 1
+        row.rows, row.applied, row.revision = rows, applied, row.revision + 1
+        changed.append(cleared)
     return changed

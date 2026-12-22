@@ -1,3 +1,4 @@
+import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
 import {rankedTurnDetails} from './ranked_review.js';
 import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
@@ -9148,10 +9149,12 @@ function draftHealth(policy:Row):HTMLElement{
   if(policy.status==='active'&&policy.active!==false)void currentDrafts().then(found=>{if(found)whenPageMounts(health,()=>offer(found));});
   return health;
 }
+/** A stored strict order this version cannot write: shown with what it blocks and the way out, never offered for a change. */
+const rankedReadOnly=(policy:Row)=>policy.definition.rule.aim===RANKED_TURNS&&!me?.candidate_tier_writes;
 function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),review?:()=>unknown,position?:PanelPosition){
   const definition=policy.definition,rule=definition.rule,scope=definition.scope||{};
   const catalogueEntry=rule.kind==='catalogue'?catalogueEntryOf(rule):undefined;
-  const canEdit=policy.status!=='retired'&&may('rule.propose')&&!catalogueEntry;
+  const canEdit=policy.status!=='retired'&&may('rule.propose')&&!catalogueEntry&&!rankedReadOnly(policy);
   rulePanel([policy],title,labelOf(policy),position,({body,close})=>{
     const change=()=>ruleChangeForm(ctx(),policy);
     const edit=()=>canEdit?compact(button('Edit',change,'ghost small'),'edit'):'';
@@ -9165,6 +9168,7 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
           :d.fact?.calendar_entry_id?button('Calendar protection',()=>{const entry=find('programme_calendar_entries',d.fact.calendar_entry_id);if(entry)calendarProtectionPanel(ctx(),entry);},'link-button'):'')
       ,button('Department proposal',()=>simplifyPanel(ctx(),refresh,policy._conversion_id),'link-button')));
     if(rule.prorate_department_days)notes.push(note(`Default ${rule.amount} ${quotaUnits[rule.metric]||rule.metric} per ${rule.reference_days} days. The rota target scales to dated departmental membership and the days a person is not away, excluding external rotations. Whole sessions round ${rule.rounding}.`));
+    if(policy.status!=='retired'&&rankedReadOnly(policy))notes.push(note(RANKED_OFF));
     const supervisors=supervisorConditions(rule);
     if(supervisors)notes.push(note('Preferred supervisors: '+conditionsText(supervisors,namer(ctx()).label)+'.'));
     if(rule.leave_buffer_days)notes.push(note(`Applies only within ${rule.leave_buffer_days} calendar days before or after approved or recorded leave, on the selected weekdays. Private leave reasons are not disclosed.`));
@@ -9933,7 +9937,7 @@ async function rulesPage(target:HTMLElement){
     const more:HTMLButtonElement=opens(iconButton('More for '+ruleName,'dots',()=>menu(more,'More for '+ruleName,[
       {label:'Open details',icon:'rules',run:open},
       ...(live.length&&permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)?[{label:TERMS.checkRuleAgainstRotas,icon:'shield' as const,run:()=>void ruleReview(single?policy:toCheck,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),permits(CAPABILITY.APPROVER)&&mayDecide(me!,'rule.activate',toCheck.some(p=>p.status==='proposed'&&p.created_by===me!.identity_id)),refresh,name,zone(),false,[],ruleName,plain,ctx())}]:[]),
-      ...(single&&policy.status!=='retired'&&canPropose?[{label:'Change…',icon:'edit' as const,run:()=>ruleChangeForm(ctx(),policy)}]:[])]),{class:'bare','data-tip':'More'}),'menu');
+      ...(single&&policy.status!=='retired'&&canPropose&&!rankedReadOnly(policy)?[{label:'Change…',icon:'edit' as const,run:()=>ruleChangeForm(ctx(),policy)}]:[])]),{class:'bare','data-tip':'More'}),'menu');
     // The row's mark and numbers pill are drawn as their key entries (dom.ts legend; every mark has one).
     const signs=pillSigns(pill),pillNode=pill?Object.assign(numbersEl([{text:pill}]),{title:pill}):null;
     return el('section',{class:'rule-item rl-row','data-rule-ids':family.map(p=>p.id).join(' '),tabindex:'-1'},pick,

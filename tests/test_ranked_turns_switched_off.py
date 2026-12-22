@@ -94,3 +94,26 @@ def test_a_new_record_is_refused_even_when_it_arrives_already_retired(cp_sat_eng
     assert refused.value.code == 'RANKED_TURNS_READ_ONLY'
     with transaction(h.app.state.engine) as db:  # control: an ordinary retired rule is still an ordinary insert
         insert(db, {**rule['definition'], 'rule': {'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share'}})
+
+
+def test_the_rules_table_still_opens_beside_a_stored_rule_and_reads_it_exactly(h, monkeypatch):  # noqa: F811
+    """The table shows an older rule as a line. A line of Fair share is never mandatory by strength, so carrying the
+    strict order's severity over as one refused the whole page."""
+    from packages.domain.rule_catalogue_migration import lines_of
+    from packages.domain.rule_lines import expand
+    from .test_browser_rule_catalogue import flag
+    from .test_ranked_apply_flow import ranked
+    monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', True)
+    h.policy(ranked(h, h.seed['people'][:2]))
+    monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', False)
+    rule = stored_rule(h)
+    flag(h, legacy=False)
+    page = h.client('coordinator').get('/api/rules/catalogue')
+    assert page.status_code == 200, page.text
+    entry_id, lines = lines_of(rule)
+    assert entry_id == 'fair_share'
+    [copy] = expand({**rule, 'definition': {**rule['definition'], 'rule': {
+        'kind': 'catalogue', 'id': entry_id, 'catalogue_version': 2, 'on': True, 'settings': {}, 'lines': lines}}})
+    assert (copy['definition']['severity'], copy['definition']['strength']) == ('mandatory', 'medium')
+    assert {k: v for k, v in copy['definition']['rule'].items() if v is not None} == {
+        k: v for k, v in rule['definition']['rule'].items() if v is not None}

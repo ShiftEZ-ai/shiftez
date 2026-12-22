@@ -122,7 +122,7 @@ export function turnSettingWords(rule:Record<string,any>):string{
  *  Read-only shows the stored choice; `read` then returns it unchanged. */
 export function turnSettings(given:Record<string,any>,options:{readOnly:boolean;weekStart:number;today:string}){
   const period=select('Turn period',TURN_PERIODS,String(given.turn_period||'week'));
-  const unit=select('History to include',HISTORY_UNITS,given.history_length?String(given.history_unit||'days'):'');
+  const unit=select('History to include',HISTORY_UNITS,given.history_length?String(given.history_unit||'days'):'',false);
   const length=field('Length of history','number',String(given.history_length||28),{min:1,max:366,step:1,required:true});
   const resolved=el('p',{class:'hint','aria-live':'polite'});
   const sync=()=>{
@@ -200,7 +200,7 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   const leadRow=el('div',{class:'goal-line'},alternationUnit.wrap,sequenceStart.wrap);
   const toleranceRow=el('div',{class:'goal-line'},tolerancePercent.wrap,toleranceUnits.wrap);
   const tiers=ranked&&orderedTrees('Tier eligibility, in order',ranked.fields,(g.tiers||[]) as Conditions[],'tier'),turns=ranked&&turnSettings(g,{readOnly:false,weekStart:ranked.weekStart,today:ranked.today});
-  const strict=el('div',{class:'goal-line span-2'},el('p',{class:'goal-word'},'Strict order · Fewest turns first within each tier'),
+  const strict=el('div',{class:'span-2'},el('p',{class:'goal-word'},'Strict order · Fewest turns first within each tier'),
     ...(tiers?[tiers.wrap]:[]),...(turns?[turns.root]:[]));
   const windowLine=el('div',{class:'goal-line'},word('for the people in Scope, over'),period.wrap,days.wrap,dates);
   const aimLine=el('div',{class:'goal-line'},aim.wrap,distribution.wrap,amount.wrap,share.wrap,ownStrength.wrap);

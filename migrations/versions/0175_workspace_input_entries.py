@@ -2,8 +2,8 @@
 from alembic import op
 import sqlalchemy as sa
 
-revision = '0174_workspace_input_entries'
-down_revision = '0173_person_test_classification'
+revision = '0175_workspace_input_entries'
+down_revision = '0174_shift_closure_metadata'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'additive'
 

@@ -240,7 +240,10 @@ def test_generation_recovery_is_evidenced_actor_scoped_and_ephemeral(audit_h):
             job = m.Job(department_id=h.seed['department_id'], workspace_id=job_workspace['id'],
                 requested_by=h.seed['identities']['coordinator'], kind='generation', status=status,
                 input_fingerprint='stale' if stale else fingerprint(db, db.get(m.Workspace, job_workspace['id'])),
-                input_snapshot={'generation_engine': 'legacy'}, result=result, error_code=error)
+                # A prepared run keeps its frozen rota. Without one its inputs cannot be called stale.
+                input_snapshot={'generation_engine': 'legacy', 'focus_ids': [], 'shifts': [], 'workspace': {
+                    'starts_on': job_workspace['starts_on'], 'ends_on': job_workspace['ends_on']}},
+                result=result, error_code=error)
             db.add(job)
             db.flush()
             job_id = job.id

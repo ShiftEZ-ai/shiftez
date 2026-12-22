@@ -1927,7 +1927,8 @@ def test_password_login_migration_preserves_sessions_and_evidence(session_limits
         def snapshot():
             with engine.connect() as db:
                 return {table.name: sorted(db.execute(table.select()).fetchall(), key=repr)
-                        for table in old.sorted_tables if table.name != 'alembic_version'}
+                        for table in sorted(old.tables.values(), key=lambda t: t.name)
+                        if table.name != 'alembic_version'}
 
         before = snapshot()
         command.upgrade(cfg, migration.revision)

@@ -135,6 +135,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
         'revision', 'catalogue_revision', 'events_checked_on', 'score_check_enabled',
         'agent_access_enabled', 'agent_idle_days', 'agent_max_days',
         # Swap workflows, retirement approvals and presentation controls do not change scheduling inputs.
+        'leave_reason_display',
         'swap_offer_window_days', 'swap_open_offer_cap', 'swap_kinds_allowed', 'swap_open_offers',
         'swap_review_route_id', 'swap_auto_prepare', 'swap_auto_publish',
         'policy_retire_approvals_required',

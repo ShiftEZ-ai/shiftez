@@ -61,7 +61,7 @@ OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 # Rule kinds the per-person rule loop of `evaluate` leaves to other checks (restrictions, quotas, cover, shapes...).
 NOT_PERSON_RULES = frozenset({"restriction", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity",
-                              "allocation_preference", "allocation_overtime", "balance_goal", "team_lead_requirement",
+                              "absence_closure", "allocation_preference", "allocation_overtime", "balance_goal", "team_lead_requirement",
                               "staffing_combinations", "handover_overlap"}) | SHAPE_KINDS
 PERSON_ROWS = ("memberships", "grants", "eligibilities", "availability", "rotations", "programme_memberships", "mentorships")
 # Quotas and balance own their periods; minimum rest already selects every neighbouring commitment.
@@ -996,22 +996,30 @@ def unavailability_overlaps(data, pid, a, b):
             yield row, max(a, start), min(b, end)
 
 
-def available_for_coverage(data, pid, a, b):
+def available_for_coverage(data, pid, a, b, *, override_reason=None):
     cache = data.get('_coverage_availability_cache')
     key = pid, a, b
     if cache is not None and key in cache:
-        return not cache[key]
-    facts = []
-    for row in rotation_block_rows(data, pid, a, b):
-        facts.append((('code', 'EXTERNAL_ROTATION'), ('record_id', row.get('id')),
-                      ('starts_on', row['starts_on']), ('ends_on', row.get('ends_on'))))
-    for row, _, _ in unavailability_overlaps(data, pid, a, b):
-        facts.append((('code', 'UNAVAILABLE'), ('record_id', row['id']),
-                      ('start', row['start']), ('end', row['end'])))
-    facts = tuple(facts)
-    if cache is not None:
-        cache[key] = facts
-    return not facts
+        facts = cache[key]
+    else:
+        rows = []
+        for row in rotation_block_rows(data, pid, a, b):
+            rows.append((('code', 'EXTERNAL_ROTATION'), ('record_id', row.get('id')),
+                         ('starts_on', row['starts_on']), ('ends_on', row.get('ends_on'))))
+        for row, _, _ in unavailability_overlaps(data, pid, a, b):
+            rows.append((('code', 'UNAVAILABLE'), ('record_id', row['id']),
+                         ('start', row['start']), ('end', row['end'])))
+        facts = tuple(rows)
+        if cache is not None:
+            cache[key] = facts
+    if not facts:
+        return True
+    if override_reason is None:
+        return False
+    from .assignment_override import availability_rows_overrideable, has_override_reason
+    if not has_override_reason(override_reason):
+        return False
+    return availability_rows_overrideable(data, pid, a, b, require_match=False)
 
 
 ROTATION_LEAVE_KINDS = frozenset({
@@ -1527,8 +1535,8 @@ def coverage_boundaries(data, shift, a, b, *, presence=None, inputs=None):
     return points
 
 
-def coverage_eligible(data, shift, definition, person_id, a, b):
-    if not available_for_coverage(data, person_id, a, b):
+def coverage_eligible(data, shift, definition, person_id, a, b, *, override_reason=None):
+    if not available_for_coverage(data, person_id, a, b, override_reason=override_reason):
         return False
     if definition is None:
         definition = effective_type_definition(data, shift)
@@ -1635,7 +1643,7 @@ def cover_role_changed(data, previous, shift, participant, definition, *, loss_o
     return False
 
 
-def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
+def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None, overlap_pairs=None):
     """Present, eligible and available people, shared by staffing validation and rule reach."""
     definition = effective_type_definition(data, shift) if definition is None else definition
     def intervals(p):
@@ -1645,9 +1653,17 @@ def rule_coverage_people(data, shift, a, b, *, presence=None, definition=None):
             return presence_intervals(p)
         except ValueError:
             return []
+    def effective_override(p):
+        reason = p.get('override_reason')
+        if not (isinstance(reason, str) and len(reason.strip()) >= 3):
+            return None
+        if overlap_pairs is not None and (shift['id'], p['person_id']) in overlap_pairs:
+            return None
+        return reason
     return [p for p in shift['participants']
         if any(lo <= a and b <= hi for lo, hi in intervals(p))
-        and coverage_eligible(data, shift, definition, p['person_id'], a, b)]
+        and coverage_eligible(data, shift, definition, p['person_id'], a, b,
+                              override_reason=effective_override(p))]
 
 
 def weekly_spread(data, shifts, focus, policies, people_at, chosen, paired, check, *, touched=None):
@@ -2479,6 +2495,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             message = f"Today's requirement: {message}"
         if causes and code in COVERAGE_CODES and shift and a is not None and b is not None and 'maximum' not in (extra or {}):
             explanation = causes.coverage(code, shift, a, b, extra or {}, policy)
+        elif causes and code == 'ALLOCATION_ORDER' and shift and a is not None and b is not None:
+            explanation = causes.allocation_order(shift, a, b, extra or {}, policy)
         if session_cache is not None:
             added_keys.append(key)
         outside = bool(rule and a is not None and b is not None and rota_start is not None
@@ -2599,6 +2617,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         entries.sort(key=lambda row: row[2])
     overlap_groups = defaultdict(list)
     overlap_conflicts = evaluate_overlaps(data, include_unavailability=False, commitments=commitments)
+    overlap_pairs = {(conflict['shift_id'], conflict['person_id']) for conflict in overlap_conflicts}
     if (overlap_witness is not None and (partial is None or complete_partial) and not data.get('skip_coverage')
             and data.get('person_rule_subjects') is None and data.get('quota_subjects') is None
             and not data.get('availability')
@@ -2650,14 +2669,19 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 or len(present) - len(fixed) > row.cover_allowance(fixed)):
                             add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
                                 anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
-                                extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id})
+                                extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id,
+                                       'earlier_priority_tier': earlier_gap.policy['definition']['rule']['session_priority'],
+                                       'priority_tier': row.policy['definition']['rule']['session_priority'],
+                                       'order_scope': row.policy['definition']['rule'].get('order_scope', 'location'),
+                                       'rule_version': row.policy.get('revision')})
                 if len(present) < row.required and (tier_gap is None or row.shift_id in focus):
                     tier_gap = row
             earlier_gap = earlier_gap or tier_gap
     non_session_found = len(findings)
 
     def coverage_people(shift, a, b):
-        return rule_coverage_people(data, shift, a, b, presence=presence, definition=definitions[shift['id']])
+        return rule_coverage_people(data, shift, a, b, presence=presence, definition=definitions[shift['id']],
+                                    overlap_pairs=overlap_pairs)
 
     # Reuse identical pooled-coverage lookups only within this immutable evaluation.
     # Every edit/allocation attempt calls evaluate again with a fresh cache.
@@ -2788,8 +2812,17 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         if not leadership.matches(data, pid, shift, requirement, lo, hi):
                             add('LEAD_NOT_QUALIFIED', leadership.LEAD_QUALIFICATION_MESSAGE, sid, pid, lo, hi,
                                 rule=requirement.get('policy'), extra={**requirement.get('legacy', {}), 'lead_sources': [leadership.source(requirement)]})
+            from .assignment_override import assignment_reason_allowed, has_override_reason
             for code, message, lo, hi in attendance_blockers(data, shift, definition, pid, a, b):
-                add(code, message, sid, pid, lo, hi)
+                overridden = (
+                    code in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}
+                    and (sid, pid) not in overlap_pairs
+                    and has_override_reason(participant)
+                    and assignment_reason_allowed(data, {'code': code, 'person_id': pid, 'start': lo, 'end': hi})
+                )
+                add(code, message, sid, pid, lo, hi,
+                    severity='warning' if overridden else 'error',
+                    extra={'override_applied': True} if overridden else None)
             for policy, named in restrictions:
                 if named is None or pid in named:
                     for x, y in applicable_restriction_intervals(data, policy, pid, shift, a, b):
@@ -3004,11 +3037,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 add("SUPERVISION_UNCONFIGURED", "Trainees require an explicitly configured supervision rule", sid, a=a, b=b)
             lead = leadership.counts(data, shift, a, b, available=available, scheduled=scheduled)
             if lead:
-                for requirement, people in lead.get('_outside_selected_group', ()):
+                for requirement, groups, people in lead.get('_outside_selected_group_details', ()):
                     for pid in sorted(people):
-                        add('LEAD_NOT_QUALIFIED', leadership.LEAD_ORDER_MESSAGE,
+                        order_detail = leadership.order_exclusion_detail(data, requirement, groups, pid)
+                        add('LEAD_NOT_QUALIFIED', leadership.lead_order_message(order_detail),
                             sid, pid, a, b, rule=requirement.get('policy'),
-                            extra={'lead_sources': [leadership.source(requirement)]})
+                            extra={'lead_sources': [leadership.source(requirement)], **order_detail})
                 for requirement in lead['_requirements']:
                     count = lead['available']
                     if leadership.count_conflict_at(blocked_lead_counts, sid, requirement, a, b):
@@ -3191,7 +3225,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 and (rule.get("include_overtime", True) or not p["overtime"])]
             if not focal:
                 if hours_by_person is not None and observed is None:
-                    hours_by_person[pid] = (focal, (), ())
+                    hours_by_person[pid] = (focal, (), (), ())
                 return
             targets = {s['id'] for s, _, _, _ in focal}
             if kind == 'forbidden_transition':
@@ -3224,9 +3258,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 selected, unknown_external = workload_selected(data, policy, pid, entries)
                 if hours_by_person is not None:
                     hour_windows = _max_hours_observations(data, rule, selected, focal, zone, workload_hours_cache)
-                    hours_by_person[pid] = focal, unknown_external, hour_windows
+                    hours_by_person[pid] = focal, unknown_external, hour_windows, selected
             else:
-                _, unknown_external, hour_windows = observed
+                _, unknown_external, hour_windows, selected = observed
             for r in unknown_external:
                 # External commitments represent known work, not leave/attendance.
                 # Their precise service/location/OT classification is not supplied.
@@ -3240,9 +3274,73 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
 
             def violation(code, message, a, b, chosen=None, detail=None):
                 exc = exception_for(data, policy, pid, a, b)
+                overridden = False
+                if not exc and severity == 'error' and not safety_rule(policy['definition']):
+                    from .assignment_override import has_override_reason, policy_override_allowed
+                    line_meta = policy.get('template_line') or {}
+                    probe_detail = {**(detail or {}),
+                                    **({k: line_meta[k] for k in ('line', 'slot') if k in line_meta})}
+                    if policy_override_allowed(data, {
+                        'code': code, 'severity': 'error', 'person_id': pid,
+                        'start': a.isoformat(), 'end': b.isoformat(),
+                        'rule_id': reported_rule_id(policy), 'detail': probe_detail,
+                    }):
+                        unoverridden = [(s, p, c, d) for s, p, c, d in selected
+                                        if not (isinstance(p, dict) and has_override_reason(p)
+                                                and (s.get('id'), pid) not in overlap_pairs)]
+                        if len(unoverridden) < len(selected):
+                            if kind == 'max_hours':
+                                overridden = workload_actual(rule, unoverridden, a, b, zone)[0][1] <= rule['hours'] + 1e-9
+                            elif kind == 'max_duties':
+                                if rule.get('group_by') == 'weekday' and detail and 'weekday' in detail:
+                                    overridden = dict(workload_actual(rule, unoverridden, a, b, zone)).get(detail['weekday'], 0) <= rule['maximum'] + 1e-9
+                                elif rule.get('group_by') == 'supervisor' and detail and 'supervisor_person_id' in detail:
+                                    overridden = dict(workload_actual(rule, unoverridden, a, b, zone)).get(detail['supervisor_person_id'], 0) <= rule['maximum'] + 1e-9
+                                else:
+                                    overridden = workload_actual(rule, unoverridden, a, b, zone)[0][1] <= rule['maximum'] + 1e-9
+                            elif kind == 'max_consecutive_weekends':
+                                count_wk = (detail or {}).get('weekends')
+                                if count_wk is not None:
+                                    tz = ZoneInfo(zone)
+                                    in_window = [(s, p, c, d) for s, p, c, d in selected if overlaps(a, b, c, d)]
+                                    wk_days = {(c.astimezone(tz).date() - timedelta(days=c.astimezone(tz).date().weekday()))
+                                               for _, _, c, _ in in_window}
+                                    un_wk_days = {(c.astimezone(tz).date() - timedelta(days=c.astimezone(tz).date().weekday()))
+                                                  for s, p, c, _ in in_window
+                                                  if not (isinstance(p, dict) and has_override_reason(p)
+                                                          and (s.get('id'), pid) not in overlap_pairs)}
+                                    overridden_wks = len(wk_days - un_wk_days)
+                                    overridden = (count_wk - overridden_wks) <= rule['maximum']
+                                else:
+                                    overridden = not any(overlaps(a, b, wa, wb)
+                                                         for wa, wb, _ in workload_weekend_violations(data, policy, pid, unoverridden, targets))
+                            elif kind == 'max_consecutive_days':
+                                tz = ZoneInfo(zone)
+                                counted_days = (detail or {}).get('days')
+                                if counted_days is not None:
+                                    in_window = [(s, p, c, d) for s, p, c, d in selected if overlaps(a, b, c, d)]
+                                    all_days = {c.astimezone(tz).date() for _, _, c, _ in in_window}
+                                    un_days = {c.astimezone(tz).date() for s, p, c, _ in in_window
+                                               if not (isinstance(p, dict) and has_override_reason(p)
+                                                       and (s.get('id'), pid) not in overlap_pairs)}
+                                    overridden_days = len(all_days - un_days)
+                                    overridden = (counted_days - overridden_days) <= rule['maximum']
+                                else:
+                                    overridden = not any(
+                                        consecutive_day_count(rule, len(run), ordinary) > rule['maximum']
+                                        and overlaps(a, b, local_midnight(run[0], zone), local_midnight(run[-1] + timedelta(days=1), zone))
+                                        for run, ordinary in workload_day_observations(unoverridden, zone))
+                            elif kind == 'travel_buffer' and detail:
+                                pair_ids = {detail.get('previous_shift_id'), detail.get('next_shift_id')}
+                                overridden = any(
+                                    s.get('id') in pair_ids and isinstance(p, dict)
+                                    and has_override_reason(p) and (s.get('id'), pid) not in overlap_pairs
+                                    for s, p, _, _ in selected)
+                out_detail = ({"exception_id": exc["id"]} if exc
+                              else ({**(detail or {}), 'override_applied': True} if overridden else detail))
                 add("RULE_EXCEPTION" if exc else code, "Approved exception applies" if exc else message,
-                    (chosen or focal[0][0])["id"], pid, a, b, "warning" if exc else severity, policy,
-                    {"exception_id": exc["id"]} if exc else detail)
+                    (chosen or focal[0][0])["id"], pid, a, b, "warning" if exc or overridden else severity, policy,
+                    out_detail)
 
             if kind in {"min_rest", "travel_buffer"}:
                 rest_targets = {s["id"] for s, _, _, _ in focal}
@@ -3348,7 +3446,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                may_reserve=lambda shift: type_may_reserve(data, shift), replay=resource_replay)
         subjects = partial["people"] if data.get("quota_subjects") is None else partial["people"] & set(data["quota_subjects"])
         # Own-duty prechecks request no quotas; department reports cannot decide their overlap/rest/limit errors.
-        quota_report = evaluate_quotas({**data, "quota_subjects": subjects}, add, ancestor_ids, exception_for,
+        quota_report = evaluate_quotas({**data, "quota_subjects": subjects, "_overlap_pairs": overlap_pairs}, add, ancestor_ids, exception_for,
                                        explain=causes.quota if causes else None, contribution_cache=contribution_cache,
                                        draft_assignment_save=draft_assignment_save,
                                        **({'person_shifts': person_shifts} if person_shifts is not None else {})) if subjects else None
@@ -3363,7 +3461,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     check()
 
     quota_report = (None if data.get('_skip_staffing_quota') else
-                    evaluate_quotas({**data, **quota_source} if quota_source is not None else data,
+                    evaluate_quotas({**data, **(quota_source or {}), '_overlap_pairs': overlap_pairs},
                                     add, ancestor_ids, exception_for,
                                     explain=causes.quota if causes else None,
                                     contribution_cache=contribution_cache))
@@ -3377,13 +3475,23 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         from .generation import allocation_strengths, least_used_lead_goals
         from .score import saved_roster
         lead_goals = least_used_lead_goals(data)
+        lead_details = {}
         for policy, shift, pid, turns, lowest, gap, _ in least_used_lead_items(
                 saved_roster(data) if lead_goals else data, lead_goals,
-                strengths=allocation_strengths(data) if lead_goals else None):
+                strengths=allocation_strengths(data) if lead_goals else None,
+                details=lead_details):
             if gap:
-                add('LEAD_TURNS_PREFERENCE', 'A qualified person in this lead group has fewer earlier turns',
+                detail = lead_details.get((id(policy), shift['id'], pid), {})
+                skipped_names = [row['display_name'] for row in detail.get('skipped_candidates', ())]
+                if detail.get('same_day_switch') and turns <= lowest + detail.get('leeway', 0):
+                    msg = 'A qualified person in this lead group already led an earlier session today'
+                else:
+                    msg = 'A qualified person in this lead group has fewer earlier turns'
+                if skipped_names:
+                    msg += f" ({', '.join(skipped_names[:4])})"
+                add('LEAD_TURNS_PREFERENCE', msg,
                     shift['id'], pid, aware(shift['start']), aware(shift['end']), severity='warning',
-                    rule=policy, extra={'lead_turns': turns, 'fewest_turns': lowest})
+                    rule=policy, extra={'lead_turns': turns, 'fewest_turns': lowest, **detail})
     check()
 
     from .resources import evaluate_resources

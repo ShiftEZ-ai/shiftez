@@ -158,7 +158,7 @@ def _result(run):
 
 
 # These native entries have independent lines. They never translate a legacy entry or take over its identity.
-NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order'})
+NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order', 'absence_closure'})
 
 
 def _mixed_registry(legacy, native, rows, native_ids):
@@ -1694,7 +1694,7 @@ def _acknowledged(db, actor, issues, stored):
         x["fingerprint"] = fingerprint(x, stored)
     rows = _acknowledgements(db, actor, [x["fingerprint"] for x in issues])
     names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
-        m.Identity.id.in_({a.acknowledged_by for a in rows.values()} or {""}))).tuples().all())
+        m.Identity.id.in_({a.acknowledged_by for a in rows.values()} or {""}))).all())
     for x in issues:
         a = rows.get(x["fingerprint"])
         x["acknowledged"] = a and {"by": names.get(a.acknowledged_by, ""), "by_id": a.acknowledged_by, "at": a.created_at.isoformat(), "note": a.note}

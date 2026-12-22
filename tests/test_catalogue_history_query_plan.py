@@ -90,7 +90,7 @@ def test_entry_history_exact_statement_plan_and_bounded_projection(both, tmp_pat
     # created_at remains primary and the immutable insertion ordinal breaks ties, newest first.
     with transaction(h.app.state.engine) as db:
         insertion = dict(db.execute(m.RecordInsertion.__table__.select().with_only_columns(
-            m.RecordInsertion.record_id, m.RecordInsertion.seq).where(m.RecordInsertion.table_name == 'policies')).tuples().all())
+            m.RecordInsertion.record_id, m.RecordInsertion.seq).where(m.RecordInsertion.table_name == 'policies')).all())
     expected = [original['id']] + [row['id'] for row in sorted(relevant,
         key=lambda row: (row['created_at'], insertion[row['id']]), reverse=True)]
     assert [row['id'] for row in first['policies'] + second['policies']] == expected[:14]

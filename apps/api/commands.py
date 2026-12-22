@@ -54,7 +54,7 @@ COMMAND_PERMISSIONS = {
         "workspace.merge.apply", "swap.prepare", "workspace.create", "workspace.rule_adjust",
         "workspace.target_override", "workspace.input.use_default", "workspace.input.keep",
         "workspace.input.use_all_defaults", "draft.swap", "draft.move", "workspace.undo", "workspace.redo",
-        "workspace.resolve_overlap", "workspace.context", "series.reconcile", "series.expand", "workspace.validate",
+        "workspace.resolve_overlap", "workspace.context", "workspace.reconcile_closures", "series.reconcile", "series.expand", "workspace.validate",
         "workspace.submit", "request.link_rota", "import.preview", "import.reference_preview",
         "import.refresh", "import.apply", "job.create", "job.attach", "job.release", "job.dismiss",
         "job.add_time", "job.stop_keep_best", "job.continue", "generation.apply",
@@ -481,6 +481,8 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return planning.redo(db, actor, command)
     if kind == "workspace.resolve_overlap":
         return planning.resolve_overlap(db, actor, command)
+    if kind == "workspace.reconcile_closures":
+        return planning.reconcile_closures(db, actor, command)
     if kind == "series.reconcile":
         return planning.reconcile_series(db, actor, command)
     if kind == 'series.occurrence.cancel':
@@ -1458,7 +1460,13 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                         **({"entered_on_behalf_by": sorted(enterers)}
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}
-                                                          if override_blockers else {})},
+                                                          if override_blockers else {}),
+                                                       **({'closure_provenance': result['closure_provenance']}
+                                                          if result.get('closure_provenance') else {}),
+                                                       **({'closed_shift_ids': result['closed_shift_ids'],
+                                                           'closure_policy_ids': result.get('closure_policy_ids', []),
+                                                           'auto_closed': True}
+                                                          if result.get('closed_shift_ids') else {})},
                                 correlation_id=correlation_id)
             db.add(audit_envelope(db, command, result, event))
         db.flush()

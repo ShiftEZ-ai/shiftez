@@ -229,7 +229,7 @@ TABLES = {
     "session_activity": Table(via("session_id", "sessions"), logical_key=True),
     "sessions": Table(DEPARTMENT),
     "shift_services": Table(via("shift_id", "shifts")),
-    "shifts": Table(WORKSPACE, "type_snapshot attributes series_snapshot template_skipped"),
+    "shifts": Table(WORKSPACE, "type_snapshot attributes series_snapshot template_skipped closure_source_absences"),
     "source_mappings": Table(DEPARTMENT),
     "staff_import_batches": Table(DEPARTMENT, "rows applied"),
     "staff_wishes": Table(DEPARTMENT, "repeat outcome_reasons"),

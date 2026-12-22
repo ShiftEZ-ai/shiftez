@@ -94,8 +94,11 @@ def test_redo_keeps_an_override_reason_and_its_must_fix_finding(h):
     redone = redo(h, undone)['workspace']
     shift = h.detail(redone)['shifts'][0]
     assert shift['participants'][0]['override_reason'] == REASON
-    # The conflict still blocks submission: Redo bypasses no must-fix check.
-    assert any(f['code'] == 'UNAVAILABLE' and f['severity'] == 'error' for f in h.detail(redone)['workspace']['validation']['findings'])
+    # The audited override is preserved as a warning and continues to fill the session place.
+    detail = h.detail(redone)['workspace']['validation']
+    assert any(f['code'] == 'UNAVAILABLE' and f['severity'] == 'warning'
+               and (f.get('detail') or {}).get('override_applied') is True for f in detail['findings'])
+    assert all(row['places_open'] == 0 for row in detail['coverage'] if row['shift_id'] == shift['id'])
 
 
 def test_redo_applies_an_undone_auto_schedule_proposal_again(h):

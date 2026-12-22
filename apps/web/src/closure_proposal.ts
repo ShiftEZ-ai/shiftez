@@ -18,7 +18,8 @@ export const CLOSE_AWAY_PUBLISHED='Closing published sessions is an amendment: o
 
 type Line={kind:string;rule_id:string|null;name:string;line:number|null;minimum:number;pooled:boolean};
 type Proposed=Pick<ScheduleSession,'start'|'end'|'service_ids'|'assignment_type_id'|'location_id'>&{
-  shift_id:string;away:AwayPerson[];required_by:Line[];selected:boolean
+  shift_id:string;away:AwayPerson[];required_by:Line[];selected:boolean;
+  closure_allowed?:boolean;auto_close_eligible?:boolean;closure_policy_id?:string|null;closure_policy_name?:string|null;
 };
 
 function lineWords(l:Line){
@@ -85,12 +86,14 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
       const tile=(key:'ready'|'required',label:string,count:number,glyph:'check'|'alert',tone:string)=>{
         const b=el('button',{type:'button',class:`bulk-tile ${tone}`,'aria-pressed':String(filter===key)},icon(glyph),el('strong',{},String(count)),el('span',{},label));
         b.addEventListener('click',()=>{filter=filter===key?'':key;draw();});return b;};
-      const box=(r:Proposed)=>{const b=el('input',{type:'checkbox',checked:ticked.has(r.shift_id),'aria-label':`Close ${formatDay(r.start,zone)} ${formatTime(r.start,zone)}`,'aria-describedby':'close-away-'+r.shift_id});
+      const box=(r:Proposed)=>{const blocked=r.closure_allowed===false;
+        const b=el('input',{type:'checkbox',checked:!blocked&&ticked.has(r.shift_id),disabled:blocked,'aria-label':`Close ${formatDay(r.start,zone)} ${formatTime(r.start,zone)}`,'aria-describedby':'close-away-'+r.shift_id});
         b.addEventListener('change',()=>{if(b.checked)ticked.add(r.shift_id);else ticked.delete(r.shift_id);});return b;};
       // One stacked cell per session (its time, clinic and duty, usual people and any cover line): two columns at every width.
       const cell=(r:Proposed)=>el('div',{id:'close-away-'+r.shift_id},el('strong',{},`${formatDay(r.start,zone)} · ${formatTime(r.start,zone)}–${formatTime(r.end,zone)}`),
         el('div',{class:'muted'},[...r.service_ids.map(id=>named('services',id)),named('assignment_types',r.assignment_type_id),named('locations',r.location_id)].join(' · ')),
         ...r.away.map(a=>el('div',{},`${person(a.person_id)} — ${awayReason(a)}`)),
+        ...(r.closure_allowed===false?[el('div',{},badge(`Closure disallowed by policy${r.closure_policy_name?' · '+r.closure_policy_name:''}`,'err'))]:[]),
         ...r.required_by.map(l=>el('div',{},badge(lineWords(l),'warn'))));
       const group=(title:string,items:Proposed[],all?:HTMLInputElement)=>{
         const boxes=items.map(box);
@@ -119,7 +122,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
           from.input.max=until.input.max=lastIncludedDate(value.ends_on);
           setDateValue(until.input,value.ends_on);until.input.dispatchEvent(new Event('input'));
         }
-        rows=value.sessions;for(const r of rows)if(r.selected&&!required(r))ticked.add(r.shift_id);draw();
+        rows=value.sessions;for(const r of rows)if(r.selected&&r.closure_allowed!==false&&!required(r))ticked.add(r.shift_id);draw();
       }catch(e){if(mine!==serial)return;status.textContent='';list.replaceChildren(readFailed('sessions',e,()=>void read()));}
     }
     // Select all dispatches a change for each checkbox. Draw once after the whole selection has changed.

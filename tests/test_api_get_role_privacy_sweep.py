@@ -45,11 +45,12 @@ TEAM_STAFF = SWAP_ROLES = roles("coordinator", "approver", "staff")
 FEEDBACK_READERS = AUDIT_READ | {"staff"}
 
 # Who may read what the first two people keep private: nobody else may find it in any answer. "staff" is the first person.
+# This department shows leave details to those who read its planning findings (apps/api/services/leave_disclosure.py).
 MARKER_READERS = {
-    LOCAL_LEAVE_REASON: {"staff", "coordinator", "approver", "admin"},
-    PEER_LEAVE_REASON: {"coordinator", "approver", "admin"},
-    COMPETING_WISH_REASON: {"coordinator", "approver", "admin"},
-    PEER_PRIVATE_CONTACT: {"admin"},
+    LOCAL_LEAVE_REASON: TEAM | {"staff"},
+    PEER_LEAVE_REASON: TEAM,
+    COMPETING_WISH_REASON: TEAM,
+    PEER_PRIVATE_CONTACT: ADMIN,
 }
 
 NUM_GET_GROUPS = 6

@@ -9,7 +9,8 @@ number has several slots, a line's effective settings choose: the first slot who
 from copy import deepcopy
 from typing import get_args, get_origin
 
-from .schemas import (ALWAYS_MANDATORY_KINDS, NEVER_OVERRIDDEN, PATTERN_WISH_KINDS, QUOTA_PRORATION_FIELDS, WORKLOAD_COUNT_KINDS,
+from .schemas import (ALWAYS_MANDATORY_KINDS, NEVER_OVERRIDDEN, PATTERN_WISH_KINDS, QUOTA_PRORATION_FIELDS,
+                      QUOTA_PRORATION_WRITES, WORKLOAD_COUNT_KINDS,
                       Conditions, RuleLine, RulePrimitive, WorkloadPeriod, WishKind, GenerationNotApplied)
 
 FAMILIES = (('staffing', 'Staffing on a session'), ('workload', 'Workload over time'), ('pattern', 'Work pattern'),
@@ -326,8 +327,9 @@ def _line_settings(entry):
         taken = {s['field'] for s in slots} | {k for s in slots for k in s['fixed']}
         # Only Preferred people offers a lead number. It is never a settings fallback.
         taken.add('lead_priority')
-        # Read-only opt-in quota fields stay out of the editor and catalogue until writer activation.
-        taken.update(QUOTA_PRORATION_FIELDS)
+        # Read-only opt-in quota fields stay out of the editor and catalogue only while writer activation is off.
+        if not QUOTA_PRORATION_WRITES:
+            taken.update(QUOTA_PRORATION_FIELDS)
         if kind == 'allocation_preference':
             taken.add('first_trainee_places')
         if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
@@ -353,9 +355,11 @@ for _e in RULE_CATALOGUE:
         _e['setting_labels'] = {'run_days': 'Minimum days in the run'}
     if _e['id'] == 'fair_share':
         _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups',
+                                'exclude_fixed_schedule': 'Exclude fixed-schedule staff',
                                 'alternation_unit': 'Alternation unit',
                                 'sequence_starts_on': 'Sequence starts on'}
         _e['setting_help'] = {
+            'exclude_fixed_schedule': 'Leave people with fixed recurring sessions out of this fair-share redistribution. Their own workload rules and safety checks still apply.',
             'alternation_unit': 'Whole day counts AM and PM sessions on the same local day as one turn and keeps the same lead across the day.',
             'sequence_starts_on': 'Optional start date anchoring the alternating turn sequence.'}
         _e['setting_option_labels'] = {
@@ -456,6 +460,25 @@ _V2_ENTRIES['supervision_continuity'].update(
         exclude={'kind', 'minimum_pairings'})},
     setting_labels={'period_days': 'Window length (days)', 'same_supervisor': 'Same supervisor across rotation',
                     'chain_rotations': 'Chain contiguous rotations', 'supervisor_conditions': 'Eligible supervisors'})
+_V2_ENTRIES['absence_closure'] = _entry(
+    'absence_closure', 'staffing', 'Absence closure policy',
+    'Control whether recurring sessions may close, auto-close, and count toward workload targets when all usual assignees are unavailable.',
+    None, {'apply': [_slot('absence_closure')]}, ('mandatory',))
+_V2_ENTRIES['absence_closure'].update(
+    default_line=_line('apply'),
+    default_settings={'absence_closure': _MODELS['absence_closure'](kind='absence_closure').model_dump(exclude={'kind'})},
+    setting_labels={
+        'allow_closure': 'Allow closure when all usual assignees are unavailable',
+        'auto_close': 'Automatically close eligible draft sessions',
+        'exclude_from_workload_targets': 'Exclude closed sessions from workload targets',
+        'block_when_mandatory_cover_affected': 'Block auto-closure when mandatory cover is affected',
+    },
+    setting_help={
+        'allow_closure': 'When turned off, matching sessions cannot be closed via absence closure actions.',
+        'auto_close': 'Opt-in: automatically close matching unlocked draft sessions during draft reconciliation and pre-generation preparation.',
+        'exclude_from_workload_targets': 'When enabled (default), closed sessions are excluded from workload targets and fairness denominators. Turn off to keep closed sessions counted.',
+        'block_when_mandatory_cover_affected': 'Prevent automatic closure when mandatory cover, staffing, skill, supervision, or team-lead obligations apply.',
+    })
 _V2_ENTRIES['workload_limit'] = _entry(
     'workload_limit', 'workload', 'Workload limit', 'Counts over time, or no duties at the selected times and places.',
     None, _with(_quota(), max=[_slot('max_duties', 'maximum'), _slot('max_hours', 'hours')],
@@ -464,7 +487,19 @@ _V2_ENTRIES['workload_limit'].update(
     default_line=_line('max', 5), default_settings={'max_duties': {'window': 'week'}},
     measures=list(get_args(_MODELS['block_quota'].model_fields['metric'].annotation)),
     periods=list(get_args(WorkloadPeriod.model_fields['kind'].annotation)),
-    modes=list(get_args(get_args(RuleLine.model_fields['mode'].annotation)[0])))
+    modes=list(get_args(get_args(RuleLine.model_fields['mode'].annotation)[0])),
+    setting_labels={'workload_mode': 'Workload mode', 'proration_bounds': 'Prorate bounds', 'rounding': 'Round a share'},
+    setting_help={
+        'workload_mode': 'Exact regular workload sets one mandatory amount as both at-least and at-most (regular work only, overtime excluded).',
+        'proration_bounds': 'Choose which bounds scale in partial or leave-shortened periods. Empty keeps the default (minimums and targets scale up; maximums stay whole).',
+        'rounding': 'How a prorated whole count is rounded once.',
+    },
+    setting_option_labels={
+        'workload_mode': {'exact': 'Exact regular workload'},
+        'proration_bounds': {'none': 'Neither bound (keep whole)', 'minimum': 'Minimum only',
+                             'maximum': 'Maximum only', 'both': 'Both minimum and maximum'},
+        'rounding': {'down': 'Down', 'nearest': 'To the nearest', 'up': 'Up'},
+    })
 _V2_ENTRIES['duty_spacing'] = _entry(
     'duty_spacing', 'gaps', 'Rest between duties', 'Elapsed rest, next-day combinations, or preferred duty spacing.',
     None, {'min': [_slot('min_rest', 'hours')],
@@ -485,6 +520,7 @@ QUESTION_GROUPS = {
 QUESTION_GROUP_ORDER = tuple(QUESTION_GROUPS.values())
 _V2_QUESTION_GROUPS = {
     'team_leads': 'staffing', 'handover_overlap': 'staffing', 'people_per_session': 'staffing', 'supervision': 'supervision', 'spread_evenly': 'supervision', 'supervision_continuity': 'supervision',
+    'absence_closure': 'staffing',
     'workload_limit': 'workload_person', 'days_in_a_row': 'workload_person',
     'days_off_together': 'workload_person', 'weekends_in_a_row': 'workload_person',
     'weekend_shape': 'workload_person', 'shift_order': 'workload_person',
@@ -527,7 +563,7 @@ for _id in ('workload_limit', 'days_in_a_row', 'days_off_together', 'weekends_in
         'group': QUESTION_GROUPS['workload_group'],
     }
 RULE_CATALOGUE_V2 = tuple(_V2_ENTRIES[id] for id in (
-    'team_leads', 'handover_overlap', 'people_per_session', 'supervision', 'spread_evenly', 'supervision_continuity', 'workload_limit', 'days_in_a_row', 'days_off_together',
+    'team_leads', 'handover_overlap', 'people_per_session', 'supervision', 'spread_evenly', 'supervision_continuity', 'absence_closure', 'workload_limit', 'days_in_a_row', 'days_off_together',
     'weekends_in_a_row', 'weekend_shape', 'shift_order', 'duty_spacing', 'consecutive_duty_days', 'rest_after_duty_run',
     'rest_after_series',
     'travel_between_places', 'together_apart', 'duty_alternation', 'companion_cover', 'allocation_order', 'preferences', 'fair_share'))
@@ -552,6 +588,7 @@ _FIX_SENTENCES = {
     'supervision': '{people_subject} {need} suitable supervision.',
     'spread_evenly': '{people_subject} {need} a more even distribution.',
     'supervision_continuity': '{people_subject} {need} recurring supervision continuity.',
+    'absence_closure': '{sessions_subject} are governed by an absence closure policy.',
     'workload_limit': '{people_subject} {quota_phrase}.',
     'days_in_a_row': '{people_subject} {need} a different run of working days.',
     'days_off_together': '{people_subject} {need} more days off together.',

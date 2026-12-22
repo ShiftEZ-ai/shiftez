@@ -51,12 +51,13 @@ DUTIES = [duty('2026-10-02', '08:00', '12:00'), duty('2026-10-03', '08:00', '12:
 
 def test_saved_list_names_and_choices(client_modules):
     got = run(client_modules, f"""({{none:t.totalsOf(null),empty:t.totalsOf([]),kept:t.totalsOf([{{key:'duties'}},{{key:'hours',on:false}}]),
-      names:['hours','weekend_days','time:N','time:Z','type:t1','type:gone'].map(k=>t.totalName(k,{SRC})),
+      names:['hours','session_units','weekend_days','time:N','time:Z','type:t1','type:gone'].map(k=>t.totalName(k,{SRC})),
       choices:t.totalChoices({SRC}).map(c=>[c.value,c.label,c.group])}})""")
     assert got['none'] == got['empty'] == [{'key': 'hours', 'on': True}]  # Hours alone, as before
     assert got['kept'] == [{'key': 'duties', 'on': True}, {'key': 'hours', 'on': False}]
-    assert got['names'] == ['Hours', 'Weekend days', 'Night', '', 'Ward round', '']  # gone: kept, not drawn
+    assert got['names'] == ['Hours', 'Session units', 'Weekend days', 'Night', '', 'Ward round', '']  # gone: kept, not drawn
     assert got['choices'] == [['hours', 'Hours', 'Measures'], ['duties', 'Duties', 'Measures'],
+                              ['session_units', 'Session units', 'Measures'],
                               ['weekend_days', 'Weekend days', 'Measures'], ['time:M', 'Morning', 'Times of day'],
                               ['time:A', 'Afternoon', 'Times of day'], ['time:E', 'Evening', 'Times of day'],
                               ['time:N', 'Night', 'Times of day'], ['type:t1', 'Ward round', 'Duty types']]

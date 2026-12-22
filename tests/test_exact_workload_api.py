@@ -38,12 +38,22 @@ def counted(check, policy, who):
                   if row['policy_id'] == policy['id'] and row['person_id'] == who)
 
 
-def test_admission_refuses_opt_in_quota_fields_while_writes_are_off(h):
+def test_admission_activates_opt_in_quota_fields_and_blocks_when_writes_toggled_off(h, monkeypatch):
     who = h.seed['people'][0]
-    assert schemas.QUOTA_PRORATION_WRITES is False
+    assert schemas.QUOTA_PRORATION_WRITES is True
+    entry = next(e for e in h.get('coordinator', '/api/rules/catalogue')['entries'] if e['id'] == 'duties_per_period')
+    assert set(schemas.QUOTA_PRORATION_FIELDS) <= set(entry['line_settings']['block_quota'])
+    assert 'rounding' in entry['line_settings']['block_quota']
+    # Direct and catalogue proposals succeed with writer activation enabled.
+    created = h.command('coordinator', 'policy.create', {
+        'name': 'Synthetic exact workload', 'owner': 'Test policy owner', 'source': 'Constructed fixture',
+        'starts_on': '2020-01-01', 'definition': {'rule': EXACT_ONE, 'scope': {'person_id': who}, 'severity': 'mandatory'}})
+    assert created['record']['definition']['rule']['workload_mode'] == 'exact'
+    # Rollback guard: toggling writes off refuses new proposals without mutating existing records.
+    monkeypatch.setattr(schemas, 'QUOTA_PRORATION_WRITES', False)
     before = h.get('auditor', '/api/policies?status=proposed')['policies']
     refused = h.command('coordinator', 'policy.create', {
-        'name': 'Synthetic exact workload', 'owner': 'Test policy owner', 'source': 'Constructed fixture',
+        'name': 'Blocked exact workload', 'owner': 'Test policy owner', 'source': 'Constructed fixture',
         'starts_on': '2020-01-01', 'definition': {'rule': EXACT_ONE, 'scope': {'person_id': who}, 'severity': 'mandatory'}},
         status=422)
     assert schemas.QUOTA_PRORATION_READ_ONLY in json.dumps(refused), refused
@@ -51,8 +61,6 @@ def test_admission_refuses_opt_in_quota_fields_while_writes_are_off(h):
                       settings={'block_quota': {**WEEK, **EXACT}}, status=422)
     assert schemas.QUOTA_PRORATION_READ_ONLY in json.dumps(refused), refused
     assert h.get('auditor', '/api/policies?status=proposed')['policies'] == before
-    entry = next(e for e in h.get('coordinator', '/api/rules/catalogue')['entries'] if e['id'] == 'duties_per_period')
-    assert not set(entry['line_settings']['block_quota']) & set(schemas.QUOTA_PRORATION_FIELDS)
 
 
 def test_exact_version_applies_only_after_approval_and_retiring_it_restores_the_legacy_reading(h, writer):
@@ -221,7 +229,8 @@ def test_generation_proposal_apply_and_reload_agree_on_an_exact_regular_amount(h
 
 @pytest.mark.parametrize('field,value', [('proration_bounds', None), ('workload_mode', None),
                                          ('proration_bounds', 'both'), ('workload_mode', 'exact')])
-def test_reader_refuses_new_format_at_every_write_boundary(h, field, value):
+def test_reader_refuses_new_format_at_every_write_boundary(h, monkeypatch, field, value):
+    monkeypatch.setattr(schemas, 'QUOTA_PRORATION_WRITES', False)
     from sqlalchemy import func, select
     from apps.api import models as m
     from apps.api.db import transaction

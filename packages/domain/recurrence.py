@@ -35,6 +35,20 @@ def usual_assignee_fixed(shift, person_id):
     return series_definition(shift).get('usual_assignees_fixed', False) and person_id in usual_assignee_ids(shift)
 
 
+def fixed_schedule_people(data, shifts=None):
+    """People assigned to fixed recurring sessions (`usual_assignees_fixed`) in the focused shifts."""
+    if shifts is None:
+        focus = set(data.get('focus_ids') or ())
+        shifts = [s for s in data.get('shifts', ()) if s['id'] in focus and not inactive(s)]
+    fixed = set()
+    for shift in shifts:
+        if inactive(shift):
+            continue
+        if series_definition(shift).get('usual_assignees_fixed', False):
+            fixed.update(usual_assignee_ids(shift))
+    return frozenset(fixed)
+
+
 def series_candidate_allowed(data, shift, person_id):
     cache = data.get('_series_candidate_cache')
     if cache is not None:
@@ -59,16 +73,21 @@ def series_candidate_allowed(data, shift, person_id):
     return result
 
 
-def _recorded_absences(data, pid):
+def _recorded_absence_records(data, pid):
     from .validation import person_rows
     zone = data['organisation']['timezone']
     for row in person_rows(data, 'availability', pid):
-        yield aware(row['start']), aware(row['end']), ('UNAVAILABLE', row.get('id'))
+        yield aware(row['start']), aware(row['end']), ('UNAVAILABLE', 'availability', row.get('id'))
     for row in person_rows(data, 'rotations', pid):
         if not row.get('department_available', True):
             lo = local_midnight(date.fromisoformat(row['starts_on']), zone)
             hi = local_midnight(date.fromisoformat(row['ends_on']), zone) if row.get('ends_on') else None
-            yield lo, hi, ('EXTERNAL_ROTATION', None)
+            yield lo, hi, ('EXTERNAL_ROTATION', 'rotation', row.get('id'))
+
+
+def _recorded_absences(data, pid):
+    for lo, hi, (code, source_kind, source_id) in _recorded_absence_records(data, pid):
+        yield lo, hi, (code, source_id if source_kind == 'availability' else None)
 
 
 def series_placement_allowed(data, shift, person_id, *, existing_people=None):
@@ -131,24 +150,135 @@ def _proposal_absences(data, people, start, end):
             detail = fact['data']
             lo, hi = (aware(detail['interval'][key]) for key in ('start', 'end'))
             for pid in named_people(detail['line']):
-                events[pid].add((lo, hi, ('TRAINING', None)))
+                events[pid].add((lo, hi, ('TRAINING', 'event', fact.get('event_occurrence_id'))))
     return {pid: _overlap_lookup((a, b or end, reason)
-            for a, b, reason in [*_recorded_absences(data, pid), *events[pid]]
+            for a, b, reason in [*_recorded_absence_records(data, pid), *events[pid]]
             if a < end and start < (b or end)) for pid in people}
 
 
 def _proposal_away(shift, absences, a, b):
-    rows = []
+    rows, sources = [], []
     for pid in sorted(usual_assignee_ids(shift)):
         evidence = absences[pid](a, b)
         if merge_intervals((max(a, lo), min(b, hi)) for lo, hi, _ in evidence) != [(a, b)]:
-            return []
-        codes = {code for _, _, (code, _) in evidence}
-        reason_ids = sorted({ident for _, _, (_, ident) in evidence}) if (
-            codes == {'UNAVAILABLE'} and all(ident for _, _, (_, ident) in evidence)) else []
+            return [], []
+        codes = {code for _, _, (code, _, _) in evidence}
+        reason_ids = sorted({ident for _, _, (_, kind, ident) in evidence}) if (
+            codes == {'UNAVAILABLE'} and all(kind == 'availability' and ident for _, _, (_, kind, ident) in evidence)) else []
         rows.append({'person_id': pid, 'code': 'EXTERNAL_ROTATION' if codes == {'EXTERNAL_ROTATION'} else 'UNAVAILABLE',
                      'start': shift['start'], 'end': shift['end'], '_availability_ids': reason_ids})
-    return rows
+        grouped = {}
+        for lo, hi, (code, kind, ident) in evidence:
+            key = (kind, ident, lo.isoformat(), hi.isoformat())
+            grouped.setdefault(key, set()).add(code)
+        for (kind, ident, starts_at, ends_at), entry_codes in sorted(grouped.items(),
+                                                                     key=lambda item: (item[0][0], item[0][1] or '', item[0][2], item[0][3])):
+            sources.append({'person_id': pid, 'source_kind': kind, 'source_id': ident,
+                            'codes': sorted(entry_codes), 'starts_at': starts_at, 'ends_at': ends_at})
+    return rows, sources
+
+
+def _has_absence_closure_policies(data):
+    if not isinstance(data, dict):
+        return False
+    for policy in data.get('policies') or ():
+        rule = (policy.get('definition') or {}).get('rule') or {}
+        kind = rule.get('kind')
+        if kind == 'absence_closure' or (kind == 'catalogue' and rule.get('id') == 'absence_closure'):
+            return True
+    return False
+
+
+def active_absence_closure_policies(data):
+    """Return active expanded absence_closure policies without mutating caller data."""
+    if not _has_absence_closure_policies(data):
+        return ()
+    from .conditions import active_rules
+    resolved = data.get('_active_policies')
+    if resolved is None:
+        resolved = active_rules(data.get('policies') or (), context=data)
+    return tuple(p for p in resolved
+                 if p.get('status', 'active') == 'active'
+                 and (p.get('definition') or {}).get('rule', {}).get('kind') == 'absence_closure')
+
+
+def absence_closure_policy_for(data, shift, *, policies=None):
+    """Resolve effective absence_closure policy governing `shift`, or None if none applies."""
+    if not isinstance(data, dict):
+        return None
+    active = active_absence_closure_policies(data) if policies is None else policies
+    if not active:
+        return None
+    from .conditions import reported_rule_id, scope_applies
+    from .validation import session_scope, within_dates
+
+    a, b = aware(shift['start']), aware(shift['end'])
+    zone = data['organisation']['timezone']
+    types = data.get('types') or {}
+    dept_id = (types.get(shift['assignment_type_id']) or {}).get('department_id') or (data.get('workspace') or {}).get('department_id')
+    eval_data = data if policies is not None else {
+        **data, '_scope_interval_cache': {}, '_line_index_cache': {}, '_bucket_keys_cache': {},
+    }
+    matched = []
+    for policy in active:
+        if policy.get('status', 'active') != 'active':
+            continue
+        if dept_id and policy.get('department_id') and policy['department_id'] != dept_id:
+            continue
+        if not within_dates(policy, a, b, zone):
+            continue
+        scope = session_scope(policy['definition']['scope'])
+        if scope_applies(eval_data, scope, None, shift, a, b):
+            matched.append(policy)
+    if not matched:
+        return None
+    matched.sort(key=lambda p: (reported_rule_id(p) or '', p.get('id', '')))
+    disallowed = [p for p in matched if not p['definition']['rule'].get('allow_closure', True)]
+    allow_closure = not disallowed
+    auto_enabled = [p for p in matched if allow_closure and p['definition']['rule'].get('auto_close', False)]
+    exclude_from_workload_targets = all(
+        p['definition']['rule'].get('exclude_from_workload_targets', True) for p in matched
+    )
+    cover_source = auto_enabled or matched
+    block_when_mandatory_cover_affected = any(
+        p['definition']['rule'].get('block_when_mandatory_cover_affected', True) for p in cover_source
+    )
+    governing = disallowed[0] if disallowed else (auto_enabled[0] if auto_enabled else matched[0])
+    return {
+        'policy_id': reported_rule_id(governing) or governing.get('id'),
+        'policy_name': governing.get('name') or 'Absence closure policy',
+        'allow_closure': allow_closure,
+        'auto_close': bool(auto_enabled),
+        'exclude_from_workload_targets': exclude_from_workload_targets,
+        'block_when_mandatory_cover_affected': block_when_mandatory_cover_affected,
+        'policy_ids': sorted({reported_rule_id(p) or p.get('id') for p in matched if reported_rule_id(p) or p.get('id')}),
+    }
+
+
+def counts_in_workload_targets(data, shift, *, policies=None):
+    """Whether `shift` counts in workload targets and fairness denominators.
+
+    Active shifts always count. Closed/cancelled shifts are excluded by default
+    (`exclude_from_workload_targets=True`) unless an active `absence_closure` policy
+    governing the shift explicitly sets `exclude_from_workload_targets=False`.
+    """
+    if not inactive(shift):
+        return True
+    policy = absence_closure_policy_for(data, shift, policies=policies)
+    return policy is not None and not policy['exclude_from_workload_targets']
+
+
+def source_absences_for_shift(data, shift):
+    """Structured source absences when all usual assignees of `shift` are unavailable."""
+    usual = usual_assignee_ids(shift)
+    if not usual:
+        return []
+    from .validation import index_person_rows
+    a, b = aware(shift['start']), aware(shift['end'])
+    context = {**data, '_person_rows': index_person_rows(data)}
+    absences = _proposal_absences(context, usual, a, b)
+    _, sources = _proposal_away(shift, absences, a, b)
+    return sources
 
 
 def _cover_index(data, policies, start, end):
@@ -302,17 +432,62 @@ def closure_proposal(data, start, end):
             bounds[row['id']] = points
         return bounds[row['id']]
 
+    closure_policies = active_absence_closure_policies(context)
     proposal = []
     for shift in sorted(candidates, key=lambda row: (aware(row['start']), row['id'])):
         a, b = aware(shift['start']), aware(shift['end'])
-        if away := _proposal_away(shift, absences, a, b):
+        away, source_absences = _proposal_away(shift, absences, a, b)
+        if away:
             lines = _proposal_requirements(context, shift, a, b, rules, [row for _, _, row in lookup(a, b)],
                                            boundaries, presence)
+            policy = absence_closure_policy_for(context, shift, policies=closure_policies)
+            closure_allowed = True if policy is None else policy['allow_closure']
+            auto_close_eligible = bool(
+                policy is not None and policy['allow_closure'] and policy['auto_close']
+                and (not policy['block_when_mandatory_cover_affected'] or not lines)
+            )
             proposal.append({'shift_id': shift['id'], 'start': shift['start'], 'end': shift['end'],
                              'service_ids': list(shift['service_ids']), 'location_id': shift['location_id'],
                              'assignment_type_id': shift['assignment_type_id'], 'away': away,
-                             'required_by': lines, 'selected': not lines})
+                             'source_absences': source_absences,
+                             'required_by': lines, 'selected': not lines and closure_allowed,
+                             'closure_allowed': closure_allowed,
+                             'auto_close_eligible': auto_close_eligible,
+                             'closure_policy_id': policy['policy_id'] if policy is not None else None,
+                             'closure_policy_name': policy['policy_name'] if policy is not None else None})
     return proposal
+
+
+def automatic_closure_candidates(data, start=None, end=None):
+    """Identify unlocked draft sessions eligible for policy-gated automatic closure."""
+    workspace = data.get('workspace') or {}
+    if workspace.get('status') and workspace['status'] != 'draft':
+        return []
+    if workspace.get('archived_at') is not None:
+        return []
+    if not _has_absence_closure_policies(data):
+        return []
+    zone = data['organisation']['timezone']
+    if start is None and workspace.get('starts_on'):
+        start = local_midnight(date.fromisoformat(str(workspace['starts_on'])), zone)
+    if end is None and workspace.get('ends_on'):
+        end = local_midnight(date.fromisoformat(str(workspace['ends_on'])), zone)
+    if start is None or end is None:
+        shifts = data.get('shifts') or ()
+        if not shifts:
+            return []
+        start = start or min(aware(row['start']) for row in shifts)
+        end = end or max(aware(row['end']) for row in shifts)
+    candidates = []
+    for session in closure_proposal(data, start, end):
+        if not session['auto_close_eligible']:
+            continue
+        policy_name = session.get('closure_policy_name') or 'Absence closure policy'
+        candidates.append({
+            **session,
+            'reason': f'Auto-closed by {policy_name}: all usual assignees unavailable',
+        })
+    return candidates
 
 
 def with_series_state(data, *, cache=False):

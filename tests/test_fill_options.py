@@ -1346,8 +1346,12 @@ def test_fill_options_offer_reasoned_manual_absence_override_without_waiving_fin
     saved = h.command('coordinator', 'shift.update', {**value, 'override_reason': REASON}, revision=w['revision'])
     participant, = h.detail(saved['workspace'])['shifts'][0]['participants']
     assert participant['source'] == 'manual' and participant['override_reason'] == REASON
-    assert any(f['code'] == code and f['severity'] == 'error' for f in saved['validation']['findings'])
-    assert h.lifecycle(saved['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+    assert any(f['code'] == code and f['severity'] == 'warning'
+               and (f.get('detail') or {}).get('override_applied') is True
+               for f in saved['validation']['findings'])
+    assert all(row['places_open'] == 0 and row['available_eligible'] == 1
+               for row in saved['validation']['coverage'] if row['shift_id'] == shift['id'])
+    assert h.lifecycle(saved['workspace'], 'submit')['workspace']['status'] == 'submitted'
 
 
 def test_fill_options_short_reason_summarises_the_hard_refusal(h):

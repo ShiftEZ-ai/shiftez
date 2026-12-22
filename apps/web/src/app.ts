@@ -70,7 +70,7 @@ import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
-import {sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
+import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
@@ -107,7 +107,7 @@ import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedO
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
 import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
 import {COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,COVER_ALERT_LEAD_TIMES,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS} from './generated.js';
-import type {AuthConfig,RuleGroupProblem,UndoEdit} from './generated.js';
+import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
@@ -2984,9 +2984,10 @@ window.addEventListener('rota-saved',e=>{const {kind,payload,result}=(e as Custo
   // only repeat it (savedChecked).
   if(result.workspace_reread_required===true||ws.status!=='draft'||ws.archived_at||savedChecked(result))checkOwed.delete(id);
   else if(kind&&!automatic(kind,payload)){
-    // Only a pending edit receipt can name its own job. Older servers coalesce through job.create.
-    const delta=result.delta,jobId=delta?.validation_job_id;
-    checkOwed.set(id,{revision,jobId:typeof jobId==='string'&&delta.revision===revision&&payload?.workspace_id===id
+    // Only a pending edit receipt can name its own job. Older servers, and a large reply sent without its delta, coalesce
+    // through job.create. The field is the contract's (DraftEditDelta), never a name kept here.
+    const delta:DraftEditDelta|null|undefined=result.delta,jobId=delta?.validation_job_id;
+    checkOwed.set(id,{revision,jobId:typeof jobId==='string'&&delta?.revision===revision&&payload?.workspace_id===id
       &&serverChecking(ws.validation||result.validation)?jobId:undefined});
   }});
 /** The rota checks this page just waited for (their lean status row with the complete-check delta, by job id): the
@@ -5375,7 +5376,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // Workload targets live in their dock (Rota tools); built only when it opens (its saved views are read then).
     plannerTargets=()=>{
       const targetsBox=el('div',{class:'targets-body'});
-      if(w.validation?.quota_report)targetsBox.append(quotaPanel(w.validation.quota_report,fresh,'quotas-rota'));
+      if(w.validation?.quota_report){
+        targetsBox.append(quotaPanel(w.validation.quota_report,fresh,'quotas-rota'));
+        targetsBox.append(el('div',{class:'actions'},el('a',{class:'button secondary small',href:`/api/workspaces/${encodeURIComponent(w.id)}/quotas?format=csv`,download:`rota-draft-${w.revision}-quotas.csv`},'Export commitments CSV')));
+      }
       if(draft&&w.target_overrides?.length)targetsBox.append(el('section',{class:'panel'},el('h3',{},'Saved target adjustments'),...w.target_overrides.map((r:Row)=>el('div',{class:'actions'},el('span',{},name('people',r.person_id)+' · '+name('policies',r.policy_id)+' · '+r.amount+(r.reason?` · “${r.reason}”`:'')+(r.by_name?` · ${r.by_name}`:'')),button('Remove adjustment',()=>confirmAction('Remove target adjustment','Use the current rule calculation. If the rule no longer applies, its adjustment is simply removed.',async reason=>{await command('workspace.target_override',{policy_id:r.policy_id,person_id:r.person_id,amount:null,reason},w.id,w.revision);await refresh();},'Remove adjustment'),'secondary')))));
       if(draft&&!fresh)targetsBox.append(note('Workload targets update when the rota check finishes.','info'));
       if(draft&&fresh&&w.validation?.quota_report?.rows.some((r:Row)=>r.target_calculation))targetsBox.append(button('Adjust workload target',()=>formDialog('Adjust workload target','Changes apply only to this rota and require its independent approval.',form=>{
@@ -6795,12 +6799,10 @@ async function drawFixPanel(force=false){
   const shown=!!document.querySelector('.dock-panel.fix-side');
   const held=shown?focusIn(document.querySelector<HTMLElement>('.dock-panel.fix-side .dock-body')):null;
   fixRefreshing=shown;fixClosedMidDraw=null;
-  try{dockPanel({key:'fix-list',className:'fix-side',title:'Fix list',width:440,refresh:shown,
-    // A redraw in place hands the panel to the next draw (dockPanel's refresh): no close. A close called while this
-    // synchronous redraw runs waits for its end, and is a real one only if no Fix list is docked any more then.
-    onClose:leaving=>{const closed=()=>{stopAsking('fix');
-        if(!leaving){fixPanelRota='';fixFocus=null;if(manualPress?.panel&&manualPress.id===id)expireManualPress(manualPress);}ringCause(null);};
-      if(fixRefreshing)fixClosedMidDraw=closed;else closed();},
+  const closed=(leaving:boolean)=>{if(!leaving){fixPanelRota='';fixFocus=null;if(manualPress?.panel&&manualPress.id===id)expireManualPress(manualPress);}ringCause(null);};
+  const panel={className:'fix-side',title:'Fix list',width:440,refresh:shown,
+    // A redraw in place hands the panel to the next draw (dockPanel's refresh): no close, and its held ask stays.
+    onClose:leaving=>{if(fixRefreshing)return;stopAsking('fix');closed(leaving);},
     // Painted from what is held now (an edit's delta lands between reads; the draft its reply patched), not this read.
     build:({body})=>{const paint=()=>{const now=fixCache.get(id)?.list||list,d=scheduleCache.drafts.get(id)||data,keep=focusIn(body);
         const gateCheck=rotaFixGateCheck(id,d,now.summary);
@@ -6820,7 +6822,10 @@ async function drawFixPanel(force=false){
         if(press?.id===id&&press.surface.startsWith('planner:')&&n===fixDraws&&manualAccess(press,d?.workspace))
           press.mounted=d&&gateCheck?.kind==='idle'?{serial,root:body,workspace:d.workspace,list:now,panelDraw:n}:undefined;
         ringCause(focusedCause(now,d));keep(body);};
-      paint();}});}
+      paint();}} satisfies Omit<DockOptions,'key'>;
+  // A close called while this synchronous redraw runs waits for its end, and is a real one only if no Fix list is
+  // docked any more then.
+  try{dockPanel({key:'fix-list',...panel,onClose:leaving=>{if(fixRefreshing)fixClosedMidDraw=()=>panel.onClose(leaving);else panel.onClose(leaving);}});}
   // Read through a cast: the close is set by onClose, a callback during the draw, which TypeScript's narrowing of
   // `fixClosedMidDraw=null` above does not see (it would type the read as null and the call as never).
   finally{fixRefreshing=false;const closed=fixClosedMidDraw as (()=>void)|null;fixClosedMidDraw=null;

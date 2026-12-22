@@ -380,6 +380,11 @@ and a desktop window narrowed below it gets the same rule at once.
   that affects them with its winning line and a source chip (person, rank or programme, tag or skill, everyone); a
   safety kind lists every matching line; outranked lines expand under the winner; the view has an "as of" date. It is
   a view of Rules, never a second store (issue 378).
+- **Ranked fair turns** (issue 3851) are switched off in this version (`CANDIDATE_TIER_WRITES` in
+  `packages/contracts/schemas.py`, a release constant, not a setting): neither rule editor offers them, and a rule stored
+  earlier reads in plain words, says what it blocks and offers no change. Known limit: on a department-sized rota (150
+  people, 532 sessions, 60 s of search) the order is not proven in time and the run ends without a proposal, so the
+  switch stays off until such a run works.
 - Screens show the work, not the configuration. Secondary settings live behind icon
   buttons that open popovers (Notion-style); labels collapse to icons when space is tight.
 - Sidebar auto-hides to an icon rail and expands on hover or focus; users can pin it (kept). Every

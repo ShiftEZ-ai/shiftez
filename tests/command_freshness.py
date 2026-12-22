@@ -25,6 +25,16 @@ ON_POSTGRES = {
     'catalogue.update:events',
 }
 
+# Command kinds that no case here sends, so nothing is proven for them, each with its reason. A new kind without a case
+# fails test_every_command_kind_has_a_case_or_a_reason.
+AS_A_FORM = 'Its files arrive as a form, not as a command: the two POST routes of /api/score-imports run in test_route_freshness.py'
+NOT_PROVEN = {
+    'import.reference_preview': 'Needs a column mapping that only a deployment has: without it no source row is found',
+    'score_import.upload': AS_A_FORM,
+    'score_import.add_files': AS_A_FORM,
+    'score_check.upload': AS_A_FORM,
+}
+
 
 def standing_rotas(h):
     """A published rota and a draft that changes it, in a week that no case uses.

@@ -4,11 +4,13 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
-from .api_command_cases import REASON, at
+from .api_command_cases import CASES, REASON, at
+from .api_command_sweep import wire
 from .api_refusal_sweep import prepared  # noqa: F401
+from .api_security_support import enumerate_command_kinds
 from .cache_freshness import (NOT_CONTENT, NOT_THE_ROTA, OF_A_ROTA, OF_PUBLISHED_ROTAS, READS, Freshness, empty, points_at_a_rota,
                               revisions_rise)
-from .command_freshness import worlds  # noqa: F401
+from .command_freshness import NOT_PROVEN, worlds  # noqa: F401
 from .governance_support import identity
 from .test_published_changes import change
 
@@ -84,6 +86,11 @@ def test_the_department_moves_to_another_time_zone(prepared):  # noqa: F811
                 'reason': REASON}, department['id'], organisation['revision'])
     Freshness(world, reads=READS + OF_PUBLISHED_ROTAS).after(move, 'the move')
     assert h.get('admin', '/api/me')['organisation']['timezone'] == 'Pacific/Auckland'
+
+
+def test_every_command_kind_has_a_case_or_a_reason():
+    kinds, cases = enumerate_command_kinds(), {wire(name) for name in CASES}
+    assert kinds - cases == NOT_PROVEN.keys(), 'add a case to api_command_cases.py, or a reason to NOT_PROVEN'
 
 
 def test_every_table_that_points_at_a_rota_is_classified():

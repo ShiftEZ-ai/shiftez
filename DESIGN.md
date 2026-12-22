@@ -753,7 +753,7 @@ and a desktop window narrowed below it gets the same rule at once.
   back is no change. A section saves with one command and never holds a second Save or a switch that saves by
   itself; Names & codes, AI provider and Name and logo save this way too, the last with a new logo sent only at Save.
   Turning the department's person label on or off, and any change to the name, logos or icon, needs a reason; AI
-  provider's note is optional. Records on a settings page (AI providers) keep their own dialogs. Undo of another section's save keeps the edits on screen. No second Save in the header. A save patches the session from the
+  provider's note is optional. Records on a settings page (AI providers) keep their own dialogs. The provider list is one line each: name with its model beside it, who receives the files (the heading says what is sent), whether a key is saved (its date in the tip), then Test, Edit and Delete; Test is held with its reason until it can run. Undo of another section's save keeps the edits on screen. No second Save in the header. A save patches the session from the
   command's reply and draws the page again (nothing else is read). Each Configuration section has its own address
   (`#configuration/department`).
 - A rule just proposed is brought into view (scrolled to, accent-tinted for a moment, focused).

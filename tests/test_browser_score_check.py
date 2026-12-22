@@ -339,6 +339,9 @@ def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_i
         restored = main.get_by_role('row', name=re.compile('^Synthetic provider'))
         expect(restored).to_contain_text('Off')  # back, but disabled and not default
         expect(restored).to_contain_text('Saved')  # its key was kept
+        held_test = restored.get_by_role('button', name='Test', exact=True)  # refused by the server too: said before the press
+        expect(held_test).to_have_attribute('aria-disabled', 'true')
+        expect(held_test).to_have_accessible_description('Turn this provider on first.')
     finally:
         context.close()
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP, route='configuration/department')

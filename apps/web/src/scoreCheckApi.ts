@@ -27,15 +27,18 @@ export function isPrivate(url:string):boolean{
   // IPv6: loopback, unique-local fc00::/7 and link-local maintenance::/10.
   return host.includes(':')&&(host==='::1'||/^f[cd][0-9a-f]{0,2}:/.test(host)||/^fe[89ab][0-9a-f]?:/.test(host));
 }
-/** Where a provider sends the files: the one-line notice on Upload and in Configuration. */
-export function sendsTo(p:Pick<AiProviderProfileRecord,'kind'|'base_url'>):string{
-  const host=hostOf(p.base_url);
-  if(isPrivate(p.base_url))return 'Files stay on '+host;
-  const bare=(host.startsWith('[')?host:host.replace(/:\d+$/,'')).toLowerCase();
+type Endpoint=Pick<AiProviderProfileRecord,'kind'|'base_url'>;
+/** Who receives the files, by name where the host is a known one. */
+function receiver(p:Endpoint):string{
+  const host=hostOf(p.base_url),bare=(host.startsWith('[')?host:host.replace(/:\d+$/,'')).toLowerCase();
   const who=bare==='api.anthropic.com'?'Anthropic':bare==='api.openai.com'?'OpenAI':bare==='generativelanguage.googleapis.com'?'Google'
     :bare.endsWith('.openai.azure.com')?'Microsoft Azure':'';
-  return who?`Sends files and staff names to ${who} (${host})`:`Sends files and staff names to ${host}`;
+  return who?`${who} (${host})`:host;
 }
+/** Where a provider sends the files: the one-line notice on Upload and in Configuration. */
+export const sendsTo=(p:Endpoint):string=>isPrivate(p.base_url)?'Files stay on '+hostOf(p.base_url):'Sends files and staff names to '+receiver(p);
+/** The same in a list whose heading says what is sent. */
+export const receiverLine=(p:Endpoint):string=>isPrivate(p.base_url)?sendsTo(p):receiver(p);
 export const PROVIDER_KINDS:{value:ProviderKind;label:string}[]=[{value:'anthropic',label:'Anthropic'},
   {value:'openai_compatible',label:'OpenAI-compatible (OpenAI, local, other)'},{value:'gemini',label:'Google Gemini'},{value:'azure',label:'Azure OpenAI'}];
 export const REASONING:{value:Reasoning;label:string}[]=[{value:'none',label:'None'},{value:'low',label:'Low'},{value:'medium',label:'Medium'},

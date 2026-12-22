@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, route_fetch, sign_in  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, route_fetch, sign_in  # noqa: F401
 from .test_browser_home import DESKTOP, PHONE, local_today, populated
 
 pytestmark = pytest.mark.browser
@@ -43,7 +43,8 @@ def home(browser, live_server, role, size=DESKTOP, *routes):
     try:
         for path, handle in routes:
             page.route(path, handle)
-        navigate(page, 'home')
+        page.evaluate("location.hash = 'home'")  # navigate() would refuse the failures some of these tests show
+        expect_loaded(page, 'home')
         yield page
     finally:
         page.unroute_all(behavior='ignoreErrors')
@@ -181,7 +182,7 @@ def test_staff_see_their_place_and_who_they_are_with(browser, live_server, h, si
         expect(hero.locator('.home-hero-place strong')).to_contain_text('Continuity clinic')
         expect(hero.locator('.home-hero-with')).to_contain_text('Couldn’t load who you’re with.')
         expect(hero.get_by_role('button', name=re.compile('Can’t make it'))).to_be_visible()
-        expect(page.locator('#main .home-offline')).to_have_count(0)
+        expect(page.locator('#main [role=alert]')).to_have_count(0)  # said quietly: the duty itself is there
         page.unroute_all(behavior='ignoreErrors')
         hero.get_by_role('button', name='Retry loading who you’re with', exact=True).click()
         expect(hero.locator('.home-hero-with')).to_have_text('With Staff 02(test), Staff 03(test)')
@@ -194,7 +195,7 @@ def test_add_to_calendar_never_moves_while_the_duties_load(browser, live_server,
     tap missed. It appears once, in its place: on the card, or beside Coming up when the duties could not be read."""
     populated(h)
     held = []
-    with home(browser, live_server, 'staff', size, ('**/api/calendar?**', held.append)) as page:
+    with home(browser, live_server, 'staff', size, ('**/api/calendar?**', lambda route: held.append(route))) as page:
         coming = page.get_by_role('region', name='Coming up', exact=True)
         expect(coming.get_by_role('button', name='All my duties', exact=True)).to_be_visible()
         add = page.locator('#main').get_by_role('button', name='Add to calendar', exact=True)

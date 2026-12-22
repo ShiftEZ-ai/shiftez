@@ -4091,7 +4091,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-strip-clock{left:var(--now);transform:translateX(-50%);padding:0 var(--space-1);border-radius:var(--r-xs);background:var(--ink);color:var(--surface);font-weight:600}
 .home-strip :is(.home-strip-hour,.home-strip-clock).first{transform:none}.home-strip :is(.home-strip-hour,.home-strip-clock).last{transform:translateX(-100%)}
 .home-strip-tick{position:absolute;top:0;bottom:0;left:var(--x);width:1px;background:var(--line-soft)}
-.home-strip-line{position:absolute;top:-1px;bottom:0;left:var(--now);width:2px;margin-left:-1px;background:var(--ink);z-index:1;pointer-events:none}
+.home-strip-line{position:absolute;top:-1px;bottom:0;left:var(--now);width:2px;margin-left:calc(-1 * var(--space-px));background:var(--ink);z-index:1;pointer-events:none}
 .home-block{position:absolute;left:var(--x);width:max(24px,calc(var(--w) - 2px));top:calc(7px + var(--lane)*var(--pitch));height:24px;padding:0 var(--space-1-5);display:flex;align-items:center;gap:var(--space-1);
   container-type:inline-size;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--sub);color:var(--ink-2);font:inherit;font-size:var(--text-xs);text-align:left;cursor:pointer;overflow:hidden}
 .home-block.now{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-text)}
@@ -4162,11 +4162,12 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .home-hero .home-hero-place{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-0-5) var(--space-2);margin-bottom:var(--space-1-5)}
 .home-hero-where{display:inline-flex;flex-wrap:wrap;gap:0 var(--space-2);min-width:0;max-width:calc(100% - var(--space-6))}
 .home-hero-place strong{font-weight:600;color:var(--ink);overflow-wrap:anywhere;min-width:0}
-.home-hero-place>.icon{margin-top:2px}
+.home-hero-place>.icon{margin-top:var(--space-0-5)}
 .home-hero-place>.icon,.home-hero-with>.icon{width:16px;height:16px;flex:none;color:var(--muted)}
 .home-hero-duty{color:var(--muted);overflow-wrap:anywhere}
 .home-hero-with{display:flex;gap:var(--space-2);margin-bottom:var(--space-3);font-size:var(--text-base);line-height:1.5;color:var(--ink-2);min-height:21px}
-.home-hero-with>.icon{margin-top:3px}
+.home-hero-with>.icon{margin-top:calc(var(--space-0-5) + var(--space-px))}
+.home-hero-with>.notice{flex:1;margin:0}
 .home-hero-with>span:last-child{min-width:0;overflow-wrap:anywhere}
 .home-hero-with>.loading{flex:1;max-width:260px}
 .home-hero .actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
@@ -7169,9 +7170,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
 /* ---------- Forced colours (Windows high contrast, WCAG 1.4.11 & 2.4.7) ----------
    System colour keywords only; sits last so forced-colour rules beat variant, hover and disabled overrides. */
 @media (forced-colors:active){
-  /* Home's day strip: the now line and its time are drawn as edges, since backgrounds go. */
+  /* Home's day strip: the now line keeps its fill in the system's text colour. */
   .home-block.now{border-width:2px}
-  .home-strip-line,.lg-now-line{width:0;border-left:2px solid CanvasText}.home-strip-clock{border:1px solid CanvasText}
+  .home-strip-line,.lg-now-line{forced-color-adjust:none;background:CanvasText}.home-strip-clock{border:1px solid CanvasText}
   /* Switches and menu switch marks: distinct track, border and knob across off, on, disabled off and disabled on. */
   :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){forced-color-adjust:none;border:1px solid ButtonText;background:Canvas}
   :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch)::after{top:1px;left:1px;background:ButtonText;border:1px solid ButtonText;box-shadow:none}

@@ -774,7 +774,8 @@ function colleaguesLine(ctx:Context,e:Row,said:Set<string>){
         ids.length>shown.length?` and ${ids.length-shown.length} more`:''));
     }catch(err){if(sessionChanged(err as Error))return;
       if(refused(err as Error)){line.remove();return;}
-      line.replaceChildren(el('span',{class:'muted'},'Couldn’t load who you’re with. '),link('Retry',()=>void load(),{'aria-label':'Retry loading who you’re with'}));}
+      // Said quietly: the duty itself is there, so this is no alert.
+      const failed=readFailed('who you’re with',err as Error,()=>void load(),'who you’re with');quiet(failed);line.replaceChildren(failed);}
   };
   void load();
   return line;

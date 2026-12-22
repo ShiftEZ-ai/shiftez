@@ -156,7 +156,7 @@ def test_an_exception_is_added_and_the_approver_decides_on_a_before_and_after(br
         navigate(page, 'rules')
         # The decision is a mark on its rule's row, and a tab with its count.
         expect(page.get_by_role('button', name=re.compile(r'^Waiting for approval 1$'))).to_be_visible()
-        item(page, 'workload_limit').get_by_role('button', name='Workload limit: Review the waiting change').click()
+        item(page, 'workload_limit').get_by_role('button', name='Workload limit: Waiting for approval: review the change').click()
         panel = page.locator('.rc-line-panel')
         changed = panel.locator('.rs-change[data-change=changed]')
         expect(changed.locator('.rs-side').nth(0)).to_have_text(re.compile(r'^Now\s*Everyone: at most 5 duties per calendar week \(mandatory\)\.$'))

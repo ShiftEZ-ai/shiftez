@@ -119,7 +119,7 @@ def test_line_relation_effect_reach_and_inactive_clinics(browser, live_server, h
         expect(says.locator('.rc-relation')).to_contain_text(f'Overrides line 1 for {name}')
         shot(page, 'b3-rule-line-editor', 'ok', width, theme)
         # Reach counts over the line's own dates.
-        panel.locator('.rc-lp-title .rc-reach-link').first.click()
+        panel.locator('.rc-says-reach .rc-reach-link').first.click()
         reach = page.get_by_role('dialog', name=re.compile('this line applies to$'))
         expect(reach).to_contain_text('Sun 4 Oct – Sat 10 Oct 2026')
         shot(page, 'b3-rule-line-editor', 'reach', width, theme)

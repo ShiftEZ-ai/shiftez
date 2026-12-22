@@ -1952,7 +1952,9 @@ const emptySetting=(x:unknown)=>x==null||x===''||Array.isArray(x)&&!x.length;
 function settingFacts(ctx:Context,e:RuleCatalogueEntry,settings:Settings|undefined,names:Namer,kinds:string[],over:Settings={},mode=''):[string,string][]{
   const said=(kind:string,f:string)=>(SAID[kind]||[]).includes(f)||(SAID_BY_MODE[kind]?.[mode]||[]).includes(f);
   // A value that is the contract's default says nothing, unless it is set back from what the rule sets.
-  const usual=(kind:string,f:string,x:unknown)=>over[kind]?.[f]===undefined&&RULE_KIND_DEFAULTS[kind]?.[f]===x;
+  // So does one that every number of its kind fixes here (Duties per month counts duties, by the month).
+  const slots=(kind:string)=>Object.values(e.numbers).flat().filter(s=>s.kind===kind),fixed=(kind:string,f:string,x:unknown)=>slots(kind).length>0&&slots(kind).every(s=>(s.fixed as Record<string,unknown>)?.[f]===x);
+  const usual=(kind:string,f:string,x:unknown)=>over[kind]?.[f]===undefined&&(RULE_KIND_DEFAULTS[kind]?.[f]===x||fixed(kind,f,x));
   return kinds.flatMap(kind=>Object.entries(settings?.[kind]||{}).filter(([f,x])=>!said(kind,f)&&!NUMBER_FIELDS.has(f)&&!(e.measures&&COUNTED.includes(f))
       &&!emptySetting(x)&&!usual(kind,f,x))
     .map(([f,x]):[string,string]=>[settingWords(kind,f,e),f==='person_amounts'?plural(Object.keys(x as object).length,'person has their own number','people have their own number'):settingValue(ctx,names,f,x)]));
@@ -2003,7 +2005,7 @@ function scopeParts(tree:Conditions|null|undefined,side:'who'|'where',names:Name
 export function statementNodes(s:Statement,l:RuleLine,names:Namer,except=false,whole=false):Child[]{
   const scopeNodes=(tree:Conditions|null|undefined,side:'who'|'where',names:Namer,lead:boolean)=>whole?[scopeWords(tree,side,names,lead)]:scopeParts(tree,side,names,lead);
   const other=s.side==='who'?'where':'who',tree=l[other],set=!!tree?.conditions?.length;
-  return [el('strong',{class:'rs-lead'},except?'Except ':'',...(s.subject?[s.subject]:scopeNodes(l[s.side],s.side,names,true)),': '),s.what,
+  return [el('strong',{class:'rs-lead'},except?'Except ':'',...(s.subject?[s.subject]:scopeNodes(l[s.side],s.side,names,true))),el('span',{class:'rs-colon'},': '),s.what,
     ...(set?[other==='who'?' from ':` ${placeLead(tree!,names)}`,...scopeNodes(tree,other,names,false).map(x=>other==='who'&&typeof x==='string'?uncapEveryone(x):x)]:[]),s.tail];
 }
 export const factsNode=(facts:[string,string][],note='')=>facts.length||note?el('span',{class:'rs-facts'},...facts.map(([k,v])=>el('span',{},v?`${k}: ${v}`:k)),note?el('span',{class:'rs-note'},`“${note}”`):''):'';
@@ -2878,7 +2880,7 @@ export function beforeAfter(ctx:Context,e:Entry,changes:Change[],names:Namer,rul
  *  after another, and go on after it closed; the server runs them one by one). */
 const CHECKS_AT_ONCE=2;
 /** The longest words struck out in the sentence itself; a longer difference shows both sentences. */
-const IN_PLACE_MAX=40;
+const IN_PLACE_MAX=12;
 export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>){
   const p=e.proposed!,now=(p.definition.rule.lines||[]) as RuleLine[],mine=p.created_by===ctx.me.identity_id,zone=departmentTimeZone();
   const applied=(p.check as Check|undefined)?.applied_strengths;

@@ -4941,7 +4941,7 @@ button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-rule{display:flex;align-items:center;gap:var(--space-2);min-width:0}
 .rg-rule .rt-title{flex-wrap:nowrap}
 .rg-icon{display:inline-flex;flex:none;color:var(--muted)}
-.rg-icon .icon{width:17px;height:17px}
+.rg-icon .icon{width:16px;height:16px}
 .rg-lock{display:inline-flex;align-items:center;gap:var(--space-0-5);flex:none;color:var(--ok-text)}
 .rg-lock .icon{width:14px;height:14px}
 .rt-lhead .icon-button{width:24px;height:24px;min-height:0}
@@ -4971,7 +4971,7 @@ button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 button.rg-say:not(:hover,:focus-visible,[aria-expanded=true])>.rg-count:not(.is-part){opacity:0}
 @media (hover:none){button.rg-say>.rg-count{opacity:1}}
 .rg-marks{display:flex;align-items:center;justify-content:flex-end;gap:var(--space-1);min-width:0}
-.badge.rg-mark{border:0;font:inherit;font-size:var(--text-xs);font-weight:600;font-variant-numeric:tabular-nums}
+.rg-marks>.badge{border:0;font:inherit;font-size:var(--text-xs);font-weight:600;font-variant-numeric:tabular-nums}
 button.rg-mark{cursor:pointer;min-height:24px;min-width:24px;justify-content:center}
 .rt-row>.dt-check-hit{justify-self:center}
 /* Ticks and edit buttons are tools: quiet until the row is pointed at, focused or something is picked. */
@@ -4983,7 +4983,7 @@ button.rg-mark{cursor:pointer;min-height:24px;min-width:24px;justify-content:cen
 :is(.rt-title,.rc-crumb)>.rk-lockmark{gap:var(--space-1);color:var(--ok-text)}
 .rt-all-lines{margin:0;font-size:var(--text-xs)}
 .rs-lead{font-weight:600;color:var(--ink)}
-.same-lead .rs-lead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.same-lead :is(.rs-lead,.rs-colon){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .same-lead{position:relative;border-top-color:transparent}
 .rs-lead .pill-more,.rs-text .pill-more{vertical-align:1px}
 .rs-facts{display:flex;flex-wrap:wrap;gap:var(--space-px) var(--space-3);font-size:var(--text-xs);color:var(--muted);overflow-wrap:anywhere}

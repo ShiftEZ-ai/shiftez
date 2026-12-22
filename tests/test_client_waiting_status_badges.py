@@ -235,7 +235,7 @@ process.exit(0);
     for chip in out['waitingChips']:
         assert 'badge' in chip['cls'].split() and 'info' in chip['cls'].split(), chip
         assert 'warn' not in chip['cls'].split(), chip
-        assert chip['text'] in ('Waiting for approval', 'Review the waiting change'), chip  # who may decide is offered the review
+        assert 'Waiting for approval' in chip['text'], chip  # who may decide is offered the review
         assert chip['icon'] == 'clock', chip
     assert len(out['attentionChips']) >= 1, out
     for chip in out['attentionChips']:

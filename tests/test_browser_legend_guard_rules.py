@@ -20,7 +20,7 @@ pytestmark = pytest.mark.browser
 # A rank pill is tinted by its rank and names itself (owner decision C21, 38c982190), so these lines draw no 'group' mark.
 LINE_MARKS = ['mandatory', 'advisory', 'inherited', 'person', 'place']
 # The Rules list says its lines as sentences: who, where, numbers and an inherited number are words, strengths are badges.
-SAID_MARKS = ['mandatory', 'advisory']
+SAID_MARKS = ['advisory']  # a line that must hold says nothing more; one that is only preferred does
 
 
 def mandatory(n):

@@ -93,7 +93,8 @@ def test_every_mark_the_rules_renderers_draw_has_a_key_entry():
     # A line's check badge is marked by its issue kind: each kind the cell names is an entry.
     used |= set(re.findall(r"x\.kind==='(\w+)'\?'⚠", CATALOGUE))
     # The DEV Rules tree does not draw a Must fix badge; dead mustFixMark was removed with that behaviour.
-    assert {'safety', 'attention', 'waiting', 'off', 'tag', 'not', 'proposed', 'starts_later', 'no_one'} <= used, sorted(used)
+    # What needs fixing is a count with its own words, not a key entry.
+    assert {'safety', 'waiting', 'off', 'tag', 'not', 'proposed', 'starts_later', 'no_one'} <= used, sorted(used)
     assert not {'gives_way', 'overlap_seen'} & used, sorted(used)
     missing = used - keys
     assert not missing, f'Marks drawn without a Rules key entry (RULE_MARKS): {sorted(missing)}'

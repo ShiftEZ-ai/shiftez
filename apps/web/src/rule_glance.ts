@@ -6,7 +6,7 @@ import {markMatches,type Asked} from './ask_words.js';
 import type {ruleMark,statementText,scopeWords,daysText,validText,slotOf,measureWords,choiceWords,Statement,Namer} from './rule_catalogue.js';
 import {RULE_KIND_DEFAULTS} from './generated.js';
 import type {RuleCatalogueEntry,RuleLine} from './generated.js';
-import {hasEach} from './conditions.js';
+import {hasEach,negativeOp} from './conditions.js';
 
 type Body=Record<string,any>;
 type Settings=Record<string,Body>;
@@ -19,7 +19,7 @@ export type Ask={text:string;unit:string;lo:number|null;hi:number|null;pref:bool
 export type GlanceLine={line:RuleLine;asks:Ask[];label:string;says:string;broad:boolean};
 export type Chip={text:string;unit:string;pref:boolean|null;label:string;lines:GlanceLine[]};
 /** `main`: the number for everyone, null when there is none. */
-export type Glance={main:Ask|null;mainLines:GlanceLine[];chips:Chip[]};
+export type Glance={main:Ask|null;mainLines:GlanceLine[];chips:Chip[];/** Every line, as given. */lines:GlanceLine[]};
 
 // Never the menu's icon for another subject (the house is Home): a rule is not a place to go.
 const ICONS:Record<string,IconName>={people_per_session:'people',team_leads:'star',handover_overlap:'swap',companion_cover:'together',absence_closure:'leave',
@@ -76,15 +76,17 @@ function asksOf(w:Words,e:RuleCatalogueEntry,l:RuleLine,st:Statement,rule:Settin
 }
 const fullDay=(l:RuleLine)=>(!l.start_time||l.start_time==='00:00')&&(!l.end_time||l.end_time==='24:00');
 const everyDay=(l:RuleLine)=>(l.weekdays?.length||7)===7;
-const LABEL_MAX=26;
+const LABEL_MAX=30;
+/** One plain name: a single "is" on one value. Several names, an exception, a choice or a comparison take a sentence. */
+const oneName=(t:RuleLine['who'])=>{const c=t?.conditions?.length===1?t.conditions[0]:null;
+  return !!c&&!('conditions' in c)&&c.value==null&&c.values.length===1&&!c.entry_names?.length&&!negativeOp(c.op)&&['any','all','is',undefined].includes(c.op as string|undefined);};
 /** Whom, where and when a line is about, all of it, when that is short enough for a chip ("ENT · Mon"); else ''. */
 function labelOf(w:Words,l:RuleLine,names:Namer,side:'who'|'where'):string{
-  if(hasEach(l.who)||hasEach(l.where))return '';
-  const words=(k:'who'|'where')=>l[k]?.conditions?.length?w.scopeWords(l[k],k,names,false,1):'';
+  const sides=[side,side==='who'?'where':'who'] as const,named=sides.filter(k=>l[k]?.conditions?.length);
+  if(hasEach(l.who)||hasEach(l.where)||named.some(k=>!oneName(l[k])))return '';
   const when=everyDay(l)&&fullDay(l)?'':everyDay(l)?`${l.start_time||'00:00'}–${l.end_time||'24:00'}`:w.daysText(l),valid=w.validText(l);
-  const parts=[words(side),words(side==='who'?'where':'who'),when,valid==='Always'?'':valid].map(x=>x.trim()).filter(Boolean),said=parts.join(' · ');
-  // One name for each, or it is counted: "and 2 more", an exception, a choice or a comparison takes a sentence.
-  return said.length>LABEL_MAX||parts.some(p=>/ and \d+ more$| · | or |\(|^every|^not |^except /i.test(p))?'':said;
+  const said=[...named.map(k=>w.scopeWords(l[k],k,names,false,1)),when,valid==='Always'?'':valid].filter(Boolean).join(' · ');
+  return said.length>LABEL_MAX?'':said;
 }
 /** `st`: its sentence; `plain`: the sentence its number and time alone would make. Where the two differ, or a setting is
  *  listed beside it, the line says more than a number: it gets no chip and is no usual limit. */
@@ -116,7 +118,7 @@ export function glanceOf(lines:GlanceLine[],today:(l:RuleLine)=>boolean=()=>true
     const k=JSON.stringify([x.label,ask.text,ask.unit,ask.pref]),c=chips.get(k)||{text:ask.text,unit:ask.unit,pref:ask.pref,label:x.label,lines:[]};
     if(!c.lines.includes(x))c.lines.push(x);chips.set(k,c);
   }
-  return {main,mainLines:[...new Set(mine.map(y=>y.x))],chips:[...chips.values()]};
+  return {main,mainLines:[...new Set(mine.map(y=>y.x))],chips:[...chips.values()],lines};
 }
 /** Lines neither the number nor a drawn chip stands for. With those, always every line of the rule. */
 export function beyond(g:Glance,shown:number,total:number):number{
@@ -136,7 +138,7 @@ export function glanceNodes(w:Words,g:Glance,total:number,asked?:Asked|null):HTM
 }
 /** The row in words, for its accessible name: the first sentences and how many more lines there are. */
 export function glanceSays(g:Glance,total:number):string{
-  const xs=[...new Set([...g.mainLines,...g.chips.flatMap(c=>c.lines)])].slice(0,3);
+  const xs=[...new Set([...g.mainLines,...g.chips.flatMap(c=>c.lines),...g.lines])].slice(0,3);
   return [...xs.map(x=>x.says),total>xs.length?`${plural(total-xs.length,'more line')}`:''].filter(Boolean).join('. ');
 }
 export const glanceIcon=(id:string)=>el('span',{class:'rg-icon','aria-hidden':'true'},icon(ruleIcon(id)));

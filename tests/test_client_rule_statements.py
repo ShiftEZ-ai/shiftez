@@ -17,7 +17,7 @@ NAMES = {
     'services': {'s-ent': 'ENT', 's-ped': 'Paediatrics'},
     'locations': {'l-main': 'Main Building', 'l-east': 'East Wing'},
     'assignment_types': {'t-am': 'Morning', 't-day': 'Day on-call', 't-night': 'Night on-call'},
-    'people': {'p-ana': 'Ana Sá', 'p-bo': 'Bo Ek', 'p-kit': 'Kit Vale'},
+    'people': {'p-ana': 'Ana Sá', 'p-bo': 'Bo Ek', 'p-kit': 'Kit Vale', 'p-odd': 'Kit (test) or Kay'},
 }
 
 

@@ -330,10 +330,9 @@ def test_reach_lists_group_people_by_their_filter_with_load_and_links(browser, l
     page.on('pageerror', lambda e: errors.append(str(e)))
     try:
         panel = open_line(page, 'duties_per_week', compound_id)
-        heading = panel.locator('.rc-lp-title').first
+        heading = panel.locator('.rc-says-reach')  # said once, in the box that stays in view
         people = heading.get_by_role('button', name='2 people')
         expect(people).to_be_visible()
-        expect(panel.locator('.rc-says').get_by_role('button', name='2 people')).to_be_visible()
         expect(panel.get_by_role('heading', level=2)).to_have_text('2 people')  # what the line is about; its sentence below says the rests
         expect(panel.get_by_role('img', name='No duplicate or overlap')).to_be_visible()
         # No chip cut to a stub; at desktop every row, group rows included, is one line (its Match / Count row below it
@@ -365,7 +364,7 @@ def test_reach_lists_group_people_by_their_filter_with_load_and_links(browser, l
         shot(page, f'reach-people-{width}-{scheme}', full_page=False)
         press_escape(page)
         expect(pop).to_have_count(0)
-        clinics = panel.locator('.rc-lp-title').nth(1).get_by_role('button', name='2 clinics')
+        clinics = panel.locator('.rc-says-reach').get_by_role('button', name='2 clinics')
         clinics.click()
         pop = page.locator('.picker')
         expect(pop.get_by_role('option')).to_have_count(2)
@@ -376,7 +375,7 @@ def test_reach_lists_group_people_by_their_filter_with_load_and_links(browser, l
         page.locator('.picker').get_by_role('option', name=re.compile('^Staff 01\\(test\\)')).click()
         expect(page.get_by_role('dialog', name='Which rule applies?')).to_be_visible()
         page.keyboard.press('Escape')
-        panel.locator('.rc-lp-title').first.get_by_role('button', name='2 people').click()
+        panel.locator('.rc-says-reach').get_by_role('button', name='2 people').click()
         page.locator('.picker').get_by_role('button', name='Show on Schedule →').click()
         expect(page).to_have_url(re.compile('#schedule'))
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
@@ -435,10 +434,10 @@ def test_every_role_reads_the_filters_as_it_may(browser, live_server, h, role, w
         links = panel.locator('.rc-reach-link')
         if role == 'credentialer':
             expect(links).to_have_count(0)
-            expect(panel.locator('.rc-lp-title').first).to_contain_text(re.compile(r'Who · \d+ (person|people)'))
+            expect(panel.locator('.rc-says-reach')).to_contain_text(re.compile(r'\d+ (person|people)'))
         else:
-            expect(panel.locator('.rc-lp-title').first.get_by_role('button', name='2 people')).to_be_visible()
-            panel.locator('.rc-lp-title').first.get_by_role('button', name='2 people').click()
+            expect(panel.locator('.rc-says-reach').get_by_role('button', name='2 people')).to_be_visible()
+            panel.locator('.rc-says-reach').get_by_role('button', name='2 people').click()
             expect(page.locator('.picker').get_by_role('option')).to_have_count(2)
             page.keyboard.press('Escape')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')

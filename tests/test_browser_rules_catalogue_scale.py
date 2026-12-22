@@ -122,7 +122,7 @@ def test_a_thousand_person_exceptions_open_with_linear_who_work(browser, live_se
         navigate(page, 'rules')
         item = page.locator('li.rt-item').filter(has=page.get_by_role('button', name=re.compile('^Duties per week lines')))
         expect(item).to_be_visible()
-        work = item.evaluate('''item => {const open=item.querySelector('button[aria-label="Duties per week lines"]');
+        work = item.evaluate('''item => {const open=item.querySelector('button[aria-label^="Duties per week lines"]');
             const real=JSON.stringify;let calls=0;JSON.stringify=function(...args){calls++;return real.apply(this,args);};
             try{open.click();}finally{JSON.stringify=real;}return calls;}''')
         expect(item.locator('li.rt-ln')).to_have_count(LINES + 1)

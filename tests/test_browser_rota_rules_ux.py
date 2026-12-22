@@ -679,7 +679,7 @@ def test_rules_list_marks_an_unexplained_rule_in_each_grouping(browser, live_ser
             main = page.locator('#main')
             row = main.locator(f'li.rt-item[data-rule="{entry["id"]}"]')
             marker = row.locator('.rule-unexplained')
-            expect(marker).to_have_text(UNEXPLAINED if grouping == 'question' else UNEXPLAINED_SHORT)
+            expect(marker).to_have_text(UNEXPLAINED_SHORT)  # a short row in every grouping
             expect(marker.locator('.iss-mark.warning .icon')).to_have_count(1)
             lock = row.get_by_role('img', name=SAFETY_LOCK)
             if grouping == 'question':

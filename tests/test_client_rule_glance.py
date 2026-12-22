@@ -76,6 +76,9 @@ def test_a_chip_says_who_where_and_when_or_is_counted(client_modules):
     assert got['main'] is None
     assert sorted(got['chips']) == sorted([['Mon', '≤ 8', False], ['ENT · Mon', '≤ 6', False], ['Night on-call · Resident', '≤ 3', False]])
     assert got['rest'] == 2
+    # A name is a name, whatever is in it: brackets or "or" in one never read as several.
+    got = glance(client_modules, 'days_in_a_row', [{'numbers': {'max': n(3)}, 'who': tree(any_of('person_ids', 'p-odd'))}])
+    assert got['chips'] == [['Kit (test) or Kay', '≤ 3', False]] and 'Kit (test) or Kay: at most 3' in got['says']
     # A handover's number is about its own clinic and duties, which only its sentence says.
     handover = glance(client_modules, 'handover_overlap', [{'numbers': {'min': n(15)}, 'settings': {'handover_overlap': {
         'service_id': 's-ent', 'from_type_id': 't-day', 'from_start': '08:00', 'to_type_id': 't-night', 'to_start': '20:00'}}}])

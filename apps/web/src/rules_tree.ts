@@ -604,7 +604,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const glances=(x:Shown):GlanceLine[]=>{const rule=ruleView(x.e).settings,all=ruleSettingFacts(ctx,x.e,rule,names);
     // A setting for every line that no number says makes each of them more than a number too.
     return placed(x).map(p=>{const st=sayOf(x.e,p.line);return glanceLine(words(),x.e,p.line,all.length?{...st,facts:[...st.facts,...all]}:st,lineStatement(ctx,x.e,plainLine(p.line),names),names,rule);});};
-  const holdsToday=(e:Entry)=>(l:RuleLine)=>effective(l)==='active'&&!reachesNoOne(e,l)&&!Object.values(l.numbers||{}).every(n=>n.level==='off');
+  // For everyone everywhere, no one today only means narrower lines cover all of them: it is still the usual limit.
+  const holdsToday=(e:Entry)=>(l:RuleLine)=>effective(l)==='active'&&(!l.who?.conditions?.length&&!l.where?.conditions?.length||!reachesNoOne(e,l))&&!Object.values(l.numbers||{}).every(n=>n.level==='off');
   const conflictsOf=(e:Entry)=>captured||!e.rule?.id?[]:(byQuestion?.conflicts||[]).filter(c=>c.rule_ids.includes(String(e.rule!.id)));
   function ruleItem(x:Shown,rows:Shown[]):HTMLElement{
     const e=x.e,d=ruleView(e),ls=d.lines,openNow=isOpen(x),region=`rt-lines-${e.id}`;
@@ -626,13 +627,13 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       'aria-label':`${e.name} lines: ${said}`},...nodes,count);
     if(ls.length)toggle.addEventListener('click',ev=>{if(x.hit&&onlyHit===e.id&&openNow){onlyHit='';setOpen([e.id],false);}else setOpen((ev as MouseEvent).altKey?rows.map(r=>r.e.id):[e.id],!openNow);});
     const decide=e.proposed&&ctx.permits(CAPABILITY.APPROVER)&&mayDecide(ctx.me,'rule.activate',e.proposed.created_by===ctx.me.identity_id);
-    const mark=(cls:string,glyph:IconName,text:string,label:string,run:()=>void,key:string,attrs:Record<string,string>={})=>{const b=badge(text,'',`rg-mark ${cls}`,{as:'button',icon:glyph,tip:label,...(key?{'data-rule-mark':key}:{}),'aria-label':`${e.name}: ${label}`,...attrs});b.addEventListener('click',run);return b;};
+    const mark=(cls:string,glyph:IconName,text:string,label:string,run:()=>void,key:string,attrs:Record<string,string>={})=>{const b=badge('','',cls+' rg-mark',{as:'button',icon:glyph,tip:label,...(key?{'data-rule-mark':key}:{}),...attrs});b.append(el('span',{'aria-hidden':'true'},text),el('span',{class:'sr-only'},`${e.name}: ${label}`));b.addEventListener('click',run);return b;};
     const conflicts=conflictsOf(e);
     const marksHere=el('div',{class:'rg-marks'},picked,
-      changes?badge(String(changes),'info','rg-mark',{icon:'edit',tip:`${plural(changes,'change')} not proposed`,role:'img','aria-label':`${plural(changes,'change')} not proposed`}):'',
+      changes?(()=>{const b=badge('','info','rg-mark',{icon:'edit',tip:`${plural(changes,'change')} not proposed`});b.append(el('span',{'aria-hidden':'true'},String(changes)),el('span',{class:'sr-only'},`${plural(changes,'change')} not proposed`));return b;})():'',
       conflicts.length?mark('err rt-conflict-mark','alert',String(conflicts.length),conflicts.map(c=>c.sentence).join(' '),()=>setOpen(rows.filter(r=>r.e.rule?.id&&conflicts.some(c=>c.rule_ids.includes(String(r.e.rule!.id)))).map(r=>r.e.id),true),''):'',
       att?mark(`${statusTone('attention')} rt-att`,'alert',String(attentionCount(problems)),att,()=>open('attention',{rule:[e.name]}),''):'',
-      e.proposed?mark('info rt-waiting-chip','clock','',decide?'Review the waiting change':WAITING,()=>proposalPanel(ctx,e,names,()=>refresh()),'waiting',popup('dialog')):'');
+      e.proposed?mark('info rt-waiting-chip','clock','',decide?`${WAITING}: review the change`:WAITING,()=>proposalPanel(ctx,e,names,()=>refresh()),'waiting',popup('dialog')):'');
     const row=el('div',{class:'rt-row rg-grid'},canEdit?box(`Select ${e.name}`,shownLeaves(x),ruleSelectWhy(e)):el('span',{}),el('div',{class:'rg-rule'},glanceIcon(e.id),title),toggle,marksHere);
     const item=el('li',{class:'rt-item'+(d.on?'':' is-off'),'data-rule':e.id},row);
     if(openNow){const facts=factsNode(ruleSettingFacts(ctx,e,d.settings,names)),lines=linesRegion(x,region);
@@ -658,10 +659,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const sentence=(e:Entry,p:Placed):HTMLElement=>el('span',{class:'rs-text'},...statementNodes(sayOf(e,p.line),p.line,names,p.except));
   /** Its strength where the rule's lines differ: the one level its numbers share, else each number's in words; a locked
    *  safety line says it is always mandatory, a cover target that it is a preference. */
-  function strengthOf(e:Entry,l:RuleLine):Child[]{
+  function strengthOf(e:Entry,l:RuleLine,every=false):Child[]{
     if(captured)return capturedRuleLevels([l]).map(v=>levelBadge(v));
     if(reachesNoOne(e,l)&&Object.values(l.numbers||{}).every(n=>n.level==null))return [];
-    const all=sayOf(e,l).levels.filter(x=>x.level!==null&&x.level!=='mandatory'),one=new Set(all.map(x=>x.level)).size<=1;
+    const all=sayOf(e,l).levels.filter(x=>x.level!==null&&(every||x.level!=='mandatory')),one=new Set(all.map(x=>x.level)).size<=1;
     return one&&all.length===sayOf(e,l).levels.filter(x=>x.level!==null).length?all.slice(0,1).map(x=>levelBadge(x.level)):all.flatMap(x=>[' ',el('span',{class:'rs-of'},numberLabel(e,x.key,true)),' ',levelBadge(x.level)]);
   }
   /** What is not plain about a line today: not started, ended, ending, new, changed, reaching no one, applying twice (only
@@ -770,7 +771,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function drawRules(){
     boxes=[];picks=[];
     const question=searching();if(s.q!==askedFor){askedFor=s.q;allMatches=new Set();alsoShown=false;}
-    const rows=shown();onlyHit=question&&rows.length===1&&rows[0].hit?rows[0].e.id:'';
+    const rows=shown();onlyHit=rows.length===1&&rows[0].hit?rows[0].e.id:'';
     const also=question?.asked&&!tree()&&!presetOf(s)?alsoFor(question.asked,rows):null,said=question?answer(question,rows,also):'';
     // By question: the server's groups A–F in its order, with its letters and labels as sent; a rule it does not explain
     // (not in force) after them. By family: the catalogue's families.
@@ -971,7 +972,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const e=byId.get(x.catalogue_id),live=e?linesOf(e):[],[best={kind:'keep',ops:[],recommended:true} as unknown as Fix,...rest]=x.fixes;
     const isOverlap=(x.kind==='both'||x.kind==='duplicate')&&x.lines.length>=2;
     const lineCell=el('div',{class:isOverlap?'rt-ilines rt-ilines-side':'rt-ilines',...(isOverlap?{'data-overlap-layout':'side-by-side'}:{})},...x.lines.map(n=>live[n]&&e?el('div',{class:isOverlap?'rt-iline rt-iline-card':'rt-iline'},el('span',{class:'rt-n'},String(n+1)),
-      el('div',{class:'rt-iline-say'},sentence(e,{line:live[n],n,depth:0,except:false}),marks.numbers(el('span',{class:'rt-ln-after'},...strengthOf(e,live[n])),false))):''));
+      el('div',{class:'rt-iline-say'},sentence(e,{line:live[n],n,depth:0,except:false}),marks.numbers(el('span',{class:'rt-ln-after'},...strengthOf(e,live[n],true)),false))):''));
     const can=canEdit&&!!e&&(best.kind==='resolve'||editable(e)),a=x.acknowledged,description=what(x);
     const cell=(key:string,cls:string,...children:Child[])=>{const td=el('td',{'data-col':key,role:'cell',class:cls},...children);sized(td,s.widths[key]);return td;};
     const hardSafety=!!e&&(!!(e.safety&&!e.mixed_safety)||!!(e.mixed_safety&&x.line_ids.some(id=>{const l=live.find(y=>y.id===id);return !!l&&setsSafety(e,l);})));

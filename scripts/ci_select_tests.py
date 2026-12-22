@@ -1,15 +1,17 @@
 """Choose the tests a CI run needs and plan its shards. Standard library only, so planning needs no installation.
 
 Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the test files it
-changes, and then the tests closest to its changed code until its workers are full. main runs everything after merge.
+changes, and then the browser and Python tests closest to its changed code until its workers are full. main runs
+everything after merge.
 """
 import argparse
 import ast
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -28,6 +30,14 @@ CODE = ("apps", "packages", "scripts", "tests")
 CONFTEST = "tests/conftest.py"
 IMPORT = re.compile(r"^[ \t]*((?:from[ \t]+[.\w]+[ \t]+import[ \t]*(?:\([^)]*\)|(?:\\\n|[^\n])*))|import[ \t]+(?:\\\n|[^\n])+)", re.M)
 POSTGRES = re.compile(r"\bpg\b|postgres|\bscore_check_enabled\b", re.I)  # The last fixture adds a PostgreSQL case.
+WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*")  # Identifiers, CSS classes and words of labels.
+CODE_FILES = (".py", ".ts", ".css", ".html")
+PRODUCT = ("apps/", "packages/", "migrations/")
+WEB = "apps/web/"
+WEB_WORKERS = 32  # Default of CI_PR_WEB_MAX_WORKERS.
+# The closest browser and Python tests always get these shares. The required tests of a large change can use the whole
+# budget, and such a change needs its closest tests most. CI_PR_BROWSER_FLOOR replaces the first.
+BROWSER_FLOOR, DIRECT_SHARE = 1 / 16, 1 / 4
 # These read the built client or run Node outside Python's own file reads, which the history cannot see, so a
 # recorded run never clears them.
 WEB_REQUIRED = re.compile(r"client_modules|compiled_client|web_assets|build_web|preload_web|node_modules|apps/web"
@@ -37,7 +47,6 @@ WEB_REQUIRED = re.compile(r"client_modules|compiled_client|web_assets|build_web|
 WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
 FULL_RUNS = ("push", "schedule", "workflow_dispatch")
 MIN_FULL_WORKERS = 60  # With fewer, a full run's shards could reach their 30-minute job limit.
-DIRECT_SHARE = 0.25  # Of the budget: what the closest tests may still use when the required ones have used it up.
 API_SECONDS = 15  # For all requests together: a page of 100 jobs can take 4. Planning goes on without the answer.
 # Until main has recorded which tests use which files, changes in these areas also run these tests' unit layer.
 COLD_AREAS = {
@@ -72,6 +81,7 @@ def imported_names(statement):
     return tuple(found)
 
 
+@cache
 def invariant_guards(source):
     """None without the marker, () when it always applies in full, otherwise the path prefixes it guards."""
     if "mark.invariant" not in source:
@@ -90,6 +100,14 @@ def invariant_guards(source):
         elif isinstance(node, ast.Attribute) and ast.unparse(node).endswith("mark.invariant") and id(node) not in calls:
             result = ()
     return result
+
+
+def changes_web(paths):
+    return any(path.startswith(WEB) for path in paths)
+
+
+def words(text):
+    return frozenset(word for word in WORD.findall(text) if len(word) > 3)
 
 
 class Repository:
@@ -152,6 +170,10 @@ class Repository:
         return bool(pattern.search(self.text[path]))
 
     @cache
+    def words(self, path):
+        return words(self.text[path])
+
+    @cache
     def digest(self, path):
         return hashlib.blake2b(self.text[path].encode(), digest_size=8).digest()
 
@@ -173,62 +195,89 @@ class Repository:
         return answer
 
 
-def select(changed, repository, history, budget):
-    """Map each test file a pull request runs to "full" or "unit"."""
+def relevance(tests, sources, edited, repository, users, cost):
+    """Score how much each test shares with a change: words of its changed lines, imports of its modules and recorded
+    use of its files. Each counts by how few of these tests share it, and not at all when more than a tenth do: a web
+    module that every page preloads, or a hub like models.py, says nothing about one test. A long test must share more."""
+    edited = edited | {Path(source).stem for source in sources}
+    shared = {test: {("word", word) for word in repository.words(test) & edited}
+              | {("import", source) for source in repository.imports[test].intersection(sources)} for test in tests}
+    for source, callers in users.items():
+        for test in shared.keys() & callers:
+            shared[test].add(("use", source))
+    holders = Counter(feature for features in shared.values() for feature in features)
+    weight = {feature: math.log(len(shared) / count) ** 2 if count <= len(shared) / 10 else 0
+              for feature, count in holders.items()}
+    # The 20 seconds stand for a test's share of starting its shard, so that very short tests do not always win.
+    return {test: sum(map(weight.get, features)) / math.sqrt(cost(test) + 20) for test, features in shared.items()}
+
+
+def select(changed, repository, history, budget, edited="", python_budget=None, browser_floor=BROWSER_FLOOR):
+    """Map each test file a pull request runs to "full" or "unit". edited is the text of its changed code lines.
+
+    python_budget is what a change without web code gets: the extra workers of a web change are for browser tests."""
+    python_budget = budget if python_budget is None else min(python_budget, budget)
     chosen = {}
     invariants = {path: guards for path in repository.tests
                   if (guards := invariant_guards(repository.text[path])) is not None}
     if not invariants:
         raise SystemExit("No invariant tests found; refusing to plan a pull request without them")
     for path, guards in invariants.items():
-        touched = not guards or path in changed or any(name.startswith(guards) for name in changed)
-        chosen[path] = "full" if touched else "unit"
+        if not guards or path in changed or any(name.startswith(guards) for name in changed):
+            chosen[path] = "full"
+        elif not is_browser(path):  # A browser file has no unit layer, and an empty shard would start a browser.
+            chosen[path] = "unit"
     chosen.update((path, "full") for path in changed if path in repository.tests)
 
     records = history["files"]
-    default = percentile_75([record["seconds"] for path, record in records.items() if not is_browser(path)])
-    cost = lambda path: records.get(path, {}).get("seconds", default)
+    defaults = {browser: percentile_75([record["seconds"] for path, record in records.items()
+                                        if is_browser(path) == browser]) for browser in (False, True)}
+    cost = lambda path: records.get(path, {}).get("seconds", defaults[is_browser(path)])
     spent = sum(records.get(path, {}).get("unit", 0) if depth == "unit" else cost(path) for path, depth in chosen.items())
 
     sources = [path for path in changed if path not in repository.tests and path != CONFTEST]
-    users = {source: [test for test in history["sources"].get(source, ()) if test in repository.text] for source in sources}
-    breadth = defaultdict(int)  # A test that uses few files says more about each of them.
-    for tests in history["sources"].values():
-        for test in tests:
-            breadth[test] += 1
+    users = {source: set(history["sources"].get(source, ())) for source in sources}
+    edited = words(edited)
     distances = repository.distances([path for path in sources if path.endswith(".py")])
+    python_tests = [test for test in repository.tests if not is_browser(test)]
+    scores = relevance(python_tests, sources, edited, repository, users, cost)
     rank = {}
-    for test in repository.tests:
-        if is_browser(test):
-            continue
-        text, name = repository.text[test], Path(test).stem
-        named = any(name == f"test_{Path(source).stem}" for source in sources)
+    for test in python_tests:
+        text = repository.text[test]
+        named = any(Path(test).stem == f"test_{Path(source).stem}" for source in sources)
         mentioned = any(source in text or source.endswith(".py") and repository.module(source) in text for source in sources)
         used = any(test in tests for tests in users.values())
-        distance = distances.get(test, 0)
-        if named or mentioned or distance == 1:
-            rank[test] = (0, not named, not used, 0, cost(test), test)
-        elif used:
-            rank[test] = (1, 0, 0, breadth[test], cost(test), test)
-        elif distance:
-            # A test reached only through other modules is likelier to matter when it talks about the changed one.
-            topic = any(Path(source).stem.rstrip("s") in text for source in sources)
-            rank[test] = (2, not topic, distance, 0, cost(test), test)
-    # The browser starts for web changes only, and only for tests that few other changes would also select.
-    browser_tests = sum(map(is_browser, repository.tests))
-    for source, tests in users.items():
-        callers = [test for test in tests if is_browser(test)]
-        if source.startswith("apps/web/") and len(callers) <= browser_tests / 10:
-            rank.update((test, (1, 0, 0, breadth[test], cost(test), test)) for test in callers)
-    # Required tests alone can fill the workers. The changed code's own tests run even then, and so do its closest ones
-    # up to their share.
-    direct_budget = max(budget, spent + DIRECT_SHARE * budget)
-    for test in sorted(rank, key=rank.get):
-        tier, unnamed, *_ = rank[test]
-        own = tier == 0 and not unnamed
-        if chosen.get(test) != "full" and (own or spent + cost(test) <= (budget if tier else direct_budget)):
+        if named or mentioned or used or test in distances:
+            rank[test] = (not named, -scores[test], distances.get(test, math.inf), cost(test), test)
+    browser_tests = [test for test in repository.tests if is_browser(test)]
+    browser_scores = relevance(browser_tests, sources, edited, repository, users, cost)
+
+    # Web changes share what the required tests leave in proportion to the related test time on each side. Python keeps
+    # its guaranteed share as far as it has related tests, but gets no more than the same change without web code would.
+    # Other product changes run only the closest browser tests.
+    python_room, room = python_budget - spent, 0
+    if any(source.startswith(PRODUCT) for source in sources):
+        room = budget * browser_floor
+    if changes_web(sources):
+        related = [sum(cost(test) for test in tests if found[test] > 0 and chosen.get(test) != "full")
+                   for tests, found in ((rank, scores), (browser_tests, browser_scores))]
+        left = max(budget - spent, 0)
+        python = max(left * related[0] / (sum(related) or 1), budget * DIRECT_SHARE)
+        python = max(min(python, python_room), python_budget * DIRECT_SHARE)
+        room = max(room, left - min(related[0], python))
+    # Browser tests come first, within their share: Python tests closer to a large change would leave them no room.
+    for test in sorted(browser_tests, key=lambda test: (-browser_scores[test], cost(test), test)):
+        if browser_scores[test] > 0 and test not in chosen and room and cost(test) <= room:
             chosen[test] = "full"
+            room -= cost(test)
             spent += cost(test)
+
+    room = max(min(budget - spent, python_room), python_budget * DIRECT_SHARE)
+    for test in sorted(rank, key=rank.get):
+        unnamed, *_ = rank[test]  # The changed code's own tests run even when nothing is left for the others.
+        if chosen.get(test) != "full" and (not unnamed or cost(test) <= room):
+            chosen[test] = "full"
+            room -= cost(test)
 
     if not history["sources"]:
         for prefix, names in COLD_AREAS.items():
@@ -311,6 +360,26 @@ def worker_limit():
     return workers
 
 
+def setting(name, default, kind, low, high):
+    """An optional repository variable. A value that makes no sense must not fail or distort a pull request's plan."""
+    text = (os.environ.get(name) or "").strip()
+    try:
+        value = kind(text) if text else default
+        if low <= value <= high:
+            return value
+    except ValueError:
+        pass
+    print(f"::warning::{name} must be a number from {low} to {high}; using {default}")
+    return default
+
+
+def changed_lines(base):
+    """The text of the code lines that changed since base, outside the tests."""
+    lines = git("diff", "--unified=0", "--no-renames", "--no-color", "--no-ext-diff", base, "HEAD", "--",
+                *(f"*{suffix}" for suffix in CODE_FILES), ":(exclude)tests").splitlines()
+    return "\n".join(line[1:] for line in lines if line.startswith(("+", "-")) and not line.startswith(("+++ ", "--- ")))
+
+
 def main():
     parser = argparse.ArgumentParser(description="Select tests and write the CI shard plan.")
     parser.add_argument("--history", type=Path, default=ROOT / "ci-history/history.json")
@@ -322,26 +391,33 @@ def main():
         for branch in dict.fromkeys(filter(None, options.prepare_base)):
             print(f"origin/{branch} merge base: {prepare_base(branch)}")
         return
-    workers = worker_limit()
+    fixed = worker_limit()
     target = float(os.environ.get("CI_TARGET_SHARD_SECONDS") or 60)
     cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 4
-    if workers < 1 or target <= 0:
+    if fixed < 1 or target <= 0:
         raise SystemExit("CI_MAX_WORKERS and CI_TARGET_SHARD_SECONDS must be positive")
     # The target covers the whole pytest step, so shards are packed with what is left of it after start-up. The choice
     # of tests keeps the whole target: start-up must not cost a pull request any coverage.
     packed = max(target - STARTUP_SECONDS, target / 4)
     changed = options.changed
+    # Without a comparison, every line of the given files counts as changed.
+    edited = "\n".join((ROOT / path).read_text(encoding="utf-8") for path in changed or ()
+                       if path.endswith(CODE_FILES) and not path.startswith("tests/") and (ROOT / path).is_file())
     if changed is None and os.environ.get("EVENT_NAME") == "pull_request":
         base = prepare_base(os.environ["BASE_REF"])
         changed = list(filter(None, git("-c", "core.quotepath=false", "diff", "--name-only",
                                         "--no-renames", "-z", base, "HEAD").split("\0")))
+        edited = changed_lines(base)
     history = ci_test_history.load(ci_test_history.SEED, options.history)
+    workers = setting("CI_PR_WEB_MAX_WORKERS", WEB_WORKERS, int, 1, MATRIX_LIMIT) if changes_web(changed or ()) else fixed
     if changed is None:
         repository = Repository()
         selection = dict.fromkeys(repository.tests, "full")
     else:
         repository = Repository(removed=[path for path in changed if path.endswith(".py")])
-        selection = select(changed, repository, history, budget=workers * target * cores)
+        selection = select(changed, repository, history, budget=workers * target * cores, edited=edited,
+                           python_budget=fixed * target * cores,
+                           browser_floor=setting("CI_PR_BROWSER_FLOOR", BROWSER_FLOOR, float, 0, 0.5))
     plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores)
     if changed is not None:
         plan["changed"] = changed

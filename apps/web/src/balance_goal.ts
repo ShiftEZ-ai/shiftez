@@ -162,7 +162,7 @@ export function goalSentence(rule:Record<string,any>,name:(kind:string,id:string
 /** The sentence builder. `strength` is the form's own strength select, kept in step both ways. `perPerson` makes the
  *  rule-template per-person table (forms.ts perPersonEditor) for own targets. */
 export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];services:Choice[];partners:ConditionField[];within?:ConditionField[]},strength:HTMLSelectElement,
-  perPerson:(rows:PersonAmount[])=>{wrap:HTMLElement;read:()=>PersonAmount[]},
+  perPerson:(rows:PersonAmount[])=>{wrap:HTMLElement;read:()=>PersonAmount[]},onChange?:()=>void,
   ranked?:{fields:ConditionField[];weekStart:number;today:string}){
   const g:Record<string,any>={metric:'duties',period:'month',aim:'equal_share',share_by:'available_days',pairing:'present',weekend_start:4,weekend_days:2,distribution:'people',alternation_unit:'session',...given};
   // Ranked fair turns are offered only where this version may save them (`ranked` given), for their two counting units.
@@ -178,6 +178,7 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   const distribution=select('Share out',[{value:'people',label:'Across people'},{value:'share',label:'Share of duties'}],g.distribution==='share'?'share':'people');
   const within=conditionBuilder(choices.within||choices.partners,g.within||null,{context:'rule'});
   const targetShare=field('Target share (%)','number',g.target_share!=null?Math.round(Number(g.target_share)*10000)/100:50,{min:0,max:100,step:'any',required:true});
+  const shareBound=select('Share bound',[{value:'target',label:'Target share'},{value:'maximum',label:'Maximum share (cap)'}],g.share_bound==='maximum'?'maximum':'target');
   const amount=field('Amount','number',g.amount??'',{min:0,max:100000,step:'any'});
   const own=perPerson(Object.entries(g.person_amounts||{}).map(([person_id,amount])=>({person_id,amount:Number(amount)})));
   const share=select('Share by',SHARES,g.share_by);
@@ -196,7 +197,7 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   const word=(text:string)=>el('span',{class:'goal-word'},text);
   const partnerRow=el('div',{class:'goal-line span-2'},word('with partners'),el('div',{class:'audience-conditions'},partners.root),pairing.wrap);
   const weekendRow=el('div',{class:'goal-line'},weekendStart.wrap,weekendDays.wrap);
-  const withinRow=el('div',{class:'goal-line span-2'},word('duties in the share'),el('div',{class:'audience-conditions'},within.root),targetShare.wrap);
+  const withinRow=el('div',{class:'goal-line span-2'},word('duties in the share'),el('div',{class:'audience-conditions'},within.root),targetShare.wrap,shareBound.wrap);
   const leadRow=el('div',{class:'goal-line'},alternationUnit.wrap,sequenceStart.wrap);
   const toleranceRow=el('div',{class:'goal-line'},tolerancePercent.wrap,toleranceUnits.wrap);
   const tiers=ranked&&orderedTrees('Tier eligibility, in order',ranked.fields,(g.tiers||[]) as Conditions[],'tier'),turns=ranked&&turnSettings(g,{readOnly:false,weekStart:ranked.weekStart,today:ranked.today});
@@ -228,6 +229,7 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
     distribution.wrap.hidden=!canShare;distribution.input.disabled=!canShare;if(!canShare)distribution.input.value='people';
     const isShare=canShare&&distribution.input.value==='share';
     withinRow.hidden=!isShare;targetShare.input.disabled=!isShare;targetShare.input.required=isShare;
+    shareBound.input.disabled=!isShare;if(!isShare)shareBound.input.value='target';
     share.wrap.hidden=!amount.wrap.hidden||isShare;
     const isLead=aim.input.value==='least_used_lead';
     leadRow.hidden=!isLead;alternationUnit.input.disabled=sequenceStart.input.disabled=!isLead;
@@ -238,8 +240,9 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
     pairing.input.disabled=isRanked;if(isRanked&&pair)pairing.input.value='supervised';
     const overtime=OVERTIME.includes(metric.input.value),offered=share.input.querySelector<HTMLOptionElement>('option[value="offered"]')!;
     offered.hidden=offered.disabled=!overtime;if(!overtime&&share.input.value==='offered')share.input.value='available_days';
+    onChange?.();
   };
-  for(const input of [metric.input,period.input,aim.input,distribution.input])input.addEventListener('change',sync);
+  for(const input of [metric.input,period.input,aim.input,distribution.input,shareBound.input])input.addEventListener('change',sync);
   metric.input.addEventListener('change',()=>{if(OVERTIME.includes(metric.input.value))share.input.value='offered';});
   sync();
   // A goal counts duty types or clinics, not both: choosing one closes the other.
@@ -266,7 +269,8 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
       period:p,...(p==='rolling'?{period_days:Number(days.input.value)}:{}),...(p==='custom'?{starts_on:dateValue(from.input),ends_on:dateValue(until.input)}:{}),
       aim:a,...(['target','min_per_pair'].includes(a)?{amount:Number(amount.input.value),person_amounts:Object.fromEntries(own.read().map(r=>[r.person_id,r.amount]))}:{}),
       share_by:share.input.value,
-      ...(isShare?{distribution:'share',within:within.read(),target_share:Math.round(Number(targetShare.input.value)*100)/10000}:{}),
+      ...(isShare?{distribution:'share',within:within.read(),target_share:Math.round(Number(targetShare.input.value)*100)/10000,
+        ...(shareBound.input.value==='maximum'?{share_bound:'maximum'}:{})}:{}),
       ...(excludeFixed.input.checked?{exclude_fixed_schedule:true}:{}),
       ...(isLead&&alternationUnit.input.value!=='session'?{alternation_unit:alternationUnit.input.value}:{}),
       ...(seqStart?{sequence_starts_on:seqStart}:{}),

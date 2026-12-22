@@ -117,6 +117,19 @@ class Organisation(Record, Base):
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 
+class OrganisationFeatureFlag(Record, Base):
+    """One optional feature switched on or off for one organisation; no row means off (services/feature_flags.py)."""
+    __tablename__ = "organisation_feature_flags"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"))
+    flag_key: Mapped[str] = mapped_column(String(64))
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    note: Mapped[str | None] = mapped_column(String(200))
+    updated_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
+    __table_args__ = (UniqueConstraint("organisation_id", "flag_key",
+                                       name="uq_organisation_feature_flags_organisation_id_flag_key"),)
+
+
 class Department(Record, Base):
     __tablename__ = "departments"
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
@@ -1185,6 +1198,44 @@ class WorkspaceBaseline(Record, DepartmentRecord, Base):
                       CheckConstraint("schema_version >= 1"),
                       CheckConstraint("scope_mode IN ('department','custom')"),
                       Index("ix_workspace_baselines_workspace_created", "workspace_id", "created_at"))
+
+
+class WorkspaceBaselineManifest(Record, DepartmentRecord, Base):
+    """Immutable row-level evidence index for one workspace baseline."""
+    __tablename__ = "workspace_baseline_manifests"
+    baseline_id: Mapped[str] = mapped_column(ForeignKey("workspace_baselines.id"), unique=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    schema_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    dependency_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    source_counts: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
+    manifest_hash: Mapped[str] = mapped_column(String(64))
+    completeness: Mapped[str] = mapped_column(String(24), default="complete", server_default="complete")
+    __table_args__ = (
+        CheckConstraint("schema_version >= 1"),
+        CheckConstraint("dependency_count >= 0"),
+        CheckConstraint("completeness IN ('complete','legacy_aggregate','unavailable')"),
+        Index("ix_workspace_baseline_manifests_department_created", "department_id", "created_at"),
+    )
+
+
+class WorkspaceBaselineDependency(Record, DepartmentRecord, Base):
+    """One immutable source row contributing to a workspace baseline manifest."""
+    __tablename__ = "workspace_baseline_dependencies"
+    manifest_id: Mapped[str] = mapped_column(ForeignKey("workspace_baseline_manifests.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(24))
+    entity_kind: Mapped[str] = mapped_column(String(48))
+    entity_id: Mapped[str] = mapped_column(String(36))
+    entity_revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    row_hash: Mapped[str] = mapped_column(String(64))
+    mode: Mapped[str] = mapped_column(String(24))
+    field_scope: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    history_id: Mapped[str | None] = mapped_column(ForeignKey("definition_history.id"))
+    __table_args__ = (
+        CheckConstraint("entity_revision >= 1"),
+        CheckConstraint("mode IN ('captured','captured_safety','live','safety_overlay','derived')"),
+        UniqueConstraint("manifest_id", "source", "entity_kind", "entity_id", name="uq_workspace_baseline_dependency_row"),
+        Index("ix_workspace_baseline_dependencies_manifest_source", "manifest_id", "source", "entity_kind"),
+    )
 
 
 class WorkspaceConfigKeep(Record, DepartmentRecord, Base):

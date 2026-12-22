@@ -562,7 +562,7 @@ def test_reused_diagnostic_preparation_cpu_budget(h):
     original = str(prepared['model'].proto)
     started = time.process_time()
     restored = solver_resume.restore(state, key)
-    cp_sat._diagnostic_mode(restored, True)
+    cp_sat.set_diagnostic_mode(restored, True)
     elapsed = time.process_time() - started
     assert restored['result']['diagnostic_proposal']
     assert len(restored['model'].proto.variables) == len(prepared['model'].proto.variables)

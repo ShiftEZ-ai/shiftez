@@ -2274,7 +2274,11 @@ def _expand(policy, outrank=True, stored_goal=True):
                     continue
                 if key == 'max' and level == 'mandatory' and line['id'] in live_zero_lines:
                     continue
-                if slot['advisory'] and level == 'mandatory':
+                bg = settings.get('balance_goal') or {}
+                mandatory_share_cap = (slot['kind'] == 'balance_goal'
+                                       and bg.get('distribution') == 'share'
+                                       and bg.get('share_bound') == 'maximum')
+                if slot['advisory'] and level == 'mandatory' and not mandatory_share_cap:
                     raise ValueError(f"{entry['name']}: a {key.replace('_', ' ')} here is a preference, not mandatory")
                 winners = tuple((w, None) for w in beaten.get((n, key), ()))
                 if key == 'max' and level == 'mandatory' and number.get('value') == 0:

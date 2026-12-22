@@ -348,7 +348,7 @@ def test_planner_rechecks_for_a_dialog_at_the_background_swap(client_modules):
     assert 'redraw(true)' in check_due_call, check_due_call
     assert 'redraw(true)' in check_seen_call, check_seen_call
     got = node(r"""
-const serial=4, renderSerial=4, keep=true, frameShown=null, view='schedule', routeParts=[];
+const serial=4, renderSerial=4, keep=true, frameShown=null, homeNow=null, view='schedule', routeParts=[];
 const main={setAttribute(){}}, restoreFrame=()=>{}, buildingPage=()=>{}, waitToolbar=()=>{}, waitDrafts=()=>{};
 function swap({quiet, open=false, active=null, saved=false, dirty=false}){
   const ownSaveCount=saved?1:0, savesAtStart=0;
@@ -697,7 +697,7 @@ def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_m
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshChanges=[],
+let me={}, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshSteady='', refreshChanges=[],
   accessRead, inPlace=true, refreshSkipped, refreshFailed, redrawOwed=false, foregroundRender=false;
 const savedKinds=new Set(['workspace.publish']), routeParts=[], draws=[];
 const pageStep=()=>page, sessionKey=()=>1, view='insights', manualAccessRead=()=>{};
@@ -775,7 +775,7 @@ def test_a_failed_refresh_toasts_only_when_the_page_shows_nothing_of_its_own(cli
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, refreshForeground=null, refreshScopes, refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
+let me={}, drops=0, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
   refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, banner=null;
 const savedKinds=new Set(), routeParts=[], toasts=[];
 const pageStep=()=>'people/', sessionKey=()=>1, view='people';
@@ -1873,7 +1873,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
   const main=new FakeEl('main');
   const body=new FakeEl('div');
   const shownBefore=hasShown?[form]:[];
-  const keptBanner=null,keptFailed=null,keep=false,view='configuration',routeParts=['department'],serial=1;
+  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,view='configuration',routeParts=['department'],serial=1;
   const savedTitle=el('div',{class:'page-title'},'Configuration');
   const savedAction=el('button',{},'Save');
   const savedStatus=el('span',{},'Department');

@@ -225,7 +225,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     groups = {}
     for i, finding in enumerate(findings):
         level = 'must' if finding['severity'] == 'error' or safety[i] else 'could'
-        if finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'}:
+        if finding['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and level != 'must':
             identity = ('fairness', 'could')
         elif finding['severity'] == 'warning' and finding['code'] in NOT_BREACHES:
             continue
@@ -583,6 +583,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         cause_sentence = contract_cause_sentence(codes, family, fallback_sentence)
         if codes in ({'LEAD_COUNT_CONFLICT'}, {'HANDOVER_AMBIGUOUS'}):
             cause_sentence = evidence[0]['message']
+        elif codes == {'BALANCE_GOAL'} and level == 'must':
+            cause_sentence = (evidence[0]['message'] if len(evidence) == 1
+                              else f'{people_subject} exceed{"s" if len(pids) == 1 else ""} a mandatory share cap.')
         if late_rules:
             quoted_rules = ', '.join(f'“{rule}”' for rule in sorted(late_rules))
             fact_sentence = f'The draft assignment edit conflicts with {quoted_rules}. Fix the conflict or undo the edit.'
@@ -644,7 +647,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             cause = by_id[next(iter(candidates))]
             cause['score_gain'] = round((cause['score_gain'] or 0) + contribution['points'], 1)
             cause['score_gain_estimated'] = True
-    fairness = {issue_key(f) for f in findings if f['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'}}
+    fairness = {issue_key(f) for i, f in enumerate(findings)
+                if f['code'] in {'BALANCE_GOAL', 'BALANCE_PAIR'} and f['severity'] != 'error' and not safety[i]}
     since = (check.get('fix_list_state') or {}).get('since')
     ids = {c['id'] for c in causes}
     prerequisite = submission_prerequisite(len(context['focus_ids']) if 'focus_ids' in context else None)

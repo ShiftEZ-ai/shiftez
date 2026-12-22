@@ -1,6 +1,7 @@
 """Ranked fair turns beside the rules #4022 added: share caps, closed sessions that count as work, quotas that leave out
 fixed staff, and the weekly supervision spread (issue 3851). A ranked rule changes only who fills a place."""
 from copy import deepcopy
+from datetime import date, timedelta
 
 import pytest
 from pydantic import ValidationError
@@ -8,11 +9,13 @@ from pydantic import ValidationError
 from packages.contracts.schemas import BalanceGoal, PolicyDefinition
 from packages.domain.cp_sat import generate
 from packages.domain.validation import evaluate
+from packages.domain.weekly_rounds import verified_rounds
 from tests.golden_checks import feasible, place
 from tests.ranked_turn_cases import links_of, quotas_read, solved
 from tests.test_ranked_turns_generated import group_rule, one_duty, seat
-from tests.test_ranked_turns_solver import (assert_apply_parity, links, named, ranked_rule, supervising,  # noqa: F401
-                                            supervision, three_duties)
+from tests.scheduler_departments import apply
+from tests.test_ranked_turns_solver import (assert_apply_parity, away, links, named, ranked_rows, ranked_rule,  # noqa: F401
+                                            supervising, supervision, three_duties)
 from tests.test_ranked_turns_only_who import SPREAD
 from tests.test_ranked_turns_volume import policy
 
@@ -153,3 +156,40 @@ def test_a_group_order_replaces_a_supervisor_inside_the_share_cap(supervision): 
     draft = feasible(data, result)
     assert set(links_of(draft['shifts'][0])) - {a, b} == {y}
     assert_apply_parity(result, draft)
+
+
+@pytest.mark.parametrize('breach', ['leave', 'share cap'])
+@pytest.mark.parametrize('first', ['fixed person', 'others'])
+def test_a_breach_in_fixed_work_is_reported_and_the_order_still_decides_the_rest(supervision, breach, first):  # noqa: F811
+    """A is fixed on the first duty while on leave, or beyond a share cap. Nobody can change that, so it stays a named
+    breach; the other two duties still follow the order, and the rule check answers as it does without the order."""
+    data, x, (a, b, c) = three_duties(supervision, 3)
+    duty = data['shifts'][0]
+    place(data, duty['id'], [supervising(x), {**seat(a, x), 'fixed': True}])
+    day, others = date.fromisoformat(duty['start'][:10]), []
+    if breach == 'leave':
+        away(data, a, day.isoformat(), (day + timedelta(days=1)).isoformat())
+    else:
+        others = [share_cap(data, [a], day.isoformat(), .25)]
+    code = {'leave': 'UNAVAILABLE', 'share cap': 'BALANCE_GOAL'}[breach]
+    order = ranked_rule(data, x, [[a], [b, c]] if first == 'fixed person' else [[b], [a, c]])
+    checks = []
+    for policies in (others, [*others, order]):
+        check = generate({**data, 'policies': policies}, 10, feasibility_only=True)
+        checks.append((check['status'], check['solver_status'], [row['code'] for row in check['fixed_breaches']]))
+    assert checks[0] == checks[1]
+    assert checks[0][:2] == ('candidate_feasible', 'FEASIBLE') and code in checks[0][2]
+
+    data['policies'] = [*others, order]
+    original = deepcopy(data)
+    result = generate(data, 10, deterministic=True)
+    assert data == original
+    assert result['status'] == 'candidate_with_gaps' and [row['code'] for row in result['issues']] == [code]
+    draft = apply(data, result)
+    assert errors(evaluate(draft)) == errors(result['validation']) == [code]
+    assert sorted(links(draft, x)) == sorted([a, *([a, a] if first == 'fixed person' else [b, b])])
+    generated, check = result['validation']['ranked_turns'], evaluate(draft)
+    applied = check['ranked_turns']
+    assert (generated['decision'], generated['reason']) == (applied['decision'], applied['reason']) == ('proven', 'OPTIMAL')
+    assert ranked_rows(generated) == ranked_rows(applied)
+    assert not verified_rounds(draft, check)  # a proven order never clears a rota with another mandatory breach

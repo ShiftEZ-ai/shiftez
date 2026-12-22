@@ -539,6 +539,29 @@ def clear_generation_recovery_marker(result):
     return {key: value for key, value in result.items() if key != GENERATION_RECOVERY_MARKER}
 
 
+def _public_precheck_issues(issues, *, focus=None):
+    """Strip precheck sample dicts to minimal reference IDs on read (including stored legacy rows)."""
+    if not isinstance(issues, list):
+        return issues
+    from packages.contracts.schemas import AutoschedulePrecheckReference
+    allowed = frozenset(AutoschedulePrecheckReference.model_fields)
+    cleaned = []
+    for issue in issues:
+        if not isinstance(issue, dict):
+            cleaned.append(issue)
+            continue
+        samples = issue.get('samples', [])
+        if isinstance(samples, list):
+            samples = [
+                {k: sample[k] for k in allowed if k in sample}
+                for sample in samples
+                if isinstance(sample, dict)
+                and (focus is None or not sample.get('shift_id') or sample['shift_id'] in focus)
+            ]
+        cleaned.append({**issue, 'samples': samples})
+    return cleaned
+
+
 def _public_quota_proof(item):
     # The retained proof needs the source identity for comparison. Diagnostic
     # readers get the bound and dates. Approval uses its own checked bindings.
@@ -612,9 +635,45 @@ def job_result_summary(result):
                                 for item in result['diagnostics']]
     if 'new_or_worse_findings' in result:
         value['new_or_worse_findings'] = [_public_quota_proof(item) for item in result['new_or_worse_findings']]
+    if 'precheck_issues' in value:
+        value['precheck_issues'] = _public_precheck_issues(value['precheck_issues'])
     if 'checks' in result:
         value['checks'] = {phase: job_result_summary(check) for phase, check in result['checks'].items()}
     return value
+
+
+def scoped_generation_manifest(result, manifest_summary):
+    """Keep generation provenance private while exposing only caller-visible totals.
+
+    The worker and the immutable job snapshot retain the whole manifest. Public job
+    responses must not copy department-wide totals into a planner's response when
+    the caller can see only part of the baseline evidence.
+    """
+    if not isinstance(result, dict) or not isinstance(result.get('generation_manifest'), dict):
+        return result
+    manifest = deepcopy(result['generation_manifest'])
+    baseline = manifest.get('baseline')
+    generation = manifest.get('generation')
+    if isinstance(baseline, dict):
+        if manifest_summary is None:
+            baseline.pop('manifest', None)
+        else:
+            baseline['manifest'] = deepcopy(manifest_summary)
+    if isinstance(generation, dict):
+        if manifest_summary is None:
+            for key in ('baseline_manifest_hash', 'baseline_dependency_count', 'baseline_dependency_counts'):
+                generation.pop(key, None)
+        else:
+            generation.update(
+                baseline_manifest_hash=manifest_summary.get('manifest_hash'),
+                baseline_dependency_count=manifest_summary.get('dependency_count'),
+                baseline_dependency_counts={
+                    'captured': manifest_summary.get('captured_count', 0),
+                    'live': manifest_summary.get('live_count', 0),
+                    'safety_overlay': manifest_summary.get('safety_overlay_count', 0),
+                    'derived': manifest_summary.get('derived_count', 0),
+                })
+    return {**result, 'generation_manifest': manifest}
 
 
 def job_error_detail(result):
@@ -1210,8 +1269,7 @@ def job_progress_record(progress, *, include_events=False, focus_ids=()):
     focus = set(focus_ids) if job_ids(focus_ids) else set()
     value = dict(progress)
     if 'precheck_issues' in value:
-        value['precheck_issues'] = [{**issue, 'samples': [sample for sample in issue.get('samples', [])
-            if not sample.get('shift_id') or sample['shift_id'] in focus]} for issue in value['precheck_issues']]
+        value['precheck_issues'] = _public_precheck_issues(value['precheck_issues'], focus=focus)
     if 'events' in value:
         value['events'] = [{**event, **{key: [pair for pair in event.get(key, []) if pair['shift_id'] in focus]
                                       for key in ('adds', 'removes')}} for event in value['events']]
@@ -1223,7 +1281,8 @@ def job_progress_record(progress, *, include_events=False, focus_ids=()):
 
 def job_record(row, *, expired=False, include_result=True, include_events=False, include_progress_solution=True,
                input_snapshot=None, result_metadata=..., result_summary=...,
-               input_fingerprint=..., include_error_detail=False):
+               input_fingerprint=..., include_error_detail=False,
+               generation_manifest_summary=None):
     snapshot = row.input_snapshot if input_snapshot is None else input_snapshot
     if isinstance(snapshot, Mapping) and unfrozen_generation_request(snapshot):
         input_fingerprint = None
@@ -1251,6 +1310,7 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
     if row.kind == 'generation':
         from .services.generation_resume import generation_search_receipt
         result = public_generation_result(result)
+        result = scoped_generation_manifest(result, generation_manifest_summary)
         control = row.search_control if isinstance(row.search_control, Mapping) else {}
         current, continuation = generation_search_receipt(snapshot, result, control.get('spent_seconds'))
         if continuation is not None:
@@ -1262,6 +1322,8 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
         value['result'] = job_result_summary(result)
     else:
         result = value['result'] = job_result_metadata(result)
+        result = scoped_generation_manifest(result, generation_manifest_summary)
+        value['result'] = result
         manifest = (result or {}).get('generation_manifest')
         if isinstance(manifest, dict) and row.kind == 'generation':
             owner = manifest.get('job')

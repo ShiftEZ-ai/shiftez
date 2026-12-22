@@ -130,6 +130,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "date_sets.read_all": ("admin", "coordinator"),
     "access.system_roles": ("operator",),
     "access.installation_admin": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
+    # Session roles carry an installation grant from any organisation; the service also admits one from this organisation.
+    "feature_flags.read": ("admin",),
     "department.create": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "feedback.read_all": ("operator", "auditor"),
@@ -997,6 +999,10 @@ class PersonFairnessGoal(Schema):
     period: str
     strength: str
     distribution: Literal['people', 'share', 'period_spread', 'pair_limit'] = 'people'
+    share_bound: Literal['target', 'maximum'] = Field(
+        default='target', exclude_if=lambda value: value == 'target')
+    severity: Literal['advisory', 'mandatory'] = Field(
+        default='advisory', exclude_if=lambda value: value == 'advisory')
     distribution_period: Literal['week', 'rota'] = 'week'
     weight: float = 1
     balance_between_people: bool = True
@@ -4516,6 +4522,45 @@ SAFETY_MANDATORY_REASON = 'Safety rules are always mandatory'
 # Override protection extends the mandatory set to spread-evenly, which may stay advisory.
 NEVER_OVERRIDDEN = ALWAYS_MANDATORY_KINDS | {'spread_evenly'}
 
+# Feature flags switch optional features per organisation. One spelling per flag: lower-case words joined by '_'.
+FEATURE_FLAG_LIMITS = {'key': 64, 'note': 200}
+FEATURE_FLAG_KEY_PATTERN = r'^[a-z][a-z0-9]*(_[a-z0-9]+)*$'
+FEATURE_FLAG_RESERVED_WORDS = frozenset({'safety', 'mandatory'})
+
+
+def check_feature_flag_key(value: str) -> str:
+    """Accept a canonical flag key; no flag may name a safety rule, alone or inside a longer key."""
+    if (not isinstance(value, str) or len(value) > FEATURE_FLAG_LIMITS['key']
+            or not re.fullmatch(FEATURE_FLAG_KEY_PATTERN.removesuffix('$'), value)):
+        raise ValueError('Use lower-case words joined by single underscores')
+    if any(f'_{word}_' in f'_{value}_' for word in ALWAYS_MANDATORY_KINDS | FEATURE_FLAG_RESERVED_WORDS):
+        raise ValueError(f'{SAFETY_MANDATORY_REASON}; a feature flag cannot name one')
+    return value
+
+
+FeatureFlagKey = Annotated[str, StringConstraints(max_length=FEATURE_FLAG_LIMITS['key'], pattern=FEATURE_FLAG_KEY_PATTERN),
+                           AfterValidator(check_feature_flag_key)]
+
+
+class FeatureFlagUpdate(Schema):
+    enabled: bool = Field(strict=True)
+    # Why it is on or off, such as the pilot group or the fault behind a switch-off. Each save replaces it.
+    note: str | None = Field(default=None, min_length=1, max_length=FEATURE_FLAG_LIMITS['note'])
+
+
+class FeatureFlagEntry(Schema):
+    id: ID
+    flag_key: str
+    enabled: bool
+    note: str | None
+    updated_by: ID | None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+
+
+class FeatureFlagList(Schema):
+    flags: list[FeatureFlagEntry]
+
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to
 # the field name: ``hours`` is a minimum for rest and a maximum for workload.
@@ -6066,6 +6111,101 @@ class WorkspaceBaselineRefreshInput(Schema):
     expected_comparison_hash: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     decisions: dict[BaselineSourceName, Literal["use_department", "keep_draft", "accept", "keep"]] = Field(default_factory=dict)
     reason: Reason | None = None
+
+
+# Read contracts for immutable draft baselines and their row-level evidence.  The
+# aggregate baseline remains the scheduling authority.  Manifest rows are an
+# indexed explanation of which source rows were captured and may be paged by the
+# client without loading the full snapshot.
+class WorkspaceBaselineProjection(Schema):
+    id: ID
+    workspace_id: ID | None = None
+    hash: str | None = None
+    snapshot_hash: str | None = None
+    baseline_hash: str | None = None
+    schema_version: int | None = None
+    scope: str | None = None
+    requested_sources: list[str] = Field(default_factory=list)
+    included_sources: list[str] = Field(default_factory=list)
+    omitted_sources: list[str] = Field(default_factory=list)
+    dependency_closure: dict[str, Any] = Field(default_factory=dict)
+    source_revisions: dict[str, Any] = Field(default_factory=dict)
+    workspace_revision: int | None = None
+    created_at: str | None = None
+    provenance: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkspaceBaselineResponse(Schema):
+    workspace_id: ID
+    revision: int
+    baseline: WorkspaceBaselineProjection
+    snapshot_hash: str
+
+
+BaselineDependencyMode = Literal["captured", "captured_safety", "live", "safety_overlay", "derived"]
+
+
+class BaselineDependency(Schema):
+    id: ID | None = None
+    source_family: str
+    source: str | None = None
+    row_id: ID | None = None
+    row_revision: int | None = None
+    mode: BaselineDependencyMode
+    field_scope: list[str] = Field(default_factory=list)
+    definition_history_id: ID | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class WorkspaceBaselineManifest(Schema):
+    id: ID | None = None
+    baseline_id: ID
+    workspace_id: ID
+    manifest_hash: str | None = None
+    dependency_count: int = 0
+    captured_count: int = 0
+    live_count: int = 0
+    safety_overlay_count: int = 0
+    derived_count: int = 0
+    dependencies: list[BaselineDependency] = Field(default_factory=list)
+
+
+class WorkspaceBaselineDependenciesPage(Schema):
+    items: list[BaselineDependency] = Field(default_factory=list)
+    total: int
+    limit: int
+    offset: int
+    has_more: bool
+    manifest: WorkspaceBaselineManifest | None = None
+
+
+class BaselineRefreshPreview(Schema):
+    workspace_id: ID
+    revision: int | None = None
+    baseline: WorkspaceBaselineProjection | None = None
+    current_hash: str | None = None
+    baseline_hash: str | None = None
+    comparison_hash: str
+    changes: list[dict[str, Any]] = Field(default_factory=list)
+    unknown_sources: list[str] = Field(default_factory=list)
+    unknown_omitted_sources: list[str] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+    ready: bool = True
+    captured_initial: bool | None = None
+    local_adjustments: list[dict[str, Any]] = Field(default_factory=list)
+    target_overrides: list[dict[str, Any]] = Field(default_factory=list)
+    manifest: WorkspaceBaselineManifest | None = None
+
+
+class WorkspaceInputPreview(Schema):
+    workspace_id: ID
+    revision: int
+    read_only: bool
+    baseline: WorkspaceBaselineProjection
+    baseline_hash: str
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    groups: dict[str, Any] = Field(default_factory=dict)
+    comparison_hash: str
 
 
 # Per-item draft configuration (issue 195): one item is `family.key`, at most the 160-character item width.
@@ -9295,9 +9435,6 @@ class AutoschedulePrecheckReference(Schema):
     shift_id: ID | None = None
     person_id: ID | None = None
     rule_id: ID | None = None
-    start: str | None = None
-    end: str | None = None
-    message: str | None = None
 
 
 class AutoschedulePrecheckIssue(Schema):

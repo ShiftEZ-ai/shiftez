@@ -3121,7 +3121,7 @@ def create_app(settings: Settings | None = None, engine=None):
             response.headers.update(cached)
             return conditional_json(request, workspace_detail.part(db, actor, workspace, query, settings), actor, tag=tag)
 
-    @app.get('/api/workspaces/{workspace_id}/baseline')
+    @app.get('/api/workspaces/{workspace_id}/baseline', response_model=s.WorkspaceBaselineResponse)
     def get_workspace_baseline(workspace_id: str, request: Request):
         from .workspace_baselines import latest as latest_baseline, projection as baseline_projection
         with transaction(engine) as db:
@@ -3133,7 +3133,26 @@ def create_app(settings: Settings | None = None, engine=None):
             return {'workspace_id': workspace.id, 'revision': workspace.revision,
                     'baseline': baseline_projection(baseline), 'snapshot_hash': baseline.payload_hash}
 
-    @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview')
+    @app.get('/api/workspaces/{workspace_id}/baseline/dependencies',
+             response_model=s.WorkspaceBaselineDependenciesPage)
+    def get_workspace_baseline_dependencies(workspace_id: str, request: Request,
+                                            limit: int = Query(100, ge=1, le=500),
+                                            offset: int = Query(0, ge=0),
+                                            source_family: str | None = Query(None, max_length=80),
+                                            mode: str | None = Query(None, max_length=40)):
+        """Page the immutable row-level evidence for the draft's current baseline."""
+        from .baseline_manifest import dependencies_page
+        from .workspace_baselines import latest as latest_baseline
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            baseline = latest_baseline(db, workspace.id)
+            require(baseline is not None, 'BASELINE_MISSING', 'This draft has no saved baseline', 404)
+            return dependencies_page(db, actor, baseline.id, limit=limit, offset=offset,
+                                     source_family=source_family, mode=mode)
+
+    @app.get('/api/workspaces/{workspace_id}/baseline/refresh-preview', response_model=s.BaselineRefreshPreview)
     def get_workspace_baseline_refresh_preview(workspace_id: str, request: Request):
         from .workspace_baselines import refresh_preview
         with transaction(engine) as db:
@@ -3142,7 +3161,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return refresh_preview(db, actor, s.Command(kind='workspace.baseline.refresh.preview',
                                                         target_id=workspace_id, payload={}))
 
-    @app.get('/api/workspaces/{workspace_id}/inputs')
+    @app.get('/api/workspaces/{workspace_id}/inputs', response_model=s.WorkspaceInputPreview)
     def get_workspace_inputs(workspace_id: str, request: Request):
         from .services.workspace_inputs import preview as input_preview
         with transaction(engine) as db:
@@ -3574,7 +3593,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 raw_findings = check.get('findings', [])
                 if own_only or person_id:
                     from .services.schedule_view import staff_safe_findings
-                    print_findings = staff_safe_findings(db, actor, raw_findings, person_id=person_id)
+                    target_pid = person_id or actor.person_id
+                    own_shift_ids = {
+                        s['id'] for s in projection.get('shifts', ())
+                        if any(p.get('person_id') == target_pid for p in s.get('participants', ()))
+                    }
+                    print_findings = staff_safe_findings(
+                        db, actor, raw_findings, own_shift_ids=own_shift_ids, person_id=person_id)
                 else:
                     print_findings = raw_findings
                 return Response(schedule_print(projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
@@ -4333,12 +4358,18 @@ def create_app(settings: Settings | None = None, engine=None):
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                                'proof_scope', 'completion', 'continuation', 'sequence_bound'}
             from .workspace_baselines import workspace_generation_defaults
+            from .baseline_manifest import visible_manifest_summary_for_snapshot
+            manifest_summaries = {
+                row.id: visible_manifest_summary_for_snapshot(db, actor, projections[row.id]['input_snapshot'])
+                for row in rows[:limit] if row.kind == 'generation'
+            }
             return {**toolbar, **({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
                     "jobs": [{**job_record(row, expired=row.id in expired, include_result=False, include_progress_solution=False,
                                              input_snapshot={key: value for key, value in projection['input_snapshot'].items()
                                                              if key in list_input_keys},
-                                       result_metadata=projection['result'], input_fingerprint=effective),
+                                       result_metadata=projection['result'], input_fingerprint=effective,
+                                       generation_manifest_summary=manifest_summaries.get(row.id)),
                                       **({'result_stale': stale,
                                            'currency': generation_currency(row, projection, stale=stale,
                                                                             can_recheck=can_recheck,
@@ -4419,9 +4450,12 @@ def create_app(settings: Settings | None = None, engine=None):
             if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
+            from .baseline_manifest import visible_manifest_summary_for_snapshot
             value = job_record(job, expired=found[2], include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
-                               input_fingerprint=input_fingerprint, include_error_detail=True)
+                               input_fingerprint=input_fingerprint, include_error_detail=True,
+                               generation_manifest_summary=(visible_manifest_summary_for_snapshot(db, actor, snapshot)
+                                                            if job.kind == 'generation' else None))
             if job.kind == 'generation':
                 from .services.jobs import application_recheckable, superseded_flag
                 deferred = (job.status in {'queued', 'running'}
@@ -4502,8 +4536,11 @@ def create_app(settings: Settings | None = None, engine=None):
             if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
+            from .baseline_manifest import visible_manifest_summary_for_snapshot
             value = job_record(job, expired=found[2], input_snapshot=snapshot, result_summary=result, include_events=include_events,
                                input_fingerprint=effective_input_fingerprint(job, projection=retained),
+                               generation_manifest_summary=(visible_manifest_summary_for_snapshot(db, actor, snapshot)
+                                                            if job.kind == 'generation' else None),
                                include_error_detail=True)
             if job.kind == 'generation':
                 from packages.domain.solver_rules import COMPILER_VERSION
@@ -4870,6 +4907,22 @@ def create_app(settings: Settings | None = None, engine=None):
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
+
+    @app.get("/api/organisation/feature-flags", response_model=s.FeatureFlagList)
+    def organisation_feature_flags(request: Request):
+        from .services import feature_flags
+        with transaction(engine) as db:
+            return feature_flags.listing(db, actor_for(request, db))
+
+    @app.put("/api/organisation/feature-flags/{flag_key}", response_model=s.FeatureFlagEntry)
+    def change_organisation_feature_flag(flag_key: s.FeatureFlagKey, data: s.FeatureFlagUpdate, request: Request):
+        from .services import feature_flags
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: feature_flags.change(
+            db, actor_for(request, db, write=True), flag_key, data, request.state.correlation_id))
 
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),

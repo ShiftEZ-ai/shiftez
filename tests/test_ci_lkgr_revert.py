@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 import pytest
 import yaml
 
-from scripts import ci_change_scope, ci_lkgr_revert
+from scripts import ci_change_scope, ci_lkgr_revert, ci_test_history
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1229,3 +1231,250 @@ def test_guard_fails_loudly_when_it_cannot_check_for_duplicates(tmp_path: Path):
     guard.shard("tests-1", "tests/test_a.py::test_x")
     assert guard.finish("1", OPEN_PRS="") == (1, "blocked_idempotency_check_failed")
     assert guard.created == [] and set(guard.branches) == {"main"}
+
+
+# ---------------------------------------------------------------------------
+# The release call, the browser cache and the speed budgets in ci.yml and release.yml
+# ---------------------------------------------------------------------------
+
+
+def _workflow(name: str) -> dict:
+    return yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))
+
+
+def _real_seconds() -> int:
+    return int(datetime.now(timezone.utc).timestamp())  # real clock: the workflow scripts compare with the machine's
+
+
+def _run_step(job: dict, name: str, cwd: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    script = next(step["run"] for step in job["steps"] if step.get("name") == name)
+    return subprocess.run(["bash", "-e", "-c", script], cwd=cwd, env={**os.environ, **env},
+                          capture_output=True, text=True, check=False)
+
+
+def test_ci_calls_the_release_only_for_a_verified_push_to_main():
+    ci, release = _workflow("ci.yml"), _workflow("release.yml")
+    job = ci["jobs"]["release"]
+    assert job["needs"] == ["ci-gate"]
+    assert job["if"] == (
+        "github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'success'")
+    assert job["uses"] == "./.github/workflows/release.yml"
+    assert job["with"] == {"ci_run_id": "${{ github.run_id }}", "ci_head_sha": "${{ github.sha }}"}
+    assert job["secrets"] == "inherit"
+    assert not [name for name, other in ci["jobs"].items() if "release" in other.get("needs", [])]
+    assert ci["permissions"] == release["permissions"] == {"contents": "read"}
+    # Exactly what the called jobs ask for: GitHub rejects the whole of ci.yml, pull requests included, if a called job
+    # asks for more than the caller grants, and nothing should be granted that no job uses.
+    needed: dict[str, str] = {}
+    for called in release["jobs"].values():
+        for scope, level in called["permissions"].items():
+            needed[scope] = "write" if "write" in (level, needed.get(scope)) else level
+    assert job["permissions"] == needed
+    # Only jobs that never run for a pull request may write.
+    writers = {name for name, other in ci["jobs"].items() if "write" in other.get("permissions", {}).values()}
+    assert writers == {"release", "red-main-guard", "quality-report"}
+    assert "github.event_name != 'pull_request'" in ci["jobs"]["quality-report"]["if"]
+    assert ci["jobs"]["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
+
+
+def test_private_deploy_target_and_token_are_read_only_from_secrets():
+    text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    jobs = _workflow("release.yml")["jobs"]
+    private = {"PRIVATE_DEPLOY_REPO", "PRIVATE_DEPLOY_DISPATCH_TOKEN"}
+    for name in private:
+        assert not re.search(rf"vars\s*(\.\s*{name}\b|\[\s*'{name}')", text), name
+        assert text.count(f"secrets.{name}") == 1, name
+    read = {name: value for step in jobs["dispatch-deploy"]["steps"] for name, value in step["env"].items() if name in private}
+    assert read == {name: f"${{{{ secrets.{name} }}}}" for name in private}
+    # GitHub rejects the workflow when an `if:` reads secrets.
+    assert not [item for job in jobs.values() for item in (job, *job["steps"]) if "secrets." in item.get("if", "")]
+
+
+def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions():
+    assert sorted(path.name for path in (ROOT / ".github/workflows").iterdir()) == [
+        "ci.yml", "dependency-review.yml", "release.yml"]
+    for name in ("ci.yml", "dependency-review.yml", "release.yml"):
+        workflow = _workflow(name)
+        assert workflow["permissions"] == {"contents": "read"}, name
+        for job_name, job in workflow["jobs"].items():
+            if job.get("uses") == "./.github/workflows/release.yml":
+                continue
+            assert job["runs-on"] == "ubuntu-24.04", job_name
+            for step in job["steps"]:
+                assert "${{" not in step.get("run", ""), (job_name, step.get("name"))
+                if "uses" in step:
+                    assert re.fullmatch(r"(actions|docker)/[\w./-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
+
+
+@pytest.mark.parametrize(
+    "missing,hit,downloads",
+    [
+        (None, "true", False),
+        (None, "false", True),
+        (None, "", True),
+        ("chromium-1255/chrome-linux64/chrome", "true", True),
+        ("chromium-1255/INSTALLATION_COMPLETE", "true", True),
+        ("chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell", "true", True),
+        ("ffmpeg-1013/ffmpeg-linux", "true", True),
+    ],
+)
+def test_a_complete_cached_browser_is_not_downloaded_again(tmp_path: Path, missing, hit, downloads):
+    job = _workflow("ci.yml")["jobs"]["browser"]
+    cache = next(step for step in job["steps"] if step.get("id") == "chromium_cache")
+    assert "~/.cache/ms-playwright" in cache["with"]["path"]
+    install = next(step for step in job["steps"] if step.get("name") == "Install Chromium")
+    assert install["env"] == {"CHROMIUM_CACHE_HIT": "${{ steps.chromium_cache.outputs.cache-hit }}"}
+    browsers, tools, log = tmp_path / ".cache/ms-playwright", tmp_path / "bin", tmp_path / "log"
+    for name in ("chromium-1255/chrome-linux64/chrome", "chromium-1255/INSTALLATION_COMPLETE",
+                 "chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell",
+                 "chromium_headless_shell-1255/INSTALLATION_COMPLETE",
+                 "ffmpeg-1013/ffmpeg-linux", "ffmpeg-1013/INSTALLATION_COMPLETE"):
+        if name != missing:
+            (browsers / name).parent.mkdir(parents=True, exist_ok=True)
+            (browsers / name).touch(mode=0o755)
+    debs = tmp_path / ".cache/playwright-debs"
+    debs.mkdir()
+    (debs / "synthetic.deb").touch()
+    tools.mkdir()
+    for name in ("sudo", "python"):
+        (tools / name).write_text(f'#!/bin/bash\necho "{name} $*" >> "{log}"\n', encoding="utf-8")
+        (tools / name).chmod(0o755)
+    result = _run_step(job, "Install Chromium", tmp_path, HOME=str(tmp_path), CHROMIUM_CACHE_HIT=hit,
+                       PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
+    assert result.returncode == 0, result.stderr
+    ran = log.read_text(encoding="utf-8").splitlines()
+    assert ran[0].startswith("sudo dpkg -i")
+    assert ran[1:] == (["python -m playwright install chromium"] if downloads else [])
+
+
+def _gate_report(tmp_path: Path, jobs: list[dict] | None, event: str, attempt: str = "1") -> str:
+    """Run the gate's report against the job times GitHub would return."""
+    tools, summary = tmp_path / "bin", tmp_path / "summary.md"
+    tools.mkdir()
+    (tmp_path / "answer").write_text("\n".join(map(json.dumps, jobs or [])), encoding="utf-8")
+    (tools / "gh").write_text(f'#!/bin/sh\n{"exit 1" if jobs is None else f"cat {tmp_path}/answer"}\n', encoding="utf-8")
+    (tools / "gh").chmod(0o755)
+    result = _run_step(_workflow("ci.yml")["jobs"]["ci-gate"], "Report speed and skew budgets", tmp_path,
+                       PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", RUNNER_TEMP=str(tmp_path), EVENT_NAME=event,
+                       GITHUB_STEP_SUMMARY=str(summary), GITHUB_REPOSITORY="synthetic/repo", GITHUB_RUN_ID="7",
+                       GITHUB_RUN_ATTEMPT=attempt)
+    assert result.returncode == 0, result.stderr
+    return summary.read_text(encoding="utf-8")
+
+
+def _job_times(started_ago: int, **seconds: int) -> list[dict]:
+    begin = _real_seconds() - started_ago
+    stamp = lambda offset: datetime.fromtimestamp(begin + offset, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    done = [{"name": name.replace("_", " "), "created_at": stamp(0), "started_at": stamp(0), "completed_at": stamp(length),
+             "conclusion": "success"} for name, length in seconds.items()]
+    waiting = {"name": "ci-gate", "created_at": stamp(1), "started_at": stamp(1), "completed_at": None, "conclusion": None}
+    return [*done, waiting]
+
+
+def test_the_gate_names_the_straggler_when_a_budget_is_missed(tmp_path: Path):
+    shards = {"Browser tests (1/3)": 60, "Browser tests (2/3)": 60, "Browser tests (3/3)": 180,
+              "Full suite (1/2)": 100, "Full suite (2/2)": 110}
+    summary = _gate_report(tmp_path, _job_times(1000, Plan=10, **shards), "push")
+    lines = {line.split(" | ")[0].strip("| "): line for line in summary.splitlines() if line.startswith("| ")}
+    assert "<= 360s | **over target**: slowest job Browser tests (3/3), 180s" in lines["Full run"]
+    assert "| 1.8x | <= 1.35x | **over target**: straggler Browser tests (3/3), 180s against an average of 100s |" in (
+        lines["Browser tests shard skew (max/avg)"])
+    assert lines["Full suite shard skew (max/avg)"].endswith("| 1.05x | <= 1.35x | within target |")
+
+
+def test_the_gate_reports_a_pull_request_against_its_own_target(tmp_path: Path):
+    summary = _gate_report(tmp_path, _job_times(60, **{"Core & changed tests (1/1)": 40}), "pull_request")
+    assert "| Pull request run |" in summary and "<= 120s | within target |" in summary
+    assert "skew (max/avg)" not in summary  # One shard has nothing to compare with
+
+
+def test_the_gate_passes_without_job_times(tmp_path: Path):
+    assert "did not return the job times" in _gate_report(tmp_path, None, "push")
+    step = _workflow("ci.yml")["jobs"]["ci-gate"]["steps"][1]
+    assert step["continue-on-error"] is True and step["timeout-minutes"] == 1
+
+
+def test_the_gate_reports_nothing_for_an_empty_job_list(tmp_path: Path):
+    assert _gate_report(tmp_path, [], "push") == ""
+
+
+def test_a_rerun_reports_no_total_time(tmp_path: Path):
+    summary = _gate_report(tmp_path, _job_times(9000, Plan=10), "push", attempt="2")
+    assert "Full run" not in summary
+
+
+def test_the_history_job_names_the_slowest_test_of_a_straggler(tmp_path: Path):
+    records = tmp_path / "records"
+    records.mkdir()
+    rows = {
+        "tests-1-10": [("time", "tests/test_a.py", "test_x", 10.0, "", False, True)],
+        "tests-2-10": [("time", "tests/test_b.py", "test_y", 5.0, "", False, True),
+                       ("time", "tests/test_b.py", "test_y", 20.0, "", False, False),
+                       ("time", "tests/test_b.py", "test_z", 5.0, "", False, True)],
+        "tests-2-11": [("use", "tests/test_b.py", "apps/app.py")],
+        "browser-1-10": [("time", "tests/test_browser_a.py", "test_x", 9.0, "", False, True)],
+    }
+    for name, lines in rows.items():
+        (records / f"{name}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines) + '["ti', encoding="utf-8")
+    summary = ci_test_history.skew_summary(records)
+    assert ("| tests | 2 | 1.50x | <= 1.35x | **over target**: straggler tests-2, 30s; "
+            "its slowest test is `tests/test_b.py::test_y`, 25s |") in summary
+    assert "| browser | 1 | 1.00x | <= 1.35x | within target |" in summary
+
+
+@pytest.mark.parametrize(
+    "ago,attempt,expected",
+    [
+        (100, "1", "s | <= 480s | within target |"),
+        (900, "1", "s | <= 480s | **over target** |"),
+        (900, "2", "| n/a | <= 480s | not measured |"),
+        (None, "1", "| n/a | <= 480s | not measured |"),
+    ],
+)
+def test_the_release_reports_its_speed_budget(tmp_path: Path, ago, attempt, expected):
+    job, summary = _workflow("release.yml")["jobs"]["record-lkgr"], tmp_path / "summary.md"
+    step = next(step for step in job["steps"] if step.get("name") == "Report release speed budget")
+    assert step["continue-on-error"] is True
+    result = _run_step(job, step["name"], tmp_path, STARTED_AT="" if ago is None else str(_real_seconds() - ago),
+                       GITHUB_RUN_ATTEMPT=attempt, GITHUB_STEP_SUMMARY=str(summary))
+    assert result.returncode == 0, result.stderr
+    assert expected in summary.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("dispatched", ["true", "false"])
+@pytest.mark.parametrize(
+    "run_id,code",
+    [("9001", 0), ("", 1), ("9001x", 1), ("1" * 21, 1), ("9001\n1", 1)],
+)
+def test_record_lkgr_needs_a_run_id_and_records_whether_a_deploy_was_requested(tmp_path: Path, run_id, code, dispatched):
+    repo, sha = _init_synthetic_repo(tmp_path)
+    (repo / "scripts").mkdir()
+    (repo / "scripts/ci_lkgr_revert.py").write_bytes((ROOT / "scripts/ci_lkgr_revert.py").read_bytes())
+    output, digest = tmp_path / "output", f"sha256:{'3' * 64}"
+    job = _workflow("release.yml")["jobs"]["record-lkgr"]
+    result = _run_step(
+        job, "Compute verified LKGR record", repo, GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(tmp_path / "summary"),
+        CI_CONCLUSION="success", HEAD_BRANCH="main", COMMIT_SHA=sha, GITHUB_SHA=sha, WORKFLOW_RUN_ID=run_id, MODE="build",
+        DEPLOYABLE_CHANGED="true", LKGR_PRIOR_VALID="false", PRIOR_SHA="", PRIOR_LKGR_JSON="",
+        BUILT_IMAGE_REF=f"ghcr.io/shiftez-ai/shiftez-public@{digest}", BUILT_DIGEST=digest, REUSED_IMAGE_REF="",
+        REUSED_DIGEST="", DISPATCHED=dispatched)
+    assert result.returncode == code, result.stderr
+    if code:
+        assert "Invalid WORKFLOW_RUN_ID" in result.stderr
+        assert not output.exists()
+        return
+    outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert outputs["reason"] == "green_main_new_image"
+    assert outputs["advanced"] == "true"
+    assert outputs["dispatched"] == dispatched
+    metadata = json.loads((repo / "lkgr-metadata.json").read_text(encoding="utf-8"))
+    assert metadata["dispatched"] is (dispatched == "true")
+    # The public record has no claim about a live environment.
+    assert not [key for key in metadata if key.endswith("_deployed")]
+
+
+def test_delivery_guide_covers_the_release_call_and_budgets():
+    delivery = (ROOT / "DELIVERY.md").read_text(encoding="utf-8")
+    for required in ("workflow_call", "repository_dispatch", "`1800`", "Speed & Skew Budgets", "1.35x", "playwright install"):
+        assert required in delivery, required
+    assert "workflow_run.head_sha" not in delivery

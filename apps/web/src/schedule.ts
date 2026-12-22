@@ -1,9 +1,9 @@
 /** The Schedule page's own parts: views over one continuous timeline (period by anchor day), the published layer merged
  *  with the editable draft, Year/Month day dots, the Day timeline and the overlap choice. Week, People, Coverage and List
  *  reuse the planner renderers unchanged. */
-import {grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
+import {type Legend,grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
-import {get,keptRead,pageReadSignal,request} from './api.js';
+import {get,keptRead,pageReadSignal,request,serverNow} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
@@ -583,6 +583,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
     // Sessions at the same time stack in lanes (first lane free by then), never on top of each other; with the
     // published layer shown, each layer packs its own lanes (published upper half, draft lower half).
     const lanes:Record<string,number[]>={};let laneCount=1;
+    const laneBars:Record<string,{bar:HTMLElement;a:number;b:number;plain:boolean}[]>={};
     for(const s of list){
       const a=Math.max(0,minute(s.start)-from),b=Math.min(span,minute(s.end)-from);if(b<=0||a>=span)continue;
       const ends=lanes[overlay&&s.context?'published':'draft']??=[];let lane=ends.findIndex(e=>e<=a);if(lane<0)lane=ends.length;ends[lane]=b;laneCount=Math.max(laneCount,ends.length);
@@ -611,7 +612,9 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       text.splice(peopleAfter(parts.filter(x=>x!==time)),0,...who0);
       const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}`,
         'aria-label':`${layer==='draft'?'Draft':'Published'}, ${s.type_snapshot.name}, ${formatTime(s.start,zone)} to ${formatTime(s.end,zone)}${said.map(x=>', '+x).join('')}${on('people')?', '+fullWho:''}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
-        notice?el('strong',{},notice):null,time?el('time',{'data-part':'time'},time.text):null,text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,
+        notice?el('strong',{},notice):null,
+        // Two lines: what and who over when, so a short bar still names its duty (its place on the axis says the time).
+        time||text.length?el('span',{class:'sd-words'},time?el('time',{'data-part':'time'},time.text):null,text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null):null,
         ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?viewName(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
         issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',LEGEND_ORDER.mark);})():null,
         open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',LEGEND_ORDER.state):gap<0&&!told?badge('Needs role','warn'):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.state):null);
@@ -626,14 +629,43 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       bar.addEventListener('click',()=>s.context||hooks.open?(s.context?readOnly(s):hooks.open!(s)):hooks.details(s));
       hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(locations.get(s.location_id))}`))),...(notice?[el('p',{},notice)]:[]),el('ul',{class:'hc-people'},...teamGroups(s.participants as Row[]).map(t=>el('li',{},teamView(t,{density:'card',nameOf:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,
         problem:teamProblem(t,s.participants as Row[],errs),layout:teamLayout(),member:e=>personPill({label:fullNameOf(people.get(e.p.person_id))+tl(e.p)})}))))]);
+      (laneBars[`${overlay&&s.context}|${lane}`]??=[]).push({bar,a,b,plain:!boxed.length&&!issues&&!open&&gap>=0&&!change&&!s.cancelled});
       track.append(bar);
     }
+    // A short bar's words run on into the free time after it in its lane, so its duty and people stay readable.
+    if(!weekView.forPrint)for(const bars of Object.values(laneBars))bars.forEach(({bar,a,b,plain},i)=>{const room=roomAfter(a,b,bars[i+1]?.a??span);
+      if(plain&&room>1){bar.classList.add('runs-on');bar.style.setProperty('--room',room.toFixed(2));}});
     track.style.setProperty('--lanes',String(laneCount));
     grid.append(el('div',{class:'wk-rowhead',role:'rowheader'},el('span',{class:'clamp-2',title:name},name),el('small',{},plural(list.length,'session'))),track);
   }
   void onPage;
+  if(!weekView.forPrint)markNow(grid,key,day,zone,from,span);
   const body=shifts.length?el('div',{class:'table-scroll sd-tl-scroll'},grid):scheduleEmpty('day',{filtered:(hooks.unfiltered||data.shifts).some(s=>touchesDay(s,day,zone)),hooks,published:data.workspace.status==='published'});
   return {root:el('div',{class:'sd-day'},nav,dateMarks(data.date_set_markers?.[day]),body,key.root),changes};
+}
+/** How many times its own width a Day bar's words may take: up to the next bar in its lane (`next`, minutes), less a
+ *  little air. 1 when there is no useful room. */
+export const roomAfter=(start:number,end:number,next:number)=>{const free=next-end;return free>=30?(next-start-10)/(end-start):1;};
+/** Where a moment falls on the Day axis, in percent of its width; null when the axis does not show it. `local` is the
+ *  department's own date and time (yyyy-mm-ddThh:mm); the axis runs `span` minutes from minute `from` of `day` and may
+ *  reach into the next morning. */
+export function nowOnAxis(local:string,day:string,from:number,span:number):number|null{
+  const date=local.slice(0,10),next=date===addDays(day,1);
+  if(date!==day&&!next)return null;
+  const at=(next?1440:0)+clock(local.slice(11,16))-from;
+  return at<0||at>span?null:at/span*100;
+}
+/** The Now line down every lane of today's Day view: who is on at this moment is whoever's bar it meets. It moves each
+ *  minute while the view is open, and is an entry in the view's key. */
+function markNow(grid:HTMLElement,key:Legend,day:string,zone:string,from:number,span:number){
+  const at=()=>nowOnAxis(toLocal(new Date(serverNow()).toISOString(),zone),day,from,span);
+  if(at()===null)return;
+  const lines=[...grid.querySelectorAll<HTMLElement>('.sd-track,.sd-axis')].map(host=>{
+    const line=key.mark(el('span',{class:'sd-now','aria-hidden':'true'}),'now',el('span',{class:'sd-now-key','aria-hidden':'true'}),'Now',LEGEND_ORDER.day);
+    host.prepend(line);return line;});
+  const place=()=>{const x=at();for(const line of lines){line.hidden=x===null;if(x!==null)line.style.setProperty('left',x.toFixed(2)+'%');}};
+  place();
+  const timer=window.setInterval(()=>{if(grid.isConnected)place();else window.clearInterval(timer);},60_000);
 }
 const coverCache=new WeakMap<object,Map<string,number>>();
 function gapOf(data:WorkspaceData,s:Row){

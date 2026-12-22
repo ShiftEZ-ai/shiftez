@@ -3573,7 +3573,13 @@ def create_app(settings: Settings | None = None, engine=None):
                 raw_findings = check.get('findings', [])
                 if own_only or person_id:
                     from .services.schedule_view import staff_safe_findings
-                    print_findings = staff_safe_findings(db, actor, raw_findings, person_id=person_id)
+                    target_pid = person_id or actor.person_id
+                    own_shift_ids = {
+                        s['id'] for s in projection.get('shifts', ())
+                        if any(p.get('person_id') == target_pid for p in s.get('participants', ()))
+                    }
+                    print_findings = staff_safe_findings(
+                        db, actor, raw_findings, own_shift_ids=own_shift_ids, person_id=person_id)
                 else:
                     print_findings = raw_findings
                 return Response(schedule_print(projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
@@ -4844,6 +4850,22 @@ def create_app(settings: Settings | None = None, engine=None):
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
+
+    @app.get("/api/organisation/feature-flags", response_model=s.FeatureFlagList)
+    def organisation_feature_flags(request: Request):
+        from .services import feature_flags
+        with transaction(engine) as db:
+            return feature_flags.listing(db, actor_for(request, db))
+
+    @app.put("/api/organisation/feature-flags/{flag_key}", response_model=s.FeatureFlagEntry)
+    def change_organisation_feature_flag(flag_key: s.FeatureFlagKey, data: s.FeatureFlagUpdate, request: Request):
+        from .services import feature_flags
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: feature_flags.change(
+            db, actor_for(request, db, write=True), flag_key, data, request.state.correlation_id))
 
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),

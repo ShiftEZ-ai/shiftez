@@ -1953,19 +1953,20 @@ export function notify(message: string, tone = 'success', action?: {label:string
       if (!labels.some(isUndoRedoAction)) continue;
       if (options?.supersedesUndo || labels.includes('Redo')) {
         const close = toastDismiss.get(t);
-        if (close) close(false); else t.remove();
+        whenPressEnds(tray, () => { if (t.classList.contains('working')) return; if (close) close(false); else t.remove(); });
       }
     }
   }
   // The same message again (a redraw, a repeated refusal) replaces the one showing instead of stacking a copy.
-  if (!action) for (const t of tray.querySelectorAll<HTMLElement>(':scope>.toast:not(.with-action)')) if (t.className === item.className && t.textContent === item.textContent) t.remove();
+  if (!action) for (const t of tray.querySelectorAll<HTMLElement>(':scope>.toast:not(.with-action)')) if (t.className === item.className && t.textContent === item.textContent) whenPressEnds(tray, () => t.remove());
   tray.prepend(item); stackToasts(tray); followLayout(tray as HTMLElement);
   // WCAG 2.2.1 (timing adjustable): the time left pauses while the pointer is over the message or focus is in it.
   let left = tone === 'error' ? 14000 : action ? 10000 : 7000, since = Date.now(), paused = false;
-  timer = window.setTimeout(done, left);
+  const expire = () => whenPressEnds(tray, () => { if (!working) done(); });
+  timer = window.setTimeout(expire, left);
   const pause = () => { if (paused) return; paused = true; window.clearTimeout(timer); left -= Date.now() - since; };
   const resume = () => { if (working || !paused || item.matches(':hover') || item.contains(document.activeElement)) return;
-    paused = false; since = Date.now(); left = Math.max(left, 3000); timer = window.setTimeout(done, left); };
+    paused = false; since = Date.now(); left = Math.max(left, 3000); timer = window.setTimeout(expire, left); };
   item.addEventListener('mouseenter', pause); item.addEventListener('focusin', pause);
   item.addEventListener('mouseleave', resume); item.addEventListener('focusout', () => setTimeout(resume));
   return done;
@@ -1985,7 +1986,7 @@ function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog
 let trayWatch:MutationObserver|null=null;
 function placeTray(tray:HTMLElement){
   const host=trayHost();if(tray.parentElement===host)return;
-  trayWatch?.disconnect();trayWatch=null;host.append(tray);
+  trayWatch?.disconnect();trayWatch=null;host.append(tray);for(const p of presses.values())if(tray.contains(p.node))p.moved=true;
   // F18: on a phone a sheet fills the screen, so a plain message about the page behind it ("Swap offered") would only
   // cover the sheet's fields; it goes. Messages with an action (Undo) stay.
   if(host!==document.body&&phoneQuery.matches)for(const t of tray.querySelectorAll(':scope>.toast:not(.with-action)'))t.remove();
@@ -2024,6 +2025,7 @@ export function settledWords(e:unknown):string|null{
 /** Newest toast on top, at most 2 (phone) or 3 showing. Older plain messages go; older Undo toasts wait, hidden,
  *  until they expire or a slot frees up. The tray sits above any bar pinned to the bottom of the screen. */
 function stackToasts(tray:Element){
+  if(pressing(tray)){whenPressEnds(tray,restackPressed);return;}  // a message never moves under a held button
   const max=phoneQuery.matches?2:3,items=[...tray.children] as HTMLElement[];
   let shown=0;
   // The message focus is in stays shown (WCAG 2.2.1), even when newer ones arrive.
@@ -2068,6 +2070,7 @@ function stackToasts(tray:Element){
     else root.removeProperty('--toast-clearance');
   }
 }
+const restackPressed=()=>{const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);};
 /** Recalculates toast tray placement after a layout change (panel resize, uncover, window resize). */
 export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);}
 /** While messages show, a panel docking or opening or a bar appearing (a redraw) moves them out of the way, once per frame. */
@@ -2224,38 +2227,65 @@ export function whenPageMounts(node:Node,run:()=>void,abandon?:()=>void){
  * pill the redraw replaced still acts, on the same control (`key`) drawn again under the pointer, whether or not the
  * browser still sends a click; and a control lent to the "+N" list keeps its action. */
 const footerActs=new WeakMap<Element,(e:MouseEvent)=>unknown>();
-let footerWired=false;
 export function footerAct<T extends HTMLElement>(b:T,key:string,act:(e:MouseEvent)=>unknown):T{
-  footerActs.set(b,act);b.dataset.footerAct=key;
-  if(!footerWired){footerWired=true;wireFooterActs();}
-  return b;
+  footerActs.set(b,act);b.dataset.footerAct=key;return b;
 }
-/** The buttons of any part that is redrawn under the person (the top bar's Submit, Publish, Approve…; a tray; a side
- *  panel): each keeps its own listener, and a press that began on one the redraw replaced acts on the same button drawn
- *  again. Call it on every draw. `made`: what a press of the button is for (the rota and its status, the message), so the
- *  same words for something else are another button and never take the press. */
-export function keepPresses(bar:HTMLElement,made:(b:HTMLButtonElement)=>string=()=>''){
-  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act]),button[data-footer-act^="press:"]'))b.dataset.footerAct=`press:${made(b)}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;
-  if(!footerWired){footerWired=true;wireFooterActs();}
+/** Every button and link held down now: one per finger or mouse, and one for the Space key. Its part of the page stays as
+ *  it is until it is let go (whenPressEnds), so the browser's own click reaches the very button pressed. What cannot wait
+ *  acts for it: the top bar and footer by `key` (keepPresses, footerAct), a message a dialog takes along by `moved`. */
+type Press={node:HTMLElement;key:string;box:DOMRect;page:string;moved?:boolean};
+const presses=new Map<number,Press>(),pressWaits=new Map<()=>void,Node>(),SPACE=-1;
+/** Whether a button inside `within` is held down (one with a key is drawn again at once: it needs no hold). */
+export const pressing=(within:Node)=>[...presses.values()].some(p=>!p.key&&within.contains(p.node));
+/** Runs `run`, which redraws, moves or removes the buttons in `within`: now, or once no press there is held down. */
+export function whenPressEnds(within:Node,run:()=>void){if(pressing(within))pressWaits.set(run,within);else run();}
+export const pressEnds=(within:Node)=>new Promise<void>(done=>whenPressEnds(within,done));
+function endPress(id?:number){
+  if(id===undefined)presses.clear();else presses.delete(id);
+  for(const [run,within] of [...pressWaits])if(!pressing(within)&&pressWaits.delete(run))try{run();}catch(e){reportError(e);}
 }
-function wireFooterActs(){
+/** The buttons of a part that is redrawn at once, even while one is held down (the top bar's Submit, Publish, Approve…):
+ *  each keeps its own listener, and a press that began on one the redraw replaced acts on the same button drawn again.
+ *  Call it on every draw. `made`: what a press of the button is for (the rota and its status), so the same words for
+ *  something else are another button and never take the press; a button it has no answer for ('') takes over no press. */
+export function keepPresses(bar:HTMLElement,made:(b:HTMLButtonElement)=>string){
+  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act]),button[data-footer-act^="press:"]')){
+    const what=made(b);if(what)b.dataset.footerAct=`press:${what}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;else delete b.dataset.footerAct;}
+}
+function wirePresses(){
   const at=(n:EventTarget|null)=>n instanceof Element?n.closest<HTMLElement>('[data-footer-act]'):null;
-  const run=(b:HTMLElement|null,e:MouseEvent)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
-    if(!act)return false;try{const r=act(e);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
-  // `ran`: the press already acted on pointer-up; the click the same input may still send (it follows in the same task) is not a second press.
+  const run=(b:HTMLElement|null,e:Event)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
+    if(!act)return false;try{const r=act(e as MouseEvent);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
   const page=()=>location.hash.split(/[/?]/)[0];
-  let down:{node:HTMLElement;key:string;box:DOMRect;page:string}|null=null,ran=false;
-  document.addEventListener('pointerdown',e=>{const b=at(e.target);down=b?{node:b,key:b.dataset.footerAct||'',box:b.getBoundingClientRect(),page:page()}:null;},true);
-  document.addEventListener('pointerup',e=>{const d=down;down=null;if(!d||d.node.isConnected)return;
-    const b=at(document.elementFromPoint(e.clientX,e.clientY));
-    if(b?.dataset.footerAct!==d.key){
-      // What was pressed is gone (another rota, another step): nothing runs in its place, and a press let go where it was made says so.
-      if(d.key.startsWith('press:')&&d.page===page()&&e.clientX>=d.box.left&&e.clientX<=d.box.right&&e.clientY>=d.box.top&&e.clientY<=d.box.bottom)
-        notify('The page changed while you pressed, so nothing was done.','info');
-      return;}
-    if(run(b,e)){ran=true;setTimeout(()=>{ran=false;});}else if(!footerActs.has(b))b.click();},true);  // its own listener (keepPresses)
-  document.addEventListener('click',e=>{if(ran&&e.isTrusted){ran=false;return;}run(at(e.target),e);});
+  const begin=(id:number,target:EventTarget|null)=>{const node=target instanceof Element?target.closest<HTMLElement>('[data-footer-act],button,a[href]'):null;
+    if(node)presses.set(id,{node,key:node.dataset.footerAct||'',box:node.getBoundingClientRect(),page:page()});};
+  /** A press let go over `over` (`here`: where it was made). True when it was settled here: the browser's click, if one
+   *  still comes, is not a second press, nor a press of what now lies there. */
+  const letGo=(d:Press,over:Element|null,here:boolean,e:Event)=>{
+    if(d.node.isConnected){if(!d.moved||!here&&!d.node.contains(over))return false;d.node.click();return true;}
+    if(!d.key)return false;
+    const b=at(over);
+    // What was pressed is gone (another rota, another step): nothing runs in its place, and a press let go where it was made says so.
+    if(b?.dataset.footerAct!==d.key){if(d.key.startsWith('press:')&&d.page===page()&&here)notify('The page changed while you pressed, so nothing was done.','info');}
+    else if(!run(b,e)&&!footerActs.has(b))b.click();  // its own listener (keepPresses)
+    return true;};
+  let settled=false;
+  document.addEventListener('pointerdown',e=>{settled=false;endPress(e.pointerId);if(e.button===0)begin(e.pointerId,e.target);},true);
+  document.addEventListener('pointerup',e=>{const d=presses.get(e.pointerId);if(!d)return;
+    if(letGo(d,document.elementFromPoint(e.clientX,e.clientY),e.clientX>=d.box.left&&e.clientX<=d.box.right&&e.clientY>=d.box.top&&e.clientY<=d.box.bottom,e))settled=true;
+    // The browser's click follows in the same task; after a touch it comes a little later.
+    setTimeout(()=>{if(presses.get(e.pointerId)===d)endPress(e.pointerId);},e.pointerType==='mouse'?0:300);},true);
+  document.addEventListener('pointercancel',e=>endPress(e.pointerId),true);
+  // Space presses a button when it is let go, on the button it went down on.
+  document.addEventListener('keydown',e=>{if(e.key===' '&&!e.repeat)begin(SPACE,e.target);},true);
+  document.addEventListener('keyup',e=>{const d=e.key===' '?presses.get(SPACE):undefined;if(!d)return;
+    if(letGo(d,document.activeElement,true,e))e.preventDefault();
+    setTimeout(()=>{if(presses.get(SPACE)===d)endPress(SPACE);});},true);
+  if(typeof window!=='undefined')window.addEventListener('blur',()=>endPress());  // let go outside the page
+  document.addEventListener('click',e=>{if(settled&&e.isTrusted&&e.detail){settled=false;e.preventDefault();e.stopImmediatePropagation();}},true);
+  document.addEventListener('click',e=>run(at(e.target),e));
 }
+if(typeof document!=='undefined'&&typeof document.addEventListener==='function')wirePresses();
 /** A screen's key in the footer: one "? Key" button that opens the explanation above it (never a long legend in the row).
  *  Status items that do not fit the footer also go behind it ("? +N", see fitFooter); without a key it is that only. */
 export function footerKey(build?:(panel:HTMLElement)=>void,label='Key'){

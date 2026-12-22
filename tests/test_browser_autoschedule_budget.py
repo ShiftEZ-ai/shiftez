@@ -287,18 +287,24 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         context.close()
 
 
-def needs_more_time_run(h, name):
-    """A draft whose latest auto-schedule run needs more search time, with a worker up for its checks."""
-    workspace = h.shift(h.workspace(name), people=[])['workspace']
-    worker_up(h)
+def needs_more_time_job(h, workspace):
+    """An auto-schedule run of this draft that ended needing more search time."""
     engine = h.app.state.engine
-    h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'}, None, workspace['revision'])
+    h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'}, None,
+              h.detail(workspace)['workspace']['revision'])
     job = retry_write(engine, claim_job)
     prepare_deferred_generation(engine, job, h.settings)
     with transaction(engine) as db:
         result = needs_more_time(db.get(m.Job, job['id']))
     assert retry_write(engine, lambda db: finish_job(db, job, result, None))
-    return workspace, job
+    return job
+
+
+def needs_more_time_run(h, name):
+    """A draft whose latest auto-schedule run needs more search time, with a worker up for its checks."""
+    workspace = h.shift(h.workspace(name), people=[])['workspace']
+    worker_up(h)
+    return workspace, needs_more_time_job(h, workspace)
 
 
 def test_continue_shows_its_run_when_a_redraw_read_the_jobs_before_it(browser, cp_server, h):

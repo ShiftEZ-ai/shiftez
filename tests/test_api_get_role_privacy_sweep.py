@@ -111,7 +111,7 @@ def _dynamic_params(world, template: str) -> dict[str, str]:
 
 
 # Explicit single-status-per-role security expectation for EVERY authenticated GET route.
-# Adding a new GET route without declaring its expectation here fails the sweep with a clear message.
+# Adding a new GET route without declaring its expectation here fails test_api_declaration_guards.py with a clear message.
 GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/about": GetSpec(ALL, installation_scoped=True),
     "/api/absence-report-settings": GetSpec(ALL),
@@ -314,24 +314,6 @@ def _resolve_path(template: str, world, spec: GetSpec) -> str:
     for param, key in spec.path_id_map.items():
         values[param] = world.ids[key]
     return template.format_map(values)
-
-
-def test_every_authenticated_get_route_has_a_declared_expectation(h):
-    enumerated_gets = {
-        path for method, path, _ in enumerate_routes(h.app)
-        if method == "GET" and ("GET", path) not in PUBLIC_ROUTES
-    }
-    missing = sorted(enumerated_gets - set(GET_EXPECTATIONS))
-    stale = sorted(set(GET_EXPECTATIONS) - enumerated_gets)
-    assert not missing, f"Unclassified GET route(s) missing security expectation: {missing}"
-    assert not stale, f"Stale GET_EXPECTATIONS entries no longer in app: {stale}"
-
-    # Every route whose rightful role does not get 200 must be explicitly justified in UNEXERCISED_GET_ROUTES.
-    non_200 = {p for p, spec in GET_EXPECTATIONS.items() if spec.allowed_status != 200 or not spec.allowed}
-    unexplained = sorted(non_200 - set(UNEXERCISED_GET_ROUTES))
-    stale_unexercised = sorted(set(UNEXERCISED_GET_ROUTES) - non_200)
-    assert not unexplained, f"GET routes not returning 200 must be listed in UNEXERCISED_GET_ROUTES: {unexplained}"
-    assert not stale_unexercised, f"Stale UNEXERCISED_GET_ROUTES entries that now return 200: {stale_unexercised}"
 
 
 def test_private_and_tenant_markers_have_positive_controls(tenants):

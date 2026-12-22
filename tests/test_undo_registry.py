@@ -2,6 +2,9 @@
 
 The registry is read from the compiled client. Each command is saved through that client against the API, the Undo it
 offers is run, and the stored records are compared with those before the change."""
+import re
+from collections import Counter
+
 import pytest
 from sqlalchemy import select
 
@@ -25,6 +28,9 @@ ADDED_AGAIN = {'tag_members': ('tag_id', 'kind', 'member_id'), 'table_views': ('
 # Who wrote a version, when and why: an Undo of versioned settings appends the earlier content as a new version.
 VERSION_EVIDENCE = {'id', 'actor_id', 'reason', 'created_at', 'previous_id', 'version', 'effective_from'}
 VERSIONED_BY = ('department_id', 'identity_id', 'group_id', 'workspace_id')
+# Entries that end something. Their Undo brings a record back, so a record it leaves ended is not its history but a fault.
+ENDS = re.compile(r'\.(archive|cancel|decline|delete|delete_draft|disable|discard|end|reject|remove|remove_source|retire|retract|'
+                  r'revoke|withdraw)$')
 APPROVED = {'policies', 'catalogue_conversions', 'scheduling_facts'}
 
 
@@ -58,9 +64,10 @@ def stored(h):
                     for row in db.execute(select(table)).mappings()]
             if names := ADDED_AGAIN.get(table.name):
                 rows.sort(key=ended, reverse=True)  # the row in force stands for the closed ones before it
-                records |= {(table.name, *(row[name] for name in names)):
-                            {name: value for name, value in row.items() if name not in {'id', 'created_at', 'reopened_from_id'}}
-                            for row in rows}
+                named = lambda row: (table.name, *(row[name] for name in names))  # noqa: B023, E731
+                in_force = Counter(named(row) for row in rows if not ended(row))
+                records |= {named(row): {'in_force': in_force[named(row)], **{name: value for name, value in row.items()
+                                         if name not in {'id', 'created_at', 'reopened_from_id'}}} for row in rows}
             elif table.name == 'workspace_baselines':
                 for row in sorted(rows, key=lambda row: row['workspace_revision']):  # the latest is the rota's own
                     records[table.name, row['workspace_id']] = {'payload_hash': row['payload_hash']}
@@ -73,13 +80,13 @@ def stored(h):
     return records
 
 
-def differences(before, after):
-    """Records changed, gone or newly in force, by table, record and field."""
+def differences(before, after, *, history=True):
+    """Records changed, gone or added, by table, record and field. `history`: an added record may stay if it is ended."""
     found = {}
     for key in before.keys() | after.keys():
         old, new = before.get(key), after.get(key)
         if new is None or old is None:
-            if new is None or not ended(new):
+            if new is None or not (history and ended(new)):
                 found[key] = 'gone' if new is None else new
         elif changed := {name: (old[name], new[name]) for name in old.keys() - settled(key, old, new)
                          if not moves_on(name) and old[name] != new[name]
@@ -116,5 +123,5 @@ def test_undo_restores_the_records_before_the_change(h, client_modules, kind):
         assert differences(before, stored(h)), 'the command changed nothing, so its Undo proves nothing'
         undone = client.undo()
         assert undone and undone['done'], 'the client offers no Undo'
-        left = differences(before, stored(h))
+        left = differences(before, stored(h), history=not ENDS.search(kind))
     assert not left, f'Undo ({undone["done"]}) left {left}'

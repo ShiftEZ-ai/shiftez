@@ -76,7 +76,7 @@ def parse(text):
             continue
         require(all(not c.strip() for c in cells[len(headers):]), "MALFORMED_ROW", f"Row {number} has more cells than there are columns")
         require(len(rows) < MAX_ROWS, "IMPORT_TOO_LARGE", f"Staff imports are limited to {MAX_ROWS} rows")
-        rows.append((number, {h: (unguarded_cell(cells[i].strip()) if i < len(cells) else "") for i, h in enumerate(headers) if h}))
+        rows.append((number, {h: (unguarded_cell(cells[i]).strip() if i < len(cells) else "") for i, h in enumerate(headers) if h}))
     require(bool(rows), "EMPTY_IMPORT", "The file contains no data rows")
     return rows
 

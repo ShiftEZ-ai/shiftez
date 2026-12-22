@@ -15,6 +15,9 @@ PEOPLE = (
      "title": "طبيبة", "rota_aliases": ["ليلى", "Leyla, \"test\"; alias"]},
     {"display_name": "=SUM(A1:A2) Synthetic", "staff_number": "-0012", "short_code": "SUM", "pager": "+0044",
      "title": "@synthetic", "rota_name": "=Synthetic", "tags": ["=Synthetic tag"]},
+    # An apostrophe the person typed is part of the name, also before formula text.
+    {"display_name": "'=SUM(A1:A2) Typed", "staff_number": "'0100", "short_code": "TYP", "pager": "0100",
+     "title": "'@synthetic", "rota_name": "''=Synthetic"},
 )
 CHANGES = ("new_people", "updated_people", "rank_changes", "programme_memberships", "eligibilities", "skills")
 

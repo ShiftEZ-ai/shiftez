@@ -15,7 +15,8 @@ def planner_harness(request):
 def test_only_planning_readers_get_draft_sessions_and_issues_from_any_endpoint(planner_harness):
     h = planner_harness
     name, finding = "Private draft planner records", "Private draft finding"
-    workspace = h.shift(h.workspace(name))["workspace"]
+    created = h.shift(h.workspace(name))
+    workspace = created["workspace"]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, workspace["id"]).validation = {"findings": [
             {"code": "SYNTHETIC_PRIVATE_FINDING", "severity": "error", "message": finding}]}
@@ -32,14 +33,25 @@ def test_only_planning_readers_get_draft_sessions_and_issues_from_any_endpoint(p
         for collection in ("sessions", "issues"):
             selection = {"collection": collection}
             for path, payload in (("/api/bulk/resolve", selection), ("/api/bulk/rows", {"selection": selection})):
+                if (path, collection) == ("/api/bulk/rows", "issues"):
+                    payload["columns"] = ["code", "message"]
                 replies[f"{path} {collection}"] = client.post(path, json=payload)
         assert {path: reply.status_code for path, reply in replies.items()} == dict.fromkeys(replies, status), role
-        for path, reply in replies.items():
-            if status == 200:
-                assert "/api/bulk/" not in path or reply.json()["count"] == 1, (role, path)
-            else:
+        if status == 200:
+            shown = {path: reply.json() for path, reply in replies.items()}
+            assert [row["id"] for row in shown["/api/workspaces"]["workspaces"]] == [workspace["id"]], role
+            assert shown["/api/workspaces/" + workspace["id"]]["workspace"]["id"] == workspace["id"], role
+            issue, = shown["/api/bulk/rows issues"]["rows"]
+            assert (issue["code"], issue["message"]) == ("SYNTHETIC_PRIVATE_FINDING", finding), role
+            for collection, ident in (("sessions", created["shift_id"]), ("issues", issue["id"])):
+                for path, rows in (("/api/bulk/resolve", "sample"), ("/api/bulk/rows", "rows")):
+                    reply = shown[f"{path} {collection}"]
+                    assert (reply["count"], [row["id"] for row in reply[rows]]) == (1, [ident]), (role, path, collection)
+        else:
+            for path, reply in replies.items():
                 assert reply.json()["error"]["code"] == "FORBIDDEN", (role, path)
-                assert not [private for private in (name, finding, workspace["id"]) if private in reply.text], (role, path)
+                private = (name, finding, workspace["id"], created["shift_id"])
+                assert not [text for text in private if text in reply.text], (role, path)
         visible = set(client.get("/api/bulk/collections").json()["collections"])
         assert visible & {"sessions", "issues"} == ({"sessions", "issues"} if status == 200 else set()), role
 

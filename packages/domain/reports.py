@@ -419,9 +419,16 @@ def schedule_print(snapshot, sequence, current, layout='week', on=None, person_i
         + units_html + findings_html + '</body></html>')
 
 
+def _needs_guard(text: str) -> bool:
+    """Text a spreadsheet could read as a formula, including its full-width forms, or that already looks guarded: such
+    text behind apostrophes. The web's csvCell follows the same rule (tests/csv_guard_cases.py)."""
+    normalized = normalize("NFKC", text.lstrip("'")).lstrip(" ")
+    return normalized.startswith(("\t", "\r", "\n")) or normalized.lstrip().startswith(("=", "+", "-", "@"))
+
+
 def safe_cell(value) -> str | int | float | Decimal:
-    """The kind check for every server CSV cell. Finite numbers stay numbers (negative ones too); text that a
-    spreadsheet could read as a formula, including its full-width forms, gets a leading apostrophe."""
+    """The kind check for every server CSV cell. Finite numbers stay numbers (negative ones too); text that needs a
+    guard gets one leading apostrophe, which unguarded_cell removes."""
     import json
     if isinstance(value, bool):
         text = str(value)
@@ -443,15 +450,13 @@ def safe_cell(value) -> str | int | float | Decimal:
         text = json.dumps(value, ensure_ascii=False)
     else:
         raise TypeError(f"CSV cells take text, numbers, booleans, lists, tuples or mappings, not {type(value).__name__}")
-    normalized = normalize("NFKC", text).lstrip(" ")
-    if normalized.startswith(("\t", "\r", "\n")) or normalized.lstrip().startswith(("=", "+", "-", "@")):
-        text = "'" + text
-    return text
+    return "'" + text if _needs_guard(text) else text
 
 
 def unguarded_cell(text: str) -> str:
-    """The text safe_cell guarded with its apostrophe, for a reader of a file this writer made; other text as it is."""
-    return text[1:] if text.startswith("'") and safe_cell(text[1:]) == text else text
+    """The exact opposite of safe_cell for text: unguarded_cell(safe_cell(text)) == text.
+    In a file made elsewhere a literal '=... cell cannot be told apart: its apostrophe is read as the usual text marker."""
+    return text[1:] if text.startswith("'") and _needs_guard(text) else text
 
 
 class CsvWriter:

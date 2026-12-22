@@ -393,7 +393,7 @@ const host = {{me: () => ({{department: {{id: 'd1', revision: 1}}, organisation:
 const brandBox = document.createElement('div');
 document.body.append(brandBox);
 await branding.brandingSection(brandBox, host, () => true);
-const shortName = brandBox.querySelectorAll('input').find(i => i.value === 'Rota' && i.name === 'Short name');
+const shortName = brandBox.querySelectorAll('input').find(i => i.getAttribute('name') === 'Short name');
 shortName.value = 'Ward'; shortName.dispatchEvent(new Event('input', {{bubbles: true}}));
 brandBox.querySelectorAll('button').find(b => b.textContent.trim() === 'Save settings').click();
 await settle();

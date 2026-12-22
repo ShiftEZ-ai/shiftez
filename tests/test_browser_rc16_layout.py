@@ -108,9 +108,13 @@ def test_weights_show_their_total_and_setup_runs_in_order(browser, live_server, 
         expect(page.get_by_label('Coverage weight', exact=True)).to_have_accessible_description(re.compile(r'^\d+%$'))  # its share
         navigate(page, 'configuration/setup')
         expect(page.locator('.setup-step').first).to_be_visible()
-        titles = page.locator('.setup-step .setup-title strong').all_inner_texts()
-        assert titles.index('Locations') < titles.index('Opening hours') < titles.index('Duty types'), titles
-        assert titles[-2:] == ['Recurring sessions', 'Announcements'], titles  # optional steps last
+        # Every part keeps the order each step needs the one before; what is left comes before what is done.
+        order = ['Location types', 'Locations', 'Services', 'Opening hours', 'Duty types', 'Ranks & skills', 'People & eligibility', 'Rules',
+                 'Create your first rota', 'Recurring sessions', 'Announcements']
+        parts = {part.get_attribute('aria-label'): part.locator('.setup-title strong').all_inner_texts() for part in page.locator('.setup-list').all()}
+        assert list(parts) == [name for name in ('Next', 'After that', 'When you want them', 'Done') if name in parts] and list(parts)[-1] == 'Done', parts
+        assert all(titles == sorted(titles, key=order.index) for titles in parts.values()), parts
+        assert parts['When you want them'] == ['Recurring sessions', 'Announcements'], parts
         # System has its own icon, not Configuration's.
         icons = page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('nav button, nav a')]
             .filter(b => /^(Configuration|System)/.test(b.getAttribute('aria-label') || b.textContent.trim()))

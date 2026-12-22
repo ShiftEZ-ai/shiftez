@@ -27,8 +27,7 @@ def test_the_save_sends_the_revision_the_form_was_drawn_at_after_the_account_is_
 
 def test_forms_that_send_drawn_display_values_save_on_their_drawn_base():
     source = APP.read_text(encoding='utf-8')
-    # Names & codes: the department.display save whose payload is the whole draft the form showed. The single-switch
-    # save beside it sends only the value just chosen, which the server merges by field.
+    # Names & codes: the department.display save whose payload is the whole draft the form showed.
     [line] = [line for line in source.splitlines() if "command('department.display',{...draft" in line]
     assert re.search(r"reason\},base\.id,base\.revision\)", line), line
     assert 'me!' not in line.split('notify(')[0], line
@@ -40,8 +39,13 @@ def test_forms_that_send_drawn_display_values_save_on_their_drawn_base():
     assert not re.search(r'host\.me\(\)[^;\n]*\.revision', sections)
     assert sections.count('drawnBase(dept)') == 3
     # Refusals and deferred live updates share watchChangedWhileEditing (changed_while_editing.ts), not bare dialog errors.
-    assert source.count('watchChangedWhileEditing(') >= 2 and sections.count('watchChangedWhileEditing(') == 1
-    assert source.count('stale.refused(e)') + source.count('stale?.refused(e)') >= 2 and sections.count('stale.refused(e)') == 1
+    assert source.count('watchChangedWhileEditing(') == 1 and sections.count('watchChangedWhileEditing(') == 1
+    assert source.count('stale?.refused(e)') == 1 and sections.count('stale.refused(e)') == 1
+    # The pages drawn by the same function from their own modules send the revision they were drawn at too.
+    auto = (APP.parent / 'autoschedule_settings.ts').read_text(encoding='utf-8')
+    assert auto.count('department_revision:base.dept.revision') == 1 and 'reason},base.dept.id,base.org.revision)' in auto
+    branding = (APP.parent / 'branding_settings.ts').read_text(encoding='utf-8')
+    assert "...images,reason},undefined,b.revision)" in branding and "{reason},undefined,b.revision)" in branding
 
 
 def test_the_server_refuses_the_drawn_revision_and_would_overwrite_on_the_newer_one(h):

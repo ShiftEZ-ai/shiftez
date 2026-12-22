@@ -152,7 +152,7 @@ const readBusy=(code?:string)=>code==='RULE_CATALOGUE_BUSY'||code==='DATABASE_RE
  *  answer), a lost connection (not being offline, nor a result discarded on purpose), or a programming bug. Validation,
  *  refusals (4xx) and the messages forms throw for the person are not. */
 export const unexpectedError=(e:unknown)=>e instanceof ApiError?e.status>=500&&!readBusy(e.code)||e.code==='UNEXPECTED_RESPONSE'
-  ||e.status===0&&!['NETWORK_OFFLINE','PAGE_LEFT','SESSION_CHANGED'].includes(e.code)
+  ||e.status===0&&!['NETWORK_OFFLINE','PAGE_LEFT','SESSION_CHANGED','SAVE_IN_PROGRESS'].includes(e.code)
   :e instanceof TypeError||e instanceof ReferenceError||e instanceof RangeError||e instanceof SyntaxError;
 export const sessionChanged=(e:unknown)=>e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.code==='PAGE_LEFT');
 export const SESSION_CHANGED_MESSAGE='Your signed-in account changed; the previous action was discarded.';
@@ -488,6 +488,8 @@ const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 // client; if that budget becomes configurable per deployment, serve it (e.g. on /api/me) and read it here.
 export const COMMAND_TIMEOUT_MS=150_000,REPLAY_TIMEOUT_MS=20_000,CONFIRM_WINDOW_MS=180_000;
 export const UNCONFIRMED_MESSAGE='Couldn’t confirm whether it saved. Check the rota before trying again.';
+/** Wording for rota-step holds and Submit/Publish/Approve dialogs: clearly names the last CHANGE, never the step itself. */
+export const UNCONFIRMED_CHANGE_MESSAGE='Couldn’t confirm whether your last change was saved. Check the rota before trying again.';
 /** The footer and the session form must agree even when the refusal arrives after another edit. */
 export const staleSessionInputs=(error:unknown,fingerprint?:string)=>error instanceof ApiError
   &&error.status===409&&(error.code==='STALE_INPUTS'||fingerprint&&error.code==='STALE_PREVIEW')?'Scheduling inputs changed.':undefined;
@@ -540,9 +542,102 @@ const changesPages=(kind:string)=>!READ_ONLY_COMMANDS.has(kind)&&kind!=='departm
  *  progress line (maintenance). */
 export const automatic=(kind:string,payload?:Record<string,unknown>)=>READ_ONLY_COMMANDS.has(kind)||['workspace.validate','department_content.seen','job.cancel','job.release','job.attach'].includes(kind)
   ||kind==='job.create'&&['validation','feasibility','generation'].includes(String(payload?.kind));
+/** Explicit allowlist of non-automatic commands that do NOT mutate rota/domain data (UI views, read dismissals,
+ *  previews, job/session controls). Every other command — including unknown / newly added kinds — counts as a save. */
+const NON_SAVE_COMMANDS=new Set([
+  'table_view.create','table_view.update','table_view.delete',
+  'notification.ack','notification.ack_all','notification.acknowledge',
+  'notification.preferences.update','notification.preferences.undo',
+  'workspace.merge.preview','import.preview','import.reference_preview','staff_import.preview',
+  'job.add_time','job.dismiss','job.stop_keep_best',
+  'push.unsubscribe','session.revoke','account.end_sessions',
+]);
+export const isStepBlockingSave=(kind:string,payload?:Record<string,unknown>)=>!automatic(kind,payload)&&!NON_SAVE_COMMANDS.has(kind);
+const STEP_DECISIONS=new Set(['workspace.submit','workspace.approve','workspace.publish','workspace.merge.apply']);
+const UNCONFIRMED_ALL='*';
+const commandRotas=(kind:string,payload:Record<string,unknown>,target_id?:string):string[]=>{
+  const ids=new Set<string>();
+  const add=(v:unknown)=>{if(typeof v==='string'&&v)ids.add(v);};
+  add(payload.workspace_id);
+  add(payload.rota_id);
+  add(payload.source_workspace_id);
+  if(kind.startsWith('workspace.'))add(target_id);
+  if(kind==='bulk.apply'){
+    const common=payload.common as Record<string,unknown>|undefined;
+    if(common){add(common.workspace_id);add(common.rota_id);}
+    const sel=payload.selection as {where?:Record<string,unknown>}|undefined;
+    if(sel?.where){add(sel.where.workspace_id);add(sel.where.rota_id);}
+    if(Array.isArray(payload.items)){
+      for(const item of payload.items as Array<{kind?:string;item_kind?:string;target_id?:unknown;payload?:Record<string,unknown>}>){
+        add(item?.payload?.workspace_id);
+        add(item?.payload?.rota_id);
+        const ik=typeof item?.kind==='string'?item.kind:typeof item?.item_kind==='string'?item.item_kind:'';
+        if(ik.startsWith('workspace.'))add(item.target_id);
+      }
+    }
+  }
+  return [...ids];
+};
 let ownInFlight=0;
-/** The person's own saves on their way (the footer's "Saving…"). */
-export const ownSavingNow=()=>ownInFlight>0;
+/** Global set of queued, in-flight, or retrying own saves that block Submit/Approve/Publish/Merge. */
+const pendingSaves=new Map<symbol,{kind:string;rotas:string[];generation:number}>();
+/** Unconfirmed own saves: per rota when known, or UNCONFIRMED_ALL ('*') when the rota ID was unknown. */
+const ownUnconfirmedRotas=new Set<string>();
+/** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it. */
+const unconfirmedKeys=new Map<string,string[]>();
+const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);
+/** The person's own saves on their way (queued, in flight, or retrying). */
+export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;
+/** Whether ANY step-blocking own save is currently queued, in flight, or retrying. */
+export const stepPendingNow=()=>pendingSaves.size>0;
+/** Whether an unconfirmed own save stands for `rotaId` (or globally via '*'; or any rota when omitted). */
+export const ownUnconfirmedNow=(rotaId?:string)=>
+  ownUnconfirmedRotas.has(UNCONFIRMED_ALL)||(rotaId?ownUnconfirmedRotas.has(rotaId):ownUnconfirmedRotas.size>0);
+/** Known rota IDs currently marked unconfirmed (excludes the global '*' sentinel). */
+export const unconfirmedRotaIds=()=>[...ownUnconfirmedRotas].filter(id=>id!==UNCONFIRMED_ALL);
+/** Clears unconfirmed state for one rota (and the global '*' sentinel if set) after a successful server read. */
+export const clearUnconfirmedSave=(rotaId?:string)=>{
+  if(!rotaId){ownUnconfirmedRotas.clear();unconfirmedKeys.clear();return;}
+  ownUnconfirmedRotas.delete(rotaId);
+  ownUnconfirmedRotas.delete(UNCONFIRMED_ALL);
+  for(const [k,rs] of unconfirmedKeys){
+    const left=rs.filter(r=>r!==rotaId&&r!==UNCONFIRMED_ALL);
+    if(left.length)unconfirmedKeys.set(k,left);else unconfirmedKeys.delete(k);
+  }
+};
+/** Why a rota step (Submit, Approve, Publish, Merge) cannot proceed while an own save is pending or unconfirmed. */
+export const stepSaveBlock=(rotaId?:string,exclude?:symbol|null):{kind:'saving'|'unconfirmed';words:string}|null=>
+  otherPending(exclude)?{kind:'saving',words:confirmingNow()?'Checking whether your change saved · wait before continuing.':'Wait until your change finishes saving.'}
+  :ownUnconfirmedNow(rotaId)?{kind:'unconfirmed',words:UNCONFIRMED_CHANGE_MESSAGE}
+  :null;
+const stepDecisionBlock=(kind:string,payload:Record<string,unknown>,target_id?:string,exclude?:symbol|null)=>{
+  const rotas=commandRotas(kind,payload,target_id);
+  if(!rotas.length)return stepSaveBlock(target_id,exclude);
+  for(const r of rotas){const b=stepSaveBlock(r,exclude);if(b)return b;}
+  return null;
+};
+function markUnconfirmed(rotas:string[],key?:string){
+  const targets=rotas.length?rotas:[UNCONFIRMED_ALL];
+  for(const r of targets)ownUnconfirmedRotas.add(r);
+  if(key)unconfirmedKeys.set(key,targets);
+}
+function settlePendingOnSessionChange(convertToUnconfirmed:boolean){
+  let converted=false;
+  if(convertToUnconfirmed&&pendingSaves.size){
+    for(const entry of pendingSaves.values()){
+      markUnconfirmed(entry.rotas);
+      converted=true;
+    }
+  }
+  pendingSaves.clear();
+  ownInFlight=0;
+  inFlight=0;
+  confirming=0;
+  if(typeof window!=='undefined'){
+    window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{rotas:[]}}));
+    if(converted)window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind:'',payload:{},rotas:[...ownUnconfirmedRotas],code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));
+  }
+}
 /** Draft edits (each keeps the arrangement before it: `draftEdit` below) and bulk changes: the ones that change a draft's
  *  inputs, so an auto-schedule proposal made from them can no longer be applied. */
 const DRAFT_EDITS=new Set(['shift.create','shift.update','shift.action','shift.copy','issues.resolve','draft.swap','draft.move','workspace.target_override',
@@ -588,8 +683,8 @@ function followsOwnWrites(writes:DraftWrites,revision:number):boolean{
   const latest=writes.workspace?.revision;
   return typeof latest==='number'&&writes.first!==undefined&&revision>=writes.first&&revision<=latest;
 }
-async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Record<string,unknown>,target?:string,revision?:number,fingerprint?:string,current?:()=>boolean):Promise<T>{
-  const result=await sendCommand<T>(kind,payload,target,revision,fingerprint,current);
+async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Record<string,unknown>,target?:string,revision?:number,fingerprint?:string,current?:()=>boolean,token?:symbol|null):Promise<T>{
+  const result=await sendCommand<T>(kind,payload,target,revision,fingerprint,current,token);
   const reply=result as Row,workspace=reply?.workspace;
   if(revision===undefined||workspace?.id!==id||workspace.revision!==revision+1){
     writes.first=undefined;writes.workspace=undefined;
@@ -600,19 +695,45 @@ async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Re
   return result;
 }
 export function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean):Promise<T> {
+  // Send-boundary refusal: never queue or dispatch Submit, Approve, Publish, or Merge while an own save is pending or unconfirmed.
+  if(STEP_DECISIONS.has(kind)){
+    const blocked=stepDecisionBlock(kind,payload,target_id);
+    if(blocked)return Promise.reject(new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0));
+  }
   const undo=kind==='workspace.undo'||kind==='workspace.redo';
   const id=payload.workspace_id??(kind.startsWith('workspace.')?target_id:undefined);
-  if(typeof id!=='string'||!id||!DRAFT_EDITS.has(kind)&&!undo)return sendCommand<T>(kind,payload,target_id,expected_revision,expected_fingerprint);
-  return queueDraft(id,writes=>{
-    let revision=expected_revision;
-    // Session proposals (including grid actions) describe the roster at dispatch, even without a preview.
-    const exact=kind==='draft.move'||kind==='shift.create'||kind==='shift.update'||!!current;
-    if(!undo&&!exact&&revision!==undefined&&followsOwnWrites(writes,revision))revision=writes.workspace!.revision;
-    return writeDraft<T>(writes,id,kind,payload,target_id,revision,expected_fingerprint,current);
-  });
+  const blocks=isStepBlockingSave(kind,payload);
+  const rotas=blocks?commandRotas(kind,payload,target_id):[];
+  const generation=sessionGeneration,token=blocks?Symbol(kind):null;
+  if(token){
+    pendingSaves.set(token,{kind,rotas,generation});
+    if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-pending',{detail:{kind,payload,target_id,rotas}}));
+  }
+  const settlePending=()=>{
+    if(!token||!pendingSaves.delete(token))return;
+    if(generation===sessionGeneration&&typeof window!=='undefined')
+      window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
+  };
+  const run=():Promise<T>=>{
+    if(typeof id!=='string'||!id||!DRAFT_EDITS.has(kind)&&!undo)
+      return sendCommand<T>(kind,payload,target_id,expected_revision,expected_fingerprint,undefined,token);
+    return queueDraft(id,writes=>{
+      let revision=expected_revision;
+      // Session proposals (including grid actions) describe the roster at dispatch, even without a preview.
+      const exact=kind==='draft.move'||kind==='shift.create'||kind==='shift.update'||!!current;
+      if(!undo&&!exact&&revision!==undefined&&followsOwnWrites(writes,revision))revision=writes.workspace!.revision;
+      return writeDraft<T>(writes,id,kind,payload,target_id,revision,expected_fingerprint,current,token);
+    });
+  };
+  return run().finally(settlePending);
 }
-async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean):Promise<T> {
+async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,token?:symbol|null):Promise<T> {
   const generation=sessionGeneration;
+  // Re-check send boundary right before dispatch (in case state moved before entering sendCommand).
+  if(STEP_DECISIONS.has(kind)){
+    const blocked=stepDecisionBlock(kind,payload,target_id,token);
+    if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
+  }
   // Declined: nothing is sent, and the empty message tells forms and reportError there is nothing to say (PAGE_LEFT).
   if(draftGuard&&DRAFT_EDITS.has(kind)&&!String(payload.reason||'').startsWith('Undo')&&!await draftGuard(kind,payload,target_id))throw new ApiError('PAGE_LEFT','',0);
   const value:Command={kind,payload,target_id,expected_revision,expected_fingerprint};
@@ -621,6 +742,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
   const key=pending.get(id)||crypto.randomUUID();
   pending.set(id,key);storePending();const release=()=>{if(pending.get(id)===key){pending.delete(id);storePending();}};
+  const own=!automatic(kind,payload),blocks=isStepBlockingSave(kind,payload),rotas=commandRotas(kind,payload,target_id);
   const unconfirmed=()=>new UnconfirmedSave(kind,async current=>{
     const allowed=()=>generation===sessionGeneration&&pending.get(id)===key&&current();
     if(!allowed())return;
@@ -630,11 +752,12 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       ||expected_revision===undefined||workspace.revision!==expected_revision+1)return;
     release();
     rememberUndo(kind,payload,receipt.result);
-    return announceSave(kind,payload,receipt.result,true);
+    return announceSave(kind,payload,receipt.result,true,target_id,key);
   });
-  const own=!automatic(kind,payload);inFlight++;
+  inFlight++;
   // The person's save may change what any page shows: no reply kept from before it is shown as current (keptReads).
-  if(own)keptEpoch++;if(own)ownInFlight++;window.dispatchEvent(new CustomEvent('rota-saving',{detail:{kind,payload}}));
+  if(own){keptEpoch++;ownInFlight++;}
+  window.dispatchEvent(new CustomEvent('rota-saving',{detail:{kind,payload,target_id,rotas}}));
   let result!:T,checking=false,replayed=false;
   try {
     let deadline=0;  // set when the first try ends unknown: the end of the confirmation window
@@ -653,18 +776,27 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
           // A replay refused after an unknown first try proves nothing unless the receipt was read: still unknown.
           if(done===undefined)throw unconfirmed();
           throw e;}
-        if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail:{kind,payload}}));}
+        if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own&&generation===sessionGeneration)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail:{kind,payload,target_id,rotas}}));}
         const wait=CONFIRM_DELAYS[Math.min(attempt,CONFIRM_DELAYS.length-1)];
         if(Date.now()+wait>=deadline)throw unconfirmed();
         await untilReconnected(wait);requireSession(generation);}  // never sent as another account
       finally{clearTimeout(timer);}
     }
     if(kind==='bulk.apply')result=bulkSessionOutcomes(result,payload,false);
-    if(checking){checking=false;if(own)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
+    if(checking){checking=false;if(own&&generation===sessionGeneration)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
   catch(caught) {ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
     if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
     if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
-    if(checking&&own)confirming--;inFlight--;if(own)ownInFlight--;window.dispatchEvent(new CustomEvent('rota-save-settled'));
+    const sameSession=generation===sessionGeneration;
+    // Mark unconfirmed BEFORE removing token / decrementing ownInFlight / firing rota-save-settled so Submit never unlocks.
+    if(blocks&&sameSession&&(caught instanceof UnconfirmedSave||(caught as ApiError)?.code==='SAVE_UNCONFIRMED'))markUnconfirmed(rotas,key);
+    if(sameSession){
+      if(checking&&own)confirming--;
+      inFlight=Math.max(0,inFlight-1);
+      if(own)ownInFlight=Math.max(0,ownInFlight-1);
+      if(token)pendingSaves.delete(token);
+      window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
+    }
     let e=sessionRefusal(caught,kind,payload,false,!!current);
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
     if(e instanceof ApiError && e.status>0 && e.status<500)release();
@@ -678,24 +810,35 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     // An automatic command (the rota check after a change) refused because the rota moved on lost nothing the person did:
     // the newer version gets its own check, so no conflict message and no "Not saved" (walk AUTOSCHED-UX: Undo right after Apply).
     if(!own&&e instanceof ApiError&&e.code==='STALE_REVISION')throw e;
+    if(!sameSession)throw e;  // session transition already converted pending saves to unconfirmed; do not overwrite with "Not saved"
     if(e instanceof ApiError&&e.code.startsWith('STALE_'))window.dispatchEvent(new CustomEvent('rota-conflict',{detail:{code:e.code,kind,current:(e.details as {current?:unknown}|undefined)?.current,owned:owning>0}}));
     // The footer's save icon turns red until the next save goes through; a refused rota decision says so once, itself.
     const message=current&&staleSessionInputs(e,expected_fingerprint)||(e as Error).message;
-    if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,code:(e as ApiError).code,message}}));throw e;}
+    if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,target_id,rotas,code:(e as ApiError).code,message}}));throw e;}
   // While the reply is pending, onPulse keeps updates that would redraw the page. Its replay can skip a confirmed write.
   if(generation===sessionGeneration){
     ownKeys.add(key);if(ownKeys.size>200)ownKeys.delete(ownKeys.values().next().value!);
+    inFlight=Math.max(0,inFlight-1);if(own)ownInFlight=Math.max(0,ownInFlight-1);
+    if(token)pendingSaves.delete(token);
   }
-  inFlight--;if(own)ownInFlight--;
-  return announceSave(kind,payload,result,replayed);
+  return announceSave(kind,payload,result,replayed,target_id,key);
 }
-function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,replayed:boolean){
+function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,replayed:boolean,target_id?:string,key?:string){
+  const rotas=commandRotas(kind,payload,target_id);
+  // Only confirming the exact unconfirmed save (same Idempotency-Key / receipt) clears its unconfirmed hold;
+  // another unrelated save confirming never silently dismisses an earlier unconfirmed change.
+  if(key&&unconfirmedKeys.has(key)){
+    const cleared=unconfirmedKeys.get(key)!;
+    unconfirmedKeys.delete(key);
+    const still=new Set([...unconfirmedKeys.values()].flat());
+    for(const r of cleared)if(!still.has(r))ownUnconfirmedRotas.delete(r);
+  }
   // The automatic rota check too: a reply kept before this answer, even one read while it ran, is read again.
   if(changesPages(kind))keptEpoch++;
   if(!automatic(kind,payload))clearKeptEntries();
   // `activity` is the pulse value this change leads to: the page already shows it, so that pulse is not a reason to refresh.
   // `replayed`: confirmed after an unknown outcome; the page reads the rota again so it shows what the server has.
-  window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,result,activity:(result as {activity?:number})?.activity,replayed}}));return result;
+  window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,target_id,rotas,result,activity:(result as {activity?:number})?.activity,replayed}}));return result;
 }
 
 /* Undo, in one place. Each reversible command kind maps to the command(s) that put it back, built from what the
@@ -1340,7 +1483,7 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=
 const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();}};
 /** Any change of the signed-in identity starts with no diagnostics or prior session caches: a sign-out that failed or
  *  timed out leaves the previous account's trace in the feedback context and kept reads in memory, so sign-in clears both. */
-const signedIn=<T>(reply:T):T=>{nextSession();sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
+const signedIn=<T>(reply:T):T=>{nextSession();settlePendingOnSessionChange(true);sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
 const startSession=<T>(path:string,body:string)=>sessionDeadline(path,signal=>
   sessionLock(()=>request<T>(path,{method:'POST',body,signal}).then(signedIn),signal));
 export const login=(username:string,password:string,departmentId?:string,rememberMe=false)=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe}));
@@ -1419,7 +1562,7 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;ad
     const next=probed.binding;
     const changed=!next||sessionBinding?.id!==next.id;
     if(changed)signedIn(null);
-    else{nextSession();inflight.clear();}
+    else{nextSession();settlePendingOnSessionChange(true);inflight.clear();}
     if(next)sessionBinding=next;
     notifySession(sessionChanges,account as Me);
   }};
@@ -1520,4 +1663,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
-export function clearSessionState(){nextSession();sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);}
+export function clearSessionState(){nextSession();ownUnconfirmedRotas.clear();unconfirmedKeys.clear();settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);}

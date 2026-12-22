@@ -7,7 +7,7 @@
  *  - Merge into rota… previews a three-way merge (base, rota now, draft) and applies the chosen changes at once
  *    (`workspace.merge.preview` / `workspace.merge.apply`, P2-BE). Merging shares the draft and archives it. Both run as
  *    worker jobs (PERF-5): waited for in the panel, cancelled with job.cancel; a failed one keeps the draft and choices. */
-import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,command,sessionChanged,awaitJob,ApiError} from './api.js';
+import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,command,sessionChanged,awaitJob,ApiError,stepSaveBlock} from './api.js';
 import {elapsed,working} from './loading.js';
 import {dockPanel,closeDock} from './side_panel.js';
 import {outcome,tile,change} from './autoschedule_result.js';
@@ -160,7 +160,15 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
         disclose,
         el('footer',{class:'form-footer merge-foot'},go,dismiss,el('span',{class:'grow'}),slot));
       label();
-      async function apply(){go.disabled=true;dismiss.hidden=true;body.querySelector('.merge-error')?.remove();
+      async function apply(){
+        const blocked=stepSaveBlock(String(h.rota.id))||stepSaveBlock(String(w.id));
+        if(blocked){
+          const err=new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
+          body.querySelector('.merge-error')?.remove();
+          body.querySelector('.merge-foot')?.before(el('div',{class:'merge-error'},note(err.message,'error',err)));
+          return;
+        }
+        go.disabled=true;dismiss.hidden=true;body.querySelector('.merge-error')?.remove();
         // The changes that fit and the conflicts taken as yours; every conflict's choice is sent.
         const ids=[...fits.map(b=>b.id),...look.filter(b=>chosen.get(b.id)==='yours').map(b=>b.id)];
         const payload={merge_id:p.id,bundle_ids:ids,choices:Object.fromEntries(chosen),reason:`Merge ${w.name} into ${h.rota.name}`};

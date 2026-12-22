@@ -63,7 +63,8 @@ def sync_receipts(db, occurrence, context=None, *, identity_id=None, identity_id
 
 def deliver(db, event, *, recipient_context=None):
     """Skip superseded revisions; one revision notification can refer to the first affected occurrence."""
-    row = db.get(m.Event, event.payload.get("event_id"))
+    event_id = event.payload.get("event_id")
+    row = db.get(m.Event, event_id) if event_id is not None else None
     if row is None or row.department_id != event.department_id or row.revision != event.payload.get("revision"):
         return 0
     query = select(m.EventOccurrence).where(m.EventOccurrence.event_id == row.id,

@@ -348,6 +348,11 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
         return !showPairs()||t.length===1&&!problem?t.map(e=>pill(e.p)):[hue(teamView(t,{density:'row',key:keyed,nameOf:id=>nameOf(id)||'Named supervisor',fullName:id=>fullOf(id)||'Named supervisor',
         rankOf:id=>rankOn(ctx.catalogues,id,day),problem,layout:teamLayout(),hue:dutyColour(s),
         member:e=>led(personPill({label:nameOf(e.p.person_id)+tl(e.p,s),full:fullOf(e.p.person_id)}),e.p)}),s)];});};
+    // The List's cells a phone's card draws too: the duty, who is on it and how it stands.
+    const dutyCell=(s:Row)=>hue(el('span',{class:'lane-name'},el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),el('span',{class:'truncate'},s.type_snapshot.name)),s);
+    const hoursOf=(s:Row)=>`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
+    const peopleCell=(s:Row)=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'');
+    const statusCell=(s:Row)=>{const said=state(s),n=said==='Covered'?el('span',{class:'dt-ok',role:'img','aria-label':said,'data-tip':said},icon('check')):badge(said,toneOf(said));return s.locked?el('span',{class:'tag-row'},n,badge('Locked')):n;};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
     const list=dataTable<Row>({id:'planner-list',noun:['session','sessions'],rows:visible,rowId:s=>s.id,toolbar:false,pageSize:weekView.forPrint?Math.max(visible.length,1):undefined,print:weekView.forPrint,
@@ -355,13 +360,17 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       empty:(e=>[e.title,e.kind==='create'?e.line||`Use ${week!.create} to add one.`:e.line] as [string,string])(scheduleEmptyWords(period.unit,{filtered:listFiltered,hooks:week,published:data.workspace.status==='published'})),defaults:{group:'when',sort:['when','asc']},
       groupLabel:(k,rows)=>rows.length&&formatDate(rows[0].start,zone)===k?formatDay(rows[0].start,zone):k,
       selection:week?.editable?{set:week.selected,changed:week.onSelect}:undefined,
+      // A phone: what, when, where and who, with no labels; the day only where its heading does not say it.
+      card:(s,view)=>({title:el('div',{class:'ses-card'},dutyCell(s),statusCell(s)),
+        line:el('div',{class:'ses-card-facts'},el('span',{},el('span',{class:'mono'},(view.group==='when'?'':formatDate(s.start,zone)+' · ')+hoursOf(s)),
+          ...[...new Set([place(s),services(s).join(', ')].filter(x=>x&&x!=='—'))].map(x=>' · '+x)),peopleCell(s))}),
       columns:[
-        {key:'when',label:'When',ordered:true,sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{'data-says':'when'},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},
-        {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>hue(el('span',{class:'lane-name'},el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),el('span',{class:'truncate'},s.type_snapshot.name)),s)},
+        {key:'when',label:'When',ordered:true,sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{'data-says':'when'},formatDate(s.start,zone)),el('small',{class:'muted mono'},hoursOf(s)))},
+        {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:dutyCell},
         {key:'place',label:'Place',once:true,text:place,facet:place,cell:place},
         {key:'service',label:'Service',once:true,text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
-        {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
-        {key:'status',label:'Status',text:state,facet:state,cell:s=>{const said=state(s),n=said==='Covered'?el('span',{class:'dt-ok',role:'img','aria-label':said,'data-tip':said},icon('check')):badge(said,toneOf(said));return s.locked?el('span',{class:'tag-row'},n,badge('Locked')):n;}},
+        {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:peopleCell},
+        {key:'status',label:'Status',text:state,facet:state,cell:statusCell},
       ],
       onOpen:s=>week?.details(s),
       // Each row is a session for the rule highlight; exception markers sit in its first cell.

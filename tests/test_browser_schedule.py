@@ -135,7 +135,7 @@ def show(page, route):
     # A redraw already under way (e.g. live coverage arriving) can finish first: wait for the view this address names.
     parts = route.split('?')[0].split('/')
     if parts[0] == 'schedule' and len(parts) > 1 and parts[1] in VIEWS:
-        # On a phone the button waits in the folded row (View and filters): its name still says the view drawn.
+        # On a phone the button waits in the folded row (Search, view and filters): its name still says the view drawn.
         expect(page.locator('.planner-toolbar .dt-glyph')).to_have_attribute('aria-label', re.compile(f'^View settings: {parts[1].capitalize()}'), timeout=45000)
         settled(page)
 

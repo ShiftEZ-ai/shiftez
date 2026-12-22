@@ -50,13 +50,14 @@ def test_coverage_leads_with_its_gaps_in_words_and_keeps_covered_cells_quiet(bro
         gap = table.get_by_role('button', name=re.compile(rf'^{LONG_DUTY}, 4 Oct 2026: 1 open 1.2, 1 of 2 places filled · Mandatory headcount gap'))
         expect(gap.locator('strong')).to_have_text('1 open')
         covered = table.get_by_role('button', name=re.compile(r'^AM, 4 Oct 2026: 2.2, 2 of 2 places filled · Covered'))
-        expect(covered).to_have_text('2/2')  # the tick and the count; the words stay in its name
+        expect(covered).to_have_text('')  # a tick alone; the count and the words are its name
         expect(covered.locator('[data-icon=check]')).to_be_visible()
         # The gap is filled and the covered cell is not: emphasis as well as words.
         fill = 'n => getComputedStyle(n).backgroundColor'
         assert covered.evaluate(fill) == 'rgba(0, 0, 0, 0)' != gap.evaluate(fill)
         # The day and the duty say it in words too.
-        expect(table.locator('tr.cov-sum td.cov-total small').first).to_have_text('1 open')
+        expect(table.get_by_role('columnheader', name='Open', exact=True)).to_be_visible()
+        expect(table.locator('tr.cov-sum td.cov-total .short').first).to_have_text('1')
         # Nothing is cut: the words fit their cell, and the long duty is whole (on two lines when the page is narrow).
         assert gap.evaluate('n => n.scrollWidth <= n.clientWidth && n.scrollHeight <= n.clientHeight')
         name = table.locator('.cov-name .clamp-2', has_text=LONG_DUTY)
@@ -175,7 +176,7 @@ def test_a_phone_opens_on_today_with_its_tools_out_of_the_way(browser, live_serv
     try:
         show(page, f"schedule/month/2026-10-03?edit={draft['id']}")
         bar = page.locator('.planner-toolbar')
-        # One row: the dates, Search, View and filters.
+        # One row: the dates, and one button for Search, view and filters.
         assert bar.bounding_box()['height'] <= 64
         expect(bar.locator('.dt-search, .dt-saved, .dt-tool')).to_have_count(4)
         for hidden in bar.locator('.dt-search, .dt-saved, .dt-tool').all():
@@ -187,21 +188,18 @@ def test_a_phone_opens_on_today_with_its_tools_out_of_the_way(browser, live_serv
         earlier = page.get_by_role('button', name=re.compile('^Earlier: Thu 1 Oct – Fri 2 Oct'))
         earlier.click()
         expect(page.locator(f'{VIEW} .ag-day').first).to_have_attribute('aria-label', '1 Oct 2026')
-        # Search opens its row with the cursor in it, and stays while it narrows the list.
-        find = bar.get_by_role('button', name='Search', exact=True)
-        find.click()
-        expect(bar.locator('.dt-search')).to_be_focused()
-        page.keyboard.type('Paediatric')  # the long duty, once on each day
-        expect(page.locator(f'{VIEW} .ag-item')).to_have_count(2)
-        expect(bar.locator('.dt-search')).to_be_visible()
-        find.click()
-        expect(bar.locator('.dt-search')).to_be_visible()
-        # The tools open under the dates, reached next by the keyboard.
-        tools = bar.get_by_role('button', name=re.compile('^View and filters'))
+        # One button opens Search and the tools under the dates, reached next by the keyboard.
+        tools = bar.get_by_role('button', name=re.compile('^Search, view and filters'))
         tools.click()
         expect(tools).to_have_attribute('aria-expanded', 'true')
         for name in ('Saved views', 'Filter', 'View settings'):
             expect(bar.get_by_role('button', name=re.compile('^' + name))).to_be_visible()
+        # A search in use stays in sight when the rest is folded away: a list is never narrowed by something hidden.
+        bar.locator('.dt-search').fill('Paediatric')  # the long duty, once on each day
+        expect(page.locator(f'{VIEW} .ag-item')).to_have_count(2)
+        tools.click()
+        expect(bar.get_by_role('button', name=re.compile('^View settings'))).to_be_hidden()
+        expect(bar.locator('.dt-search')).to_be_visible()
         no_sideways_page(page)
     finally:
         context.close()

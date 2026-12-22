@@ -682,7 +682,7 @@ def test_widening_past_the_phone_width_closes_the_phone_menu(browser, live_serve
 
 
 def test_phone_schedule_toolbar_order_and_schedule_tools_escape_tooltip(browser, live_server, h):
-    """At 390px on Schedule Month and Week, the toolbar is one row (the dates, Search, View and filters); opened, Search and
+    """At 390px on Schedule Month and Week, the toolbar is one row (the dates, and one button for Search, view and filters); opened, Search and
     then the saved view and View settings follow in Tab reading order, with Calendar layout inside View settings (never in
     the toolbar), and pressing Escape dismisses Schedule tools without leaving a lingering tooltip over Today."""
     _published_staff(h)

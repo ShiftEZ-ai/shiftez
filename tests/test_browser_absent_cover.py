@@ -31,7 +31,7 @@ def test_the_only_assignee_on_leave_leaves_the_day_short(browser, live_server, h
         day = page.get_by_role('columnheader', name=re.compile(rf'\b0 of {need} places filled'))
         expect(day).to_have_count(1)
         expect(day).to_have_class(re.compile(r'\bshort\b'))
-        expect(day.locator('.wk-cov')).to_have_text(f'0/{need}')
+        expect(day.locator('.wk-cov')).to_have_text(f'{need} open')
         expect(page.get_by_role('columnheader', name=re.compile(rf'\b1 of {need} places filled'))).to_have_count(0)
     finally:
         context.close()

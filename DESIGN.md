@@ -59,8 +59,9 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   leave, wish and away marks, issue markers, team boxes, tags, zones, density. Every view draws each one through the one
   key, `legend()` in `dom.ts`: `key.mark(node, entry, swatch, words)` stamps the drawn element (`data-lg`) and adds its
   entry, so nothing can be drawn without its key and no view builds its own. The key lists only what the view draws
-  (as drawn) and is always visible, one line below its view, never hidden (its line, "+N"
-  and print: see Status footer). A sheet or panel that opens over a view never
+  (as drawn) and what a person could not guess: an entry the view says itself takes no room (`said`: a duty whose row
+  carries its name in its colour, a gap that reads "1 open", a weekend's shading). A key with anything left to say is
+  always visible, one line below its view, never hidden (its line, "+N" and print: see Status footer). A sheet or panel that opens over a view never
   covers its key: it stops above the key or the key docks in its foot. The Rules views tag what they draw
   (`ruleMark`, `RULE_MARKS` in `rule_catalogue.ts`).
   Shared renderers take the view's key (`colourRule` `seen`/`seenChip`, `issueMarker({key})`, timeline `Bar.keys`).
@@ -78,7 +79,7 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   allowed places). The session panel has its own key (its pills' duty hue and its team boxes); Year keys its today ring
   and the underline of a named date.
   A key **never scrolls sideways, clips or cuts an entry**; its "+N" replaces an earlier wrapping key and keeps that
-  key's aim, never losing Open place or Weekend. An entry can be usable (`LegendUse`): hover or focus highlights its marks, a click acts, a short note
+  key's aim: no entry is lost. An entry can be usable (`LegendUse`): hover or focus highlights its marks, a click acts, a short note
   (a total) follows its words (Fairness's people: their line highlights, their sessions open). One legend system only:
   no footer legends (`footerLegend` retired; the Rules and checks pages' keys sit beside their views). A chart of one
   point says nothing: one value is said in words and the chart (and its key entries) starts at two.
@@ -1047,18 +1048,24 @@ and a desktop window narrowed below it gets the same rule at once.
   month**, the later ones say Not planned. It has no search: it names rotas, not sessions.
 - **List** shares its width by need: a duty, place or clinic takes the room it needs up to a cap, then more lines; people
   take what is left and wrap before they leave the page. Only a width the person chose cuts a name.
-- **A phone's Schedule** is one row of tools: the dates, Search, View and filters. Each button opens its own row (kept
-  across redraws; Search stays while something is typed) and View and filters shows how many filters are on. The agenda
+- **A phone's Schedule** is one row: the dates and one button, **Search, view and filters**, which opens the rest under
+  them (kept across redraws; Search stays while something is typed) and shows how many filters are on. The agenda
   opens on today, the days before it one line ("Earlier: Tue 1 Dec – Mon 21 Dec"), unless a link names one of them.
 - **Rest is said in plain words** by one helper (`restWords` in `agenda.ts`): "43 hours of rest before this · 3 days in a
   row with a duty". The phone list says the gap before each duty of the reader's own; a swap (its row, panel and dialogs)
   says both. A short gap is always said, with a clock and the warning colour: "Only 11.5 hours of rest after it".
-- **Coverage: the gaps are what stands out**. A covered cell is a tick and its count on the page ("✓ 2/2"), with no
-  fill; a cell whose check is not current is the count alone ("Places filled, not checked"), never the tick. A gap is the
-  only filled cell and leads with its words: "1 open", "Role gap", "Advisory gap", with a must fix's outline and mark;
-  "Overfilled" is outlined. The full state ("Mandatory headcount gap") is the cell's name and tip (`coverageCell` in
-  `planner_logic.ts`). Totals say their open places in words too. A duty's name takes the room the days leave, on two
-  lines at most, its time and place under it. The key lists the states first, then the duties the rows already name.
+- **Coverage: the gaps are what stands out**. A covered cell is a tick alone, with no fill; one whose check is not current
+  is an open ring ("Filled, not checked"), never the tick. A gap is the only filled cell and leads with its words:
+  "1 open", "Role gap", "Advisory gap", with a must fix's outline and mark; "Overfilled" is outlined. The count and the
+  full state ("1 of 2 places filled · Mandatory headcount gap") are the cell's name and tip (`coverageCell` in
+  `planner_logic.ts`). The totals are one **Open** column and one **Open** row: a number where places are open, nothing
+  where none is. A duty's name is said once for its rows, on two lines at most, each row with its time, and its place only
+  when the duty is worked in several.
+- **Week says how full a day is as a mark**: a tick when every place is filled, words only for what is not ("2 open",
+  "1 over"), the count its name and tip. A place or time every row of a group shares is on the group's head, once.
+- **List has one heading per day**, so its rows give the hours alone, and a place or service the row above already has is
+  left out until its row is in use. On a phone a session is a card with no labels: the duty and its state, then the
+  hours, place and service, then the people.
 - **Week says a session's coverage only where nothing else does**: Covered, an out-of-date check (the footer's **Needs a
   check** says it once for the rota) and a headcount gap beside its own "1 open" are for screen readers; a role or
   advisory gap and a usual team member away stay in words.

@@ -617,7 +617,7 @@ def test_live_54_phone_schedule_toolbar_is_one_row_and_its_tools_open_in_reading
         navigate(page, 'schedule')
         bar = page.locator('#main .planner-toolbar')
         slots = bar.locator('> [data-toolbar-slot]:visible')
-        # The dates, Search and View and filters share one row; nothing else takes room before the duties.
+        # The dates and the button for Search, view and filters share one row; nothing else takes room before the duties.
         expect(bar.locator('> .dt-fold')).to_have_count(2)
         names = "ns => ns.map(n => n.dataset.toolbarSlot)"
         assert slots.evaluate_all(names) == ['period', 'actions', 'actions']

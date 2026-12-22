@@ -116,7 +116,7 @@ def test_staff_phone_schedule_focus_toolbar_and_home_loading(browser, live_serve
         # The main area takes focus after navigation, without a ring around the whole page.
         expect(main).to_be_focused()
         assert main.evaluate('m => getComputedStyle(m).outlineStyle') == 'none'
-        # One row of dates, Search and View and filters; opened, Search takes a row and the List's tools share the next.
+        # One row of dates, one button for Search, view and filters; opened, Search takes a row and the List's tools share the next.
         bar = main.locator('.planner-toolbar')
         slots = bar.locator('> [data-toolbar-slot]:visible')
         assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == ['period', 'actions', 'actions']

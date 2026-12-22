@@ -172,7 +172,7 @@ def test_help_shows_on_keyboard_focus_and_not_on_focus_the_app_sets(browser, liv
         navigate(page, 'schedule/week/2026-10-05')
         wait_held(page, held)
         # A phone's tools are behind one button: opened with no mouse or key, as either would decide the focus read below.
-        fold = page.locator('#main .dt-fold').and_(page.get_by_role('button', name=re.compile('^View and filters')))
+        fold = page.locator('#main .dt-fold').and_(page.get_by_role('button', name=re.compile('^Search, view and filters')))
         if viewport['width'] < 768:
             fold.evaluate('b => b.click()')
         target = page.locator('#main button.dt-tool').and_(page.get_by_role('button', name=re.compile('^View settings')))

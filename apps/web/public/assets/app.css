@@ -1363,7 +1363,7 @@ body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{
 .wk-swatch{width:9px;height:9px;border-radius:calc((var(--radius-2xs) + var(--radius-xs)) / 2);background:var(--duty);flex:none}
 .wk-count{margin-left:auto;font-size:var(--text-2xs);color:var(--muted);font-family:var(--mono)}
 .wk-sum{display:flex;align-items:center;padding:calc(var(--space-1-5) - var(--space-px)) var(--space-2-5);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted)}
-.wk-sum :is(.short,.over){font-weight:600}.wk-sum .short{color:var(--warn-text)}.wk-sum .over{color:var(--info-text)}
+.wk-cell.wk-sum{justify-content:center}.wk-sum :is(.short,.over){font-weight:600}.wk-sum .short{color:var(--warn-text)}.wk-sum .over{color:var(--info-text)}
 .wk-group-head:has(>.wk-shared){flex-wrap:wrap}.wk-shared{order:1;flex:1 0 100%;padding-left:calc(var(--space-5) + var(--space-px));font-size:var(--text-2xs);color:var(--muted)}.wk-shared>*+*::before{content:' · '}
 .wk-none{color:var(--muted)}
 .wk-rowhead{display:flex;flex-flow:row wrap;align-items:flex-start;justify-content:flex-start;gap:var(--space-px) var(--space-1-5);padding:var(--space-1-5) var(--space-2-5) var(--space-1-5) calc(var(--space-7) + var(--space-0-5));position:sticky;left:0;z-index:2;background:var(--surface);cursor:help;min-width:0}
@@ -4613,6 +4613,7 @@ b.tl-more{color:var(--accent-text)}
 .rc-num-unit{font-size:var(--text-xs);white-space:nowrap;flex:none}
 .rc-number-edit-row{display:flex;align-items:center;gap:var(--space-1-5)}
 .rc-number-edit-row input{flex:1;min-width:0}
+.ses-card{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);font-weight:600}.ses-card .truncate{white-space:normal}.ses-card-facts{display:grid;gap:var(--space-1-5)}
 .dt-card-compact .dt-card-line{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);padding:var(--space-0-5) 0 0 0}
 .rc-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-2)}.rc-crumb h2{margin:0;font-size:calc((var(--text-lg) + var(--text-xl)) / 2);min-width:0;overflow-wrap:anywhere}
 .rc-summary{display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap;margin:0 0 var(--space-3)}

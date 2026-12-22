@@ -1038,3 +1038,64 @@ def test_undo_of_a_reset_rechecks_safety_under_approval(h):
     undone = h.command("coordinator", "workspace.undo", {"reason": "Undo the stricter default"}, reply["id"],
                        reply["revision"])["workspace"]
     assert stored(h, undone)["entries"] is None
+
+
+def versioned_rest_rule(h, hours):
+    """A catalogue rest rule (11 hours) a new draft captures, then a versioned update to `hours`: rule.propose and
+    policy.activate retire the captured rule and activate its replacement (`replaces_id`)."""
+    from .test_rule_catalogue_api import approve, line, propose
+
+    original = line(numbers={"min": {"value": 11, "level": "mandatory"}})
+    current = approve(h, propose(h, "rest_between_duties", [original])["record"])
+    draft = h.workspace("Versioned safety rule draft")
+    change = propose(h, "rest_between_duties", [{**original, "numbers": {"min": {"value": hours, "level": "mandatory"}}}],
+                     policy_id=current["id"], revision=current["revision"], reason="Adjust the rest limit")["record"]
+    replacement = approve(h, change)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Policy, current["id"]).status != "active"
+        assert db.get(m.Policy, replacement["id"]).status == "active"
+    return draft, current, replacement
+
+
+def use_rules_defaults(h, draft, *, status=200):
+    preview = read(h, draft)
+    return command(h, "use_default", {"group": "rules", "comparison_hash": preview["groups"]["rules"]["comparison_hash"],
+                                       "reason": REASON}, draft, status=status)
+
+
+@pytest.mark.parametrize("path", ["refresh", "rules_group"])
+@pytest.mark.parametrize("setting,hours,refused", [
+    ("allowed", 12, False), ("allowed", 9, False),
+    ("needs_approval", 12, False), ("needs_approval", 9, True),
+])
+def test_a_versioned_safety_rule_update_is_adopted_with_its_replacement(h, path, setting, hours, refused):
+    """Versioned updates are not retirements: the replacement carries the obligation. Under needs_approval it must
+    hold the retired rule's obligation at least as strictly (11 -> 12 hours tightens; 11 -> 9 hours weakens)."""
+    draft, current, replacement = versioned_rest_rule(h, hours)
+    needs_approval(h, setting)
+    before = stored(h, draft)
+    apply = refresh_baseline if path == "refresh" else use_rules_defaults
+    reply = apply(h, draft, status=409 if refused else 200)
+    if refused:
+        refused_for_safety(reply, [f"policies.{current['id']}"])
+        assert stored(h, draft) == before
+        return
+    effective = h.snapshot(reply["workspace"])["policies"]
+    active = {row["id"] for row in effective if row.get("status") == "active"}
+    assert replacement["id"] in active and current["id"] not in active
+
+
+@pytest.mark.parametrize("setting", ["allowed", "needs_approval"])
+def test_an_unreplaced_safety_retirement_or_a_predecessor_alone_is_still_refused(h, setting):
+    from .test_rule_safety_audit import safety_policy
+
+    # Retired with no replacement: the draft keeps its rule.
+    policy = safety_policy(h, "min_rest")
+    draft = h.workspace("Unreplaced safety retirement")
+    retire_rule(h, policy, "Synthetic retirement without a replacement")
+    needs_approval(h, setting)
+    refused_for_safety(refresh_baseline(h, draft, status=409), [f"policies.{policy['id']}"])
+    # A versioned update adopted one item at a time: the retired predecessor without its replacement is refused.
+    versioned, current, _ = versioned_rest_rule(h, 12)
+    refused_for_safety(use_item_default(h, versioned, f"policies.{current['id']}", status=409),
+                       [f"policies.{current['id']}"])

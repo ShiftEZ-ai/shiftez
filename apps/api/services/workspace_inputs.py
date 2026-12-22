@@ -350,6 +350,29 @@ def _retired_safety(family, draft, department):
     return family == "policies" and _active(draft) and not _active(department)
 
 
+def _replacements(values):
+    """Active safety rules on one side, keyed by each rule id they replace (`replaces_id`, `merged_ids`)."""
+    found = {}
+    for value in values.values():
+        policy, definition = value["policy"], _definition(value["policy"]) or {}
+        if not (_active(value) and _safety_policy(policy)):
+            continue
+        merged = definition.get("merged_ids") if isinstance(definition.get("merged_ids"), list) else []
+        for ident in {definition.get("replaces_id"), *merged} - {None}:
+            found.setdefault(ident, []).append(policy)
+    return found
+
+
+def _replacement_weakens(before, successors):
+    """Does a retired safety rule's active replacement hold its obligations less strictly? Unreadable counts as weaker."""
+    from packages.domain.rule_lines import weakens_safety_rules
+
+    try:
+        return weakens_safety_rules([before], successors)
+    except (KeyError, TypeError, ValueError):
+        return True
+
+
 _SAFETY_FAMILIES = tuple(family for family in FAMILY_GROUPS
                          if SNAPSHOT_INPUT_BASELINE[family].classification == "captured_safety")
 
@@ -386,6 +409,7 @@ def safety_refusals(settings, before, after, department_id, included, *, live, a
         if not included.intersection(FAMILY_GROUPS[family]):
             continue
         old, new = (family_values(side, department_id, None, family) for side in (before, after))
+        replacements = _replacements(new) if family == "policies" else {}
         for item in sorted(old.keys() | new.keys()):
             draft, adopted = old.get(item, ABSENT), new.get(item, ABSENT)
             if item_hash(family, draft) == item_hash(family, adopted):
@@ -394,7 +418,13 @@ def safety_refusals(settings, before, after, department_id, included, *, live, a
                                                 for value in (draft, adopted)):
                 continue
             retired = _retired_safety(family, draft, adopted)
-            if retired and not adopt_retired or approval and (retired or _loosens(family, draft, adopted)):
+            successors = replacements.get(draft["policy"]["id"]) if retired and family == "policies" else None
+            if successors:
+                # A versioned update (rule.propose + policy.activate) retires the rule and activates its replacement:
+                # adopted together, the obligation moves to the replacement, which must hold it at least as strictly.
+                if approval and _replacement_weakens(draft["policy"], successors):
+                    refused.append(item)
+            elif retired and not adopt_retired or approval and (retired or _loosens(family, draft, adopted)):
                 refused.append(item)
     if approval:
         from apps.api.workspace_baselines import LIVE_VALIDITY_FIELDS, LIVE_VALIDITY_SOURCES

@@ -806,10 +806,10 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         first_row = select(evidence.ordinal).where(evidence.job_id == job.id, evidence.ordinal == 0).exists()
         artifact_present = case((external, first_row), else_=artifact_present)
     # Counts, diagnostic context and candidate rows share one PostgreSQL READ COMMITTED statement snapshot.
-    stats, count, reference, candidates, artifact_present, unvalidated, *identity, projected_reference = db.execute(select(
+    stats, count, reference, candidates, artifact_present, unvalidated, *identity, projected_reference = matching_row(select(
         summary.c.stats, summary.c.diagnostic_count, summary.c.reference,
         type_coerce(candidates, JSON), artifact_present, summary.c.unvalidated, summary.c.fingerprint,
-        summary.c.completed_at, summary.c.content, summary.c.projected_reference)).one()
+        summary.c.completed_at, summary.c.content, summary.c.projected_reference))
     # Rows, counts and identity come from one statement, so a replaced result cannot mix with them. The counts and
     # identity are projections: rows from any other artifact than the one they describe are refused, even at equal count.
     require(not top_level or projected_reference == reference, 'EVIDENCE_NOT_FOUND',

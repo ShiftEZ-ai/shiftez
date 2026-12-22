@@ -31,12 +31,16 @@ def blocking_breach(validation):
 def verified_rounds(data, validation, *, proposal=None, launch=None):
     """Only a current whole-rota result can clear weekly rounds or ranked turn order."""
     from .generation import requires_strict_proof
+
+    if not requires_strict_proof(data):
+        return True
     if proposal is not None:
         from .proposal_reconciliation import overlay
         launch = data
-        data = overlay(data, proposal, range(len(proposal.get('additions', ()))), range(len(proposal.get('removals', ()))), transient=True)
+        data = overlay(data, proposal, range(len(proposal.get('additions', ()))), range(len(proposal.get('removals', ()))),
+                       transient=True)
         data['_round_baseline'] = launch
-    return not requires_strict_proof(data) or current_round_proof(data, validation, launch=launch)
+    return current_round_proof(data, validation, launch=launch)
 
 
 def current_round_proof(data, validation, *, launch=None):
@@ -46,10 +50,15 @@ def current_round_proof(data, validation, *, launch=None):
     from .ranked_turns import requires_ranked_solver
     from .validation import ENGINE_VERSION
 
-    if blocking_breach(validation) or validation.get('scope') is not None \
-            or validation.get('_rounds_pending', False) is not False or validation.get('_ranked_pending', False) is not False \
-            or not isinstance(data.get('fingerprint'), str) or validation.get('fingerprint') != data['fingerprint'] \
-            or validation.get('engine_version') != ENGINE_VERSION:
+    if blocking_breach(validation):
+        return False
+    if (validation.get('scope') is not None
+            or validation.get('_rounds_pending', False) is not False
+            or validation.get('_ranked_pending', False) is not False
+            or not isinstance(data.get('fingerprint'), str) or not data['fingerprint']
+            or validation.get('fingerprint') != data['fingerprint']
+            or validation.get('engine_version') != ENGINE_VERSION
+            or not data.get('policies')):
         return False
     if requires_ranked_solver(data) and (validation.get('ranked_turns') or {}).get('decision') not in ('proven', 'not_applicable'):
         return False
@@ -59,10 +68,11 @@ def current_round_proof(data, validation, *, launch=None):
         report = WeeklyRoundReport.model_validate(validation.get('weekly_rounds'))
     except ValidationError:
         return False
-    if not report.rules or not data.get('policies'):
+    if not report.rules:
         return False
     from .recurrence import inactive
     from .validation import prepare_assignment_trials
+
     context = prepare_assignment_trials(data)
     rules = strict_rules(context['policies'])
     shifts = [s for s in context['shifts'] if not inactive(s)]
@@ -78,6 +88,7 @@ def round_rule_rows(rules, reached, selected):
              'priority': p['definition']['rule']['session_priority'],
              'sessions': len(reached[id(p)]), 'outside_selection': len(reached[id(p)] - selected)}
             for p in rules]
+
 
 def matching_groups(data, rules, shift, trainee):
     from .generation import allocation_policy_matches
@@ -415,7 +426,7 @@ def round_report(data, shifts, rules, raw_policies, add, check, *, proof=None, b
     deadline = data.get('_round_deadline', monotonic() + options.diagnostic_seconds)
     weeks = {allocation_week(data, s) for s in shifts if s['id'] in data['focus_ids']}
     launch, baseline, protected = launch_scope(data)
-    if selection is not None:
+    if selection is not None and '_round_launch' not in data:
         launch = selection
     selected = set(selected_session_ids(launch))
     audience = defaultdict(lambda: defaultdict(set))

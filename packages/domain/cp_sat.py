@@ -1718,15 +1718,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 original = next((p for p in shift['participants'] if p['person_id'] == pid), None)
                 keep_pair = original and recorded_pair_fixed(
                     data, shift, original, named=bool(original.get('supervisor_person_id')),
-                    companion=companion_pairing, weekly=pid in round_members)
-                keep_recorded_pair = ((companion_pairing or pid in round_members or ranked_links) and original
-                                      and original.get('supervisor_person_id') and keep_assignment(data, shift, original))
+                    companion=companion_pairing, weekly=pid in round_members or ranked_links)
                 pairs = []
                 for supervisor in by_shift[sid]:
                     if supervisor == pid or not all(is_supervisor(sid, supervisor, a, b) for a, b in intervals):
                         continue
                     pair = model.new_bool_var(f'pair:{sid}:{pid}:{supervisor}')
-                    if keep_pair or (original and (assignment_fixed(shift, original) or protects_existing(data, shift, original) or keep_recorded_pair)):
+                    if keep_pair:
                         model.add(pair == int(original.get('supervisor_person_id') == supervisor))
                     if any(rank_for(data, policies, shift, pid, supervisor) is None
                            for policies in round_members.get(pid, {}).values()):
@@ -3159,8 +3157,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     source_tiers = {t for t, name in enumerate(names)
                     if name in ('requested_cover_at_source', 'requested_work_at_source')}
     quantity_fixed = False
-    request_start = min(source_tiers, default=quantity_tier)
     ranked_start = next((t for t, name in enumerate(names) if name.startswith('ranked_')), None)
+    # Each shortfall is held where the proven earlier priorities left it before work is shared out: weekly requests
+    # first, otherwise the first ranked turn stage (ranked_turns._prove holds the same deficits one by one).
+    request_start = min(source_tiers, default=quantity_tier if quantity_tier is not None else ranked_start)
     ranked_fixed = False
     warning_keys = set()
 

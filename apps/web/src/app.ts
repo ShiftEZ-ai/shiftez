@@ -8985,12 +8985,13 @@ function rulePanels(key:string,details:HTMLElement|(()=>HTMLElement),history:()=
 const personIds=(scope:Row)=>scope?.person_ids?.length?scope.person_ids as string[]:scope?.person_id?[scope.person_id as string]:[];
 /** Limits overtime can depend on (mandatory maximum quotas, next-day combinations, weekends in a row). */
 const isCap=(p:Row)=>p.status==='active'&&p.active!==false&&p.definition?.severity==='mandatory'&&(p.definition.rule.kind==='block_quota'&&['maximum','range'].includes(p.definition.rule.comparison)||['forbidden_transition','max_consecutive_weekends'].includes(p.definition.rule.kind));
-/** The limits in force now: active ones, and the rules an active one was grouped from (the same test auto-schedule uses). */
-function limitsInForce(){const caps=rows('policies').filter(isCap);return new Set([...caps.map(p=>p.id),...caps.flatMap(p=>p.definition.merged_ids||[])]);}
+/** The limits in force now: active ones, and the rules an active one replaced or was grouped from (fallback when server lineage is absent). */
+function limitsInForce(){const caps=rows('policies').filter(isCap);return new Set([...caps.map(p=>p.id),...caps.flatMap(p=>[...(p.definition.merged_ids||[]),...(p.definition.replaces_id?[p.definition.replaces_id]:[])])]);}
 /** What is wrong with an active rule that the page can tell by itself. */
 function problemsOf(p:Row,inForce:Set<string>):string[]{
   const r=p.definition?.rule;
-  return p.status==='active'&&r?.kind==='allocation_overtime'&&(r.required_policy_ids||[]).some((id:string)=>!inForce.has(id))?['Overtime switched off: the limits it needs are no longer in force.']:[];
+  const off=Array.isArray(p.overtime_missing_limits)?p.overtime_missing_limits:(r?.required_policy_ids||[]).filter((id:string)=>!inForce.has(id));
+  return p.status==='active'&&r?.kind==='allocation_overtime'&&off.length?['Overtime switched off: the limits it needs are no longer in force.']:[];
 }
 /** The values a rule names for a field (its conditions' “is any of” lines, its older flat fields and its lines). */
 function mentions(p:Row,field:string):string[]{
@@ -9157,7 +9158,7 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     if(rule.kind==='allocation_preference'&&rule.balance_by&&rule.balance_by!=='none'&&policy.status==='active'&&may('rule.propose'))
       notes.push(el('p',{class:'hint'},'Balancing now lives in Balance goals, which also count history from published rotas. ',button('Convert to Balance goal…',()=>convertToGoal(policy),'secondary small')));
     if(rule.kind==='allocation_overtime'&&rule.required_policy_ids?.length){
-      const off=rule.required_policy_ids.filter((id:string)=>!inForce.has(id));
+      const off=Array.isArray(policy.overtime_missing_limits)?policy.overtime_missing_limits:rule.required_policy_ids.filter((id:string)=>!inForce.has(id));
       notes.push(el('div',{class:'notice '+(off.length&&policy.status==='active'?'warning':'info'),role:'note'},
         off.length?`Overtime is offered only while every limit it needs is in force. ${plural(off.length,'limit')} it needs ${off.length===1?'is':'are'} no longer in force, so it is switched off. `:`Needs these limits in force: ${rule.required_policy_ids.map((id:string)=>name('policies',id)).join(', ')}. `,
         off.length&&policy.status!=='retired'&&may('rule.propose')?button('Switch back on…',()=>fixOvertime([policy]),'secondary small'):''));

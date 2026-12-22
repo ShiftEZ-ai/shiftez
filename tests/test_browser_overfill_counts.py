@@ -106,8 +106,8 @@ def test_overfilled_session_shows_real_count_and_preserves_short_on_mixed_day(br
         show(page, f"schedule/coverage/2026-10-04?edit={draft['id']}")
         expect(page.locator(f'{VIEW} .coverage-table')).to_be_visible()
         expect(page.locator(f'{VIEW} .cov-cell.over')).to_have_count(2)
-        expect(page.locator(f'{VIEW} .cov-cell.over').first).to_have_text('7/2')
-        expect(page.locator(f'{VIEW} .cov-cell.over').nth(1)).to_have_text('7/2')
+        expect(page.locator(f'{VIEW} .cov-cell.over').first).to_have_text('7/2 · Covered')
+        expect(page.locator(f'{VIEW} .cov-cell.over').nth(1)).to_have_text('7/2 · Covered')
         # Mon 5 Oct merges both 08:00 and 13:00 rows into separate rows; the mixed-day cell is 7/4 short in All duties.
         mixed_total = page.locator(f'{VIEW} tr.cov-sum td.cov-total').nth(1)
         expect(mixed_total.locator('span.short')).to_have_text('7/4')

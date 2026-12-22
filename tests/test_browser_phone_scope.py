@@ -692,8 +692,7 @@ def test_phone_schedule_toolbar_order_and_schedule_tools_escape_tooltip(browser,
             if route != f'schedule/month/{day()}':
                 navigate(page, route)
             bar = page.locator('#main .planner-toolbar')
-            for fold in bar.locator('> .dt-fold[aria-expanded="false"]').all():
-                fold.click()
+            unfold(page)
             for part in ('.dt-saved', '.wk-nav', '.dt-search-wrap', '.dt-tool.dt-glyph'):
                 expect(bar.locator('> ' + part)).to_be_visible()
             expect(bar.locator('> .pv-range')).to_have_count(0)

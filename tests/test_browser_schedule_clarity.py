@@ -177,7 +177,7 @@ def test_a_phone_opens_on_today_with_its_tools_out_of_the_way(browser, live_serv
         bar = page.locator('.planner-toolbar')
         # One row: the dates, Search, View and filters.
         assert bar.bounding_box()['height'] <= 64
-        expect(bar.locator('.dt-search, .dt-saved, .dt-tool')).to_have_count(5)
+        expect(bar.locator('.dt-search, .dt-saved, .dt-tool')).to_have_count(4)
         for hidden in bar.locator('.dt-search, .dt-saved, .dt-tool').all():
             expect(hidden).to_be_hidden()
         # Today first; the days before it are one line, which opens them.

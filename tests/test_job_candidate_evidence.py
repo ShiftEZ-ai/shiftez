@@ -1082,8 +1082,12 @@ def test_scoped_candidate_writers_support_legacy_metadata_without_preparation(h)
         assert 'result' not in job.resume_checkpoint
 
 
+@pytest.mark.parametrize('scored', [True, False], ids=['scored', 'unscored'])
+@pytest.mark.parametrize('point', ['before', 'between', 'after', 'lease_lost'])
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
-def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recovery(request, backend, monkeypatch):
+def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recovery(request, backend, monkeypatch, point, scored):
+    """A worker stores a proposal and its solver checkpoint. Wherever it is interrupted, another worker delivers the
+    repaired and checked schedule: never the solver's older one, never a mixture of the two."""
     from packages.domain import cp_sat, generation
     from .test_greedy_required_cover import minimum_repair_world
 
@@ -1102,7 +1106,10 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
         job.input_snapshot = {**job.input_snapshot, 'generation_engine': 'cp_sat', 'continuation': previous}
 
     original_generate, original_search, write = cp_sat.generate, cp_sat._search, worker.retry_write
-    callbacks, staged = [], []
+    class Killed(BaseException):
+        """The worker's process ends here; no handler runs."""
+
+    callbacks, writes, recovering = [], [], []
     before_repair = None
 
     def interrupted_search(snapshot, budget, workers, control, *args, **kwargs):
@@ -1114,7 +1121,7 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
         checked = worker.evaluate(snapshot)
         before_repair = {'status': 'candidate_with_gaps', 'input_fingerprint': snapshot['fingerprint'],
                          'validation': checked, 'additions': [], 'removals': [],
-                         'unmet_requirements': generation.unmet_requirements(checked)}
+                         'unmet_requirements': generation.unmet_requirements(checked), 'score_completed': scored}
         return dict(before_repair)
 
     def native(snapshot, *args, checkpoint=None, **kwargs):
@@ -1132,16 +1139,32 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
 
         return original_generate(snapshot, *args, deterministic=True, checkpoint=receive, **kwargs)
 
-    def interrupt_after_checkpoint(engine, operation, **kwargs):
+    def interrupt(engine, operation, **kwargs):
+        watched = (kwargs.get('context', {}).get('job_phase') in {'checkpoint', 'stage_candidate'}
+                   and callbacks and not recovering)
+        if watched and point == 'before':
+            raise Killed()
         stored = write(engine, operation, **kwargs)
-        phase = kwargs.get('context', {}).get('job_phase')
-        if phase == 'stage_candidate':
-            with transaction(engine) as db:
-                staged.append(db.get(m.Job, job_id).result)
-        if phase == 'checkpoint' and staged:
-            assert stored
-            raise InterruptedError('Worker stopped after the pending checkpoint committed')
+        if watched:
+            writes.append((kwargs['context']['job_phase'], stored))
+            if len(writes) == {'between': 1, 'after': 2}.get(point):
+                raise Killed()
+            if point == 'lease_lost' and len(writes) == 1:
+                recovering.append(True)
+                write(engine, lambda db: expire(db, job_id))
+                monkeypatch.setattr(worker, 'WORKER_ID', 'synthetic-other-worker')
+                assert write(engine, worker.claim_job) is None
         return stored
+
+    def stored_job():
+        with transaction(engine) as db:
+            job = db.get(m.Job, job_id)
+            return SimpleNamespace(status=job.status, attempts=job.attempts, result=job.result, checkpoint=job.resume_checkpoint,
+                                   state=job.resume_state)
+
+    def repaired(result):
+        return (result['minimum_repair']['added'] == 1 and result['validation'] != callbacks[0]['validation']
+                and {value['participant']['person_id'] for value in result['additions']} == {short})
 
     # Keep the callback pending until the completion path drains it. The PostgreSQL scale
     # test separately exercises a live monitor consuming the full callback.
@@ -1149,29 +1172,37 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
     monkeypatch.setattr(worker, 'threading', SimpleNamespace(Event=Event, Lock=Lock, Thread=lambda **_: inactive_monitor))
     monkeypatch.setattr(cp_sat, '_search', interrupted_search)
     monkeypatch.setattr(cp_sat, 'generate', native)
-    monkeypatch.setattr(worker, 'retry_write', interrupt_after_checkpoint)
+    monkeypatch.setattr(worker, 'retry_write', interrupt)
 
-    with pytest.raises(InterruptedError, match='pending checkpoint committed'):
-        worker.process_one(engine, settings=replace(h.settings, generation_engine='cp_sat'))
+    settings = replace(h.settings, generation_engine='cp_sat')
+    if point == 'lease_lost':
+        worker.process_one(engine, settings=settings)
+    else:
+        with pytest.raises(Killed):
+            worker.process_one(engine, settings=settings)
+        left = stored_job()
+        assert left.status == 'running' and callbacks[0]['additions'] == [] and 'continuation' not in callbacks[0]
+        # A checkpoint of this search is never stored without the repaired proposal it belongs to.
+        assert (point == 'before') == (left.result is None)
+        if point != 'before':
+            assert repaired(left.result)
+            assert left.result['continuation'] == {**previous, 'search_seconds': 2, 'total_search_seconds': 14}
+        # A stored proposal accepts no later checkpoint; without a score both arrive in one write.
+        assert left.checkpoint['search_elapsed_seconds'] == (0 if scored or point == 'before' else 2)
+        recovering.append(True)
+        monkeypatch.setattr(worker, 'WORKER_ID', 'synthetic-other-worker')
+        retry_write(engine, lambda db: expire(db, job_id))
+        if point == 'before':
+            assert worker.process_one(engine, settings=settings)  # nothing was stored, so the other worker starts again
+        else:
+            assert retry_write(engine, worker.claim_job) is None
+            assert stored_job().result == left.result
 
-    before, = callbacks
-    newest, = staged
-    assert before['additions'] == [] and 'continuation' not in before
-    assert {value['participant']['person_id'] for value in newest['additions']} == {short}
-    assert newest['minimum_repair']['added'] == 1 and newest['validation'] != before['validation']
-    assert newest['continuation'] == {**previous, 'search_seconds': 2, 'total_search_seconds': 14}
-    with transaction(engine) as db:
-        job = db.get(m.Job, job_id)
-        assert job.status == 'running' and job.result == newest and job.resume_checkpoint
-        assert job.search_control['spent_seconds'] == 2
-
-    retry_write(engine, lambda db: expire(db, job_id))
-    assert retry_write(engine, worker.claim_job) is None
-    with transaction(engine) as db:
-        job = db.get(m.Job, job_id)
-        assert job.status == 'succeeded' and job.attempts == 1 and job.result == newest
-        assert job.search_control['spent_seconds'] == 2
-        assert job.resume_state is None and job.resume_checkpoint is None
+    done = stored_job()
+    assert done.status == 'succeeded' and repaired(done.result)
+    assert done.attempts == (2 if point == 'before' else 1)
+    # Only a schedule without a finished score keeps its checkpoint, for Continue.
+    assert (done.checkpoint is None) == (done.state is None) == scored
 
 
 @pytest.mark.parametrize('change', ['cancel', 'revoke', 'archive', 'input', 'role_binding'])

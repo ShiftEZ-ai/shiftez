@@ -2728,14 +2728,18 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     result['phase_timings'] = {**(result.get('phase_timings') or {}),
                                                'request_preparation_seconds': preparation_elapsed}
                 result = with_generation_continuation(claim['input'], result)
-                # A schedule delivered without a score can be continued: its last checkpoint goes first, because a
-                # stored proposal accepts none.
+                # A schedule delivered without a score can be continued. A stored proposal accepts no checkpoint, so its last
+                # one is stored in one write with this proposal: an interruption leaves both or neither.
                 unscored = (result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}
                             and result.get('score_completed') is False)
                 if native_cp_sat and (unscored or result.get('status') in GENERATION_RUN_ERROR_RESULTS or (
                         result.get('status') in RESUMABLE_GENERATION_RESULTS
                         and result.get('stop_reason') == 'operator_stop')):
                     try:
+                        if unscored:
+                            with checkpoint_lock:
+                                if pending_checkpoint is not None:
+                                    pending_checkpoint = {**pending_checkpoint, 'result': result}
                         persist_checkpoint()
                         if not unscored:
                             with checkpoint_write_lock:

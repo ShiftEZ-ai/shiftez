@@ -1429,6 +1429,15 @@ export function releaseHold(n:HTMLButtonElement,tip:string){
   heldWhy.set(n,'');n.removeAttribute('aria-disabled');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
 }
+/** A button drawn again while the press of the one it replaced is still at work (`run`, from joinRun): it takes over the
+ *  busy look and `words`, a press says them, and it is itself again when the run ends or is given up. */
+export function holdPress(b:HTMLButtonElement,run:Promise<unknown>|undefined,words=b.dataset.busy||'Checking…'):HTMLButtonElement{
+  if(!run||b.disabled||b.getAttribute('aria-disabled')==='true')return b;  // held for a reason of its own: that one is said
+  const was=[...b.childNodes],tip=b.dataset.tip||'';
+  notYet(b,words).classList.add('is-busy');b.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),words);
+  const free=()=>{b.replaceChildren(...was);b.classList.remove('is-busy');b.removeAttribute('aria-busy');releaseHold(b,tip);};
+  void run.then(free,free);return b;
+}
 /** A disabled control's reason is referenced by aria-describedby (visible beside it by default, or sr-only with a hover
  *  tip when `quiet` is set for compact controls such as row selection checkboxes). */
 export function disabledWhy<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLElement,quiet=false):T{
@@ -2221,11 +2230,12 @@ export function footerAct<T extends HTMLElement>(b:T,key:string,act:(e:MouseEven
   if(!footerWired){footerWired=true;wireFooterActs();}
   return b;
 }
-/** The buttons of a bar that is redrawn under the person (the top bar's Submit, Publish, Approve…): each keeps its own
- *  listener, and a press that began on one the redraw replaced acts on the same button drawn again. `made`: what a press
- *  of the button is for (the rota and its status), so the same words on another rota are another button. */
+/** The buttons of any part that is redrawn under the person (the top bar's Submit, Publish, Approve…; a tray; a side
+ *  panel): each keeps its own listener, and a press that began on one the redraw replaced acts on the same button drawn
+ *  again. Call it on every draw. `made`: what a press of the button is for (the rota and its status, the message), so the
+ *  same words for something else are another button and never take the press. */
 export function keepPresses(bar:HTMLElement,made:(b:HTMLButtonElement)=>string=()=>''){
-  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act])'))b.dataset.footerAct=`press:${made(b)}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;
+  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act]),button[data-footer-act^="press:"]'))b.dataset.footerAct=`press:${made(b)}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;
   if(!footerWired){footerWired=true;wireFooterActs();}
 }
 function wireFooterActs(){

@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, holding, live_server, navigate, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, sign_in, wait_held, wait_until  # noqa: F401
 
 pytestmark = pytest.mark.browser
 EVENTS = re.compile(r'/api/events(\?|$)')
@@ -205,25 +205,39 @@ def test_a_failed_read_gives_the_redrawn_button_back(browser, live_server, h):
         context.close()
 
 
-def test_leaving_the_page_gives_the_press_up_and_the_way_back_starts_afresh(browser, live_server, h):
-    """Left while its dialog is being read, and come back to: the button is free at once, and the reads of the press that
-    was left open nothing over the page."""
+@pytest.mark.parametrize('way,end', [('page', 'requestfailed'), ('rota', 'requestfinished')])
+def test_a_press_left_behind_is_given_up_and_the_way_back_starts_afresh(browser, live_server, h, way, end):
+    """Left while its dialog is being read, and come back to: the button is free at once, and the press that was left opens
+    nothing over the page, whichever way its read ends: aborted (another page) or answered (another rota, whose
+    Schedule keeps the reads on their way)."""
     w = approved(h)
+    away = 'people' if way == 'page' else WEEK.format(approved(h, 'Another rota')['id'])
     context, page = sign_in(browser, live_server, 'coordinator', route=WEEK.format(w['id']))
     try:
+        ended = []
+        for event in ('requestfailed', 'requestfinished'):
+            page.on(event, lambda r, event=event: ended.append(event) if OVERLAPS.search(r.url) else None)
         with holding(page) as held:
             press = page.get_by_role('button', name='Publish…', exact=True)
             expect(press).to_be_enabled()
             held.hold(OVERLAPS)
             press.click()
             wait_held(page, held[OVERLAPS])
-            navigate(page, 'people')
+            navigate(page, away)
             navigate(page, WEEK.format(w['id']))
+            expect(page.locator('.topbar h1')).to_have_text(w['name'])
             expect(press).to_be_enabled()
             expect(press).not_to_have_attribute('aria-busy', 'true')
-            with page.expect_response(OVERLAPS):  # the read of the press that was left lands
+            if way == 'rota':
+                with page.expect_response(re.compile(r'/api/workspaces/[^/?]+\?view=compact')):  # that press's last read, after this one
+                    held.release(OVERLAPS)
+            else:
                 held.release(OVERLAPS)
-            press.click()  # nothing of it stands over the button, and one dialog follows: this press's
+            wait_until(page, lambda: ended, 'the read of the press that was left never ended')
+            assert ended == [end]
+            page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+            assert page.locator('dialog[open]').count() == 0
+            press.click()
             expect(page.get_by_role('dialog', name=f"Publish {w['name']}", exact=True)).to_be_visible()
             expect(page.locator('dialog[open]')).to_have_count(1)
     finally:

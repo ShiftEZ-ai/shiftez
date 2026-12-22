@@ -187,7 +187,8 @@ def test_one_team_lead_across_concurrent_duties_saves_reloads_and_edits(browser,
         pop.get_by_role('combobox', name='Count leaders', exact=True).select_option(label='Per duty')
         pop.get_by_role('button', name='Keep', exact=True).click()
         expect(panel.locator('.rc-lp-settings')).to_contain_text('Per duty')
-        expect(panel).not_to_contain_text('across these duties together')
+        expect(panel.locator('.rc-says-text')).not_to_contain_text('across these duties together')
+        expect(panel.locator('.rc-was')).to_contain_text('across these duties together')  # what is in force until it is approved
         panel.get_by_role('button', name='Keep change', exact=True).click()
         shot(page, 'team-lead-scope-edited', width, theme)
         panel.get_by_role('button', name='Close panel', exact=True).click()

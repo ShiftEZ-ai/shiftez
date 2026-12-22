@@ -11,6 +11,7 @@ import type {PersonAmount} from './generated.js';
 import {bindsNote,type MapRule} from './planner_rules.js';
 import {goalSentence} from './balance_goal.js';
 import {isOrder,catalogueEntryOf} from './forms.js';
+import {VARIES} from './terms.js';
 
 type Name=(kind:string,id:string)=>string;
 export type Limits={min:number|null;max:number|null;target:number|null;unit:string;strength?:string|null};
@@ -65,7 +66,7 @@ export function allLimits(definition:Row):Limits[]{
 export type NumberPart={text:string;from?:string;level?:string|null;reason?:string};
 /** A live number whose applied strength (the server's applied_strengths) differs across who and where it matches on the
  *  day (VARIES, with the levels that apply: `variesLevel`), or could not be read from the catalogue: words, never a level. */
-export const VARIES='varies',UNRESOLVED='unresolved';
+export {VARIES};export const UNRESOLVED='unresolved';
 /** A varying strength and the levels that apply: "varies:mandatory,high". */
 export const variesLevel=(levels:readonly string[])=>`${VARIES}:${levels.join(',')}`;
 /** The levels a varying strength applies at (none: bare VARIES); null for any other strength. */

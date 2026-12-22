@@ -104,7 +104,7 @@ def test_the_two_chips_are_the_limits_that_matter_to_the_most_people(client_modu
 def test_the_usual_limit_is_the_first_chip_and_says_whom_it_is_for(client_modules):
     """One place to look: everyone's number, then the groups; a rule about sessions says "Every session"."""
     people = glance(client_modules, 'days_in_a_row', [{'numbers': {'max': n(6)}}, {'numbers': {'max': n(4)}, 'who': RANK}])
-    assert people['text'] == 'Everyone≤ 6Resident≤ 4' and people['says'].startswith('Usual limit: Everyone: at most 6 days in a row. Resident: ')
+    assert people['text'] == 'Everyone≤ 6Resident≤ 4' and people['says'].startswith('Usual limit: Everyone: at most 6 days in a row (must hold). Resident: ')
     sessions = glance(client_modules, 'people_per_session', [{'numbers': {'min': n(1)}}, {'numbers': {'min': n(2)}, 'where': tree(any_of('service_ids', 's-ent', 's-ped'))}])
     assert sessions['text'] == 'Every session≥ 1+1' and sessions['says'].startswith('Usual limit: Every session: ')
     none = glance(client_modules, 'days_in_a_row', [{'numbers': {'max': n(4)}, 'who': RANK}])

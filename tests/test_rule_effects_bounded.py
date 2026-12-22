@@ -210,6 +210,7 @@ def test_review_missing_currency_is_explicitly_not_checked(h):
     row = next(effect for effect in review['effect'] if effect['workspace_id'] == workspace['id'])
     assert row['status'] == 'not_checked'
     assert review['not_checked_count'] == 1
+    assert row['summary'] == 'Not checked'  # no reason is asked for deciding without the check, so none is spoken of
     assert review['summary'] == '1 drafts not yet re-checked · Check now'
 
 

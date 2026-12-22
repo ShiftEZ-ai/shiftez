@@ -113,6 +113,13 @@ def test_every_session_of_the_day_is_in_the_answer(client_modules):
     assert got[-1]['words'] == 'no answer'
 
 
+def test_a_day_with_more_sessions_than_one_check_takes_speaks_only_of_those_checked(client_modules):
+    got = answers(client_modules, "console.log(JSON.stringify([[0,200,40],[3,200,1],[0,9,0],[1,1,0]].map(x=>ask.dayVerdict('Sam Reeder','4 Jan 2027',...x))));", {})
+    assert got == ['Sam Reeder can’t be put on any other of the 200 checked on 4 Jan 2027; 40 more are not checked.',
+                   'Sam Reeder can work 3 of the 200 checked on 4 Jan 2027; 1 more is not checked.',
+                   'Sam Reeder can’t be put on any other session on 4 Jan 2027.', 'Sam Reeder can work 1 of 1 session on 4 Jan 2027.']
+
+
 def test_two_lines_that_read_alike_say_what_sets_them_apart(client_modules):
     """Same sentence, different settings: the settings are listed beside it. Same line twice: the second says so."""
     plain = {'id': 'a', 'numbers': {'min': n(1)}, 'note': 'first'}

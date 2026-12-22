@@ -79,6 +79,11 @@ export function dayCounts(groups:(string|undefined)[]):{group:string;count:numbe
   const known=(g?:string)=>g&&ANSWERS.some(([k])=>k===g)?g:'';
   return COUNTED.map(([group,words])=>({group,count:groups.filter(g=>known(g)===group).length,words})).filter(x=>x.count);
 }
+/** The day's answer in one sentence. `left`: sessions beyond those one check takes: then it speaks only of the ones checked. */
+export function dayVerdict(name:string,on:string,free:number,checked:number,left:number):string{
+  const of=left?`of the ${checked} checked on ${on}; ${left} more ${left===1?'is':'are'} not checked.`:'';
+  return free?`${name} can work ${free} ${of||`of ${plural(checked,'session')} on ${on}.`}`:`${name} can’t be put on any other ${of||`session on ${on}.`}`;
+}
 const DAY=1440;
 /** A session on its day: a bar from its start to its end (to midnight when it runs past it), with a line every six hours. */
 function dayBar(start:string,end:string,over:boolean){
@@ -122,7 +127,7 @@ export function sessionCheck(ctx:Context,o:{person:string;name:string;day:string
         // Not eligible is usually most of the department's sessions: counted, and one press away.
         const head=[icon(tone==='ok'?'check':tone==='stop'?'alert':'people'),el('strong',{},words(mine.length)),el('span',{class:'muted'},plural(mine.length,'session'))],items=buckets(mine,tone==='stop');
         return [g==='not_eligible'&&!m?el('details',{class:'ra-group','data-answer':tone,'data-group':g},el('summary',{},...head),...items):el('section',{class:'ra-group','data-answer':tone,'data-group':g},el('h4',{tabindex:-1},...head),...items)];}),
-        ...(kept.length?[]:[emptyLine('No session that day matches.')]));};
+        ...(kept.length?[]:[emptyLine(left?'No session checked matches.':'No session that day matches.')]));};
     find.addEventListener('input',draw);draw();
     // Each count is a way to its sessions: the list scrolls, and the longest group starts closed.
     const showGroup=(g:string)=>{if(find.value){find.value='';draw();}
@@ -132,12 +137,12 @@ export function sessionCheck(ctx:Context,o:{person:string;name:string;day:string
     const counts=dayCounts(live.map(x=>x.row?.group)),shut=told.length-live.length,elsewhere=live.reduce((n,x)=>n+(x.row?saidOf(x).others:0),0);
     // The day as one bar, each part its share of the sessions, and its count the way to them.
     let at=0;const share=svg('svg',{class:'ra-share',viewBox:`0 0 ${live.length||1} 1`,preserveAspectRatio:'none','aria-hidden':'true',focusable:'false'},...counts.map(x=>{const r=svg('rect',{'data-group':x.group||'none',x:at,y:0,width:x.count,height:1});at+=x.count;return r;}));
-    const tally=el('ul',{class:'ra-tally','aria-label':'Every session that day'},...counts.map(x=>el('li',{'data-group':x.group||'none'},el('i',{'aria-hidden':'true'}),x.group?button(`${x.count} ${x.words}`,()=>showGroup(x.group),'',{class:'link-button'}):`${x.count} ${x.words}`)));
-    box.replaceChildren(el('p',{class:'ra-verdict'},el('strong',{},free?`${o.name} can work ${free} of ${plural(live.length,'session')} on ${on}.`:`${o.name} can’t be put on any other session on ${on}.`)),
+    const tally=el('ul',{class:'ra-tally','aria-label':left?'Every session checked':'Every session that day'},...counts.map(x=>el('li',{'data-group':x.group||'none'},el('i',{'aria-hidden':'true'}),x.group?button(`${x.count} ${x.words}`,()=>showGroup(x.group),'',{class:'link-button'}):`${x.count} ${x.words}`)));
+    box.replaceChildren(el('p',{class:'ra-verdict'},el('strong',{},dayVerdict(o.name,on,free,live.length,left))),
       ...(live.length?[share,tally]:[]),
       ...(shut?[el('p',{class:'muted ra-basis'},`${plural(shut,'more session')} that day ${shut===1?'is':'are'} cancelled or closed, so ${shut===1?'it was':'they were'} not checked.`)]:[]),
       ...(unanswered.length?[note(`The check gave no answer for ${plural(unanswered.length,'session')}. Open ${unanswered.length===1?'it':'them'} on the Schedule to see why.`,'warning')]:[]),
-      ...(left?[note(`The first ${SESSIONS_AT_ONCE} sessions of the day are checked; ${plural(left,'more session')} ${left===1?'is':'are'} not. Open the Schedule for the rest.`,'warning')]:[]),
+      ...(left?[note(`One check takes the first ${SESSIONS_AT_ONCE} sessions of the day. Open the Schedule for the rest.`,'warning')]:[]),
       ...(live.length>8?[find]:[]),list,el('p',{class:'muted ra-basis'},[`Checked against ${rota.name}${rota.status==='draft'?' (draft)':''}`,elsewhere?`${plural(elsewhere,'note')} about other people: see the Schedule`:''].filter(Boolean).join(' · ')));
   }
   async function start(){

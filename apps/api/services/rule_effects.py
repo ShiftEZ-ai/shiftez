@@ -884,7 +884,8 @@ def review(db, actor, policy_id, *, decision=None):
             'activation_blocker': blocker, **effect, **({'repair_evidence': repair} if repair else {}),
             'new_or_worse_count': len(completed_result.get('new_or_worse_findings') or []) if complete else 0,
             'requires_acknowledgement': effect['status'] != 'ready' or not no_new_problems(completed_result),
-            'summary': effect.get('summary') or 'Effect not established; an approver may decide with a recorded reason.'})
+            # "Not checked" is also the page's word for the state, so it is said once.
+            'summary': effect.get('summary') or ('Not checked' if effect['status'] == 'not_checked' else 'Effect not known')})
     relations = {}
     if policy.kind == 'catalogue':
         # Use the editor's dated population reach as well as its limit resolver;

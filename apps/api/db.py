@@ -631,7 +631,11 @@ def stamp_snapshot_inputs(session, _flush_context, _instances):
     if edited_departments:
         # Historical offers can still be read by captured drafts. Invalidate the cheap hint,
         # then let the manifest decide whether a measured combination actually changed.
-        general.update(overtime_offer_organisations(session, edited_departments))
+        hinted = session.info.get('_planning_offer_hints', {})
+        unresolved = {department_id for department_id in edited_departments
+                      if hinted.get(department_id) is not False}
+        if unresolved:
+            general.update(overtime_offer_organisations(session, unresolved))
     availability.update(_role_input_organisations(session, audience))
     if general:
         bump_snapshot_input_revisions(session, general)

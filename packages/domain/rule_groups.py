@@ -1248,7 +1248,14 @@ def overtime_switch_on(policies, week_start=0):
         if rule['kind'] != 'allocation_overtime' or p['id'] in waiting:
             continue
         in_force = in_force_by_department[p['department_id']]
-        off = [i for i in rule.get('required_policy_ids') or [] if i not in in_force]
+        # An overtime-only cap is an explicit offer boundary. A replacement cap does not
+        # silently keep an offer alive while the offer still names the retired version.
+        # Ordinary caps retain the approved predecessor pins used by the scheduler.
+        required = rule.get('required_policy_ids') or []
+        direct_caps = {c['id'] for c in caps if c['department_id'] == p['department_id']}
+        off = [i for i in required if i not in in_force
+               or (by_id.get(i, {}).get('definition', {}).get('rule', {}).get('overtime') == 'only'
+                   and i not in direct_caps)]
         if not off:
             continue
         mapped, missing = {}, []

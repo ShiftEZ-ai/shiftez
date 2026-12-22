@@ -1358,7 +1358,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
     },true,undefined,people=>{
         // Save without the people the server named; the first is then one step from the fill panel's reasoned assign.
         for(const r of rows.filter(r=>people.includes(r.person())))r.remove();
-        assignNext=people[0];form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
+        assignNext=people[0];setTimeout(()=>form.requestSubmit(),0);},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
       seats=>!rows.some(row=>row.matchesSeat(seats))?undefined
         :reads.unconfigured()?'Clear the refused supervisor link before choosing a replacement.'
         :'Check supervisors again, then choose an eligible supervisor or clear the link.');

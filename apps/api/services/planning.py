@@ -818,7 +818,19 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         from .workspace_access import access_record
         if access_record(db, workspace)['purpose'] != 'sandbox':
             require_no_override_overlap(db, workspace, workspace.starts_on, workspace.ends_on)
-    neutral = content_changed and observation_neutral_edit(db, workspace, before)
+    # Auto-schedule Apply changes assignments in existing sessions. It cannot alter the service/date
+    # combinations observed by overtime offers, so use the prepared proof instead of rescanning the
+    # department and the edited rota while the writer is locked. Undo has no equivalent proof in its
+    # restored snapshot, so conservatively stamps the inputs without running the observation scan.
+    prepared_kind=(db.info.get('_planning_preparation') or {}).get('kind')
+    if prepared_kind == 'workspace.undo':
+        # The detached undo snapshot already contains the complete policy/fact inputs.
+        # Let the flush hook avoid a second offer lookup when that snapshot proves this
+        # department has no historical overtime offers.
+        from apps.api.snapshots import has_overtime_offers
+        db.info.setdefault('_planning_offer_hints', {})[workspace.department_id] = has_overtime_offers(before)
+    neutral = content_changed and prepared_kind != 'workspace.undo' and (
+        generation_apply or observation_neutral_edit(db, workspace, before))
     workspace.revision += 1
     if content_changed:
         workspace.content_revision += 1

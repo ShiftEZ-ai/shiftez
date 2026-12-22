@@ -2,7 +2,7 @@
 from datetime import datetime, time, timedelta, timezone
 import logging
 from zoneinfo import ZoneInfo
-from sqlalchemy import String, and_, cast, func, literal, or_, select, update
+from sqlalchemy import String, Text, and_, cast, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from apps.api import models as m
@@ -20,6 +20,8 @@ log = logging.getLogger(__name__)
 # Who a notice reaches and how it is delivered: only for people who may manage department content.
 MANAGER_FIELDS = ("audience", "sent_outbox_id", "receipts_checked_on", "last_reminded_at", "reminder_empty_checked_on",
                   "also_email", "email_sender", "email_sender_identity_id")
+# Delivery writes these without a new revision, because an open editor stays valid.
+WITHOUT_REVISION = ("sent_outbox_id", "receipts_checked_on", "last_reminded_at", "reminder_empty_checked_on")
 
 
 def active(row, day):
@@ -182,11 +184,20 @@ def mark_read(db, actor, rows):
         receipt.content_id.in_(ids), receipt.identity_id == actor.identity_id))}
 
 
+def content_versions():
+    """(ID, version) of a notice as managers see it, for row_revision_stamp()."""
+    content = m.DepartmentContent
+    version = cast(content.revision, Text)
+    for name in WITHOUT_REVISION:
+        version = version + "|" + func.coalesce(cast(getattr(content, name), Text), "")
+    return content.id, version.label("revision")
+
+
 def catalogue_stamp(db, department_id, limit):
     """Keep the list and its receipt currency in the same database snapshot."""
     content, receipt = m.DepartmentContent, m.AnnouncementReceipt
     # Include the first overflow row so a response cannot return 304 when the list crosses its limit.
-    versions = (select(content.id, content.revision).where(content.department_id == department_id)
+    versions = (select(*content_versions()).where(content.department_id == department_id)
                 .order_by(content.id).limit(limit + 1).cte())
     receipts = select(receipt.id, receipt.revision).join(versions, versions.c.id == receipt.content_id)
     return tuple(db.execute(select(row_revision_stamp(db, select(versions)), row_revision_stamp(db, receipts))).one())

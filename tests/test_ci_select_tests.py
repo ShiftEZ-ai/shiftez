@@ -17,7 +17,7 @@ from scripts.ci_shard_tests import matrix, plan_shards
 ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
     "mandatory_safety_rules", "postgres_markers", "mandatory_duty_runs", "golden_coverage", "tenancy_ownership",
-    "web_design", "version", "no_control_characters")}
+    "web_design", "version", "no_control_characters", "route_screens")}
 SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
 FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"

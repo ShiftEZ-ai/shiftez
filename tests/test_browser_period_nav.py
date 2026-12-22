@@ -47,7 +47,9 @@ def test_long_fortnight_is_readable_and_navigable_at_every_width(browser, live_s
         # A remote period always offers Today, independently of the wall clock's current day.
         navigate(page, 'schedule/people/2000-10-01?edit=none')
         nav.get_by_role('button', name='Go to today', exact=True).click()
-        expect(nav.get_by_role('button', name='Go to today', exact=True)).to_be_disabled()
+        # On today, a phone gives Today's room to the dates.
+        expect(nav.get_by_role('button', name='Go to today', exact=True)).to_be_hidden()
+        expect(nav.locator('strong')).to_be_visible()
     finally:
         context.close()
 

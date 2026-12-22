@@ -5,10 +5,10 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
-import {select,plural,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import type {Context} from './forms.js';
-import {isWeekend,addDays,isClosed,closureText,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
+import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -271,12 +271,51 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   if(marks.length)box.append(el('div',{class:'tag-row'},...marks));
   for(const f of shift.type_snapshot.definition.fields||[])if(shift.attributes?.[f.key]!==undefined&&shift.attributes[f.key]!=='')
     box.append(el('p',{class:'wk-fact'},el('span',{class:'muted'},f.label+' '),Array.isArray(shift.attributes[f.key])?shift.attributes[f.key].join(', '):String(shift.attributes[f.key])));
-  if(shift.cancelled)box.append(note('Closed · '+(shift.cancellation_reason||'Reason not recorded on this older session.')));
-  else if(shift.closed)box.append(note(closureText(shift,o.name)));
+  if(shift.cancelled){
+    const prov=closureProvenance(shift);
+    box.append(note('Closed · '+[shift.cancellation_reason||'Reason not recorded on this older session.',prov].filter(Boolean).join(' · ')));
+  }else if(shift.closed)box.append(note(closureText(shift,o.name)));
   const absence=usualAbsenceWords(shift);if(absence)box.append(note(absence,'info'));
+  const covRows=o.checks!==false&&o.validation?((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id):[];
+  const sessionFindings=o.checks!==false&&o.validation?((o.validation.findings||[]) as Row[]).filter(f=>findingAppliesTo(f,shift.id)):[];
   if(o.checks!==false&&o.validation){
-    const rows=((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id),findings=((o.validation.findings||[]) as Row[]).filter(f=>findingAppliesTo(f,shift.id));
-    box.append(note(coverageText(coverageProjection(rows,findings,o.fresh!==false)),'info'));
+    box.append(note(coverageText(coverageProjection(covRows,sessionFindings,o.fresh!==false)),'info'));
+  }
+  const supCount=Math.max(Number(shift.supervisor_count)||0,...covRows.map(r=>Number(r.supervisor_count)||0));
+  const trnCount=Math.max(Number(shift.trainee_count)||0,...covRows.map(r=>Number(r.trainee_count)||0));
+  const pairCredit=Math.max(Number(shift.pairing_credit)||0,...covRows.map(r=>Number(r.pairing_credit)||0));
+  const shortfalls=new Map<string,{label:string;count:number}>();
+  const addShortfalls=(raw:unknown)=>{
+    if(!raw)return;
+    if(Array.isArray(raw)){
+      for(const item of raw as Row[]){
+        if(!item||typeof item!=='object')continue;
+        const pid=String(item.person_id||item.supervisor_person_id||''),cnt=Number(item.shortfall??item.count??item.missing??0);
+        if(!pid||!(cnt>0))continue;
+        const prev=shortfalls.get(pid);
+        shortfalls.set(pid,{label:String(item.display_name||prev?.label||o.name(pid)||pid),count:Math.max(prev?.count||0,cnt)});
+      }
+    }else if(typeof raw==='object'){
+      for(const [pid,val] of Object.entries(raw as Record<string,unknown>)){
+        const cnt=Number(val);
+        if(!pid||!(cnt>0))continue;
+        const prev=shortfalls.get(pid);
+        shortfalls.set(pid,{label:prev?.label||o.name(pid)||pid,count:Math.max(prev?.count||0,cnt)});
+      }
+    }
+  };
+  addShortfalls(shift.supervisor_shortfalls);
+  for(const f of sessionFindings)addShortfalls(f.detail?.supervisor_shortfalls);
+  if(supCount>0||trnCount>0||pairCredit>0||shortfalls.size>0){
+    const shortfallNodes:(Node|string)[]=[];
+    let idx=0;
+    for(const {label,count} of shortfalls.values()){
+      if(idx++>0)shortfallNodes.push(', ');
+      shortfallNodes.push(bidi(label),` (${count} short)`);
+    }
+    box.append(el('p',{class:'wk-fact wk-supervision-summary'},
+      `Supervisors: ${supCount} · Trainees: ${trnCount} · Paired: ${pairCredit}`,
+      ...(shortfallNodes.length?[' · Shortfalls: ',...shortfallNodes]:[])));
   }
   const clash=o.clash===false?null:clashNote(shift,o.refresh);if(clash)box.append(clash);
   const people=[...shift.participants,...(shift.colleagues||[])] as Row[];
@@ -692,9 +731,9 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
       items.length?el('ul',{class:'ag-list'},...items.map(s=>el('li',{},item(s,day)))):emptyLine(agendaEmptyWords(1,personal),null,'ag-none'));
   });
   // The period holding today opens on today: the days before it are one line, opened when asked for (and kept so).
-  const at=period.days.indexOf(today),past=weekView.foldPast&&!weekView.forPrint&&at>0&&!pastOpen.has(period.days[0])?dayNodes.splice(0,at):[];
+  const at=period.days.indexOf(today),past=weekView.foldPast&&!weekView.forPrint&&shown.length&&at>0&&!pastOpen.has(period.days[0])?dayNodes.splice(0,at):[];
   if(past.length)period={...period,days:period.days.slice(at)};
-  const earlier=past.length?(()=>{const n=past.reduce((a,_,i)=>a+(inDay.get(whole[i])||[]).length,0),b=el('button',{type:'button',class:'ag-gap ag-past','aria-expanded':'false'},icon('chevronDown'),
+  const earlier=past.length?(()=>{const n=past.reduce((a,_,i)=>a+(inDay.get(whole[i])||[]).length,0),b=el('button',{type:'button',class:'ag-gap ag-past'},
       el('span',{},'Earlier: '+(past.length>1?`${formatDay(whole[0],'UTC')} – ${formatDay(whole[at-1],'UTC')}`:formatDay(whole[0],'UTC'))),el('small',{class:'muted'},n?plural(n,personal?'duty':'session',personal?'duties':'sessions'):agendaEmptyWords(1,personal)));
     b.addEventListener('click',()=>{pastOpen.add(whole[0]);b.replaceWith(...past);past[0].tabIndex=-1;past[0].focus();});return b;})():null;
   // A month on a phone (and a week without Add session, for someone who does not plan it): a run of days without sessions (one or more) is one line ("4 days without sessions"); choosing
@@ -2295,6 +2334,16 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
     const resolves=(c:Row)=>resolvesText(c)?el('li',{class:c.resolves===true?'':'warn'},resolvesText(c)):null;
     const facts=(c:Row)=>[c.rest_before_hours!=null?(c.rest_before_hours>=48?`Off ${Math.round(c.rest_before_hours/24)} days before`:`Rested ${Math.round(c.rest_before_hours)} h`):'No earlier duty',`${c.week_hours} h this week`,`${c.rota_hours} h this rota`,...(c.can_lead?['Can lead']:[])];
     const shortRest=(c:Row)=>c.rest_before_hours!=null&&c.rest_before_hours<11;
+    const REMEDIATION_LABELS:Record<string,string>={data:'Data',configuration:'Configuration',override:'Override',schedule:'Schedule'};
+    const findingMetaTags=(f:Row):(Node|string)[]=>{
+      const out:(Node|string)[]=[];
+      if(f.rule_version!=null&&f.rule_version!=='')out.push(' ',el('span',{class:'tag wk-finding-meta'},`v${f.rule_version}`));
+      if(f.remediation_type){
+        const k=String(f.remediation_type).toLowerCase();
+        out.push(' ',el('span',{class:'tag wk-finding-meta'},REMEDIATION_LABELS[k]||String(f.remediation_type)));
+      }
+      return out;
+    };
     const card=(c:Row,tone:'ok'|'warn',primary=false)=>{
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c);
@@ -2304,7 +2353,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
-        el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...c.findings.slice(0,2).map((f:Row)=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?say(f):f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+say(f)))),
+        el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...c.findings.slice(0,2).map((f:Row)=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?say(f):f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+say(f),...findingMetaTags(f)))),
         choose?supervisorPick(c,plan!):'');
     };
     const limit=search.value?50:o.limit||8;
@@ -2329,11 +2378,12 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         ...[...blocked.slice(0,q?100:60).reduce((by:Map<string,Row[]>,c:Row)=>{const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},k=say(f);by.set(k,[...(by.get(k)||[]),c]);return by;},new Map<string,Row[]>())].map(([why,list],g)=>{
           const id=`wk-blocked-${++blockedSerial}-${g}`;
           return el('div',{class:'wk-blocked-group'},el('p',{class:'wk-blocked-why',id},`${why} · ${list.length}`),el('ul',{'aria-labelledby':id},...list.map((c:Row)=>{
-            const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'};
+            const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},meta=findingMetaTags(f);
             const anyway=el('button',{type:'button',class:'link-button small','aria-expanded':'false','aria-label':`Break rule and assign ${nameOf(c)}`},'Break rule and assign');anyway.addEventListener('click',()=>breakRule(c,anyway));
             return el('li',{},avatar(nameOf(c),'muted'),el('span',{class:'wk-blocked-text'},el('span',{},el('strong',{},nameOf(c))),
-              // Keep the safety reason on the candidate itself as well as in the grouping heading.
+              // Keep the safety reason exact on .wk-blocked-cause; render finding metadata tags beside it.
               el('small',{class:'wk-blocked-cause'},say(f)),
+              meta.length?el('span',{class:'wk-blocked-meta'},...meta):'',
               // SW3-A-21: the group heading says why; no uppercase kind badge that reads like a job title. Other reasons
               // are said, not "+2 more".
               c.findings.length>1?el('small',{'data-tip':c.findings.slice(1).map((x:Row)=>say(x)).join(' · ')},plural(c.findings.length-1,'more reason')):''),

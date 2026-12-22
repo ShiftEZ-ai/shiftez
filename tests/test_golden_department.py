@@ -7,17 +7,17 @@ from packages.contracts.schemas import CatalogueRule, NEVER_OVERRIDDEN
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate
 from packages.domain.fill_priority import allocation_tier
-from packages.domain.generation import allocation_settings
-from packages.domain.patterns import day_of
+from packages.domain.generation import MANIFEST as GENERATION_LIMITS, allocation_settings
 from packages.domain.recurrence import absence_closure_policy_for
 from packages.domain.validation import evaluate, finding_observations
-from scripts.golden_department import day, load_department, seed_department
+from scripts.golden_department import api_transport, day, load_department, seed_department
 from scripts.golden_scenarios import command_key
 from tests.golden_checks import place
 from tests.scheduler_departments import apply
+from tests.synthetic_departments import seed_synthetic, sessions_by_occurrence
 
 
-COUNTS = {'micro': (20, 82), 'department': (160, 829), 'stress': (480, 2301)}
+COUNTS = {'micro': (20, 82), 'medium': (60, 324), 'department': (160, 829), 'stress': (480, 1497)}
 DIMENSIONS = {'person_ids', 'category_ids', 'capability_ids', 'programme_ids', 'rotation_type_ids',
               'cohort_ids', 'tags', 'service_ids', 'location_ids', 'assignment_type_ids', 'weekdays', 'time'}
 WITNESS = [
@@ -56,6 +56,7 @@ def test_department_pack_covers_catalogue_and_dimensions():
         rules = proposals(spec)
         assert rules.keys() == spec['expect']['bindings'].keys() == catalogue.keys()
         assert (len(spec['people']), spec['session_count']) == (people, sessions)
+        assert people <= GENERATION_LIMITS['max_people'] and sessions <= GENERATION_LIMITS['max_sessions']
         keys = [row['key'] for row in spec['commands']]
         assert len(keys) == len(set(keys))
         dimensions, line_ids, kinds = set(), set(), set()
@@ -95,17 +96,9 @@ def test_department_pack_covers_catalogue_and_dimensions():
             assert spec['historical_sessions'] == 353
 
 
-def sessions_by_occurrence(data, ids, spec):
-    series = {ids[key]: key for key in spec['series']}
-    zone = data['organisation']['timezone']
-    return {(series[row['series_id']], day_of(row['start'], zone).isoformat()): row for row in data['shifts']
-            if row['series_id'] in series}
-
-
-def check_outcomes(h, size, record_property):
-    zone = h.get('coordinator', '/api/me')['organisation']['timezone']
-    spec = load_department(size, zone)
-    receipt = seed_department(spec, h.command, h.get, h.committed)
+def check_outcomes(h, size, record_property, seed=0):
+    department = seed_synthetic(h, size, seed=seed)
+    spec, receipt = department.spec, department.receipt
     ids = receipt['ids']
     data = h.snapshot(receipt['workspace'])
     sessions = sessions_by_occurrence(data, ids, spec)
@@ -186,17 +179,18 @@ def check_outcomes(h, size, record_property):
         assert finding['detail']['required'] - finding['detail']['available'] == count
 
     if size == 'micro':
-        replay = seed_department(spec, h.command, h.get, h.committed)
+        replay = seed_department(spec, *api_transport(h.client))
         assert replay['ids'] == ids
         assert replay['input_sha256'] == receipt['input_sha256']
         assert replay['workspace']['revision'] == receipt['workspace']['revision']
 
 
-def test_micro_department(cp_sat_engine, record_property):
-    check_outcomes(cp_sat_engine, 'micro', record_property)
+@pytest.mark.parametrize('seed', [0, 7])
+def test_micro_department(cp_sat_engine, seed, record_property):
+    check_outcomes(cp_sat_engine, 'micro', record_property, seed)
 
 
 @pytest.mark.cpu_budget
-@pytest.mark.parametrize('size', ['department', 'stress'])
+@pytest.mark.parametrize('size', ['medium', 'department', 'stress'])
 def test_scale_department(pg, size, record_property):
     check_outcomes(pg, size, record_property)

@@ -274,7 +274,7 @@ def test_rota_search_opens_unloaded_draft_and_exact_publication_sources(browser,
             expect(today_button).to_be_enabled()
             today_button.click()
             expect(page).to_have_url(re.compile('/' + dates['today'] + r'\?edit=none&source=' + publication_id + '$'))
-            expect(today_button).to_be_disabled()
+            expect(bar.locator('.wk-nav button:disabled')).to_have_count(1)  # Today: here already (a phone hides it)
             expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
             expect(page.locator("#main")).to_contain_text(name)
         # Stale publication links report a read failure rather than showing an unrelated draft.

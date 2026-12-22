@@ -108,6 +108,49 @@ export function scheduleDefaultLanding(input:ScheduleLandingInput):ScheduleLandi
  *  rota in work is open. A published rota is never a draft to check: no check pill, no "Check again". */
 export const footerIsPublished=(w?:{[key:string]:unknown}|null)=>!w||!LIVE.includes(String(w.status));
 
+/** Format session unit totals concisely (2, 1.5, never 2.0). */
+export function formatScheduleSessionUnits(value:number):string{
+  const rounded=Math.round(value*10000)/10000;
+  return String(Object.is(rounded,-0)?0:rounded);
+}
+
+/** Total session units across visible live sessions for a person (or across all visible sessions when personId is omitted),
+ *  matching quotas.py / planner_totals.ts fixed and proportional calculations. */
+export function visibleSessionUnits(shifts:readonly Row[],personId?:string|null):number{
+  let total=0;
+  for(const s of shifts){
+    if(s.cancelled||s.closed||s.context)continue;
+    const def=(s.type_snapshot?.definition||{}) as Row;
+    const raw=def.session_units??s.session_units;
+    const base=typeof raw==='number'&&Number.isFinite(raw)?raw:1;
+    const basis=def.session_unit_basis==='proportional'?'proportional':'fixed';
+    if(personId){
+      const p=((s.participants||[]) as Row[]).find(x=>String(x.person_id)===personId);
+      if(!p)continue;
+      if(basis==='proportional'){
+        const shiftMs=Date.parse(String(s.end))-Date.parse(String(s.start));
+        if(shiftMs<=0)continue;
+        const segs=Array.isArray(p.segments)&&p.segments.length?p.segments as {start:string;end:string}[]:[{start:String(p.start||s.start),end:String(p.end||s.end)}];
+        const presentMs=segs.reduce((m,g)=>m+Math.max(0,Date.parse(g.end)-Date.parse(g.start)),0);
+        total+=base*(presentMs/shiftMs);
+      }else{
+        total+=base;
+      }
+    }else{
+      total+=base;
+    }
+  }
+  return Math.round(total*10000)/10000;
+}
+
+/** Concise footer span showing total session units for the visible schedule window without altering `.footer-total`. */
+export function sessionUnitsBadge(shifts:readonly Row[],personId?:string|null):HTMLElement|''{
+  if(!shifts.length)return '';
+  const units=visibleSessionUnits(shifts,personId);
+  if(units<=0)return '';
+  return el('span',{class:'muted footer-units'},`${formatScheduleSessionUnits(units)} ${units===1?'session unit':'session units'}`);
+}
+
 export interface PhoneScheduleScopeInput {
   /** Phone employee Schedule is active (`phoneLite()` — phone scope on, <=720 px, not continued). */
   phoneLite:boolean;
@@ -452,7 +495,8 @@ export async function calendarDays(ctx:Context,target:HTMLElement,o:CalendarOpti
     // Each month says which rotas are in it, a draft not on screen too: the Year is where the next one to work on is found.
     const rotasIn=(start:string,next:string)=>data.sources.filter(s=>s.starts_on<next&&(s.in_force_until||s.ends_on)>start).sort((a,b)=>a.starts_on.localeCompare(b.starts_on));
     const rotaLine=(s:Source,start:string)=>{const state=s.kind==='published'?'Published':s.status==='submitted'?statusLabel('submitted'):s.status==='approved'?'Approved':'Draft',day=s.starts_on>start?s.starts_on:start;
-      const words=[el('span',{class:'sd-dot key'+(s.kind==='draft'?' draft':''),'aria-hidden':'true','data-lg-self':''}),el('span',{class:'truncate','data-ctip':s.name},s.name),' ',el('small',{},state)];
+      const kind=s.kind==='draft'?'draft':'',sample=()=>el('span',{class:`sd-dot key ${kind}`,'aria-hidden':'true'});
+      const words=[key.mark(sample(),'s:'+kind,sample(),kind?'Draft':'Published',LEGEND_ORDER.state+(kind?0.1:0)),el('span',{class:'truncate','data-ctip':s.name},s.name),' ',el('small',{},state)];
       if(!o.openRota)return el('span',{class:'sd-rota'},...words);
       const b=el('button',{type:'button',class:'sd-rota'},...words);b.addEventListener('click',()=>o.openRota!(s.id,s.kind,day));return b;};
     let planned=false;

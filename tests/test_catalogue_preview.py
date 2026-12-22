@@ -6,12 +6,10 @@ import pytest
 from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.main import create_app
 from .test_resources_calendars import pool, typ, calendar, attach
 from .unit_seed import (
     PgTemplatePool,
     SqliteScenarioPool,
-    _attach_cookies,
     fast_publish,
     fast_shift,
     fast_workspace,
@@ -59,14 +57,7 @@ def pg(_catalogue_preview_pg_pool):
 def h(_catalogue_preview_sqlite_pool, request):
     if getattr(request, 'param', 'sqlite') == 'postgresql':
         return request.getfixturevalue('pg')
-    harness = _catalogue_preview_sqlite_pool.prepare_test()
-    for client in list(harness._clients.values()):
-        client.close()
-    harness._clients.clear()
-    harness._app = create_app(harness._settings, engine=harness._app.state.engine)
-    _attach_cookies(harness, _catalogue_preview_sqlite_pool.base_cookies)
-    harness._pristine = True
-    return harness
+    return _catalogue_preview_sqlite_pool.prepare_test()
 
 
 def cached_pool(h):

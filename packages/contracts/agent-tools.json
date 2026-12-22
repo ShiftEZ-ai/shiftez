@@ -2261,6 +2261,18 @@
               "title": "Pairing Credit",
               "type": "integer"
             },
+            "session_units": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Session Units"
+            },
             "staffing": {
               "anyOf": [
                 {

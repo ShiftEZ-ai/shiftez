@@ -1,7 +1,7 @@
 /** On-demand recorded facts and quota shortfalls from the server's planning context. */
 import {request,onSessionReset,ApiError} from './api.js';
 import {working} from './loading.js';
-import {el,button,note,showDialog,plural,formatDate,formatTime,spanLabel,emptyLine} from './dom.js';
+import {el,button,badge,note,showDialog,plural,formatDate,formatTime,spanLabel,emptyLine,roleLabel} from './dom.js';
 import type {Row} from './types.js';
 import {TEAM_PROBLEM_WORDS} from './generated.js';
 import type {PlanningExclusion,PlanningRecordReference,PeriodReadiness,PlanningContextInput,ReadinessShortfall,RequirementEvidence,FindingObservationSummary,FindingFixHint} from './generated.js';
@@ -70,6 +70,21 @@ const exclusion=(x:PlanningExclusion,name:Name,zone:string)=>[EXCLUSION_WORDS[x.
 /** The server refused because its rota check is missing or old: the check is the coordinator's explicit action. */
 const needsCheck=(e:unknown)=>e instanceof ApiError&&['CHECK_REQUIRED','STALE_INPUTS'].includes(e.code);
 
+const FAILURE_CLASS_META:Record<string,{label:string;tone:'info'|'warn'|'err'}>={
+  data:{label:'Data',tone:'info'},
+  configuration:{label:'Configuration',tone:'warn'},
+  code:{label:'Code',tone:'err'},
+};
+function failureClassBadge(fc?:string|null){
+  if(!fc)return '';
+  const meta=FAILURE_CLASS_META[fc];
+  return badge(meta?meta.label:fc,meta?meta.tone:'neutral','readiness-failure-class');
+}
+function ownerRolesText(roles?:readonly string[]|null){
+  const labels=(roles||[]).filter(Boolean).map(r=>roleLabel(r));
+  return labels.length?`Owner: ${labels.join(', ')}`:'';
+}
+
 /** Auto-schedule › What to fill: quota shortfalls and what is recorded for assigned people. `input` is the
  *  run as set up now (or why it cannot be read); a reply for a setup changed since is not shown. */
 export function readinessRegion(o:{workspace:string;input:()=>PlanningContextInput|string;name:Name;zone:string;check?:()=>void}){
@@ -81,13 +96,20 @@ export function readinessRegion(o:{workspace:string;input:()=>PlanningContextInp
       const shortfalls=shortfallGroups(r.shortfalls||[],o.name);
       const pool=r.candidate_pool_issues||[];
       const poolBlock=pool.length?[el('p',{},el('strong',{},'Incomplete active candidate records')),
-        el('ul',{class:'why-list','aria-label':'Candidate pool record gaps'},...pool.map(g=>el('li',{},[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],
-          g.service_id?o.name('services',g.service_id):'',g.assignment_type_id?o.name('assignment_types',g.assignment_type_id):'',
-          g.remediation_path||''].filter(Boolean).join(' · '))))]:[];
+        el('ul',{class:'why-list','aria-label':'Candidate pool record gaps'},...pool.map(g=>{
+          const fc=failureClassBadge(g.failure_class);
+          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],
+            g.service_id?o.name('services',g.service_id):'',g.assignment_type_id?o.name('assignment_types',g.assignment_type_id):'',
+            ownerRolesText(g.owner_roles),g.remediation_path||''].filter(Boolean).join(' · '));
+        }))]:[];
       if(!r.checked){out.replaceChildren(read,...(shortfalls?[shortfalls]:[]),...poolBlock,note('Check the rota to see exclusions for the people already assigned.','info'),...(o.check?[button('Check rota',o.check,'secondary small')]:[]));return;}
       out.replaceChildren(read,...(shortfalls?[shortfalls]:[]),...poolBlock,el('p',{},el('strong',{},`Recorded for the people already assigned · ${plural(r.sessions,'session')}`)),
-        r.groups.length?el('ul',{class:'why-list'},...r.groups.map(g=>el('li',{},[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],g.service_id?o.name('services',g.service_id):'',
-          o.name('assignment_types',g.assignment_type_id),span(g.start,g.end,o.zone)].filter(Boolean).join(' · ')))):emptyLine('Nothing recorded rules them out.'),
+        r.groups.length?el('ul',{class:'why-list'},...r.groups.map(g=>{
+          const fc=failureClassBadge(g.failure_class);
+          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],g.service_id?o.name('services',g.service_id):'',
+            o.name('assignment_types',g.assignment_type_id),span(g.start,g.end,o.zone),
+            ownerRolesText(g.owner_roles),g.remediation_path||''].filter(Boolean).join(' · '));
+        })):emptyLine('Nothing recorded rules them out.'),
         // The limit of these facts changes what Run can promise, so it stays visible.
         el('p',{class:'hint'},'Exclusions cover people already assigned. This check cannot say whether every place can be filled.'));
     }catch(e){if(asked!==key)return;out.replaceChildren(read,needsCheck(e)?note('The rota changed since its check. Check the rota first.','info'):note((e as Error).message,'error',e),

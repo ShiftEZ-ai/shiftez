@@ -1169,3 +1169,37 @@ def test_an_undone_grouping_is_adopted_item_by_item_only_with_every_constituent(
     draft = use_item_default(h, draft, f"policies.{grouped['id']}")["workspace"]
     active = {row["id"] for row in h.snapshot(draft)["policies"] if row.get("status") == "active"}
     assert {first["id"], second["id"]} <= active and grouped["id"] not in active
+
+
+def _rule(ident, kind, status="active", replaces=None):
+    rule = {"kind": "min_rest", "hours": 11} if kind == "safety" else {"kind": "max_hours", "hours": 40, "window_days": 7}
+    definition = {"rule": rule, "scope": {}, "severity": "mandatory", **({"replaces_id": replaces} if replaces else {})}
+    return {"id": ident, "status": status, "active": True, "definition": definition}
+
+
+@pytest.mark.parametrize("bridge,carried", [
+    (("safety", "retired"), True),        # a retired safety version is followed to its active heir
+    (("non_safety", "retired"), False),   # a retired non-safety version bridges nothing
+    (("safety", "proposed"), False),      # an unapproved proposal bridges nothing
+    (("safety", "declined"), False),
+])
+def test_a_retired_safety_rule_is_carried_only_through_retired_safety_versions(h, bridge, carried):
+    """X (retired) <- M (the bridge) <- Y (active safety): Y carries X only when M is a retired safety version."""
+    from apps.api.services.workspace_inputs import _successors
+
+    retired = _rule("x", "safety", "retired")
+    rows = [retired, _rule("m", bridge[0], bridge[1], replaces="x"), _rule("y", "safety", replaces="m")]
+    successors = _successors(retired, {row["id"]: {"policy": row} for row in rows})
+    assert [row["id"] for row in successors] == (["y"] if carried else [])
+
+
+def test_an_active_non_safety_heir_never_carries_a_safety_rule(h):
+    from apps.api.services.workspace_inputs import _successors
+
+    retired = _rule("x", "safety", "retired")
+    rows = [retired, _rule("y", "non_safety", replaces="x")]
+    assert _successors(retired, {row["id"]: {"policy": row} for row in rows}) == []
+    # An undone grouping restoring a constituent through a non-safety version drops its obligation too.
+    grouped = {**_rule("g", "safety", "retired"), "definition": {**_rule("g", "safety")["definition"], "merged_ids": ["a", "b"]}}
+    rows = [grouped, _rule("a", "safety"), _rule("b", "safety", "retired"), _rule("b2", "non_safety", replaces="b")]
+    assert _successors(grouped, {row["id"]: {"policy": row} for row in rows}) == []

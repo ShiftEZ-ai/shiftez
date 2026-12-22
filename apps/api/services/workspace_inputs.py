@@ -358,15 +358,19 @@ def _lineage(policy):
 
 
 def _heirs(ident, policies, seen):
-    """The active rules that carry rule `ident` forward: versions naming it as a predecessor, followed through
-    retired intermediate versions. Empty when nothing on this side carries it."""
+    """The active rules that carry rule `ident` forward: versions naming it as a predecessor, followed only through
+    retired safety versions. A proposed, declined, switched-off or non-safety version bridges nothing. Active heirs
+    are returned whatever their kind, so a non-safety heir fails the caller's safety check closed."""
     if ident in seen:
         return []
     seen.add(ident)
     found = []
     for policy in policies:
         if ident in _lineage(policy):
-            found += [policy] if _active({"policy": policy}) else _heirs(policy["id"], policies, seen)
+            if _active({"policy": policy}):
+                found.append(policy)
+            elif policy.get("status") == "retired" and _safety_policy(policy):
+                found += _heirs(policy["id"], policies, seen)
     return found
 
 

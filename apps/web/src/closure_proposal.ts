@@ -5,7 +5,7 @@
 import {el,area,field,button,badge,icon,plural,readFailed,table,checkTarget,armed,disabledWhy,inlineCheck,formatDay,formatTime,labelOf} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
 import {dockPanel} from './side_panel.js';
-import {get,command,UnavailableChange} from './api.js';
+import {get,request,command,UnavailableChange} from './api.js';
 import {fullNameOf} from './person_label.js';
 import {awayReason,type AwayPerson} from './planner_logic.js';
 import {checkTree} from './check_tree.js';
@@ -80,7 +80,26 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
       // An empty reason is said on its field (inlineCheck) and holds the primary.
       disabledWhy(go,applying?'Closing sessions…':refused?refused:!n?'Tick at least one session.':reason.input.validationMessage?'Give a reason.':'');
       armed(go,`Confirm close ${count}?`);
-      actions.replaceChildren(go);
+      const isDraft=w.status==null||w.status==='draft';
+      const autoEligible=isDraft?rows.filter(r=>r.auto_close_eligible===true):[];
+      const reconcile=autoEligible.length?button('Apply policy closures',async()=>{
+        if(applying)return;
+        applying=true;drawSelection();
+        try{
+          const params=new URLSearchParams({
+            expected_revision:String(w.revision),
+            starts_on:dateValue(from.input),
+            ends_on:dateValue(until.input),
+          });
+          const why=reason.input.value.trim();
+          if(why.length>=REASON_LIMITS.min)params.set('reason',why);
+          await request(`/api/workspaces/${encodeURIComponent(String(w.id))}/reconcile-closures?${params.toString()}`,{method:'POST'});
+        }catch(e){if(e instanceof UnavailableChange)refused=e.message;throw e;}
+        finally{applying=false;drawSelection();}
+        close();await ctx.refresh();focusBack()?.focus();
+      },'secondary'):null;
+      if(reconcile)disabledWhy(reconcile,applying?'Applying policy closures…':refused?refused:'');
+      actions.replaceChildren(go,...(reconcile?[reconcile]:[]));
     }
     function draw(){
       if(!rows.length){status.textContent='No session in this period has every usual person away.';list.replaceChildren();drawSelection();return;}
@@ -96,6 +115,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
         el('div',{class:'muted'},[...r.service_ids.map(id=>named('services',id)),named('assignment_types',r.assignment_type_id),named('locations',r.location_id)].join(' · ')),
         ...r.away.map(a=>el('div',{},`${person(a.person_id)} — ${awayReason(a)}`)),
         ...(r.closure_allowed===false?[el('div',{},badge(`Closure disallowed by policy${r.closure_policy_name?' · '+r.closure_policy_name:''}`,'err'))]:[]),
+        ...(r.auto_close_eligible===true?[el('div',{},badge(`Auto-close policy${r.closure_policy_name?' · '+r.closure_policy_name:''}`,'info'))]:[]),
         ...r.required_by.map(l=>el('div',{},badge(lineWords(l),'warn'))));
       const group=(title:string,items:Proposed[],all?:HTMLInputElement)=>{
         const boxes=items.map(box);

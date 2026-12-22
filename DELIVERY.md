@@ -14,6 +14,7 @@ Every pull request and every push to `main` or a `release/*` hotfix branch runs 
 - **Plan:** `scripts/ci_select_tests.py` chooses the tests and `scripts/ci_shard_tests.py` packs them into shards of equal duration, using the durations and file use recorded by recent `main` runs (a committed seed in `scripts/ci_test_durations.json` until then). A runner's speed varies, so a new measurement of an unchanged test is averaged with its history. A long file is split into test functions, and a long parametrised function into slices of its cases; the pieces go to different shards, and each shard starts its longest files first.
 - **Python test suite:** Unit and integration tests via `pytest` (including PostgreSQL and migration/safety tests). Pushes to `main` and `release/*`, nightly and manual runs run every file. A pull request runs the tests marked `invariant`, the test files it changes, and the tests closest to its changed code. Closeness counts what a test shares with the change (words of the changed lines, imports, recorded file use), weighs each by how few tests share it, and prefers short tests. The tests named after a changed file always run, and the closest tests keep a quarter of the time budget when the required tests have used it up.
 - **Browser tests:** End-to-end UI journeys via Playwright against a running API and database. A pull request runs those it changes. A change to `apps/web/` also runs the Schedule smoke and gets more workers. The time its required tests leave is split between the closest browser and Python tests in proportion to the related test time on each side, so a web-only change runs mostly browser tests. Python keeps a quarter of the budget if it has the related tests, and never gets more than it would without the web files. Any other product change runs only the closest few browser tests (`CI_PR_BROWSER_FLOOR`), and a docs or CI change none.
+- **Other engines:** `python -m pytest tests/cross_browser_smoke.py --browser-engine webkit` (phone and tablet) and `--browser-engine firefox` (desktop) run the core journeys outside Chromium. The default run never collects them; install the engine first with `python -m playwright install --with-deps webkit` (or `firefox`).
 - **`ci-gate`:** Single aggregate status check gating merges into `main`.
 - **`release`:** On a push to `main`, calls `release.yml` once `ci-gate` has passed. `ci-gate` never waits for it.
 
@@ -48,6 +49,22 @@ Step summaries compare each run with these targets. They are information only: a
 | Rollback of one environment | 60 seconds | the deploy job |
 
 When a target is missed, `ci-gate` names the slowest job or straggler shard, and `Save test history` names that shard's slowest test. Re-runs report no total time, because it would include the wait between attempts.
+
+### Speed and Scale Tests
+
+Tests marked `cpu_budget` or `wall_benchmark` measure time, so no pull request or `main` push runs them. They have their own lane in `ci.yml` (`scripts/ci_quality.py`): eight standard runners, one test at a time on each, never retried, balanced by recorded duration.
+
+- **Daily:** every such test except the 480-person department, with the nightly CI run.
+- **Weekly:** all of them, in the first nightly run that starts on or after Sunday (UTC). GitHub can start a nightly run many hours late or drop it, so the script reads the week from the date and the recorded runs, never from the hour. A test is weekly when its name matches `WEEKLY_ONLY` in the script.
+- **On request:** `gh workflow run ci.yml -f quality=daily` (or `weekly`). This also runs the full suite.
+
+The **Speed and scale report** job summary lists failed, slower and missing tests and every recorded value. "Slower" means over 1.5 times the median of up to ten recent runs of the same lane. It is a note, not a failure, because hosted runners differ. The history is the `quality-history` artifact, kept for 90 days; the next run on the same branch reads the newest one.
+
+A failed test, a missing result or lost history opens one alert issue. Later runs update that issue, and the next green run closes it. A daily run never clears a failure of a weekly-only test.
+
+The lane neither starts nor blocks a release. It runs only on `schedule` and `workflow_dispatch`, while the `release` and `red-main-guard` jobs run only on a push to `main` and do not wait for it. Each nightly or requested run has its own concurrency group, so it never holds up a `main` run. A failed lane job is marked red, but the CI run is not.
+
+Add a job to the lane by giving it `needs: quality-plan`, uploading its results as `quality-records-<name>` in the same JSON lines, and listing it in the needs of `quality-report`.
 
 ## Releases & Continuous Deployment
 
@@ -231,6 +248,18 @@ CP-SAT search memory scales with worker count because each search worker maintai
 | 8 | ~2.71 GiB (2,776 MiB) | 5–6 GiB |
 
 The recommended floors leave margin for allocator overhead, longer search budgets, and concurrent interactive or check lanes. Applying `WORKER_CPUS`, `WORKER_MEMORY`, and `ROTA_SOLVER_WORKERS` on real staging or production hosts is a host-side operational step outside this repository; verify cgroup peak memory on the target host before raising `ROTA_SOLVER_WORKERS` above `1`.
+
+## Load Testing
+
+`python -m scripts.performance_load_self --profile smoke` starts its own API, worker and PostgreSQL database, seeds synthetic data, runs the load, checks the stored records against every acknowledged write, and removes the instance. It takes no address and refuses every target except the loopback port it opened. Build the web client first, and set `ROTA_ALLOW_TEST_ROLES=yes`, `ROTA_ALLOW_DISPOSABLE_TEST_DB=yes` and a loopback `TEST_POSTGRES_URL`.
+
+| Profile | Load | Duration after seeding |
+|---|---|---|
+| `smoke` | 12 staff, 3 planners editing one rota | 30 seconds, plus the end of the auto-schedule run |
+| `ramp` | 25 to 200 staff, 6 planners editing one rota | 7.5 minutes |
+| `soak` | 60 staff, 4 planners editing one rota; reports growth in memory, connections and queues | 45 minutes |
+
+The run writes `<profile>.json`, `<profile>.md` and `server.log` to `--out` (default `reports/load-self`). Wrong or lost data, data of another organisation, any 5xx and any unexpected refusal fail it. Times and growth are reported only. The solver uses one worker unless `ROTA_SOLVER_WORKERS` is set. `scripts/performance_load_200.py` remains the only harness for a deployed target.
 
 ## Data Safety & Backups
 

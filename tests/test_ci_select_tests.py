@@ -466,7 +466,8 @@ def test_a_plain_test_and_every_browser_test_get_the_right_web_flag(small):
 @pytest.fixture
 def full_run(monkeypatch):
     """A push to main on an idle organisation of 180 runners."""
-    for name, value in {"EVENT_NAME": "push", "CI_MAX_WORKERS": "120", "CI_ORG_CONCURRENCY": "180"}.items():
+    for name, value in {"EVENT_NAME": "push", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+                        "CI_MAX_WORKERS": "120", "CI_ORG_CONCURRENCY": "180"}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("CI_PR_BUFFER", raising=False)
     monkeypatch.setattr(ci_select_tests, "busy_jobs", lambda: 0)
@@ -485,6 +486,17 @@ def test_a_full_run_takes_the_free_runners(full_run, total, busy, buffer, expect
     for event in ("push", "schedule", "workflow_dispatch"):
         full_run.setenv("EVENT_NAME", event)
         assert worker_limit() == expected
+
+
+@pytest.mark.parametrize("event,ref,expected", [
+    ("push", "refs/heads/release/v0.1", 120), ("push", "refs/heads/main", 70), ("push", "refs/heads/releases", 70),
+    ("push", "refs/tags/release/v0.1", 70), ("workflow_dispatch", "refs/heads/release/v0.1", 70)])
+def test_only_a_hotfix_push_takes_the_runners_kept_for_pull_requests(full_run, capsys, event, ref, expected):
+    for name, value in {"EVENT_NAME": event, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_PR_BUFFER": "50"}.items():
+        full_run.setenv(name, value)
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: 60)
+    assert worker_limit() == expected
+    assert f"{0 if expected == 120 else 50} kept for pull requests" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name,value", [
@@ -1044,7 +1056,7 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
     assert not [name for name, job in jobs.items() if "red-main-guard" in job.get("needs", [])]
     assert guard["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
     assert not [name for name, job in jobs.items() if "permissions" in job and name not in (
-        "plan", "ci-gate", "red-main-guard", "release", "quality-plan", "quality-report")]
+        "plan", "ci-gate", "review-gate", "red-main-guard", "release", "quality-plan", "quality-report")]
     # The write token reaches only the steps that call GitHub, never the retried tests.
     assert guard["steps"][0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     assert [step["name"] for step in guard["steps"] if "GH_TOKEN" in step.get("env", {})] == [

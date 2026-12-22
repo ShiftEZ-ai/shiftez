@@ -1131,7 +1131,7 @@ def source_index(policies, cache=None):
     entry = cache.get(id(policies)) if cache is not None else None
     if entry is None or entry[0] is not policies or entry[2] != len(policies):
         from .rule_lines import source_lines
-        lines, seen, by_id, by_owner = {}, set(), {}, {}
+        lines, seen, by_id, by_owner = {}, {}, {}, {}
         versioned = None
         for p in policies:  # a reader holding stored catalogue rules (not yet read as copies) still finds their lines
             by_id.setdefault(p['id'], []).append(p)
@@ -1147,7 +1147,7 @@ def source_index(policies, cache=None):
             sources = source_lines(p)
             if id(sources) not in seen:
                 lines.update({key: {**source, 'key': key} for key, source in sources.items()})
-                seen.add(id(sources))
+                seen[id(sources)] = sources  # kept, or the next rule's lines could get this address and be skipped
         entry = (policies, lines, len(policies), {}, {}, {}, {}, by_id, by_owner)
         if cache is not None:
             cache[id(policies)] = entry

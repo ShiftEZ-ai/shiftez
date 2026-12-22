@@ -840,6 +840,20 @@ def release_fastapi_endpoint_caches():
 
 
 @pytest.fixture(autouse=True)
+def dropped_explanations():
+    """An answer leaves out a finding's explanation that does not fit the contract, so readers keep the rest. In a test
+    that is a fault. A test of the leaving-out itself reads this list, then clears it."""
+    import logging
+    dropped, handler = [], logging.Handler()
+    handler.emit = dropped.append
+    log = logging.getLogger('rota.contracts')
+    log.addHandler(handler)
+    yield dropped
+    log.removeHandler(handler)
+    assert not dropped, [(r.part, r.cause_code, r.fields) for r in dropped]
+
+
+@pytest.fixture(autouse=True)
 def isolated_runner_identity(monkeypatch):
     for key in RUNNER_IDENTITY_ENV:
         monkeypatch.delenv(key, raising=False)

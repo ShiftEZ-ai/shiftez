@@ -16,7 +16,7 @@ from apps.api.db import transaction
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, toolbar, COUNT_WORK  # noqa: F401
+from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, toolbar, COUNT_WORK, pause_clock  # noqa: F401
 from .test_browser_kept_reads import FRAMES, live_pulse, rebuild
 from .rules_support import rules_by_family
 from .test_rule_catalogue_conflicts import tag_people
@@ -568,7 +568,7 @@ def test_linked_line_closed_before_mount_keeps_focus_ownership(browser, live_ser
         # kept replies at once (api.ts keptReads), so only a first read can still be on its way when the panel opens.
         # Pause settlement, holding that real read until the page skeleton has appeared. The panel then opens while its
         # marked card is still detached, exactly as on a loaded runner; no wait for that card before closing it.
-        page.clock.pause_at(page.evaluate('new Date(Date.now()+1000).toISOString()'))
+        pause_clock(page)
         page.route(re.compile(r'/api/rules/catalogue(\?|$)'), hold_catalogue)
         page.evaluate("id => { location.hash = 'rules/duties_per_week/' + id; }", line_id)
         wait_held(page, held)

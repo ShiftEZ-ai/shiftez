@@ -74,13 +74,13 @@ class _MeasurementContextCache(dict):
     """Keep the measured view outside serializable snapshot/cache entries."""
     def __init__(self, *args):
         super().__init__(*args)
-        self.context = self.key = None
+        self.context = self.key = self.sources = None
 
     def __getstate__(self):
         return {}
 
     def __setstate__(self, _state):
-        self.context = self.key = None
+        self.context = self.key = self.sources = None
 
 
 def measurement_context(data):
@@ -131,7 +131,9 @@ def measurement_context(data):
     if hasattr(data, 'read_quality'):
         context.read_quality = data.read_quality
     if cache is not None:
+        # The key names the sources by address, so they stay alive with it.
         cache.context, cache.key = context, key
+        cache.sources = [value for name, value in data.items() if not name.startswith('_')]
     return context
 
 

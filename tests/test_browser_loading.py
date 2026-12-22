@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .conftest import TEST_PASSWORD
-from .test_browser import browser, live_server, sign_in, new_context, open_app, navigate, open_rota  # noqa: F401
+from .test_browser import browser, live_server, sign_in, new_context, open_app, navigate, open_rota, pause_clock  # noqa: F401
 from .test_browser_operator_footer import wait_for_held_route
 
 pytestmark = pytest.mark.browser
@@ -15,8 +15,7 @@ MODES = [(1440, 'light'), (390, 'dark')]
 
 def paused(page):
     """Stop the page clock where it is: timers then run only through run_for."""
-    # Python numeric instants are seconds, while Date.now() is milliseconds.
-    page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+    pause_clock(page)
     page.clock.run_for(1000)
 
 

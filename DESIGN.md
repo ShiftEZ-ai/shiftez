@@ -1192,17 +1192,26 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Print and export
 
-- One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
-  labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
-  and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- One *Print or export* dialog, a studio the size of the window: the sheets to choose from on the left, the page itself in the
+  middle (white paper on `--sub`, one whole page in sight), the settings in labelled groups (Content, Page, Appearance,
+  Include) under the Preset button on the right, and along the foot what to save it as, the summary ("2 pages · A4
+  landscape · 49 sessions") and the action. On a phone the page stays pinned above its controls and the foot below them.
+  Settings last for the session; closing never asks. A sheet for the wall is two clicks: a sheet, then Print or Save.
 - Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
-- *Layout* is a row of small pictures: **As on screen** (the default, and what a preset saved before layouts reads as),
-  **Services by day**, **People by day**, **Coverage bars**, **Totals** and **List**. Everything a layout can change sits
+- *Layout*, each with a small picture in its own hues: **As on screen** (the default, and what a preset saved before layouts
+  reads as), **Services by day**, **Daily rota** (days down, services across), **Calendar** (weeks down; it takes the whole
+  month), **People by day**, **Coverage bars**, **Totals** and **List**. Everything a layout can change sits
   behind one step, *Customise layout*: rows and columns (any Schedule dimension, time of day, or days, weeks, weekdays and
   months; two time axes only as a calendar) with a swap, duties or counts, group, sort, colour, the fields shown in order
-  (the same order list as Properties), names, places filled, totals, closed sessions and the title. A choice that no longer
-  fits is settled at once, so every choice offered draws. Rank, programme, tag and places filled are offered only where this
-  role's Schedule offers them. A built-in preset is a paper choice and keeps the layout; a saved preset holds its own.
+  (the same order list as Properties), names, places filled, totals, closed sessions, compact cells and the title. A choice
+  that no longer fits is settled at once, so every choice offered draws. Rank, programme, tag and places filled are offered
+  only where this role's Schedule offers them. A built-in preset is a paper choice and keeps the layout; a saved preset
+  holds its own.
+- **The sheet is designed, not a printed screen.** A masthead says what it is and when, large, with the department, the
+  sessions, people and places filled, and Published or Draft at the right, over one 2px rule; a day's date is larger than
+  its name; hairlines, no boxes; a session is a tint of its own hue; the key and the page number share the foot. Rows and
+  type grow to fill the page or shrink a little to save one, never below the readable size. *Fit on one A3 page* appears
+  beside the summary when a layout runs to several pages; where even A3 is too small to read, the summary says so.
 - One plain model (`export_layout.ts`) and one renderer (`export_render.ts`) feed the preview, print, PNG, HTML and CSV, from
   the sessions the Schedule already drew: an export never shows more than the screen. Every session in range is drawn, or
   counted in words ("Not shown: 2 closed sessions."); open places and sessions with no one on them have rows of their own.

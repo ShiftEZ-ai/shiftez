@@ -18,8 +18,9 @@ import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPr
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {PROPERTY_EXAMPLES} from './schedule_item.js';
-import {LAYOUTS,axesFit,axisName,buildLayout,changeLayout,fieldName,fieldsOf,hiddenWords,isPersonDim,isTimeAxis,layoutRows,layoutTitle,sameLayout,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
-import {drain,drawLayout,evenColumns,headingWidth,htmlFile,markWords,usedCss,webPage} from './export_render.js';
+import {observeSize} from './loading.js';
+import {LAYOUTS,axesFit,axisName,buildLayout,changeLayout,fieldName,fieldsOf,hiddenWords,isPersonDim,isTimeAxis,layoutRows,layoutTitle,sameLayout,sheetFacts,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
+import {drain,drawLayout,evenColumns,headingWidth,htmlFile,markWords,masthead,usedCss,webPage} from './export_render.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -725,6 +726,7 @@ interface PreparedSlice{
   period:string;
   subtitle:string|null;
   /** The zoom its width is known to fit at, and its columns' widths then (a chosen layout, tried already). */zoom?:number;widths?:number[];/** What its headings need, when its columns are one width where that fits. */heading?:number;
+  /** "Part 1 of 2", and what is on the sheet (its first part). */part?:string;facts?:string;
 }
 /** Slice a cleaned People × Days or legacy Week DOM grid down to the day columns at `keep` indices (preserving caller snapshots). */
 function sliceDayGrid(base:HTMLElement,kind:'people'|'week-dom',keep:ReadonlySet<number>):HTMLElement{
@@ -756,14 +758,16 @@ function modelOf(data:PrintData,layout:Layout):LayoutModel{
 }
 /** A chosen layout as pages: whole when its columns fit the paper at a readable size, else in parts of whole columns (days
  *  by week), each with its rows, so nothing is shrunk past reading or cut at the edge. Every session is on one of them. */
+/** A sheet's dates in words, always with the year: the period on screen when it says one, else its first and last day. */
+const sheetPeriod=(src:ExportSource)=>{const d=src.days?.asked;return /\d{4}/.test(src.period)||!d?.length?src.period:datesLabel(d[0],d.at(-1)!);};
 function* layoutSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,floor:number,defaultWeekStart:number):Generator<void,PreparedSlice[]>{
   if(!src.schedule)throw new Error('These days could not be read for this layout. Choose As on screen, or try again.');
-  const model=modelOf(src.schedule,src.layout!),keyed=s.include.includes('key');yield;
+  const model=modelOf(src.schedule,src.layout!),keyed=s.include.includes('key'),facts=sheetFacts(model),when=sheetPeriod(src);yield;
   const slice=function*(only:string[]|undefined,period:string,subtitle:string|null,zoom?:number){const b=yield* drawLayout(model,only);
     return {drawn:b.drawn,at:{src,owner,copy:b.root,legends:keyed?[b.legend]:[],dropDutyTypes:false,period,subtitle,zoom} as PreparedSlice};};
   // The size it is meant for, and the least it may shrink to before it takes more pages instead.
   const base=s.scale==='custom'?s.scale_percent!/100:TEXT[s.text_size],keys=model.columns.map(c=>c.key),shrinks=s.scale==='fit_width'||s.scale==='fit_page',least=shrinks?Math.min(floor,base):base;
-  const whole=yield* slice(undefined,src.period,null);yield;
+  const whole=yield* slice(undefined,when,null);whole.at.facts=facts;yield;
   // One layout tells every width: its columns are as narrow as their words allow once it is wider than the page. Bars have
   // days of one width, so their heading alone says it.
   const copy=whole.at.copy,trial=copy.cloneNode(model.layout.kind!=='bars') as HTMLElement;
@@ -776,7 +780,7 @@ function* layoutSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<type
   let need=trial.scrollWidth*base;
   if(even&&need>box.width+1){for(const h of table.tHead!.rows[0].cells)h.style.removeProperty('width');yield;need=trial.scrollWidth*base;}
   const tried=heads();
-  if(need<=box.width+1)return [{...whole.at,zoom:sized(need),widths:tried.map(h=>h.w/base)}];
+  if(need<=box.width+1)return [{...whole.at,zoom:sized(need),widths:tried.map(h=>h.w/base),heading:even?heading:undefined}];
   if(need*least/base<=box.width||model.layout.kind==='list'||keys.length<2)return [{...whole.at,zoom:sized(need)}];
   const widths=tried.filter(h=>h.col).map(h=>h.w),beside=tried.filter(h=>!h.col).reduce((a,h)=>a+h.w,0),room=box.width*base/least-beside,widest=Math.max(1,...widths);
   let parts:string[][];
@@ -784,8 +788,9 @@ function* layoutSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<type
   else{parts=[[]];let used=0;keys.forEach((k,i)=>{if(used&&used+widths[i]>room){parts.push([]);used=0;}parts.at(-1)!.push(k);used+=widths[i];});}
   if(parts.length<2)return [{...whole.at,zoom:sized(need)}];
   const names=new Map(model.columns.map(c=>[c.key,c.label])),drawn=new Set<string>(),out:PreparedSlice[]=[];
-  for(const [i,p] of parts.entries()){const day=model.layout.columns==='day',period=day?datesLabel(p[0],p.at(-1)!):src.period;
-    const b=yield* slice(p,period,`${day?period:p.length>1?`${names.get(p[0])} – ${names.get(p.at(-1)!)}`:names.get(p[0])} · Part ${i+1} of ${parts.length}`,sized(beside+p.reduce((a,k)=>a+widths[keys.indexOf(k)],0)));
+  for(const [i,p] of parts.entries()){const day=model.layout.columns==='day',period=day?datesLabel(p[0],p.at(-1)!):when;
+    const b=yield* slice(p,period,null,sized(beside+p.reduce((a,k)=>a+widths[keys.indexOf(k)],0)));
+    b.at.part=`${day?'':`${p.length>1?`${names.get(p[0])} – ${names.get(p.at(-1)!)}`:names.get(p[0])} · `}Part ${i+1} of ${parts.length}`;if(!i)b.at.facts=facts;
     b.drawn.forEach(id=>drawn.add(id));out.push({...b.at,heading:even?heading:undefined});yield;}
   if(drawn.size!==model.drawn)throw new Error(`Export completeness mismatch: ${drawn.size} of ${model.drawn} sessions drawn on its pages.`);
   return out;
@@ -874,7 +879,8 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
     return {foot:el('footer',{class:'export-foot'},keyEl||'',right),right};
   };
   const isSplit=!!subtitle;
-  const head=isSplit||inc('title')||inc('period')||inc('status')||inc('filters')?el('header',{class:'export-head'},
+  const head=src.layout?masthead({title:inc('title')?src.title:'',department:inc('title')?src.department:'',period:inc('period')||slice.part?period:'',part:slice.part,facts:inc('period')?slice.facts:'',
+    status:inc('status')?src.draft?'Draft, not published':src.status:'',draft:src.draft,filters:inc('filters')?src.filters:[]},true):isSplit||inc('title')||inc('period')||inc('status')||inc('filters')?el('header',{class:'export-head'},
     el('div',{class:'export-head-main'},inc('title')?el('strong',{class:'export-title'},src.title):'',
       el('span',{},[inc('title')?src.department:'',!isSplit&&inc('period')?period:''].filter(Boolean).join(' · ')),el('span',{class:'grow'}),
       inc('status')?el('span',{class:'export-status'+(src.draft?' draft':'')},src.draft?'Draft, not published':src.status):''),
@@ -898,19 +904,43 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
     m=yield* measureTable(own,box.width/z,host,z,rows,s.repeat_headers,rows-headH,slice.widths);yield;if(!wide(m,z))break;}
   if(!m||wide(m,z)){({zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor));yield;m=measure(copy,box.width/z,host,z,rows,s.repeat_headers,rows-headH);}
   const clipped=wide(m,z);yield;
-  const planned=(foot:number)=>m!.container?plan(m!,{first:rows+footH-foot-headH,next:rows+footH-foot},s.repeat_headers,
+  let foot=footH;  // the footer the last plan left room for
+  const plansOf=(m:Measured):Plan[]=>{
+    const planned=(foot:number)=>m.container?plan(m,{first:rows+footH-foot-headH,next:rows+footH-foot},s.repeat_headers,
     // Each group, or each week of a month (its week bands or calendar week rows; other views draw a week per chunk).
     i=>s.page_break==='group'?m.units[i].kind==='group':s.page_break==='week'&&m.units[i].owners.some(o=>o.matches('.mo-wk,.sp-mo-week'))):[{rows:[],carry:-1,first:true}];
-  let plans:Plan[];
-  if(src.layout&&sampleKey){
+    if(!(src.layout&&sampleKey))return planned(footH);
     // What each row marks, read once; a page's key is of its rows' marks (and its headings').
-    const marks=m.units.map(u=>{const own=new Set<string>();for(const o of u.owners)for(const n of [o,...o.querySelectorAll('[data-lg]')])for(const k of (n.getAttribute('data-lg')||'').split(' '))if(k)own.add(k);return own;}),known=new Map<string,number>();
-    const needs=(p:Plan)=>{const own=new Set<string>();for(const i of [...Array.from({length:m!.heads},(_,i)=>i),...(p.carry>=0?[p.carry]:[]),...p.rows])for(const k of marks[i])own.add(k);
+    // A row in parts marks what each part draws: its sessions' own marks from..to in each day, and the rest on every part.
+    const stamps=(n:Element)=>(n.getAttribute('data-lg')||'').split(' ').filter(Boolean),marks=m.units.map((u,i)=>{const own=new Set<string>(),parts:{cell:number;at:number;keys:string[]}[]=[];
+      for(const o of u.owners)for(const n of [o,...o.querySelectorAll('[data-lg]')]){const at=m.cuts[i]&&n.closest<HTMLElement>('[data-xp]'),keys=stamps(n);
+        if(at)parts.push({cell:Number(at.closest<HTMLElement>('[data-xcell]')?.dataset.xcell),at:Number(at.dataset.xp),keys});else for(const k of keys)own.add(k);}
+      return {own,parts};}),known=new Map<string,number>();
+    const needs=(p:Plan)=>{const own=new Set<string>();for(const i of [...Array.from({length:m.heads},(_,i)=>i),...(p.carry>=0?[p.carry]:[]),...p.rows]){for(const k of marks[i].own)own.add(k);const cut=p.parts?.[i];
+        for(const x of marks[i].parts)if(!cut||x.at>=cut.from[x.cell]&&x.at<cut.to[x.cell])for(const k of x.keys)own.add(k);}
       const id=[...own].sort().join(' '),had=known.get(id);if(had!==undefined)return had;
       host.replaceChildren(el('section',{class:'export-page export-sheet'},makeFooter(pageKey(shown,el('div',{},el('i',{'data-lg':id})),dropDutyTypes),sampleMeta,inc('page_numbers')?'Page 999 of 999':'').foot));
       const h=host.querySelector('footer')!.getBoundingClientRect().height+6;known.set(id,h);return h;};
-    plans=fitFooter(needs({rows:[],carry:-1,first:true}),footH,planned,needs).pages;yield;
-  }else plans=planned(footH);
+    const fit=fitFooter(needs({rows:[],carry:-1,first:true}),footH,planned,needs);foot=fit.foot;return fit.pages;
+  };
+  let plans=plansOf(m);yield;
+  // A sheet fills its page: words grow into the room a single page has left, and a page or two too many shrink to fit,
+  // never under the department's readable size. Only a chosen layout that may be sized, whose rows are few enough to try.
+  if(src.layout&&(s.scale==='fit_width'||s.scale==='fit_page')&&sliceCount===1&&m.units.length<=140&&plans.length<=12){
+    const at=function*(k:number):Generator<void,Measured|null>{for(const even of slice.heading?[true,false]:[false]){
+      const own=copy.cloneNode(true) as HTMLElement;if(even)evenColumns(own.querySelector('table')!,box.width/k,slice.heading!);yield;
+      const x=yield* measureTable(own,box.width/k,host,k,rows,s.repeat_headers,rows-headH);yield;if(!wide(x,k))return x;}
+      return null;};
+    const used=(x:Measured)=>x.heights.reduce((a,b)=>a+b,0)+x.pre+x.post,room=()=>rows+footH-foot-headH,least=Math.min(floor,z),from=z;
+    if(plans.length===1&&s.text_size!=='small'&&src.layout.kind!=='list'){
+      for(let k=from*Math.min(1.45,room()/Math.max(1,used(m))),n=0;n<3&&k>from*1.04;k=from+(k-from)*.6,n++){const x=yield* at(k),p=x&&plansOf(x);if(x&&p!.length===1){m=x;z=k;plans=p!;break;}}
+    }else if(plans.length>1&&s.scale==='fit_width'&&s.text_size!=='large')for(const k of [from*.93,from*.86,least]){if(k<least||k>=z)continue;
+      const x=yield* at(k),p=x&&plansOf(x);if(x&&p!.length<plans.length){m=x;z=k;plans=p!;if(p!.length===1)break;}}
+    // A calendar or a table that nearly fills one page is drawn to its foot, so it reads as made for the paper.
+    const table=m.container,free=room()-used(m);
+    if(plans.length===1&&table&&src.layout.kind==='grid'&&src.layout.cells==='cards'&&free>4&&free<room()*.42)table.style.setProperty('height',`${(used(m)-m.pre-m.post+free-6)/z}px`);
+    yield;
+  }
   const tall=continuedRows(plans);
   for(const [i,p] of plans.entries()){
     if(i%4===0)yield;
@@ -1232,7 +1262,7 @@ export const withLayout=(srcs:ExportSource[],layout:Layout|null,several=false):E
   :srcs.map(z=>({...z,layout,title:[layoutTitle(layout),several?z.title:''].filter(Boolean).join(' · ')}));
 /** The CSV of a chosen layout: its own rows, columns and fields. A range drawn in several parts has one header. */
 export function layoutCsv(srcs:ExportSource[]):string|null{
-  const rows=srcs.flatMap((z,i)=>{const m=modelOf(z.schedule!,z.layout!);return m.total?layoutRows(m,markWords).slice(i&&z.layout!.kind!=='grid'?1:0):[];});
+  const rows=srcs.flatMap((z,i)=>{const m=modelOf(z.schedule!,{...z.layout!,compact:false});return m.total?layoutRows(m,markWords).slice(i&&z.layout!.kind!=='grid'?1:0):[];});
   return rows.length?csvText(rows):null;
 }
 /** The HTML file's page: the chosen layout, else the table that says what the view shows; a view with no sessions of its
@@ -1244,7 +1274,8 @@ function* webSteps(srcs:ExportSource[],s:Print):Generator<void,HTMLElement>{
     if(x.schedule&&l){const m=modelOf(x.schedule,l);yield;const b=yield* drawLayout(m);parts.push({period:x.period,root:b.root,legend:inc('key')?b.legend:null});continue;}
     const copy=cleanCopy(x.view,s,true),keys=[...copy.querySelectorAll<HTMLElement>('.view-legend')];keys.forEach(n=>n.remove());
     parts.push({period:x.period,root:el('div',{class:'export-body'},copy),legend:pageKey(keys,copy)});yield;}
-  return webPage({title:inc('title')?z.title:'',department:inc('title')?z.department:'',period:inc('period')?srcs.length>1&&days.length?datesLabel(days[0],days.at(-1)!):z.period:'',
+  const only=srcs.length===1&&z.schedule&&(z.layout||z.viewLayout);
+  return webPage({facts:inc('period')&&only?sheetFacts(modelOf(z.schedule!,only)):'',title:inc('title')?z.title:'',department:inc('title')?z.department:'',period:inc('period')?srcs.length>1&&days.length?datesLabel(days[0],days.at(-1)!):sheetPeriod(z):'',
     status:inc('status')?z.draft?'Draft, not published':z.status:'',draft:z.draft,filters:inc('filters')?z.filters:[],printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
     warning:srcs.some(x=>x.leavePartial)&&!z.layout?TERMS.leaveIncomplete:undefined},parts,{grey:s.colour==='greyscale',text:s.text_size,sign:inc('signature')});
 }
@@ -1316,10 +1347,15 @@ export function exportDialog(host:ExportHost){
     // The Schedule is put back once, as the dialog closes (by any way); a preview still drawing then is dropped.
     onClose(()=>{closed=true;serial++;serverAbort?.abort();serverAbort=null;window.removeEventListener('rota-saved',saved);host.restore();});
     const stage=el('div',{class:'export-preview',role:'img','aria-label':'Preview of the pages'});
+    // The studio: the sheets to choose from beside the preview, what to save it as at its foot. A phone keeps both in the
+    // one column of settings, in the same order.
+    const gallery=el('aside',{class:'export-gallery','aria-label':'Sheets'}),saveAs=el('div',{class:'export-save-as'});
     const serverAlert=el('div',{class:'export-server-error',role:'alert',hidden:true});
     const form=el('div',{class:'export-form','data-lookup':''});  // settings are kept for the session: closing loses nothing
     const summary=el('span',{class:'export-summary',role:'status',id:'export-summary'});
     const go=withIcon(button('Print…',()=>void run(),'primary'),'printer');
+    // A sheet that runs to a few pages, on one for the wall: A3, as large as fits, or said plainly when that is unreadable.
+    const onePage=button('Fit on one A3 page',()=>{if(closed||bundling||saving)return;change({paper:'a3',margins:'narrow',scale:'fit_page',scale_percent:null});build();},'ghost small export-one');onePage.hidden=true;
     // The contents list (two or more sets): a row per set, in order; the selected row is the one previewed.
     const setList=el('div',{class:'export-sets',role:'listbox','aria-label':'Sets'});
     const setBox=el('div',{class:'export-set-box'},el('div',{class:'export-set export-set-head','aria-hidden':'true'},...['View','Dates','Days','Images','Progress'].map(t=>el('span',{},t))),setList);
@@ -1345,7 +1381,7 @@ export function exportDialog(host:ExportHost){
     setList.addEventListener('click',e=>{const r=(e.target as HTMLElement).closest<HTMLElement>('[data-set]');if(r)pickSet(Number(r.dataset.set),true);});
     setList.addEventListener('keydown',e=>{const step:Record<string,number>={ArrowDown:at+1,ArrowUp:at-1,Home:0,End:sets.length-1,Enter:at};
       if(!(e.key in step))return;e.preventDefault();pickSet(Math.max(0,Math.min(sets.length-1,step[e.key])),true);});
-    const presetButton=opens(el('button',{type:'button',class:'button secondary export-preset'}),'menu');
+    const presetButton=opens(el('button',{type:'button',class:'button secondary export-preset',autofocus:true}),'menu');
     const PRESET_KEEP='.export-dialog .export-preset';
     // D-057/D-172: the open menu uses the shared menu() with keep + menuSource so a background redraw keeps it open on
     // its replacement opener and a reload (a preset saved, deleted or brought back by Undo meanwhile) refreshes it in place.
@@ -1456,7 +1492,10 @@ export function exportDialog(host:ExportHost){
         ?(short?[['print','PDF'],['png','Image'],['html','Web page'],['csv','CSV'],['xlsx','Excel']]:[['print','Print / PDF'],['png','Image (PNG)'],['html','Web page (HTML)'],['csv','Data (CSV)'],['xlsx','Excel (.xlsx)']])
         :(short?[['print','PDF'],['png','Image'],['html','Web page'],['csv','CSV']]:[['print','Print / PDF'],['png','Image (PNG)'],['html','Web page (HTML)'],['csv','Data (CSV)']]);
       const format=segment('Format',formatOpts,exportFormat,k=>setExportFormat(k as ExportFormat));
-      if(formatOpts.length>3)format[1].classList.add('export-seg-2col');
+      if(short&&formatOpts.length>3)format[1].classList.add('export-seg-2col');
+      const pick=layoutPicker(),custom=customBox();
+      saveAs.replaceChildren(...(short?[]:format));gallery.replaceChildren(...(short?[]:pick));gallery.hidden=short||!pick.length;
+      const formatHere=short?format:[],pickHere=short?pick:[];
       const rowsChoice=serverCtx&&exportFormat==='csv'&&!s.layout?segment('Rows',CSV_ROWS,csvRows,k=>{
         if(closed||bundling||saving)return;
         serverError='';csvRows=k as CsvRows;refresh();build();void draw();
@@ -1498,7 +1537,7 @@ export function exportDialog(host:ExportHost){
           serverError='';serverIncludeFindings=findingsCheck.input.checked;
           renderServerPreview();sync();
         });
-        form.replaceChildren(section('Content',...format,...(exportFormat==='csv'?layoutPicker():[]),...rowsChoice,...whatSeg,rangeSel.wrap,...dateFields,findingsCheck.wrap));
+        form.replaceChildren(section('Content',...formatHere,...pickHere,...rowsChoice,...whatSeg,rangeSel.wrap,...dateFields,findingsCheck.wrap));
         sync();return;
       }
       const pct=field('Zoom (%)','number',s.scale_percent??100,{min:25,max:200,step:5});pct.wrap.hidden=s.scale!=='custom';
@@ -1511,7 +1550,7 @@ export function exportDialog(host:ExportHost){
       const imagesFor=groupable()?segment('Images for',[['view','This view'],['groups','Each group']],each?'groups':'view',k=>setGroups(k==='groups'?keptGroups:null)):[];
       const whatField=el('div',{class:'field'},el('label',{'aria-hidden':'true'},'What'),what.wrap);
       const peopleField=people?(()=>{const f=select('People on each duty',people.options.map(([value,label])=>({value,label})),people.value());f.input.addEventListener('change',()=>{people.set(f.input.value);again();});return f.wrap;})():'';
-      const web=exportFormat==='html',layouts=layoutPicker(),adjustNow=s.layout?'':adjust||'';
+      const web=exportFormat==='html',adjustNow=s.layout?'':adjust||'';
       const pageBreak=tabular||web?'':sel('Page break','page_break',BREAKS);
       const paper=tabular||web?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',ORIENTATIONS)),
           el('div',{class:'export-pair'},scale,pct.wrap),...seg('Margins','margins',MARGINS),
@@ -1521,27 +1560,36 @@ export function exportDialog(host:ExportHost){
       const preset=tabular?'':el('div',{class:'export-preset-row'},el('span',{class:'dt-pop-label'},'Preset'),presetButton);
       paintGroups();
       // A phone by group: the choices that make the groups first, every other setting in More settings in its usual order.
-      if(short&&each)form.replaceChildren(preset,section('Content',...format,...layouts,...imagesFor,groupBox),
+      if(short&&each)form.replaceChildren(preset,section('Content',...formatHere,...pickHere,...custom,...imagesFor,groupBox),
         el('details',{class:'export-more'},el('summary',{},'More settings'),whatField,range.wrap,...rows,peopleField,pageBreak,adjustNow,paper,look,include));
-      else form.replaceChildren(preset,section('Content',...format,...layouts,...rowsChoice,whatField,range.wrap,...rows,...imagesFor,each?groupBox:'',peopleField,pageBreak,adjustNow),paper,look,include);
+      else form.replaceChildren(preset,section('Content',...formatHere,...pickHere,...custom,...rowsChoice,whatField,range.wrap,...rows,...imagesFor,each?groupBox:'',peopleField,pageBreak,adjustNow),paper,look,include);
       sync();
     }
     // ---- Layout: a few whole layouts to choose from, and behind one step everything each can change ----
     let customOpen=false;
-    const relayout=(layout:Layout|null,focus='')=>{if(closed||bundling||saving)return;applyDefault=false;serverError='';s=normalise({...s,layout});refresh();
-      setTimeout(()=>{if(closed||bundling)return;build();if(focus)form.querySelector<HTMLElement>(focus)?.focus();});void draw();};
+    const relayout=(layout:Layout|null,focus='',more:Partial<Print>={})=>{if(closed||bundling||saving)return;applyDefault=false;serverError='';s=normalise({...s,...more,layout});refresh();
+      setTimeout(()=>{if(closed||bundling)return;build();if(focus)body.querySelector<HTMLElement>(focus)?.focus();});void draw();};
     /** A layout this role is offered: rank, programme and tag only where its Schedule offers them. */
     const allowed=(l:Layout):Layout=>L!.people?l:changeLayout(l,{...(isPersonDim(l.group_by)&&l.group_by!=='person'?{group_by:'none'}:{})});
     function layoutPicker():HTMLElement[]{
       if(!L||exportFormat==='xlsx')return [];
       const now=s.layout,near=now?LAYOUTS.find(x=>sameLayout(allowed(x.layout),{...now,title:null}))||LAYOUTS.find(x=>x.layout.kind===now.kind&&x.layout.cells===now.cells&&(x.layout.rows===now.rows))||LAYOUTS.find(x=>x.layout.kind===now.kind)!:null;
-      const picked=segment('Layout',[['','As on screen'],...LAYOUTS.map(x=>[x.key,x.name] as [string,string])],near?.key||'',k=>{const x=LAYOUTS.find(y=>y.key===k);relayout(x?allowed({...x.layout}):null,`[role=radiogroup][aria-label="Layout"] [aria-checked=true]`);});
+      const picked=segment('Layout',[['','As on screen'],...LAYOUTS.map(x=>[x.key,x.name] as [string,string])],near?.key||'',k=>{const x=LAYOUTS.find(y=>y.key===k);
+        // A calendar is of a month: chosen from a week or two on screen, it takes the month.
+        const month=k==='calendar'&&!datesOn&&s.range==='view'&&daysFrom(host.days[0],host.days[1]).length<15;
+        relayout(x?allowed({...x.layout}):null,`[role=radiogroup][aria-label="Layout"] [aria-checked=true]`,month?{range:'month'}:{});});
       picked[1].classList.add('export-layouts');
-      [...picked[1].children].forEach((b,i)=>b.prepend(el('span',{class:'export-thumb '+(LAYOUTS[i-1]?.key||'screen'),'aria-hidden':'true'},...Array.from({length:6},()=>el('i')))));
-      if(!now)return picked;
-      const box=el('details',{class:'export-custom'},el('summary',{},'Customise layout'),...customise(now));box.open=customOpen;
+      [...picked[1].children].forEach((b,i)=>{const x=LAYOUTS[i-1],name=b.textContent!;b.setAttribute('aria-label',name);
+        b.replaceChildren(el('span',{class:'export-thumb '+(x?.key||'screen'),'aria-hidden':'true'},...Array.from({length:12},()=>el('i'))),
+          el('span',{class:'export-sheet-name'},el('strong',{},name),el('small',{},x?.about||'The view as you see it')));});
+      return picked;
+    }
+    /** Everything the chosen sheet can change, behind one step. */
+    function customBox():HTMLElement[]{
+      if(!L||exportFormat==='xlsx'||!s.layout)return [];
+      const box=el('details',{class:'export-custom'},el('summary',{},'Customise layout'),...customise(s.layout));box.open=customOpen;
       box.addEventListener('toggle',()=>{customOpen=box.open;});
-      return [...picked,box];
+      return [box];
     }
     function customise(l:Layout):(HTMLElement|'')[]{
       const set=(next:Partial<Layout>,focus:string)=>relayout(allowed(changeLayout(l,next)),focus);
@@ -1575,10 +1623,10 @@ export function exportDialog(host:ExportHost){
       const NAMES:[string,string,Layout['label']][]=[['','As in the view',null],['full','Full name',{parts:['full'],honorific:'none'}],['short','Short name',{parts:['short'],honorific:'none'}],['code','Short code',{parts:['code'],honorific:'none'}],['level','Full name and rank',{parts:['full','level'],honorific:'none'}]];
       const names=select('Names',NAMES.map(([value,label])=>({value,label})),NAMES.find(([,,v])=>JSON.stringify(v?.parts)===JSON.stringify(l.label?.parts))?.[0]??'');
       names.input.addEventListener('change',()=>set({label:NAMES.find(([k])=>k===names.input.value)![2]},'select[name="Names"]'));
-      const flag=(label:string,k:'coverage'|'closed'|'totals',hint='')=>{const c=check(label,l[k],hint);c.input.addEventListener('change',()=>set({[k]:c.input.checked} as Partial<Layout>,`input[name="${label}"]`));return c.wrap;};
+      const flag=(label:string,k:'coverage'|'closed'|'totals'|'compact',hint='')=>{const c=check(label,l[k],hint);c.input.addEventListener('change',()=>set({[k]:c.input.checked} as Partial<Layout>,`input[name="${label}"]`));return c.wrap;};
       const covers=L!.coverage&&l.kind!=='list'&&!(l.kind==='grid'&&(isPersonDim(l.columns)||isTimeAxis(l.rows))),unchecked=!!sources[0]?.schedule&&!sources[0].schedule.checked;
       out.push(names.wrap,el('div',{class:'export-flags'},covers?flag('Places filled / needed','coverage',unchecked?'Shown once the rota is checked':''):'',
-        l.kind!=='list'&&(l.rows==='person'||l.cells==='counts')?flag('Totals','totals'):'',flag('Closed sessions','closed')));
+        l.kind!=='list'&&(l.rows==='person'||l.cells==='counts')?flag('Totals','totals'):'',flag('Closed sessions','closed'),l.kind==='grid'&&l.cells==='cards'?flag('Compact cells','compact'):''));
       const title=field('Title','text',l.title||'',{maxlength:160,placeholder:layoutTitle({...l,title:null})});
       title.input.addEventListener('change',()=>set({title:title.input.value.trim()||null},'input[name="Title"]'));
       out.push(title.wrap);
@@ -1648,6 +1696,7 @@ export function exportDialog(host:ExportHost){
     }
     /** The preset button (name, and "changed" when the settings differ from it), the action and the summary. */
     function sync(){
+      onePage.hidden=!s.layout||!['print','png'].includes(exportFormat)||sets.length>1||pages<2||pages>12||s.paper==='a3'&&s.scale==='fit_page';
       const changed=paged?!samePrint(presetNow(),s)||presetNow().format!==s.format:!samePreset(presetNow(),s);
       presetButton.replaceChildren(el('span',{class:'truncate'},presetName()),changed?el('span',{class:'badge'},'Changed'):'');
       presetButton.setAttribute('aria-label',`Preset: ${presetName()}${changed?', changed':''}`);
@@ -1730,16 +1779,23 @@ export function exportDialog(host:ExportHost){
     const layoutNotes=(srcs:ExportSource[])=>{if(!s.layout)return '';const ms=srcs.filter(z=>z.schedule).map(z=>modelOf(z.schedule!,z.layout!)),n=ms.reduce((a,m)=>a+m.drawn,0),closed=ms.reduce((a,m)=>a+m.hidden.closed,0);
       return ` · ${plural(n,'session')}`+(closed?` · ${plural(closed,'closed session')} not shown`:'')+(ms[0]&&hiddenWords({...ms[0],hidden:{closed:0}})?' · '+hiddenWords({...ms[0],hidden:{closed:0}}):'');};
     const csvNow=(srcs:ExportSource[])=>srcs[0].layout?layoutCsv(srcs):csvOf(srcs[0].view);
-    /** The HTML file's page, as wide as its table asks for, scaled to the preview while that stays readable. */
-    const showWeb=(page:HTMLElement)=>{page.setAttribute('aria-hidden','true');page.inert=true;stage.replaceChildren(page);
-      page.style.setProperty('zoom',String(Math.max(.55,Math.min(1,(stage.clientWidth-32)/page.offsetWidth))));};
+    /** Fits what the preview holds to its box, and again whenever the box changes size (a first draw can finish before the
+     *  dialog has one; a phone turns). A web page is scaled while that stays readable. Sheets show one whole page where
+     *  there is height for it, so a sheet is judged as a sheet; the rest scroll beneath. */
+    let fitted:HTMLElement|null=null;
+    const fitStage=()=>{const n=fitted;if(!n?.isConnected||stage.clientWidth<=32)return;
+      n.style.setProperty('zoom','1');
+      const wide=(stage.clientWidth-32)/n.offsetWidth;let zoom=Math.max(.55,Math.min(1,wide));
+      if(n.classList.contains('export-doc')&&!n.classList.contains('xl-web')){const page=n.firstElementChild as HTMLElement|null;
+        zoom=Math.min(1.4,wide,Math.max(page&&!phoneQuery.matches?(stage.clientHeight-32)/page.offsetHeight:wide,wide*.62));}
+      n.style.setProperty('zoom',String(zoom));};
     // A picture: its copied labels and buttons are not the dialog's.
-    const show=(doc:HTMLElement)=>{doc.setAttribute('aria-hidden','true');doc.inert=true;stage.replaceChildren(doc);
-      doc.style.setProperty('zoom',String(Math.min(1,(stage.clientWidth-32)/doc.offsetWidth)));};
+    const show=(n:HTMLElement)=>{n.setAttribute('aria-hidden','true');n.inert=true;stage.replaceChildren(n);fitted=n;fitStage();};
+    if(!paged)observeSize(stage,fitStage);
     // Settings are disabled while saving (the disabled tokens), so the file is of what the dialog shows; Cancel and Escape
     // stay. The same controls come back after.
     const lockControls=()=>{closePresets();
-      const locked=[...form.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select'),
+      const locked=[...[form,gallery,saveAs].flatMap(n=>[...n.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')]),
         ...groupSlot.querySelectorAll<HTMLButtonElement|HTMLInputElement|HTMLSelectElement>('button,input,select')].filter(c=>!c.disabled);
       for(const c of locked)c.disabled=true;return locked;};
     const daysIn=(from:ExportSource[])=>({asked:from.flatMap(x=>x.days?.asked||[]),shown:from.flatMap(x=>x.days?.shown||[])});
@@ -1766,7 +1822,7 @@ export function exportDialog(host:ExportHost){
     };
     async function draw(){
       if(closed||bundling)return;
-      if(serverMode()){serial++;ready=!!serverCtx?.rota;renderServerPreview();sync();return;}
+      if(serverMode()){serial++;stage.removeAttribute('aria-busy');ready=!!serverCtx?.rota;renderServerPreview();sync();return;}
       if(paged){const mine=++serial;ready=false;able();
         try{const out=await paged.pages({...s});if(mine!==serial||closed)return;
           if(out.doc){out.doc.setAttribute('aria-hidden','true');out.doc.inert=true;stage.replaceChildren(out.doc);
@@ -1779,7 +1835,9 @@ export function exportDialog(host:ExportHost){
         return;}
       const i=at,x=sets[i],table=s.format==='csv'&&!s.layout,mine=++serial,chunk=!table&&(s.page_break==='week'||s.page_break==='month')?s.page_break:null;
       const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial;drawFailed='';
-      if(x.group===''){groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
+      if(x.group===''){stage.removeAttribute('aria-busy');groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
+      // A large sheet takes a moment to lay out: until it is ready the last one is dimmed, never shown as what will be saved.
+      const waiting=setTimeout(()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');ready=false;able();summary.textContent='Laying out the pages…';},200);
       try{
         const ask={view_id:x.view_id,range:s.range,from:x.from,to:x.to,chunk,table,groups:x.group!==undefined,layout:!!s.layout},active=()=>!bundling&&mine===serial;
         // The set drawn, picked back while another set's draw ran (stopped or not): its preview stays, and the Schedule
@@ -1807,7 +1865,7 @@ export function exportDialog(host:ExportHost){
         }
         const srcs=withLayout(sources,s.layout,views.length>1);
         if(s.format==='html'){
-          const page=await inSteps(webSteps(srcs,s),stale);if(!page)return;showWeb(page);pages=1;notes='';ready=true;info[i]={...info[i],images:1,days:daysIn(sources)};paintSets();
+          const page=await inSteps(webSteps(srcs,s),stale);if(!page)return;show(page);pages=1;notes='';ready=true;info[i]={...info[i],images:1,days:daysIn(sources)};paintSets();
           if(!saving)summary.textContent='One web page, opens offline in any browser'+layoutNotes(srcs);sync();return;
         }
         if(s.format==='csv'){
@@ -1832,7 +1890,8 @@ export function exportDialog(host:ExportHost){
         // A group preview keeps no earlier group's pages, page count or sizes; any preview keeps no earlier page count or notes.
         if(x.group!==undefined){groupDocs=new Map();groupPages=null;drawnGroups=undefined;nobody=false;pickGroupPage();paintGroups();}
         else{pages=0;notes='';pickPage();}
-        sync();}}
+        sync();}
+      }finally{clearTimeout(waiting);if(mine===serial)stage.removeAttribute('aria-busy');}
     }
     // One save at a time, of the settings and drawn view as they were when Save was chosen (the settings are locked until it
     // ends). An image still drawing when the dialog closes is dropped, never downloaded afterwards.
@@ -1995,8 +2054,9 @@ export function exportDialog(host:ExportHost){
       }catch(error){if(!closed)notify((error as Error).message,'error',undefined,error);}
       finally{saving=false;if(!closed){for(const c of locked)c.disabled=false;const syncMenu=pendingPresets;pendingPresets=false;pickPage();able();sync();if(syncMenu)redrawMenu();}}
     };
-    body.append(el('div',{class:'export-split'},el('div',{class:'export-left'},serverAlert,setBox,groupSlot,stage),form),el('div',{class:'actions export-actions'},
-      host.publishedSheet?button('Published sheet…',()=>{close();host.publishedSheet!();},'ghost'):'',summary,el('span',{class:'grow'}),button('Cancel',close,'secondary'),go));
+    if(!paged)body.classList.add('export-studio');gallery.hidden=true;
+    body.append(el('div',{class:'export-split'},gallery,el('div',{class:'export-left'},serverAlert,setBox,groupSlot,stage),form),el('div',{class:'actions export-actions'},saveAs,
+      host.publishedSheet?button('Published sheet…',()=>{close();host.publishedSheet!();},'ghost'):'',summary,onePage,el('span',{class:'grow'}),button('Cancel',close,'secondary'),go));
     build();
     requestAnimationFrame(()=>void draw());
     // Saved presets and defaults: a default applies only when this session has not chosen settings yet.

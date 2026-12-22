@@ -145,6 +145,72 @@ def test_a_preset_keeps_its_layout_and_a_paper_preset_keeps_the_one_chosen(brows
         context.close()
 
 
+def test_a_wall_sheet_is_two_clicks_and_one_page(browser, live_server, h, tmp_path):
+    """The Calendar takes the whole month whatever is on screen; a sheet of several pages goes on one A3 page in one click;
+    its web page fits a laptop's window."""
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        choose(dialog, 'Layout', 'Calendar')
+        expect(preview.locator('.xl-calendar')).to_be_visible()
+        expect(dialog.get_by_label('Range', exact=True)).to_have_value('month')
+        expect(preview.locator('.export-title').first).to_have_text('Calendar')
+        expect(preview.locator('.xl-mast-side').first).to_contain_text('2 sessions · 2 people')
+        # The whole page is in sight, and stays so when the window changes.
+        whole = '() => {const p=document.querySelector(".export-preview"),r=p.querySelector(".export-page").getBoundingClientRect();return r.width>200&&r.width<=p.clientWidth&&r.height<=p.clientHeight+1;}'
+        page.wait_for_function(whole)
+        page.set_viewport_size({'width': 1100, 'height': 760})
+        page.wait_for_function(whole)
+        page.set_viewport_size({'width': 1440, 'height': 900})
+
+        one = dialog.get_by_role('button', name='Fit on one A3 page', exact=True)
+        summary = dialog.get_by_role('status')
+        expect(summary).to_contain_text(re.compile(r'^1 page · A4'))
+        expect(one).to_be_hidden()  # it is one page already
+        dialog.get_by_label('Paper', exact=True).select_option('a4')
+        dialog.get_by_label('Page break', exact=True).select_option('week')
+        expect(summary).to_contain_text(re.compile(r'^\d+ pages · A4'))
+        expect(one).to_be_visible()
+        dialog.get_by_label('Page break', exact=True).select_option('none')
+        expect(one).to_be_hidden()
+
+        choose(dialog, 'Format', 'Web page (HTML)')
+        web = save(page, dialog, 'Save HTML', tmp_path)
+        alone = browser.new_context(offline=True, java_script_enabled=False, viewport={'width': 1280, 'height': 800})
+        try:
+            sheet = alone.new_page(); sheet.goto(web.as_uri())
+            fits = 'n => n.scrollWidth <= innerWidth'
+            assert sheet.locator('html').evaluate(fits)
+            sheet.set_viewport_size({'width': 390, 'height': 800})
+            assert sheet.locator('html').evaluate(fits)
+        finally:
+            alone.close()
+    finally:
+        context.close()
+
+
+def test_on_a_phone_the_page_stays_above_its_controls(browser, live_server, h):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        body = dialog.locator('.export-studio')
+        assert body.evaluate('n => n.scrollTop') == 0
+        fitted = '() => {const p=document.querySelector(".export-preview"),r=p.querySelector(".export-page").getBoundingClientRect(),b=p.getBoundingClientRect();return r.width>100&&r.right<=b.right&&b.top>=0&&b.bottom<innerHeight/2;}'
+        page.wait_for_function(fitted)
+        choose(dialog, 'Layout', 'Coverage bars')
+        expect(preview.locator('.xl-bars').first).to_be_visible()
+        body.evaluate('n => n.scrollTo(0, n.scrollHeight)')
+        page.wait_for_function(fitted)
+        expect(dialog.get_by_role('button', name='Print…', exact=True)).to_be_in_viewport()
+        assert body.evaluate('n => n.scrollWidth <= n.clientWidth')
+    finally:
+        context.close()
+
+
 def test_staff_layouts_hold_only_what_their_schedule_shows(browser, live_server, h, tmp_path):
     _published_two_session_rota(h)
     screen = h.get('coordinator', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')

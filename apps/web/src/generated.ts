@@ -4500,6 +4500,7 @@ export type PrintLayout = {
   "coverage"?: boolean;
   "closed"?: boolean;
   "totals"?: boolean;
+  "compact"?: boolean;
 };
 
 export type PrintSettings = {

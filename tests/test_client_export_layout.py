@@ -15,7 +15,7 @@ from packages.contracts import schemas as s
 
 from .export_layout_support import (AWKWARD, LONG_NAME, LONG_SESSION, MARKUP, UNBROKEN, busy, days, department, people, run, schedule, session)
 
-LAYOUTS = ['services', 'people', 'bars', 'totals', 'list']
+LAYOUTS = ['services', 'days', 'calendar', 'people', 'bars', 'totals', 'list']
 AXES = [d['key'] for d in s.PRINT_DIMENSIONS] + [k for k, _ in s.PLANNER_TIME_AXES]
 
 # Everything one layout gives: what it counts, the drawn text, the HTML file and the CSV.
@@ -214,6 +214,46 @@ def test_a_page_leaves_room_for_its_own_key_not_for_every_key(client_modules):
 
 
 # ---- Closed, cancelled, open and unstaffed sessions ----
+def test_the_masthead_counts_what_is_drawn_and_places_only_where_the_check_speaks_for_all(client_modules):
+    who, period = people(20), days('2026-12-07', 2)
+    known = [session(1, period[0], ['p018', 'p019']), session(2, period[1], ['p018'], cover='short')]
+    facts = 'return x.sheetFacts(x.buildLayout(input.data, layout("services", input.next)));'
+    say = lambda sessions, **extra: run(client_modules, facts, {'data': schedule(sessions, who, period, **extra), 'next': {}})
+    assert say(known) == '2 sessions · 2 people · 3 of 5 places filled · 2 open'
+    # One session the check has not judged, no check at all, or a role with no staffing numbers: no total is claimed.
+    for unproven in (say([*known, session(3, period[1], ['p019'], cover='unknown')]), say(known, checked=False), say(known, tallies=False)):
+        assert 'places' not in unproven and unproven.endswith('2 people')
+    assert say([]) == ''
+
+
+@pytest.mark.parametrize('key,title', [('services', 'Services by day'), ('days', 'Daily rota'), ('calendar', 'Calendar'), ('people', 'People by day')])
+def test_a_sheet_is_titled_as_the_one_picked(client_modules, key, title):
+    assert draw(client_modules, department(12, length=7), key)['title'] == title
+
+
+@pytest.mark.parametrize('key', ['days', 'calendar'])
+def test_compact_cells_run_each_session_on_by_its_code_and_the_key_names_every_code(client_modules, key):
+    out = draw(client_modules, department(47, length=14), key, 'return {...out, html: "", codes: [...new Set(d.root.querySelectorAll(".xl-code").map(n => n.textContent))], items: d.root.querySelectorAll(".xl-item").length};')
+    assert set(out['codes']) == {'D0', 'D1', 'D2'} and out['items'] == out['drawn'] == out['total']
+    assert all(c in out['key'] for c in out['codes']) and LONG_SESSION in out['key'] and LONG_SESSION not in out['text']
+    assert out['columns'] == (3 if key == 'days' else 7)
+    # The words come back with one switch.
+    full = draw(client_modules, department(47, length=14), key, compact=False)
+    assert full['drawn'] == full['total']
+
+
+@pytest.mark.parametrize('key', ['calendar', 'people'])
+def test_a_compact_cell_says_its_time_when_the_key_cannot(client_modules, key):
+    """One time for a code: the key says it. Two: each cell says its own, and the data always does."""
+    who, period = people(20), days('2026-12-07', 2)
+    code = 'const l = layout("' + key + '", {compact: true}), d = r.renderLayout(x.buildLayout(input, l));return [d.root.textContent, d.legend.textContent, layoutCsv([{schedule: input, layout: l}])];'
+    same = [session(1, period[0], ['p018']), session(2, period[1], ['p019'])]
+    cells, legend, data = run(client_modules, code, schedule(same, who, period), layoutCsv='schedule_export')
+    assert '08:00' not in cells and '08:00–16:00' in legend and '08:00–16:00' in data
+    cells, legend, data = run(client_modules, code, schedule([*same, session(3, period[1], ['p018'], '12:00', 4)], who, period), layoutCsv='schedule_export')
+    assert '08:00–16:00' in cells and '12:00–16:00' in cells and '08:00' not in legend and '12:00–16:00' in data
+
+
 def test_closed_sessions_are_drawn_or_counted_and_unstaffed_ones_always_show(client_modules):
     who = people(20)
     period = days('2026-12-07', 2)

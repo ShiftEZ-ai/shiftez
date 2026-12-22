@@ -65,28 +65,31 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   const closed=<T extends Element>(n:T):T=>key.mark(n,'closed',el('span',{class:'xl-closed lg-mark','aria-hidden':'true'},'Closed'),'Closed session',LEGEND_ORDER.state);
   const context=<T extends Element>(n:T):T=>key.mark(n,'ctx',el('span',{class:'xl-context lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);
 
-  const personNode=(p:Person,tag:'li'|'span'='span'):HTMLElement=>named(el(tag,{class:'xl-person'+(p.depth?' xl-under':'')+(p.state?' xl-'+p.state:'')},
+  const personNode=(p:Person,tag:'li'|'span'='span'):HTMLElement=>named(el(tag,{class:'xl-person'+(l.compact&&p.name.length<=16?' xl-keep':'')+(p.depth?' xl-under':'')+(p.state?' xl-'+p.state:'')},
     p.depth?key.mark(el('span',{class:'xl-branch','aria-hidden':'true'},'└'),'team',el('span',{class:'xl-branch lg-mark','aria-hidden':'true'},'└'),'Supervised by the person above',LEGEND_ORDER.code):null,
     words(p.name),...p.marks.map(mark).flatMap(n=>n?[' ',n]:[]),...p.tags.flatMap(t=>[' ',el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name)]),p.state?' ':null,state(p)),p);
 
   /** What an item says, in the fields' order: its short facts on one line that wraps, its people beneath each other. */
-  const itemNodes=(i:Item):Child[]=>{
+  const itemNodes=(i:Item,coded=false):Child[]=>{
     const out:Child[]=[],facts=new Map(i.facts.map(f=>[f.key,f.text]));let line:HTMLElement|null=null;
     const say=(n:Child)=>{if(!line)out.push(line=el('div',{class:'xl-facts'}));else line.append(' ');line.append(n as Node);};
     if(facts.has('date'))say(el('span',{class:'xl-date'},facts.get('date')!));
     if(!colourSaid&&i.colourCode)say(chip(i.colourCode,i.state==='closed'||i.context?'slate':i.hue));
     for(const k of m.fields){
-      if(k==='people'){if(i.people?.length){out.push(el('ul',{class:'xl-people'},...i.people.map(p=>{const n=personNode(p,'li');n.dataset.shift=i.id;return n;})));line=null;}
+      if(k==='people'){if(i.people?.length&&l.compact)for(const [n,p] of i.people.entries()){const x=personNode({...p,depth:0});x.dataset.shift=i.id;if(n<i.people.length-1)x.append(',');say(x);}
+        else if(i.people?.length){out.push(el('ul',{class:'xl-people'},...i.people.map(p=>{const n=personNode(p,'li');n.dataset.shift=i.id;return n;})));line=null;}
         if(i.others)say(key.mark(el('span',{class:'xl-muted'},'+'+plural(i.others,'other')),'others',el('span',{class:'xl-muted lg-mark','aria-hidden':'true'},'+2 others'),'Others on the session, not shown by the search',LEGEND_ORDER.state));continue;}
-      const text=facts.get(k as FieldKey);if(text===undefined)continue;
-      say(k==='code'?code(i):el('span',{class:k==='time'?'xl-time':k==='duty'?'xl-duty':'xl-fact'},k==='time'||k==='hours'||k==='places'?text:words(text)));}
+      const text=facts.get(k as FieldKey);if(text===undefined||coded&&k==='code')continue;
+      say(k==='code'?code(i):el('span',{class:k==='time'?'xl-time':k==='duty'?'xl-duty':'xl-fact'},k==='time'||k==='hours'||k==='places'?text:words(text)));
+      // A compact cell leaves its times to the key; where one code has several, the key cannot say which, so the cell does.
+      if(k==='code'&&l.compact&&!l.properties&&!bars&&(codeTimes.get(i.code+'|'+i.typeName)?.size||0)>1)say(el('span',{class:'xl-time'},timeWords(i.start,i.end,m.zone)));}
     if(i.self){for(const n of i.self.marks.map(mark))if(n)say(n);const s=state(i.self);if(s)say(s);for(const t of i.self.tags)say(el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name));}
     if(i.lead)say(el('span',{class:'xl-fact'},'with ',words(i.lead)));
     if(i.open)say(open(dense&&bars?el('span',{class:'xl-open','aria-label':openWords(i.open)},String(i.open)):el('span',{class:'xl-open'},bars?`${i.open} open`:openWords(i.open))));
     else if(i.state==='none'&&(!m.personRows||list))say(el('span',{class:'xl-muted'},m.none));
     if(i.state==='closed')say(closed(el('span',{class:'xl-closed'},'Closed')));
     // Never an unnamed block of colour: an item with every field off keeps its duty's name.
-    if(!out.length)say(el('span',{class:'xl-duty'},words(i.typeName)));
+    if(!out.length&&!coded)say(el('span',{class:'xl-duty'},words(i.typeName)));
     return out;};
   const itemNode=(i:Item):HTMLElement=>{drawn.add(i.id);
     const n=el('div',{class:`xl-item ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.self?.state?' xl-'+i.self.state:''}`,'data-shift':i.id},...itemNodes(i));
@@ -104,23 +107,28 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   const barNodes=(line:Line,day:string):Child[]=>{
     const here=line.bars.filter(b=>b.day===day);if(!line.lanes)return [];
     const strip=el('div',{class:'xl-strip'});strip.style.setProperty('--lanes',String(line.lanes));
-    const label=(b:Bar)=>{const i=b.item;const from=b.left%1;return el('div',{class:'xl-label'+(from>.6?' xl-late':from<.25?' xl-early':''),'data-shift':i.id},...itemNodes(i));};
+    // A bar long enough at the narrowest a day is drawn carries its code itself; a shorter one has it beneath.
+    const holds=(b:Bar)=>field.has('code')&&!!b.item.code&&b.item.state!=='closed'&&b.width*520/columns.length>=b.item.code.length*7+6;
+    const label=(b:Bar)=>{const nodes=itemNodes(b.item,holds(b)),from=b.left%1;
+      return nodes.length?el('div',{class:'xl-label'+(from>.6?' xl-late':from<.25?' xl-early':''),'data-shift':b.item.id},...nodes):null;};
     for(const b of here){const i=b.item;drawn.add(i.id);
       const n=el('span',{class:`xl-bar ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.state==='open'||i.state==='none'?' xl-gap':''}${i.self?.state?' xl-'+i.self.state:''}`,'data-shift':i.id,
         role:'img','aria-label':`${i.colourName}, ${dayWords(i.date)}, ${timeWords(i.start,i.end,m.zone)}`});
       n.style.setProperty('--from',String(Math.round(b.left*1e4)/1e4));n.style.setProperty('--span',String(Math.round(b.width*1e4)/1e4));n.style.setProperty('--lane',String(b.lane));
       if(i.context)context(n);else if(i.state==='closed')closed(n);else{colour(n,i);if(i.state==='open')open(n);}
+      if(holds(b))n.append(code(i));
       strip.append(n);}
     return [strip,...here.map(label)];};
 
   // ---- The table ----
   const totals=(!last||list||!l.totals)?[]:m.personRows?[...(counts?['Duties']:[]),...(!counts||field.has('hours')?['Hours']:[])]:counts?['Total']:[];
   const total=(line:Line,t:string)=>t==='Hours'?line.pseudo?'':hoursWords(line.hours):String(lineTotal(line)||'');
-  const table=el('table',{class:`xl-table xl-${l.kind}${counts?' xl-counts':''}${dense?' xl-dense':''}`}),body=el('tbody'),caption=el('caption',{class:'sr-only'},m.title);
+  const table=el('table',{class:`xl-table xl-${l.kind}${counts?' xl-counts':''}${dense?' xl-dense':''}${l.compact?' xl-compact':''}${m.personRows&&!bars&&!counts?' xl-persons':''}${isTimeAxis(l.rows)&&isTimeAxis(l.columns)?' xl-calendar':''}`}),body=el('tbody'),caption=el('caption',{class:'sr-only'},m.title);
   // Bars need days of one width; the least one holds what is under a bar without breaking a code or a time.
+  table.style.setProperty('--cols',String(Math.max(1,columns.length)));
   if(bars){let code=0;each(i=>{code=Math.max(code,...(field.has('code')?[i.code.length]:[]),...(!colourSaid?[i.colourCode.length]:[]));});
     const wide=m.fields.some(k=>!['code','time','hours','open','lead','overtime'].includes(k));
-    table.style.setProperty('--cols',String(columns.length));table.style.setProperty('--totals',String(totals.length));
+    table.style.setProperty('--totals',String(totals.length));
     table.style.setProperty('--day-min',`${Math.min(120,Math.max(26,8+code*8,field.has('time')||field.has('hours')?34:0,wide?84:0))}px`);
     table.style.setProperty('--day-web',`${Math.round(1000/columns.length)}px`);}
   const ticks=bars&&columns.length<=8;
@@ -164,7 +172,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
     const many=(k:string,n:number)=>{const d=PRINT_DIMENSIONS.find(x=>x.key===k);return d?plural(n,d.one,d.many):isTimeAxis(k)?plural(n,axisName(k,false).toLowerCase()):'';};
     const own=g.lines.filter(x=>!x.pseudo).length,size=list||l.rows==='none'?plural(g.sessions,'session'):many(l.rows,own);
     const name=el('span',{class:'xl-group-name'},g.hue?el('span',{class:`xl-swatch duty-${g.hue}`,'aria-hidden':'true'}):null,g.hue?' ':null,words(g.name),' ',el('small',{},size));
-    return el('tr',{class:'xl-group'},el('th',{scope:'rowgroup',class:'xl-group-head',colspan:g.cover?undefined:String(width)},name),
+    return el('tr',{class:'xl-group'+(g.hue?` xl-hued duty-${g.hue}`:'')},el('th',{scope:'rowgroup',class:'xl-group-head',colspan:g.cover?undefined:String(width)},name),
       ...(g.cover?[...columns.map(c=>coverCell(c.tail?null:g.cover![at.get(c.key)!],c)),...totals.map(()=>el('td',{class:'xl-cover xl-total'}))]:[]));}
   function lineRow(line:Line):HTMLElement{
     const isPerson=m.personRows&&!line.pseudo,title=isPerson&&line.full!==line.name?line.full:undefined;
@@ -265,16 +273,24 @@ ${markup(root)}
 `;
 }
 /** What the file's title block and foot say, from the same Include choices as a page. */
-export interface WebHead{title:string;department:string;period:string;status:string;draft:boolean;filters:string[];printed:string;warning?:string}
+export interface WebHead{facts?:string;title:string;department:string;period:string;status:string;draft:boolean;filters:string[];printed:string;warning?:string}
 const LONG_KEY=24;
+/** A sheet's masthead, on paper and in the file: what it is and when, large; whose it is, what is on it and whether it is
+ *  published, beside it. */
+export function masthead(h:Omit<WebHead,'printed'|'warning'>&{part?:string},paper=false):HTMLElement|null{
+  const side=[h.department?el('span',{class:'xl-mast-place'},words(h.department)):null,h.facts?el('span',{},h.facts):null,h.status?el('span',{class:'export-status'+(h.draft?' draft':'')},h.status):null].filter(Boolean) as HTMLElement[];
+  const when=[h.period,h.part].filter(Boolean).join(' · ');
+  if(!h.title&&!when&&!side.length&&!h.filters.length)return null;
+  return el('header',{class:'export-head xl-mast'},
+    el('div',{class:'xl-mast-main'},h.title?el(paper?'strong':'h1',{class:'export-title'},words(h.title)):null,when?el('span',{class:'xl-mast-when'},when):null),
+    side.length?el('div',{class:'xl-mast-side'},...side):null,
+    h.filters.length?el('p',{class:'export-filters'},'Filtered: ',words(h.filters.join(' · '))):null);
+}
 /** The file's body and its preview: the title block, each part (a week or month of its own, when pages break so), its
  *  key, and who saved it when. */
 export function webPage(head:WebHead,parts:{period:string;root:HTMLElement;legend:HTMLElement|null}[],o:{grey:boolean;text:'small'|'normal'|'large';sign:boolean}):HTMLElement{
-  const line=[head.department,head.period].filter(Boolean).join(' · ');
   return el('main',{class:`export-sheet xl-web xl-text-${o.text}${o.grey?' export-doc grey':''}`},
-    head.title||line||head.status||head.filters.length?el('header',{class:'xl-web-head'},head.title?el('h1',{},words(head.title)):null,
-      line||head.status?el('p',{},line?words(line):null,line&&head.status?' ':null,head.status?el('span',{class:'export-status'+(head.draft?' draft':'')},head.status):null):null,
-      head.filters.length?el('p',{class:'export-filters'},'Filtered: ',words(head.filters.join(' · '))):null):null,
+    masthead(head),
     // The key leads its table, unless it is so long that the table would start off the screen: then it follows.
     ...parts.map(p=>{const n=p.legend?.querySelectorAll('li').length||0,key=n?el('div',{class:'xl-web-key'},p.legend!):null;
       return el('section',{class:'xl-web-part'},parts.length>1?el('h2',{},p.period):null,...(n>LONG_KEY?[p.root,key]:[key,p.root]));}),

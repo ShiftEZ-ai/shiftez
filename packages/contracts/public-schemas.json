@@ -64811,6 +64811,11 @@
             "default": true,
             "title": "Totals",
             "type": "boolean"
+          },
+          "compact": {
+            "default": false,
+            "title": "Compact",
+            "type": "boolean"
           }
         },
         "title": "PrintLayout",
@@ -67350,6 +67355,11 @@
           "totals": {
             "default": true,
             "title": "Totals",
+            "type": "boolean"
+          },
+          "compact": {
+            "default": false,
+            "title": "Compact",
             "type": "boolean"
           }
         },

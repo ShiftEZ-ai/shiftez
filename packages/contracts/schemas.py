@@ -11109,6 +11109,8 @@ class PrintLayout(Schema):
     coverage: bool = Field(default=True, strict=True)
     closed: bool = Field(default=True, strict=True)
     totals: bool = Field(default=True, strict=True)
+    # Cells in as few lines as they need: a session's people side by side, so a month can be one sheet.
+    compact: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def valid_print_layout(self):

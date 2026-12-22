@@ -504,3 +504,42 @@ console.log(JSON.stringify({right, down, up, endRow, homeRow, ctrlEnd, ctrlHome}
         'ctrlEnd': 'r2_2',
         'ctrlHome': 'r0_0',
     }, got
+
+
+def test_place_near_repositions_when_anchor_moves_without_scroll_or_resize(client_modules):
+    got = _run_node(client_modules, r"""
+globalThis.window = Object.assign(new EventTarget(), {
+  setTimeout, clearTimeout, innerHeight: 900, innerWidth: 1440, scrollY: 0, scrollX: 0,
+  matchMedia: () => ({matches: false, addEventListener() {}}),
+});
+globalThis.cancelAnimationFrame = clearTimeout;
+const dom = await import(DOM_URL);
+
+let rect = {left: 100, top: 80, right: 180, bottom: 110, width: 80, height: 30};
+const anchor = dom.el('button', {type: 'button'}, 'Menu');
+anchor.getBoundingClientRect = () => rect;
+const panel = dom.el('div', {class: 'popover', role: 'menu'});
+panel.offsetWidth = 160;
+panel.offsetHeight = 120;
+body.append(anchor, panel);
+
+const placer = dom.placeNear(panel, anchor, {placement: 'below'});
+const initialTop = panel.style.getPropertyValue('top');
+const initialLeft = panel.style.getPropertyValue('left');
+
+// Simulate a banner appearing above and a side panel narrowing/shifting the trigger (no scroll, no window resize).
+rect = {left: 240, top: 150, right: 320, bottom: 180, width: 80, height: 30};
+for (let i = 0; i < 3; i++) await new Promise(r => setTimeout(r, 5));
+const movedTop = panel.style.getPropertyValue('top');
+const movedLeft = panel.style.getPropertyValue('left');
+
+placer.dispose();
+console.log(JSON.stringify({initialTop, initialLeft, movedTop, movedLeft}));
+process.exit(0);
+""")
+    assert got == {
+        'initialTop': '116px',
+        'initialLeft': '100px',
+        'movedTop': '186px',
+        'movedLeft': '240px',
+    }, got

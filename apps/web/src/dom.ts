@@ -1163,13 +1163,15 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
     if(mark)tether(panel,anchor,mark);
   };
   // Content added after opening (a filter row, a validation message) re-places it (observeSize: in the next frame).
-  // Repositioning is event-driven (scroll capture, resize, panel/document size changes) coalesced to one rAF per event,
-  // avoiding continuous per-frame polling while idle.
-  let ungrow=()=>{},undoc=()=>{};
-  const check=()=>{if(done||follow)return;follow=requestAnimationFrame(()=>{follow=0;if(done)return;if(!alive()){dispose();return;}
-    if(dirty||box(target().getBoundingClientRect())!==at)place();});};
-  function dispose(){if(done)return;done=true;ungrow();undoc();cancelAnimationFrame(follow);follow=0;removeEventListener('resize',check);removeEventListener('scroll',check,true);if(mark)untether(panel);}
-  place();ungrow=observeSize(panel,()=>{dirty=true;check();});undoc=observeSize(document.documentElement,check);addEventListener('resize',check,{passive:true});addEventListener('scroll',check,{capture:true,passive:true});
+  let ungrow=()=>{};
+  // The button can move without either box changing size (a phone banner or a restored scroll lands after a redraw
+  // handed the panel over; the page scrolls): no observer reports that, so while open each frame compares where the
+  // button is now with where the panel was last placed against, and re-places on any difference. Comparing with the
+  // last placement (not the last frame) catches a hand-over placed against a box the new button has already left.
+  const track=()=>{if(done)return;if(!alive()){dispose();return;}
+    if(dirty||box(target().getBoundingClientRect())!==at)place();follow=requestAnimationFrame(track);};
+  function dispose(){if(done)return;done=true;ungrow();cancelAnimationFrame(follow);removeEventListener('resize',place);if(mark)untether(panel);}
+  place();ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
   return {place,dispose};
 }
 /** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force): ended by

@@ -8,6 +8,16 @@
 
 ## Continuous Integration
 
+The scheduled quality workflow runs the serial `cpu_budget` and `wall_benchmark`
+lanes daily on eight standard `ubuntu-24.04` runners. The daily lane includes
+the 160-person department case. A weekly Sunday lane also runs the 480-person
+stress case. Each test's JUnit result, duration, and `record_property` values
+are retained as JSON artifacts and in a rolling Actions cache. The workflow
+compares durations with recent medians and reports slower, failed, and missing
+tests in its summary. Timing drift is advisory. Test failures still fail the
+scheduled quality gate. Pull requests changing this workflow or its helpers run
+a small proof case.
+
 Every pull request and every push to `main` or a `release/*` hotfix branch runs the GitHub Actions CI suite. Pushes are never cancelled part way:
 
 - **Static checks:** TypeScript typecheck (`npm run typecheck`), contract sync (`python scripts/generate_contracts.py --check`), frontend build (`npm run build`), Python lint (`ruff`), and tenancy/migration safety checks.

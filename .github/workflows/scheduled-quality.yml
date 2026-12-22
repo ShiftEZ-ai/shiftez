@@ -1,0 +1,211 @@
+name: Scheduled quality
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+    - cron: '0 5 * * 0'
+  workflow_dispatch:
+    inputs:
+      lane:
+        description: Quality lane to run
+        required: true
+        default: daily
+        type: choice
+        options: [daily, weekly, proof]
+  pull_request:
+    paths:
+      - .github/workflows/scheduled-quality.yml
+      - scripts/ci_quality.py
+      - scripts/ci_quality_history.py
+      - pyproject.toml
+      - DELIVERY.md
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scheduled-quality-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: '3.13'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  QUALITY_LANE: ${{ github.event_name == 'workflow_dispatch' && inputs.lane || (github.event_name == 'schedule' && github.event.schedule == '0 5 * * 0' && 'weekly' || 'daily') }}
+  QUALITY_SHARDS: '8'
+
+jobs:
+  proof:
+    name: Scheduled quality proof
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.lane == 'proof')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: rota_disposable_test
+          POSTGRES_USER: rota_test
+          POSTGRES_PASSWORD: ephemeral-ci-only-password
+        ports: ['5432:5432']
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
+          --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
+          --health-interval=5s --health-timeout=5s --health-retries=10
+    env:
+      ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+      ROTA_ALLOW_TEST_ROLES: 'yes'
+      TEST_POSTGRES_URL: postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/uv-tool.lock
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock
+          uv pip install --system --require-hashes --only-binary=:all: \
+            -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock
+      - name: Run proof subset
+        run: python -m pytest -q tests/test_golden_department.py::test_micro_department
+
+  quality:
+    name: Scheduled quality (${{ matrix.shard }}/8)
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.lane != 'proof')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: rota_disposable_test
+          POSTGRES_USER: rota_test
+          POSTGRES_PASSWORD: ephemeral-ci-only-password
+        ports: ['5432:5432']
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
+          --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
+          --health-interval=5s --health-timeout=5s --health-retries=10
+    env:
+      ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+      ROTA_ALLOW_TEST_ROLES: 'yes'
+      TEST_POSTGRES_URL: postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
+      QUALITY_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements/uv-tool.lock
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock
+          uv pip install --system --require-hashes --only-binary=:all: \
+            -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock
+      - name: Run serial quality shard
+        run: >-
+          python -m pytest -q -p scripts.ci_quality
+          -m "cpu_budget or wall_benchmark"
+          --junitxml="$RUNNER_TEMP/quality-${{ matrix.shard }}.xml"
+      - name: Upload JSON source record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: scheduled-quality-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-${{ matrix.shard }}.xml
+          if-no-files-found: error
+          retention-days: 30
+
+  history:
+    name: Record scheduled quality history
+    needs: quality
+    if: always() && needs.quality.result != 'skipped'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/quality-history
+          key: scheduled-quality-history-${{ github.run_id }}
+          restore-keys: scheduled-quality-history-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: scheduled-quality-*
+          path: ${{ runner.temp }}/quality-records
+          merge-multiple: true
+      - name: Merge records and compare recent medians
+        run: |
+          python scripts/ci_quality_history.py \
+            --records "$RUNNER_TEMP/quality-records" \
+            --history "$RUNNER_TEMP/quality-history/history.json" \
+            --json "$RUNNER_TEMP/quality-history/history.json" \
+            --summary "$RUNNER_TEMP/quality-summary.md" || true
+          cat "$RUNNER_TEMP/quality-summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: scheduled-quality-summary-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/quality-history/history.json
+            ${{ runner.temp }}/quality-summary.md
+          retention-days: 90
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/quality-history
+          key: scheduled-quality-history-${{ github.run_id }}-${{ github.run_attempt }}
+
+  quality-gate:
+    name: scheduled-quality-gate
+    needs: [proof, quality]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require proof or all quality shards
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PROOF: ${{ needs.proof.result }}
+          QUALITY: ${{ needs.quality.result }}
+        run: |
+          if [[ "$EVENT_NAME" == pull_request || "$QUALITY" == skipped ]]; then
+            test "$PROOF" = success
+          else
+            test "$QUALITY" = success
+          fi
+
+  scheduled-alert:
+    name: Update scheduled quality alert
+    needs: quality-gate
+    if: always() && github.event_name == 'schedule' && needs.quality-gate.result == 'failure'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: scheduled-quality-summary-*
+          path: ${{ runner.temp }}/quality-summary
+          merge-multiple: true
+      - name: Reuse one alert issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          summary=$(cat "$RUNNER_TEMP"/quality-summary/quality-summary.md 2>/dev/null || echo 'Summary artifact unavailable.')
+          body=$(printf 'Scheduled quality failed on `%s`.\n\nRun: %s\n\n%s' "$GITHUB_SHA" "$RUN_URL" "$summary")
+          gh issue comment 2646 --body "$body"

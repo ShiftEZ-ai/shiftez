@@ -230,11 +230,14 @@ def test_staff_timeline_view_reads_rows_stored_in_another_shape(h):
     from apps.api.services import timeline
     me = h.seed['people'][0]
     good = {'action': 'open_rota', 'prefill': {'starts_on': '2026-10-04', 'ends_on': '2026-10-10'}}
-    odd = [{'cause': 3, 'fix_hints': 3}, {'cause': None, 'fix_hints': None}, {},
-           {'cause': {}, 'fix_hints': [3, {'action': 'open_rota'}, {'prefill': {}}, {**good, 'prefill': None}, good]}]
+    odd = [{'cause': 3, 'fix_hints': 3}, {'cause': None, 'fix_hints': None}, {'cause': {'code': 'unfilled'}},
+           {'cause': {}, 'fix_hints': [3, {'action': 'open_rota'}, {'prefill': {}}, {**good, 'prefill': None},
+                                          {**good, 'prefill': {}}, {**good, 'prefill': {'starts_on': 'bad'}}, good]}]
+    cause = {'code': 'unfilled', 'sessions_found': 2, 'eligible_people': 1, 'days_in_window': 6, 'required': 2.0}
+    odd.append({'cause': {**cause, 'leave_shift_ids': ['a duty'], 'later_field': 1}})
     with transaction(h.app.state.engine) as db:
         shown = timeline.staff_timeline_findings(db, actor_for(h, db, 'staff'), [
             {'code': 'QUOTA_BELOW_MINIMUM', 'message': 'Own', 'severity': 'warning', 'person_id': me, **row} for row in odd])
-    assert [row['message'] for row in shown] == ['Own'] * len(odd) and not any('cause' in row for row in shown)
+    assert [row['message'] for row in shown] == ['Own'] * len(odd) and [row.get('cause') for row in shown] == [None] * 4 + [cause]
     assert [row.get('fix_hints') for row in shown] == [None, None, None, [
-        {**good, 'matching_series': [], 'prefill': {**good['prefill'], 'person_id': me}}]]
+        {**good, 'matching_series': [], 'prefill': {**good['prefill'], 'person_id': me}}], None]

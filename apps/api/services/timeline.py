@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from pydantic import ValidationError
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import aliased
 
@@ -250,6 +251,16 @@ _STAFF_PREFILL_FIELDS = ("starts_on", "ends_on", "assignment_type_ids", "service
                          "start_time", "end_time", "rule_id")
 
 
+def _contract(model, value):
+    """The value's contract fields, or None: a row stored in another shape loses only this explanation."""
+    if isinstance(value, dict):
+        value = {key: value[key] for key in model.model_fields if key in value}
+    try:
+        return model.model_validate(value).model_dump(mode="json", exclude_unset=True)
+    except ValidationError:
+        return None
+
+
 def staff_timeline_findings(db, actor, findings):
     """The staff view of findings. A person's own quota keeps its cause and fix hints, built field by field."""
     kept = [finding for finding in findings if staff_finding_message(finding, actor.person_id) is not None]
@@ -258,16 +269,15 @@ def staff_timeline_findings(db, actor, findings):
         shown.pop("leave", None)  # The leave item itself carries its own type here.
         if not finding["code"].startswith("QUOTA_"):
             continue
-        # A row stored in another shape loses only the explanation it cannot give.
-        if isinstance(cause := finding.get("cause"), dict) and cause:
-            shown["cause"] = {key: cause[key] for key in s.FindingCause.model_fields if key in cause}
+        if cause := _contract(s.FindingCause, finding.get("cause")):
+            shown["cause"] = cause
         hints = finding.get("fix_hints")
-        hints = [hint for hint in (hints if isinstance(hints, list) else ()) if isinstance(hint, dict)
-                 and isinstance(hint.get("prefill"), dict) and "action" in hint]
-        if hints:
-            shown["fix_hints"] = [{"action": hint["action"], "matching_series": [], "prefill": {
-                **{key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]},
-                "person_id": actor.person_id}} for hint in hints]
+        hints = [_contract(s.FindingFixHint, {"action": hint.get("action"), "matching_series": [], "prefill": {
+            **{key: hint["prefill"][key] for key in _STAFF_PREFILL_FIELDS if key in hint["prefill"]},
+            "person_id": actor.person_id}}) for hint in (hints if isinstance(hints, list) else ())
+            if isinstance(hint, dict) and isinstance(hint.get("prefill"), dict)]
+        if hints := [hint for hint in hints if hint]:
+            shown["fix_hints"] = hints
     return result
 
 

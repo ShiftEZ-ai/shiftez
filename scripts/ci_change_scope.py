@@ -272,6 +272,7 @@ def detect_deployable_changes(
                 "--raw",
                 "-z",
                 "--no-renames",
+                "--no-relative",
                 "--ignore-submodules=none",
                 resolved_base,
                 resolved_head,

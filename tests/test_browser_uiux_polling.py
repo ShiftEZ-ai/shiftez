@@ -1,4 +1,5 @@
 """Inbox background checks keep unchanged UI stable and notice equal-count changes."""
+from datetime import date
 import re
 import uuid
 from urllib.parse import urlsplit
@@ -15,8 +16,13 @@ pytestmark = pytest.mark.browser
 
 
 def notification(db, h, recipient, title):
+    content = m.DepartmentContent(department_id=h.seed['department_id'], kind='announcement', name=title,
+                                  starts_on=date(2020, 1, 1), active=False)
+    db.add(content)
+    db.flush()
     event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()),
-                     kind='announcement', payload={}, state='available_in_app', next_attempt_at=m.now())
+                     kind='announcement', payload={'content_id': content.id},
+                     state='available_in_app', next_attempt_at=m.now())
     db.add(event)
     db.flush()
     item = m.Notification(outbox_id=event.id, identity_id=recipient, title=title, message='Fictional polling check')

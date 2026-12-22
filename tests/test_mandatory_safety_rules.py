@@ -17,6 +17,8 @@ from tests.test_conversion_safety_kinds import store_level
 from tests.test_rule_catalogue_api import approve, entry, line, propose
 from tests.test_rule_safety_audit import safety_settings
 
+pytestmark = pytest.mark.invariant
+
 
 CASES = [
     ('restriction', 'workload_limit', 'apply', 'RESTRICTION'),

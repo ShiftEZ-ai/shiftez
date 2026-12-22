@@ -608,11 +608,106 @@ def test_deploy_digest_rejects_invalid_inputs_before_docker(tmp_path, extra_args
     assert not log_file.exists()
 
 
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_help_clarifies_previous_digest_schema_pin():
+    res = subprocess.run([BASH, str(SCRIPT), "--help"], capture_output=True, text=True, check=False)
+    assert res.returncode == 2
+    assert "--previous-digest" in res.stderr
+    assert "schema" in res.stderr.lower()
+    assert "PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER" in res.stderr
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_deploy_digest_tier0_rollback_swaps_on_matching_schema_and_fails_closed_on_forward_schema(tmp_path):
+    """Tier 0 rollback succeeds via api-next when schema matches, and fails closed before swap if DB moved forward."""
+    # Case 1: DB schema matches rollback digest -> clean api-next swap and state file update.
+    match_dir = tmp_path / "matching"
+    match_dir.mkdir()
+    compose_file, state_file, smoke_script, log_file, env = _setup_sandbox(
+        match_dir,
+        prior_digest=TARGET_DIGEST,
+        prior_schema_rev="0148_current",
+        rev_before="0148_current",
+        rev_after="0148_current",
+        repo_digests_override=f"{REPO}@{PRIOR_DIGEST}",
+    )
+    res_ok = subprocess.run(
+        [
+            BASH,
+            str(SCRIPT),
+            "--digest",
+            f"{REPO}@{PRIOR_DIGEST}",
+            "--compose-file",
+            str(compose_file),
+            "--state-file",
+            str(state_file),
+            "--health-url",
+            "https://staging.example.invalid/health/ready",
+            "--expected-commit",
+            COMMIT_SHA,
+            "--smoke-base-url",
+            "https://staging.example.invalid",
+            "--smoke-script",
+            str(smoke_script),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_ok.returncode == 0, res_ok.stderr + res_ok.stdout
+    assert state_file.read_text(encoding="utf-8").strip() == f"{PRIOR_DIGEST} 0148_current"
+    calls = log_file.read_text(encoding="utf-8")
+    assert "--profile swap up" in calls
+    assert f"[APP={TARGET_HEX} SWAP={PRIOR_HEX}]" in calls
+
+    # Case 2: DB schema moved forward incompatibly -> check-migrations fails closed before touching live services.
+    incompat_dir = tmp_path / "incompatible"
+    incompat_dir.mkdir()
+    compose_file2, state_file2, _smoke2, log_file2, env2 = _setup_sandbox(
+        incompat_dir,
+        prior_digest=TARGET_DIGEST,
+        prior_schema_rev="0149_newer",
+        rev_before="0149_newer",
+        rev_after="0149_newer",
+        fail_on="check-migrations",
+        repo_digests_override=f"{REPO}@{PRIOR_DIGEST}",
+    )
+    res_fail = subprocess.run(
+        [
+            BASH,
+            str(SCRIPT),
+            "--digest",
+            f"{REPO}@{PRIOR_DIGEST}",
+            "--compose-file",
+            str(compose_file2),
+            "--state-file",
+            str(state_file2),
+        ],
+        env=env2,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fail.returncode != 0
+    assert state_file2.read_text(encoding="utf-8").strip() == f"{TARGET_DIGEST} 0149_newer"
+    calls2 = log_file2.read_text(encoding="utf-8")
+    assert "check-migrations" in calls2
+    assert "api-next" not in calls2
+    assert " up -d " not in calls2
+
+
 def test_release_workflow_contracts_and_security_hygiene():
     workflow_files = sorted(p.name for p in WORKFLOWS_DIR.glob("*.yml"))
     assert workflow_files == ["ci.yml", "dependency-review.yml", "release.yml"]
 
-    data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    raw_release = RELEASE_WORKFLOW.read_bytes()
+    assert b"\r" not in raw_release, "release.yml must use LF line endings"
+    release_text = raw_release.decode("utf-8")
+    # P1 #1 regression guard: `&& 0 || 1` always evaluated to 1 in GitHub expressions because 0 is falsy.
+    assert "&& 0 ||" not in release_text, "Falsy `&& 0 ||` expression is forbidden in release.yml"
+
+    data = yaml.safe_load(release_text)
     # PyYAML parses top-level `on:` as boolean True under YAML 1.1.
     triggers = data.get("on", data.get(True))
     assert "workflow_run" in triggers
@@ -621,35 +716,1016 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert triggers["workflow_run"]["branches"] == ["main"]
     assert triggers["push"]["tags"] == ["v*"]
     assert "workflow_dispatch" in triggers
+
     # P0-3: inputs.ref must not exist so workflow_dispatch cannot mismatch GITHUB_SHA provenance.
     dispatch_inputs = triggers["workflow_dispatch"].get("inputs", {})
     assert "ref" not in dispatch_inputs
+    assert "skip_deploy" in dispatch_inputs
+    assert "promote_production" in dispatch_inputs
+    assert "rollback_digest" in dispatch_inputs
+    assert dispatch_inputs["rollback_digest"]["type"] == "string"
+    assert dispatch_inputs["rollback_digest"]["required"] is False
+    assert dispatch_inputs["rollback_digest"]["default"] == ""
+    assert "rollback_target" in dispatch_inputs
+    assert dispatch_inputs["rollback_target"]["type"] == "choice"
+    assert dispatch_inputs["rollback_target"]["required"] is False
+    assert dispatch_inputs["rollback_target"]["default"] == "stg"
+    assert dispatch_inputs["rollback_target"]["options"] == ["stg", "prod", "dev", "all"]
 
     assert data["permissions"] == {"contents": "read"}
 
     jobs = data["jobs"]
+    assert list(jobs.keys()) == [
+        "plan-release",
+        "build-and-publish",
+        "deploy-dev",
+        "deploy-staging",
+        "deploy-production",
+        "record-lkgr",
+    ]
+
+    # 1. plan-release: red-main fail-closed gate, fetch-depth: 0, rollback provenance verify, run_dev/stg/prod outputs
+    plan_job = jobs["plan-release"]
+    assert "github.event.workflow_run.conclusion == 'success'" in plan_job["if"]
+    assert "github.sha == github.event.workflow_run.head_sha" in plan_job["if"]
+    assert plan_job["runs-on"] == "ubuntu-24.04"
+    assert plan_job["permissions"] == {"contents": "read", "packages": "read", "attestations": "read"}
+    plan_checkout = plan_job["steps"][0]
+    assert plan_checkout["with"]["fetch-depth"] == 0
+    for output_key in ("run_dev", "run_stg", "run_prod", "prior_lkgr_json"):
+        assert output_key in plan_job["outputs"], f"Missing plan-release output {output_key}"
+    plan_scripts = "\n".join(step.get("run", "") for step in plan_job["steps"])
+    assert "^sha256:[0-9a-f]{64}$" in plan_scripts
+    assert "docker buildx imagetools inspect" in plan_scripts
+    assert 'gh attestation verify "oci://${IMAGE_NAME}@${ROLLBACK_DIGEST}" --repo "${GITHUB_REPOSITORY}"' in plan_scripts
+    assert "2>/dev/null || true" not in plan_scripts, "OCI metadata inspection errors must not be swallowed"
+    assert "scripts/ci_change_scope.py" in plan_scripts
+    assert "scripts/ci_lkgr_revert.py lkgr-check" in plan_scripts
+    assert 'mode="skip_build"' in plan_scripts
+    assert 'mode="rollback"' in plan_scripts
+    plan_step = next(step for step in plan_job["steps"] if step.get("id") == "plan")
+    assert plan_step["env"]["PRIOR_LKGR_JSON"] == "${{ vars.SHIFTEZ_LKGR_STATE }}"
+    assert plan_step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert "inputs.rollback_target" in plan_step["env"]["ROLLBACK_TARGET"]
+
+    # 2. build-and-publish: depends on plan-release mode=build, preserves red-main gate & vX.Y.(Z+1) tag check
     build_job = jobs["build-and-publish"]
+    assert build_job["needs"] == ["plan-release"]
+    assert "needs.plan-release.outputs.mode == 'build'" in build_job["if"]
     assert "github.event.workflow_run.conclusion == 'success'" in build_job["if"]
     assert "github.sha == github.event.workflow_run.head_sha" in build_job["if"]
     assert build_job["runs-on"] == "ubuntu-24.04"
     checkout_step = build_job["steps"][0]
     assert checkout_step["with"]["ref"] == "${{ github.sha }}"
+    tag_step = next(step for step in build_job["steps"] if step.get("name") == "Verify tag matches app version")
+    assert "apps.api.version" in tag_step["run"]
+    assert tag_step["if"] == "startsWith(github.ref, 'refs/tags/v')"
 
+    # 3. deploy-dev: exact digest routing for dev environment, skipped on v* tags and non-dev rollbacks
+    dev_job = jobs["deploy-dev"]
+    assert dev_job["needs"] == ["plan-release", "build-and-publish"]
+    assert "always()" in dev_job["if"]
+    assert "!cancelled()" in dev_job["if"]
+    assert "needs.plan-release.result == 'success'" in dev_job["if"]
+    assert "needs.plan-release.outputs.run_dev == 'true'" in dev_job["if"]
+    assert "needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success'" in dev_job["if"]
+    assert "needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped'" in dev_job["if"]
+    assert dev_job["environment"] == "dev"
+    assert dev_job["concurrency"] == {"group": "deploy-dev", "cancel-in-progress": False}
+    assert dev_job["timeout-minutes"] == 15
+    assert dev_job["runs-on"] == "ubuntu-24.04"
+    assert dev_job["outputs"] == {"dev_deployed": "${{ steps.deploy.outputs.dev_deployed }}"}
+    dev_deploy_step = next(step for step in dev_job["steps"] if "run" in step)
+    assert dev_deploy_step["id"] == "deploy"
+    assert dev_deploy_step["env"]["DEPLOY_ENV_NAME"] == "dev"
+    assert "needs.plan-release.outputs.mode == 'rollback'" in dev_deploy_step["env"]["IMAGE_REF"]
+    assert "needs.plan-release.outputs.mode == 'rollback'" in dev_deploy_step["env"]["DIGEST"]
+    assert 'dev_deployed=false' in dev_deploy_step["run"]
+    assert 'dev_deployed=true' in dev_deploy_step["run"]
+
+    # 4. deploy-staging: exact digest routing after deploy-dev succeeded or was intentionally skipped
     stg_job = jobs["deploy-staging"]
-    assert stg_job["needs"] == ["build-and-publish"]
+    assert stg_job["needs"] == ["plan-release", "build-and-publish", "deploy-dev"]
+    assert "always()" in stg_job["if"]
+    assert "!cancelled()" in stg_job["if"]
+    assert "needs.plan-release.result == 'success'" in stg_job["if"]
+    assert "needs.plan-release.outputs.run_stg == 'true'" in stg_job["if"]
+    assert "needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success'" in stg_job["if"]
+    assert "needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped'" in stg_job["if"]
+    assert "needs.deploy-dev.result == 'success'" in stg_job["if"]
+    assert "needs.plan-release.outputs.run_dev != 'true' && needs.deploy-dev.result == 'skipped'" in stg_job["if"]
     assert stg_job["environment"] == "stg"
+    assert stg_job["concurrency"] == {"group": "deploy-stg", "cancel-in-progress": False}
+    assert stg_job["timeout-minutes"] == 15
     assert stg_job["runs-on"] == "ubuntu-24.04"
+    assert stg_job["outputs"] == {"staging_deployed": "${{ steps.deploy.outputs.staging_deployed }}"}
+    stg_deploy_step = next(step for step in stg_job["steps"] if "run" in step)
+    assert stg_deploy_step["id"] == "deploy"
+    assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["IMAGE_REF"]
+    assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["DIGEST"]
+    assert 'staging_deployed=false' in stg_deploy_step["run"]
+    assert 'staging_deployed=true' in stg_deploy_step["run"]
 
+    # 5. deploy-production: owner-approved prod environment, allows independent rollback_target=prod
     prod_job = jobs["deploy-production"]
-    assert prod_job["needs"] == ["build-and-publish", "deploy-staging"]
+    assert prod_job["needs"] == ["plan-release", "build-and-publish", "deploy-dev", "deploy-staging"]
+    assert "always()" in prod_job["if"]
+    assert "!cancelled()" in prod_job["if"]
+    assert "needs.plan-release.result == 'success'" in prod_job["if"]
+    assert "needs.plan-release.outputs.run_prod == 'true'" in prod_job["if"]
+    assert "needs.deploy-dev.result == 'success'" in prod_job["if"]
+    assert "needs.plan-release.outputs.run_dev != 'true' && needs.deploy-dev.result == 'skipped'" in prod_job["if"]
+    assert "needs.deploy-staging.result == 'success'" in prod_job["if"]
+    assert "needs.plan-release.outputs.run_stg != 'true' && needs.deploy-staging.result == 'skipped'" in prod_job["if"]
+    assert "needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success'" in prod_job["if"]
+    assert "needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped'" in prod_job["if"]
+    assert "startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-rc.')" in prod_job["if"]
+    assert "inputs.promote_production" in prod_job["if"]
+    assert "inputs.rollback_target == 'prod'" in prod_job["if"]
     assert prod_job["environment"] == "prod"
     assert prod_job["runs-on"] == "ubuntu-24.04"
+    prod_deploy_step = next(step for step in prod_job["steps"] if "run" in step)
+    assert "needs.plan-release.outputs.mode == 'rollback'" in prod_deploy_step["env"]["IMAGE_REF"]
+    assert "needs.plan-release.outputs.mode == 'rollback'" in prod_deploy_step["env"]["DIGEST"]
 
-    # Every action must be pinned to a full 40-char commit SHA, and no run: block may interpolate ${{ }}.
+    # 6. record-lkgr: red-main fail-closed gate, fetch-depth: 0, monotonicity check, explicit live-deploy metadata
+    lkgr_job = jobs["record-lkgr"]
+    assert lkgr_job["needs"] == ["plan-release", "build-and-publish", "deploy-dev", "deploy-staging"]
+    assert lkgr_job["runs-on"] == "ubuntu-24.04"
+    assert lkgr_job["permissions"] == {"contents": "read"}
+    assert "always()" in lkgr_job["if"]
+    assert "!cancelled()" in lkgr_job["if"]
+    assert "github.event_name == 'workflow_run'" in lkgr_job["if"]
+    assert "github.event.workflow_run.conclusion == 'success'" in lkgr_job["if"]
+    assert "github.event.workflow_run.head_branch == 'main'" in lkgr_job["if"]
+    assert "github.sha == github.event.workflow_run.head_sha" in lkgr_job["if"]
+    assert "needs.plan-release.outputs.mode == 'build'" in lkgr_job["if"]
+    assert "needs.deploy-dev.result == 'success'" in lkgr_job["if"]
+    assert "needs.deploy-staging.result == 'success'" in lkgr_job["if"]
+    assert "needs.plan-release.outputs.mode == 'skip_build'" in lkgr_job["if"]
+    assert "needs.deploy-dev.result == 'skipped'" in lkgr_job["if"]
+    assert "needs.deploy-staging.result == 'skipped'" in lkgr_job["if"]
+    lkgr_checkout = lkgr_job["steps"][0]
+    assert lkgr_checkout["with"]["fetch-depth"] == 0
+    lkgr_step = next(step for step in lkgr_job["steps"] if step.get("id") == "lkgr")
+    # P1 #6: must consume plan-release's snapshot, not re-read vars.SHIFTEZ_LKGR_STATE
+    assert lkgr_step["env"]["PRIOR_LKGR_JSON"] == "${{ needs.plan-release.outputs.prior_lkgr_json }}"
+    assert lkgr_step["env"]["PRIOR_SHA"] == "${{ needs.plan-release.outputs.lkgr_prior_sha }}"
+    # P1 #4: explicit live-deploy flags passed from deploy-dev and deploy-staging
+    assert "needs.deploy-dev.outputs.dev_deployed" in lkgr_step["env"]["DEV_DEPLOYED"]
+    assert "needs.deploy-staging.outputs.staging_deployed" in lkgr_step["env"]["STAGING_DEPLOYED"]
+    lkgr_scripts = "\n".join(step.get("run", "") for step in lkgr_job["steps"])
+    assert "git merge-base --is-ancestor" in lkgr_scripts
+    assert "scripts/ci_lkgr_revert.py" in lkgr_scripts
+    assert "lkgr-advance" in lkgr_scripts
+    assert "lkgr-metadata.json" in lkgr_scripts
+    assert "SHIFTEZ_LKGR_STATE" in lkgr_scripts
+    upload_step = next(
+        step for step in lkgr_job["steps"] if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    )
+    assert upload_step["if"] == "steps.lkgr.outputs.advanced == 'true'"
+    assert upload_step["with"]["name"] == "lkgr-state"
+    assert "lkgr-state.json" in upload_step["with"]["path"]
+    assert "lkgr-metadata.json" in upload_step["with"]["path"]
+
+    # Every action must be pinned to a full 40-char commit SHA, no run: block may interpolate ${{ }},
+    # and every bash run: script must parse cleanly with bash -n.
     sha_pin_re = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?@[0-9a-f]{40}$")
     for job_name, job in jobs.items():
+        assert job["runs-on"] == "ubuntu-24.04", f"Unexpected runner in {job_name}"
         for step in job["steps"]:
             if "uses" in step:
                 assert sha_pin_re.fullmatch(step["uses"]), f"Unpinned action in {job_name}: {step['uses']}"
             if "run" in step:
                 assert "${{" not in step["run"], f"Direct expression interpolation in {job_name} run step"
+                if BASH:
+                    syntax = subprocess.run(
+                        [BASH, "-n"],
+                        input=step["run"],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    assert syntax.returncode == 0, f"Invalid bash syntax in {job_name}/{step.get('name')}: {syntax.stderr}"
+
+
+def _eval_gha_expr(expr: str, ctx: dict[str, object]) -> bool:
+    """Minimal safe evaluator for the boolean GitHub Actions job `if:` expressions in release.yml."""
+    tokens = re.findall(
+        r"&&|\|\||==|!=|!|\(|\)|,|'[^']*'|startsWith|contains|always|cancelled|[A-Za-z_][A-Za-z0-9_.-]*",
+        expr,
+    )
+    pos = 0
+
+    def peek() -> str | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def consume(expected: str | None = None) -> str:
+        nonlocal pos
+        tok = tokens[pos]
+        if expected is not None and tok != expected:
+            raise AssertionError(f"Expected {expected!r}, got {tok!r} at {pos}")
+        pos += 1
+        return tok
+
+    def resolve(path: str) -> object:
+        cur: object = ctx
+        for part in path.split("."):
+            if isinstance(cur, dict):
+                cur = cur.get(part, "")
+            else:
+                return ""
+        return cur
+
+    def parse_or() -> object:
+        val = parse_and()
+        while peek() == "||":
+            consume("||")
+            rhs = parse_and()
+            val = bool(val) or bool(rhs)
+        return val
+
+    def parse_and() -> object:
+        val = parse_cmp()
+        while peek() == "&&":
+            consume("&&")
+            rhs = parse_cmp()
+            val = bool(val) and bool(rhs)
+        return val
+
+    def parse_cmp() -> object:
+        val = parse_unary()
+        if peek() in ("==", "!="):
+            op = consume()
+            rhs = parse_unary()
+            return (val == rhs) if op == "==" else (val != rhs)
+        return val
+
+    def parse_unary() -> object:
+        if peek() == "!":
+            consume("!")
+            return not bool(parse_unary())
+        return parse_primary()
+
+    def parse_primary() -> object:
+        tok = peek()
+        assert tok is not None
+        if tok == "(":
+            consume("(")
+            val = parse_or()
+            consume(")")
+            return val
+        if tok.startswith("'") and tok.endswith("'"):
+            consume()
+            return tok[1:-1]
+        if tok in ("always", "cancelled", "startsWith", "contains"):
+            fn = consume()
+            consume("(")
+            args: list[object] = []
+            if peek() != ")":
+                args.append(parse_or())
+                while peek() == ",":
+                    consume(",")
+                    args.append(parse_or())
+            consume(")")
+            if fn == "always":
+                return True
+            if fn == "cancelled":
+                return bool(ctx.get("_cancelled", False))
+            if fn == "startsWith":
+                return str(args[0]).startswith(str(args[1]))
+            if fn == "contains":
+                return str(args[1]) in str(args[0])
+        ident = consume()
+        return resolve(ident)
+
+    result = bool(parse_or())
+    assert pos == len(tokens), f"Unparsed tokens remaining: {tokens[pos:]}"
+    return result
+
+
+def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback_targets():
+    """Verify deploy-dev, deploy-staging, deploy-production, and record-lkgr `if:` graphs across all modes."""
+    jobs = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+
+    def make_ctx(
+        *,
+        event_name: str,
+        ref: str = "refs/heads/main",
+        ref_name: str = "main",
+        mode: str = "build",
+        run_dev: str = "true",
+        run_stg: str = "true",
+        run_prod: str = "false",
+        skip_deploy: bool = False,
+        promote_production: bool = False,
+        rollback_target: str = "stg",
+        plan_res: str = "success",
+        build_res: str = "success",
+        dev_res: str = "success",
+        stg_res: str = "success",
+        cancelled: bool = False,
+    ) -> dict[str, object]:
+        return {
+            "_cancelled": cancelled,
+            "github": {
+                "event_name": event_name,
+                "ref": ref,
+                "ref_name": ref_name,
+                "sha": COMMIT_SHA,
+                "event": {
+                    "workflow_run": {
+                        "conclusion": "success",
+                        "event": "push",
+                        "head_branch": "main",
+                        "head_sha": COMMIT_SHA,
+                    }
+                },
+            },
+            "inputs": {
+                "skip_deploy": skip_deploy,
+                "promote_production": promote_production,
+                "rollback_target": rollback_target,
+            },
+            "needs": {
+                "plan-release": {
+                    "result": plan_res,
+                    "outputs": {
+                        "mode": mode,
+                        "run_dev": run_dev,
+                        "run_stg": run_stg,
+                        "run_prod": run_prod,
+                    },
+                },
+                "build-and-publish": {"result": build_res},
+                "deploy-dev": {"result": dev_res},
+                "deploy-staging": {"result": stg_res},
+            },
+        }
+
+    # 1. Tier 2 backport / version tag push (v0.1.3): skips deploy-dev, runs deploy-staging -> deploy-production
+    tag_ctx = make_ctx(
+        event_name="push",
+        ref="refs/tags/v0.1.3",
+        ref_name="v0.1.3",
+        mode="build",
+        run_dev="false",
+        run_stg="true",
+        run_prod="true",
+        dev_res="skipped",
+        stg_res="success",
+    )
+    assert _eval_gha_expr(jobs["deploy-dev"]["if"], tag_ctx) is False
+    assert _eval_gha_expr(jobs["deploy-staging"]["if"], tag_ctx) is True
+    assert _eval_gha_expr(jobs["deploy-production"]["if"], tag_ctx) is True
+    assert _eval_gha_expr(jobs["record-lkgr"]["if"], tag_ctx) is False
+
+    # 2. Pre-release tag push (v0.1.3-rc.1): skips deploy-dev, runs deploy-staging, skips deploy-production
+    rc_ctx = make_ctx(
+        event_name="push",
+        ref="refs/tags/v0.1.3-rc.1",
+        ref_name="v0.1.3-rc.1",
+        mode="build",
+        run_dev="false",
+        run_stg="true",
+        run_prod="false",
+        dev_res="skipped",
+    )
+    assert _eval_gha_expr(jobs["deploy-dev"]["if"], rc_ctx) is False
+    assert _eval_gha_expr(jobs["deploy-staging"]["if"], rc_ctx) is True
+    assert _eval_gha_expr(jobs["deploy-production"]["if"], rc_ctx) is False
+
+    # 3. Tier 0 rollback_target=prod: build, deploy-dev, deploy-staging all skipped -> deploy-production runs directly!
+    rb_prod_ctx = make_ctx(
+        event_name="workflow_dispatch",
+        mode="rollback",
+        rollback_target="prod",
+        promote_production=False,
+        run_dev="false",
+        run_stg="false",
+        run_prod="true",
+        build_res="skipped",
+        dev_res="skipped",
+        stg_res="skipped",
+    )
+    assert _eval_gha_expr(jobs["deploy-dev"]["if"], rb_prod_ctx) is False
+    assert _eval_gha_expr(jobs["deploy-staging"]["if"], rb_prod_ctx) is False
+    assert _eval_gha_expr(jobs["deploy-production"]["if"], rb_prod_ctx) is True
+    assert _eval_gha_expr(jobs["record-lkgr"]["if"], rb_prod_ctx) is False
+
+    # 4. Tier 0 rollback_target=dev: only deploy-dev runs
+    rb_dev_ctx = make_ctx(
+        event_name="workflow_dispatch",
+        mode="rollback",
+        rollback_target="dev",
+        run_dev="true",
+        run_stg="false",
+        run_prod="false",
+        build_res="skipped",
+        dev_res="success",
+        stg_res="skipped",
+    )
+    assert _eval_gha_expr(jobs["deploy-dev"]["if"], rb_dev_ctx) is True
+    assert _eval_gha_expr(jobs["deploy-staging"]["if"], rb_dev_ctx) is False
+    assert _eval_gha_expr(jobs["deploy-production"]["if"], rb_dev_ctx) is False
+
+    # 5. Tier 0 rollback_target=all: dev -> stg -> prod all run in sequence
+    rb_all_ctx = make_ctx(
+        event_name="workflow_dispatch",
+        mode="rollback",
+        rollback_target="all",
+        promote_production=False,
+        run_dev="true",
+        run_stg="true",
+        run_prod="true",
+        build_res="skipped",
+        dev_res="success",
+        stg_res="success",
+    )
+    assert _eval_gha_expr(jobs["deploy-dev"]["if"], rb_all_ctx) is True
+    assert _eval_gha_expr(jobs["deploy-staging"]["if"], rb_all_ctx) is True
+    assert _eval_gha_expr(jobs["deploy-production"]["if"], rb_all_ctx) is True
+
+    # 6. Failure propagation: if deploy-dev fails, deploy-staging, deploy-production, and record-lkgr are ALL blocked
+    dev_failed_ctx = make_ctx(
+        event_name="workflow_dispatch",
+        mode="build",
+        promote_production=True,
+        run_dev="true",
+        run_stg="true",
+        run_prod="true",
+        dev_res="failure",
+        stg_res="skipped",
+    )
+    assert _eval_gha_expr(jobs["deploy-staging"]["if"], dev_failed_ctx) is False
+    assert _eval_gha_expr(jobs["deploy-production"]["if"], dev_failed_ctx) is False
+    dev_failed_main_ctx = make_ctx(
+        event_name="workflow_run",
+        mode="build",
+        run_dev="true",
+        run_stg="true",
+        run_prod="false",
+        dev_res="failure",
+        stg_res="skipped",
+    )
+    assert _eval_gha_expr(jobs["deploy-staging"]["if"], dev_failed_main_ctx) is False
+    assert _eval_gha_expr(jobs["record-lkgr"]["if"], dev_failed_main_ctx) is False
+
+    # 7. Failure propagation: if deploy-staging fails, deploy-production and record-lkgr are blocked
+    stg_failed_ctx = make_ctx(
+        event_name="push",
+        ref="refs/tags/v0.1.3",
+        ref_name="v0.1.3",
+        mode="build",
+        run_dev="false",
+        run_stg="true",
+        run_prod="true",
+        dev_res="skipped",
+        stg_res="failure",
+    )
+    assert _eval_gha_expr(jobs["deploy-production"]["if"], stg_failed_ctx) is False
+
+    # 8. Cancellation blocks every deploy job and record-lkgr even though always() is present
+    cancelled_ctx = make_ctx(
+        event_name="workflow_dispatch",
+        mode="rollback",
+        rollback_target="all",
+        run_dev="true",
+        run_stg="true",
+        run_prod="true",
+        build_res="skipped",
+        dev_res="success",
+        stg_res="success",
+        cancelled=True,
+    )
+    assert _eval_gha_expr(jobs["deploy-dev"]["if"], cancelled_ctx) is False
+    assert _eval_gha_expr(jobs["deploy-staging"]["if"], cancelled_ctx) is False
+    assert _eval_gha_expr(jobs["deploy-production"]["if"], cancelled_ctx) is False
+    assert _eval_gha_expr(jobs["record-lkgr"]["if"], {**cancelled_ctx, "github": {**cancelled_ctx["github"], "event_name": "workflow_run"}}) is False
+
+
+def test_delivery_doc_covers_lkgr_schema_pinned_rollback_and_three_tier_runbook():
+    delivery = (ROOT / "DELIVERY.md").read_text(encoding="utf-8")
+    for required in (
+        "SHIFTEZ_LKGR_STATE",
+        "PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER",
+        "dev >= stg >= prod",
+        "deploy-dev",
+        "dev_deployed",
+        "staging_deployed",
+        "git merge-base --is-ancestor",
+        "gh attestation verify",
+        "3-Tier Hotfix & Emergency Rollback Runbook",
+        "Tier 0",
+        "rollback_digest",
+        "rollback_target",
+        "Tier 1",
+        "Tier 2",
+        "release/vX.Y",
+        "vX.Y.(Z+1)",
+        "migrations/versions/",
+    ):
+        assert required in delivery, f"Expected {required!r} in DELIVERY.md"
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_release_workflow_plan_and_record_lkgr_scripts_execute_end_to_end(tmp_path):
+    """Execute the actual plan-release, deploy dry-run, and record-lkgr bash steps in a synthetic repo."""
+    import json
+
+    data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    plan_script = next(s["run"] for s in data["jobs"]["plan-release"]["steps"] if s.get("id") == "plan")
+    dev_deploy_script = next(s["run"] for s in data["jobs"]["deploy-dev"]["steps"] if s.get("id") == "deploy")
+    stg_deploy_script = next(s["run"] for s in data["jobs"]["deploy-staging"]["steps"] if s.get("id") == "deploy")
+    lkgr_script = next(s["run"] for s in data["jobs"]["record-lkgr"]["steps"] if s.get("id") == "lkgr")
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Synthetic Tester",
+        "GIT_AUTHOR_EMAIL": "tester@shiftez.invalid",
+        "GIT_COMMITTER_NAME": "Synthetic Tester",
+        "GIT_COMMITTER_EMAIL": "tester@shiftez.invalid",
+    }
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=repo, env=git_env, text=True).strip()
+
+    git("init", "-b", "main")
+    (repo / "scripts").mkdir()
+    shutil.copy2(ROOT / "scripts" / "ci_change_scope.py", repo / "scripts" / "ci_change_scope.py")
+    shutil.copy2(ROOT / "scripts" / "ci_lkgr_revert.py", repo / "scripts" / "ci_lkgr_revert.py")
+    (repo / "apps").mkdir()
+    (repo / "apps" / "app.py").write_text("V = 1\n", encoding="utf-8")
+    (repo / "README.md").write_text("# v1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "initial commit")
+    sha1 = git("rev-parse", "HEAD")
+
+    # Docs-only commit
+    (repo / "README.md").write_text("# v2 docs only\n", encoding="utf-8")
+    git("add", "README.md")
+    git("commit", "-m", "docs only")
+    sha2 = git("rev-parse", "HEAD")
+
+    # Deployable commit
+    (repo / "apps" / "app.py").write_text("V = 2\n", encoding="utf-8")
+    git("add", "apps/app.py")
+    git("commit", "-m", "deployable app change")
+    sha3 = git("rev-parse", "HEAD")
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _write_executable(
+        bin_dir / "docker",
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$*" == *"Manifest.Digest"* ]]; then
+  printf '"%s"\\n' "{PRIOR_DIGEST}"
+  exit 0
+fi
+if [[ "$*" == *"json .Image"* ]]; then
+  if [[ "${{MOCK_IMAGE_INSPECT_FAIL:-0}}" == "1" ]]; then
+    echo "simulated OCI image inspect failure" >&2
+    exit 1
+  fi
+  printf '{{"config":{{"Labels":{{"org.opencontainers.image.revision":"%s"}}}}}}\\n' "{sha1}"
+  exit 0
+fi
+exit 1
+""",
+    )
+    gh_log = tmp_path / "gh.log"
+    _write_executable(
+        bin_dir / "gh",
+        f"""#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "{gh_log}"
+if [[ "${{MOCK_GH_ATTEST_FAIL:-0}}" == "1" ]]; then
+  echo "no attestations found for foreign repository" >&2
+  exit 1
+fi
+exit 0
+""",
+    )
+    base_env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "IMAGE_NAME": REPO,
+        "GITHUB_REPOSITORY": "ShiftEZ-ai/shiftez",
+        "GH_TOKEN": "synthetic-token",
+    }
+
+    def run_bash(script: str, extra_env: dict[str, str], check: bool = True) -> tuple[subprocess.CompletedProcess[str], dict[str, str], str]:
+        gh_out = tmp_path / "gh_out.txt"
+        summary = tmp_path / "summary.md"
+        gh_out.write_text("", encoding="utf-8")
+        summary.write_text("", encoding="utf-8")
+        env = {
+            **base_env,
+            "GITHUB_OUTPUT": str(gh_out),
+            "GITHUB_STEP_SUMMARY": str(summary),
+            **extra_env,
+        }
+        proc = subprocess.run([BASH, "-c", script], cwd=repo, env=env, capture_output=True, text=True, check=False)
+        if check:
+            assert proc.returncode == 0, proc.stderr + proc.stdout
+        kv = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines() if "=" in line)
+        return proc, kv, summary.read_text(encoding="utf-8")
+
+    # 1. Unset SHIFTEZ_LKGR_STATE on workflow_run -> fail-closed mode=build, run_dev=true, run_stg=true, run_prod=false
+    git("checkout", "--quiet", sha1)
+    _, kv1, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_run",
+            "GITHUB_SHA": sha1,
+            "EXPECTED_WORKFLOW_RUN_SHA": sha1,
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": "",
+        },
+    )
+    assert kv1["mode"] == "build"
+    assert kv1["deployable_changed"] == "true"
+    assert kv1["lkgr_prior_valid"] == "false"
+    assert kv1["run_dev"] == "true"
+    assert kv1["run_stg"] == "true"
+    assert kv1["run_prod"] == "false"
+
+    # P1 #4: Dry-run deploy-dev and deploy-staging explicitly output dev_deployed=false and staging_deployed=false
+    _, dev_dry_kv, dev_dry_sum = run_bash(
+        dev_deploy_script,
+        {
+            "DEPLOY_ENV_NAME": "dev",
+            "DEPLOY_MODE": "build",
+            "DEPLOY_ENABLED": "false",
+            "IMAGE_REF": f"{REPO}@{PRIOR_DIGEST}",
+            "DIGEST": PRIOR_DIGEST,
+            "COMMIT_SHA": sha1,
+            "RELEASE_TAG": "",
+        },
+    )
+    assert dev_dry_kv["dev_deployed"] == "false"
+    assert "Dev Deployment Summary" in dev_dry_sum
+
+    _, stg_dry_kv, stg_dry_sum = run_bash(
+        stg_deploy_script,
+        {
+            "DEPLOY_ENV_NAME": "stg",
+            "DEPLOY_MODE": "build",
+            "DEPLOY_ENABLED": "false",
+            "IMAGE_REF": f"{REPO}@{PRIOR_DIGEST}",
+            "DIGEST": PRIOR_DIGEST,
+            "COMMIT_SHA": sha1,
+            "RELEASE_TAG": "",
+        },
+    )
+    assert stg_dry_kv["staging_deployed"] == "false"
+    assert "Staging Deployment Summary" in stg_dry_sum
+
+    # Record initial LKGR at sha1 / PRIOR_DIGEST with explicit dev_deployed / staging_deployed metadata
+    _, lkgr1_kv, lkgr1_sum = run_bash(
+        lkgr_script,
+        {
+            "CI_CONCLUSION": "success",
+            "HEAD_BRANCH": "main",
+            "COMMIT_SHA": sha1,
+            "GITHUB_SHA": sha1,
+            "WORKFLOW_RUN_ID": "9001",
+            "MODE": "build",
+            "DEPLOYABLE_CHANGED": "true",
+            "LKGR_PRIOR_VALID": "false",
+            "PRIOR_SHA": "",
+            "PRIOR_LKGR_JSON": "",
+            "BUILT_IMAGE_REF": f"{REPO}@{PRIOR_DIGEST}",
+            "BUILT_DIGEST": PRIOR_DIGEST,
+            "REUSED_IMAGE_REF": "",
+            "REUSED_DIGEST": "",
+            "DEV_DEPLOYED": "false",
+            "STAGING_DEPLOYED": "true",
+        },
+    )
+    lkgr1_text = (repo / "lkgr-state.json").read_text(encoding="utf-8")
+    lkgr1 = json.loads(lkgr1_text)
+    assert lkgr1["commit_sha"] == sha1
+    assert lkgr1["digest"] == PRIOR_DIGEST
+    meta1 = json.loads((repo / "lkgr-metadata.json").read_text(encoding="utf-8"))
+    assert meta1["dev_deployed"] is False
+    assert meta1["staging_deployed"] is True
+    assert lkgr1_kv["dev_deployed"] == "false"
+    assert lkgr1_kv["staging_deployed"] == "true"
+    assert "Dev Live Deploy:** `false`" in lkgr1_sum
+    assert "Staging Live Deploy:** `true`" in lkgr1_sum
+
+    # 2. Docs-only green main commit (sha2) -> mode=skip_build, skips dev & stg, snapshots prior_lkgr_json
+    git("checkout", "--quiet", sha2)
+    _, kv2, sum2 = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_run",
+            "GITHUB_SHA": sha2,
+            "EXPECTED_WORKFLOW_RUN_SHA": sha2,
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr1_text,
+        },
+    )
+    assert kv2["mode"] == "skip_build"
+    assert kv2["deployable_changed"] == "false"
+    assert kv2["run_dev"] == "false"
+    assert kv2["run_stg"] == "false"
+    assert kv2["run_prod"] == "false"
+    assert kv2["digest"] == PRIOR_DIGEST
+    assert kv2["image_ref"] == f"{REPO}@{PRIOR_DIGEST}"
+    assert json.loads(kv2["prior_lkgr_json"])["commit_sha"] == sha1
+    assert "Change-Aware Release Skip" in sum2
+
+    run_bash(
+        lkgr_script,
+        {
+            "CI_CONCLUSION": "success",
+            "HEAD_BRANCH": "main",
+            "COMMIT_SHA": sha2,
+            "GITHUB_SHA": sha2,
+            "WORKFLOW_RUN_ID": "9002",
+            "MODE": "skip_build",
+            "DEPLOYABLE_CHANGED": "false",
+            "LKGR_PRIOR_VALID": "true",
+            "PRIOR_SHA": kv2["lkgr_prior_sha"],
+            "PRIOR_LKGR_JSON": kv2["prior_lkgr_json"],
+            "BUILT_IMAGE_REF": "",
+            "BUILT_DIGEST": "",
+            "REUSED_IMAGE_REF": kv2["image_ref"],
+            "REUSED_DIGEST": kv2["digest"],
+            "DEV_DEPLOYED": "false",
+            "STAGING_DEPLOYED": "false",
+        },
+    )
+    lkgr2_text = (repo / "lkgr-state.json").read_text(encoding="utf-8")
+    lkgr2 = json.loads(lkgr2_text)
+    assert lkgr2["commit_sha"] == sha2
+    assert lkgr2["digest"] == PRIOR_DIGEST
+
+    # 3. Deployable change (sha3) -> mode=build, record-lkgr advances digest & preserves previous_digest
+    git("checkout", "--quiet", sha3)
+    _, kv3, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_run",
+            "GITHUB_SHA": sha3,
+            "EXPECTED_WORKFLOW_RUN_SHA": sha3,
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr2_text,
+        },
+    )
+    assert kv3["mode"] == "build"
+    assert kv3["deployable_changed"] == "true"
+    assert kv3["run_dev"] == "true"
+    assert kv3["run_stg"] == "true"
+    assert kv3["run_prod"] == "false"
+
+    run_bash(
+        lkgr_script,
+        {
+            "CI_CONCLUSION": "success",
+            "HEAD_BRANCH": "main",
+            "COMMIT_SHA": sha3,
+            "GITHUB_SHA": sha3,
+            "WORKFLOW_RUN_ID": "9003",
+            "MODE": "build",
+            "DEPLOYABLE_CHANGED": "true",
+            "LKGR_PRIOR_VALID": "true",
+            "PRIOR_SHA": kv3["lkgr_prior_sha"],
+            "PRIOR_LKGR_JSON": kv3["prior_lkgr_json"],
+            "BUILT_IMAGE_REF": TARGET_REF,
+            "BUILT_DIGEST": TARGET_DIGEST,
+            "REUSED_IMAGE_REF": "",
+            "REUSED_DIGEST": "",
+            "DEV_DEPLOYED": "true",
+            "STAGING_DEPLOYED": "true",
+        },
+    )
+    lkgr3_text = (repo / "lkgr-state.json").read_text(encoding="utf-8")
+    lkgr3 = json.loads(lkgr3_text)
+    assert lkgr3["commit_sha"] == sha3
+    assert lkgr3["digest"] == TARGET_DIGEST
+    assert lkgr3["previous_digest"] == PRIOR_DIGEST
+
+    # P1 #6: Older slower run (sha1) MUST NOT move LKGR backwards when PRIOR_SHA is newer descendant (sha3)
+    _, backwards_kv, backwards_sum = run_bash(
+        lkgr_script,
+        {
+            "CI_CONCLUSION": "success",
+            "HEAD_BRANCH": "main",
+            "COMMIT_SHA": sha1,
+            "GITHUB_SHA": sha1,
+            "WORKFLOW_RUN_ID": "9004",
+            "MODE": "build",
+            "DEPLOYABLE_CHANGED": "true",
+            "LKGR_PRIOR_VALID": "true",
+            "PRIOR_SHA": sha3,
+            "PRIOR_LKGR_JSON": json.dumps(lkgr3, separators=(",", ":")),
+            "BUILT_IMAGE_REF": f"{REPO}@{PRIOR_DIGEST}",
+            "BUILT_DIGEST": PRIOR_DIGEST,
+            "REUSED_IMAGE_REF": "",
+            "REUSED_DIGEST": "",
+            "DEV_DEPLOYED": "true",
+            "STAGING_DEPLOYED": "true",
+        },
+    )
+    assert backwards_kv["advanced"] == "false"
+    assert backwards_kv["reason"] == "prior_lkgr_not_ancestor"
+    assert "No Backwards Movement" in backwards_sum
+    # Existing lkgr-state.json must still point at sha3, untouched!
+    assert json.loads((repo / "lkgr-state.json").read_text(encoding="utf-8"))["commit_sha"] == sha3
+
+    # 4. Push tag v0.1.3 (and Tier 2 backport v0.1.4): skips deploy-dev, promotes stg -> prod
+    _, kv_tag, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "push",
+            "GITHUB_SHA": sha3,
+            "GITHUB_REF": "refs/tags/v0.1.4",
+            "GITHUB_REF_NAME": "v0.1.4",
+            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr3_text,
+        },
+    )
+    assert kv_tag["mode"] == "build"
+    assert kv_tag["run_dev"] == "false"
+    assert kv_tag["run_stg"] == "true"
+    assert kv_tag["run_prod"] == "true"
+
+    _, kv_rc, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "push",
+            "GITHUB_SHA": sha3,
+            "GITHUB_REF": "refs/tags/v0.1.4-rc.1",
+            "GITHUB_REF_NAME": "v0.1.4-rc.1",
+            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr3_text,
+        },
+    )
+    assert kv_rc["run_dev"] == "false"
+    assert kv_rc["run_stg"] == "true"
+    assert kv_rc["run_prod"] == "false"
+
+    # 5. Manual workflow_dispatch on main vs non-main branch (non-rollback)
+    _, kv_disp_main, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "GITHUB_REF": "refs/heads/main",
+            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "true",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr3_text,
+        },
+    )
+    assert kv_disp_main["mode"] == "build"
+    assert kv_disp_main["run_dev"] == "true"
+    assert kv_disp_main["run_stg"] == "true"
+    assert kv_disp_main["run_prod"] == "true"
+
+    _, kv_disp_rel, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "GITHUB_REF": "refs/heads/release/v0.1",
+            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "true",
+            "ROLLBACK_DIGEST": "",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr3_text,
+        },
+    )
+    assert kv_disp_rel["run_dev"] == "false"
+    assert kv_disp_rel["run_stg"] == "true"
+    assert kv_disp_rel["run_prod"] == "true"
+
+    # 6. Tier 0 rollback via workflow_dispatch: malformed digest/target, attestation verify, OCI error, & all 4 targets
+    bad_rb, _, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": "sha256:not-valid",
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr2_text,
+        },
+        check=False,
+    )
+    assert bad_rb.returncode != 0
+    assert "Invalid rollback_digest" in bad_rb.stderr
+
+    bad_target, _, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": PRIOR_DIGEST,
+            "ROLLBACK_TARGET": "invalid-env",
+            "PRIOR_LKGR_JSON": lkgr2_text,
+        },
+        check=False,
+    )
+    assert bad_target.returncode != 0
+    assert "Invalid rollback_target" in bad_target.stderr
+
+    # P1 #5: Unverified / foreign-repo provenance attestation must fail closed
+    bad_attest, _, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": PRIOR_DIGEST,
+            "ROLLBACK_TARGET": "prod",
+            "PRIOR_LKGR_JSON": lkgr2_text,
+            "MOCK_GH_ATTEST_FAIL": "1",
+        },
+        check=False,
+    )
+    assert bad_attest.returncode != 0
+    assert "foreign repository" in bad_attest.stderr
+
+    # P2: OCI image metadata inspection failure must surface loudly (not swallowed)
+    bad_oci, _, _ = run_bash(
+        plan_script,
+        {
+            "EVENT_NAME": "workflow_dispatch",
+            "GITHUB_SHA": sha3,
+            "EXPECTED_WORKFLOW_RUN_SHA": "",
+            "SKIP_DEPLOY": "false",
+            "PROMOTE_PRODUCTION": "false",
+            "ROLLBACK_DIGEST": PRIOR_DIGEST,
+            "ROLLBACK_TARGET": "stg",
+            "PRIOR_LKGR_JSON": lkgr2_text,
+            "MOCK_IMAGE_INSPECT_FAIL": "1",
+        },
+        check=False,
+    )
+    assert bad_oci.returncode != 0
+    assert "simulated OCI image inspect failure" in bad_oci.stderr
+
+    for target, expected_flags in (
+        ("dev", ("true", "false", "false")),
+        ("stg", ("false", "true", "false")),
+        ("prod", ("false", "false", "true")),
+        ("all", ("true", "true", "true")),
+    ):
+        _, kv_rb, sum_rb = run_bash(
+            plan_script,
+            {
+                "EVENT_NAME": "workflow_dispatch",
+                "GITHUB_SHA": sha3,
+                "EXPECTED_WORKFLOW_RUN_SHA": "",
+                "SKIP_DEPLOY": "false",
+                "PROMOTE_PRODUCTION": "false",
+                "ROLLBACK_DIGEST": PRIOR_DIGEST,
+                "ROLLBACK_TARGET": target,
+                "PRIOR_LKGR_JSON": lkgr2_text,
+            },
+        )
+        assert kv_rb["mode"] == "rollback"
+        assert (kv_rb["run_dev"], kv_rb["run_stg"], kv_rb["run_prod"]) == expected_flags
+        assert kv_rb["digest"] == PRIOR_DIGEST
+        assert kv_rb["image_ref"] == f"{REPO}@{PRIOR_DIGEST}"
+        assert kv_rb["target_commit_sha"] == sha1
+        assert kv_rb["checkout_sha"] == sha3
+        assert "Tier 0 Instant Rollback Planned" in sum_rb
+        assert f"Rollback Target:** `{target}`" in sum_rb
+
+    gh_calls = gh_log.read_text(encoding="utf-8")
+    assert f"attestation verify oci://{REPO}@{PRIOR_DIGEST} --repo ShiftEZ-ai/shiftez" in gh_calls

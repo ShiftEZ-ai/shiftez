@@ -1,4 +1,5 @@
 """Opening inbox items and explicitly acknowledging required messages are separate commands."""
+from contextvars import ContextVar
 from datetime import datetime
 
 from sqlalchemy import and_, case, func, or_, select, update
@@ -6,7 +7,7 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from packages.contracts import schemas as s
-from . import audiences, event_delivery, published_cover_alerts
+from . import audiences, duty_reminders, event_delivery, published_cover_alerts
 from .common import expected
 
 
@@ -18,6 +19,9 @@ def _scope(db, actor):
     roles = getattr(actor, 'roles', None)
     coordinator_only = (m.Outbox.kind.not_in(('generation_finished', published_cover_alerts.KIND)),) if (
         roles is not None and 'coordinator' not in roles) else ()
+    person = getattr(actor, 'person_id', None)
+    own_reminder = (m.Outbox.payload['person_id'].as_string() == person
+                    if person and roles and 'staff' in roles else False)
     # Legacy announcement envelopes without a source ID must still fail closed.
     return (m.Notification.identity_id == actor.identity_id, m.Outbox.department_id == actor.department_id,
         valid_notice_source(db, m.Notification, m.Outbox),
@@ -27,7 +31,25 @@ def _scope(db, actor):
             | source_visibility(db, actor, m.Event, event_id),
         ((m.Outbox.kind != "event") & occurrence_id.is_(None))
             | source_visibility(db, actor, m.EventOccurrence, occurrence_id),
+        (m.Outbox.kind != duty_reminders.KIND) | own_reminder,
         *coordinator_only)
+
+
+# The kinds the calling tab can project safely, from NOTICE_KINDS_HEADER (set per request by the API middleware).
+# Outside a request (the worker) it is empty: the predecessor view.
+NOTICE_KINDS: ContextVar[frozenset] = ContextVar('notice_kinds', default=frozenset())
+
+
+def shown(notice_kinds=None):
+    """A predecessor tab would put an Inbox row's text on a lock screen unchecked, so it never receives a kind it
+    cannot project safely. Current tabs name such kinds in NOTICE_KINDS_HEADER. Every list, count, badge and
+    mark-all-read a tab sees uses this one filter, so they agree; ownership checks by ID ignore it."""
+    kinds = NOTICE_KINDS.get() if notice_kinds is None else notice_kinds
+    return () if duty_reminders.KIND in kinds else (m.Outbox.kind != duty_reminders.KIND,)
+
+
+def notice_kinds(header):
+    return frozenset(part.strip() for part in (header or '').split(',') if part.strip())
 
 
 def _kind():
@@ -56,6 +78,8 @@ def _rows(db, actor, *filters, limit=100, offset=0):
         duties = published_cover_alerts.current_duties(db, actor.department_id, cover_refs,
             publication_visible=source_visibility(db, actor, m.Publication))
         cover_links = {ref: duty.link() for ref, duty in duties.items()}
+    reminder_duties = duty_reminders.resolve(db, actor.department_id,
+        {note.id: payload for note, kind, payload, *_ in rows if kind == duty_reminders.KIND}, viewer=actor)
     rule_policy_ids = {(payload or {}).get("policy_id") for _, kind, payload, *_ in rows
                        if kind == "rule" and (payload or {}).get("policy_id")}
     rule_policies = (dict(db.execute(select(m.Policy.id, m.Policy.name).where(
@@ -74,7 +98,8 @@ def _rows(db, actor, *filters, limit=100, offset=0):
         'duty_changes': ((payload or {}).get('person_changes') or {}).get(actor.person_id),
         'published_impact': {'count': payload['count'], 'sessions': payload.get('sessions', [])}
             if kind == 'credential_impact' and actor.permits('coordinator', 'approver', 'credentialer') else None,
-        "link": cover_links.get(published_cover_alerts.duty_reference(payload), {})
+        "link": (reminder_duties[row.id].link() if row.id in reminder_duties else {}) if kind == duty_reminders.KIND
+            else cover_links.get(published_cover_alerts.duty_reference(payload), {})
             if kind == published_cover_alerts.KIND else {
                 **{key: (payload or {}).get(key) for key in links if (payload or {}).get(key)
                    and not (key == "swap_id" and (payload or {}).get("open_offer_step")
@@ -106,10 +131,10 @@ def _rows(db, actor, *filters, limit=100, offset=0):
     return result
 
 
-def unread_snapshot(db, actor):
+def unread_snapshot(db, actor, *, kinds=None):
     count, revision = db.execute(select(func.count().filter(m.Notification.read_at.is_(None)),
         func.coalesce(func.sum(m.Notification.revision), 0) + func.count()).select_from(m.Notification).join(m.Outbox)
-        .where(*_scope(db, actor))).one()
+        .where(*_scope(db, actor), *shown(kinds))).one()
     return {'count': count, 'revision': revision, 'scope': 'department', 'department_id': actor.department_id}
 
 
@@ -117,7 +142,8 @@ def unread_total(db, actor):
     return unread_snapshot(db, actor)['count']
 
 
-def list_all(db, actor, *, limit=100, offset=0, unread=False, kind=None, search="", search_options=None):
+def list_all(db, actor, *, limit=100, offset=0, unread=False, kind=None, search="", search_options=None,
+             kinds=None):
     filters = []
     if unread:
         filters.append(m.Notification.read_at.is_(None))
@@ -131,8 +157,8 @@ def list_all(db, actor, *, limit=100, offset=0, unread=False, kind=None, search=
                        | m.Notification.message.icontains(search, autoescape=True))
     total, unread_count = db.execute(select(func.count().filter(*filters),
         func.count().filter(m.Notification.read_at.is_(None))).select_from(m.Notification)
-        .join(m.Outbox).where(*_scope(db, actor))).one()
-    return {"notifications": _rows(db, actor, *filters, limit=limit, offset=offset),
+        .join(m.Outbox).where(*_scope(db, actor), *shown(kinds))).one()
+    return {"notifications": _rows(db, actor, *filters, *shown(kinds), limit=limit, offset=offset),
             "total": total, "unread_total": unread_count, "limit": limit, "offset": offset,
             "has_more": offset + limit < total}
 
@@ -147,6 +173,8 @@ def command(db, actor, value):
     owned = select(N.id).join(m.Outbox, m.Outbox.id == N.outbox_id).where(*_scope(db, actor))
     at = m.now()
     if value.kind == "notification.ack_all":
+        # Mark all as read covers what this tab lists: a predecessor tab never reads a reminder it was not shown.
+        owned = owned.where(*shown())
         routine = N.source_kind.is_(None) | N.source_kind.not_in(receipt_sources)
         previous = [dict(row) for row in db.execute(select(N.id, N.read_at, N.acknowledged_at, N.revision)
             .where(N.id.in_(owned), N.read_at.is_(None) | (routine & N.acknowledged_at.is_(None)))

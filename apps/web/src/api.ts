@@ -1,7 +1,7 @@
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
 import type {Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
-import {AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS} from './generated.js';
+import {AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
 import {plural,pluralWord} from './dom.js';
@@ -95,7 +95,10 @@ export const OWN_BUILD=new URL('.',import.meta.url).pathname.split('/').filter(B
 /** ponytail: every same-origin API and session call names this bundle, so the server can count signed-in requests from
  *  bundles built before it (issue 2977, Stage C1). Limit: it only tells such bundles apart; it is not an identity or a
  *  trust signal. Stage C2 drops it with the legacy CSRF and sign-in return cookie twins once the count holds at zero. */
-export const clientHeaders=(init?:HeadersInit)=>{const headers=new Headers(init);headers.set('X-Rota-Client',OWN_BUILD);return headers;};
+/** This bundle can project duty reminders without their Inbox text reaching a lock screen; the server sends them
+ *  only to tabs that say so, so a predecessor tab never alerts with one. */
+export const clientHeaders=(init?:HeadersInit)=>{const headers=new Headers(init);headers.set('X-Rota-Client',OWN_BUILD);
+  headers.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);return headers;};
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
 function sessionLock<T>(run:()=>Promise<T>,signal?:AbortSignal){
@@ -811,7 +814,8 @@ export async function applyUndone(done:Undone,update?:()=>unknown){
   const current=()=>generation===sessionGeneration&&!signal.aborted;
   try{
     let applied=false;
-    try{applied=await pageUndo?.(done)===true;}
+    // A batch is indivisible. Even its first step must wait until we know every projection is usable.
+    try{if(!done.some(d=>d.result?.workspace_reread_required===true))applied=await pageUndo?.(done)===true;}
     catch(error){if(sessionChanged(error))return;}
     if(!current())return;
     if(!applied){readAfresh();await afterUndo(done);}

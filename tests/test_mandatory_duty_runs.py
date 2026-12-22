@@ -11,6 +11,8 @@ from packages.domain.time import aware
 from tests.test_conversion_safety_kinds import store_level
 from tests.test_rule_catalogue_api import approve, line, propose
 
+pytestmark = pytest.mark.invariant
+
 
 @pytest.mark.parametrize('entry,kind,key,value,settings', [
     ('consecutive_duty_days', 'max_consecutive_duty_days', 'max', 2, {}),

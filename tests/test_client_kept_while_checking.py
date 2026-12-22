@@ -208,3 +208,74 @@ assert.equal(takeover(),undefined);assert.match(dialog.textContent,/rota overlap
 next=()=>json(overlaps('2026-11-27','2026-11-05'));await retry(dialog,'the rota overlap check');clear(dialog);
 assert.equal(picker.dateValue(takeover()),'2026-11-04');
 """)
+
+
+@pytest.mark.parametrize('action', ['lead', 'remove', 'create'])
+@pytest.mark.parametrize('before', ['reread'])
+def test_planner_actions_keep_the_revision_at_dispatch(client_modules, action, before):
+    run(client_modules, f"const kind='shift.update',mode='{before}',action='{action}';" + REVISION_SETUP + r"""
+const footer=[];window.addEventListener('rota-save-failed',e=>footer.push(e.detail.message));
+const pw=await mod('planner_week.js'),shift=shifts[0],prior=hold(),started=hold(),received=hold();
+shift.participants=[seat('p1'),seat('s2')];
+workspace.validation={findings:[{shift_id:shift.id,code:'LEAD_GAP',severity:'error'}],
+  coverage:[{shift_id:shift.id,required:2,scheduled:2,places_needed:2,places_filled:2,places_open:0,status:'gap'}]};
+const data={workspace,shifts:[shift],wishes:[]};
+const result=revision=>json({workspace:{...workspace,revision},shifts:[{id:'other'}],removed_shift_ids:[]});
+globalThis.fetch=async(path,opts)=>{
+  if(path.endsWith('/lead-context'))return json({workspace_revision:4,
+    segments:[{enabled:true,minimum:1,maximum:1,sources:[]}],people:[{person_id:'p1',can_lead:true}]});
+  if(path!=='/api/commands')return serve(path,opts);
+  const q=JSON.parse(opts.body);
+  if(q.kind==='workspace.undo'||q.payload.shift_id==='other'){started.send(q);return prior.promise;}
+  writes.push(q);received.send();
+  if(mode==='reread')return json({workspace:{id:'w1',revision:5,undo_change_id:'committed'},
+    workspace_reread_required:true,delta:null,shifts:[],removed_shift_ids:[],validation:{valid:true,error_count:0}});
+  return mode!=='unchanged'&&q.expected_revision===4?stale():result(q.expected_revision+1);
+};
+let refreshed=0;
+const period={days:['2026-10-04'],page:0,unit:'week'},hooks={
+  name:p=>p?.display_name||'',code:()=>'PA',details:()=>{},dnd:n=>n,editable:true,fresh:true,selected:new Set(),
+  onSelect:()=>{},refresh:async()=>{refreshed++;},live:()=>data,exchange:()=>{},move:()=>{}};
+if(action==='lead')pw.queueFill(workspace.id,shift.id);
+main.append(pw.weekGrid(ctx,data,data.shifts,period,()=>{},hooks));await settle();
+if(action==='remove'){
+  // The grid delegates to the original chip target as the click bubbles.
+  const more=main.querySelector('.pchip-more'),event=new Event('click',{bubbles:true});
+  Object.defineProperty(event,'target',{value:more});more.dispatchEvent(event);
+}
+const first=mode==='other'?api.command('shift.update',{workspace_id:workspace.id,shift_id:'other'},undefined,4)
+  :mode==='undo'?api.undoLatestDraft(workspace.id,{id:'previous',revision:4,own:true}):null;
+if(first)assert.equal((await started.promise).expected_revision,4);
+let create;
+if(action==='create')create=api.command('shift.create',{workspace_id:workspace.id,...at,assignment_type_id:'type',
+  location_id:'lo',service_ids:['sv'],participants:[]},undefined,4).catch(e=>e.code);
+else{
+  const label=action==='lead'?'Make team lead':'Remove from this session';
+  const button=body.querySelectorAll('button').find(b=>b.textContent.trim()===label);
+  assert.ok(button,body.textContent);button.click();
+}
+if(first){
+  await settle();assert.deepEqual(writes,[]);
+  prior.send(result(5));await first;
+}
+await received.promise;await settle();
+assert.deepEqual(writes.map(q=>[q.kind,q.expected_revision]),[[action==='create'?'shift.create':'shift.update',4]]);
+assert.equal(api.knownRevision(workspace.id),5);
+if(mode==='reread'){
+  assert.equal(api.savingNow(),false);assert.deepEqual(footer,[]);
+  assert.doesNotMatch(body.textContent,/Saving|Rota check passed|Couldn't save|Retry/);
+  assert.equal(main.querySelectorAll('.is-saving').length,0);
+  if(action!=='create')assert.equal(refreshed,1);
+  assert.ok(api.takeUndo());
+}
+if(action==='create'){if(first)assert.equal(await create,'STALE_REVISION');else assert.equal((await create).workspace.revision,5);}
+else{
+  if(first){
+    assert.match(footer[0],/rota changed.*not saved.*latest rota.*Schedule/i);
+    assert.ok(body.textContent.includes(footer[0]),body.textContent);
+    assert.doesNotMatch(body.textContent,/another session changed|Retry|Reopen/i);
+  }
+  const p=writes[0].payload;assert.equal(p.shift_id,shift.id);
+  assert.deepEqual(p.participants.map(x=>[x.person_id,x.team_lead]),action==='lead'?[['p1',true],['s2',false]]:[['s2',false]]);
+}
+""")

@@ -1034,7 +1034,7 @@ and a desktop window narrowed below it gets the same rule at once.
   advisory gap and a usual team member away stay in words.
 - **People × Days**: a person is one line, name then code; a name that fills the column keeps its code and tags under
   it. A group's people and hours sit beside its name. Paper keeps two lines. A phone keeps them too (44 px targets).
-- **List**: a long duty, place or service gives way (26 characters, the whole in its tip) before the people on it leave
+- **List**: a long duty, place or service gives way (at most 26 characters or 15 % of the window, the whole in its tip) before the people on it leave
   the view; a column the reader has sized wins.
 - Overlap choice (`overlapChoice` in `schedule.ts`), one component in New rota (under the
   dates, which stay editable), the footer overlap pill and Publish…: a radio group — Start

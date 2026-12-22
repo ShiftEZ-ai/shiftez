@@ -140,11 +140,13 @@ def test_week_says_only_what_nothing_else_does_and_the_list_keeps_its_people_in_
 
         show(page, f"schedule/list/2026-10-03?edit={draft['id']}")
         row = page.locator('[data-table=planner-list] tbody tr').filter(has_text=LONG_DUTY).first
-        scroller = page.locator('[data-table=planner-list] .table-scroll').first
-        edge = scroller.evaluate('n => n.getBoundingClientRect().right')
-        pills = row.locator('td[data-col=people] .pchip')
-        expect(pills.first).to_be_visible()
-        assert max(pills.evaluate_all('ns => ns.map(n => n.getBoundingClientRect().right)')) <= edge
+        pill = row.locator('td[data-col=people] .pchip').first
+        expect(pill).to_be_visible()
+        # The first person is whole beside the row's pinned menu, on a small laptop too.
+        clear = '''n => n.getBoundingClientRect().right <= n.closest('tr').lastElementChild.getBoundingClientRect().left'''
+        for width in (1440, 1100):
+            page.set_viewport_size({'width': width, 'height': 900})
+            page.wait_for_function(clear, arg=pill.element_handle())
         # A duty that gives way keeps its whole name to a reader and in its tip.
         expect(row.locator('td[data-col=duty]')).to_contain_text(LONG_DUTY)
         no_sideways_page(page)

@@ -245,6 +245,8 @@ def manual_check_harness(client_modules):
     parts = [
         cut(source, r'\n(const issuesDraft = .*?;\nconst checkViewDraft = .*?;\n)'),
         cut(source, r'\n(const checkSurface = .*?\};\n)'),
+        # The openings of Submit and Publish (app.ts reviewRuns, openStep): the page's own, over the real loading.js joinRun.
+        cut(source, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\)\);\n)'),
         cut(source, r'\n(function noteVisit\(\) \{.*?\n\})\n') + '\n',
         cut(source, r'\n(function expireManualPress\(.*?\nfunction releaseManualCheck\(.*?\n\})\n') + '\n',
         cut(source, r'\n(function workerConflict\(.*?\nfunction checkSuperseded\(.*?\n\})\n') + '\n',
@@ -252,8 +254,10 @@ def manual_check_harness(client_modules):
         cut(source, r'\n(const summaryMatchesCheck = .*?;\nconst listMatchesCheck = .*?;\n)'),
         cut(source, r'\n(async function runManualCheck\([^\n]*\{.*?\n\})\n') + '\n',
     ]
-    return f"const {{compareCheckedAt}} = await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
-const CAPABILITY = {COORDINATOR:'coordinator'}, TERMS = {needsCheck:'Needs a check'};
+    return (f"const {{compareCheckedAt}} = await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
+            f"const {{joinRun,dropRun}} = await import({json.dumps((client_modules / 'loading.js').as_uri())});") + r"""
+const onSessionReset = () => {};
+const CAPABILITY = {COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead'}, TERMS = {needsCheck:'Needs a check'};
 // An account adopted by refreshOnce carries its own roles; the test's own account follows `roles`.
 let roles = ['coordinator'], session = 1, me = {identity_id:'u1'};
 const permits = k => !!me && (me.roles ?? roles).includes(k), sessionKey = () => session;

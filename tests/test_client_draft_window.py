@@ -704,7 +704,7 @@ for(const s of rota)s.type_snapshot={name:'Duty'};
 @pytest.mark.parametrize('source', ['window', 'held', 'drawn'])
 def test_top_bar_actions_receive_whole_data_from_the_drawn_or_held_copy_or_one_read(client_modules, source):
     compiled = (client_modules / 'app.js').read_text(encoding='utf-8')
-    with_draft = cut(compiled, r'\n    (const pressAgain = .*?\n    \};)\n') + cut(compiled, r'\n    (const withDraft = .*?;)\n')
+    with_draft = cut(compiled, r'\n    (const withDraft = .*?;)\n')
     got = node(f"const source={json.dumps(source)};" + r"""
 let reads=0;const w={id:'w'},full={workspace:{revision:4},shifts:['whole']},
   whole=source==='drawn'?full:null,windowDraft=source==='window',readDraft=async()=>{reads++;return full;},
@@ -715,17 +715,20 @@ const used=await withDraft(d=>({revision:d.workspace.revision,shifts:d.shifts}))
     assert got == {'reads': int(source == 'window'), 'used': {'revision': 4, 'shifts': ['whole']}}
 
 
-@pytest.mark.parametrize('again', [False, True])
-def test_a_top_bar_action_on_the_window_is_pressed_again_on_the_bar_drawn_whole(client_modules, again):
+@pytest.mark.parametrize('status', ['draft', 'submitted'])
+def test_a_submit_on_the_window_opens_on_the_rota_read_whole_or_says_it_no_longer_applies(client_modules, status):
+    """One opening from the press to the dialog, over the whole read and the redraw it brings: it is never pressed again
+    on the redrawn bar (which that opening holds), and never runs as another step (a draft submitted meanwhile)."""
     compiled = (client_modules / 'app.js').read_text(encoding='utf-8')
-    with_draft = cut(compiled, r'\n    (const pressAgain = .*?\n    \};)\n') + cut(compiled, r'\n    (const withDraft = .*?;)\n')
-    got = node(f"const again={json.dumps(again)};" + r"""
-const ran=[],w={id:'w'},full={workspace:{revision:4},shifts:[]},whole=null,windowDraft=true,held=()=>full,reportError=e=>{throw e;},
-  document={querySelector:s=>again&&s==='.planner-bar button'?{click:()=>ran.push('pressed again')}:null},notify=message=>ran.push(message);
+    parts = cut(compiled, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\)\);\n)') + cut(compiled, r'\n    (const withDraft = .*?;)\n')
+    got = node(f"const {{joinRun,dropRun}}=await import({json.dumps((client_modules / 'loading.js').as_uri())}),status={json.dumps(status)};" + r"""
+const ran=[],w={id:'w',status:'draft'},full={workspace:{...w,status,revision:4},shifts:[]},whole=null,windowDraft=true,held=()=>full,reportError=e=>{throw e;},
+  view='schedule',workspaceId='w',onSessionReset=()=>{},notify=message=>ran.push(message),publishDialog=async d=>{ran.push('dialog '+d.workspace.revision);};
 async function loadWhole(_,act){return act();}
-""" + with_draft + r"""
-await withDraft(()=>ran.push('ran'),'.planner-bar button')();console.log(JSON.stringify(ran));""")
-    assert got == (['pressed again'] if again else ['This action is no longer available.'])
+""" + parts + r"""
+const press=()=>openStep(w,open=>withDraft(open)()),first=press();press();await first;
+console.log(JSON.stringify({ran,left:reviewRuns.size}));""")
+    assert got == {'ran': ['dialog 4'] if status == 'draft' else ['This action is no longer available.'], 'left': 0}
 
 
 @pytest.mark.parametrize(('held', 'updated', 'revision'), [(None, 5, 5), (None, None, 3), (7, 5, 7)])

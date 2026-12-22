@@ -2222,9 +2222,10 @@ export function footerAct<T extends HTMLElement>(b:T,key:string,act:(e:MouseEven
   return b;
 }
 /** The buttons of a bar that is redrawn under the person (the top bar's Submit, Publish, Approve…): each keeps its own
- *  listener and busy state, and a press that began on one the redraw replaced acts on the same button drawn again. */
-export function keepPresses(bar:HTMLElement){
-  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act])'))b.dataset.footerAct='press:'+(b.getAttribute('aria-label')||b.textContent?.trim()||'');
+ *  listener, and a press that began on one the redraw replaced acts on the same button drawn again. `made`: what a press
+ *  of the button is for (the rota and its status), so the same words on another rota are another button. */
+export function keepPresses(bar:HTMLElement,made:(b:HTMLButtonElement)=>string=()=>''){
+  for(const b of bar.querySelectorAll<HTMLButtonElement>('button:not([data-footer-act])'))b.dataset.footerAct=`press:${made(b)}:${b.getAttribute('aria-label')||b.textContent?.trim()||''}`;
   if(!footerWired){footerWired=true;wireFooterActs();}
 }
 function wireFooterActs(){
@@ -2232,10 +2233,16 @@ function wireFooterActs(){
   const run=(b:HTMLElement|null,e:MouseEvent)=>{const act=b&&!(b as HTMLButtonElement).disabled&&b.getAttribute('aria-disabled')!=='true'?footerActs.get(b):undefined;
     if(!act)return false;try{const r=act(e);if(r instanceof Promise)r.catch(reportError);}catch(error){reportError(error);}return true;};
   // `ran`: the press already acted on pointer-up; the click the same input may still send (it follows in the same task) is not a second press.
-  let down:{node:HTMLElement;key:string}|null=null,ran=false;
-  document.addEventListener('pointerdown',e=>{const b=at(e.target);down=b?{node:b,key:b.dataset.footerAct||''}:null;},true);
+  const page=()=>location.hash.split(/[/?]/)[0];
+  let down:{node:HTMLElement;key:string;box:DOMRect;page:string}|null=null,ran=false;
+  document.addEventListener('pointerdown',e=>{const b=at(e.target);down=b?{node:b,key:b.dataset.footerAct||'',box:b.getBoundingClientRect(),page:page()}:null;},true);
   document.addEventListener('pointerup',e=>{const d=down;down=null;if(!d||d.node.isConnected)return;
-    const b=at(document.elementFromPoint(e.clientX,e.clientY));if(b?.dataset.footerAct!==d.key)return;
+    const b=at(document.elementFromPoint(e.clientX,e.clientY));
+    if(b?.dataset.footerAct!==d.key){
+      // What was pressed is gone (another rota, another step): nothing runs in its place, and a press let go where it was made says so.
+      if(d.key.startsWith('press:')&&d.page===page()&&e.clientX>=d.box.left&&e.clientX<=d.box.right&&e.clientY>=d.box.top&&e.clientY<=d.box.bottom)
+        notify('The page changed while you pressed, so nothing was done.','info');
+      return;}
     if(run(b,e)){ran=true;setTimeout(()=>{ran=false;});}else if(!footerActs.has(b))b.click();},true);  // its own listener (keepPresses)
   document.addEventListener('click',e=>{if(ran&&e.isTrusted){ran=false;return;}run(at(e.target),e);});
 }

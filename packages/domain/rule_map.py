@@ -22,7 +22,8 @@ NUMBERS = {'handover_overlap': ('minutes', 'minutes', None), 'min_rest': ('hours
            'max_consecutive_duty_days': ('maximum', 'days', None), 'rest_after_duty_run': ('hours', 'hours', None),
            'max_consecutive_weekends': ('maximum', 'weekends', 'lower'), 'minimum_cover': ('minimum', 'people', None),
            'maximum_participants': ('maximum', 'people', None), 'travel_buffer': ('minutes', 'minutes', 'higher'),
-           'block_quota': ('amount', None, None), 'spread_evenly': ('maximum_gap', 'gap', 'lower')}
+           'block_quota': ('amount', None, None), 'spread_evenly': ('maximum_gap', 'gap', 'lower'),
+           'supervision_continuity': ('minimum_pairings', 'pairings', 'higher')}
 NUMBERS = {kind: (field, unit, {'min': 'lower', 'max': 'higher'}.get(safety_direction(kind, field), direction))
            for kind, (field, unit, direction) in NUMBERS.items()}
 NUMERIC_LIMITS = {'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'}
@@ -388,7 +389,7 @@ def person_side(definition):
 
 def session_side(definition):
     scope, rule = definition['scope'], definition['rule']
-    return bool(rule['kind'] in COVERAGE | {'team_lead_requirement', 'handover_overlap'} or any(scope.get(k) for k in SESSION_KEYS) or has_session_lines(scope_tree(scope))
+    return bool(rule['kind'] in COVERAGE | {'team_lead_requirement', 'handover_overlap', 'absence_closure'} or any(scope.get(k) for k in SESSION_KEYS) or has_session_lines(scope_tree(scope))
                 or not every_day_all_day({k: scope[k] for k in CLOCK_KEYS if k in scope})
                 or rule['kind'] == 'restriction' and not every_day_all_day({k: rule[k] for k in CLOCK_KEYS if k in rule}))
 
@@ -1406,6 +1407,8 @@ def _reach_unobserved(rule, a, b, *, status=None):
         bounds.append((rule['comparison'], rule['amount']))
     elif kind == 'spread_evenly':
         bounds.append(('maximum', rule.get('maximum_gap')))
+    elif kind == 'supervision_continuity':
+        bounds.append(('minimum', rule.get('minimum_pairings')))
     elif kind == 'balance_goal':
         bounds.append(('target', rule.get('amount')))
     return [{'starts_on': a.isoformat(), 'ends_on': b.isoformat(), 'actual': None,

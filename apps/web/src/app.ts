@@ -70,7 +70,7 @@ import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
-import {sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
+import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
@@ -106,7 +106,7 @@ import {aiProviderPage} from './ai_provider.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
 import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
-import {COVER_ALERT_EVENT_ID,COVER_ALERT_LEAD_TIMES,PWA_NOTIFICATION_EVENTS} from './generated.js';
+import {COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,COVER_ALERT_LEAD_TIMES,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS} from './generated.js';
 import type {AuthConfig,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
@@ -165,6 +165,7 @@ import {panelSearch} from './dom.js';  // the one search box in a panel (UX › 
 import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
 import {notYet,releaseHold} from './dom.js';  // a control held in place until it can be used (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
+import {departmentDateTime} from './dom.js';  // a duty reminder's current start
 import {type PlannerScrollAxes,PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
 
 applyTheme();
@@ -6794,12 +6795,10 @@ async function drawFixPanel(force=false){
   const shown=!!document.querySelector('.dock-panel.fix-side');
   const held=shown?focusIn(document.querySelector<HTMLElement>('.dock-panel.fix-side .dock-body')):null;
   fixRefreshing=shown;fixClosedMidDraw=null;
-  try{dockPanel({key:'fix-list',className:'fix-side',title:'Fix list',width:440,refresh:shown,
-    // A redraw in place hands the panel to the next draw (dockPanel's refresh): no close. A close called while this
-    // synchronous redraw runs waits for its end, and is a real one only if no Fix list is docked any more then.
-    onClose:leaving=>{const closed=()=>{stopAsking('fix');
-        if(!leaving){fixPanelRota='';fixFocus=null;if(manualPress?.panel&&manualPress.id===id)expireManualPress(manualPress);}ringCause(null);};
-      if(fixRefreshing)fixClosedMidDraw=closed;else closed();},
+  const closed=(leaving:boolean)=>{if(!leaving){fixPanelRota='';fixFocus=null;if(manualPress?.panel&&manualPress.id===id)expireManualPress(manualPress);}ringCause(null);};
+  const panel={className:'fix-side',title:'Fix list',width:440,refresh:shown,
+    // A redraw in place hands the panel to the next draw (dockPanel's refresh): no close, and its held ask stays.
+    onClose:leaving=>{if(fixRefreshing)return;stopAsking('fix');closed(leaving);},
     // Painted from what is held now (an edit's delta lands between reads; the draft its reply patched), not this read.
     build:({body})=>{const paint=()=>{const now=fixCache.get(id)?.list||list,d=scheduleCache.drafts.get(id)||data,keep=focusIn(body);
         const gateCheck=rotaFixGateCheck(id,d,now.summary);
@@ -6819,7 +6818,10 @@ async function drawFixPanel(force=false){
         if(press?.id===id&&press.surface.startsWith('planner:')&&n===fixDraws&&manualAccess(press,d?.workspace))
           press.mounted=d&&gateCheck?.kind==='idle'?{serial,root:body,workspace:d.workspace,list:now,panelDraw:n}:undefined;
         ringCause(focusedCause(now,d));keep(body);};
-      paint();}});}
+      paint();}} satisfies Omit<DockOptions,'key'>;
+  // A close called while this synchronous redraw runs waits for its end, and is a real one only if no Fix list is
+  // docked any more then.
+  try{dockPanel({key:'fix-list',...panel,onClose:leaving=>{if(fixRefreshing)fixClosedMidDraw=()=>panel.onClose(leaving);else panel.onClose(leaving);}});}
   // Read through a cast: the close is set by onClose, a callback during the draw, which TypeScript's narrowing of
   // `fixClosedMidDraw=null` above does not see (it would type the read as null and the call as never).
   finally{fixRefreshing=false;const closed=fixClosedMidDraw as (()=>void)|null;fixClosedMidDraw=null;
@@ -12181,6 +12183,7 @@ const NOTE_KIND:Record<string,[IconName,string,string]>={feedback:['message','te
   bulk_review:['shield','indigo','Review'],returned:['shield','amber','Returned'],request:['leave','sky','Request'],availability:['leave','amber','Leave or absence'],swap:['swap','pink','Swap'],
   announcement:['bell','teal','Announcement'],self_approval:['shield','slate','Self-approval'],rule:['rules','indigo','Rule'],
   generation_finished:['sparkle','teal',TERMS.autoSchedule],
+  [DUTY_REMINDER_EVENT_ID]:['bell','teal',PWA_NOTIFICATION_EVENTS.find(event=>event.id===DUTY_REMINDER_EVENT_ID)!.label],
   [COVER_ALERT_EVENT_ID]:['bell','amber',PWA_NOTIFICATION_EVENTS.find(event=>event.id===COVER_ALERT_EVENT_ID)!.label]};
 const noteKindOf=(n:Row)=>NOTE_KIND[n.kind]||['bell','slate','Other'] as [IconName,string,string];
 const ackNote=(n:Row)=>command('notification.ack',{reason:'Explicit acknowledgement by recipient'},n.id,n.revision);
@@ -12208,7 +12211,7 @@ async function readNote(n:Row):Promise<boolean>{
 /** Open what a notification is about (and mark it read). */
 async function openNote(n:Row){
   if(!noteRead(n))await readNote(n);
-  if(n.kind===COVER_ALERT_EVENT_ID){
+  if(n.kind===COVER_ALERT_EVENT_ID||n.kind===DUTY_REMINDER_EVENT_ID){
     const current=await alertNotification(new URL('/n/'+n.id,location.origin));
     if(current)openNoteTarget(current as Row);else navigate('inbox');
     return;
@@ -12221,7 +12224,7 @@ function openNoteTarget(n:Row){
   const l=n.link||{};
   if(l.staged_id){void openStaged(String(l.staged_id)).catch(e=>{if(!sessionChanged(e))notify((e as Error).message,'error',undefined,e);});void loadNavBadges(true);return;}  // a change sent for independent review
   if(n.kind==='generation_finished'&&l.workspace_id)void rotaMeta(l.workspace_id).then(d=>openPaletteRota(d.workspace,true)).catch(reportError);
-  else if(n.kind===COVER_ALERT_EVENT_ID&&l.shift_id&&l.duty_date)
+  else if(l.shift_id&&l.duty_date)
     navigate(routeHash('schedule',['week',l.duty_date],{edit:'none',shift:l.shift_id,panel:'session'}).slice(1));
   else if(l.feedback_report_id)navigate('feedback?open='+encodeURIComponent(l.feedback_report_id));
   else if(l.publication_id){publicationId=l.publication_id;navigate('published');}
@@ -12234,10 +12237,13 @@ function openNoteTarget(n:Row){
 /** A rule notice names its rule (ruleNotice) from the notice's `link.policy_id` and `link.policy_name` (maintenance contract). */
 const ruleNoticeOf=(n:Row)=>ruleNotice(n.link?.policy_id,id=>find('policies',id),n.link?.policy_name);
 const noteTitle=(n:Row)=>n.kind==='rule'?ruleNoticeOf(n).text:String(n.title);
+/** A duty reminder's stored text names no time; its current start comes only from the live Inbox link. */
+const noteMessage=(n:Row)=>n.kind===DUTY_REMINDER_EVENT_ID&&n.link?.duty_start
+  ?`Your published duty starts ${departmentDateTime(String(n.link.duty_start))}.`:String(n.message||'');
 function noteItem(n:Row,after:()=>void,tag:'li'|'div'='li'){
   const [glyph,tone,label]=noteKindOf(n),title=noteTitle(n),read=noteRead(n),owed=!!n.acknowledgement_required&&!n.acknowledged_at;
   const item=el(tag,{class:'note-item'+(read?' read':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
-    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),el('span',{class:'note-msg','data-ctip':n.message},n.message)),
+    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),el('span',{class:'note-msg','data-ctip':noteMessage(n)},noteMessage(n))),
     owed?button('I acknowledge',async()=>{await acknowledge(n);after();},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
       :read?el('span',{class:'note-read muted','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack'}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
@@ -13149,7 +13155,9 @@ let stream:EventSource|null=null,streamSeen=0,seenGeneration:number|undefined,st
 function listen(){
   stream?.close();stream=null;if(!me||typeof EventSource==='undefined')return;
   const query=new URLSearchParams();for(const id of watchedJobs())query.append('job_id',id);
-  const renew=sessionRecovery(),source=new EventSource('/api/events'+(query.size?'?'+query:''));stream=source;
+  // EventSource cannot send headers: the stream's unread count names the notice kinds this tab shows in its query.
+  query.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);
+  const renew=sessionRecovery(),source=new EventSource('/api/events?'+query);stream=source;
   source.addEventListener('pulse',e=>{if(stream!==source)return;streamSeen=Date.now();streamFailures=0;const pulse=JSON.parse((e as MessageEvent).data);
     // A running auto-schedule reported progress (planners only): its panel reads the job at once (polling is the fallback).
     if(pulse.generation_progress!==undefined)seenGeneration=pulse.generation_progress;
@@ -13238,12 +13246,32 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
     for(const item of arrivals){
       // The account, the tab's visibility or the server's push switch may change while the browser call runs.
       if(inboxAlerts!==alerts||session!==sessionKey()||!document.hidden||!tabAlertsOn(tabPushEnabled))return;
+      if(item.kind===DUTY_REMINDER_EVENT_ID){
+        const url=new URL('/n/'+item.id,location.origin),current=await alertNotification(url);
+        if(!current?.tab_alert||inboxAlerts!==alerts||session!==sessionKey()||!document.hidden||!tabAlertsOn(tabPushEnabled))continue;
+        const options={body:String(current.tab_alert),tag:'rota-'+item.id,icon:'/api/pwa/apple-touch-icon.png',data:{url:url.href}};
+        if(worker)await worker.showNotification(brand().short_name,options);
+        else new Notification(brand().short_name,options).onclick=async()=>{
+          window.focus();
+          if(session!==sessionKey())return;
+          const target=await alertNotification(url);
+          if(session===sessionKey()){if(target)openNoteTarget(target as Row);else navigate('inbox');}
+        };
+        continue;
+      }
       const title=item.kind==='rule'?noteTitle(item):String(item.title);
       const options={body:String(item.message||''),tag:'rota-'+item.id,icon:'/api/pwa/apple-touch-icon.png'};
       if(worker)await worker.showNotification(title,options);else new Notification(title,options);
     }
   }else if(view!=='inbox'){
     for(const item of arrivals)if(!runShown(item)){
+      if(item.kind===DUTY_REMINDER_EVENT_ID){
+        // Recheck at arrival: a stale reminder stays silent; a due one opens its current duty directly.
+        const current=await alertNotification(new URL('/n/'+item.id,location.origin));
+        if(!current?.reminder_due||inboxAlerts!==alerts||session!==sessionKey())continue;
+        notify(noteTitle(item),'info',{label:'Open duty',run:()=>{void openNote(item);}});
+        continue;
+      }
       const rule=item.kind==='rule';
       const title=rule?noteTitle(item):String(item.title);
       const action=rule&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)

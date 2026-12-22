@@ -1,5 +1,6 @@
 """Inbox: a notification's kind is the server's `kind`, said the same on its card and in the Kind filter (audit R-09), and
 the saved-view button names the view shown (R-23)."""
+from datetime import date
 import uuid
 
 import pytest
@@ -20,14 +21,27 @@ KINDS = {'request': ('Weekly unavailability to approve for Staff 01(test)', 'Req
          'rule': ('A proposal or decision on a rule', 'Rule')}  # ruleNotice's words: no policy id, so "a rule"
 
 
+def _announcement_content(db, h, name):
+    content = m.DepartmentContent(department_id=h.seed['department_id'], kind='announcement', name=name,
+                                  starts_on=date(2020, 1, 1), active=False)
+    db.add(content)
+    db.flush()
+    return content
+
+
 def notify_all(h, recipient):
     with transaction(h.app.state.engine, write=True) as db:
         for kind, (title, _) in KINDS.items():
-            event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()), kind=kind, payload={},
+            content = _announcement_content(db, h, title) if kind == 'announcement' else None
+            event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()), kind=kind,
+                             payload={'content_id': content.id} if content is not None else {},
                              state='available_in_app', next_attempt_at=m.now())
             db.add(event)
             db.flush()
-            db.add(m.Notification(outbox_id=event.id, identity_id=recipient, title=title, message='Fictional inbox check'))
+            db.add(m.Notification(
+                outbox_id=event.id, identity_id=recipient, title=title, message='Fictional inbox check',
+                source_kind='department_content' if content is not None else None,
+                source_id=content.id if content is not None else None))
 
 
 def test_each_kind_reads_the_same_on_its_card_and_in_the_kind_filter(browser, live_server, h):
@@ -101,12 +115,14 @@ def test_inbox_counts_are_the_servers_and_show_more_reads_the_next_page(browser,
     # The bell also follows the live pulse's unread count, read from the server: the server holds the same 525, so a
     # pulse landing after the routed read (a loaded runner) agrees with it instead of resetting the bell.
     with transaction(h.app.state.engine, write=True) as db:
+        content = _announcement_content(db, h, 'Synthetic unread note')
         boxes = [m.Outbox(id=str(uuid.uuid4()), department_id=h.seed['department_id'], event_key=f'inbox-count:{n}',
-                          kind='announcement', payload={}) for n in range(525)]
+                          kind='announcement', payload={'content_id': content.id}) for n in range(525)]
         db.add_all(boxes)
         db.flush()
         db.add_all([m.Notification(outbox_id=box.id, identity_id=h.seed['identities']['coordinator'],
-                                   title='Synthetic unread note', message='Read me') for box in boxes])
+                                   title='Synthetic unread note', message='Read me',
+                                   source_kind='department_content', source_id=content.id) for box in boxes])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         page.route(re.compile(r'/api/notifications(\?.*)?$'), page_of)
@@ -164,23 +180,28 @@ def test_unread_view_pages_and_searches_unread_on_server_behind_hundred_read_not
     at = m.now()
     recipient = h.seed['identities']['coordinator']
     with transaction(h.app.state.engine, write=True) as db:
+        content = _announcement_content(db, h, 'Synthetic duty notice')
         read_boxes = [m.Outbox(id=str(uuid.uuid4()), department_id=h.seed['department_id'],
-                               event_key=f'inbox-unread-read:{i}', kind='announcement', payload={}) for i in range(105)]
+                               event_key=f'inbox-unread-read:{i}', kind='announcement',
+                               payload={'content_id': content.id}) for i in range(105)]
         unread_boxes = [m.Outbox(id=str(uuid.uuid4()), department_id=h.seed['department_id'],
-                                 event_key=f'inbox-unread-open:{i}', kind='announcement', payload={}) for i in range(105)]
+                                 event_key=f'inbox-unread-open:{i}', kind='announcement',
+                                 payload={'content_id': content.id}) for i in range(105)]
         db.add_all(read_boxes + unread_boxes)
         db.flush()
         db.add_all([m.Notification(
             outbox_id=box.id, identity_id=recipient, title=f'Newer read duty notice {i}',
             message='Synthetic read archive notice', created_at=at - timedelta(minutes=i),
-            read_at=at - timedelta(minutes=i)) for i, box in enumerate(read_boxes)])
+            read_at=at - timedelta(minutes=i),
+            source_kind='department_content', source_id=content.id) for i, box in enumerate(read_boxes)])
         db.add_all([m.Notification(
             outbox_id=box.id, identity_id=recipient,
             title=('Older unread duty change 0' if i == 0
                    else 'Deepest unread duty change 104' if i == 104
                    else f'Older unread notice {i}'),
             message='Synthetic unread notice', created_at=at - timedelta(minutes=200 + i),
-            read_at=None) for i, box in enumerate(unread_boxes)])
+            read_at=None,
+            source_kind='department_content', source_id=content.id) for i, box in enumerate(unread_boxes)])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'inbox')
@@ -278,11 +299,13 @@ def test_unread_view_pages_and_searches_unread_on_server_behind_hundred_read_not
 def staff_note(h, title):
     identity = h.get('staff', '/api/me')['identity_id']
     with transaction(h.app.state.engine, write=True) as db:
-        event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()), kind='announcement', payload={},
-                         state='available_in_app', next_attempt_at=m.now())
+        content = _announcement_content(db, h, title)
+        event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()), kind='announcement',
+                         payload={'content_id': content.id}, state='available_in_app', next_attempt_at=m.now())
         db.add(event)
         db.flush()
-        note = m.Notification(outbox_id=event.id, identity_id=identity, title=title, message='Fictional read check')
+        note = m.Notification(outbox_id=event.id, identity_id=identity, title=title, message='Fictional read check',
+                              source_kind='department_content', source_id=content.id)
         db.add(note)
         db.flush()
         return note.id

@@ -114,9 +114,11 @@ def test_rule_activation_acknowledges_only_new_problems(browser, checked_rule_se
                                                        color_scheme, outcome):
     from apps.api import models as m
     from apps.api.db import transaction
+    from apps.api.services.job_reads import full_job_result
     from apps.worker.main import process_one
     from packages.contracts.schemas import NEVER_OVERRIDDEN
     from packages.domain.feasibility import compare_findings
+    from .test_approval_completeness import replace_check_evidence
     adds_problem = outcome == 'added'
     incomplete = outcome in ('incomplete', 'incomplete-advisory')
     needs_acknowledgement = outcome != 'unchanged'
@@ -156,15 +158,18 @@ def test_rule_activation_acknowledges_only_new_problems(browser, checked_rule_se
         if incomplete:
             assert result['no_new_problems']
             expect(review.get_by_text(no_new_label(result), exact=True)).to_be_visible()
-            result = copy.deepcopy(result)
-            result['checks']['baseline'].update(status='unknown_time_limit', diagnostics=[])
+            with transaction(h.app.state.engine) as db:
+                result = copy.deepcopy(full_job_result(db, db.get(m.Job, job['id'])))
+            result['checks']['baseline'].update(status='unknown_time_limit', solver_status='UNKNOWN',
+                                                 diagnostics=[])
             result.update(compare_findings(result['checks']['baseline'], result['checks']['proposed']),
                 pre_existing_conflict=False, newly_introduced_contradiction=False,
-                full_feasibility_established=False, status='needs_attention')
+                full_feasibility_established=False)
+            assert result['status'] == 'requirements_conflict'
             assert result['new_or_worse_findings'] and not result['comparison_complete']
             assert not result['no_new_problems']
             with transaction(h.app.state.engine, write=True) as db:
-                db.get(m.Job, job['id']).result = result
+                replace_check_evidence(db, db.get(m.Job, job['id']), **result)
         review.get_by_role('button', name='Refresh checks', exact=True).click()
         review.get_by_label('Use completed checks for approval', exact=True).check()
         acknowledgement = review.get_by_label(

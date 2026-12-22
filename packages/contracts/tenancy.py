@@ -226,7 +226,7 @@ TABLES = {
     "session_activity": Table(via("session_id", "sessions"), logical_key=True),
     "sessions": Table(DEPARTMENT),
     "shift_services": Table(via("shift_id", "shifts")),
-    "shifts": Table(WORKSPACE, "type_snapshot attributes series_snapshot template_skipped"),
+    "shifts": Table(WORKSPACE, "type_snapshot attributes series_snapshot template_skipped closure_source_absences"),
     "source_mappings": Table(DEPARTMENT),
     "staff_import_batches": Table(DEPARTMENT, "rows applied"),
     "staff_wishes": Table(DEPARTMENT, "repeat outcome_reasons"),
@@ -355,6 +355,7 @@ CACHES = {
     "api/main:list_cache": scoped("departments"),
     **_names("api/live", "_events _waiters _versions _changes", scoped("departments")),
     "api/services/bulk_selection:_ROWS_CACHE": scoped("departments"),
+    "api/services/duty_reminders:_positions": scoped("departments"),
     **_names("api/services/fairness", "_department_data_cache _eligibility_cache _goals_building "
              "_department_data_building _eligibility_building", scoped("departments")),
     "api/services/home:_HOME_CACHE": scoped("departments"),

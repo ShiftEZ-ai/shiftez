@@ -331,7 +331,7 @@ def _line_settings(entry):
         if kind == 'allocation_preference':
             taken.add('first_trainee_places')
         if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
-            taken.update(('trainee_place', 'count', 'strict_weekly_group'))
+            taken.update(('trainee_place', 'count', 'strict_weekly_group', 'order_scope'))
         out[kind] = [f for f in _MODELS[kind].model_fields if f != 'kind' and f not in taken]
         if kind == 'minimum_cover' and entry['id'] != 'companion_cover':
             out[kind] = [f for f in out[kind] if f not in {'when_conditions', 'companion_count'}]
@@ -352,10 +352,16 @@ for _e in RULE_CATALOGUE:
     if _e['id'] == 'rest_after_duty_run':
         _e['setting_labels'] = {'run_days': 'Minimum days in the run'}
     if _e['id'] == 'fair_share':
-        _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups'}
+        _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups',
+                                'alternation_unit': 'Alternation unit',
+                                'sequence_starts_on': 'Sequence starts on'}
+        _e['setting_help'] = {
+            'alternation_unit': 'Whole day counts AM and PM sessions on the same local day as one turn and keeps the same lead across the day.',
+            'sequence_starts_on': 'Optional start date anchoring the alternating turn sequence.'}
         _e['setting_option_labels'] = {
             'comparison': {'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'},
-            'aim': {'least_used_lead': 'Prefer the lead with fewer turns'}}
+            'aim': {'least_used_lead': 'Prefer the lead with fewer turns'},
+            'alternation_unit': {'session': 'Each session', 'day': 'Whole day (AM + PM together)'}}
     if _e['id'] == 'companion_cover':
         _e['setting_labels'] = {'when_conditions': 'Who triggers cover', 'companion_count': 'Count companions'}
         _e['setting_option_labels'] = {'companion_count': {
@@ -386,18 +392,38 @@ _V2_ENTRIES = {id: deepcopy(CATALOGUE_BY_ID[id]) for id in _V2_SAME}
 _V2_ENTRIES['preferences']['numbers']['lead_priority'] = [_slot('allocation_preference', 'lead_priority', True)]
 _V2_ENTRIES['preferences']['default_settings'] = {'allocation_preference': {'priority': 0}}
 _V2_ENTRIES['allocation_order'].update(
-    description='Which sessions are filled first. Mandatory places are filled in order within each week and place.',
+    description='Which sessions are filled first. Mandatory places are filled in order within each week and location, or across all locations when department scope is selected.',
     levels=list(LEVELS))
 _V2_ENTRIES['allocation_order']['numbers']['session_priority'][0]['advisory'] = False
 _V2_ENTRIES['allocation_order']['setting_labels'] = {
     'strict_weekly_group': 'Strict weekly round group',
+    'order_scope': 'Mandatory order scope',
     'trainee_place': 'Trainee place with each supervisor', 'count': 'Count trainee placements'}
 _V2_ENTRIES['allocation_order']['setting_help'] = {
     'strict_weekly_group': 'Use a positive mandatory session priority and leave trainee place and supervisor filters blank. Lines with the same group share booked and requested places. Fill every feasible first place before seconds.',
+    'order_scope': 'Enforce mandatory fill order within each location separately, or across all locations in the department for the same week.',
     'trainee_place': 'Choose 1 for the first trainee place, 2 for the second, or leave it blank to rank the whole session.',
     'count': 'Count the selected places or count each trainee once per line in the configured week.'}
 _V2_ENTRIES['allocation_order']['setting_option_labels'] = {
+    'order_scope': {'location': 'Each location separately', 'department': 'Across all locations (department)'},
     'count': {'places': 'Places', 'distinct_trainees': 'Distinct trainees each week'}}
+_V2_ENTRIES['duty_alternation'] = _entry(
+    'duty_alternation', 'pattern', 'Duty alternation',
+    'Alternate governed clinics, duties or lead opportunities by whole day or session from an optional start date, with configurable fair rotation tolerance and priority tiers.',
+    None, {'apply': [_slot('duty_alternation', advisory=True)]}, ADVISORY)
+_V2_ENTRIES['duty_alternation'].update(
+    default_line=_line('apply', level='medium'),
+    default_settings={'duty_alternation': {'alternation_unit': 'day'}},
+    setting_labels={'alternation_unit': 'Alternation unit', 'sequence_starts_on': 'Sequence starts on',
+                    'tolerance_percent': 'Fair rotation tolerance (%)', 'tolerance_units': 'Fair rotation tolerance (turns)',
+                    'lead_only': 'Team lead opportunities only', 'priority_groups': 'Priority groups in order'},
+    setting_help={'alternation_unit': 'Whole day keeps AM and PM sessions on the same local day with one person and counts them as one turn.',
+                  'sequence_starts_on': 'Optional start date anchoring the alternating sequence; earlier days do not count.',
+                  'tolerance_percent': 'Percentage leeway above the lowest turn count before rotation warns.',
+                  'tolerance_units': 'Minimum turn leeway above the lowest turn count (0 or blank for strict alternation).',
+                  'lead_only': 'On: alternate who is named team lead. Off: alternate who is assigned to the clinic or duty.',
+                  'priority_groups': 'Optional rank or tag tiers; only the highest tier with an eligible available person competes.'},
+    setting_option_labels={'alternation_unit': {'day': 'Whole day (AM + PM together)', 'session': 'Each session'}})
 _V2_ENTRIES['handover_overlap'] = _entry(
     'handover_overlap', 'staffing', 'Handover overlap',
     'Match both scheduled starts at the same place and clinic. The incoming start sets the date and time. Two different people matching Who must overlap continuously.',
@@ -420,6 +446,35 @@ _V2_ENTRIES['spread_evenly'].update(
     setting_option_labels={'holder': {'supervisors': 'Supervisors in each session'},
                            'within': {'session': 'Each session', 'calendar_week': 'Each session and calendar week'},
                            'mode': {'levelled': 'Levelled', 'maximum_gap': 'Maximum gap'}})
+_V2_ENTRIES['supervision_continuity'] = _entry(
+    'supervision_continuity', 'staffing', 'Supervision continuity',
+    'Require or target recurring named supervision with the same eligible supervisor across a continuing rotation.',
+    'pairings', {'min': [_slot('supervision_continuity', 'minimum_pairings')]})
+_V2_ENTRIES['supervision_continuity'].update(
+    default_line=_line('min', _MODELS['supervision_continuity'].model_fields['minimum_pairings'].default, level='medium'),
+    default_settings={'supervision_continuity': _MODELS['supervision_continuity'](kind='supervision_continuity').model_dump(
+        exclude={'kind', 'minimum_pairings'})},
+    setting_labels={'period_days': 'Window length (days)', 'same_supervisor': 'Same supervisor across rotation',
+                    'chain_rotations': 'Chain contiguous rotations', 'supervisor_conditions': 'Eligible supervisors'})
+_V2_ENTRIES['absence_closure'] = _entry(
+    'absence_closure', 'staffing', 'Absence closure policy',
+    'Control whether recurring sessions may close, auto-close, and count toward workload targets when all usual assignees are unavailable.',
+    None, {'apply': [_slot('absence_closure')]}, ('mandatory',))
+_V2_ENTRIES['absence_closure'].update(
+    default_line=_line('apply'),
+    default_settings={'absence_closure': _MODELS['absence_closure'](kind='absence_closure').model_dump(exclude={'kind'})},
+    setting_labels={
+        'allow_closure': 'Allow closure when all usual assignees are unavailable',
+        'auto_close': 'Automatically close eligible draft sessions',
+        'exclude_from_workload_targets': 'Exclude closed sessions from workload targets',
+        'block_when_mandatory_cover_affected': 'Block auto-closure when mandatory cover is affected',
+    },
+    setting_help={
+        'allow_closure': 'When turned off, matching sessions cannot be closed via absence closure actions.',
+        'auto_close': 'Opt-in: automatically close matching unlocked draft sessions during draft reconciliation and pre-generation preparation.',
+        'exclude_from_workload_targets': 'When enabled (default), closed sessions are excluded from workload targets and fairness denominators. Turn off to keep closed sessions counted.',
+        'block_when_mandatory_cover_affected': 'Prevent automatic closure when mandatory cover, staffing, skill, supervision, or team-lead obligations apply.',
+    })
 _V2_ENTRIES['workload_limit'] = _entry(
     'workload_limit', 'workload', 'Workload limit', 'Counts over time, or no duties at the selected times and places.',
     None, _with(_quota(), max=[_slot('max_duties', 'maximum'), _slot('max_hours', 'hours')],
@@ -448,7 +503,8 @@ QUESTION_GROUPS = {
 }
 QUESTION_GROUP_ORDER = tuple(QUESTION_GROUPS.values())
 _V2_QUESTION_GROUPS = {
-    'team_leads': 'staffing', 'handover_overlap': 'staffing', 'people_per_session': 'staffing', 'supervision': 'supervision', 'spread_evenly': 'supervision',
+    'team_leads': 'staffing', 'handover_overlap': 'staffing', 'people_per_session': 'staffing', 'supervision': 'supervision', 'spread_evenly': 'supervision', 'supervision_continuity': 'supervision',
+    'absence_closure': 'staffing',
     'workload_limit': 'workload_person', 'days_in_a_row': 'workload_person',
     'days_off_together': 'workload_person', 'weekends_in_a_row': 'workload_person',
     'weekend_shape': 'workload_person', 'shift_order': 'workload_person',
@@ -456,6 +512,7 @@ _V2_QUESTION_GROUPS = {
     'consecutive_duty_days': 'workload_person', 'rest_after_duty_run': 'workload_person',
     'travel_between_places': 'workload_person', 'together_apart': 'workload_person',
     'companion_cover': 'staffing', 'allocation_order': 'preferences',
+    'duty_alternation': 'preferences',
     'preferences': 'preferences', 'fair_share': 'preferences',
 }
 assert set(_V2_QUESTION_GROUPS) == set(_V2_ENTRIES)
@@ -490,10 +547,10 @@ for _id in ('workload_limit', 'days_in_a_row', 'days_off_together', 'weekends_in
         'group': QUESTION_GROUPS['workload_group'],
     }
 RULE_CATALOGUE_V2 = tuple(_V2_ENTRIES[id] for id in (
-    'team_leads', 'handover_overlap', 'people_per_session', 'supervision', 'spread_evenly', 'workload_limit', 'days_in_a_row', 'days_off_together',
+    'team_leads', 'handover_overlap', 'people_per_session', 'supervision', 'spread_evenly', 'supervision_continuity', 'absence_closure', 'workload_limit', 'days_in_a_row', 'days_off_together',
     'weekends_in_a_row', 'weekend_shape', 'shift_order', 'duty_spacing', 'consecutive_duty_days', 'rest_after_duty_run',
     'rest_after_series',
-    'travel_between_places', 'together_apart', 'companion_cover', 'allocation_order', 'preferences', 'fair_share'))
+    'travel_between_places', 'together_apart', 'duty_alternation', 'companion_cover', 'allocation_order', 'preferences', 'fair_share'))
 V2_CATALOGUE_BY_ID = {e['id']: e for e in RULE_CATALOGUE_V2}
 CATALOGUE_REGISTRIES = {1: CATALOGUE_BY_ID, 2: V2_CATALOGUE_BY_ID}
 
@@ -514,6 +571,8 @@ _FIX_SENTENCES = {
     'companion_cover': '{coverage_sentence}',
     'supervision': '{people_subject} {need} suitable supervision.',
     'spread_evenly': '{people_subject} {need} a more even distribution.',
+    'supervision_continuity': '{people_subject} {need} recurring supervision continuity.',
+    'absence_closure': '{sessions_subject} are governed by an absence closure policy.',
     'workload_limit': '{people_subject} {quota_phrase}.',
     'days_in_a_row': '{people_subject} {need} a different run of working days.',
     'days_off_together': '{people_subject} {need} more days off together.',
@@ -528,6 +587,7 @@ _FIX_SENTENCES = {
     'rest_after_series': '{people_subject} {need} more rest after a run of duties.',
     'travel_between_places': '{people_subject} {need} more time to travel between duties.',
     'together_apart': '{people_subject} {need} different working partners.',
+    'duty_alternation': '{people_subject} {need} a fairer alternating rotation.',
     'protected_time': '{people_subject} {have} duties during protected time.',
     'keep_off': '{people_subject} {have} duties at a time they should be off.',
     'allocation_order': 'Some sessions could be filled in a better order.',

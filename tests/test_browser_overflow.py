@@ -19,14 +19,21 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .conftest import grant_branding_editor
 from .governance_support import identity
+from .legend_guard import KEY_FITTED
 from .test_browser import browser, live_server, sign_in, navigate, new_context, open_app, fonts_ready  # noqa: F401
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
 GUARD = Path(__file__).with_name('overflow_guard.js').read_text(encoding='utf-8')
+# Then a key whose width changed gets its refit: it follows a size report, which needs a drawn frame, while the tests'
+# clock runs requestAnimationFrame as a 16 ms timer (two can pass before one is drawn). A key never refitted is measured.
 GUARD_SETTLED = (
     "async (args) => {\n"
-    "  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));\n"
+    "  const frame = () => new Promise(r => requestAnimationFrame(r));\n"
+    "  await frame(); await frame();\n"
+    "  const fitted = " + KEY_FITTED + ";\n"
+    "  const refitDue = () => [...document.querySelectorAll('.view-legend')].some(k => k.clientWidth && !fitted(k));\n"
+    "  for (let n = 0; n < 300 && refitDue(); n++) await frame();\n"
     "  const run = (\n" + GUARD + "\n  );\n"
     "  const found = run(args);\n"
     "  if (args.focus) document.querySelector('.sidebar')?.dispatchEvent(new MouseEvent('mouseleave'));\n"

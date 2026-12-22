@@ -99,7 +99,7 @@ import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js'
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
-import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
+import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
 import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
 import {aiProviderPage} from './ai_provider.js';
@@ -221,7 +221,7 @@ type DrawnExport=ExportSource&DutyRevisions&{sessions:PlannerSession[]};
 let scheduleExport:(()=>DrawnExport)|null=null,scheduleSettings:((close:()=>void)=>ViewSettingsSpec)|null=null,exportRota:{starts_on:string;ends_on:string}|null=null;
 let exportServerState:{rota:ServerExportRota|null;unavailableReason?:string}={rota:null};
 // The auto-schedule panel's per-rota state: its step, what to fill and the run's priorities.
-const freshScheduling=(workspace='',open=false)=>({workspace,open,scope:'period',keep:undefined as boolean|undefined,leaveRoom:undefined as boolean|undefined,
+const freshScheduling=(workspace='',open=false)=>({workspace,open,scope:'period',keep:undefined as boolean|undefined,supervisionSpreadTiebreak:undefined as boolean|undefined,leaveRoom:undefined as boolean|undefined,
   minutes:undefined as number|undefined,fairness:undefined as number|undefined,stops:undefined as Partial<GenerationOptions>|undefined,resume:undefined as {job:string;minutes:string}|undefined,step:0 as 0|1|2|3,seen:'',fresh:'',from:'',to:'',clinics:[] as string[],preset:'',
   /** People to schedule (null: everyone); pickGroup: a group must be chosen before Run (Schedule another group…);
    *  groupKeep: a group run's own Keep existing (on unless unticked); scopeError: the server's reason a group was refused. */
@@ -10896,10 +10896,11 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // Why the search stopped is the solver receipt's, which every caller shows above this (the run card, the result
   // dialog); a run continued past a rule conflict says its breaks are must-fixes.
   const breaks=breaksNote(r);
+  const rationale=solverRationale(job,{zone:zone(),name:(kind,id)=>kind==='people'?personName(id):name(kind,id)})||'';
   // The outcome leads (A3); the breaks, like the basic scheduler's fact, are the line after the numbers.
   if(fixed)return el('section',{class:'auto-review','aria-label':'Review'},drift,driftMore,applyLimits,...(changed?changed.nodes:[fixed.nodes[0]]),...fixed.nodes.slice(1),breaks,basicFact,clash,supervision,
     data?stillToFix(facts,fixHooks(data.workspace.id,data),()=>{close();openIssues(data.workspace.id);},retained):'',completionLine(job),
-    o.panel?changesByCause(facts,changes)||changesSection(changeGroups(r,(data?.workspace.validation?.findings||[]) as Row[])):'',basicHow);
+    o.panel?changesByCause(facts,changes)||changesSection(changeGroups(r,(data?.workspace.validation?.findings||[]) as Row[])):'',rationale,basicHow);
   // #1160: a stopped run's score is unfinished (the solver receipt says so): no Score of its own beside it.
   const reviewStatus=facts.fixListMissing
     ?outcome('warn',facts.fixListMissing,'Run auto-schedule again to get the detailed Fix list.')
@@ -10915,7 +10916,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
     advisory.length?el('section',{class:'auto-advice','aria-label':'Advisory notes'},el('h3',{},`${plural(advisory.length,'advisory note')} · review later`),
       el('ul',{},...((s.advisory||[]) as Row[]).map(a=>el('li',{},`${a.name} · ${a.count}`))),
       draft&&data?el('p',{class:'hint'},'After applying, review or accept them in the ',button('Fix list',()=>{close();openIssues(data.workspace.id);},'link-button small'),'.'):''):'',
-    s.wishes?.total?el('p',{class:'hint'},`Wishes: ${s.wishes.met} of ${s.wishes.total} met.${s.wishes.total>s.wishes.met?` The ${s.wishes.total-s.wishes.met} not met are listed per person in the People view.`:''}`):'',basicHow);
+    s.wishes?.total?el('p',{class:'hint'},`Wishes: ${s.wishes.met} of ${s.wishes.total} met.${s.wishes.total>s.wishes.met?` The ${s.wishes.total-s.wishes.met} not met are listed per person in the People view.`:''}`):'',rationale,basicHow);
 }
 /** The clash card's choices (D1, D16, R4): relax the non-safety cap for this rota inline, ask a credentialer to make
  *  people eligible, open the rules. Nothing changes without the coordinator's press; a relax re-reads the rota. */
@@ -11465,6 +11466,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   st().preset=knownPreset(st().preset);
   // Both schedulers start from the department setting reviewed.
   const keepByDefault=(defaults.mode??'fill_gaps')==='fill_gaps';
+  const tiebreakByDefault=defaults.supervision_spread_tiebreak??true;
   // People to schedule: offered where the server accepts a group (its fields and protections). A kept group the server
   // no longer accepts is never sent, nor turned into everyone: it waits to be chosen again. A group run keeps every
   // existing assignment unless the server can rebalance the group alone and it is unticked, whatever the department's
@@ -11473,10 +11475,11 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   if(st().group&&!(scopeCap&&parseGroup(st().group,scopeCap.fields)))Object.assign(st(),{group:null,pickGroup:true});
   const grouped=()=>!!st().group||st().pickGroup;
   const keeping=()=>grouped()?!rebalanceGroup||(st().groupKeep??scopeCap?.default_protection!=='rebalance_selected'):st().keep??keepByDefault;
+  const tiebreakOn=()=>st().supervisionSpreadTiebreak??tiebreakByDefault;
   // Raw score weights and wish budgets are never run overrides (the server refuses differing ones); a preset is named.
-  const runOptions=():GenerationOptions=>{const o={...presetOptions(defaults,st().preset),...stops.read(),search_minutes:minutes.value(),fairness_plateau_seconds:fairness.value(),mode:keeping()?'fill_gaps':'rebalance'} as GenerationOptions;
+  const runOptions=():GenerationOptions=>{const o={...presetOptions(defaults,st().preset),...stops.read(),search_minutes:minutes.value(),fairness_plateau_seconds:fairness.value(),mode:keeping()?'fill_gaps':'rebalance',supervision_spread_tiebreak:tiebreakOn()} as GenerationOptions;
     if(o.scoring){const {weights:_w,wish_budget_points:_p,wish_period:_r,...rest}=o.scoring as Row;o.scoring=rest as GenerationOptions['scoring'];}return o;};
-  const overridden=()=>st().preset!==DEFAULT_PRESET||keeping()!==keepByDefault||minutes.value()!==defaults.search_minutes||fairness.value()!==defaults.fairness_plateau_seconds||stopsChanged();
+  const overridden=()=>st().preset!==DEFAULT_PRESET||keeping()!==keepByDefault||tiebreakOn()!==tiebreakByDefault||minutes.value()!==defaults.search_minutes||fairness.value()!==defaults.fairness_plateau_seconds||stopsChanged();
 
   // 1 · What to fill: dates (a month at most, the solver's limit), clinics, which sessions, and whether manual edits stay.
   const day=(s:Row)=>toLocal(s.start,zone()).slice(0,10),first=w.starts_on,last=lastIncludedDate(w.ends_on);
@@ -11497,6 +11500,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   scope.input.addEventListener('change',()=>{st().scope=scope.input.value;keptSetup(st());syncRun();});
   const keep=check('Keep existing assignments',keeping());
   keep.input.addEventListener('change',()=>{if(grouped())st().groupKeep=keep.input.checked;else st().keep=keep.input.checked;keptSetup(st());syncGroup();});
+  const tiebreak=cpSat?check('Balance trainees across supervisors',tiebreakOn()):null;
+  tiebreak?.input.addEventListener('change',()=>{st().supervisionSpreadTiebreak=tiebreak.input.checked;keptSetup(st());});
   // What a group run protects, said beside the choice before Run.
   const groupNote=el('p',{class:'hint',role:'status'});
   // A choice kept on this device that differs from the department's setting says so, with the way back: the run never
@@ -11550,7 +11555,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   for(const f of stops.inputs)f.input.addEventListener(f===stops.conflict?'change':'input',()=>{if(probeValidity(f.input))st().stops=stops.read();paintStops();});
   minutes.input.addEventListener('input',paintStops);paintStops();
   const stopGroup=cpSat?el('fieldset',{class:'auto-stops'},el('legend',{},'Stop when'),el('div',{class:'rl-done'},stopLine,stopToggle),stopMore,stopWarn):'';
-  const fill=el('div',{class:'auto-fill'},el('div',{class:'form-grid'},dateRange('Dates',from,to)),clinics,people?.wrap||'',scope.wrap,keep.wrap,groupNote,leaveRoom?el('div',{class:'g-leave'},leaveRoom.wrap,el('small',{class:'muted'},'Slower')):'',recorded?.root||'',stopGroup,
+  const fill=el('div',{class:'auto-fill'},el('div',{class:'form-grid'},dateRange('Dates',from,to)),clinics,people?.wrap||'',scope.wrap,keep.wrap,groupNote,tiebreak?tiebreak.wrap:'',leaveRoom?el('div',{class:'g-leave'},leaveRoom.wrap,el('small',{class:'muted'},'Slower')):'',recorded?.root||'',stopGroup,
     // Two different places (REQ-RULE-NAV): this rota's own adjustments open beside the Schedule; the department's Rules
     // is another page, a real link (Back returns here; a run keeps going and shows again on return).
     el('div',{class:'actions'},withIcon(button('Rules in this rota',()=>openRotaRules(),'ghost small'),'sliders'),

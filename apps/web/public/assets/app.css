@@ -3867,8 +3867,9 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* The heads and every row share the list's columns, so the last one is as wide as its longest words ("Within range") and
    all bars still start and end together. */
 @media (min-width:721px){
-  .fx-dist{font-size:var(--text-sm);grid-template-columns:minmax(90px,200px) minmax(80px,560px) 5.75em 5.75em minmax(6.5em,max-content) minmax(0,1fr);column-gap:var(--space-2-5);scroll-padding-top:var(--space-8)}
+  .fx-dist{font-size:var(--text-sm);grid-template-columns:minmax(90px,200px) minmax(80px,560px) 5.75em 5.75em max-content minmax(0,1fr);column-gap:var(--space-2-5);scroll-padding-top:var(--space-8)}
   .fx-dist>*{grid-column:1/-1}
+  .fx-dist>.fx-dhead>span:last-child{min-width:6.5rem}
   .fx-dist>[role=listitem]{display:grid;grid-template-columns:subgrid}.fx-dist .fx-drow{grid-column:1/-1}
   .fx-dist .fx-drow,.fx-dist>.fx-dhead{grid-template-columns:subgrid}
 }

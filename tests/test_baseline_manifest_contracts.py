@@ -14,7 +14,8 @@ Covers:
   Undo -> Redo -> archive -> restore path with intact manifests at every step.
 """
 from collections import Counter
-from datetime import date
+from dataclasses import replace
+from datetime import date, timedelta
 import uuid
 
 import pytest
@@ -23,11 +24,13 @@ from sqlalchemy import select
 
 from apps.api import baseline_manifest, models as m
 from apps.api.db import transaction
+from apps.api.main import create_app
 from apps.api.workspace_baselines import latest as latest_baseline
+from apps.worker import main as worker
 from packages.contracts import schemas as s
 from .api_reviewed_roles import TEAM
 from .governance_support import identity
-from .test_organisation_isolation import tenants  # noqa: F401
+from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 
 
@@ -393,6 +396,89 @@ def test_completed_generation_job_scopes_manifest_and_validates_contract(tenants
                 "derived": expected_manifest["derived_count"],
             }, view_name
             assert gm["generation"]["baseline_dependency_count"] < stored_count, view_name
+
+
+def test_worker_lease_recovery_retains_baseline_manifest_across_organisations(tenants):  # noqa: F811
+    h, owner, other, _sibling = tenants
+    other_role = f"{OTHER}coordinator"
+    cp_sat_settings = replace(
+        h.settings,
+        generation_engine="cp_sat",
+        worker_long_solve_slots=2,
+        worker_cpu_cap=max(h.settings.worker_cpu_cap, 4),
+    )
+    h.settings = cp_sat_settings
+    h.app = create_app(cp_sat_settings, engine=h.app.state.engine)
+    h.clients.clear()
+    base_worker = getattr(h, "worker_engine", h.app.state.engine)
+    worker_engine = base_worker.execution_options(rota_write_settings=cp_sat_settings)
+
+    draft_a = h.shift(h.workspace("Synthetic org A recovery"), people=[])["workspace"]
+    job_a = h.command("coordinator", "job.create", {"workspace_id": draft_a["id"], "kind": "generation"},
+                      revision=draft_a["revision"])["job"]
+
+    draft_b = h.command(other_role, "workspace.create", {
+        "name": "Synthetic org B recovery", "starts_on": draft_a["starts_on"], "ends_on": draft_a["ends_on"],
+    })["workspace"]
+    draft_b = h.command(other_role, "shift.create", {
+        "workspace_id": draft_b["id"],
+        "assignment_type_id": other["type"],
+        "location_id": other["location"],
+        "service_ids": [other["service"]],
+        "start": "2026-10-04T08:00:00+02:00",
+        "end": "2026-10-04T12:00:00+02:00",
+        "participants": [],
+        "attributes": {},
+        "override_reason": "Synthetic org B recovery duty",
+    }, revision=draft_b["revision"])["workspace"]
+    job_b = h.command(other_role, "job.create", {"workspace_id": draft_b["id"], "kind": "generation"},
+                      revision=draft_b["revision"])["job"]
+
+    for _ in range(2):
+        claim = worker.claim_pending(worker_engine, kinds={"generation"})
+        assert claim is not None
+        worker.prepare_deferred_generation(worker_engine, claim, cp_sat_settings)
+
+    # Expire both running leases with staged terminal results across two organisations.
+    expired_at = m.now() - timedelta(seconds=worker.JOB_LEASE_SECONDS + 60)
+    with transaction(owner, write=True) as db:
+        for job_id in (job_a["id"], job_b["id"]):
+            row = db.get(m.Job, job_id)
+            row.result = {**worker.needs_more_time(row), "stop_reason": "operator_stop"}
+            row.heartbeat_at = expired_at
+
+    # First pass settles org A under org A's RLS context and leaves org B for the next pass.
+    assert worker.claim_pending(worker_engine, kinds={"generation"}) is None
+    with transaction(owner) as db:
+        row_a, row_b = db.get(m.Job, job_a["id"]), db.get(m.Job, job_b["id"])
+        assert (row_a.status, row_a.error_code) == ("succeeded", None)
+        assert (row_b.status, row_b.error_code) == ("running", None)
+
+    # Second pass settles org B cleanly under org B's RLS context.
+    assert worker.claim_pending(worker_engine, kinds={"generation"}) is None
+    with transaction(owner) as db:
+        row_b = db.get(m.Job, job_b["id"])
+        assert (row_b.status, row_b.error_code) == ("succeeded", None)
+
+    for role, draft, job in (("coordinator", draft_a, job_a), (other_role, draft_b, job_b)):
+        expected_manifest = s.WorkspaceBaselineDependenciesPage.model_validate(
+            h.get(role, f"/api/workspaces/{draft['id']}/baseline/dependencies?limit=500")
+        ).manifest.model_dump(mode="json")
+        listed = next(
+            row for row in h.get(role, f"/api/jobs?workspace_id={draft['id']}")["jobs"]
+            if row["id"] == job["id"]
+        )
+        assert listed["status"] == "succeeded"
+        gm = listed["result"]["generation_manifest"]
+        assert gm["baseline"]["manifest"] == expected_manifest
+        assert gm["generation"]["baseline_manifest_hash"] == expected_manifest["manifest_hash"]
+        assert gm["generation"]["baseline_dependency_count"] == expected_manifest["dependency_count"]
+        assert gm["generation"]["baseline_dependency_counts"] == {
+            "captured": expected_manifest["captured_count"],
+            "live": expected_manifest["live_count"],
+            "safety_overlay": expected_manifest["safety_overlay_count"],
+            "derived": expected_manifest["derived_count"],
+        }
 
 
 def test_legacy_manifest_state_across_reads_refresh_undo_and_generation(h, monkeypatch):

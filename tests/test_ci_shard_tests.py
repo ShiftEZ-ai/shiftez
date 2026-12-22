@@ -144,6 +144,55 @@ def test_a_failing_run_fails_the_shard_and_an_empty_shard_passes():
     assert run_shard({"tests": []}, "tests", 1) == 0
 
 
+@pytest.mark.parametrize("parallel", [[], ["-n", "2"]])
+def test_only_failed_tests_are_listed_once_for_the_red_main_guard(tmp_path, monkeypatch, parallel):
+    (tmp_path / "test_mixed.py").write_text(
+        "import pytest\n@pytest.mark.parametrize('value', ['a b', 'c::d'])\ndef test_fails(value): assert value == 'a b'\n"
+        "def test_passes(): pass\n@pytest.mark.xfail\ndef test_expected(): assert False\n"
+        "@pytest.fixture\ndef broken(): raise OSError\ndef test_setup(broken): pass\n", encoding="utf-8")
+    failures = tmp_path / "failed-nodeids.txt"
+    monkeypatch.setenv("CI_FAILED_NODEIDS", str(failures))
+    monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    monkeypatch.delenv("CI_HISTORY_DIR", raising=False)
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+
+    def run(names):
+        shard = {"full": names, "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
+        options = ["--rootdir", str(tmp_path), "-p", "no:cacheprovider", *parallel]
+        return run_shard({"tests": [shard]}, "tests", 1, call=lambda arguments, env, cwd: subprocess.call(
+            [*arguments, *options], env=env, cwd=tmp_path, stdout=subprocess.DEVNULL))
+
+    assert run(["test_mixed.py::test_passes", "test_mixed.py::test_expected"]) == 0
+    assert not failures.exists()
+    assert run(["test_mixed.py"]) == 1
+    assert sorted(failures.read_text(encoding="utf-8").splitlines()) == [
+        "test_mixed.py::test_fails[c::d]", "test_mixed.py::test_setup"]
+
+
+@pytest.mark.parametrize("code,kept", [(1, "tests/test_a.py::test_x\n"), (2, ""), (3, "")])
+def test_a_run_that_stopped_early_lists_no_failures(tmp_path, monkeypatch, code, kept):
+    failures = tmp_path / "failed-nodeids.txt"
+    monkeypatch.setenv("CI_FAILED_NODEIDS", str(failures))
+    shard = {"full": ["tests/test_a.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
+
+    def call(arguments, env, cwd):
+        failures.write_text("tests/test_a.py::test_x\n", encoding="utf-8")
+        return code
+
+    assert run_shard({"tests": [shard]}, "tests", 1, call=call) == code
+    assert failures.read_text(encoding="utf-8") == kept
+
+
+def test_the_failure_list_is_off_unless_asked_for(monkeypatch):
+    # Pull requests leave CI_FAILED_NODEIDS empty, so pytest does not even load the plugin.
+    monkeypatch.setenv("CI_FAILED_NODEIDS", "")
+    monkeypatch.delenv("CI_HISTORY_DIR", raising=False)
+    shard = {"full": ["tests/test_a.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
+    calls = []
+    assert run_shard({"tests": [shard]}, "tests", 1, call=lambda arguments, **options: calls.append(arguments) or 1) == 1
+    assert "-p" not in calls[0]
+
+
 def test_case_slices_run_every_case_once(tmp_path):
     (tmp_path / "test_many.py").write_text(
         "import pytest\n@pytest.mark.parametrize('n', range(7))\ndef test_n(n): pass\ndef test_other(): pass\n"

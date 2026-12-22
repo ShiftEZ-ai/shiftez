@@ -152,8 +152,11 @@ def opened(browser, cp_server, h, searching=False):
         jobs = Jobs(page, h, w)
         jobs.running = run if searching else None
         open_rota(page, w['id'])
-        open_scheduling(page)
         panel = page.locator('#auto-panel')
+        if searching:  # a run going opens the panel by itself: a press on its button now could close it
+            expect(panel).to_be_visible(timeout=15000)
+        else:
+            open_scheduling(page)
         expect(button(panel, 'Stop and keep best' if searching else 'Apply 1 change')).to_be_enabled(timeout=15000)
         if not searching:
             reads_settled(page)
@@ -266,14 +269,16 @@ def test_a_run_control_let_go_on_a_newer_run_leaves_it_alone(browser, cp_server,
 @pytest.mark.parametrize('name,title,confirm', [('Stop and keep best', 'Stop and keep best', 'Stop and keep best'), ('Add 5 min', 'Add search time', 'Add time')])
 def test_a_run_control_confirmed_after_a_newer_run_began_sends_nothing(browser, cp_server, h, name, title, confirm):
     with opened(browser, cp_server, h, searching=True) as (page, panel, w, run, jobs):
+        jobs.hold()  # the panel stands still while the dialog is opened
         button(panel, name).press('Enter')
         dialog = page.get_by_role('dialog', name=title, exact=True)
         dialog.get_by_label('Reason', exact=True).fill('Good enough')
         jobs.running = None
         newer = new_run(h, w, finish=False)['id']
-        jobs.wake()
+        jobs.answers = jobs.read()
+        jobs.draw()
         expect(panel.get_by_role('button', name='Stop and keep best', exact=True, include_hidden=True)).to_have_count(0)
-        jobs.running = newer
+        jobs.running, jobs.answers = newer, None
         jobs.wake()
         expect(panel.get_by_role('button', name='Stop and keep best', exact=True, include_hidden=True)).to_have_count(1)
         before, sent = runs(h, w), commands(page)

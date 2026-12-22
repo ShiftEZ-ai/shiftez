@@ -90,7 +90,7 @@ def test_v08_journey_across_roles(browser, cp_server, h):
         pane.get_by_role('tab', name='How it decides', exact=True).click()
         pane.get_by_label('Coverage weight', exact=True).fill('50')
         pane.get_by_label('Fairness weight', exact=True).fill('30')
-        pane.get_by_role('tab', name='Advanced', exact=True).click()  # advisory strengths
+        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()  # advisory strengths
         pane.get_by_label('High strength (×)', exact=True).fill('12')
         expect(pane.get_by_label('Fair team-lead turns', exact=True)).to_have_count(0)  # a visible Fair share rule now
         pane.get_by_label('Worst-off fairness emphasis (0–1)', exact=True).fill('0.6')

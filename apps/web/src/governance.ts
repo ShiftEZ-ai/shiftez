@@ -414,7 +414,7 @@ const swapChoices=(q:Record<string,string>)=>get<SwapOptions>('/api/swaps/option
 /** The fields of a swap offer built into `form`; returns the save (Requests › New request › Swap). */
 /** `ask`: opens another request instead (Requests › Other request), offered when nobody can receive an offer. */
 export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,chosen?:string,ask?:()=>void){
-  // The kinds of offer the department allows (Department settings › Swaps): an exchange with a named colleague, or
+  // The kinds of offer the department allows (Configuration › Swaps): an exchange with a named colleague, or
   // without naming anyone (open offers) an exchange or a give-away.
   const dept=(ctx.me.department||{}) as Row,allowed=(options.allowed_kinds??dept.swap_kinds_allowed??SWAP_KINDS) as string[],open=dept.swap_open_offers!==false;
   const kinds=[...(allowed.includes('exchange')?[{value:'exchange',label:'Swap with a colleague'}]:[]),

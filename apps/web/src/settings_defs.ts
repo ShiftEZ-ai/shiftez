@@ -19,7 +19,7 @@ const bulk=(key:keyof typeof BULK_SETTING_FIELDS,unit:string,words=''):SettingDe
 export const SETTINGS={
   department:{
     department_name:{label:'Department name',group:'Names',words:'rename unit title'},
-    organisation_name:{label:'Organisation name',group:'Names',words:'rename hospital company title'},
+    organisation_name:{label:'Organisation name',group:'Names',words:'rename company trust title'},
     timezone:{label:'Scheduling timezone',group:'Time and week',words:'time zone clock city local time'},
     week_start:{label:'First day of week',group:'Time and week',words:'week starts monday sunday saturday calendar',fallback:String(START.week_start)},
     weekend_days:{label:'Weekend days',group:'Time and week',line:'Calendars shade these days. Rules keep their own weekend.',words:'friday saturday sunday shaded',fallback:START.weekend_days.map(String)},
@@ -125,7 +125,7 @@ export const SETTINGS={
   branding:{
     app_name:{label:'App name',words:'rename product title brand'},
     short_name:{label:'Short name',words:'phone home screen icon title brand'},
-    institution_name:{label:'Institution',words:'hospital organisation brand sign-in page'},
+    institution_name:{label:'Institution',words:'organisation brand sign-in page'},
     emblem:{label:'Emblem',words:'logo picture image icon brand'},
     wordmark:{label:'Wordmark',words:'logo picture image brand'},
   },

@@ -37,7 +37,7 @@ def test_scoring_dials_save_reload_reset_and_refuse_empty_preference_blend(brows
         pane.get_by_role('tab', name='Staff preferences', exact=True).click()
         pane.get_by_label('Wish points per person (0 = wishes off)', exact=True).fill('2000000')
         pane.get_by_label('Catch-up for declined wishes (up to ×)', exact=True).fill('6.25')
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
         fields = {'Worst-off fairness emphasis (0–1)': '0.73', 'Desired-cover factor (0–1)': '0.37',
                   'Mean preference weight': '250', 'Worst preference weight': '750', 'Critical strength (×)': '500'}
         for label, value in fields.items():
@@ -67,7 +67,7 @@ def test_scoring_dials_save_reload_reset_and_refuse_empty_preference_blend(brows
         pane.get_by_role('tab', name='Staff preferences', exact=True).click()
         expect(pane.get_by_label('Wish points per person (0 = wishes off)', exact=True)).to_have_value('2000000')
         expect(pane.get_by_label('Catch-up for declined wishes (up to ×)', exact=True)).to_have_value('6.25')
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
         for label, value in fields.items():
             expect(pane.get_by_label(label, exact=True)).to_have_value(value)
         shot(page, 'scoring-configured-advanced', width, theme)
@@ -145,7 +145,7 @@ def test_admin_edits_scoring_settings_with_live_explanation_and_reset(browser, l
         coverage.fill('60')
         expect(coverage).to_have_accessible_description('48%')  # 60 of 125
         expect(pane.locator('.weights-total')).to_be_hidden()  # weights are relative: any total is fine, no warning (L10)
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
         for legend in ('Advisory rule strength', 'Search'):
             expect(pane.locator('legend', has_text=legend)).to_be_visible()
         expect(pane.locator('legend', has_text='Give-and-take')).to_have_count(0)
@@ -153,7 +153,7 @@ def test_admin_edits_scoring_settings_with_live_explanation_and_reset(browser, l
         pane.get_by_role('tab', name='Staff preferences', exact=True).click()  # the wish points and the kinds of wish
         for legend in ('Staff wishes', 'Kinds of wish'):
             expect(pane.locator('legend', has_text=legend)).to_be_visible()
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
         pane.get_by_label('Critical strength (×)', exact=True).fill('50')
         expect(explain).to_contain_text('counts 50× a low one')
         # How long a run searches is on Timing; how widely, under Advanced › Search.
@@ -161,7 +161,7 @@ def test_admin_edits_scoring_settings_with_live_explanation_and_reset(browser, l
         # One unit for every time (L10): written and read as people read it.
         expect(pane.get_by_label('Stop after no improvement', exact=True)).to_have_value('10 s')
         pane.get_by_label('Stop after no improvement', exact=True).fill('30 s')
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
         expect(pane.get_by_label('People tried first for each place', exact=True)).to_have_value('3')
         pane.get_by_label('People tried first for each place', exact=True).fill('5')
         save.click()
@@ -183,7 +183,7 @@ def test_admin_edits_scoring_settings_with_live_explanation_and_reset(browser, l
         pane.get_by_label('Coverage weight', exact=True).fill('70')
         expect(pane.get_by_label('Coverage weight', exact=True)).to_have_accessible_description('52%')  # its share (70 of 135), not a hint per weight
         expect(pane.locator('.score-weights legend .score-help')).to_have_attribute('data-tip', re.compile('Work shared evenly'))  # what each part measures: the group's help
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Rule strength & search', exact=True).click()
         pane.get_by_label('Critical strength (×)', exact=True).fill('40')
         reset = pane.get_by_role('button', name='Reset to recommended', exact=True)
         reset.click()  # same-button confirm: the first click only arms it

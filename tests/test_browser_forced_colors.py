@@ -279,7 +279,7 @@ def test_forced_colors_dots_collapsed_headings_and_current_vs_focus(browser, liv
           const navCurrent = document.querySelector('.nav button[aria-current="page"]');
           const navOther = document.querySelector('.nav button:not([aria-current="page"])');
           const cfgCurrent = document.querySelector('.config-nav .button[aria-current="page"]');
-          const cfgOther = document.querySelector('.config-nav .button:not([aria-current="page"])');
+          const cfgOther = [...document.querySelectorAll('.config-nav .button:not([aria-current="page"])')].find(b => b.getClientRects().length);
 
           const navCurrentUnfocused = read(navCurrent);
           const navOtherUnfocused = read(navOther);

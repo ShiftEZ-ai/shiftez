@@ -261,7 +261,7 @@ def test_sticky_headers_and_window_scrolling_survive_the_footer(browser, live_se
     context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1280, 'height': 360})
     try:
         stuck = 0
-        for key, selector in (('setup', '.setup-aside'), ('configuration', '.config-nav')):
+        for key, selector in (('setup', '.setup-aside'), ('configuration', '.config-side')):
             navigate(page, key)
             expect(page.locator(selector)).to_be_visible()
             assert page.evaluate("getComputedStyle(document.querySelector('#main')).overflowY") == 'visible'

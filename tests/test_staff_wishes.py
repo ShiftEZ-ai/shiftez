@@ -276,7 +276,9 @@ def test_max_point_reserved_wish_survives_budget_cut_and_precise_allocation_pref
     refused = generate(data, 20)
     assert refused['status'] == 'invalid_inputs'
     assert refused['issues'] == [{'code': 'SCORE_PRECISION_UNSUPPORTED',
-                                 'message': 'Score quantity exceeds supported integer precision'}]
+                                 'message': 'Score quantity exceeds supported integer precision',
+                                 'failure_class': 'configuration',
+                                 'remediation_type': 'configuration'}]
     assert refused['additions'] == refused['removals'] == []
 
 

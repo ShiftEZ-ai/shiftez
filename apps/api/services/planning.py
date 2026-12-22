@@ -1359,12 +1359,25 @@ def _filter_current_bulk(db, actor, result, workspaces):
     remaining -= proved_people
     proved_records = (proved_rotas | proved_sessions | proved_people
                       | _proved_catalogue_targets(db, actor, result.get('undo'), remaining))
+    proved_resolved_issues = {
+        (child['workspace']['id'], removed_key)
+        for rows in groups.values() for row in rows if isinstance(row, dict)
+        for child in (row.get('results') if isinstance(row.get('results'), list) else ())
+        if isinstance(child, dict) and isinstance(child.get('workspace'), dict)
+        and child['workspace'].get('id') in proved_rotas
+        and isinstance(child.get('issues'), dict) and isinstance(child['issues'].get('removed'), list)
+        for removed_key in child['issues']['removed'] if isinstance(removed_key, str)
+    }
 
     def row_proved(row):
         target = row.get('target_id')
         if row.get('result') == 'staged':
             return target is None or target in restored_stage_targets
         if target is None or target in proved_records:
+            return True
+        record = row.get('record')
+        if (isinstance(record, dict)
+                and (record.get('workspace_id'), record.get('issue_key')) in proved_resolved_issues):
             return True
         return any(isinstance(child, dict) and isinstance(child.get('workspace'), dict)
                    and child['workspace'].get('id') in proved_rotas

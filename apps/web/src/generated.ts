@@ -6780,6 +6780,7 @@ export type SolverConflictEvidence = {
 
 export type SolverConflictExplanation = {
   "code": "CONFLICTING_REQUIREMENTS" | "CONFLICT_EXPLANATION_UNRESOLVED" | "DIAGNOSTIC_MODEL_ERROR";
+  "failure_class"?: "data" | "configuration" | "code";
   "strict_status": "INFEASIBLE";
   "explanation_status": "INFEASIBLE" | "UNKNOWN" | "MODEL_INVALID";
   "implementation_error": boolean;

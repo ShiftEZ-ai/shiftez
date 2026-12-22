@@ -9012,6 +9012,7 @@ class SolverConflictSession(SolverConflictPerson):
 
 class SolverConflictExplanation(Schema):
     code: Literal['CONFLICTING_REQUIREMENTS', 'CONFLICT_EXPLANATION_UNRESOLVED', 'DIAGNOSTIC_MODEL_ERROR']
+    failure_class: FailureClass = 'configuration'
     strict_status: Literal['INFEASIBLE']
     explanation_status: Literal['INFEASIBLE', 'UNKNOWN', 'MODEL_INVALID']
     implementation_error: bool

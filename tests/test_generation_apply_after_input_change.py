@@ -29,10 +29,11 @@ def disclosed(value):
 
 def leave_run(h, note):
     person = h.seed['people'][0]
+    # Schedule first, then record leave so the conflict is un-overridden (no audited manual override_reason).
+    workspace = h.shift(h.workspace('Synthetic changed-input apply'), people=[person])['workspace']
     leave = h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
         'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': note})['record']
-    workspace = h.shift(h.workspace('Synthetic changed-input apply'), people=[person])['workspace']
     client = h.client('coordinator')
     with transaction(h.app.state.engine, write=True) as db:
         actor = authenticate(db, client.cookies['rota_session'], client.cookies['rota_csrf'], write=True)
@@ -68,10 +69,11 @@ def test_job_read_discloses_leave_only_while_it_is_current_at_every_depth(reques
 def test_apply_after_input_change_retains_or_applies_against_current_inputs(request, backend, change):
     h = request.getfixturevalue(backend)
     person = h.seed['people'][0]
+    # Schedule first, then record leave so the conflict is un-overridden (no audited manual override_reason).
+    workspace = h.shift(h.workspace('Synthetic changed-input apply'), people=[person])['workspace']
     leave = h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave',
         'leave_type': 'Annual leave', 'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00',
         'private_reason': 'Synthetic leave for changed-input apply'})['record']
-    workspace = h.shift(h.workspace('Synthetic changed-input apply'), people=[person])['workspace']
     original = h.detail(workspace)['shifts'][0]
     client = h.client('coordinator')
     with transaction(h.app.state.engine, write=True) as db:

@@ -132,11 +132,12 @@ def test_alpha_workflow_postgres(pg):
 
 def test_rotation_boundaries_and_shared_staffing(h):
     _, _, cohort = programme(h)
+    w = h.workspace()
+    # Schedule first, then add the away rotation so the shift carries an un-overridden EXTERNAL_ROTATION conflict.
+    w = h.shift(w, start="2026-10-04T23:00:00+02:00", end="2026-10-05T01:00:00+02:00")["workspace"]
     r = h.configure("rotations", {"person_id": h.seed["people"][0], "cohort_id": cohort["id"],
         "service_id": h.seed["services"][0], "starts_on": "2026-10-05", "ends_on": "2026-10-06",
         "department_available": False})["record"]
-    w = h.workspace()
-    w = h.shift(w, start="2026-10-04T23:00:00+02:00", end="2026-10-05T01:00:00+02:00")["workspace"]
     result = evaluate(h.snapshot(w))
     assert "EXTERNAL_ROTATION" in {f["code"] for f in result["findings"]}
     assert any(c["available_eligible"] == 0 for c in result["coverage"])

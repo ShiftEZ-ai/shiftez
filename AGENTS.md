@@ -26,6 +26,7 @@ ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota plan
   - `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock`
 - **Build web:** `npm run build`
 - **Run API + worker (dev):** `python scripts/dev.py` (requires `npm run build` first; initialize local DB with `python scripts/manage.py migrate` or `python scripts/manage.py init-demo`)
+- **Seed a synthetic department (local):** `python -m scripts.golden_department --local http://127.0.0.1:8000 --size s --shape clinic --seed 0` (sizes, shapes and the test helper: README, Synthetic Departments)
 - **Regenerate contracts:** `npm run contracts`
 - **Typecheck & contract check:** `npm run typecheck` · `npm run check`
 - **Lint:** `python -m ruff check --select F821,F822,F823 .`

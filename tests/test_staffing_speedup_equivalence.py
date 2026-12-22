@@ -1802,3 +1802,157 @@ def test_display_name_rename_and_workspace_revision_bump_invalidate_staffing_cac
     assert sup_after_rev.json()['expected_revision'] == returned['revision']
     assert next(c['display_name'] for c in fill_after_rev.json()['candidates']
                 if c['person_id'] == supervisor_b) == new_name
+
+
+def test_archived_draft_and_withdrawn_change_list_fill_options_return_200_matching_uncached(h, monkeypatch):
+    """Archived drafts carry a non-None datetime `archived_at` in `preparation_stamp()['validation_stamp']`.
+    Both (a) an ordinary archived draft and (b) an archived draft after `publication.changes.withdraw`
+    must return HTTP 200 (never HTTP 500 TypeError) and match uncached answers identically."""
+    client = h.client('coordinator')
+    staff_a, staff_b = h.seed['people'][0], h.seed['people'][1]
+
+    def call_fill_and_compare(ws_id, shift_id, expected_rev):
+        payload = {'workspace_id': ws_id, 'shift_id': shift_id, 'expected_revision': expected_rev}
+        cold = client.post('/api/planner/fill-options', json=payload)
+        warm = client.post('/api/planner/fill-options', json=payload)
+        assert cold.status_code == 200, cold.text
+        assert warm.status_code == 200, warm.text
+        with monkeypatch.context() as mp:
+            mp.setattr(staffing, '_STAFFING_INDEX_CACHE', staffing.OrderedDict())
+            mp.setattr(staffing, '_staffing_index_key', lambda *a, **kw: (None, None))
+            ref = client.post('/api/planner/fill-options', json=payload)
+        assert ref.status_code == 200, ref.text
+        cold_j, warm_j, ref_j = cold.json(), warm.json(), ref.json()
+        for body in (cold_j, warm_j, ref_j):
+            body.pop('evaluated_at', None)
+        assert cold_j == warm_j == ref_j
+        assert warm_j['candidates']
+
+    # (a) Ordinary archived draft
+    staffing._STAFFING_INDEX_CACHE.clear()
+    arch = h.workspace('Ordinary archived draft', '2026-12-01', '2026-12-08')
+    created = h.shift(arch, start='2026-12-03T08:00:00+00:00', end='2026-12-03T12:00:00+00:00', people=[])
+    arch, arch_shift_id = created['workspace'], created['shift_id']
+    h.command('coordinator', 'workspace.archive', {'reason': 'Discarded synthetic draft'}, arch['id'], arch['revision'])
+    with transaction(h.app.state.engine) as db:
+        arch_ws = db.get(m.Workspace, arch['id'])
+        assert arch_ws.archived_at is not None
+        arch_rev = arch_ws.revision
+    call_fill_and_compare(arch['id'], arch_shift_id, arch_rev)
+
+    # (b) Published rota -> publication.change -> submit -> reopen -> warm cache -> publication.changes.withdraw
+    pub_ws = h.workspace('Issued rota for withdraw', '2026-11-01', '2026-11-08')
+    pub_ws = h.shift(pub_ws, start='2026-11-03T08:00:00+00:00', end='2026-11-03T12:00:00+00:00',
+                     people=[staff_a])['workspace']
+    h.publish(pub_ws)
+    with transaction(h.app.state.engine) as db:
+        pub_id, snap = db.execute(
+            select(m.Publication.id, m.Publication.snapshot).where(m.Publication.workspace_id == pub_ws['id'])
+        ).one()
+    duty = snap['shifts'][0]
+    chg = h.command('coordinator', 'publication.change', {
+        'kind': 'replace', 'shift_id': duty['id'], 'assignment_id': duty['participants'][0]['id'],
+        'person_id': staff_b, 'reason': 'Synthetic change',
+    }, target=pub_id)
+    sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review'},
+                     target=pub_id, revision=chg['workspace']['revision'])['workspace']
+    cand_id = sent['id']
+    h.command('approver', 'workspace.reopen', {'reason': 'Returned for editing'},
+              target=cand_id, revision=h.detail(cand_id)['workspace']['revision'])
+    cand_detail = h.detail(cand_id)
+    cand_shift_id = cand_detail['shifts'][0]['id']
+    # Warm cache before withdrawal
+    call_fill_and_compare(cand_id, cand_shift_id, cand_detail['workspace']['revision'])
+
+    pend = h.get('coordinator', f'/api/publications/{pub_id}/pending-changes')
+    h.command('coordinator', 'publication.changes.withdraw', {'reason': 'Taken back'},
+              target=pub_id, revision=pend['workspace']['revision'])
+    with transaction(h.app.state.engine) as db:
+        withdrawn_ws = db.get(m.Workspace, cand_id)
+        assert withdrawn_ws.archived_at is not None
+        withdrawn_rev = withdrawn_ws.revision
+    # Withdrawn (archived) candidate must return HTTP 200 on both cold and warm hits matching uncached
+    call_fill_and_compare(cand_id, cand_shift_id, withdrawn_rev)
+
+
+def test_duty_run_rest_padded_recurring_blocking_event_invalidates_warm_cache(h, monkeypatch):
+    """When `rest_after_duty_run` widens the snapshot event window beyond 32 days (up to 40 days),
+    a recurring blocking event ending inside that extra padded stretch MUST invalidate warm caches
+    and keep queued fill-options jobs succeeding with zero STALE_INPUTS."""
+    from .clock_support import freeze_clock
+    from .test_events import event, event_type, repeat
+
+    # Draft is Oct 5..26 2026; event is Aug 29..30 2026 (36 days before draft: outside default 32-day
+    # SNAPSHOT_WINDOW_PADDING and input_manifest['selection'], INSIDE 40-day rest_after_duty_run padding).
+    now = [datetime(2026, 8, 30, 7, 0, tzinfo=timezone.utc)]
+    freeze_clock(monkeypatch, lambda: now[0])
+    for role in list(h.clients):
+        h.clients.pop(role).close()
+
+    w = h.workspace('Duty-run rest padded draft', '2026-10-05', '2026-10-26')
+    sh = h.shift(w, start='2026-10-10T08:00:00+02:00', end='2026-10-10T12:00:00+02:00', people=[])
+    w, shift_id = sh['workspace'], sh['shift_id']
+    target_person = h.seed['people'][1]
+
+    blocking_type = event_type(h, blocks_duties=True)
+    series = event(
+        h, blocking_type,
+        start='2026-08-29T09:00:00+02:00', end='2026-08-29T10:00:00+02:00',
+        repeat=repeat(anchor='2026-08-29', days=[{'weekday': d, 'start_time': '09:00', 'end_time': '10:00'} for d in range(7)]),
+        repeat_until='2026-09-05',
+        audience={'person_ids': [target_person]},
+    )
+    with transaction(h.app.state.engine, write=True) as db:
+        for occ in db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.event_id == series['id'])):
+            db.delete(occ)
+
+    # Longest rest_after_duty_run widens context_padding to 40 days before Oct 5 -> Aug 26
+    h.policy({'kind': 'rest_after_duty_run', 'assignment_type_ids': [h.seed['type']], 'run_days': 31, 'hours': 168})
+
+    client = h.client('coordinator')
+    payload = {'workspace_id': w['id'], 'shift_id': shift_id, 'expected_revision': w['revision']}
+    why_payload = {'workspace_id': w['id'], 'expected_revision': w['revision'], 'shift_ids': [shift_id]}
+
+    staffing._STAFFING_INDEX_CACHE.clear()
+    staffing._WHY_SOURCE_CACHE.clear()
+    staffing._WHY_RESULT_CACHE.clear()
+
+    # Before 08:00 UTC (10:00+02:00): cold + warm fill-options & why record the 40-day padded event_window
+    r1 = client.post('/api/planner/fill-options', json=payload)
+    r2 = client.post('/api/planner/fill-options', json=payload)
+    w1 = client.post('/api/planner/why', json=why_payload)
+    w2 = client.post('/api/planner/why', json=why_payload)
+    assert r1.status_code == r2.status_code == w1.status_code == w2.status_code == 200
+    fp_before = r1.json()['source_fingerprint']
+    assert r2.json()['source_fingerprint'] == w1.json()['source_fingerprint'] == w2.json()['source_fingerprint'] == fp_before
+    with staffing._STAFFING_INDEX_LOCK:
+        st_entries = [v for k, v in staffing._STAFFING_INDEX_CACHE.items() if k[3] == w['id']]
+    with staffing._WHY_CACHE_LOCK:
+        why_entries = [v for k, v in staffing._WHY_SOURCE_CACHE.items() if k[3] == w['id']]
+    assert st_entries and all(e['has_recurring_events'] and e['event_window'][0] <= '2026-08-29' for e in st_entries)
+    assert why_entries and all(e['has_recurring_events'] and e['event_window'][0] <= '2026-08-29' for e in why_entries)
+
+    # Advance clock past Aug 30 10:00+02:00 (08:00 UTC): projected occurrence inside the 40-day padded stretch ends!
+    now[0] = datetime(2026, 8, 30, 8, 30, tzinfo=timezone.utc)
+    r_after = client.post('/api/planner/fill-options', json=payload)
+    w_after = client.post('/api/planner/why', json=why_payload)
+    assert r_after.status_code == w_after.status_code == 200
+    with monkeypatch.context() as mp:
+        mp.setattr(staffing, '_STAFFING_INDEX_CACHE', staffing.OrderedDict())
+        mp.setattr(staffing, '_WHY_SOURCE_CACHE', staffing.OrderedDict())
+        mp.setattr(staffing, '_WHY_RESULT_CACHE', staffing.OrderedDict())
+        r_ref = client.post('/api/planner/fill-options', json=payload)
+        w_ref = client.post('/api/planner/why', json=why_payload)
+    fp_after = r_ref.json()['source_fingerprint']
+    assert r_after.json()['source_fingerprint'] == fp_after != fp_before
+    assert w_after.json()['source_fingerprint'] == fp_after != fp_before
+
+    # Queued fill-options job after the padded occurrence ended MUST succeed (never STALE_INPUTS)
+    queued = client.post('/api/planner/fill-options?async_options=true', json=payload)
+    assert queued.status_code == 202, queued.text
+    jid = queued.json()['job']['id']
+    assert process_one(h.app.state.engine, kinds={'fill_options'}) is True
+    with transaction(h.app.state.engine) as db:
+        job = db.get(m.Job, jid)
+        assert job.status == 'succeeded', (job.status, job.error_code)
+        assert job.result['source_fingerprint'] == fp_after

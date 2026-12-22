@@ -370,11 +370,49 @@ def _in_write_transaction(db) -> bool:
     return False
 
 
-def _snapshot_event_window(source):
-    selection = (source.get('input_manifest') or {}).get('selection')
-    if not selection or not selection.get('start') or not selection.get('end'):
+def _json_safe_stamp(value):
+    """Normalize datetime values (e.g. archived_at in validation_stamp) to UTC/aware ISO strings for hashing."""
+    from collections.abc import Mapping
+    from datetime import datetime
+    from packages.domain.time import aware
+    if isinstance(value, datetime):
+        return aware(value).isoformat()
+    if isinstance(value, Mapping):
+        return {k: _json_safe_stamp(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_stamp(v) for v in value]
+    return value
+
+
+def _snapshot_event_window(workspace, source):
+    """Exact (lo, hi) ISO window over which `domain_snapshot` projected blocking events,
+    including both `rest_after_duty_run` padding (`context_padding`) and `quota_context` widening."""
+    from datetime import date, datetime
+    from types import SimpleNamespace
+    from apps.api.snapshots import snapshot_window
+    from packages.domain.duty_runs import context_padding
+
+    lo = hi = None
+    tz = (source.get('organisation') or {}).get('timezone')
+    if workspace is not None and tz:
+        starts_on = getattr(workspace, 'starts_on', None)
+        ends_on = getattr(workspace, 'ends_on', None)
+        if starts_on is not None and ends_on is not None:
+            ws_dates = SimpleNamespace(
+                starts_on=date.fromisoformat(starts_on) if isinstance(starts_on, str) else starts_on,
+                ends_on=date.fromisoformat(ends_on) if isinstance(ends_on, str) else ends_on,
+            )
+            lo, hi = snapshot_window(ws_dates, tz, padding_days=context_padding(source))
+    for container in (source.get('quota_context'), (source.get('input_manifest') or {}).get('selection')):
+        if not container or not container.get('start') or not container.get('end'):
+            continue
+        c_lo = datetime.fromisoformat(container['start'])
+        c_hi = datetime.fromisoformat(container['end'])
+        lo = c_lo if lo is None else min(lo, c_lo)
+        hi = c_hi if hi is None else max(hi, c_hi)
+    if lo is None or hi is None:
         return None
-    return (selection['start'], selection['end'])
+    return (lo.isoformat(), hi.isoformat())
 
 
 def _has_recurring_blocking_events(db, department_ids, event_window):
@@ -436,7 +474,7 @@ def _staffing_index_key(db, actor, workspace):
         actor.department_id,
         workspace.id,
         workspace.revision,
-        snapshot_hash(stamp),
+        snapshot_hash(_json_safe_stamp(stamp)),
         active_policies_stamp,
         external_schedule_stamp,
         shift_stamp,
@@ -528,7 +566,7 @@ def _get_staffing_bundle(db, actor, workspace):
     shifts_by_id = {row['id']: row for row in source['shifts'] if row.get('workspace_id') == workspace.id}
     base_index = people_index(source)
     event_local_date, dept_ids = event_meta if event_meta is not None else (None, None)
-    event_window = _snapshot_event_window(source)
+    event_window = _snapshot_event_window(workspace, source) if can_cache else None
     has_recurring_events = bool(
         can_cache and (
             event_local_date is not None
@@ -1906,12 +1944,13 @@ def why_runner_up(source, shift, selected, checked, validation, options, selecte
 
 def prepare_why(db, actor, value: s.WhyInput):
     """Read the explanation's inputs so the caller can close the transaction before pure work."""
+    from .events import projection_expiry
     require_role(actor, *PLANNER_ROLES)
     workspace = scoped(db, m.Workspace, value.workspace_id, actor)
     expected(workspace, value.expected_revision)
     department = db.get(m.Department, workspace.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
-    # Recurring blocking events project from today's local date: key it as the check receipt does.
+    # Recurring blocking events project from today's local date, and each leaves the inputs at its own end: key both.
     # Never read or write process-local caches inside a write transaction (rolled-back flushes reuse revisions).
     can_cache_why = hasattr(db, 'get_bind') and not _in_write_transaction(db)
     engine_ref, pool_ref = _engine_refs(db) if can_cache_why else (None, None)
@@ -1931,6 +1970,7 @@ def prepare_why(db, actor, value: s.WhyInput):
                           organisation.availability_revision, department.revision, department.catalogue_revision,
                           shift_stamp, quota_policy_limit(),
                           snapshot_hash(event_hint),
+                          projection_expiry(db, organisation.id),
                           pool_ref)
     source = None
     if can_cache_why:
@@ -1951,7 +1991,7 @@ def prepare_why(db, actor, value: s.WhyInput):
         source = domain_snapshot(db, workspace)
         if can_cache_why:
             stored = _shallow_snapshot_copy(source)
-            event_window = _snapshot_event_window(source)
+            event_window = _snapshot_event_window(workspace, source)
             dept_ids = snapshot_department_ids(db, organisation.id)
             has_recurring_events = bool(
                 (event_hint or {}).get('event_local_date') is not None
@@ -1975,8 +2015,10 @@ def prepare_why(db, actor, value: s.WhyInput):
     # reuse it instead of evaluating the complete rota again.
     defaults = source['department'].get('generation_defaults')
     source['_why_validation'] = _current_validation(workspace, source, defaults)
-    if can_cache_why and engine_ref is not None:
-        source['_why_engine_ref'] = (engine_ref, pool_ref)
+    # The answer shows names and the rota's revision, which the input fingerprint leaves out: key it like its source.
+    # A check can be stored without a new revision; the answer is made from it.
+    if can_cache_why and source_key is not None:
+        source['_why_key'] = source_key, (workspace.validation or {}).get('evaluated_at')
     return source, defaults
 
 
@@ -1986,15 +2028,18 @@ def why(source, options, value: s.WhyInput) -> dict:
     (the shared validator; an absence never says why) and, for the first few assigned or free, the score effect.
     Read-only, for anyone who may read the rota's rules; nothing is saved."""
     option_payload = options.model_dump(mode='json') if hasattr(options, 'model_dump') else options
-    refs = source.get('_why_engine_ref')
-    engine_ref, pool_ref = refs if isinstance(refs, tuple) and len(refs) == 2 else (None, None)
-    can_cache_result = engine_ref is not None and pool_ref is not None
-    cache_key = (engine_ref, source.get('organisation', {}).get('id'),
-                 source.get('workspace', {}).get('department_id'),
-                 source.get('workspace', {}).get('id'), source.get('workspace', {}).get('revision'),
-                 source.get('fingerprint'), tuple(value.shift_ids), value.person_id, value.runner_up,
-                 snapshot_hash(option_payload), WHY_SCORED, WHY_SCORE_WORK, pool_ref)
-    if can_cache_result:
+    # A source without a key (not from prepare_why, or from a write transaction) has no known revisions,
+    # so its answer is never kept. Keep engine_ref/[1..4]/pool_ref at the outer positions for tenant & engine pruning
+    # while embedding the complete prepare_why source key (names, revisions, expiry, DB) and stored check timestamp.
+    why_key = source.get('_why_key')
+    cache_key = None
+    if why_key is not None:
+        src_key, validated_at = why_key
+        engine_ref, org_id, dept_id, ws_id, ws_rev, *_, pool_ref = src_key
+        cache_key = (engine_ref, org_id, dept_id, ws_id, ws_rev, src_key, validated_at, source.get('fingerprint'),
+                     tuple(value.shift_ids), value.person_id, value.runner_up,
+                     snapshot_hash(option_payload), WHY_SCORED, WHY_SCORE_WORK, pool_ref)
+    if cache_key is not None:
         with _WHY_CACHE_LOCK:
             cached_result = _lru_get(_WHY_RESULT_CACHE, cache_key)
             if cached_result is not None:
@@ -2103,7 +2148,7 @@ def why(source, options, value: s.WhyInput) -> dict:
                      'Runner-up compares the best eligible alternative in the same place, by score then uncapped score '
                      'then person ID; a positive difference favours the selected person. Work-limited comparisons '
                      'have no runner-up. Incomplete quota checks also prevent a runner-up comparison. Nothing is saved.'}
-    if can_cache_result:
+    if cache_key is not None:
         with _WHY_CACHE_LOCK:
             for old_key in [k for k in _WHY_RESULT_CACHE if k[0]() is None or k[-1]() is None]:
                 _WHY_RESULT_CACHE.pop(old_key, None)

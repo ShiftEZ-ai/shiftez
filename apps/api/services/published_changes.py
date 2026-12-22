@@ -779,6 +779,7 @@ def command(db, actor, command, settings):
             planning.lifecycle(db, actor, s.Command(kind='workspace.reopen', target_id=candidate.id,
                 expected_revision=candidate.revision, payload={'reason': value.reason}))
         candidate.archived_at = m.now()
+        candidate.revision += 1  # also when it was already returned, and so not reopened above
         row.changes = [{**c, 'status': 'draft', 'workspace_id': workspace.id, 'urgency': None, 'submitted_at': None,
                         'return_note': None}
                        if c['workspace_id'] == candidate.id else c for c in row.changes]

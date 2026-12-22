@@ -116,7 +116,7 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     SnapshotInputSpec('scheduling_facts', m.SchedulingFact, 'general', 'department', 'scheduling', frozenset(),
         SnapshotInputBaseline('live', ('rules',))),
     SnapshotInputSpec('catalogue_conversions', m.CatalogueConversion, 'general', 'department', 'scheduling', frozenset(),
-        SnapshotInputBaseline('captured', ('rules',), payload_key='source_bindings')),
+        SnapshotInputBaseline('captured', ('rules',))),
     SnapshotInputSpec('type_lead_ownership', m.TypeLeadOwnership, 'general', 'department', 'scheduling', frozenset(),
         SnapshotInputBaseline('live', ('rules',))),
     SnapshotInputSpec('policy_seed_lines', m.PolicySeedLine, 'general', 'department', 'scheduling', frozenset(),

@@ -170,6 +170,8 @@ def subscribe(run):
     page.on("response", observe_feed)
     try:
         navigate(page, "home")
+        # Home moves this button onto the next duty when that read arrives; a click before then can hold the hidden one.
+        expect(page.get_by_role("main").locator("[aria-busy=true]")).to_have_count(0)
         stage = "click Add to calendar"
         page.get_by_role("button", name="Add to calendar", exact=True).click()
         stage = "click Subscribe in my calendar"
@@ -569,7 +571,7 @@ def run_journey(journey, browser, origin, harness, width, theme, out, *, credent
             ms = round((perf_counter() - started) * 1000)
             screenshot = None
             page = run.pages.get(run.role)
-            if page:
+            if page and out:
                 try:
                     path = out / f"{journey.id}-{width}-{theme}-{index:02}.png"
                     path.parent.mkdir(parents=True, exist_ok=True)

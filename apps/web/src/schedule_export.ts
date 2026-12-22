@@ -1064,12 +1064,15 @@ export async function pagePng(doc:HTMLElement,index:number,dpi:number,stop:()=>b
     }finally{sheet.width=sheet.height=0;}
   }finally{host.remove();}
 }
-/** One CSV field as a spreadsheet reads it (RFC 4180 quoting; OWASP CSV injection). Text a spreadsheet would run as a
- *  formula (starting = + - @, tab, carriage return or line feed, or the full-width ＝ ＋ － ＠) keeps a leading apostrophe
- *  and so stays text; a plain number (-5, 3.5) stays a number. A field holding a quote, comma, semicolon, tab or line
- *  break is quoted, so no locale's separator starts a new cell inside it. The words themselves are never changed. */
+/** What a spreadsheet could read as a formula: = + - @ after any white space (JavaScript's \s, as Python's strip reads it),
+ *  or a tab or line break. Read on the NFKC form, so full-width and small forms count too. */
+const FORMULA=/^(?: *[\t\r\n]|(?:(?!\uFEFF)[\s\x1c-\x1f\x85])*[=+\-@])/;
+/** One CSV field as a spreadsheet reads it (RFC 4180 quoting; OWASP CSV injection). Formula text, and text that already
+ *  looks guarded (formula text behind apostrophes), gains one apostrophe, exactly as the server's safe_cell does
+ *  (tests/csv_guard_cases.py); here every cell is text, so a plain number (-5, 3.5) stays a number. A field holding a quote,
+ *  comma, semicolon, tab or line break is quoted, so no locale's separator starts a new cell inside it. */
 export function csvCell(v:string):string{
-  const text=/^-?\d+(?:\.\d+)?$/.test(v)||!/^[=+\-@\t\r\n\uFF1D\uFF0B\uFF0D\uFF20]/.test(v)?v:"'"+v;
+  const text=/^-?\d+(?:\.\d+)?$/.test(v)||!FORMULA.test(v.replace(/^'+/,'').normalize('NFKC'))?v:"'"+v;
   return /[",;\t\r\n]/.test(text)?`"${text.replace(/"/g,'""')}"`:text;
 }
 /** Rows of fields as CSV text: CRLF after every row (the file adds the BOM). */

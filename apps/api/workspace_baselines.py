@@ -1636,7 +1636,8 @@ def _entry_bytes(entry) -> int:
 
 
 def _baseline_cache_meta(row):
-    return (row.department_id, row.workspace_id, row.id, row.payload_hash, row.schema_version, row.scope_mode,
+    return (row.department_id, row.workspace_id, row.id, row.payload_hash, row.workspace_revision,
+            row.schema_version, row.scope_mode,
             tuple(row.requested_sources or ()), tuple(row.included_sources or ()), tuple(row.omitted_sources or ()))
 
 
@@ -1707,10 +1708,10 @@ def latest_for_verified(db, workspace_id, organisation_id):
         if row is not None and organisation_id:
             state[id(row)] = ('org', organisation_id)
         return row
-    cached_id, cached_hash = cached_key[4], cached_key[5]
+    cached_id, cached_hash, cached_workspace_revision = cached_key[4], cached_key[5], cached_key[6]
     B = m.WorkspaceBaseline
     raw_payload = case(
-        (and_(B.id == cached_id, B.payload_hash == cached_hash), null()),
+        (and_(B.id == cached_id, B.payload_hash == cached_hash, B.workspace_revision == cached_workspace_revision), null()),
         else_=B.canonical_payload,
     ).label('raw_payload')
     found = db.execute(
@@ -1723,7 +1724,8 @@ def latest_for_verified(db, workspace_id, organisation_id):
     if found is None:
         return None
     row, payload = found
-    if payload is None and row.id == cached_id and row.payload_hash == cached_hash and cached_payload is not None:
+    if (payload is None and row.id == cached_id and row.payload_hash == cached_hash
+            and row.workspace_revision == cached_workspace_revision and cached_payload is not None):
         set_committed_value(row, 'canonical_payload', cached_payload)
         state[id(row)] = ('hit', organisation_id, cached_key, cached_payload)
     elif payload is not None:

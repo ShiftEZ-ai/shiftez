@@ -2581,8 +2581,8 @@ def target_override(db, actor, command):
     return changed(db, actor, workspace, before, value.reason)
 
 
-def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, explicit_clears=(),
-                              edit_sources=None, current_shift=None):
+def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, assignment_inputs=None,
+                              explicit_clears=(), edit_sources=None, current_shift=None):
     """Fill missing manual pairings through the same qualification and rule checks as the rota; returns the pairs
     named, as (trainee, supervisor) person ids (empty when none)."""
     from packages.domain.conditions import active_rules
@@ -2595,12 +2595,13 @@ def name_attached_supervisors(db, workspace, row, *, shared_inputs=None, explici
         for person in current_shift['participants']
     ):
         return
-    if shared_inputs is not None:
+    check_inputs = shared_inputs if shared_inputs is not None else assignment_inputs
+    if check_inputs is not None:
         # Dated trainee classification reads canonical memberships/categories, not other duties.
         # Only actual missing pairs need the full rota context and mandatory comparison below.
         current = current_shift if current_shift is not None else shift_record(db, row)
         if not any(person['person_id'] not in explicit_clears and not person.get('supervisor_person_id')
-                   and trainee_intervals(shared_inputs, current, person)
+                   and trainee_intervals(check_inputs, current, person)
                    for person in current['participants']):
             return
     data = domain_snapshot(db, workspace, shared_inputs=shared_inputs, include_fairness=False,
@@ -2780,31 +2781,38 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
         before_data, after_data = baseline, data
         if checked is None and _same_admission_sessions(old, current, focus, saved_shift_id):
             if shared_trial_caches is None:
-                from packages.domain.validation import coverage_boundary_inputs, prepare_assignment_trials
-                prepared = prepare_assignment_trials(data)
-                boundary_inputs = coverage_boundary_inputs(prepared)
-                # Share only immutable policy, boundary, person-row, scope and date lookups inside this comparison.
-                shared_trial_caches = {
-                    'policies': prepared['policies'],
-                    '_active_policies': prepared['_active_policies'],
-                    '_counted_policies': prepared['_counted_policies'],
-                    '_policy_group_tiers': prepared['_policy_group_tiers'],
-                    '_person_rows': prepared['_person_rows'],
-                    '_overtime_originals': prepared['_overtime_originals'],
-                    '_trial_boundary_inputs': boundary_inputs,
-                    '_policy_applies_cache': prepared['_policy_applies_cache'],
-                    '_policy_applies_people': True,
-                    '_scope_interval_cache': prepared['_scope_interval_cache'],
-                    '_allocation_match_cache': prepared['_allocation_match_cache'],
-                    '_person_dates_cache': prepared['_person_dates_cache'],
-                    '_workload_matches_cache': prepared['_workload_matches_cache'],
-                    '_line_index_cache': prepared['_line_index_cache'],
-                    '_bucket_keys_cache': prepared['_bucket_keys_cache'],
-                    '_cover_trigger_cache': prepared['_cover_trigger_cache'],
-                    '_restriction_index_cache': prepared['_restriction_index_cache'],
-                    '_categories_cache': {},
-                    '_capabilities_cache': {},
-                }
+                if all(key in data for key in ('policies', 'memberships', 'eligibilities', 'grants')):
+                    from packages.domain.validation import coverage_boundary_inputs, prepare_assignment_trials
+                    prepared = prepare_assignment_trials(data)
+                    boundary_inputs = coverage_boundary_inputs(prepared)
+                    # Share only immutable policy, boundary, person-row, scope and date lookups inside this comparison.
+                    shared_trial_caches = {
+                        'policies': prepared['policies'],
+                        '_active_policies': prepared['_active_policies'],
+                        '_counted_policies': prepared['_counted_policies'],
+                        '_policy_group_tiers': prepared['_policy_group_tiers'],
+                        '_person_rows': prepared['_person_rows'],
+                        '_overtime_originals': prepared['_overtime_originals'],
+                        '_trial_boundary_inputs': boundary_inputs,
+                        '_policy_applies_cache': prepared['_policy_applies_cache'],
+                        '_policy_applies_people': True,
+                        '_scope_interval_cache': prepared['_scope_interval_cache'],
+                        '_allocation_match_cache': prepared['_allocation_match_cache'],
+                        '_person_dates_cache': prepared['_person_dates_cache'],
+                        '_workload_matches_cache': prepared['_workload_matches_cache'],
+                        '_line_index_cache': prepared['_line_index_cache'],
+                        '_bucket_keys_cache': prepared['_bucket_keys_cache'],
+                        '_cover_trigger_cache': prepared['_cover_trigger_cache'],
+                        '_restriction_index_cache': prepared['_restriction_index_cache'],
+                        '_categories_cache': {},
+                        '_capabilities_cache': {},
+                    }
+                else:
+                    shared_trial_caches = {
+                        '_policy_applies_cache': {}, '_policy_applies_people': True,
+                        '_scope_interval_cache': {}, '_allocation_match_cache': {},
+                        '_person_dates_cache': {}, '_workload_matches_cache': {},
+                    }
             before_data, after_data = {**baseline, **shared_trial_caches}, {**data, **shared_trial_caches}
         before_check = evaluate_assignments(before_data, scope, explain_findings=False, draft_assignment_save=defer_limits)
         after_check = checked if checked is not None else evaluate_assignments(
@@ -2950,7 +2958,8 @@ def save_shift(db, actor, command, update=False):
                            and previous.get(p.person_id, {}).get('supervisor_person_id')}
         named = name_attached_supervisors(
             db, workspace, row,
-            shared_inputs=inputs.get('shared_inputs') or inputs.get('assignment_inputs'),
+            shared_inputs=inputs.get('shared_inputs'),
+            assignment_inputs=inputs.get('assignment_inputs'),
             explicit_clears=explicit_clears, edit_sources=edit_sources, current_shift=edited_shift)
     if named or any(p.supervisor_person_id for p in value.participants):
         # Every final pairing, chosen, kept or named automatically, needs authority on the session's local start day

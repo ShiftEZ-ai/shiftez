@@ -949,6 +949,10 @@ def apply_generation(db, actor, command):
         else:
             delete_ids.append(assignment.id)
     if delete_ids:
+        if db.info.get('_track_input_changes'):
+            refs = db.info.setdefault('_input_changes', {})
+            for aid in delete_ids:
+                refs['assignments', aid] = {'kind': 'assignments', 'id': aid, 'revision': assignments[aid].revision}
         for chunk in chunks(delete_ids):
             db.execute(delete(m.Assignment).where(m.Assignment.id.in_(chunk))
                        .execution_options(synchronize_session=False))
@@ -977,6 +981,15 @@ def apply_generation(db, actor, command):
     # One reviewed edit per changed session, including additions without a removal.
     plain_shift_ids = [shift.id for shift in shifts.values() if not shift.series_id]
     series_shift_ids = [shift.id for shift in shifts.values() if shift.series_id]
+    if db.info.get('_track_input_changes'):
+        refs = db.info.setdefault('_input_changes', {})
+        metadata_only = db.info.setdefault('_input_metadata_only', set())
+        for shift in shifts.values():
+            if shift.series_id and not shift.series_modified:
+                metadata_only.discard(('shifts', shift.id))
+                refs['shifts', shift.id] = {'kind': 'shifts', 'id': shift.id, 'revision': shift.revision + 1}
+            else:
+                metadata_only.add(('shifts', shift.id))
     for chunk in chunks(plain_shift_ids):
         db.execute(update(m.Shift).where(m.Shift.id.in_(chunk)).values(revision=m.Shift.revision + 1)
                    .execution_options(synchronize_session=False))

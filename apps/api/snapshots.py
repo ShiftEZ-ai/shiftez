@@ -2584,7 +2584,8 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
     import pickle
     state = db.info.get('_planning_preparation')
     writer = db.connection().info.get('rota_write')
-    supported = not args and all(key in {'shared_inputs', 'own_shifts', 'mandatory_rules', 'current_mandatory', 'current_openings',
+    supported = not args and all(key in {'shared_inputs', 'own_shifts', 'complete_own_shifts', 'mandatory_rules',
+                                         'current_mandatory', 'current_openings',
                                          'include_fairness', 'include_objectives', 'include_fairness_history',
                                          'include_manifest', 'include_external'} or value is None
                                  for key, value in kwargs.items())

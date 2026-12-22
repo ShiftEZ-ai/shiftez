@@ -652,6 +652,8 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     // The shared failure note: the error's own words and reference, Retry, and Report this problem remain visible.
     const n=readFailed('the rules’ questions',failed,
       ()=>{forgetDepartmentRules(current.day,current.source);retry();},undefined,'The list is grouped by family.');
+    // A timed-out read says only how long it waited: what is missing here is still said (nothing about the rules themselves).
+    if(!/grouped by family/.test(n.textContent||''))n.append(el('span',{class:'muted'},' Only the question headings are missing: the list is grouped by family.'));
     target.querySelector(':scope>.rt')?.before(n);
   };
   await draw();

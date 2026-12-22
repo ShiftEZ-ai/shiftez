@@ -203,7 +203,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const summaries=new Map<string,RuleSummary>();for(const r of byQuestion?.rules??[])if(r.catalogue_id&&(!summaries.has(r.catalogue_id)||r.unexplained))summaries.set(r.catalogue_id,r);  // an unexplained row is never hidden by an explained twin (DL-037)
   const questionOf=(e:Entry,v:State=s)=>grouping(v)==='question'?summaries.get(e.id):undefined;
   // The catalogue entry says it; only a rule mixing safety and other kinds needs the server's line-aware answer.
-  const safe=(e:Entry)=>e.mixed_safety?!!summaries.get(e.id)?.safety:!!e.safety;
+  // A lock shows from the lines themselves too: it never waits for, or goes missing with, the question headings' read.
+  const safe=(e:Entry)=>e.mixed_safety?!!summaries.get(e.id)?.safety||linesOf(e).some(l=>lockedLine(e,l)):!!e.safety;
   // DL-037: a fact about the rules, said in every grouping.
   const unexplainedCount=()=>[...summaries.values()].filter(r=>r.unexplained).length;
   const names=namer(ctx),all=data.entries,byId=new Map(all.map(e=>[e.id,e])),families=new Map(data.families.map(f=>[f.id,f.name]));

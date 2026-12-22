@@ -135,27 +135,64 @@ def difference(before, after):
     right = [{"id": shift["id"], "value": normalise_shift(shift)} for shift in after if shift["id"] not in same]
     unchanged = len(same)
     # Preserve actual lineage first when comparing a mutation of this workspace.
-    for entry in left[:]:
-        match = next((other for other in right if other["id"] == entry["id"] and other["value"] == entry["value"]), None)
-        if match:
-            left.remove(entry); right.remove(match); unchanged += 1
+    right_by_id = {other["id"]: other for other in right}
+    matched_right = set()
+    remaining_left = []
+    for entry in left:
+        match = right_by_id.get(entry["id"])
+        if match is not None and match["value"] == entry["value"]:
+            matched_right.add(id(match))
+            unchanged += 1
+        else:
+            remaining_left.append(entry)
+    left = remaining_left
+    right = [other for other in right if id(other) not in matched_right]
     # Equal cloned shifts count once per occurrence even when all IDs differ.
-    for entry in left[:]:
-        match = next((other for other in right if other["value"] == entry["value"]), None)
-        if match:
-            left.remove(entry); right.remove(match); unchanged += 1
+    # Bucket by identity fields and compare with == so equivalent numbers (1 vs 1.0) still match.
+    def _bucket_key(value):
+        return (value["assignment_type_id"], value["location_id"], value["start"], value["end"])
+
+    right_by_bucket = defaultdict(list)
+    for other in right:
+        right_by_bucket[_bucket_key(other["value"])].append(other)
+    matched_right = set()
+    remaining_left = []
+    for entry in left:
+        bucket = right_by_bucket.get(_bucket_key(entry["value"]))
+        match = None
+        if bucket:
+            for index, other in enumerate(bucket):
+                if other["value"] == entry["value"]:
+                    match = other
+                    del bucket[index]
+                    break
+        if match is not None:
+            matched_right.add(id(match))
+            unchanged += 1
+        else:
+            remaining_left.append(entry)
+    left = remaining_left
+    right = [other for other in right if id(other) not in matched_right]
     changes = []
+
+    paired_left, paired_right = set(), set()
 
     def pair(entry, other, basis):
         changes.append({"kind": "changed", "before_id": entry["id"], "after_id": other["id"],
             "before": entry["value"], "after": other["value"], "basis": basis,
             "fields": [key for key in entry["value"] if entry["value"][key] != other["value"][key]]})
-        left.remove(entry); right.remove(other)
+        paired_left.add(id(entry))
+        paired_right.add(id(other))
 
-    for entry in left[:]:
-        match = next((other for other in right if other["id"] == entry["id"]), None)
-        if match:
+    right_by_id = {other["id"]: other for other in right}
+    for entry in left:
+        match = right_by_id.get(entry["id"])
+        if match is not None:
             pair(entry, match, "stable_session_id")
+    if paired_left:
+        left = [entry for entry in left if id(entry) not in paired_left]
+        right = [other for other in right if id(other) not in paired_right]
+        paired_left, paired_right = set(), set()
     anchor_fields = ("assignment_type_id", "location_id", "start", "end", "series_id")
     anchors = []
     for collection in (left, right):
@@ -170,6 +207,9 @@ def difference(before, after):
             pair(entries[0], others[0], "unique_type_location_time_anchor")
         elif entries and others:
             ambiguous = True
+    if paired_left:
+        left = [entry for entry in left if id(entry) not in paired_left]
+        right = [other for other in right if id(other) not in paired_right]
     for kind, collection in (("removed", left), ("added", right)):
         for entry in collection:
             before_side = kind == "removed"

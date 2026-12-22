@@ -1043,10 +1043,10 @@ and a desktop window narrowed below it gets the same rule at once.
   start–end, never a named part of the day; Then by nests one more level); day headers show sessions and
   open places; hovering a session shows its people and rule checks. Day: lanes × hours,
   published bars solid, draft bars dashed; Overlay badges Changed / New.
-- **Day**: a session is a slim strip on the axis (when) over a caption (what and who, then the times), one block that
+- **Day**: a session is a thick strip on the axis (when) over a caption (what and who, then the times), one block that
   opens it. Every caption gets a fifth of the axis at least, and sessions share a lane only when their blocks do not meet
   (`dayLanes`), so a two-hour duty is named in full and no word runs past anything. Published strips are solid, draft ones
-  outlined and dashed. Today's Day has the **Now** line down every lane, over the strips and behind the captions, moving
+  dashed and tinted. Today's Day has the **Now** line down every lane, over the strips and behind the captions, moving
   each minute and named in the key: whoever's strip it crosses is on.
 - **Year** is the twelve months from this one (`yearStart`), then the twelve after or before. Each month names the rotas
   in it with their state, a draft that is not open too, and opens them; the first month with none offers **Plan this

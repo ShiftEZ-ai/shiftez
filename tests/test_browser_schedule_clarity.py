@@ -109,6 +109,8 @@ def test_the_day_names_a_short_duty_and_its_now_line_moves(browser, live_server,
         side = lambda n, k: n.evaluate(f'n => n.getBoundingClientRect().{k}')
         assert side(strip, 'right') < side(duty, 'right') <= side(bar, 'right')
         assert side(words, 'top') >= side(strip, 'bottom')
+        assert side(strip, 'height') >= 8, 'a bar thick enough to read its length'
+        assert strip.evaluate('n => getComputedStyle(n).borderTopStyle') == 'dashed'  # a draft
         assert bar.evaluate('n => n.scrollWidth <= n.clientWidth')
         # Blocks that share a lane never meet.
         blocks = page.evaluate("""() => [...document.querySelectorAll('#schedule-view .sd-track')].flatMap(t => {

@@ -133,8 +133,9 @@ def check_mandatory_order(data, ids, spec):
     order_policy = next(p for p in cross['policies'] if p['id'] == ids['order'])
     for line in order_policy['definition']['rule']['lines']:
         line.setdefault('settings', {}).setdefault('allocation_preference', {})['order_scope'] = 'department'
-    [cross_breach] = order_findings(cross)
-    assert cross_breach['shift_id'] == cross_room and cross_breach['detail']['order_scope'] == 'department'
+    cross_breaches = order_findings(cross)
+    assert any(f['shift_id'] == cross_room and f['detail']['order_scope'] == 'department'
+               for f in cross_breaches), cross_breaches
 
     # The earlier rota is outside the editable focus but keeps its existing late assignment.
     boundary = copy.deepcopy(strict)

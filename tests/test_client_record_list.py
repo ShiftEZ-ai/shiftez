@@ -56,7 +56,7 @@ out={usual,rows:rows.map(r=>factsOf('services',r,nameOf,usual).map(f=>f.text)),s
 def test_a_mark_says_what_is_missing_in_a_word_and_in_full_to_a_screen_reader(client_modules):
     out = node(client_modules, """
 const mark=needsMark(missingOf('services',{mode:null,calendar_id:null}));
-out={seen:[...mark.children][1].textContent,read:mark.querySelector('.sr-only').textContent,tip:mark.dataset.tip,none:needsMark([])};
+out={seen:[...mark.children][1].textContent,read:mark.querySelector('.sr-only').textContent,tip:mark.getAttribute('data-tip'),none:needsMark([])};
 """)
     assert out == {'seen': 'Mode, Hours', 'read': 'Mode not set, Opening hours not set', 'tip': 'Mode not set · Opening hours not set', 'none': None}
 

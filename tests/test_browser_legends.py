@@ -73,26 +73,20 @@ def test_planner_legend_follows_filters_colour_by_names_and_layouts(browser, liv
         with legend_entries(page, LEGEND) as entries:
             expect(entries.filter(has_text='filtered')).to_have_count(1)
             expect(entries.filter(has_text='Team lead')).to_have_count(0)
-        # Weekend columns remain drawn even when no duty matches the filter.
+        # Weekend columns remain drawn even when no duty matches the filter; a weekend's shading says itself (its column
+        # is headed Sat or Sun), so nothing is left for the key and it takes no room.
         duty_filter(page, 'Unused duty')
-        with legend_entries(page, LEGEND) as entries:
-            expect(entries.filter(has_text='Weekend')).to_have_count(1)
-            for text in ('Clinical review session', 'Night cover', 'Unused duty', 'Team lead'):
-                expect(entries.filter(has_text=text)).to_have_count(0)
-            swatch = entries.locator('.lg-swatch.lg-weekend')
-            expect(swatch).to_have_count(1)
-            swatch_rgb = swatch.evaluate(
-                "n => (getComputedStyle(n).backgroundColor.match(/\\d+/g) || []).slice(0, 3).map(Number)"
-            )
-            weekend_rgb, weekday_rgb = page.evaluate("""() => {
-                const parse = n => (getComputedStyle(n).backgroundColor.match(/\\d+/g) || []).slice(0, 3).map(Number);
-                return [
-                    parse(document.querySelector('.wk-grid .wk-day.weekend:not(.today):not(.sd-ctx)')),
-                    parse(document.querySelector('.wk-grid .wk-day:not(.weekend):not(.today):not(.sd-ctx)')),
-                ];
-            }""")
-            assert len(swatch_rgb) == 3 and swatch_rgb == weekend_rgb, (scheme, swatch_rgb, weekend_rgb)
-            assert max(abs(a - b) for a, b in zip(weekend_rgb, weekday_rgb)) >= 15, (scheme, weekend_rgb, weekday_rgb)
+        expect(page.locator('.wk-grid .pchip')).to_have_count(0)
+        expect(legend).to_have_count(0)
+        assert 'weekend' in page.locator(LEGEND).get_attribute('data-lg-said')
+        weekend_rgb, weekday_rgb = page.evaluate("""() => {
+            const parse = n => (getComputedStyle(n).backgroundColor.match(/\\d+/g) || []).slice(0, 3).map(Number);
+            return [
+                parse(document.querySelector('.wk-grid .wk-day.weekend:not(.today):not(.sd-ctx)')),
+                parse(document.querySelector('.wk-grid .wk-day:not(.weekend):not(.today):not(.sd-ctx)')),
+            ];
+        }""")
+        assert max(abs(a - b) for a, b in zip(weekend_rgb, weekday_rgb)) >= 15, (scheme, weekend_rgb, weekday_rgb)
         expect(view_settings(page.locator('.planner-toolbar'))).to_be_visible()
         close_popover(page)
         duty_filter(page, 'Any')
@@ -167,13 +161,9 @@ def test_empty_planner_has_no_legend(browser, live_server, h):
     try:
         navigate(page, 'planner')
         expect(page.locator('.wk-grid')).to_be_visible()
-        # An empty grid still shades its weekend columns, and every shading on screen has its key entry (as the filtered
-        # grid above, with no duty drawn): only that entry, no duty colour, mark or day numbers.
-        legend = key(page)
-        expect(legend).to_have_count(1)
-        with legend_entries(page, LEGEND) as entries:
-            expect(entries).to_have_count(1)
-            expect(entries.filter(has_text='Weekend')).to_have_count(1)
+        # An empty grid draws only its weekend columns, which say themselves: no key.
+        expect(page.locator(LEGEND)).to_have_attribute('data-lg-said', re.compile('weekend'))
+        expect(key(page)).to_have_count(0)
         expect(view_settings(page.locator('.planner-toolbar'))).to_be_visible()
     finally:
         context.close()
@@ -271,20 +261,20 @@ def test_score_trend_never_draws_a_score_in_the_running_blue(browser, live_serve
         context.close()
 
 
-def test_schedule_key_day_numbers_sample_reads_as_example(browser, live_server, h):
-    """S-36: the Week key's day-numbers sample is visibly marked as an example (never bare '3/4' next to a live
-    service name) and passes the shared legend guard."""
-    two_duties(h)
+def test_a_day_says_how_full_it_is_without_a_key(browser, live_server, h):
+    """S-36: a day's fullness is a tick or a few words ("1 open"), never a bare "3/4" that a key must explain; the count
+    of places is its name and tip."""
+    w = two_duties(h)
+    h.shift(w, '2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', people=[])
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         navigate(page, 'planner')
         assert_legend_matches(page, '#schedule-view')
-        with legend_entries(page, LEGEND) as entries:
-            day_entry = entries.filter(has_text='Day numbers')
-            expect(day_entry).to_have_count(1)
-            expect(day_entry).to_contain_text('(example)')
-            sample = day_entry.locator('.lg-sample')
-            expect(sample).to_have_count(1)
-            expect(sample).to_have_text(re.compile(r'^e\.g\. '))
+        head = page.locator('.wk-grid .wk-head')
+        gap = head.get_by_role('img', name=re.compile(r'1 open place'))
+        expect(gap).to_have_count(1)
+        expect(gap).to_have_text('1 open')
+        expect(head).not_to_contain_text(re.compile(r'\d+/\d+'))
+        expect(key(page)).not_to_contain_text('Day numbers')
     finally:
         context.close()

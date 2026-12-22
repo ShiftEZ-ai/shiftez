@@ -53,10 +53,10 @@ def test_week_and_month_key_every_mark_they_draw(browser, live_server, h):
     marked = marked_draft(h)
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
-        guarded(page, teams, 'Week', 'Grid', ['team', 'issue:error', 'issue:warning', 'weekend', 'days'])
-        guarded(page, teams, 'Month', 'Grid', ['weekend', 'days', 'issue:error'])
-        guarded(page, marked, 'Week', 'Grid', ['tag:lead', 'clash', 'locked', 'open', 'absent', 'wish', 'issue:error', 'weekend', 'days'])
-        guarded(page, marked, 'Month', 'Grid', ['tag:lead', 'wish', 'issue:error', 'weekend', 'days'])
+        guarded(page, teams, 'Week', 'Grid', ['team', 'issue:error', 'issue:warning', 'weekend'])
+        guarded(page, teams, 'Month', 'Grid', ['weekend', 'issue:error'])
+        guarded(page, marked, 'Week', 'Grid', ['tag:lead', 'clash', 'locked', 'open', 'absent', 'wish', 'issue:error', 'weekend'])
+        guarded(page, marked, 'Month', 'Grid', ['tag:lead', 'wish', 'issue:error', 'weekend'])
     finally:
         context.close()
 

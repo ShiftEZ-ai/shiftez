@@ -6796,7 +6796,7 @@ async function drawFixPanel(force=false){
   const held=shown?focusIn(document.querySelector<HTMLElement>('.dock-panel.fix-side .dock-body')):null;
   fixRefreshing=shown;fixClosedMidDraw=null;
   const closed=(leaving:boolean)=>{if(!leaving){fixPanelRota='';fixFocus=null;if(manualPress?.panel&&manualPress.id===id)expireManualPress(manualPress);}ringCause(null);};
-  const panel={key:'fix-list',className:'fix-side',title:'Fix list',width:440,refresh:shown,
+  const panel={className:'fix-side',title:'Fix list',width:440,refresh:shown,
     // A redraw in place hands the panel to the next draw (dockPanel's refresh): no close, and its held ask stays.
     onClose:leaving=>{if(fixRefreshing)return;stopAsking('fix');closed(leaving);},
     // Painted from what is held now (an edit's delta lands between reads; the draft its reply patched), not this read.
@@ -6818,10 +6818,10 @@ async function drawFixPanel(force=false){
         if(press?.id===id&&press.surface.startsWith('planner:')&&n===fixDraws&&manualAccess(press,d?.workspace))
           press.mounted=d&&gateCheck?.kind==='idle'?{serial,root:body,workspace:d.workspace,list:now,panelDraw:n}:undefined;
         ringCause(focusedCause(now,d));keep(body);};
-      paint();}} satisfies DockOptions;
+      paint();}} satisfies Omit<DockOptions,'key'>;
   // A close called while this synchronous redraw runs waits for its end, and is a real one only if no Fix list is
   // docked any more then.
-  try{dockPanel({...panel,onClose:leaving=>{if(fixRefreshing)fixClosedMidDraw=()=>panel.onClose(leaving);else panel.onClose(leaving);}});}
+  try{dockPanel({key:'fix-list',...panel,onClose:leaving=>{if(fixRefreshing)fixClosedMidDraw=()=>panel.onClose(leaving);else panel.onClose(leaving);}});}
   // Read through a cast: the close is set by onClose, a callback during the draw, which TypeScript's narrowing of
   // `fixClosedMidDraw=null` above does not see (it would type the read as null and the call as never).
   finally{fixRefreshing=false;const closed=fixClosedMidDraw as (()=>void)|null;fixClosedMidDraw=null;

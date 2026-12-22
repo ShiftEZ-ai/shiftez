@@ -741,7 +741,6 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
     member:x=>{const id=x.p.person_id;return id!==me&&pairs[id]?personPill({base:personLink(id,nameOf(id),ctx.navigate,pairs[id]),label:nameOf(id)}):personPill({label:nameOf(id),full:fullName(id)});}});
   const calendar=calendarButton(hooks.subscription);
   const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
-  if(offer)withIcon(offer as HTMLButtonElement,'swap');
   // The place first, then the duty's own name when the place does not already say it.
   const duty=String(e.label||'');
   const facts=el('p',{class:'home-hero-place'},icon('place'),el('span',{class:'home-hero-where'},el('strong',{},clinic),duty&&duty!==clinic?el('span',{class:'home-hero-duty'},duty):null),withWhoNodes.length?el('span',{},...withWhoNodes):null,e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);

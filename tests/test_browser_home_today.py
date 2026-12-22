@@ -186,6 +186,8 @@ def test_staff_see_their_place_and_who_they_are_with(browser, live_server, h, si
         page.unroute_all(behavior='ignoreErrors')
         hero.get_by_role('button', name='Retry loading who you’re with', exact=True).click()
         expect(hero.locator('.home-hero-with')).to_have_text('With Staff 02(test), Staff 03(test)')
+        tops = hero.locator('.actions button').evaluate_all('bs => bs.map(b => Math.round(b.getBoundingClientRect().top))')
+        assert len(tops) == 3 and max(tops) - min(tops) <= 1, tops  # all three actions on one line, on a phone too
         assert page.evaluate(CUT) == []
 
 

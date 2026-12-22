@@ -165,6 +165,8 @@ def _proposal_away(shift, absences, a, b):
 
 
 def _has_absence_closure_policies(data):
+    if not isinstance(data, dict):
+        return False
     for policy in data.get('policies') or ():
         rule = (policy.get('definition') or {}).get('rule') or {}
         kind = rule.get('kind')
@@ -188,6 +190,8 @@ def active_absence_closure_policies(data):
 
 def absence_closure_policy_for(data, shift, *, policies=None):
     """Resolve effective absence_closure policy governing `shift`, or None if none applies."""
+    if not isinstance(data, dict):
+        return None
     active = active_absence_closure_policies(data) if policies is None else policies
     if not active:
         return None

@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 from playwright.sync_api import expect
-from sqlalchemy import insert
+from sqlalchemy import insert, select
 
 from apps.api import models as m
 from apps.api.auth import effective_roles
@@ -539,11 +539,34 @@ def test_long_text_stays_on_one_line_and_badges_and_chips_stay_inside_their_cell
             context.close()
 
 
+def test_a_small_laptop_shows_who_can_work_where_and_the_name_opens_the_person(browser, live_server, h):
+    """At 1100 px rank, clinics and skills are all in view beside the name; most clinics read as what is missing."""
+    person = contact(h)
+    clinics = [h.configure('services', {'name': f'Pill Clinic {n}', 'starts_on': '2026-01-01'})['record']['id'] for n in range(6)]
+    with transaction(h.app.state.engine, write=True) as db:
+        held = set(db.scalars(select(m.Eligibility.service_id).where(m.Eligibility.person_id == person['id'])))
+        every = [s['id'] for s in h.get('coordinator', '/api/catalogues')['services']]
+        db.execute(insert(m.Eligibility), [{'person_id': person['id'], 'department_id': h.seed['department_id'], 'service_id': s,
+                                            'starts_on': date(2020, 1, 1)} for s in every if s not in held and s != clinics[-1]])
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1100, 'height': 800}, route='people')
+    try:
+        r = row(page, person['display_name'])
+        expect(r.locator('td[data-col=services]')).to_have_text('All but Pill Clinic 5')
+        scroller = page.locator('#main .table-scroll').bounding_box()
+        for column in ('rank', 'services', 'skills'):
+            cell = page.locator(f'#main .dt-table th[data-col={column}]').bounding_box()
+            assert cell and cell['x'] + min(cell['width'], 60) <= scroller['x'] + scroller['width'], (column, cell, scroller)
+        r.get_by_role('button', name='Open ' + person['display_name'], exact=True).click()
+        expect(page.get_by_role('region', name=person['display_name'], exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_six_clinics_stay_one_line_until_the_column_wraps(browser, live_server, h):
     """Clinical eligibility is one line by default (first two chips, then "+4" opening the numbered list), in both
     themes; the column menu's Wrap this column shows every chip."""
     person = contact(h)
-    clinics = [h.configure('services', {'name': f'Pill Clinic {n}', 'starts_on': '2026-01-01'})['record']['id'] for n in range(6)]
+    clinics = [h.configure('services', {'name': f'Pill Clinic {n}', 'starts_on': '2026-01-01'})['record']['id'] for n in range(9)][:6]  # three more: neither all nor all but two
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Eligibility), [{'person_id': person['id'], 'department_id': h.seed['department_id'], 'service_id': s,
                                             'starts_on': date(2020, 1, 1)} for s in clinics])

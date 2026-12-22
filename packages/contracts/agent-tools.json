@@ -7883,6 +7883,65 @@
     "outputSchema": {
       "type": "object",
       "$defs": {
+        "NotificationAbout": {
+          "additionalProperties": false,
+          "description": "Who, what and when an absence or request notice is about, as this reader may see the record itself now.",
+          "properties": {
+            "person_id": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "title": "Person Id",
+              "type": "string"
+            },
+            "person_name": {
+              "title": "Person Name",
+              "type": "string"
+            },
+            "source": {
+              "enum": [
+                "request",
+                "availability"
+              ],
+              "title": "Source",
+              "type": "string"
+            },
+            "kind": {
+              "title": "Kind",
+              "type": "string"
+            },
+            "start": {
+              "format": "date-time",
+              "title": "Start",
+              "type": "string"
+            },
+            "end": {
+              "format": "date-time",
+              "title": "End",
+              "type": "string"
+            },
+            "stage": {
+              "description": "Where it stands now: waiting, approved, declined or withdrawn; an absence is recorded or removed.",
+              "title": "Stage",
+              "type": "string"
+            },
+            "asked": {
+              "default": false,
+              "description": "The notice says it was sent (not that it was decided).",
+              "title": "Asked",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "person_id",
+            "person_name",
+            "source",
+            "kind",
+            "start",
+            "end",
+            "stage"
+          ],
+          "title": "NotificationAbout",
+          "type": "object"
+        },
         "NotificationRow": {
           "additionalProperties": false,
           "properties": {
@@ -8020,6 +8079,17 @@
               ],
               "default": null,
               "title": "Published Impact"
+            },
+            "about": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NotificationAbout"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             }
           },
           "required": [

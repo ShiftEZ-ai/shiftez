@@ -56,6 +56,35 @@ def _kind():
     return case((m.Outbox.payload["request_id"].as_string().is_not(None), "request"), else_=m.Outbox.kind)
 
 
+def _about(db, actor, payloads):
+    """{notification id: who, what and when} for the request or absence each notice is about, read now under the same
+    visibility as Requests (request_read_scope) and the leave list (one's own, or a coordinator's or approver's). A
+    record the reader can no longer open, or whose person was erased, is left out: its notice keeps its stored words."""
+    from .availability import REQUEST_STAGE, erased_request_subjects, request_read_scope, visible_record_clause
+    R, A, P = m.RequestRecord, m.Availability, m.Person
+    wanted = {note: ('request', p['request_id']) if p.get('request_id') else ('availability', p.get('availability_id'))
+              for note, p in payloads.items() if p.get('request_id') or p.get('availability_id')}
+    ids = {source: {i for s, i in wanted.values() if s == source} for source in ('request', 'availability')}
+    found = {}
+    if ids['request']:
+        rows = db.execute(select(R, P.display_name).join(P, P.id == R.person_id).where(
+            R.id.in_(ids['request']), R.department_id == actor.department_id, request_read_scope(db, actor))).all()
+        erased = erased_request_subjects(db, actor, [row for row, _ in rows])
+        found.update({('request', row.id): (row, name, REQUEST_STAGE.get(row.status, row.status))
+                      for row, name in rows if row.person_id not in erased})
+    if ids['availability']:
+        query = select(A, P.display_name).join(P, P.id == A.person_id).where(
+            A.id.in_(ids['availability']), A.department_id == actor.department_id, visible_record_clause())
+        if not actor.permits('coordinator', 'approver'):
+            query = query.where(A.person_id == actor.person_id)
+        found.update({('availability', row.id): (row, name, 'removed' if row.retracted else 'recorded')
+                      for row, name in db.execute(query).all()})
+    return {note: {'person_id': row.person_id, 'person_name': name, 'source': key[0], 'kind': row.kind,
+                   'start': json_value(row.start), 'end': json_value(row.end), 'stage': stage,
+                   'asked': key[0] == 'request' and payloads[note].get('request_status', 'submitted') == 'submitted'}
+            for note, key in wanted.items() if key in found for row, name, stage in [found[key]]}
+
+
 def _rows(db, actor, *filters, limit=100, offset=0):
     N, O = m.Notification, m.Outbox
     rows = db.execute(select(N, _kind(), O.payload, m.DepartmentContent.importance,
@@ -86,6 +115,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
         m.Policy.department_id == actor.department_id, m.Policy.id.in_(rule_policy_ids))).all())
         if rule_policy_ids and actor.permits("admin", "coordinator", "approver") else {})
     links = ("workspace_id", "publication_id", "request_id", "swap_id", "feedback_report_id", "event_id", "staged_id")
+    about = _about(db, actor, {row.id: payload or {} for row, kind, payload, *_ in rows if kind in ('request', 'availability')})
     from .swaps import stored_audience_reason
     result = [{**record(row), "kind": kind,
         **({"message": stored_audience_reason(row.message)}
@@ -96,6 +126,7 @@ def _rows(db, actor, *filters, limit=100, offset=0):
             data and not cancelled and data.get("type", {}).get("attendance") == "must_acknowledge"),
         'replace_action': (payload or {}).get('replace_action') if actor.permits('coordinator') else None,
         'duty_changes': ((payload or {}).get('person_changes') or {}).get(actor.person_id),
+        'about': about.get(row.id),
         'published_impact': {'count': payload['count'], 'sessions': payload.get('sessions', [])}
             if kind == 'credential_impact' and actor.permits('coordinator', 'approver', 'credentialer') else None,
         "link": (reminder_duties[row.id].link() if row.id in reminder_duties else {}) if kind == duty_reminders.KIND

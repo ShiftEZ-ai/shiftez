@@ -193,13 +193,15 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
 
   // ---- Header: two scale rows and Today ----
   // A narrow period (a quarter at a long zoom) ends its label in "…", the whole label as its tooltip.
-  const cell=(a:string,b:string,text:string,now:boolean)=>place(el('span',{class:'tl-cell'+(now?' now':''),title:text},el('span',{class:'truncate'},text)),a,b);
+  const cell=(a:string,b:string,text:string,now:boolean,shown=text)=>place(el('span',{class:'tl-cell'+(now?' now':''),title:text},el('span',{class:'truncate'},shown)),a,b);
   // One line at 9 or 12 months: months only (approved v2), no quarter row.
   const months=spec.oneLine&&!weekly;
   const top=months?[]:weekly?units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,fmt(a,{month:'short',year:'numeric'}),false))
-    :units(spec.start,spec.end,'quarter').map(([a,b])=>cell(a,b,`Q${Math.floor((Number(a.slice(5,7))-1)/3)+1} ${a.slice(0,4)}`,false));
+    :units(spec.start,spec.end,'quarter').map(([a,b])=>cell(a,b,// A quarter the period only just reaches has room for its name, not its year (its tip has both).
+      `Q${Math.floor((Number(a.slice(5,7))-1)/3)+1} ${a.slice(0,4)}`,false,dayNumber(b)-dayNumber(a)<45?`Q${Math.floor((Number(a.slice(5,7))-1)/3)+1}`:undefined));
   const sub=weekly?units(spec.start,spec.end,'week').map(([a,b])=>cell(a,b,shortDay(a),today>=a&&today<b))
-    :units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,fmt(a,{month:'short'})+(a.slice(5,7)==='01'||a===spec.start?' '+a.slice(0,4):''),today.slice(0,7)===a.slice(0,7)));
+    :units(spec.start,spec.end,'month').map(([a,b])=>cell(a,b,// The quarters above say the year; with months alone, the first one and each January do.
+      fmt(a,{month:'short'})+(months&&(a.slice(5,7)==='01'||a===spec.start)?' '+a.slice(0,4):''),today.slice(0,7)===a.slice(0,7)));
   const inView=today>=spec.start&&today<spec.end;
   const head=el('div',{class:'tl-head'},el('div',{class:'tl-corner'},spec.corner),
     el('div',{class:'tl-scale'+(months?' months':''),'aria-hidden':'true'},months?null:el('div',{class:'tl-r1'},...top),el('div',{class:'tl-r2'},...sub),
@@ -248,7 +250,7 @@ export function timelineView(spec:TimelineSpec):HTMLElement{
     const lane=el('div',{class:'tl-lane','data-main':String(lay.main)});
     if(spec.oneLine){lay.placed.forEach((p,i)=>lane.append(lineBar(p,i===0)));return el('div',{class:'tl-row','data-row':r.id},who,lane);}
     for(const p of lay.placed){const b=p.bar,away=AWAY.includes(b.style),tiny=p.px<34||p.mode==='side'&&away;
-      const mark=b.external?icon('external'):ICONS[b.style]?icon(ICONS[b.style]!):b.style==='block'||b.style==='outline'?el('span',{class:'tl-dot'}):null;
+      const mark=b.external?icon('external'):ICONS[b.style]?icon(ICONS[b.style]!):null;  // the bar is its colour already: a dot of the same would only cut its name
       // Initials only for rotation-like blocks ("UC"); other words keep their start and end in an ellipsis.
       const dates=spec.barLabel==='dates'&&b.style!=='plan',meta=(!spec.barLabel||spec.barLabel==='name_length')&&b.meta;
       const text=dates?(p.mode==='short'?shortDay(b.start):spanWords(b.start,b.end)):p.mode==='short'&&(b.short||b.style==='block'||b.style==='outline')?b.short||shortName(b.label):b.label;

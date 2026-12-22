@@ -901,6 +901,10 @@ const heldAfterPress=new WeakMap<HTMLButtonElement,()=>boolean>();
 /** A button its view keeps disabled while `blocked()` (Approve beside a fresh-check gate): the end of a press asks
  *  again instead of enabling it, so a hold the view set while the press ran is kept. */
 export const holdAfterPress=<T extends HTMLButtonElement>(b:T,blocked:()=>boolean):T=>{heldAfterPress.set(b,blocked);return b;};
+const heldOnRefusal=new WeakSet<HTMLButtonElement>();
+/** A button that sends one exact change: refused because a record is unavailable, it stays disabled and says what to do
+ *  next, so the same change is not sent again. */
+export const holdOnRefusal=<T extends HTMLButtonElement>(b:T):T=>{heldOnRefusal.add(b);return b;};
 // Disabling a focused button blurs it. If it stays disabled, give focus to the refusal that explains why.
 function pressFocus(b:HTMLButtonElement){
   if(document.activeElement!==b)return ()=>{};
@@ -934,7 +938,10 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
     const restoreFocus=pressFocus(b);
     const ownBusy=buildOpener(b);if(ownBusy)busyOpener=ownBusy;
     b.disabled=true;const done=busy(b);
-    try {await r;} catch(e) {reportError(e);} finally {
+    try {await r;} catch(e) {
+      if(e instanceof UnavailableChange&&heldOnRefusal.has(b))disabledWhy(holdAfterPress(b,()=>true),e.message,[],undefined,true);
+      reportError(e);
+    } finally {
       if(busyOpener===ownBusy)busyOpener=null;
       await done();
       if(b.isConnected)b.disabled=!!heldAfterPress.get(b)?.();

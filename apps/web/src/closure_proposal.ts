@@ -5,7 +5,7 @@
 import {el,area,field,button,badge,icon,plural,readFailed,table,checkTarget,armed,disabledWhy,inlineCheck,formatDay,formatTime,labelOf} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
 import {dockPanel} from './side_panel.js';
-import {get,command} from './api.js';
+import {get,command,UnavailableChange} from './api.js';
 import {fullNameOf} from './person_label.js';
 import {awayReason,type AwayPerson} from './planner_logic.js';
 import {checkTree} from './check_tree.js';
@@ -51,7 +51,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
     const warning=el('p',{id:'close-away-warning'}),actions=el('div',{class:'actions'});
     const foot=el('div',{class:'bulk-foot'},el('div',{class:'grow'},reason.wrap,warning,actions));
     body.append(dateRange('Period',from,until),status,list,foot);
-    let rows:Proposed[]=[],filter:''|'ready'|'required'='',serial=0,applying=false;
+    let rows:Proposed[]=[],filter:''|'ready'|'required'='',serial=0,applying=false,refused='';
     const ticked=new Set<string>();
     const required=(r:Proposed)=>r.required_by.length>0;
     function drawSelection(){
@@ -72,11 +72,13 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
         if(applying||!reason.input.reportValidity())return;
         applying=true;
         try{await command('shift.action',{workspace_id:w.id,shift_ids:[...ticked],action:'cancel',reason:reason.input.value.trim()},undefined,w.revision);}
+        // Held until the sessions are read again: the refused change is never sent twice.
+        catch(e){if(e instanceof UnavailableChange)refused=e.message;throw e;}
         finally{applying=false;drawSelection();}
         close();await ctx.refresh();focusBack()?.focus();
       },'primary',words?{'aria-describedby':warning.id}:{});
       // An empty reason is said on its field (inlineCheck) and holds the primary.
-      disabledWhy(go,applying?'Closing sessions…':!n?'Tick at least one session.':reason.input.validationMessage?'Give a reason.':'');
+      disabledWhy(go,applying?'Closing sessions…':refused?refused:!n?'Tick at least one session.':reason.input.validationMessage?'Give a reason.':'');
       armed(go,`Confirm close ${count}?`);
       actions.replaceChildren(go);
     }
@@ -108,7 +110,7 @@ export function closureProposalPanel(ctx:Context,w:Row,focusBack:()=>HTMLElement
       drawSelection();
     }
     async function read(){
-      const mine=++serial;rows=[];ticked.clear();list.replaceChildren();drawSelection();
+      const mine=++serial;rows=[];refused='';ticked.clear();list.replaceChildren();drawSelection();
       const a=dateValue(from.input),b=dateValue(until.input);
       if(!from.input.checkValidity()||!until.input.checkValidity()||a>=b){
         status.textContent='Choose a period within the draft.';return;

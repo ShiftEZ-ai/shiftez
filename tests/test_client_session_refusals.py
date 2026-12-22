@@ -27,6 +27,9 @@ const focusedError=form=>{
   assert.equal(document.activeElement.tabIndex,-1);
 };
 const buttonText=(node,label)=>node.querySelectorAll('button').find(b=>b.textContent.trim()===label);
+// Hashing a command runs off the event loop, so a busy machine can outlast settle(): wait for the outcome itself.
+const {setTimeout:pause}=await import('node:timers/promises');
+const until=async ready=>{for(let i=0;i<1000&&!ready();i++)await pause(5);await settle();};
 """
 
 
@@ -345,7 +348,7 @@ for(const [kind,view] of [['draft.swap','Exchange'],['shift.copy','Copy']]){
   });
   const form=main.querySelector('form'),reason=form.querySelector('textarea');
   change(reason,'Keep this');submit(form);
-  for(let i=0;i<20&&!form.querySelector('[role=alert]');i++)await settle();
+  await until(()=>form.querySelector('[role=alert]')&&!form.querySelector('[aria-busy]'));
   const sends=phase==='preview'?1:2;
   assert.equal(previews.splice(0).length,1);assert.equal(writes.length,sends);
   assert.equal(reason.value,'Keep this');
@@ -439,15 +442,16 @@ assert.deepEqual(footer,[]);
 
 
 @pytest.mark.parametrize('phase', ['preview', 'command'])
-def test_bulk_impact_supervisor_refusal_keeps_reason_without_inventing_a_picker(client_modules, phase):
-    run(client_modules, f"const phase='{phase}';" + REFUSE + r"""
+@pytest.mark.parametrize('code', ['NOT_FOUND', 'SUPERVISOR_UNAVAILABLE'])
+def test_bulk_impact_refusal_keeps_reason_without_inventing_a_picker(client_modules, phase, code):
+    run(client_modules, f"const phase='{phase}',code='{code}';" + REFUSE + r"""
 const {bulkImpactDialog}=await mod('planner_tools.js');
 globalThis.fetch=async(path,opts)=>{
   const q=JSON.parse(opts.body);assert.equal(q.kind,'shift.action');
   if(path.endsWith('/preview')){
     previews.push(q);if(phase==='command')return json(preview);
   }else writes.push(q);
-  issued.send();return refused('Private reason','SUPERVISOR_UNAVAILABLE',[{person_id:'p1',assignment_id:'seat-p1'}]);
+  issued.send();return refused('Private reason',code,[{person_id:'p1',assignment_id:'seat-p1'}]);
 };
 bulkImpactDialog(ctx,{workspace,shifts},['from'],'release_unavailable',()=>assert.fail('saved'));
 const form=document.querySelector('form'),reason=form.querySelector('textarea');
@@ -456,11 +460,138 @@ buttonText(form,'Calculate impact').focus();buttonText(form,'Calculate impact').
 if(phase==='command'){buttonText(form,'Apply previewed draft change').focus();submit(form);}
 await issued.promise;await settle();
 assert.equal(reason.value,'Keep my reason');focusedError(form);
-assert.match(form.textContent,/supervisor.*latest rota on Schedule.*authorized coordinator/i);
+if(code==='NOT_FOUND')assert.ok(form.textContent.includes(words('the rota',phase==='preview')),form.textContent);
+else assert.match(form.textContent,/supervisor.*latest rota on Schedule.*authorized coordinator/i);
 assert.doesNotMatch(form.textContent,/Private|seat-|choose another|Retry/i);
 assert.equal(footer.length,phase==='preview'?0:1);
 assert.ok(buttonText(form,'Calculate impact').disabled);
 assert.ok(buttonText(form,'Apply previewed draft change').disabled);
+const sent=previews.length+writes.length;
+submit(form);buttonText(form,'Calculate impact').click();await settle();assert.equal(previews.length+writes.length,sent);
+""")
+
+
+# How a bulk Close or Unassign names its sessions: by command kind, by the collection's own action, or by collection alone.
+BULK_SESSION_ACTIONS = r"""
+const act=action=>({workspace_id:'w1',shift_ids:['from'],action});
+const selection={collection:'sessions',include_ids:['from']};
+const bulkActions=['cancel','unassign'].flatMap(action=>[
+  {item_kind:'shift.action',items:[{payload:act(action)}]},
+  {items:[{item_kind:'grant.create'},{item_kind:'shift.action',payload:act(action)}]},
+  {items:[{target_id:'from'}],changes:[{item_kind:'shift.action',payload:{action}}]},
+  {items:[{target_id:'from'}],common:{catalogue:'sessions'},changes:[{action:'action',payload:{action}}]},
+  {selection,changes:[{item_kind:'shift.action',payload:{action}}]},
+  {selection,changes:[{action:'action',payload:{action}}]},
+]);
+"""
+
+
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_bulk_close_and_unassign_refusals_show_guidance_only_and_are_not_sent_again(client_modules, wrapped):
+    # A record can be missing outright (404), or on one row of the batch (409 with its index).
+    run(client_modules, f"const wrapped={str(wrapped).lower()};" + REFUSE + BULK_SESSION_ACTIONS + r"""
+const {previewBulk,applyBulk}=await mod('bulk_change.js');
+let last;
+globalThis.fetch=async(path,opts)=>{
+  const q=JSON.parse(opts.body);writes.push(q);
+  if(!wrapped)return refused();
+  const index=(q.payload.items?.length||1)-1;
+  return new Response(JSON.stringify({error:{code:'NOT_FOUND',message:'Private record 73',
+    details:{failed_index:index,completed:0,recoverable:true}}}),{status:409,headers:{'content-type':'application/json'}});
+};
+for(const payload of bulkActions){
+  const label=JSON.stringify(payload);
+  await assert.rejects(previewBulk(payload),e=>e.message===words('the rota',true)&&!e.details,label);
+  assert.deepEqual(footer,[],label);
+  // The toast, for a control that has no form around it.
+  await applyBulk(payload).catch(e=>last=e);dom.reportError(last);
+  const toast=body.querySelector('.toast');
+  assert.ok(toast.textContent.includes(words('the rota',false)),label+toast.textContent);
+  assert.doesNotMatch(toast.textContent,/Private|73|Retry/);toast.remove();
+  assert.deepEqual(footer.splice(0),[words('the rota',false)],label);
+  // The form: its own line, no Retry, and Save held.
+  writes.length=0;
+  dom.formInto(main,()=>assert.fail('closed'),()=>{},()=>()=>api.command('bulk.apply',payload));
+  const form=main.querySelector('form');submit(form);
+  await until(()=>form.querySelector('[role=alert]')&&!form.querySelector('[aria-busy]'));
+  assert.ok(form.textContent.includes(words('the rota',false)),label+form.textContent);
+  assert.doesNotMatch(form.textContent,/Private|73|Retry/);assert.ok(!buttonText(form,'Retry'));
+  assert.ok(buttonText(form,'Save').disabled);submit(form);await settle();assert.equal(writes.length,1,label);
+  assert.deepEqual(footer.splice(0),[words('the rota',false)]);form.remove();
+}
+// Another collection's selection keeps its own refusal, and so does accepting an issue.
+for(const payload of [{selection:{collection:'grants'},changes:[{action:'revoke'}]},
+  {selection:{collection:'issues'},changes:[{action:'resolve',payload:{action:'accept'}}]}])
+  await assert.rejects(applyBulk(payload),e=>e.message==='Private record 73'&&e.details.recoverable);
+""")
+
+
+def test_a_button_that_sends_one_exact_session_change_is_held_after_a_refusal(client_modules):
+    run(client_modules, REFUSE + r"""
+const {cancelButtons}=await mod('double_booking.js');
+globalThis.fetch=async(path,opts)=>{writes.push(JSON.parse(opts.body));return refused();};
+const clash={code:'TIME_OVERLAP',person_id:'p1',person_name:'Synthetic staff',session_name:'One',other_session_name:'Two',
+  shift_id:'from',other_shift_id:'to',date:'2026-10-05',start:at.start,end:at.end,
+  cancel_actions:[{side:'this',label:'Close',kind:'shift.action',target_id:null,expected_revision:4,
+    payload:{workspace_id:'w1',shift_ids:['from'],action:'cancel'}}]};
+const close=cancelButtons(clash,()=>assert.fail('closed'))[0];main.append(close);
+close.click();
+await until(()=>body.querySelector('.toast'));assert.ok(close.disabled);close.click();await settle();assert.equal(writes.length,1);
+const toast=body.querySelector('.toast');
+assert.ok(toast.textContent.includes(words('the rota',false)),toast.textContent);
+assert.doesNotMatch(body.textContent,/Private|73|Retry/);
+""")
+
+
+@pytest.mark.parametrize('stage', ['preview', 'command', 'reread', 'second preview', 'second save'])
+@pytest.mark.parametrize('following', [False, True])
+def test_recurring_session_forms_show_guidance_only_and_are_not_sent_again(client_modules, following, stage):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    dialogs = cut(source, r'\n(function seriesMaterialise\(.*?\nfunction seriesFollowing\(.*?\n\})\n')
+    run(client_modules, f"const following={str(following).lower()},stage='{stage}';" + REFUSE + r"""
+const {draftImpact}=await mod('draft_impact.js');
+const {area,field,formDialog,select,check,multiPick,plural,el,attachHelp,helpButton,notify}=dom;
+const {dateValue}=picker;
+const series=[{id:'r1',name:'Synthetic list',active:true,revision:2,starts_on:'2026-01-01',ends_on:null}];
+Object.assign(workspace,{status:'draft',starts_on:'2026-10-01',ends_on:'2026-11-01'});
+const rows=()=>series,find=()=>series[0],choices=list=>list.map(r=>({value:r.id,label:r.name}));
+const attachEmptySetup=()=>{},missingSetup=()=>null,pickerEmpty=()=>null;
+const open=ctx=>{
+""" + dialogs + r"""
+  if(following)seriesFollowing({workspace,shifts});else seriesMaterialise({workspace,shifts},'r1');
+};
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/workspaces/'))
+    return stage==='reread'?refused():json({workspace:{...workspace,revision:5}});
+  const q=JSON.parse(opts.body);assert.equal(q.kind,following?'series.reconcile':'series.expand');
+  if(path==='/api/planner/preview'){
+    previews.push(q);if(stage.endsWith('preview'))return refused();
+    return json({source_fingerprint:'fp',impact:{counts:{added:0,removed:0,changed:0},changes:[]},
+      validation:{valid:true,error_count:0,findings:[]}});
+  }
+  assert.equal(path,'/api/commands');writes.push(q);
+  return stage==='command'||writes.length===2?refused():refused('The draft changed.','STALE_REVISION');
+};
+open(()=>ctx);await settle();
+const form=document.querySelector('form'),reason=form.querySelector('textarea');
+if(reason)change(reason,'Keep this reason');
+const save=buttonText(form,following?'Update sessions':'Add sessions');
+if(stage==='preview')calculate(form);else submit(form);
+await until(()=>form.querySelector('[role=alert]')&&!form.querySelector('[aria-busy]'));
+const reading=['preview','reread','second preview'].includes(stage);
+const safe='This change couldn’t be '+(reading?'checked':'made')+'. Open '+(following?'Update':'Add')+
+  ' recurring sessions again and check the details. If this continues, ask an authorized coordinator for help.';
+assert.equal(form.querySelector('[role=alert]').textContent,safe);
+assert.doesNotMatch(body.textContent,/Private|73|Retry/);assert.ok(!buttonText(form,'Retry'));
+if(reason)assert.equal(reason.value,'Keep this reason');
+if(stage==='command')assert.deepEqual(footer,[safe]);
+for(const message of footer)assert.doesNotMatch(message,/Private|73/);
+const sent=previews.length+writes.length;
+assert.equal(sent,{preview:1,command:1,reread:1,'second preview':2,'second save':3}[stage]);
+assert.ok(save.disabled);assert.ok(buttonText(form,'Calculate draft impact').disabled);
+if(reason)change(reason,'Keep editing');
+submit(form);calculate(form);await tick(50);await tick(900);
+assert.equal(previews.length+writes.length,sent);
 """)
 
 
@@ -581,4 +712,63 @@ assert.deepEqual(writes.map(q=>q.kind),['issues.resolve','workspace.undo']);
 assert.equal(writes[1].expected_revision,5);assert.equal(writes[1].payload.undo_of,'saved-batch');
 assert.deepEqual(saved,['issues.resolve','workspace.undo']);assert.deepEqual(reloads,['workspace.undo','read failed']);
 assert.equal(api.savingNow(),false);assert.deepEqual(footer,[]);assert.doesNotMatch(body.textContent,/checked again/);
+""")
+
+
+def test_closing_proposed_sessions_is_held_until_they_are_read_again(client_modules):
+    run(client_modules, REFUSE + r"""
+const {closureProposalPanel}=await mod('closure_proposal.js');
+Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});
+let reads=0;
+globalThis.fetch=async(path,opts)=>{
+  if(path==='/api/commands'){writes.push(JSON.parse(opts.body));return refused();}
+  reads++;return json({ends_on:'2026-11-01',sessions:[{...shifts[0],shift_id:'from',service_ids:[],away:[],required_by:[],selected:true}]});
+};
+closureProposalPanel(ctx,workspace,()=>null);
+const go=()=>body.querySelectorAll('button').find(b=>/close 1 session/i.test(b.textContent));
+await until(()=>go()&&!go().disabled);
+go().click();await settle();if(!writes.length)go().click();
+await until(()=>body.querySelector('.toast'));
+assert.equal(writes.length,1);assert.equal(writes[0].payload.action,'cancel');
+const toast=body.querySelector('.toast');
+assert.ok(toast.textContent.includes(words('the rota',false)),toast.textContent);
+assert.doesNotMatch(body.textContent,/Private|73|Retry/);
+assert.ok(go().disabled);go().click();go().click();await settle();assert.equal(writes.length,1);
+// A new read is a new proposal.
+const from=body.querySelectorAll('input').find(i=>i.getAttribute('name')==='From');
+from.dispatchEvent(new Event('change',{bubbles:true}));await until(()=>reads===2&&go()&&!go().disabled);
+assert.ok(!go().disabled);
+""")
+
+
+@pytest.mark.parametrize('stage', ['rota', 'candidates', 'second save'])
+def test_a_stale_assignment_whose_records_are_then_unavailable_stops_with_guidance(client_modules, stage):
+    # The strict comparison of #3968 decides whether to save again; a refusal on the way never discloses the record.
+    run(client_modules, f"const stage='{stage}';" + REFUSE + r"""
+const {assignCandidate,ReconcileRefusal}=await mod('planner_week.js');
+const shift={id:'s1',assignment_type_id:'ty1',location_id:'loc1',service_ids:['sv1'],...at,attributes:{},
+  cancelled:false,closed:false,locked:false,participants:[]};
+const w={id:'w1',revision:4,status:'draft',validation:{findings:[]}};
+const candidate={person_id:'p1',display_name:'Synthetic staff',status:'ok',findings:[]};
+const result={workspace_revision:4,shift_id:'s1',replace_assignment_id:null,source_fingerprint:'fp-4',
+  slot:{...at,participation:'staff',overtime:false,segments:[]},candidates:[candidate]};
+const assign=async moved=>{
+  globalThis.fetch=async(path,opts)=>{
+    if(path.startsWith('/api/workspaces/w1/parts'))
+      return json({revision:5,items:[{...shift,...(moved?{location_id:'loc2'}:{})}],has_more:false,limit:100});
+    if(path.startsWith('/api/workspaces/'))return stage==='rota'&&!moved?refused():json({workspace:{...w,revision:5}});
+    if(path.startsWith('/api/planner/fill-options'))
+      return stage==='candidates'?refused():json({...result,workspace_revision:5,source_fingerprint:'fp-5'});
+    assert.equal(path,'/api/commands');writes.push(JSON.parse(opts.body));
+    return writes.length===1?refused('The draft changed.','STALE_REVISION'):refused();
+  };
+  return assignCandidate(w,shift,candidate,result).then(()=>assert.fail('saved'),e=>e);
+};
+const shown=await assign(false);
+assert.ok(shown instanceof api.UnavailableChange,shown.message);
+assert.doesNotMatch(shown.message,/Private|73/);assert.equal(shown.details,undefined);
+assert.equal(writes.length,stage==='second save'?2:1);
+for(const message of footer)assert.doesNotMatch(message,/Private|73/);
+writes.length=0;
+assert.ok(await assign(true) instanceof ReconcileRefusal);assert.equal(writes.length,1);
 """)

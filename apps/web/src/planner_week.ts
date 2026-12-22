@@ -1901,7 +1901,7 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
         if(reconcileError instanceof ReconcileRefusal)throw reconcileError;
         if(isStaleDraftError(reconcileError))
           throw new ReconcileRefusal('The rota changed again while retrying. Review the updated session and try again.');
-        throw reconcileError;
+        throw sessionRefusal(reconcileError,'shift.update',{},true);
       }
     }
   })());

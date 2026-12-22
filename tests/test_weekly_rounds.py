@@ -766,7 +766,10 @@ def test_weekly_department_scale(department_check, record_property):
 
 
 @pytest.fixture
-def strict_job(tmp_path_factory, database_template, monkeypatch):
+def strict_job(tmp_path_factory, database_template, monkeypatch, request):
+    from contextlib import nullcontext
+    from functools import partial
+    from scripts.golden_scenarios import compile_scenario
     from packages.contracts import schemas
     monkeypatch.setattr(schemas, 'SUPERVISION_WRITES', True)
     from dataclasses import replace
@@ -786,7 +789,16 @@ def strict_job(tmp_path_factory, database_template, monkeypatch):
     [line] = next(c['payload']['lines'] for c in spec['commands'] if c['key'] == 'order')
     line['numbers']['session_priority']['level'] = 'mandatory'
     line['settings'] = {'allocation_preference': {'strict_weekly_group': 1}}
-    with compiled_golden_harness(tmp_path_factory, database_template, spec) as (h, compiled):
+    if getattr(request, 'param', None) == 'pg':
+        pg = request.getfixturevalue('pg')
+        pg.settings = replace(pg.settings, generation_engine='cp_sat')
+        pg.app = create_app(pg.settings, engine=pg.app.state.engine)
+        compiled = compile_scenario(partial(pg.command, hydrate_validation=False), spec, read=pg.get,
+                                    committed=pg.committed, work=lambda: pg.process_jobs(solver_workers=1))
+        scenario = nullcontext((pg, compiled))
+    else:
+        scenario = compiled_golden_harness(tmp_path_factory, database_template, spec)
+    with scenario as (h, compiled):
         h.settings = replace(h.settings, generation_engine='legacy')
         h.app = create_app(h.settings, engine=h.app.state.engine)
         workspace = h.refresh_draft_baseline(h.detail(compiled['workspace'])['workspace'])
@@ -823,6 +835,94 @@ def detached_selection(monkeypatch):
         guard.setattr(generation_reconciliation, 'read_selection', capture)
         guard.setattr(generation_reconciliation, 'solve_selection', detached)
         yield readers
+
+
+def test_weekly_proof_requires_the_report_and_its_literal_solver_reason(supervision):
+    from packages.domain.validation import ENGINE_VERSION
+    from packages.domain.weekly_rounds import current_round_proof
+
+    launch, _, _ = weekly(supervision, 1, 1)
+    launch['fingerprint'] = 'frozen'
+    data = feasible(launch, generate(launch, 5, deterministic=True))
+    validation = {'fingerprint': 'frozen', 'engine_version': ENGINE_VERSION, 'findings': []}
+    report = evaluate(data)['weekly_rounds']
+    exemption = evaluate(launch)['weekly_rounds']
+    assert exemption['decision'] == 'not_applicable'
+    assert current_round_proof(launch, {**validation, 'weekly_rounds': exemption})
+    assert not current_round_proof(data, {**validation, 'weekly_rounds': exemption})
+
+    def accepted(value):
+        return current_round_proof(data, {**validation, 'weekly_rounds': value})
+
+    assert accepted(report)
+    assert not accepted({**report, 'decision': 'not_applicable', 'reason': 'no_matching_trainees'})
+    rule = report['rules'][0]
+    for key in rule:
+        value = str(uuid4()) if key.endswith('_id') else (rule[key] or 0) + 1
+        assert not accepted({**report, 'rules': [{**rule, key: value}, *report['rules'][1:]]})
+    for key in report:
+        assert not accepted({field: value for field, value in report.items() if field != key})
+    for reason in ('FEASIBLE', 'INFEASIBLE', 'UNKNOWN', 'no_matching_trainees'):
+        assert not accepted({**report, 'reason': reason})
+    assert not accepted({**report, 'rules': []})
+    assert not accepted({**report, 'decision': 'not_applicable'})
+
+
+@pytest.mark.parametrize('strict_job', ['sqlite', pytest.param('pg', marks=pytest.mark.postgres)], indirect=True)
+def test_strict_selection_refuses_damaged_proof_before_any_write(strict_job):
+    from sqlalchemy import func, select, update
+    from apps.api import models as m
+    from apps.api.db import transaction
+
+    h, _, workspace, job, path, payload, _, _, _ = strict_job
+    engine = h.app.state.engine
+    table = m.Job.__table__
+    with transaction(engine) as db:
+        original = db.get(m.Job, job['id']).result
+        audits = db.scalar(select(func.count()).select_from(m.AuditEvent))
+    validation = original['validation']
+    assert validation['weekly_rounds']['decision'] == 'proven'
+    before = h.detail(workspace)
+    report = validation['weekly_rounds']
+    rule, *others = report['rules']
+    wrong_link = deepcopy(report)
+    next(link for cell in wrong_link['supervisors'] for link in cell['links'])['person_id'] = str(uuid4())
+    for change in ({'weekly_rounds': {**report, 'supervisors': []}}, {'weekly_rounds': wrong_link},
+                   {'weekly_rounds': {**report, 'excluded': [{'week': report['supervisors'][0]['week'],
+                        'group': 1, 'supervisor_person_id': str(uuid4()), 'reasons': ['rank']}]}},
+                   {'weekly_rounds': {**report, 'rules': [{**rule, 'rule_id': str(uuid4())}, *others]}},
+                   {'weekly_rounds': {**report, 'rules': [{**rule, 'revision': (rule['revision'] or 0) + 1}, *others]}},
+                   {'weekly_rounds': {**report, 'decision': 'not_applicable', 'reason': 'no_matching_trainees'}},
+                   {'findings': [{}]}, {'findings': [{'severity': 'error'}]},
+                   {'findings': [{'severity': 'unknown', 'code': 'LEAD_GAP'}]}, {'weekly_rounds': [1]},
+                   {'weekly_rounds': {'decision': 'proven'}},
+                   {'weekly_rounds': {**validation['weekly_rounds'], 'reason': 'UNKNOWN'}},
+                   {'weekly_rounds': {**validation['weekly_rounds'], 'decision': 'not_applicable'}},
+                   {'weekly_rounds': {**validation['weekly_rounds'], 'rules': []}},
+                   {'weekly_rounds': {**validation['weekly_rounds'], 'supervisors': [None]}},
+                   {'weekly_rounds': {}}, {'_rounds_pending': 0}, {'scope': []}, None):
+        evidence = ({**validation, **change} if change is not None
+                    else {key: value for key, value in validation.items() if key != 'findings'})
+        damaged = {**original, 'validation': evidence}
+        with transaction(engine, write=True) as db:
+            db.execute(update(table).where(table.c.id == job['id']).values(result=damaged))
+            stored = db.execute(select(table).where(table.c.id == job['id'])).one()
+        preview = h.client('coordinator').post(path, json=payload)
+        assert preview.status_code == 409 and preview.json()['error']['code'] == 'NO_CANDIDATE'
+        continuation = h.client('coordinator').post('/api/planner/continuation-preview', json={
+            'proposal': payload, 'earlier_revision': workspace['revision'],
+            'later_workspace_id': workspace['id'], 'later_revision': workspace['revision']})
+        assert continuation.status_code == 409 and continuation.json()['error']['code'] == 'NO_CANDIDATE'
+        refused = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'], status=409)
+        assert refused['error']['code'] == 'NO_CANDIDATE'
+        assert h.detail(workspace) == before
+        with transaction(engine) as db:
+            assert db.execute(select(table).where(table.c.id == job['id'])).one() == stored
+            assert db.scalar(select(func.count()).select_from(m.AuditEvent)) == audits
+    with transaction(engine, write=True) as db:
+        db.execute(update(table).where(table.c.id == job['id']).values(result=original))
+    assert h.client('coordinator').post(path, json=payload).json()['status'] == 'ready'
+    assert h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])['job']['status'] == 'applied'
 
 
 def test_strict_apply_rejects_stale_build_then_reloads_every_named_link(strict_job, monkeypatch):
@@ -1057,13 +1157,16 @@ def test_reader_fences_current_validation_and_approval_proofs(supervision):
 
     data, _, _ = weekly(supervision, 1, 1)
     data['fingerprint'] = 'current'
-    current = evaluate(feasible(data, generate(data, 5, deterministic=True)))
+    candidate = feasible(data, generate(data, 5, deterministic=True))
+    current = evaluate(candidate)
     assert current['engine_version'] == ENGINE_VERSION
-    require_verified_rounds(data, current)
+    require_verified_rounds(candidate, current)
+    with pytest.raises(Problem, match='weekly trainee rounds'):
+        require_verified_rounds(data, current)
     for changed in [*({'engine_version': f'manual-core-{n}'} for n in range(65, 69)),
                     {'_rounds_pending': True}, {'weekly_rounds': None}, {'scope': 'partial'}, {'fingerprint': 'other'}]:
         with pytest.raises(Problem, match='weekly trainee rounds'):
-            require_verified_rounds(data, {**current, **changed})
+            require_verified_rounds(candidate, {**current, **changed})
     job = SimpleNamespace(input_fingerprint='current')
     proof = {'bindings': [{'policy_id': 'rule', 'source_hash': 'source', 'checked_hash': 'checked'}]}
     for compiler in ('cp-sat-55', 'cp-sat-56', 'cp-sat-59', COMPILER_VERSION):

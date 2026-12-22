@@ -149,7 +149,7 @@ def _redacted_event_key(event):
     return f"{_label(event.kind)}:{digest}"
 
 
-def _outbox_diagnostic(event):
+def outbox_diagnostic(event):
     """Metadata-only outbox observation; never exposes payload or raw event_key."""
     row = record(event, exclude=("payload", "event_key"))
     row["event_key"] = _redacted_event_key(event)
@@ -318,7 +318,7 @@ def observe(db, actor, backend, environment, offset=0, state=None, kind=None, q=
                                   long_solve_limit=settings.worker_long_solve_slots, cpu_cap=settings.worker_cpu_cap)
     latest_worker = latest_worker_heartbeat(db, now)
     failed_jobs = _failed_job_diagnostics(db, dept, limit, job_status)
-    return {"outbox": [_outbox_diagnostic(event) for event in events],
+    return {"outbox": [outbox_diagnostic(event) for event in events],
             "failed_jobs": failed_jobs,
             "build": _build_info(),
             "offset": offset, "limit": limit, "total": total, "state": state,

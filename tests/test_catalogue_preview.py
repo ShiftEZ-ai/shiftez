@@ -684,3 +684,43 @@ def test_retiring_an_approved_fact_is_previewed_without_changing_the_live_fact(h
     assert result['cover_preview'] and not result['committed'] and state(h) == before
     assert result['published_impact'] == result['draft_impact'] == {'count': 0, 'sessions': []}
     assert lifecycle_preview_apply(h, cmd, result, 'approver')['fact']['status'] == 'retired'
+
+
+@pytest.mark.parametrize('kind', ['contact', 'cover'])
+def test_prepare_preview_trial_restores_session_info_and_revisions(h, kind):
+    from apps.api.auth import Actor, effective_roles
+    from apps.api.db import bind_organisation
+    from apps.api.services import bulk, catalogue_preview
+    from packages.contracts import schemas as s
+    from .test_contact_preview_perf import change as person_change, person
+
+    if kind == 'contact':
+        raw = person_change(person(h), title='Synthetic trial contact title')
+        role = 'admin'
+    else:
+        ident, revision, _ = rank_cover_fixture(h)
+        raw = lifecycle_preview_command('membership.end', {'id': ident, 'revision': revision}, ends_on='2026-10-05')
+        role = 'coordinator'
+
+    command = s.Command.model_validate(raw)
+    actor = Actor(h.seed['identities'][role], h.seed['department_id'], h.seed['organisation_id'],
+                  'Synthetic reviewer', effective_roles({role}), None, 'session')
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, actor.organisation_id)
+        org = db.get(m.Organisation, actor.organisation_id)
+        original_revisions = (org.input_revision, org.availability_revision)
+        before = catalogue_preview.capture_before(db, actor, command, skip_contact_snapshots=(kind == 'contact'))
+        bulk_state = {'operations': 1, 'history': [('availability.update', org, 'Synthetic preview', {'revision': 1})]}
+        db.info['bulk'] = bulk_state
+        db.info['event_recipient_contexts'] = {'existing': {'name': 'Synthetic recipient'}}
+        assert '_snapshot_input_revisions' not in db.info
+        before_info = bulk._copy_preview_metadata(db.info)
+        prepared = catalogue_preview.prepare_preview(db, actor, command, before, h.settings)
+        assert prepared is not None
+        assert '_snapshot_input_revisions' not in db.info
+        assert db.info['bulk'] is bulk_state
+        # Session-level SQLAlchemy listener markers (*_events) intentionally survive rollback.
+        strip_events = lambda info: {k: v for k, v in info.items() if not (isinstance(k, str) and k.endswith('_events'))}
+        assert strip_events(db.info) == strip_events(before_info)
+        assert (org.input_revision, org.availability_revision) == original_revisions
+

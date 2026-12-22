@@ -265,6 +265,8 @@ def test_prepared_state_compression_roundtrip_and_legacy_raw_support(monkeypatch
     assert solver_resume.decompress_state(encoded) == state
     assert solver_resume.decompress_state(state) is state
     assert solver_resume.decompress_state(None) is None
+    with pytest.raises(ValueError, match='envelope'):
+        solver_resume.decompress_state(['damaged'])
     checkpoint = {'hint': [1], 'has_solution': True, 'provisional': True}
     assert solver_resume.decompress_state({**encoded, 'checkpoint': checkpoint}) == {**state, **checkpoint}
     raw = {**state, 'checkpoint': checkpoint}
@@ -272,6 +274,9 @@ def test_prepared_state_compression_roundtrip_and_legacy_raw_support(monkeypatch
     assert solver_resume.decompress_state(raw) == {**state, **checkpoint}
     assert raw == before
     assert solver_resume.decompress_state({**encoded, 'checkpoint': {'key': 'changed-input'}}) == state
+    for envelope in (state, encoded):
+        with pytest.raises(ValueError, match='checkpoint'):
+            solver_resume.decompress_state({**envelope, 'checkpoint': ['damaged']})
     assert 'checkpoint' not in state and 'checkpoint' not in encoded
     with pytest.raises(ValueError, match='does not match'):
         solver_resume.decompress_state({**encoded, 'key': 'different-input'})

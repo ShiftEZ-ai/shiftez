@@ -2000,55 +2000,6 @@ def test_leave_workbook_rows_and_day_grid_share_review_and_undo(browser, live_se
         context.close()
 
 
-@pytest.mark.parametrize('source', ['file', 'pasted'])
-def test_leave_over_a_skipped_midnight_is_whole_days_and_a_typed_time_stops_only_its_row(browser, live_server, h, source):
-    """In Cairo 30 April 2027 starts at 01:00 (clocks go forward at midnight): leave that starts, spans or ends there is
-    read as whole days. A day with a time is refused on its own row, which names it."""
-    from apps.api import models as m
-    from apps.api.db import transaction
-    staff_numbers(h)
-    people = h.seed['people']
-    kind = h.get('admin', '/api/catalogues')['leave_types'][0]
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Africa/Cairo'
-    existing = h.command('coordinator', 'availability.record', {'person_id': people[2], 'kind': 'recorded_leave',
-        'leave_type_id': kind['id'], 'start': '2027-03-03T00:00:00+02:00', 'end': '2027-03-04T00:00:00+02:00',
-        'private_reason': 'Synthetic setup'})['record']
-    rows = [('10423', '30/04/2027', '30/04/2027'), ('10431', '29/04/2027', '01/05/2027'), ('10977', '28/04/2027', '29/04/2027'),
-            ('10423', '30/04/2027 00:30', '02/05/2027')]
-    context, page = sign_in(browser, live_server, 'coordinator', route=ROUTE)
-    try:
-        main, _ = open_sheet(page, 'Leave & availability')
-        main.get_by_role('button', name='Paste from Excel').click()
-        dialog = page.get_by_role('dialog', name='Paste from Excel')
-        picker_choose(page, dialog, 'Mode', 'Add rows')
-        if source == 'file':
-            text = '\n'.join(['Staff number,Leave type,From,Until', *(f'{n},{kind["name"]},{a},{b}' for n, a, b in rows)])
-            dialog.get_by_label('Choose a file').and_(page.locator('input[type="file"]')).set_input_files(
-                {'name': 'Leave.csv', 'mimeType': 'text/csv', 'buffer': text.encode()})
-        else:
-            dialog.get_by_label('Pasted').fill('\n'.join(['Staff number\tFrom\tUntil', *('\t'.join(row) for row in rows)]))
-            picker_choose(page, dialog, 'Type for every row', 'Recorded leave')
-            dialog.get_by_label('Private note for every row', exact=True).fill('Synthetic note')
-        lines = dialog.locator('.sheet-paste-lines')
-        refused = lines.get_by_role('row').filter(has_text='Not read')
-        expect(refused).to_have_count(1)
-        expect(refused).to_contain_text('From: “30/04/2027 00:30” has a time: enter only the day')
-        dialog.get_by_role('button', name='Review 3 new rows', exact=True).click()
-        panel = page.locator('.dock-panel.bulk-panel')
-        panel.get_by_role('button', name=re.compile(r'^Apply ready rows \(3\)')).click()
-        expect(page.locator('#toast-tray .toast').filter(has_text='Rows added: 3')).to_be_visible()
-        saved = {r['person_id']: (r['start'][:16], r['end'][:16]) for r in active_leave(h, people) if r['id'] != existing['id']}
-        assert saved == {people[0]: ('2027-04-29T22:00', '2027-04-30T21:00'),  # from 01:00 to the end of the day
-                         people[1]: ('2027-04-28T22:00', '2027-05-01T21:00'),
-                         people[2]: ('2027-04-27T22:00', '2027-04-29T22:00')}  # ends where 30 April starts
-        panel.get_by_role('button', name='Undo the whole change').click()
-        expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
-        assert [r['id'] for r in active_leave(h, people)] == [existing['id']]
-    finally:
-        context.close()
-
-
 def test_an_empty_calendar_type_offers_paste_that_only_adds_rows(browser, live_server, h):
     """Issue 323: a type with nothing to change yet (no academic calendar entries) still offers Paste from Excel, in
     Add rows only; the pasted entry is reviewed as New and saved with its last day included."""
@@ -2159,22 +2110,42 @@ def test_a_leave_file_too_large_is_refused_and_a_long_one_shows_its_rows_in_part
         context.close()
 
 
-def test_leave_on_a_day_whose_midnight_a_clock_change_skips_is_refused_until_the_day_changes(browser, live_server, h):
-    """Leave runs from the start of its day; in Cairo 30 April 2027 has no 00:00 (clocks go forward at midnight)."""
+@pytest.mark.parametrize('source', ['file', 'pasted'])
+def test_leave_over_a_skipped_midnight_is_whole_days_and_a_typed_time_stops_only_its_row(browser, live_server, h, source):
+    """In Cairo 30 April 2027 starts at 01:00 (clocks go forward at midnight): leave that starts, spans or ends there is
+    read as whole days. A day with a time is refused on its own row, which names it."""
     from apps.api import models as m
     from apps.api.db import transaction
     staff_numbers(h)
+    people = h.seed['people']
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Africa/Cairo'
+    rows = [('10423', '30/04/2027', '30/04/2027'), ('10431', '29/04/2027', '01/05/2027'), ('10977', '28/04/2027', '29/04/2027'),
+            ('10423', '30/04/2027 00:30', '02/05/2027')]
     context, page, dialog, kind, choose = open_leave_file(browser, live_server, h)
+    existing, = active_leave(h, people)
     try:
-        choose([f'10423,{kind},30/04/2027,01/05/2027'])
-        expect(dialog.get_by_role('status').filter(has_text='local wall time')).to_be_visible()
-        expect(dialog.get_by_role('button', name='Review 0 new rows', exact=True)).to_be_disabled()
-        assert not active_leave(h, h.seed['people'][:2])
-        choose([f'10423,{kind},01/05/2027,01/05/2027'])
-        expect(dialog.get_by_role('button', name='Review 1 new row', exact=True)).to_be_enabled()
-        expect(dialog.get_by_text('local wall time')).to_have_count(0)
+        if source == 'file':
+            choose([f'{number},{kind},{start},{until}' for number, start, until in rows])
+        else:
+            dialog.get_by_label('Pasted').fill('\n'.join(['Staff number\tFrom\tUntil', *('\t'.join(row) for row in rows)]))
+            picker_choose(page, dialog, 'Type for every row', 'Recorded leave')
+            dialog.get_by_label('Private note for every row', exact=True).fill('Synthetic note')
+        lines = dialog.locator('.sheet-paste-lines')
+        refused = lines.get_by_role('row').filter(has_text='Not read')
+        expect(refused).to_have_count(1)
+        expect(refused).to_contain_text('From: “30/04/2027 00:30” has a time: enter only the day')
+        dialog.get_by_role('button', name='Review 3 new rows', exact=True).click()
+        panel = page.locator('.dock-panel.bulk-panel')
+        panel.get_by_role('button', name=re.compile(r'^Apply ready rows \(3\)')).click()
+        expect(page.locator('#toast-tray .toast').filter(has_text='Rows added: 3')).to_be_visible()
+        saved = {r['person_id']: (r['start'][:16], r['end'][:16]) for r in active_leave(h, people) if r['id'] != existing['id']}
+        assert saved == {people[0]: ('2027-04-29T22:00', '2027-04-30T21:00'),  # from 01:00 to the end of the day
+                         people[1]: ('2027-04-28T22:00', '2027-05-01T21:00'),
+                         people[2]: ('2027-04-27T22:00', '2027-04-29T22:00')}  # ends where 30 April starts
+        panel.get_by_role('button', name='Undo the whole change').click()
+        expect(page.locator('#toast-tray')).to_contain_text(re.compile('Undone|undone'))
+        assert [r['id'] for r in active_leave(h, people)] == [existing['id']]
     finally:
         context.close()
 

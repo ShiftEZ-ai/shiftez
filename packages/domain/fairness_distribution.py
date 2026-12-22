@@ -5,7 +5,7 @@ from datetime import timedelta
 from fractions import Fraction
 
 from .conditions import scope_matches_throughout
-from .recurrence import inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .time import aware
 
 
@@ -104,17 +104,18 @@ def counted_groups(data, policy, entries=None, *, include_history=True):
     people = _people(data, policy)
     who, partners = set(people['who']), set(people['partners'])
     groups = defaultdict(lambda: {'total': [], 'selected': []})
+    closure_policies = active_absence_closure_policies(data)
     if entries is None:
         focus = set(data['focus_ids'])
         entries = ((s, p, 1, {q['person_id']: 1 for q in s['participants'] if q.get('person_id') != p.get('person_id')}
                     if rule.get('pairing', 'present') == 'present' else {})
-                   for s in data['shifts'] if s['id'] in focus and not inactive(s)
+                   for s in data['shifts'] if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)
                    for p in s['participants'])
     for shift, participant, attendance, pairs in entries:
         check()
         pid = participant.get('person_id')
         a, b = aware(participant['start']), aware(participant['end'])
-        if pid not in who or inactive(shift) or not applies(data, policy, pid, shift, a, b):
+        if pid not in who or not counts_in_workload_targets(data, shift, policies=closure_policies) or not applies(data, policy, pid, shift, a, b):
             continue
         bucket = '' if rule['distribution'] == 'share' else bucket_of(data, rule, local_day(a, data['organisation']['timezone']))
         if rule['distribution'] == 'pair_limit':
@@ -192,9 +193,11 @@ def distribution_plan(data, policy, entries=None):
             terms = actual
             offset = -Fraction(str(rule.get('person_amounts', {}).get(pid, rule.get('amount') or 0)))
             denominator = [(max(Fraction(1), -offset), 1)]
+        positive = (rule['distribution'] == 'pair_limit'
+                    or (rule['distribution'] == 'share' and rule.get('share_bound', 'target') == 'maximum'))
         plans.append({'person_id': pid, 'bucket': bucket, 'partner_id': partner, 'terms': terms,
                       'actual': actual, 'expected': expected, 'offset': offset,
-                      'positive': rule['distribution'] == 'pair_limit', 'denominator': denominator})
+                      'positive': positive, 'denominator': denominator})
     return plans
 
 
@@ -229,13 +232,16 @@ def distribution_report(data, policy):
         check()
         prior[plan['person_id']] += float(value(plan['actual']))
     line = policy.get('template_line') or {}
+    share_cap = rule['distribution'] == 'share' and rule.get('share_bound', 'target') == 'maximum'
     rows = [{'person_id': pid, 'prior': prior[pid], 'planned': actual[pid] - prior[pid], 'actual': actual[pid], 'expected': expected[pid],
-             'low': expected[pid], 'high': expected[pid], 'cost': min(1.0, costs[pid]),
+             'low': 0.0 if share_cap else expected[pid], 'high': expected[pid], 'cost': min(1.0, costs[pid]),
              'status': ('within' if not costs[pid] else 'below' if actual[pid] < expected[pid] else 'above'),
              'buckets': buckets[pid]}
             for pid in sorted(costs)]
     return {'policy_id': policy['id'], 'goal_id': goal_identity(policy), 'name': policy['name'],
             'metric': rule['metric'], 'aim': rule['aim'], 'distribution': rule['distribution'],
+            **({'share_bound': 'maximum'} if share_cap else {}),
+            **({'severity': 'mandatory'} if policy['definition'].get('severity') == 'mandatory' else {}),
             'distribution_period': rule.get('distribution_period', 'week'), 'weight': rule.get('weight', 1),
             'strength': policy['definition'].get('strength', 'medium'), 'unit': UNITS[rule['metric']],
             'period': rule.get('period', 'rota'), 'people': rows, 'pairs': [],
@@ -262,9 +268,10 @@ def marginal_cost(data, policy, shift, participant, history):
         key, revision = ('participations',), data.get('_distribution_revision', 0)
         if key not in cache or cache[key][0] != revision:
             by_person = defaultdict(list)
+            closure_policies = active_absence_closure_policies(data)
             for duty in data['shifts']:
                 check()
-                if duty['id'] in focus and not inactive(duty):
+                if duty['id'] in focus and counts_in_workload_targets(data, duty, policies=closure_policies):
                     for person in duty['participants']:
                         by_person[person['person_id']].append((duty, person))
             cache[key] = revision, by_person
@@ -340,9 +347,10 @@ def people_marginal_cost(data, policy, shift, participant):
         people = _people(data, policy)
         values, pairs = planned(data, policy, people['who'], people['partners'])
         by_person, focus = defaultdict(list), set(data['focus_ids'])
+        closure_policies = active_absence_closure_policies(data)
         for duty in data['shifts']:
             check()
-            if duty['id'] in focus and not inactive(duty):
+            if duty['id'] in focus and counts_in_workload_targets(data, duty, policies=closure_policies):
                 for person in duty['participants']:
                     by_person[person['person_id']].append(duty)
         before = (goal_report(data, policy, (values, pairs)) if pair_goal

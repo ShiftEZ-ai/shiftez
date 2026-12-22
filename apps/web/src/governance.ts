@@ -3,7 +3,7 @@ import {couldntLoad} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
 import {failedNote} from './dom.js';  // a failed check: refused (403) or an error with Retry (maintenance)
 import {closePicker} from './picker.js';
-import {working} from './loading.js';
+import {observeSize,working} from './loading.js';
 import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
 import {get,command,instant,sessionChanged} from './api.js';
 import {TERMS} from './terms.js';
@@ -396,8 +396,35 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
     },noun);
 }
 
-// Same-day duties show the date once: "QA day shift · 1 Dec 2026 08:00–16:00 · Treatment area".
-function assignmentLabel(ctx:Context,a:Row){const z=zone(ctx);return `${a.type} · ${formatDutySpan(a.start,a.end,z)} · ${a.location}${a.segments?.length?' · presence '+a.segments.map((part:Row)=>formatDutySpan(part.start,part.end,z)).join('; ')+' (gaps remain reserved)':''}`;}
+// Date and time lead so a single-line select on a phone always shows when the duty is, even with a long clinic name.
+// Same-day duties show the date once: "1 Dec 2026 08:00–16:00 · QA day shift · Treatment area".
+function assignmentLabel(ctx:Context,a:Row){const z=zone(ctx);return `${formatDutySpan(a.start,a.end,z)} · ${a.type} · ${a.location}${a.segments?.length?' · presence '+a.segments.map((part:Row)=>formatDutySpan(part.start,part.end,z)).join('; ')+' (gaps remain reserved)':''}`;}
+let dutyRuler:CanvasRenderingContext2D|null=null;
+/** When a swap duty's date and time cannot fit on one line (320 px, overnight span, enlarged text), show the full
+ *  chosen duty on a hint line under the field. Kept to the two swap duty fields. */
+function watchDutyFullHint(ctx:Context,duty:{wrap:HTMLElement;input:HTMLSelectElement},list:Row[]){
+  const line=el('small',{class:'hint',hidden:true});
+  duty.wrap.append(line);
+  const z=zone(ctx);
+  const sync=()=>{
+    const picked=list.find(a=>a.assignment_id===duty.input.value);
+    if(!picked||!duty.input.clientWidth||typeof getComputedStyle!=='function'){line.textContent='';line.hidden=true;return;}
+    const span=formatDutySpan(picked.start,picked.end,z);
+    dutyRuler??=document.createElement('canvas').getContext?.('2d')??null;
+    if(!dutyRuler){line.textContent='';line.hidden=true;return;}
+    const cs=getComputedStyle(duty.input);
+    dutyRuler.font=`${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const need=dutyRuler.measureText(span).width+parseFloat(cs.paddingLeft)+parseFloat(cs.paddingRight)+(cs.appearance==='none'?0:24);
+    const clips=need>duty.input.clientWidth;
+    const opt=duty.input.selectedOptions?.[0]??duty.input.options?.[duty.input.selectedIndex]??null;
+    line.textContent=clips?(opt?.textContent||assignmentLabel(ctx,picked)):'';
+    line.hidden=!clips;
+  };
+  duty.input.addEventListener('change',sync);duty.input.addEventListener('input',sync);
+  observeSize(duty.input,sync);
+  if(typeof requestAnimationFrame==='function')requestAnimationFrame(sync);
+  else queueMicrotask(sync);
+}
 function assignmentCard(ctx:Context,title:string,a:Row|null,turnaround?:DutyTurnaround|null,turnaroundSlot?:HTMLElement){
   return el('div',{class:'nested-card'},el('h3',{},title),a?el('div',{},el('strong',{},a.person),el('p',{},assignmentLabel(ctx,a)),
     a.overtime?el('p',{},'Overtime'):null,turnaroundSlot||turnaroundNode(turnaround,'swap-turnaround',{includeIsolated:true})):el('p',{},'No duty has been offered in return yet.'));
@@ -430,6 +457,7 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   const kind=select('Kind of offer',kinds,kinds[0].value);
   const duty=select('Your duty to swap',options.assignments.map(a=>({value:a.assignment_id,label:assignmentLabel(ctx,a)})),
     options.assignments.some(a=>a.assignment_id===chosen)?chosen:'');
+  watchDutyFullHint(ctx,duty,options.assignments);
   // Eligible colleagues populate only after the chosen duty is checked, and always open in the shared searchable picker.
   const recipient=select('Swap with',[]);
   recipient.input.dataset.picker='';
@@ -512,6 +540,7 @@ function counterofferForm(ctx:Context,row:Row,options:Row[]){
     // F11 (maintenance): a return duty that cannot work says why, in plain words, and cannot be chosen.
     const duty=select('Your duty in return',available.map(a=>({value:a.assignment_id,label:a.eligible===false&&a.message?`${assignmentLabel(ctx,a)} — ${a.message}`:assignmentLabel(ctx,a),...(a.eligible===false?{disabled:true}:{})})));
     if(available.some(a=>a.eligible!==false))duty.input.value=available.find(a=>a.eligible!==false)!.assignment_id;
+    watchDutyFullHint(ctx,duty,available);
     const turnaroundSlot=el('div',{class:'swap-turnaround-slot'});
     const syncTurnaround=()=>{
       const picked=available.find(a=>a.assignment_id===duty.input.value);

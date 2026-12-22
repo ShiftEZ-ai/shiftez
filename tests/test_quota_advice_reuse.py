@@ -1586,14 +1586,26 @@ def assert_placement_parity(result, cold):
 
 def check_protected_progress(data, result, progress, prepared_issues):
     [fact] = data['scheduling_facts']
-    sid, pid = data['shifts'][0]['id'], fact['person_id']
+    shift = data['shifts'][0]
+    sid, pid = shift['id'], fact['person_id']
     rebalance = data.get('generation_options', {}).get('mode') == 'rebalance'
     restored = result['preparation_reused']
-    restriction = {'classification': 'protected', 'failure_class': 'configuration', 'remediation_type': 'schedule',
-                   'rule_version': fact['revision'], 'code': 'RESTRICTION', 'count': 1,
-                   'samples': [{'shift_id': sid, 'person_id': pid, 'rule_id': fact['id']}]}
-    gap = {'classification': 'protected', 'failure_class': 'configuration', 'remediation_type': 'schedule',
-           'rule_version': None, 'code': 'COVERAGE_GAP', 'count': 1, 'samples': [{'shift_id': sid}]}
+    parent = prepared_issues[0] if prepared_issues else {}
+    restriction_sample = {'shift_id': sid, 'person_id': pid, 'rule_id': fact['id'],
+                          'start': parent.get('start', shift['start']), 'end': parent.get('end', shift['end'])}
+    if parent.get('message'):
+        restriction_sample['message'] = parent['message'] if restored else parent['message'].rsplit(': ', 1)[-1]
+    child = (parent.get('detail') or {}).get('derived_findings', [{}])[0] if parent else {}
+    gap_sample = {'shift_id': sid, 'start': child.get('start', parent.get('start', shift['start'])),
+                  'end': child.get('end', parent.get('end', shift['end']))}
+    if child.get('message'):
+        gap_sample['message'] = child['message']
+    restriction = {'classification': 'protected', 'severity': 'warning', 'failure_class': 'configuration',
+                   'remediation_type': 'schedule', 'rule_version': fact['revision'], 'code': 'RESTRICTION', 'count': 1,
+                   'samples': [restriction_sample]}
+    gap = {'classification': 'protected', 'severity': 'warning', 'failure_class': 'configuration',
+           'remediation_type': 'schedule', 'rule_version': None, 'code': 'COVERAGE_GAP', 'count': 1,
+           'samples': [gap_sample]}
     # Restore publishes the parent issue. Its derived gap is in the preparation until validation
     # replaces the original findings with those for the new assignments.
     checking = [] if restored else [('checking', None)]

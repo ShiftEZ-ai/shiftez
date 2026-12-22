@@ -285,7 +285,7 @@ The recommended floors leave margin for allocator overhead, longer search budget
 
 | Profile | Load | Duration after seeding and sign-in |
 |---|---|---|
-| `smoke` | a small, fast version of the three parts below | about a minute, plus the end of the auto-schedule runs |
+| `smoke` | a small, fast version of the three parts below, run for pull requests. It judges only the data and reports a 503 | about a minute, plus the end of the auto-schedule runs |
 | `ramp` | the normal day, then the breaking point, then saturation | 10, 8 and 8 minutes |
 | `soak` | the normal day; reports growth in memory, connections and queues | 45 minutes |
 

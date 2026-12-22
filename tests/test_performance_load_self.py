@@ -252,6 +252,11 @@ def test_the_normal_day_fails_when_the_server_is_too_busy():
     run = finished_run()
     run.fail("save duty: shift.create: HTTP 503 COMMAND_WRITE_TIMEOUT", capacity=True)
     assert not report_of(run)["passed"]
+    assert {name: profile.judge_busy for name, profile in load.PROFILES.items()} == {"smoke": False, "ramp": True, "soak": True}
+    smoke = load.Run(run.instance, run.day, judge_busy=False)  # Pull requests: only the data is judged.
+    smoke.fail("save duty: shift.create: HTTP 503 COMMAND_WRITE_TIMEOUT", capacity=True)
+    smoke.fail("rota: 1 acknowledged duties are missing")
+    assert list(smoke.failures) == ["rota: 1 acknowledged duties are missing"] and len(smoke.limits) == 1
 
 
 @pytest.mark.parametrize("status,body,normal,searching", [

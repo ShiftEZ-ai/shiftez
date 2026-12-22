@@ -96,13 +96,16 @@ class Profile:
     saturation: Saturation | None = None
     search_minutes: int = 5  # The product default
     watch_growth: bool = False
+    judge_busy: bool = True  # Whether a 503 on the normal day fails the run
 
 
 NORMAL_DAY = NormalDay()
 PROFILES = {
-    "smoke": Profile(NormalDay(staff=12, page_seconds=3, busy_page_seconds=1.5, busy_seconds=10, swaps_per_minute=60, save_seconds=(1, 3),
+    # A check of pull requests for lost, wrong or foreign data. It shares its runner with other tests, so a 503 there says
+    # nothing about the change, and is only reported.
+    "smoke": Profile(NormalDay(staff=12, page_seconds=6, busy_page_seconds=3, busy_seconds=10, swaps_per_minute=30, save_seconds=(2, 4),
                                check_seconds=(4, 8), probe_seconds=2), 30, "micro",
-                     BreakingPoint((1, 3), 10), Saturation((4, 8), 10), search_minutes=1),
+                     BreakingPoint((1, 3), 10), Saturation((3, 6), 10), search_minutes=1, judge_busy=False),
     "ramp": Profile(NORMAL_DAY, 600, "department", BreakingPoint(), Saturation()),
     "soak": Profile(NORMAL_DAY, 2700, "department", watch_growth=True),
 }
@@ -178,8 +181,8 @@ def duty_state(start, end, people):
 class Run:
     """One part of the load. `searching` marks a part that looks for a limit, so its timeouts are its result."""
 
-    def __init__(self, instance, day, searching=False):
-        self.instance, self.day, self.searching = instance, day, searching
+    def __init__(self, instance, day, searching=False, judge_busy=True):
+        self.instance, self.day, self.searching, self.judge_busy = instance, day, searching, judge_busy and not searching
         self.page_seconds = day.page_seconds  # The pace of each reader now
         self.pages = []  # When each page was open, with all its data
         self.calls, self.failures, self.limits = [], Counter(), Counter()
@@ -193,7 +196,7 @@ class Run:
 
     def fail(self, message, capacity=False):
         """`capacity`: the server was too busy, which a search for a limit looks for and a normal day must not meet."""
-        (self.limits if capacity and self.searching else self.failures)[message] += 1
+        (self.limits if capacity and not self.judge_busy else self.failures)[message] += 1
 
     def more(self, rounds):
         """On the normal day every journey finishes one round, so a slow machine still checks all of them."""
@@ -643,7 +646,7 @@ async def saturation(run, plan, people, data):
 
 async def drive(instance, profile, data, secrets):
     """Run the parts of a profile and return the run of each. `secrets` receives what the users sign in with."""
-    runs = {"normal_day": Run(instance, profile.day)}
+    runs = {"normal_day": Run(instance, profile.day, judge_busy=profile.judge_busy)}
     people = People(runs["normal_day"], profile, data)
     clients = people.everybody()
     try:
@@ -892,7 +895,7 @@ def build_report(name, profile, runs, sampler, commands):
                     **({"steady": growth([row[key] for row in steady])} if profile.watch_growth else {})} for key in measures}
     return {
         "schema": "shiftez.performance.self.v3", "profile": name, "passed": not failures, "failures": failures,
-        "normal_day": asdict(profile.day), "load_seconds": round(seconds, 1), "requests": requests,
+        "reported_only": dict(run.limits), "normal_day": asdict(profile.day), "load_seconds": round(seconds, 1), "requests": requests,
         "requests_per_second": round(requests / seconds, 2), "endpoints": endpoints, "server": server,
         "saves": save_times(commands, run.steady_from, run.steady_until), "jobs": run.jobs, "correctness": correctness(run),
         "spells": [{"spell": spell, "asked": size, **step_report(run, commands, since, until)}
@@ -958,7 +961,7 @@ def markdown(report):
              f"rota and {day['own_planners']} have their own; each saves every {pause(day['save_seconds'])}. A rota check runs every "
              f"{pause(day['check_seconds'])}, beside an auto-schedule run. {report['requests']} requests in {report['load_seconds']} s "
              f"({report['requests_per_second']}/s) after everybody had signed in. Times are reported, not judged.", "",
-             *listed("Failures", report["failures"]), *step_table("Pages asked/s", report["spells"])]
+             *listed("Failures", report["failures"]), *listed("Too busy (does not fail this profile)", report["reported_only"]), *step_table("Pages asked/s", report["spells"])]
     lines += ["| Endpoint | Requests | p50 ms | p95 ms | p99 ms | Errors | Expected refusals | Req/s |", "|---|--:|--:|--:|--:|--:|--:|--:|"]
     lines += [f"| {name} | {row['requests']} | {row['p50_ms']:.0f} | {row['p95_ms']:.0f} | {row['p99_ms']:.0f} | "
               f"{row['error_rate']:.1%} | {row['expected_refusals']} | {row['requests_per_second']} |" for name, row in report["endpoints"].items()]

@@ -160,6 +160,8 @@ class User:
         # Plain loopback HTTP needs no certificates, and proxies must not see it.
         self.client = httpx.AsyncClient(base_url=run.instance.origin, headers={"Origin": run.instance.origin}, timeout=60,
                                         trust_env=False, verify=False, follow_redirects=False,
+                                        # The server closes a connection after 5 idle seconds; never reuse one that late.
+                                        limits=httpx.Limits(keepalive_expiry=2),
                                         event_hooks={"request": [run.instance.check_request]})
 
     async def call(self, name, method, path, allowed=(), **options):

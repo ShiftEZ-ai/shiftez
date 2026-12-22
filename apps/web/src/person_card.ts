@@ -31,6 +31,7 @@ const ACTIONS:Record<NonNullable<typeof CONTACT_KIND_ACTIONS[keyof typeof CONTAC
 const actionOf=(c:VisibleContact)=>{const a=CONTACT_KIND_ACTIONS[c.kind as keyof typeof CONTACT_KIND_ACTIONS],x=a?ACTIONS[a]:null;
   return x&&c.dial_target?.startsWith(x.scheme)?x:null;};
 const num=(n:number)=>String(Math.round(n*10)/10);
+const unitNum=(n:number)=>String(Math.round(n*100)/100);
 
 export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
   const box=el('div',{class:'pc'}),generation=sessionKey();let serial=0;
@@ -92,7 +93,11 @@ function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):{toggle:HTMLEle
     `${formatDate(duty.start,zone)} · ${formatTime(duty.start,zone)} ${duty.duty_type}`)))]);
   const period=card.workload?.periods.find(x=>x.key==='this_rota')||card.workload?.periods.find(x=>x.key==='this_month');
   if(period){const cap=period.limits.filter(l=>l.kind==='max_hours').sort((a,b)=>b.actual-b.maximum-(a.actual-a.maximum))[0];
-    facts.push(['Hours',cap?`${num(period.totals.hours)} of ${num(cap.maximum)}`:`${num(period.totals.hours)} h`]);}
+    facts.push(['Hours',cap?`${num(period.totals.hours)} of ${num(cap.maximum)}`:`${num(period.totals.hours)} h`]);
+    if(typeof period.totals.session_units==='number'){
+      const unitQuota=(period.quotas||[]).find(q=>q.metric==='session_units'&&!((q.assignment_type_ids as unknown[]|undefined)?.length));
+      facts.push(['Session units',unitQuota?.amount!=null?`${unitNum(period.totals.session_units)} of ${unitNum(Number(unitQuota.amount))}`:unitNum(period.totals.session_units)]);
+    }}
   const standing=(card.fairness?.goals||[]).flatMap(g=>g.people.filter(r=>r.person_id===p.id)).sort((a,b)=>b.cost-a.cost)[0];
   if(standing)facts.push(['Fairness',standing.status==='within'?'Within range':standing.status==='above'?'Above range':'Below range']);
   if(card.can_work){

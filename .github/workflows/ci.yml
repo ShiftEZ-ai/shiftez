@@ -5,8 +5,14 @@ on:
   push:
     branches: [main, 'release/*'] # Hotfix branches get the same full verification as main
   schedule:
-    - cron: '0 3 * * *'
+    - cron: '23 3 * * *' # Off the full hour, when GitHub delays or drops the most scheduled runs
   workflow_dispatch:
+    inputs:
+      quality:
+        description: 'Also run the speed and scale tests: the daily set, or all of them (weekly)'
+        type: choice
+        options: [none, daily, weekly]
+        default: none
 
 permissions:
   contents: read
@@ -22,7 +28,7 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
   CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
-  CI_TARGET_SHARD_SECONDS: ${{ vars.CI_TARGET_SHARD_SECONDS || (github.event_name == 'pull_request' && '60' || '120') }}
+  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
 
 jobs:
   static:
@@ -95,6 +101,9 @@ jobs:
     name: Plan
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Count the jobs that are running now
     outputs:
       tests: ${{ steps.plan.outputs.tests }}
       browser: ${{ steps.plan.outputs.browser }}
@@ -115,6 +124,10 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          # With CI_ORG_CONCURRENCY set, a full run takes the runners that are free now instead of CI_MAIN_MAX_WORKERS.
+          CI_ORG_CONCURRENCY: ${{ vars.CI_ORG_CONCURRENCY }}
+          CI_PR_BUFFER: ${{ vars.CI_PR_BUFFER }}
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
         run: python3 -m scripts.ci_select_tests --history "$RUNNER_TEMP/ci-history/history.json" --plan "$RUNNER_TEMP/plan.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -190,13 +203,13 @@ jobs:
             -r requirements/policy.lock
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: matrix.web
+        if: matrix.needs_web
         with: &node_options
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
       - name: Build web assets for tests
-        if: matrix.web
+        if: matrix.needs_web
         run: &build_web |
           npm ci --ignore-scripts
           python scripts/build_web.py --skip-contracts
@@ -206,17 +219,56 @@ jobs:
       - name: Find the pinned Playwright version
         id: playwright
         if: github.job == 'browser'
-        run: echo "version=$(sed -nE 's/^playwright==([0-9.]+).*/\1/p' requirements/test.lock)" >> "$GITHUB_OUTPUT"
+        run: &playwright_version |
+          echo "version=$(sed -nE 's/^playwright==([0-9.]+).*/\1/p' requirements/test.lock)" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: chromium_cache
         if: github.job == 'browser'
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+        with: &chromium_cache_options
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/playwright-debs
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
 
+      # The Ubuntu mirror sometimes stalls for minutes, so the system packages Chromium needs are cached for this exact
+      # runner image. Anything unexpected falls back to downloading them.
       - name: Install Chromium
         if: github.job == 'browser'
-        run: python -m playwright install --with-deps chromium
+        env: &chromium_cache_hit
+          CHROMIUM_CACHE_HIT: ${{ steps.chromium_cache.outputs.cache-hit }}
+        run: &install_chromium |
+          debs="$HOME/.cache/playwright-debs"
+          # The cache key names the exact Playwright version, so a complete cached browser is the right one.
+          browser_cached() {
+            local browsers="$HOME/.cache/ms-playwright" pattern program folder
+            [[ "$CHROMIUM_CACHE_HIT" == true ]] || return 1
+            for pattern in 'chromium-*/chrome-linux*/chrome' \
+              'chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell' 'ffmpeg-*/ffmpeg-linux'; do
+              program=$(compgen -G "$browsers/$pattern" | head -n 1)
+              folder="${program#"$browsers/"}"
+              [[ -x "$program" && -f "$browsers/${folder%%/*}/INSTALLATION_COMPLETE" ]] || return 1
+            done
+          }
+          if compgen -G "$debs/*.deb" > /dev/null; then
+            if sudo dpkg -i --refuse-downgrade --skip-same-version "$debs"/*.deb; then
+              if browser_cached; then
+                echo "Chromium is already in the cache, so nothing is downloaded"
+              else
+                python -m playwright install chromium
+              fi
+              exit 0
+            fi
+            echo "::warning::The cached Chromium packages did not install, so they are downloaded again"
+            rm -rf "$debs"
+            # Finish or remove half-installed packages, which would block every later apt-get install.
+            sudo apt-get update && sudo apt-get install -f -y
+          fi
+          sudo apt-get clean
+          python -m playwright install --with-deps chromium
+          mkdir -p "$debs"
+          cp /var/cache/apt/archives/*.deb "$debs/" || true
 
       - name: Make the base branch available to the golden coverage ratchet
         env:
@@ -292,7 +344,7 @@ jobs:
           merge-multiple: true
 
       - name: Merge test durations and file use
-        run: python3 -m scripts.ci_test_history --records "$RUNNER_TEMP/ci-records" --history "$RUNNER_TEMP/ci-history/history.json"
+        run: python3 -m scripts.ci_test_history --records "$RUNNER_TEMP/ci-records" --history "$RUNNER_TEMP/ci-history/history.json" --summary "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -305,6 +357,9 @@ jobs:
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Read this run's job times
     steps:
       - name: Verify required checks succeeded
         env:
@@ -323,6 +378,43 @@ jobs:
           else
             [[ "$BROWSER_RESULT" == success && "$BROWSER_SHARDS" != '[]' ]]
           fi
+
+      # Information only: runner speed varies, so a missed target never fails the gate.
+      - name: Report speed and skew budgets
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jobs="$RUNNER_TEMP/jobs.json"
+          if ! timeout 20 gh api --paginate --jq '.jobs[]' \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > "$jobs"; then
+            echo "Speed budgets: GitHub did not return the job times." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -rs --arg event "$EVENT_NAME" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+            def verdict($over; $culprit): if $over then "**over target**: \($culprit)" else "within target" end;
+            select(length > 0)
+            | (map(.created_at | fromdate) | min) as $start
+            | (now - $start | floor) as $elapsed
+            | (if $event == "pull_request" then ["Pull request run", 120] else ["Full run", 360] end) as [$run, $target]
+            | map(select(.started_at and .completed_at and .conclusion != "skipped")
+                | {name, seconds: ((.completed_at | fromdate) - (.started_at | fromdate))}) as $done
+            | ($done | max_by(.seconds)) as $slowest
+            | "### Speed and skew budgets", "",
+              "| Measure | Observed | Target | Result |", "|---|---:|---:|---|",
+              # A re-run keeps finished jobs from earlier attempts, so its total time means nothing.
+              (if $attempt == "1" and $slowest then
+                "| \($run) | \($elapsed)s | <= \($target)s | \(verdict($elapsed > $target; "slowest job \($slowest.name), \($slowest.seconds)s")) |"
+              else empty end),
+              ($done | map(select(.name | test(" \\([0-9]+/[0-9]+\\)$")) | .group = (.name | sub(" \\([0-9]+/[0-9]+\\)$"; "")))
+                | group_by(.group)[] | select(length > 1)
+                | (map(.seconds) | add / length) as $average | max_by(.seconds) as $longest
+                | select($average > 0) | ($longest.seconds / $average) as $skew
+                | "| \($longest.group) shard skew (max/avg) | \($skew * 100 | round / 100)x | <= 1.35x | \(verdict($skew > 1.35; "straggler \($longest.name), \($longest.seconds)s against an average of \($average | round)s")) |")
+          ' "$jobs" >> "$GITHUB_STEP_SUMMARY"
 
   # Runs only after ci-gate has failed on main; ci-gate never waits for it. It proposes a revert pull request or opens
   # an issue, and never pushes to main. A cancelled run also fails ci-gate, but says nothing about the commit.
@@ -523,3 +615,175 @@ jobs:
               exit 1
               ;;
           esac
+
+  # Calling release.yml here releases exactly the commit this run verified, however far main has moved since. ci-gate
+  # never waits for it. These permissions are only a ceiling: each job in release.yml asks for the ones it needs.
+  release:
+    name: Release (verified main)
+    needs: [ci-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'success'
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release.yml
+    with:
+      ci_run_id: ${{ github.run_id }}
+      ci_head_sha: ${{ github.sha }}
+    secrets: inherit
+
+  # The speed and scale lane: the cpu_budget and wall_benchmark tests, which every other job leaves out. It runs nightly
+  # and on request, and may fail without failing the run (continue-on-error), so nothing above depends on it. Its report
+  # keeps one alert issue instead. See scripts/ci_quality.py and DELIVERY.md.
+  # A later job joins the lane with "needs: quality-plan", a quality-records-* artifact and a place in the needs of
+  # quality-report. The lane may use eight runners at once.
+  quality-plan:
+    name: Speed and scale plan
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.quality != 'none')
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # Read the history that the last run left as an artifact
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Choose the lane and fetch its history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALITY_LANE: ${{ inputs.quality }}
+        run: python3 -m scripts.ci_quality plan --plan "$RUNNER_TEMP/quality-plan.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-plan
+          path: ${{ runner.temp }}/quality-plan.json
+          retention-days: 7
+          overwrite: true
+
+  quality:
+    name: Speed and scale tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: quality-plan
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    services:
+      postgres:
+        image: postgres:17
+        env: *postgres_env
+        ports: *postgres_ports
+        # Daily shards peak near 0.8 GiB, too close to the 1 GiB of the other jobs, which a full try has already run out of.
+        options: >-
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=4g
+          --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env: *shard_env
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: quality-plan
+          path: ${{ runner.temp }}
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: *python_options
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *uv_cache_options
+
+      - name: Install Python dependencies
+        run: *install_python
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: *node_options
+
+      - name: Build web assets for tests
+        run: *build_web
+
+      - name: Find the pinned Playwright version
+        id: playwright
+        run: *playwright_version
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: chromium_cache
+        with: *chromium_cache_options
+
+      - name: Install Chromium
+        env: *chromium_cache_hit
+        run: *install_chromium
+
+      # One test at a time and no retries. The step's limit is below the job's, so a stuck shard still leaves its records.
+      - name: Run the tests one at a time
+        timeout-minutes: 100
+        env:
+          QUALITY_PLAN: ${{ runner.temp }}/quality-plan.json
+          QUALITY_RECORDS: ${{ runner.temp }}/quality-records
+        run: python -m pytest tests -p scripts.ci_quality --continue-on-collection-errors --timeout 2400 --durations 10
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: quality-records-tests-${{ matrix.shard }}
+          path: ${{ runner.temp }}/quality-records
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  quality-report:
+    name: Speed and scale report
+    needs: [quality-plan, quality]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # Keep the lane's one alert issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: quality-*
+          path: ${{ runner.temp }}/quality
+
+      # Fails when the lane needs attention, so the job shows it. The steps below run either way.
+      - name: Compare with recent runs
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 -m scripts.ci_quality report --plan "$RUNNER_TEMP/quality/quality-plan/quality-plan.json"
+          --records "$RUNNER_TEMP/quality" --output "$RUNNER_TEMP/quality-report"
+
+      # Kept as an artifact, because a cache can be evicted at any time. The next run reads the newest one.
+      - name: Save the history
+        id: history
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quality-history
+          path: ${{ runner.temp }}/quality-report/history.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+      - name: Open, update or close the alert issue
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HISTORY_SAVED: ${{ steps.history.outcome }}
+        run: python3 -m scripts.ci_quality alert --output "$RUNNER_TEMP/quality-report"

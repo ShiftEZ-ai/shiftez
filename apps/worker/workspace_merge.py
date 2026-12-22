@@ -32,22 +32,19 @@ def execute(db, claim, plan, *, replay=False):
 
 def run(engine, claim, *, progress, cancelled):
     reader = engine.execution_options(isolation_level='REPEATABLE READ') if engine.dialect.name == 'postgresql' else engine
-    plan = {'seed': m.uid(), 'at': m.now(), 'checks': []}
-    while True:
+
+    def prepare(plan, replay):
         if cancelled():
             raise Cancelled()
+        if replay:
+            # Job completion verifies the lease, then replays the merge and saves its receipt.
+            progress({'stage': 'saving', 'completed_steps': len(plan['checks'])})
+            return plan
         progress({'stage': 'checking', 'completed_steps': len(plan['checks'])})
-        try:
-            with transaction(reader) as db:
-                if engine.dialect.name == 'sqlite':
-                    db.execute(text('BEGIN IMMEDIATE'))
-                execute(db, claim, plan)
-                raise preparation.RollbackPreparation()
-        except preparation.ComputePreparation as pending:
-            plan['checks'].append((pending.key, pending.compute()))
-        except preparation.RollbackPreparation:
-            break
-    if cancelled():
-        raise Cancelled()
-    progress({'stage': 'saving', 'completed_steps': len(plan['checks'])})
-    return plan
+        with transaction(reader) as db:
+            if engine.dialect.name == 'sqlite':
+                db.execute(text('BEGIN IMMEDIATE'))
+            execute(db, claim, plan)
+            raise preparation.RollbackPreparation()
+
+    return preparation.prepare_then_replay(claim['input']['command']['kind'], prepare)

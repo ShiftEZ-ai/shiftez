@@ -40,6 +40,9 @@ Data split
 - Linked scheduling sequence inputs, step bindings and apply receipts belong to the sequence job's department.
   Each referenced draft and generation job is checked in that department.
 - Published cover checks and their alert payloads belong to the duty's department, including the outbox key.
+- Draft configuration store entries (use-default, keep and own-edit entries on a workspace) belong to that
+  workspace and inherit its department and organisation. Their values come only from that department's rows
+  and the organisation rows its capture holds.
 - Every new table, stored format, cache namespace and job payload declares its owner in this module.
 
 Placement target
@@ -252,7 +255,7 @@ TABLES = {
     "workspace_merge_proposals": Table(DEPARTMENT, "payload"),
     "workspace_read_projections": Table(WORKSPACE, "value"),
     "workspaces": Table(DEPARTMENT,
-        "validation review_snapshot target_overrides rule_adjustments accepted_issues "
+        "validation review_snapshot target_overrides rule_adjustments input_entries accepted_issues "
         "archive_state return_note"),
 }
 
@@ -368,6 +371,8 @@ CACHES = {
     **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
+    **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
+    "api/db:_deadline_connection": platform("Database deadline state"),
     "api/schema:supported_revision": platform("Schema head"),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),

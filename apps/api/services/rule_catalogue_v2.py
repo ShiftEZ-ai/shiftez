@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.db import allow_long_idle
 from apps.api.errors import require
-from apps.api.serialization import record, json_value
+from apps.api.serialization import CATALOGUE_CONVERSION_DETAIL_FIELDS, record, json_value
 from apps.api.snapshots import domain_snapshot, prepared_snapshot_inputs, snapshot_hash
 from packages.contracts import schemas as s
 from packages.contracts.rule_catalogue import catalogue_counts
@@ -79,8 +79,8 @@ def read(db, actor, conversion_id=None, *, include_history=False, details=False)
     if not include_history:
         query = query.where(m.CatalogueConversion.status.in_(('proposed', 'active')))
     query = query.options(load_only(*(getattr(m.CatalogueConversion, column.key)
-        for column in m.CatalogueConversion.__table__.columns if column.key not in {'plan', 'proof', 'manifest'})))
-    return {'records': [record(row, exclude=('plan', 'proof', 'manifest'))
+        for column in m.CatalogueConversion.__table__.columns if column.key not in CATALOGUE_CONVERSION_DETAIL_FIELDS)))
+    return {'records': [record(row, exclude=CATALOGUE_CONVERSION_DETAIL_FIELDS)
                         for row in db.scalars(query.order_by(m.CatalogueConversion.created_at.desc(), m.CatalogueConversion.seq.desc()))]}
 
 

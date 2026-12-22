@@ -103,19 +103,27 @@ def test_write_phase_failure_reports_the_stage_and_rolls_back(write_probe, caplo
 def test_cleanup_failure_is_distinct_from_a_successful_commit(write_probe, caplog, monkeypatch, resource):
     original_close = resource.close
     secret = "private synthetic cleanup failure"
+    writes = []
 
     def close(connection):
         original_close(connection)
         raise RuntimeError(secret)
 
+    def operation(session):
+        writes.append(True)
+        session.execute(text("INSERT INTO phase_probe VALUES ('saved')"))
+
     with monkeypatch.context() as patch, caplog.at_level(logging.INFO, logger="rota.db"):
         patch.setattr(resource, "close", close)
-        with pytest.raises(RuntimeError, match=secret):
-            db.retry_write(write_probe, lambda session: session.execute(text("INSERT INTO phase_probe VALUES ('saved')")))
+        # Committed and confirmed: the cleanup's failure is its own logged phase, never the caller's outcome, and
+        # the saved write is never repeated.
+        db.retry_write(write_probe, operation)
     failed = [r for r in caplog.records if r.msg == "write_phase_failed"]
     assert len(failed) == 1 and failed[0].phase == "cleanup" and failed[0].error_code == "RuntimeError"
     assert any(r.msg == "write_phase_completed" and r.phase == "commit" for r in caplog.records)
-    assert not any(r.msg == "write_completed" for r in caplog.records)
+    assert [r.error_code for r in caplog.records if r.msg == "transaction_cleanup_failed"] == ["RuntimeError"]
+    assert any(r.msg == "write_completed" for r in caplog.records)
+    assert writes == [True]
     assert secret not in json.dumps([vars(r) for r in caplog.records], default=str)
     with write_probe.connect() as connection:
         assert connection.scalar(text("SELECT count(*) FROM phase_probe")) == 1
@@ -190,7 +198,7 @@ def test_request_entry_redacts_path_tokens_and_queries(h, caplog, path, template
 
 
 def test_command_dispatch_reports_wait_for_a_thread_token(h, caplog, monkeypatch):
-    monkeypatch.setattr(main, "execute", lambda *args: {"saved": True})
+    monkeypatch.setattr(main, "execute", lambda *args, **kwargs: {"saved": True})
 
     async def scenario():
         limiter = current_default_thread_limiter()
@@ -240,7 +248,7 @@ def test_live_streams_release_thread_tokens_while_commands_run(h, caplog, monkey
     client = h.client("coordinator")
     monkeypatch.setattr(live, "_events", {})
     # This checks dispatch capacity; notification persistence has its own command tests.
-    monkeypatch.setattr(main, "execute", lambda *args: {"saved": True})
+    monkeypatch.setattr(main, "execute", lambda *args, **kwargs: {"saved": True})
 
     async def scenario():
         limiter = current_default_thread_limiter()

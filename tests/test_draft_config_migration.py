@@ -172,3 +172,19 @@ def test_draft_config_migration_is_single_additive_head_and_forward_only():
     assert safety.findings(safety.VERSIONS / "0145_draft_config.py") == []
     with pytest.raises(RuntimeError, match="Forward-only"):
         migration.downgrade()
+
+
+def test_migrated_drafts_hold_sql_null_configuration_entries(upgraded):
+    """Issue 195: the entries column arrives with no backfill. A legacy draft holds SQL NULL, not a JSON null, and
+    the model writes None as SQL NULL too, so "no entries" has one stored form."""
+    from sqlalchemy import text
+
+    engine, _, _ = upgraded
+    with engine.connect() as db:
+        assert db.execute(text("SELECT input_entries IS NULL FROM workspaces WHERE id = 'legacy-draft'")).scalar()
+        assert db.execute(text("SELECT count(*) FROM workspaces WHERE input_entries IS NOT NULL")).scalar() == 0
+    with Session(engine) as db:
+        assert db.get(m.Workspace, "legacy-draft").input_entries is None
+    column = {column["name"]: column for column in inspect(engine).get_columns("workspaces")}["input_entries"]
+    assert column["nullable"] and column["default"] is None
+    assert m.Workspace.__table__.c.input_entries.type.none_as_null

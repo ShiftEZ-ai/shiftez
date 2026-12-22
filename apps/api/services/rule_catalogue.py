@@ -991,7 +991,8 @@ def _kept_safety_numbers(entry, rule, lines, previous):
     return out
 
 
-def _catalogue_definitions(rows, department_id=None):
+def _catalogue_definitions(rows, department_id=None, owners=None):
+    """Active department catalogue rules by catalogue id; `owners` collects each rule's policy id when given."""
     definitions = {}
     for row in rows:
         if not isinstance(row, dict) or row.get('status') != 'active':
@@ -1003,6 +1004,25 @@ def _catalogue_definitions(rows, department_id=None):
         if (isinstance(rule, dict) and rule.get('kind') == 'catalogue' and isinstance(rule.get('id'), str)
                 and not definition.get('workspace_id')):
             definitions[rule['id']] = rule
+            if owners is not None:
+                owners[row.get('id')] = rule['id']
+    return definitions
+
+
+def _draft_definitions(captured, workspace, department_id):
+    """A draft's catalogue rules: its capture's, then its rule item entries (issue 195), as its checks read them."""
+    from .workspace_inputs import VALUE_ACTIONS
+    definitions, owners = captured
+    if not workspace.input_entries:
+        return definitions
+    definitions = dict(definitions)
+    for entry in workspace.input_entries:
+        family, _, ident = entry['item'].partition('.')
+        if family != 'policies' or entry.get('action') not in VALUE_ACTIONS:
+            continue
+        definitions.pop(owners.get(ident), None)
+        if not entry.get('absent'):
+            definitions.update(_catalogue_definitions([entry['value']['policy']], department_id))
     return definitions
 
 
@@ -1044,6 +1064,10 @@ def rules_source(db, actor, workspace_id, *, baseline_id=None) -> RulesCapture:
     if baseline_id is not None and baseline.id != baseline_id:
         raise Problem(409, 'RULES_SNAPSHOT_UNAVAILABLE', 'The draft rules capture changed. Retry to read the current capture')
     payload = _captured_payload(baseline)
+    if workspace.input_entries:
+        # The draft's own rules: its capture with its store entries (issue 195), as its checks read them.
+        from .workspace_inputs import apply_input_entries
+        apply_input_entries(payload, workspace.input_entries, workspace.department_id)
 
     def records(key, default=None):
         rows = payload.get(key, default)
@@ -1196,8 +1220,11 @@ def _source_options(db, actor, live):
             else:
                 source_rows = payload.get('policies')
                 if isinstance(source_rows, (list, dict)):
-                    snapshot = _catalogue_definitions(
-                        source_rows.values() if isinstance(source_rows, dict) else source_rows, actor.department_id)
+                    # Cached per immutable baseline; each read applies the draft's current entries below.
+                    owners = {}
+                    snapshot = (_catalogue_definitions(
+                        source_rows.values() if isinstance(source_rows, dict) else source_rows, actor.department_id,
+                        owners), owners)
                     with _catalogue_cache_lock:
                         _baseline_catalogue_cache[key] = snapshot
                         _baseline_catalogue_cache.move_to_end(key)
@@ -1207,9 +1234,10 @@ def _source_options(db, actor, live):
         captured_at = (row['provenance'] or {}).get('captured_at')
         if captured_at is None and row['created_at'] is not None:
             captured_at = row['created_at'].isoformat()
-        changed = None if snapshot is None else (
-            sum(snapshot.get(rule_id) != definition for rule_id, definition in live.items())
-            + sum(rule_id not in live for rule_id in snapshot)
+        definitions = None if snapshot is None else _draft_definitions(snapshot, workspace, actor.department_id)
+        changed = None if definitions is None else (
+            sum(definitions.get(rule_id) != definition for rule_id, definition in live.items())
+            + sum(rule_id not in live for rule_id in definitions)
         )
         options.append({'workspace_id': workspace.id, 'label': workspace.name,
                         'captured_at': captured_at, 'changed': changed})

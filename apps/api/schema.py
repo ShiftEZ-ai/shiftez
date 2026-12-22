@@ -4,6 +4,7 @@ This avoids a second hand-maintained revision constant drifting after a migratio
 Release files are immutable for a running process; deploy/restart with new code.
 """
 from functools import lru_cache
+import logging
 from pathlib import Path
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -29,6 +30,12 @@ def require_current_schema(db, revision=None):
     try:
         versions = list(db.scalars(text("SELECT version_num FROM alembic_version")))
     except SQLAlchemyError as exc:
-        raise Problem(503, "DATABASE_NOT_READY", "Database schema is unavailable; no operational change was committed") from exc
+        # The fault stays visible as codes; its statement and driver message (which can name the server) never
+        # reach the 503's logged traceback.
+        original = getattr(exc, "orig", None)
+        logging.getLogger("rota.db").warning("database_schema_unavailable", extra={
+            "error_code": getattr(original, "sqlstate", None) or type(original or exc).__name__,
+            "exception_type": type(exc).__name__})
+        raise Problem(503, "DATABASE_NOT_READY", "Database schema is unavailable; no operational change was committed") from None
     require(versions == [revision or supported_revision()], "MIGRATION_REQUIRED",
             "Database is not at the supported migration revision; no operational change was committed", 503)

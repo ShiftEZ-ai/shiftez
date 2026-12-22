@@ -49,7 +49,7 @@ from .auth import (authenticate, password_login, password_login_enabled, login_e
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
-                 liveness_write, make_engine, request_database, retry_write, transaction)
+                 liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
@@ -297,10 +297,10 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.session_authenticated = True
         return actor
 
-    def admit_before_writer(request, *, csrf=False):
+    def admit_before_writer(request, *, csrf=False, deadline=None):
         # The handler rechecks authority in its own transaction, including after a writer wait.
         if request.state.database.activity_at is not None:
-            with transaction(engine) as db:
+            with transaction(engine, deadline=deadline) as db:
                 actor_for(request, db, write=csrf)
 
     def install_cookies(response, values, max_age=None):
@@ -475,6 +475,13 @@ def create_app(settings: Settings | None = None, engine=None):
         return JSONResponse({"error": {"code": refusal.code, "message": refusal.message},
                              "correlation_id": request.state.correlation_id}, status_code=refusal.status)
 
+    def database_failure_fields(exc):
+        # Codes and frames only: a driver's message can name the server or quote row values, and SQLAlchemy's adds
+        # the statement; neither the message nor its chained causes reach the log.
+        original = getattr(exc, "orig", None)
+        return {"error_code": getattr(original, "sqlstate", None) or type(original or exc).__name__,
+                "exception_type": type(exc).__name__, "traceback": traceback.format_tb(exc.__traceback__)}
+
     @app.exception_handler(PoolTimeout)
     @app.exception_handler(OperationalError)
     async def database_error(request, exc):
@@ -497,10 +504,12 @@ def create_app(settings: Settings | None = None, engine=None):
         if connection_unavailable or sqlite_code in {sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR,
                                                      sqlite3.SQLITE_PERM, sqlite3.SQLITE_READONLY}:
             request.state.error_code = "DATABASE_UNAVAILABLE"
-            log.error("database_unavailable", exc_info=exc, extra={"correlation_id": request.state.correlation_id})
+            log.error("database_unavailable", extra={"correlation_id": request.state.correlation_id,
+                                                     **database_failure_fields(exc)})
             return JSONResponse({"error": {"code": "DATABASE_UNAVAILABLE", "message": "The system is unavailable, so we could not confirm whether this change was saved. Try again."}, "correlation_id": request.state.correlation_id}, status_code=503)
         request.state.error_code = "INTERNAL_ERROR"
-        log.error("database_error", exc_info=exc, extra={"correlation_id": request.state.correlation_id})
+        log.error("database_error", extra={"correlation_id": request.state.correlation_id,
+                                           **database_failure_fields(exc)})
         return JSONResponse({"error": {"code": "INTERNAL_ERROR", "message": INTERNAL_ERROR_MESSAGE}, "correlation_id": request.state.correlation_id}, status_code=500)
 
     @app.get("/health/live")
@@ -508,19 +517,26 @@ def create_app(settings: Settings | None = None, engine=None):
         return {"status": "alive", "version": __version__, "release": build(full_commit=True)["release"]}
 
     def readiness(service=False):
+        def answer(body, status_code=200):
+            # Service health also names this app engine's operational faults (a quarantined connection, never lent
+            # again), as codes and counts only, whether or not the service is ready.
+            if service and (faults := operational_faults(engine)):
+                body = {**body, "faults": faults}
+            return JSONResponse(body, status_code=status_code)
+
         if app.state.process_warmed is None:
-            return JSONResponse({"status": "unavailable"}, status_code=503)
+            return answer({"status": "unavailable"}, 503)
         try:
             with transaction(engine) as db:
                 if not schema_ready(db):
-                    return JSONResponse({"status": "unavailable"}, status_code=503)
+                    return answer({"status": "unavailable"}, 503)
                 if service:
                     from .services.operations import worker_state
                     if worker_state(db, m.now())["worker_liveness"] != "running":
-                        return JSONResponse({"status": "unavailable"}, status_code=503)
+                        return answer({"status": "unavailable"}, 503)
         except SQLAlchemyError:
-            return JSONResponse({"status": "unavailable"}, status_code=503)
-        return {"status": "ready", "warm": "failed"} if app.state.process_warmed == "failed" else {"status": "ready"}
+            return answer({"status": "unavailable"}, 503)
+        return answer({"status": "ready", "warm": "failed"} if app.state.process_warmed == "failed" else {"status": "ready"})
 
     @app.get("/health/ready")
     async def ready():
@@ -2362,32 +2378,26 @@ def create_app(settings: Settings | None = None, engine=None):
         asynchronous = async_preview or 'respond-async' in request.headers.get('prefer', '').lower()
         if asynchronous:
             request.state.database.write_intent = True
-        admit_before_writer(request, csrf=True)
+        from .services.planning_preparation import prepare_then_replay, preview_pass, write_deadline
+        # Admission, every pass, check and the replay share one budget, as a save's preparation and write do.
+        deadline = None if asynchronous else write_deadline(engine)
+        admit_before_writer(request, csrf=True, deadline=deadline)
         if asynchronous:
             from .services import jobs
             with transaction(engine, write=True) as db:
                 actor = actor_for(request, db, write=True)
                 queued = jobs.queue_planner_preview(db, actor, command)
             return JSONResponse(json_value(queued), status_code=202)
-        from .services.planning_preparation import prepare_then_replay
-        postgres = engine.dialect.name == 'postgresql'
-        # The trial rolls back its writes. One snapshot per pass keeps admission and both views
-        # consistent without the instance-wide writer; SQLite needs its writer for each short pass.
-        trial = engine.execution_options(isolation_level='REPEATABLE READ') if postgres else engine
 
         def attempt(plan, replay):
             def operation(db):
                 actor = actor_for(request, db, write=True)
                 result = planner_tools.preview(db, actor, command, plan, replay=replay)
                 return disclose_leave(db, actor, result) if replay else None
-            # Checks compute between passes, so neither row locks nor the writer wait on them.
-            return retry_write(trial, operation, attempts=1, serialize=not postgres)
-        try:
-            return JSONResponse(prepare_then_replay(command.kind, attempt))
-        except OperationalError as exc:
-            if postgres and getattr(exc.orig, 'sqlstate', None) in {'40001', '40P01'}:
-                raise DatabaseWriteTimeout() from None
-            raise
+            # The trial rolls back its writes. Checks compute between passes, so neither row locks nor the writer
+            # wait on them.
+            return preview_pass(engine, operation, deadline=deadline)
+        return JSONResponse(prepare_then_replay(command.kind, attempt, deadline=deadline))
 
     @app.get("/api/workspaces/{workspace_id}/compare")
     def workspace_comparison(workspace_id: str, other_id: str, request: Request,
@@ -3130,6 +3140,14 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, 'coordinator')
             return refresh_preview(db, actor, s.Command(kind='workspace.baseline.refresh.preview',
                                                         target_id=workspace_id, payload={}))
+
+    @app.get('/api/workspaces/{workspace_id}/inputs')
+    def get_workspace_inputs(workspace_id: str, request: Request):
+        from .services.workspace_inputs import preview as input_preview
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, 'coordinator')
+            return input_preview(db, actor, s.Command(kind='workspace.input.preview', target_id=workspace_id, payload={}))
 
     @app.get("/api/workspaces/{workspace_id}/quotas")
     def workspace_quotas_export(workspace_id: str, request: Request, format: str = "csv", person_id: str | None = None):
@@ -5050,13 +5068,13 @@ def create_app(settings: Settings | None = None, engine=None):
         return StreamingResponse(rows(), media_type="text/csv; charset=utf-8", headers={
             "Content-Disposition": f'attachment; filename="{filename}"', **({"X-Export-Truncated": str(cap)} if total > cap else {})})
 
-    def limit_command_request(token, *, account=False):
-        subject = session_identity(engine, token)
+    def limit_command_request(token, *, account=False, deadline=None):
+        subject = session_identity(engine, token, deadline=deadline)
         enforce(engine, "commands", [subject], settings.rate_commands_per_minute, 60,
-                "Too many changes in a short time; wait a minute and try again")
+                "Too many changes in a short time; wait a minute and try again", deadline=deadline)
         if account:
             enforce(engine, "account-commands", [subject], 60, 3600,
-                    "Too many account changes in a short time; try again later")
+                    "Too many account changes in a short time; try again later", deadline=deadline)
 
     @app.post("/api/commands")
     async def command_endpoint(command: s.Command, request: Request):
@@ -5069,9 +5087,15 @@ def create_app(settings: Settings | None = None, engine=None):
 
         def handle():
             log.info("command_handler_started", extra={**fields, "threadpool_wait_ms": round((time.monotonic() - queued) * 1000, 2)})
-            limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."))
+            from .services.planning_preparation import may_stage, write_deadline
+            # A command that prepares its checks has one deadline from its session lookup and rate limit, before
+            # authentication, to its save.
+            deadline = write_deadline(engine) if may_stage(command) else None
+            limit_command_request(request.cookies.get(cookie_name), account=command.kind.startswith("account."),
+                                  deadline=deadline)
             result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
-                             request.headers.get("idempotency-key"), command, request.state.correlation_id)
+                             request.headers.get("idempotency-key"), command, request.state.correlation_id,
+                             deadline=deadline)
             return project_reply_seats(request, result)
 
         result = await run_in_threadpool(handle)
@@ -5275,6 +5299,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 return seat_projections(db, actor, result)
             # One consistent snapshot for the authority, currency and every projected read; never the writer.
             with duty_reader() as read:
+                read.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
                 return seat_projections(read, actor_for(request, read), result)
         except Exception as error:
             # The class only: a database error's text can carry the values it was given.

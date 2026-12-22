@@ -158,7 +158,7 @@ const link=(label:string,go:()=>void,attrs:Record<string,unknown>={})=>button(la
  *  (role-scoped COUNT/LIMIT reads); every other section reads one bounded window and loads, fails and retries alone. */
 export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   const me=ctx.me,zone=me.organisation.timezone,can=(...keys:string[])=>ctx.permits(...keys);
-  greet(ctx);offline.clear();offlineError=null;homeRoot=target;target.setAttribute('data-home','');answers=[];const failed=failures=new Map();
+  greet(ctx);offline.clear();notes.clear();offlineError=null;homeRoot=target;target.setAttribute('data-home','');answers=[];const failed=failures=new Map();
   // The counts (/api/home) and every card's own read start together (H-09): only Needs you and the setup card wait for
   // the counts. Leaving Home aborts them all (api.ts leavePage).
   const reading=get<HomeData>('/api/home',{fresh:can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)})
@@ -298,22 +298,24 @@ function loadFailed(title:string,e:Error,retry:()=>void,key:string){
   const name=title.toLowerCase(),box=readFailed(name,e,retry,name);
   if(e instanceof ApiError&&e.code==='READ_TIMEOUT')return box;  // slow, not offline: the shared timeout
   if(!(e instanceof ApiError&&e.status>=500))box.querySelector('.notice-report')?.remove();  // only a server fault is reported
-  box.dataset.offline='';offline.set(key,retry);failures.set(key,e);showOffline(e);if(homeRoot?.querySelector('.home-offline'))quiet(box);
+  box.dataset.offline='';offline.set(key,retry);notes.set(key,box);failures.set(key,e);showOffline(e);if(homeRoot?.querySelector('.home-offline'))quiet(box);
   return box;
 }
 /** Under the one page-wide line a card's own failure is said quietly: one alert, not one per card. */
 const quiet=(n:HTMLElement)=>{n.classList.replace('error','info');n.setAttribute('role','note');n.querySelector('.notice-report')?.remove();};  // the line reports it
 /** The cards whose read failed, by card: a card failing again replaces its own Retry. */
 const offline=new Map<string,()=>void>();
+/** Their notes. One waits for its card's skeleton before it is on the page, so it is kept here, never looked up there. */
+const notes=new Map<string,HTMLElement>();
 let offlineError:Error|null=null;  // a second failure that came before Home's grid was drawn
 // Home's own page: app.ts attaches it to #main only after its skeleton settles, so lookups never go through the document.
 let homeRoot:HTMLElement|null=null;
 /** A read that failed loaded again: once none is left failing, the page-wide line goes too. */
-function recovered(key:string){offline.delete(key);if(!offline.size)homeRoot?.querySelector('.home-offline')?.remove();}
+function recovered(key:string){offline.delete(key);notes.delete(key);if(!offline.size)homeRoot?.querySelector('.home-offline')?.remove();}
 function showOffline(e:Error){
   const grid=homeRoot?.querySelector<HTMLElement>('.home-grid, .home-main');if(offline.size<2)return;
   if(!grid){offlineError=e;return;}
-  homeRoot!.querySelectorAll<HTMLElement>('[data-offline].notice.error').forEach(quiet);  // the card that failed first
+  for(const key of offline.keys()){const n=notes.get(key);if(n)quiet(n);}  // the card that failed first
   if(homeRoot!.querySelector('.home-offline'))return;
   // A lost connection has nothing to report; a server fault keeps "Report this problem".
   const lost=e instanceof ApiError&&e.status===0,line=note(lost?'Can’t reach the server.':couldntLoad('parts of Home'),'error',lost?undefined:e);line.classList.add('home-offline');

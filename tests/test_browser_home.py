@@ -444,6 +444,31 @@ def test_failure_shows_retry_and_recovers(browser, live_server, h):
         context.close()
 
 
+def test_two_cards_failing_together_are_one_alert(browser, live_server, h):
+    """The first card's failure waits for its skeleton before it is on the page; a second one in that moment still leaves
+    one alert (the line above the cards), and both cards say their own failure quietly."""
+    populated(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route='inbox')
+    held = []
+    try:
+        for path in ('**/api/home/rotas?**', '**/api/calendar?**'):
+            page.route(path, lambda route: held.append(route))
+        page.evaluate("location.hash = 'home'")
+        main = page.locator('#main')
+        for title in ('Rota', 'Away today'):  # both skeletons are showing: each stays a moment once its read ends
+            expect(main.get_by_role('region', name=title, exact=True).locator('.loading:not(.sk-wait)')).to_be_visible()
+        assert len(held) >= 2, held
+        for route in held:
+            route.abort()
+        for title in ('Rota', 'Away today'):
+            expect(main.get_by_role('region', name=title, exact=True)).to_contain_text(f'Couldn’t load {title.lower()}.')
+        expect(main.locator('.home-offline')).to_have_count(1)
+        expect(main.get_by_role('alert')).to_have_count(1)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_rota_months_name_the_published_days_and_start_keeps_the_month(browser, live_server, h):
     """A rota published from the 15th reads "Published 15–31 Oct" with its bar where those days are; Start for a later
     month opens New draft for that month."""

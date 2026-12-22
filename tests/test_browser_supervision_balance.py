@@ -221,7 +221,10 @@ def test_a_supervision_goals_distribution_shows_its_goal_card_numbers(browser, l
         card = section(page, 'goals').locator('.fx-goal').filter(has_text='Trainee sessions supervised')
         listed = card.locator('.fx-load, .fx-list .fx-link')
         expect(listed).to_have_count(2)  # Jordan above and Taylor below their supervisable share
-        said = {row.locator('.truncate').inner_text(): row.locator('small').inner_text().split(' ')[:3] for row in listed.all()}
+        report = h.get('coordinator', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')
+        shares = {p['name']: p for g in report['goals'] if g['metric'] == 'supervision' for p in g['people']}
+        said = {row.locator('.truncate').inner_text(): row.locator('.fx-val, small').first.inner_text().split(' ')[0] for row in listed.all()}
+        assert said == {name: f"{p['actual']:g}" for name, p in shares.items() if p['status'] != 'within'}
         dist = section(page, 'distribution')
         expect(dist.locator('.fx-answer')).to_contain_text('A general guide, not your goal')
         pick = dist.get_by_label('Compare with', exact=True)
@@ -230,10 +233,10 @@ def test_a_supervision_goals_distribution_shows_its_goal_card_numbers(browser, l
         expect(dist.locator('.fx-basis')).to_contain_text('Shared by sessions each person can supervise')
         expect(dist.locator('.fx-basis')).to_contain_text('Each group on its own')
         expect(dist).to_contain_text('Expected band (the goal’s leeway)')
-        for name, (actual, _, expected) in said.items():
+        for name, actual in said.items():
             row = dist.locator('.fx-drow').filter(has=page.locator('.fx-name', has_text=name))
             expect(row.locator('.fx-val')).to_have_text(actual)
-            expect(row.locator('.fx-expv')).to_have_text(expected)
+            expect(row.locator('.fx-expv')).to_have_text(f"{shares[name]['expected']:.1f}".removesuffix('.0'))
         dist.scroll_into_view_if_needed()
         shot(page, 'supervision-goal-distribution', width, theme)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')

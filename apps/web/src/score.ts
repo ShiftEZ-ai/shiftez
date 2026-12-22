@@ -26,7 +26,7 @@ const lastScore=new Map<string,number>();
 export function scorePill(key:string,score:Row,nameOf:(personId:string)=>string,openShift:(shiftId:string)=>void,review?:()=>void,open?:()=>void):HTMLElement{
   const value=shownScore(score),before=lastScore.get(key),delta=before===undefined||value==null?0:Math.round((value-before)*10)/10;if(value!=null)lastScore.set(key,value);
   const label=scoreWords(score);
-  const b=el('button',{type:'button',class:`health-pill score-pill ${scoreTone(score)}`,'aria-haspopup':'dialog','aria-expanded':'false','aria-label':value==null?'n/a score: nothing to score yet':`${value} score${delta?' '+signed(delta):''}${blockingOf(score)?`, ${mustWords(blockingOf(score))}: not publishable until fixed`:', of 100'}`,'data-ctip':label},
+  const b=el('button',{type:'button',class:`health-pill score-pill ${scoreTone(score)}`,'aria-haspopup':'dialog','aria-expanded':'false','aria-label':label,'data-ctip':label},
     icon('chart'),el('span',{class:'num'+(delta?' num-moved':'')},String(value??'n/a')),el('span',{class:'label'},' score'),
     delta?el('span',{class:'pill-extra score-delta '+(delta>0?'up':'down')},' '+signed(delta)):'');
   // The footer's one delegated handler (dom.ts footerAct, maintenance); a redrawn footer hands the open "Why" to the new pill.

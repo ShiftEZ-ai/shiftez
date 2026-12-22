@@ -186,21 +186,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   options, menu rows, tabs, search fields, pickers, link buttons, the skip link). A checkbox or radio keeps its 24 px box; its target is its whole label row (at least 44 px tall), or, with no visible label (row selection), a wrapping native `<label>` (`checkTarget` in `dom.ts`, `.dt-check-hit`, 44 × 44 px; beside select-all, `.dt-check-menu` takes its own 44 × 44 px box so the two targets never overlap). Pills and chips that act as buttons,
   issue markers, and the one-line footer keep their look and take a centred invisible 44 px `::after` as their target. A person's name in running
   text is exempt (SC 2.5.8 Inline). `tests/test_browser_icon_alignment.py` measures every visible target at 390.
-  On the Schedule a Year day, a group heading, a run of empty days and a Coverage cell are 44 px tall, and a duty on
-  People × Days or the Timeline is a 44 × 44 px square: the days are wide enough for one, the grid scrolls sideways, and
-  two duties on a day stack, so no target is shared or overlaps. A stretch on Where is everyone takes its 48 px row;
-  a stretch of a few days stays narrower than 44 px. `tests/test_browser_screens_accessibility.py` measures where a tap
-  really lands.
   The phone footer row is 44 px (the target height); items keep their size (≤ 26 px, one line), and the bottom
   safe-area inset sits below that row, never inside it. A view's key line on a phone is 44 px tall in the same way (still one line), so its "+N" is a full target and is never clipped.
-- **A control is named by the words it shows** (WCAG 2.2 SC 2.5.3 Label in Name): its accessible name holds them in the
-  order shown, then adds what they leave out ("Saved views: Default view", "Account menu, CD, …", "2/2, 2 of 2 places
-  filled · Covered", "1 open place on …"). A grid chip's short code is the exception: its key and its full name say it.
-- **A card is never a button**: it holds controls of its own (⋯, a box, a person's name), so its first child is one
-  button, `.dt-card-open`, as large as the card and behind its content, named "Open …". A tap anywhere on the card opens
-  it, each inner control is its own Tab stop, and focus comes back to that button.
-- **A grid or table holds only rows**: an empty grid says so in one row of one cell (`emptyRow`), the Day's lanes are
-  rows, a resize grip says its column's width (`aria-valuenow`), and a Then-by heading says which group it is in.
 - Nothing overflows: long or unbreakable words wrap (`overflow-wrap` on `body`); a chip, a badge or a one-line label
   that must stay on one line ends in an ellipsis (`.chip-text`, `.truncate`, `.clamp-2` for two lines) with its full
   wording in the shared hover tip while it is cut, never a screen's own title (so no content is lost: WCAG 2.2 SC 1.4.12

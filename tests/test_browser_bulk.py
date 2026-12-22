@@ -113,7 +113,7 @@ def test_list_layouts_properties_and_saved_views(browser, live_server, h):
         expect(page.locator(".dt-card").first).to_be_visible()
         views = toolbar(page, "Saved views")
         views.get_by_role("menuitem", name="Delete “Staff cards”").click()
-        expect(page.get_by_role("button", name="Saved views: Default view", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Saved views", exact=True)).to_be_visible()
         expect(page.get_by_role("button", name="View settings: Cards", exact=True)).to_be_visible()
         assert h.get("coordinator", "/api/table-views?table=people")["views"] == []
     finally:

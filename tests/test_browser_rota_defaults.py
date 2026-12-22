@@ -132,7 +132,7 @@ def test_bare_schedule_matches_published_week_across_desktop_and_phone_with_empt
 
             if not is_phone:
                 # Desktop keeps explicit draft opening via both the draft switcher and explicit ?edit=<id>.
-                page.get_by_role('button', name='Choose a draft · Schedule', exact=True).click()
+                page.get_by_role('button', name='Choose a draft', exact=True).click()
                 page.get_by_role('listbox', name='Drafts').get_by_role('option', name=re.compile('^Empty overlapping draft')).click()
                 expect_loaded(page, 'schedule')
                 expect(page.locator('.topbar h1')).to_have_text('Empty overlapping draft')

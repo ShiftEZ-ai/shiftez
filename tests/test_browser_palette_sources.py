@@ -306,7 +306,7 @@ def test_publication_sources_release_ownership_for_drafts_and_year(browser, live
         expect(page).to_have_url(re.compile('#' + re.escape(current_route) + '$'))
         expect(page.locator('#main')).to_contain_text('Currently published ownership · version')
 
-        page.get_by_role('button', name='Choose a draft · Schedule', exact=True).click()
+        page.get_by_role('button', name='Choose a draft', exact=True).click()
         page.get_by_role('listbox', name='Drafts', exact=True).get_by_role('option').filter(has_text=draft['name']).click()
         expect(page).to_have_url(re.compile(r'#schedule/week/2026-11-01\?edit=' + draft['id'] + '$'))
         expect(page.locator('#main')).not_to_contain_text('published and read-only')

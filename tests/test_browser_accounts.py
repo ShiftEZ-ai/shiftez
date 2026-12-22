@@ -121,7 +121,7 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         page.get_by_role("button", name="Continue", exact=True).click()
         page.get_by_label("Password", exact=True).fill(password)
         page.get_by_role("button", name="Sign in", exact=True).click()
-        expect(page.get_by_role("button", name=re.compile(r"^Account menu, \w+, Invited Person"))).to_be_visible()
+        expect(page.get_by_role("button", name=re.compile(r"^Account menu, Invited Person"))).to_be_visible()
         page.goto(link)  # single use
         expect(page.get_by_role("heading", name="This link cannot be used")).to_be_visible()
     finally:
@@ -226,7 +226,7 @@ def test_password_department_selection_and_credential_edits_keep_the_account_bin
         page.get_by_role("button", name="Continue", exact=True).click()
         password.fill(single["password"])
         page.get_by_role("button", name="Sign in", exact=True).click()
-        expect(page.get_by_role("button", name=re.compile(r"^Account menu, \w+, " + re.escape(single["name"]) + ","))).to_be_visible()
+        expect(page.get_by_role("button", name="Account menu, " + single["name"], exact=True)).to_be_visible()
         me = context.request.get(live_server + "/api/me").json()
         assert (me["identity_id"], me["account"], me["department"]["id"]) == (
             single["identity_id"], {"username": single["username"]}, single["department_id"])
@@ -246,7 +246,7 @@ def test_password_department_selection_and_credential_edits_keep_the_account_bin
         page.get_by_role("dialog", name="Department", exact=True).get_by_role(
             "option", name=multiple["department_name"], exact=True).click()
         page.get_by_role("button", name="Sign in", exact=True).click()
-        expect(page.get_by_role("button", name=re.compile(r"^Account menu, \w+, " + re.escape(multiple["name"]) + ","))).to_be_visible()
+        expect(page.get_by_role("button", name="Account menu, " + multiple["name"], exact=True)).to_be_visible()
         me = context.request.get(live_server + "/api/me").json()
         assert (me["identity_id"], me["account"], me["department"]["id"], me["roles"]) == (
             multiple["identity_id"], {"username": multiple["username"]}, multiple["department_id"], ["staff"])
@@ -301,7 +301,7 @@ def test_remembered_account_cannot_change_while_password_sign_in_is_pending(
         response = route_fetch(route)
         assert response.status == 200
         route.fulfill(response=response)
-        expect(page.get_by_role("button", name=re.compile(r"^Account menu, \w+, " + re.escape(account["name"]) + ","))).to_be_visible()
+        expect(page.get_by_role("button", name="Account menu, " + account["name"], exact=True)).to_be_visible()
         me = context.request.get(live_server + "/api/me").json()
         assert (me["identity_id"], me["account"], me["department"]["id"]) == (
             account["identity_id"], {"username": account["username"]}, account["department_id"])

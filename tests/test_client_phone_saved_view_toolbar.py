@@ -433,7 +433,7 @@ def test_compiled_people_pinned_fix_list_and_planner_keep_saved_view_first(clien
     pd = data['peopleDeskInfo']
     assert pd['firstIsSaved'] is True
     assert pd['label'] == 'Default view'
-    assert pd['ariaLabel'] == 'Saved views: Default view'
+    assert pd['ariaLabel'] == 'Saved views'
     assert pd['tip'] == 'Saved views: Default view'
 
     # Fix list
@@ -449,7 +449,7 @@ def test_compiled_people_pinned_fix_list_and_planner_keep_saved_view_first(clien
     assert pl['firstIsSaved'] is True
     assert pl['isOn'] is False
     assert pl['label'] == 'Default view'
-    assert pl['ariaLabel'] == 'Saved views: Default view'
+    assert pl['ariaLabel'] == 'Saved views'
     assert pl['tip'] == 'Saved views: Default view'
     assert len(pl['siblingToolLabels']) == 4
     assert pl['hasAddSession'] is False

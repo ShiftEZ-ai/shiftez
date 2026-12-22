@@ -140,7 +140,7 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
             save_dialog(form, 'Save draft session')
         manual = coordinator.get_by_role('button', name=re.compile(rf'^{re.escape(staff_name)}, {duty}, .+, 6 Oct 2026 08:00'))
         expect(manual).to_be_visible()
-        expect(coordinator.get_by_role('button', name=re.compile(rf'^1 open place on {duty}, .+, 5 Oct 2026 08:00'))).to_be_visible()
+        expect(coordinator.get_by_role('button', name=re.compile(rf'^1 place open on {duty}, .+, 5 Oct 2026 08:00'))).to_be_visible()
 
         open_scheduling(coordinator)
         panel = coordinator.locator('#auto-panel')

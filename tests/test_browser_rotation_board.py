@@ -362,7 +362,7 @@ def test_every_plan_entry_says_a_cohort_is_missing_and_creates_one(browser, live
         rows = page.locator("#main .dt-toolbar").first.evaluate(
             "t => new Set([...t.children].filter(c => c.offsetParent).map(c => { const r = c.getBoundingClientRect(); return Math.round(r.top + r.height / 2); })).size")
         assert rows == 1, rows
-        page.locator(f'.tl-row[data-row="{trainee}"]').get_by_role("button", name=re.compile("^Plan rotations · ")).first.click()
+        page.locator(f'.tl-row[data-row="{trainee}"]').get_by_role("button", name=re.compile("^Plan rotations for ")).first.click()
         dialog = page.get_by_role("dialog", name="Plan rotations")
         expect(dialog.locator(".missing-setup")).to_contain_text("No cohorts yet")
         dialog.get_by_role("button", name="New cohort", exact=True).click()

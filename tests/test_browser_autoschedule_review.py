@@ -457,7 +457,7 @@ def test_apply_check_out_of_time_leaves_draft_unchanged_after_reload(browser, cp
         expect(page.locator('#toast-tray').get_by_role('button', name='Undo', exact=True)).to_have_count(0)
         expect(_undo(panel)).to_have_count(0)
         restart_app(page)
-        expect(page.get_by_role('button', name=re.compile(r'^1 open place on '))).to_be_visible()
+        expect(page.get_by_role('button', name=re.compile(r'^1 place open on '))).to_be_visible()
         after = h.detail(w)
         assert after['workspace']['status'] == 'draft'
         assert after['workspace']['content_revision'] == before['workspace']['content_revision']

@@ -10,7 +10,10 @@ pytestmark = pytest.mark.browser
 SAMPLE = (("inbox", "phone"), ("system-operations", "desktop"), ("sign-in", "phone"))
 
 # Faults the product has today on these screens: (kind, what its markup holds). Delete a line once it is fixed.
-KNOWN = (("axe label-content-name-mismatch", 'class="account-button'),)  # shows initials its name does not hold
+KNOWN = (
+    ("axe label-content-name-mismatch", 'class="account-button'),  # shows initials that its name does not hold
+    ("axe label-content-name-mismatch", 'class="dt-tool dt-saved'),  # shows "Default view", named "Saved views"
+)
 
 
 def unknown(row):

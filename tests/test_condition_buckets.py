@@ -531,6 +531,7 @@ def test_full_department_rule_map_matches_the_current_dated_facts_golden_result(
     result = rule_map(big_department())
     for rule in result['rules']:
         assert rule.pop('binding_value') is None
+        rule.pop('rule_version', None)
         if rule['kind'] == 'catalogue':
             for line in rule['lines']:
                 assert line.pop('binding_value') is None

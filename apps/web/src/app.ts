@@ -71,7 +71,7 @@ import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
-import {sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
+import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
@@ -108,7 +108,7 @@ import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedO
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
 import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
 import {COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,COVER_ALERT_LEAD_TIMES,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS} from './generated.js';
-import type {AuthConfig,RuleGroupProblem,UndoEdit} from './generated.js';
+import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
 import {allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
@@ -143,7 +143,7 @@ import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
-import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
+import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
@@ -2985,9 +2985,10 @@ window.addEventListener('rota-saved',e=>{const {kind,payload,result}=(e as Custo
   // only repeat it (savedChecked).
   if(result.workspace_reread_required===true||ws.status!=='draft'||ws.archived_at||savedChecked(result))checkOwed.delete(id);
   else if(kind&&!automatic(kind,payload)){
-    // Only a pending edit receipt can name its own job. Older servers coalesce through job.create.
-    const delta=result.delta,jobId=delta?.validation_job_id;
-    checkOwed.set(id,{revision,jobId:typeof jobId==='string'&&delta.revision===revision&&payload?.workspace_id===id
+    // Only a pending edit receipt can name its own job. Older servers, and a large reply sent without its delta, coalesce
+    // through job.create. The field is the contract's (DraftEditDelta), never a name kept here.
+    const delta:DraftEditDelta|null|undefined=result.delta,jobId=delta?.validation_job_id;
+    checkOwed.set(id,{revision,jobId:typeof jobId==='string'&&delta?.revision===revision&&payload?.workspace_id===id
       &&serverChecking(ws.validation||result.validation)?jobId:undefined});
   }});
 /** The rota checks this page just waited for (their lean status row with the complete-check delta, by job id): the
@@ -5376,7 +5377,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // Workload targets live in their dock (Rota tools); built only when it opens (its saved views are read then).
     plannerTargets=()=>{
       const targetsBox=el('div',{class:'targets-body'});
-      if(w.validation?.quota_report)targetsBox.append(quotaPanel(w.validation.quota_report,fresh,'quotas-rota'));
+      if(w.validation?.quota_report){
+        targetsBox.append(quotaPanel(w.validation.quota_report,fresh,'quotas-rota'));
+        targetsBox.append(el('div',{class:'actions'},el('a',{class:'button secondary small',href:`/api/workspaces/${encodeURIComponent(w.id)}/quotas?format=csv`,download:`rota-draft-${w.revision}-quotas.csv`},'Export commitments CSV')));
+      }
       if(draft&&w.target_overrides?.length)targetsBox.append(el('section',{class:'panel'},el('h3',{},'Saved target adjustments'),...w.target_overrides.map((r:Row)=>el('div',{class:'actions'},el('span',{},name('people',r.person_id)+' · '+name('policies',r.policy_id)+' · '+r.amount+(r.reason?` · “${r.reason}”`:'')+(r.by_name?` · ${r.by_name}`:'')),button('Remove adjustment',()=>confirmAction('Remove target adjustment','Use the current rule calculation. If the rule no longer applies, its adjustment is simply removed.',async reason=>{await command('workspace.target_override',{policy_id:r.policy_id,person_id:r.person_id,amount:null,reason},w.id,w.revision);await refresh();},'Remove adjustment'),'secondary')))));
       if(draft&&!fresh)targetsBox.append(note('Workload targets update when the rota check finishes.','info'));
       if(draft&&fresh&&w.validation?.quota_report?.rows.some((r:Row)=>r.target_calculation))targetsBox.append(button('Adjust workload target',()=>formDialog('Adjust workload target','Changes apply only to this rota and require its independent approval.',form=>{
@@ -6796,12 +6800,10 @@ async function drawFixPanel(force=false){
   const shown=!!document.querySelector('.dock-panel.fix-side');
   const held=shown?focusIn(document.querySelector<HTMLElement>('.dock-panel.fix-side .dock-body')):null;
   fixRefreshing=shown;fixClosedMidDraw=null;
-  try{dockPanel({key:'fix-list',className:'fix-side',title:'Fix list',width:440,refresh:shown,
-    // A redraw in place hands the panel to the next draw (dockPanel's refresh): no close. A close called while this
-    // synchronous redraw runs waits for its end, and is a real one only if no Fix list is docked any more then.
-    onClose:leaving=>{const closed=()=>{stopAsking('fix');
-        if(!leaving){fixPanelRota='';fixFocus=null;if(manualPress?.panel&&manualPress.id===id)expireManualPress(manualPress);}ringCause(null);};
-      if(fixRefreshing)fixClosedMidDraw=closed;else closed();},
+  const closed=(leaving:boolean)=>{if(!leaving){fixPanelRota='';fixFocus=null;if(manualPress?.panel&&manualPress.id===id)expireManualPress(manualPress);}ringCause(null);};
+  const panel={className:'fix-side',title:'Fix list',width:440,refresh:shown,
+    // A redraw in place hands the panel to the next draw (dockPanel's refresh): no close, and its held ask stays.
+    onClose:leaving=>{if(fixRefreshing)return;stopAsking('fix');closed(leaving);},
     // Painted from what is held now (an edit's delta lands between reads; the draft its reply patched), not this read.
     build:({body})=>{const paint=()=>{const now=fixCache.get(id)?.list||list,d=scheduleCache.drafts.get(id)||data,keep=focusIn(body);
         const gateCheck=rotaFixGateCheck(id,d,now.summary);
@@ -6821,7 +6823,10 @@ async function drawFixPanel(force=false){
         if(press?.id===id&&press.surface.startsWith('planner:')&&n===fixDraws&&manualAccess(press,d?.workspace))
           press.mounted=d&&gateCheck?.kind==='idle'?{serial,root:body,workspace:d.workspace,list:now,panelDraw:n}:undefined;
         ringCause(focusedCause(now,d));keep(body);};
-      paint();}});}
+      paint();}} satisfies Omit<DockOptions,'key'>;
+  // A close called while this synchronous redraw runs waits for its end, and is a real one only if no Fix list is
+  // docked any more then.
+  try{dockPanel({key:'fix-list',...panel,onClose:leaving=>{if(fixRefreshing)fixClosedMidDraw=()=>panel.onClose(leaving);else panel.onClose(leaving);}});}
   // Read through a cast: the close is set by onClose, a callback during the draw, which TypeScript's narrowing of
   // `fixClosedMidDraw=null` above does not see (it would type the read as null and the call as never).
   finally{fixRefreshing=false;const closed=fixClosedMidDraw as (()=>void)|null;fixClosedMidDraw=null;
@@ -9112,7 +9117,8 @@ function draftHealth(policy:Row):HTMLElement{
 }
 function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),review?:()=>unknown,position?:PanelPosition){
   const definition=policy.definition,rule=definition.rule,scope=definition.scope||{};
-  const canEdit=policy.status!=='retired'&&may('rule.propose');
+  const catalogueEntry=rule.kind==='catalogue'?catalogueEntryOf(rule):undefined;
+  const canEdit=policy.status!=='retired'&&may('rule.propose')&&!catalogueEntry;
   rulePanel([policy],title,labelOf(policy),position,({body,close})=>{
     const change=()=>ruleChangeForm(ctx(),policy);
     const edit=()=>canEdit?compact(button('Edit',change,'ghost small'),'edit'):'';
@@ -9148,15 +9154,30 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     const replacedBy=rows('policies').filter(p=>p.status!=='retired'&&(p.definition?.overrides||[]).includes(policy.id));
     if(replacedBy.length)notes.push(note(`For some people this rule is replaced by ${replacedBy.map(p=>labelOf(p)+(p.status==='active'?'':' (waiting for approval)')).join(', ')}.${canLookupRules()?' Use “Which rule applies?” to see who.':''}`));
     const details=ruleDetails(rule,zone());
-    panel.append(sheetSection('Who & when',edit(),whoWhen(scope,rule,name,!!definition.listed_only),...(details.length?[el('p',{class:'hint rl-details'},details.join(' '))]:[]),...notes));
-    const limits=allLimits(definition);
-    if(limits.length)panel.append(sheetSection('Numbers',edit(),numbersBlock(limits,perWords(rule))));
-    const lines:Row[]=definition.per_person||[];
-    if(LINE_KINDS.includes(rule.kind)&&(lines.length||canEdit)){
-      if(plainLines(definition))panel.append(sheetSection('Lines for specific people or programmes',canEdit?compact(button('New line',()=>ruleChangeForm(ctx(),policy,-1),'ghost small'),'plus'):'',
-        ...(lines.length?[exceptionList(rule,lines,name,zone(),canEdit?i=>ruleChangeForm(ctx(),policy,i):undefined)]:[]),
-        el('p',{class:'hint'},!lines.length?'None: everyone uses the numbers above.':definition.listed_only?'The rule applies only to these.':'Everyone else uses the numbers above.')));
-      else panel.append(linesSection(policy));
+    if(catalogueEntry){
+      const names=namer(ctx()),catLines=(rule.lines||[]) as Parameters<typeof changeList>[2],settings=ruleSettingsOf(catalogueEntry,policy);
+      const prior=definition.replaces_id?find('policies',definition.replaces_id)
+        :rows('policies').find(p=>p.status==='active'&&p.id!==policy.id&&p.definition?.rule?.kind==='catalogue'&&p.definition.rule.id===rule.id);
+      if(policy.status==='proposed'&&prior?.definition?.rule){
+        panel.append(sheetSection('Proposed changes','', ...catalogueDiffNodes(ctx(),catalogueEntry,prior,policy,names)));
+      }
+      if(policy.status==='proposed'&&policy.created_by===me?.identity_id&&!mayDecide(me!,'rule.activate',true)){
+        notes.push(note('You proposed this change; another approver decides.'));
+      }
+      panel.append(sheetSection('Lines','',catLines.length
+        ?el('ul',{class:'rc-diff'},...catLines.map(l=>el('li',{},lineWords(catalogueEntry,l,names,Infinity,settings))))
+        :el('p',{class:'hint'},'No lines.'),...notes));
+    }else{
+      panel.append(sheetSection('Who & when',edit(),whoWhen(scope,rule,name,!!definition.listed_only),...(details.length?[el('p',{class:'hint rl-details'},details.join(' '))]:[]),...notes));
+      const limits=allLimits(definition);
+      if(limits.length)panel.append(sheetSection('Numbers',edit(),numbersBlock(limits,perWords(rule))));
+      const lines:Row[]=definition.per_person||[];
+      if(LINE_KINDS.includes(rule.kind)&&(lines.length||canEdit)){
+        if(plainLines(definition))panel.append(sheetSection('Lines for specific people or programmes',canEdit?compact(button('New line',()=>ruleChangeForm(ctx(),policy,-1),'ghost small'),'plus'):'',
+          ...(lines.length?[exceptionList(rule,lines,name,zone(),canEdit?i=>ruleChangeForm(ctx(),policy,i):undefined)]:[]),
+          el('p',{class:'hint'},!lines.length?'None: everyone uses the numbers above.':definition.listed_only?'The rule applies only to these.':'Everyone else uses the numbers above.')));
+        else panel.append(linesSection(policy));
+      }
     }
     panel.append(draftHealth(policy));
     panel.append(ruleFacts([['Effective',ruleDatesNode(policy)],['Exception requests',allowsException(policy)?'Allowed with approval':'Not allowed'],
@@ -10611,7 +10632,7 @@ function recoveryNote(r:JobRecovery):HTMLElement{
   return el('p',{class:'run-recovery'},'Running it again gives the same result until it is fixed. ',reportButton(said,new ApiError(r.cause_code,'',500)));
 }
 // Reasons only a credentialer can change (clinic eligibility, rank, skills): the review names who to ask.
-const ELIGIBILITY_CODES=new Set(['ELIGIBILITY_MISSING','MEMBERSHIP_MISSING','RANK_NOT_ALLOWED','CAPABILITY_NOT_GRANTED','INSUFFICIENT_CAPABILITY_CANDIDATES']);
+const ELIGIBILITY_CODES=new Set(['ELIGIBILITY_MISSING','MEMBERSHIP_MISSING','RANK_NOT_ALLOWED','PROGRAMME_MISSING','CAPABILITY_NOT_GRANTED','INSUFFICIENT_CAPABILITY_CANDIDATES']);
 /** One reason a place stayed open, as the summary names it (summary.top_reasons). */
 const reasonLine=(x:Row)=>{const m=String(x.message||'');
   return x.kind==='rule'?`Rule: ${m}`:x.kind==='person'&&x.person_id?`${name('people',x.person_id)}: ${m}`:m.charAt(0).toUpperCase()+m.slice(1);};
@@ -10637,7 +10658,7 @@ function rankedReasons(s:Row):Row[]{
 /** People left out of the whole run (inactive, no department membership), said once (summary.excluded_people). */
 const excludedLine=(s:Row)=>(s.excluded_people||[]).length?el('p',{class:'muted auto-excluded'},(s.excluded_people as Row[]).map(x=>x.message).join(' · ')):'';
 // The per-place wording of those exclusions (packages/domain/solver_summary.py NOT_USABLE).
-const EXCLUDED_LABEL:Record<string,string>={PERSON_INACTIVE:'marked inactive',MEMBERSHIP_MISSING:'without current department membership'};
+const EXCLUDED_LABEL:Record<string,string>={PERSON_INACTIVE:'marked inactive',MEMBERSHIP_MISSING:'without current department membership',PROGRAMME_MISSING:'missing required programme membership'};
 /** Needs you: the run's main reasons above the cards, as the server ranks them, and who it left out once. */
 function mainReasons(s:Row,limit=3):HTMLElement|string{
   const reasons=rankedReasons(s);if(!reasons.length&&!(s.excluded_people||[]).length)return '';
@@ -10747,7 +10768,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // Why nobody can work it, from the server's typed counts (solver_summary exclusion_counts: distinct people per reason;
   // reasons overlap, so the largest decides and nothing is added up). Someone free or at a limit stays the first fix.
   const TYPED_FIX:Partial<Record<SolverExclusionCount['code'],PlaceFix>>={ELIGIBILITY_MISSING:'eligibility',ELIGIBILITY_ENDED:'eligibility',CAPABILITY_NOT_GRANTED:'skill',
-    MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank',PERSON_INACTIVE:'inactive',RESTRICTION:'rule'};
+    MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank',PROGRAMME_MISSING:'rank',PERSON_INACTIVE:'inactive',RESTRICTION:'rule'};
   const topExclusion=(p:Row)=>[...((p.exclusion_counts||[]) as SolverExclusionCount[])].sort((a,b)=>b.people-a.people)[0];
   const typedRule=(p:Row)=>{const t=topExclusion(p);return t?.code==='RESTRICTION'&&t.rule_id?t.rule_id:undefined;};
   const placeFix=(p:Row):PlaceFix=>{const said=placeReason(p,id=>name('people',id)).fix,t=topExclusion(p);
@@ -10764,7 +10785,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
     if(issue.more&&leftOut.length)issue.more=issue.more.filter(m=>!leftOut.some(l=>m.endsWith(' '+l)));
     return issue;});
   // A problem People fixes (a skill, eligibility, a rank) gets that one fix, and the same hand-off when it is not yours.
-  const PEOPLE_FIXES:Record<string,PlaceFix>={CAPABILITY_GAP:'skill',ELIGIBILITY_MISSING:'eligibility',NOT_ELIGIBLE:'eligibility',MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank'};
+  const PEOPLE_FIXES:Record<string,PlaceFix>={CAPABILITY_GAP:'skill',ELIGIBILITY_MISSING:'eligibility',NOT_ELIGIBLE:'eligibility',MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank',PROGRAMME_MISSING:'rank'};
   // Blocking problems as few cards (hundreds of findings read as their causes): the server's cause groups of this
   // proposal's check (rota_summary.cause_groups), then the rest one card per rule (or kind), each person and session
   // with its numbers behind Who. Nothing is dropped: every finding is in exactly one card, and the card says how many.

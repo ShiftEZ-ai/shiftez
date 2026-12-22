@@ -537,6 +537,11 @@ def check_fair_share(data, ids, spec):
     day_window = {'period_months': None, 'period_days': 32}
     assert_comparison(variant(**day_window), 'day_window')
     assert_comparison(variant(comparison='within_group', **day_window), 'within_group_day_window')
+    fixed_variant = variant(exclude_fixed_schedule=True)
+    shift(fixed_variant, ids['boundary'])['series_snapshot'] = {
+        'definition': {'usual_assignees_fixed': True, 'default_person_ids': [ids['p0']]}
+    }
+    assert_comparison(fixed_variant, 'exclude_fixed_schedule')
 
     changed_choices = 0
     for seed in expected['seed_robustness']['seeds']:
@@ -549,7 +554,7 @@ def check_fair_share(data, ids, spec):
             assigned.append(person)
         changed_choices += assigned[0] != assigned[1]
     return {'assertions': {'pooled', 'within_group', 'day_window', 'within_group_day_window',
-                           'solver_choice', 'seed_robustness'},
+                           'exclude_fixed_schedule', 'solver_choice', 'seed_robustness'},
             'bindings': {'share': changed_choices}}
 
 

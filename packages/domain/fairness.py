@@ -841,6 +841,11 @@ def _goal_people(data, policy, *, preload=False):
         return {'who': [], 'partners': []}
     if preload:
         return {'who': who, 'partners': []}  # Conservative date-window loading precedes session/availability facts.
+    if rule.get('exclude_fixed_schedule'):
+        from .recurrence import fixed_schedule_people
+        fixed = fixed_schedule_people(data)
+        if fixed:
+            who = [pid for pid in who if pid not in fixed]
     who = eligible_people(data, policy, who)
     if rule['metric'] == 'lead_turns':  # lead turns are shared among the people who may lead, not everyone in scope
         eligible = set((data.get('fairness_history') or {}).get(goal_identity(policy), {}).get('people', {}))
@@ -1028,7 +1033,9 @@ def workload_parameters(data, policy):
     if view is not None and key in cache:
         return cache[key]
     who = goal_people(data, policy)['who']
-    audience, demand = workload_normalization(data, measure)
+    exclude_fixed = bool(policy['definition']['rule'].get('exclude_fixed_schedule', False))
+    norm_kwargs = {'exclude_fixed_schedule': True} if exclude_fixed else {}
+    audience, demand = workload_normalization(data, measure, **norm_kwargs)
     legacy = demand is None
     who = [pid for pid in who if pid in audience] if demand is not None else who
     unit = 1 if measure == 'duties' else 3_600_000_000
@@ -1045,7 +1052,7 @@ def workload_parameters(data, policy):
         demand = sum((1 if measure == 'duties' else (aware(p['end']) - aware(p['start'])) // timedelta(microseconds=1))
                      for s in shifts for p in s['participants'] if p['person_id'] in who)
     else:
-        _, demand = workload_normalization({**data, 'shifts': shifts}, measure)
+        _, demand = workload_normalization({**data, 'shifts': shifts}, measure, **norm_kwargs)
     quantities = [1] if measure == 'duties' else [
         (aware(s['end']) - aware(s['start'])) // timedelta(microseconds=1) for s in shifts]
     quantum = reduce(gcd, quantities, 0) or 1

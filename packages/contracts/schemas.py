@@ -420,6 +420,20 @@ class DraftEditCoverage(DraftEditScope):
     items: list[dict[str, Any]] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['coverage'])
 
 
+class DraftEditQuotas(Schema):
+    """Quota rows replaced by an edit delta for affected people, plus report metadata."""
+    person_ids: list[ID] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['coverage'])
+    rows: list[dict[str, Any]] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['findings'])
+    complete: bool = True
+    metric_version: str | None = None
+    timezone: str | None = None
+    basis: str | None = None
+    fingerprint: str | None = None
+    source_state: str | None = None
+    empty_policy_ids: list[ID] | None = None
+    absent: bool = False
+
+
 class DraftEditDelta(Schema):
     """A bounded, revision-bound patch returned by a draft edit command.
 
@@ -437,6 +451,7 @@ class DraftEditDelta(Schema):
     removed_assignment_ids: list[ID] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['shifts'])
     findings: DraftEditFindings | None = None
     coverage: DraftEditCoverage | None = None
+    quota_report: DraftEditQuotas | None = None
     summary_counts: dict[str, int] = Field(default_factory=dict)
     current_fingerprint: str = Field(min_length=1)
     current_input_revision: int | None = Field(default=None, ge=0)
@@ -2904,6 +2919,7 @@ class Supervision(Schema):
     capability_id: ID
     trainees_per_supervisor: int | None = Field(ge=1, le=20)  # None = no cap; still required, so never omitted by accident
     require_pairing: bool = False
+    programme_required: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class TeamLead(Schema):
@@ -2992,6 +3008,8 @@ class TypeDefinition(Schema):
     default_timing: DutyTiming | None = None
     allowed_category_ids: list[ID] = Field(default_factory=list, max_length=100)
     allowed_location_type_ids: list[ID] = Field(default_factory=list, max_length=100)
+    programme_required: bool = Field(default=False, exclude_if=lambda value: not value)
+    required_programme_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
     allow_shared_services: bool = False
     shared_duty_reason: str = Field(default="", max_length=500)
     requirements: list[RequirementSegment] = Field(default_factory=lambda: [RequirementSegment()], max_length=24)
@@ -3310,16 +3328,16 @@ BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
-# The bases an explicit per-bound proration policy reads: dated working days known before any choice is made.
-EXPLICIT_PRORATION_BASES = ('department_days', 'rotation_weekdays')
+# The bases an explicit per-bound proration policy reads: dated working days or eligible/countable session days.
+EXPLICIT_PRORATION_BASES = ('department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days')
 QuotaRounding = Literal['down', 'nearest', 'up']
 # Which mandatory bounds a partial counting period prorates. Absent: the legacy reading (minimums and targets round
 # up, maximums stay whole), kept unchanged until a new rule version chooses a policy.
 QuotaProrationBounds = Literal['none', 'minimum', 'maximum', 'both']
 QuotaWorkloadMode = Literal['exact']
-# Reader first (DELIVERY.md § Rollback-safe stored formats): every check reads these opt-in quota fields, but admission,
-# the catalogue's line settings and the editor offer them only after a separate writer activation sets this constant.
-QUOTA_PRORATION_WRITES = False
+# Writer activation: admission, the catalogue's line settings and the editor offer opt-in exact workloads and
+# per-bound proration policies. Can still be toggled off in tests or rollback checks via QUOTA_PRORATION_WRITES.
+QUOTA_PRORATION_WRITES = True
 QUOTA_PRORATION_FIELDS = ('workload_mode', 'proration_bounds')
 QUOTA_PRORATION_READ_ONLY = ('Exact workloads and bound proration policies are read-only in this version; '
                              'keep the existing quota settings')
@@ -3820,6 +3838,9 @@ class BalanceGoal(Schema):
     tolerance_percent: float = Field(default=10, ge=0, le=MAX_SCORE_INPUT)
     # None preserves the metric's default: four hours for hours, one unit otherwise.
     tolerance_units: float | None = Field(default=None, ge=0, le=MAX_SCORE_INPUT)
+    # Opt-in exclusion of fixed-schedule employees (usual_assignees_fixed recurring sessions) from generic fair-share
+    # redistribution while keeping their own mandatory workload rules, safety checks and audit trails intact.
+    exclude_fixed_schedule: bool = Field(default=False, exclude_if=lambda value: not value)
     alternation_unit: Literal['session', 'day'] = Field(
         default='session', exclude_if=lambda value: value == 'session',
         json_schema_extra={'x-applies-to': {'aim': ['least_used_lead']}})
@@ -5169,6 +5190,10 @@ class FindingFixHint(Schema):
     matching_series: list[FindingSeriesMatch] = Field(default_factory=list)
 
 
+FailureClass = Literal['data', 'configuration', 'code']
+RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code']
+
+
 class FindingSummary(Schema):
     key: str
     code: str
@@ -5176,6 +5201,8 @@ class FindingSummary(Schema):
     shift_id: str | None
     person_id: str | None
     rule_id: str | None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     accepted: bool
     cause: FindingCause | None = None
     fix_hints: list[FindingFixHint] = Field(default_factory=list)
@@ -5255,6 +5282,8 @@ class FindingObservationSummary(Schema):
     shift_id: str | None = None
     person_id: str | None = None
     rule_id: str | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     start: datetime | None = None
     end: datetime | None = None
     line: int | str | None = None
@@ -5349,6 +5378,8 @@ class FixListCause(Schema):
     acknowledgement: dict[str, Any] | None = None
     attribution: dict[str, Any] | None = None
     workflow_effect: dict[str, Any] | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
 
 
 class FixListLeanActionScope(Schema):
@@ -5407,6 +5438,8 @@ class FixListLeanCause(Schema):
     slot: str | None = None
     source_kind: Literal['policy', 'fact'] | None = None
     policy_revision: int | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     comparison: str | None = None
     catalogue_id: str | None = None
     adjustable: bool | None = None
@@ -6204,6 +6237,8 @@ class WhyFinding(Schema):
     kind: str
     severity: Literal['error', 'warning']
     rule_id: str | None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     message: str
     detail: dict | None = None
     start: datetime | None = None
@@ -6830,6 +6865,8 @@ class RuleMapCatalogueLine(Schema):
 class RuleMapEntry(Schema):
     model_config = ConfigDict(extra='allow')
     binding_value: float | None
+    rule_version: int | None = None
+    remediation_type: RemediationType | None = None
     lines: list[RuleMapCatalogueLine | PersonAmount]
 
 
@@ -6887,6 +6924,9 @@ class ExplainedRule(Schema):
     summary_short: str | None = None
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
     person_bindings: dict[ID, ExplainedPersonBinding] = Field(default_factory=dict)
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
+    finding_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class ExplainedConflictReach(Schema):
@@ -9192,6 +9232,9 @@ class AutoschedulePrecheckReference(Schema):
 
 class AutoschedulePrecheckIssue(Schema):
     classification: Literal['blocking', 'protected', 'outside_scope', 'unresolved']
+    failure_class: FailureClass = 'configuration'
+    remediation_type: RemediationType | None = None
+    rule_version: int | None = Field(default=None, ge=1)
     code: str = Field(min_length=1, max_length=160)
     count: int = Field(ge=1, strict=True)
     samples: list[AutoschedulePrecheckReference] = Field(default_factory=list,
@@ -9250,7 +9293,7 @@ class GenerationScope(Schema):
 
 
 PlanningExclusionCode = Literal['PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED',
-    'ELIGIBILITY_MISSING', 'ELIGIBILITY_ENDED', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION',
+    'ELIGIBILITY_MISSING', 'ELIGIBILITY_ENDED', 'PROGRAMME_MISSING', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION',
     'USUAL_ASSIGNEES_FIXED', 'OVERTIME_NOT_ALLOWED', 'OUTSIDE_GENERATION_POPULATION',
     'CAPABILITY_NOT_GRANTED', 'DUTY_NOT_EDITABLE', 'SUPERVISION_UNAVAILABLE']
 GENERATION_SESSION_LIMIT = 1500
@@ -9294,7 +9337,7 @@ class RequirementEvidenceInput(PlanningContextInput):
 
 
 class PlanningRecordReference(Schema):
-    collection: Literal['memberships', 'eligibilities', 'grants', 'rotations', 'availability']
+    collection: Literal['memberships', 'eligibilities', 'grants', 'rotations', 'availability', 'programme_memberships']
     id: str
     starts_on: date | None = None
     ends_on: date | None = None
@@ -9303,16 +9346,20 @@ class PlanningRecordReference(Schema):
     service_id: str | None = None
     category_id: str | None = None
     capability_id: str | None = None
+    programme_id: str | None = None
 
 
 class PlanningExclusion(Schema):
     code: PlanningExclusionCode
+    failure_class: FailureClass = 'data'
     service_id: str | None = None
     rule_id: str | None = None
     capability_id: str | None = None
+    programme_ids: list[str] = Field(default_factory=list)
     allowed_category_ids: list[str] = Field(default_factory=list)
     related_records: list[PlanningRecordReference] = Field(default_factory=list)
     owner_roles: list[RoleName] = Field(default_factory=list)
+    remediation_path: str | None = None
     fix_hints: list[FindingFixHint] = Field(default_factory=list)
 
 
@@ -9329,10 +9376,26 @@ class ReadinessGroup(SolverExclusionCount):
     start: datetime
     end: datetime
     sample_person_ids: list[str]
+    failure_class: FailureClass = 'data'
+    owner_roles: list[RoleName] = Field(default_factory=list)
+    remediation_path: str | None = None
+
+
+class ReadinessRecordIssue(Schema):
+    code: PlanningExclusionCode
+    failure_class: FailureClass = 'data'
+    remediation_type: RemediationType = 'data'
+    service_id: str | None = None
+    assignment_type_id: str | None = None
+    people: int = Field(ge=1)
+    sample_person_ids: list[str] = Field(default_factory=list)
+    owner_roles: list[RoleName] = Field(default_factory=list)
+    remediation_path: str | None = None
 
 
 class ReadinessShortfall(Schema):
     code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL']
+    failure_class: FailureClass = 'configuration'
     rule_ids: list[ID]
     person_ids: list[ID]
     assignment_type_ids: list[ID]
@@ -9356,9 +9419,13 @@ class PeriodReadiness(Schema):
     checked: bool
     complete: Literal[False] = False
     basis: Literal['known_records_not_solver_proof'] = 'known_records_not_solver_proof'
-    records_coverage: Literal['assigned_people_only', 'paged_duty_candidates'] = 'assigned_people_only'
+    records_coverage: Literal['assigned_people_only', 'paged_duty_candidates', 'department_candidate_pool'] = 'assigned_people_only'
+    candidate_pool_scanned: bool = False
     groups: list[ReadinessGroup]
+    candidate_pool_issues: list[ReadinessRecordIssue] = Field(default_factory=list)
     shortfalls: list[ReadinessShortfall] = Field(default_factory=list)
+    failure_class: FailureClass | None = None
+    failure_classes: dict[FailureClass, int] = Field(default_factory=dict)
     check_action: Literal['workspace.validate'] = 'workspace.validate'
 
 
@@ -10229,6 +10296,8 @@ class TimelineConflict(Schema):
     start: datetime | None = None
     end: datetime | None = None
     rule_id: ID | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     detail: dict[str, Any] = Field(default_factory=dict)
     outside_rota: bool = False
     window: dict[Literal['start', 'end'], datetime] | None = None
@@ -10745,7 +10814,7 @@ PLANNER_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "role": "Ran
                          "time_of_day": "Time of day"}
 PLANNER_COLOUR_TAG_LIMIT = VIEW_CHOICE_LIMIT
 # People layout totals after the days: these measures, a time of day by its code (time:M) or a duty type (type:<id>).
-PLANNER_TOTAL_MEASURES = {"hours": "Hours", "duties": "Duties", "weekend_days": "Weekend days"}
+PLANNER_TOTAL_MEASURES = {"hours": "Hours", "duties": "Duties", "session_units": "Session units", "weekend_days": "Weekend days"}
 PLANNER_TOTALS_LIMIT = VIEW_CHOICE_LIMIT
 PLANNER_PERSON_DISPLAYS = {"person": "Matched person", "team": "Recorded supervision team", "duty": "Everyone on matching duties"}
 PLANNER_PERSON_DISPLAY_DEFAULT = "duty"
@@ -12372,6 +12441,7 @@ FINDING_MESSAGES = {
     'NOT_ELIGIBLE': 'This person is not eligible for this clinic on this date — check their rank, membership and clinic eligibility under People',
     'MEMBERSHIP_MISSING': 'This person has no current rank in the department — add one under People',
     'ELIGIBILITY_MISSING': 'This person is not eligible for this clinic — add clinic eligibility under People',
+    'PROGRAMME_MISSING': 'This person has no active required programme membership on this date — update programme membership under People',
     'PERSON_INACTIVE': 'This person is marked inactive',
     'RANK_NOT_ALLOWED': "This person's rank is not allowed for this duty",
     'TYPE_INACTIVE': 'This duty type is not active on this date — check its dates in Configuration › Duty types',
@@ -12665,9 +12735,6 @@ class PublishedScheduleParticipant(ReadRecord):
 class PublishedScheduleStaffing(ReadProjection):
     on_duty: int
     places_open: int
-    supervisor_count: int = Field(default=0, ge=0)
-    trainee_count: int = Field(default=0, ge=0)
-    pairing_credit: int = Field(default=0, ge=0)
 
 
 class PublishedScheduleColleague(ReadProjection):
@@ -12783,6 +12850,7 @@ class ScheduleExportInput(Schema):
     range: ScheduleExportRange | None = None
     shift_ids: list[ID] = Field(default_factory=list, max_length=SCHEDULE_EXPORT_MAX_SHIFTS)
     person_id: ID | None = None
+    include_findings: bool = False
 
     @model_validator(mode="after")
     def download_scope(self):
@@ -12820,17 +12888,18 @@ class DepartmentContentItem(DepartmentReadRecord):
     starts_on: str
     ends_on: str | None
     active: bool
-    audience: dict[str, Any]
     importance: Literal['normal', 'important', 'must_acknowledge']
-    sent_outbox_id: str | None
-    receipts_checked_on: str | None
-    last_reminded_at: str | None
-    reminder_empty_checked_on: str | None
-    also_email: bool | None
-    email_sender: str | None
-    email_sender_identity_id: str | None
     receipt: DepartmentContentReceipt | None
     acknowledgement_required: bool
+    # Absent unless the reader may manage department content (announcements.MANAGER_FIELDS and the receipt counts).
+    audience: dict[str, Any] | None = None
+    sent_outbox_id: str | None = None
+    receipts_checked_on: str | None = None
+    last_reminded_at: str | None = None
+    reminder_empty_checked_on: str | None = None
+    also_email: bool | None = None
+    email_sender: str | None = None
+    email_sender_identity_id: str | None = None
     receipts: DepartmentContentCounts | None = None
 
 

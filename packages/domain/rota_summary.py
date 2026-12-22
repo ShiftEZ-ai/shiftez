@@ -459,6 +459,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     if reason:
                         reason = f"{cause.get('eligible_people', 0)} eligible: {reason[0].lower()}{reason[1:]}"
                 evidence.append({**{k: observation.get(k) for k in ('code', 'severity', 'person_id', 'shift_id', 'rule_id', 'start', 'end', 'outside_rota')},
+                    'rule_version': observation.get('rule_version') if observation.get('rule_version') is not None else source.get('policy_revision'),
+                    'remediation_type': observation.get('remediation_type'),
                     'shift_ids': sorted(evidence_ids),
                     'sessions': session_evidence, 'rule_name': source.get('name') or observation.get('message'),
                     'message': observation.get('message'), 'reason': reason,
@@ -590,6 +592,19 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             for sid in row['shift_ids']:
                 if sid in sids:
                     session_findings.setdefault(sid, row['finding_key'])
+        from .validation import remediation_type_for
+        remediation_priority = {'code': 0, 'data': 1, 'configuration': 2, 'override': 3, 'schedule': 4}
+        cause_remediations = [
+            row.get('remediation_type') or remediation_type_for(row.get('code'), detail=row.get('detail'))
+            for row in evidence if row.get('code')
+        ]
+        cause_remediation_type = (min(cause_remediations, key=lambda item: remediation_priority.get(item, 5))
+                                  if cause_remediations else 'schedule')
+        ordered_lines = sorted(lines.values(), key=lambda row: (row['rule_id'], str(row['line']), str(row['slot'])))
+        versions = [v for v in (row.get('rule_version') for row in evidence) if isinstance(v, int) and v >= 1]
+        if not versions:
+            versions = [v for v in (row.get('policy_revision') for row in ordered_lines) if isinstance(v, int) and v >= 1]
+        cause_rule_version = versions[0] if versions else None
         causes.append({'id': cid, 'level': level, 'checks': checks,
             'who': list(who.values()), 'person_ids': sorted(pids), 'shift_ids': sorted(sids),
             'safety': identity[4], 'new': cid not in check['fix_list_state']['previous_ids'] if check.get('fix_list_state') else False,
@@ -599,7 +614,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             'action': fixes[0], 'fixes': fixes, 'eligible_people': eligible,
             'group': improvement_group(fixes[0]['kind']) if level == 'could' else None,
             'evidence': evidence, 'score_gain': None, 'score_gain_estimated': False,
-            'rule_lines': sorted(lines.values(), key=lambda row: (row['rule_id'], str(row['line']), str(row['slot']))),
+            'rule_lines': ordered_lines,
+            'rule_version': cause_rule_version,
+            'remediation_type': cause_remediation_type,
             'finding_keys': keys, 'evidence_hash': evidence_hash, 'acknowledgeable': bool(acknowledgeable and not identity[4]),
             'acknowledgement': matches[0] if acknowledged and not identity[4] else None})
     causes.sort(key=lambda cause: (cause['level'] != 'must', not cause['safety'], -cause['checks'], cause['id']))
@@ -967,20 +984,26 @@ def repair_counts(findings):
 
 def requirement_references(findings, accepted_issues):
     """Exact source/interval observations behind compatible issue keys and overlapping repair tasks."""
-    from .validation import finding_observations
+    from .validation import finding_observations, remediation_type_for
     accepted_issues = {a['key'] if isinstance(a, dict) else a for a in accepted_issues}
     issues, observations, tasks = [], [], {}
     for finding in findings:
         key = issue_key(finding)
         detail_top = finding.get('detail') or {}
-        issues.append({**{k: finding.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id')},
+        f_remediation = finding.get('remediation_type') or remediation_type_for(
+            finding.get('code'), detail=detail_top)
+        issues.append({**{k: finding.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id', 'rule_version')},
+                       'remediation_type': f_remediation,
                        **{k: finding[k] for k in ('cause', 'fix_hints') if k in finding},
                        **({'supervisor_shortfalls': detail_top['supervisor_shortfalls']}
                           if detail_top.get('supervisor_shortfalls') else {}),
                        'key': key, 'accepted': key in accepted_issues})
         for observation in finding_observations({'findings': [finding]}):
             detail = observation.get('detail') or {}
-            ref = {**{k: observation.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id', 'start', 'end')},
+            obs_remediation = observation.get('remediation_type') or remediation_type_for(
+                observation.get('code'), detail=detail)
+            ref = {**{k: observation.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id', 'rule_version', 'start', 'end')},
+                   'remediation_type': obs_remediation,
                    'finding_key': key, 'line': detail.get('line'), 'slot': detail.get('slot'),
                    **({'supervisor_shortfalls': detail['supervisor_shortfalls']}
                       if detail.get('supervisor_shortfalls') else {})}

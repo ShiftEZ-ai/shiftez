@@ -77,12 +77,16 @@ def _candidate_finding_key(finding):
         'required_hours', 'actual_hours', 'capacity', 'scheduled_sessions', 'trainees',
         'qualified_supervisors', 'available_upper_bound', 'available_eligible', 'display', 'rule_tier'}}
     if (direction := quota_deviation_direction(finding)) is not None:
-        # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound.
+        # Staffing changes assignments in a fixed rota: the effective threshold and direction identify the bound;
+        # per-assignment attribution varies as duties are added or removed.
+        for field in ('affected_shift_ids', 'contributing_assignments'):
+            detail_identity.pop(field, None)
         detail_identity.update(amount=detail.get('amount'), direction=direction)
     if _quota_balance_finding(finding):
         detail_identity.pop('planned', None)
     # Window and duty-pair findings cite a focused duty; their window or explicit pair identifies the obligation.
-    cited = (finding.get('code') in {'MAX_DUTIES', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
+    cited = (direction is not None
+             or finding.get('code') in {'MAX_DUTIES', 'MAX_HOURS', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'}
              or {'previous_shift_id', 'next_shift_id'} <= detail.keys()
              or {'from_shift_id', 'to_shift_id'} <= detail.keys())
     shift_id = None if cited else finding.get('shift_id')
@@ -350,7 +354,8 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
 
 QUALIFICATION_TEXT = {'PERSON_INACTIVE': 'Not an active person record.',
                       'MEMBERSHIP_MISSING': 'No department membership on this date.',
-                      'RANK_NOT_ALLOWED': 'Their rank is not allowed on this duty.'}
+                      'RANK_NOT_ALLOWED': 'Their rank is not allowed on this duty.',
+                      'PROGRAMME_MISSING': 'No active required programme membership on this date.'}
 # One short, private-safe sentence per person blocker: candidate rows and the reason refusal both say it.
 BLOCKER_TEXT = {
     'EXTERNAL_ROTATION': 'Away on a rotation during this duty.',
@@ -1117,8 +1122,12 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             return {**row, 'lead_failures': lead_failures, 'reason_short': candidate_reason_short(row, (report or {}).get('rows', []),
                 timezone=source['organisation']['timezone'], types=source.get('types'))}
         def reason(finding):
+            from packages.domain.validation import remediation_type_for
             row = {'code': finding['code'], 'kind': REASON_KIND.get(finding['code'], 'RULE'),
                    'severity': finding['severity'], 'rule_id': finding['rule_id'],
+                   'rule_version': finding.get('rule_version'),
+                   'remediation_type': finding.get('remediation_type') or remediation_type_for(
+                       finding['code'], detail=finding.get('detail')),
                    'message': finding['message'], 'detail': finding.get('detail'),
                    'start': finding['start'], 'end': finding['end']}
             # Keep session-only identity and bind displaced-person workload findings to their owner.
@@ -1144,19 +1153,25 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         failures = None if exclusion is not None else (qualification_failures(index['fast'], pid, shift, definition, start, end)
                                                        if qualification is None else qualification)
         if exclusion is not None:
+            from packages.domain.validation import remediation_type_for
             code = exclusion['code']
-            eligibility = {'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING'}
+            eligibility = {'PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING'}
             message = ((QUALIFICATION_TEXT.get(code) or 'Not eligible for this duty.') if code in eligibility
                        else blocker_text(code))
             exclusion_finding = {'code': code, 'kind': 'NOT ELIGIBLE' if code in eligibility else REASON_KIND.get(code, 'RULE'),
-                                 'severity': 'error', 'rule_id': exclusion.get('rule_id'), 'message': message,
+                                 'severity': 'error', 'rule_id': exclusion.get('rule_id'),
+                                 'rule_version': exclusion.get('rule_revision'),
+                                 'remediation_type': remediation_type_for(code, detail=exclusion.get('detail')),
+                                 'message': message,
                                  'start': exclusion.get('start', shift['start']), 'end': exclusion.get('end', shift['end'])}
             if exclusion.get('detail') is not None:
                 exclusion_finding['detail'] = exclusion['detail']
             if prohibits_override is None or prohibits_override(pid, exclusion_finding):
                 return explained({**info, 'status': 'blocked', 'fills': False, 'findings': [exclusion_finding]})
         if failures:
+            from packages.domain.validation import remediation_type_for
             reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,
+                        'rule_version': None, 'remediation_type': remediation_type_for(f['code']),
                         'message': QUALIFICATION_TEXT.get(f['code'])
                         or 'Not eligible for ' + (services.get(f.get('service_id')) or {}).get('name', 'this service') + '.'}
                        for f in failures]

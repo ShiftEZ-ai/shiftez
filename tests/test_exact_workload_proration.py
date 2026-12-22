@@ -19,12 +19,8 @@ WEEK = {'starts_on': '2026-09-27', 'ends_on': '2026-10-04', 'window_alignment': 
 
 
 def written(value, **kwargs):
-    """Admit a definition as a writer-activated release would; every reader in these tests runs with writes off."""
-    schemas.QUOTA_PRORATION_WRITES = True
-    try:
-        return PolicyDefinition.model_validate(value, **kwargs)
-    finally:
-        schemas.QUOTA_PRORATION_WRITES = False
+    """Admit a definition through PolicyDefinition validation (writer activation is on by default)."""
+    return PolicyDefinition.model_validate(value, **kwargs)
 
 
 def exact(amount, **changes):
@@ -372,7 +368,6 @@ BASE = {'kind': 'block_quota', **WEEK, 'metric': 'duties', 'comparison': 'range'
     ({'workload_mode': 'exact', 'overtime': 'exclude', 'proration_bounds': 'minimum'}, 'split it'),
     ({'workload_mode': 'exact', 'overtime': 'exclude', 'proration_bounds': 'both', 'target_amount': 4}, 'no separate target'),
     ({'workload_mode': 'exact', 'comparison': 'target', 'maximum_amount': None}, 'not a target'),
-    ({'proration_bounds': 'both', 'proration_basis': 'eligible_duty_days'}, 'department or rotation working days'),
     ({'proration_bounds': 'both', 'comparison': 'target', 'maximum_amount': None, 'prorate_department_days': True,
       'window_alignment': 'rolling'}, 'own calculation'),
 ])
@@ -395,22 +390,27 @@ def test_exact_mode_needs_a_mandatory_direct_range():
     assert PolicyDefinition.model_validate({'rule': single}, context={'resolved_catalogue_line': True}).rule.comparison == 'maximum'
 
 
-def test_admission_refuses_opt_in_quota_fields_until_writer_activation():
-    """Reader first: stored definitions with the fields stay readable; new writes, the catalogue and the editor wait."""
-    assert schemas.QUOTA_PRORATION_WRITES is False
+def test_admission_activates_opt_in_quota_fields_and_preserves_rollback_guard(monkeypatch):
+    """Writer activation admits exact workloads and per-bound proration policies and exposes them in the catalogue;
+    disabling QUOTA_PRORATION_WRITES still blocks new writes while keeping historical definitions readable."""
+    assert schemas.QUOTA_PRORATION_WRITES is True
     direct = {'rule': {**BASE, 'workload_mode': 'exact', 'overtime': 'exclude', 'proration_bounds': 'both'}}
     lined = {'rule': catalogue({'min': {'value': 4}, 'max': {'value': 4}})}
     policy = {'rule': {**BASE, 'comparison': 'minimum', 'maximum_amount': None, 'proration_bounds': 'minimum'}}
     for definition in (direct, lined, policy):
+        assert PolicyDefinition.model_validate(definition)
+    legacy = PolicyDefinition.model_validate({'rule': BASE}).model_dump(mode='json')['rule']
+    assert not set(schemas.QUOTA_PRORATION_FIELDS) & set(legacy)
+    from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2
+    offered = {field for entry in (*RULE_CATALOGUE, *RULE_CATALOGUE_V2)
+               for fields in entry['line_settings'].values() for field in fields}
+    assert set(schemas.QUOTA_PRORATION_FIELDS) <= offered and 'rounding' in offered
+    # Rollback guard: when QUOTA_PRORATION_WRITES is turned off, new writes are refused while historical reads survive.
+    monkeypatch.setattr(schemas, 'QUOTA_PRORATION_WRITES', False)
+    for definition in (direct, lined, policy):
         with pytest.raises(ValidationError, match='read-only in this version'):
             PolicyDefinition.model_validate(definition)
         assert PolicyDefinition.model_validate(definition, context={'historical': True})
-        assert written(definition)
-    legacy = PolicyDefinition.model_validate({'rule': BASE}).model_dump(mode='json')['rule']
-    assert not set(schemas.QUOTA_PRORATION_FIELDS) & set(legacy)
-    from packages.contracts.rule_catalogue import RULE_CATALOGUE
-    offered = {field for entry in RULE_CATALOGUE for fields in entry['line_settings'].values() for field in fields}
-    assert not offered & set(schemas.QUOTA_PRORATION_FIELDS)
 
 
 def catalogue(numbers, **settings):
@@ -687,7 +687,8 @@ def test_outside_population_retains_only_a_maximum_and_no_exact_demand(working_d
 
 
 @pytest.mark.parametrize('field', schemas.QUOTA_PRORATION_FIELDS)
-def test_null_direct_keys_and_inherited_settings_cannot_escape_admission(field):
+def test_null_direct_keys_and_inherited_settings_cannot_escape_admission(monkeypatch, field):
+    monkeypatch.setattr(schemas, 'QUOTA_PRORATION_WRITES', False)
     with pytest.raises(ValidationError, match='read-only'):
         PolicyDefinition.model_validate({'rule': {**BASE, field: None}})
     assert schemas.has_quota_policy({'lines': [{'source_default': {'settings': {'block_quota': {field: None}}}}]})

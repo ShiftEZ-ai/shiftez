@@ -675,3 +675,33 @@ def test_hard_safety_rules_are_never_overrideable_even_with_forged_exception_fla
                         revision=workspace['revision'], status=422)['error']
     assert refused['code'] == 'EDIT_INVALID'
     assert any(f['code'] == code for f in refused['details']['findings'])
+
+
+def test_availability_override_respects_person_rows_source_lengths():
+    """Appending availability rows after _person_rows indexing falls back to scanning data['availability']."""
+    from packages.domain.assignment_override import assignment_reason_allowed, availability_rows_overrideable
+    from packages.domain.validation import index_person_rows
+
+    pid = 'person-1'
+    data = {
+        'availability': [],
+        'memberships': [], 'grants': [], 'eligibilities': [],
+        'rotations': [], 'programme_memberships': [], 'mentorships': [],
+    }
+    data['_person_rows'] = index_person_rows(data)
+    data['availability'].append({
+        'id': 'appended-leave', 'person_id': pid, 'kind': 'recorded_leave',
+        'start': START, 'end': END,
+    })
+    finding = {'code': 'UNAVAILABLE', 'severity': 'error', 'person_id': pid,
+               'start': START, 'end': END, 'availability_id': 'appended-leave'}
+    assert availability_rows_overrideable(data, pid, START, END, require_match=True, availability_id='appended-leave')
+    assert assignment_reason_allowed(data, finding) is True
+
+    # Appending a non-overrideable external commitment must also be seen and refuse override.
+    data['availability'].append({
+        'id': 'appended-ext', 'person_id': pid, 'kind': 'external_commitment',
+        'start': START, 'end': END,
+    })
+    assert availability_rows_overrideable(data, pid, START, END, require_match=True) is False
+    assert assignment_reason_allowed(data, finding) is False

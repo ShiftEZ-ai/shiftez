@@ -1,0 +1,452 @@
+"""Product tests for Area 9 (eligibility & record completeness) and Area 10 (canonical diagnostics across all 6 surfaces)."""
+from copy import deepcopy
+import csv
+from datetime import date
+from io import StringIO
+import json
+
+import pytest
+from sqlalchemy import select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.contracts import schemas as s
+from packages.domain import cp_sat, reports, schedule_export as export_files
+from packages.domain.finding_identity import finding_key
+from packages.domain.time import aware
+from packages.domain.validation import (
+    evaluate,
+    failure_class_for,
+    qualification_failures,
+    remediation_type_for,
+)
+from tests.test_schedule_score import data as base_data, shift as base_shift
+
+
+def _readiness(h, workspace, payload=None, role='coordinator'):
+    current = h.detail(workspace)['current_fingerprint']
+    response = h.client(role).post(
+        f"/api/workspaces/{workspace['id']}/readiness",
+        json={'expected_fingerprint': current, **(payload or {})},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_programme_missing_checks_dated_membership_and_leaves_unconfigured_departments_unaffected():
+    session = base_shift('prog-duty', 5, ['a'])
+    snapshot = base_data([session])
+    snapshot['policies'] = []
+    a, b = aware(session['start']), aware(session['end'])
+    definition = session['type_snapshot']['definition']
+
+    # Unconfigured department / duty stays 100% unaffected.
+    assert qualification_failures(snapshot, 'a', session, definition, a, b) == []
+
+    # Duty-level required_programme_ids enforces dated active programme membership.
+    snapshot['programmes'] = {'prog-1': {'id': 'prog-1', 'active': True, 'starts_on': '2020-01-01'}}
+    definition['required_programme_ids'] = ['prog-1']
+    failures = qualification_failures(snapshot, 'a', session, definition, a, b)
+    assert [f['code'] for f in failures] == ['PROGRAMME_MISSING']
+    assert failures[0]['programme_ids'] == ['prog-1']
+
+    # Expired programme membership still fails.
+    snapshot['programme_memberships'] = [{
+        'id': 'pm-expired', 'person_id': 'a', 'department_id': 'd',
+        'programme_id': 'prog-1', 'starts_on': '2026-09-01', 'ends_on': '2026-10-05',
+    }]
+    assert [f['code'] for f in qualification_failures(snapshot, 'a', session, definition, a, b)] == ['PROGRAMME_MISSING']
+
+    # Active covering programme membership passes.
+    snapshot['programme_memberships'][0]['ends_on'] = '2026-11-01'
+    assert qualification_failures(snapshot, 'a', session, definition, a, b) == []
+
+    # Withdrawn membership fails again.
+    snapshot['programme_memberships'][0]['withdrawn'] = True
+    assert [f['code'] for f in qualification_failures(snapshot, 'a', session, definition, a, b)] == ['PROGRAMME_MISSING']
+
+    # Rank/department config requirement triggers PROGRAMME_MISSING too.
+    definition.pop('required_programme_ids')
+    snapshot['department'] = {'programme_required_category_ids': ['rank']}
+    snapshot['programme_memberships'] = []
+    assert [f['code'] for f in qualification_failures(snapshot, 'a', session, definition, a, b)] == ['PROGRAMME_MISSING']
+
+
+def test_not_eligible_preserves_distinct_qualification_failure_codes(h):
+    p0 = h.seed['people'][0]
+    w = h.shift(h.workspace(), people=[p0])['workspace']
+    snapshot = h.snapshot(w)
+    snapshot['policies'] = []
+    snapshot['programmes'] = {'prog-1': {'id': 'prog-1', 'active': True, 'starts_on': '2020-01-01'}}
+    snapshot['shifts'][0]['type_snapshot']['definition']['programme_required'] = True
+    snapshot['memberships'] = [row for row in snapshot['memberships'] if row['person_id'] != p0]
+    snapshot['eligibilities'] = [row for row in snapshot['eligibilities'] if row['person_id'] != p0]
+
+    checked = evaluate(snapshot, explain_findings=False)
+    [finding] = [f for f in checked['findings'] if f['code'] == 'NOT_ELIGIBLE']
+    assert finding['remediation_type'] == 'data'
+    assert finding['rule_version'] is None
+    assert finding['detail']['qualification_failures'] == [
+        'MEMBERSHIP_MISSING', 'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING',
+    ]
+
+    # Inactive person keeps distinct PERSON_INACTIVE inside NOT_ELIGIBLE detail.
+    snapshot['people'][p0]['active'] = False
+    checked_inactive = evaluate(snapshot, explain_findings=False)
+    [inactive_finding] = [f for f in checked_inactive['findings'] if f['code'] == 'NOT_ELIGIBLE']
+    assert inactive_finding['detail']['qualification_failures'] == ['PERSON_INACTIVE']
+
+
+def test_readiness_scans_full_candidate_pool_and_classifies_failures(h):
+    # Create an active person with no membership and another with ended clinic eligibility, neither assigned.
+    missing_rank = h.configure('people', {'display_name': 'Synthetic Unranked', 'short_code': 'UNR'})['record']['id']
+    ended_elig = h.configure('people', {'display_name': 'Synthetic Ended Elig', 'short_code': 'EEL'})['record']['id']
+    h.command('admin', 'membership.create', {
+        'person_id': ended_elig, 'category_id': h.seed['category'], 'starts_on': '2020-01-01',
+    })
+    h.command('credentialer', 'eligibility.create', {
+        'person_id': ended_elig, 'service_id': h.seed['services'][0],
+        'starts_on': '2026-09-01', 'ends_on': '2026-10-01',
+    })
+
+    # Also configure a programme-required duty type and an unassigned active person missing programme membership.
+    prog = h.configure('programmes', {'name': 'Synthetic Training Programme', 'starts_on': '2020-01-01'})['record']
+    prog_type = h.configure('assignment_types', {
+        'name': 'Synthetic Programme Clinic',
+        'starts_on': '2020-01-01',
+        'definition': {'required_programme_ids': [prog['id']]},
+    })['record']['id']
+
+    workspace = h.shift(h.workspace(), typ=prog_type, people=[])['workspace']
+    readiness = _readiness(h, workspace)
+    parsed = s.PeriodReadiness.model_validate(readiness)
+    assert parsed.candidate_pool_scanned is True
+    assert parsed.failure_class == 'data'
+    assert parsed.failure_classes.get('data', 0) >= 3
+
+    by_code = {issue['code']: issue for issue in readiness['candidate_pool_issues']}
+    assert 'MEMBERSHIP_MISSING' in by_code
+    assert missing_rank in by_code['MEMBERSHIP_MISSING']['sample_person_ids']
+    assert by_code['MEMBERSHIP_MISSING']['failure_class'] == 'data'
+    assert by_code['MEMBERSHIP_MISSING']['remediation_type'] == 'data'
+    assert 'admin' in by_code['MEMBERSHIP_MISSING']['owner_roles']
+    assert by_code['MEMBERSHIP_MISSING']['remediation_path']
+
+    assert 'ELIGIBILITY_ENDED' in by_code
+    assert ended_elig in by_code['ELIGIBILITY_ENDED']['sample_person_ids']
+    assert 'credentialer' in by_code['ELIGIBILITY_ENDED']['owner_roles']
+
+    assert 'PROGRAMME_MISSING' in by_code
+    assert 'programme_lead' in by_code['PROGRAMME_MISSING']['owner_roles']
+    assert by_code['PROGRAMME_MISSING']['remediation_path']
+
+
+def test_cp_sat_preflight_surfaces_record_completeness_and_unified_failure_classes(h):
+    unranked = h.configure('people', {'display_name': 'Synthetic Preflight Missing Rank', 'short_code': 'PMR'})['record']['id']
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    source = h.snapshot(workspace)
+    progress_updates = []
+    result = cp_sat.generate(source, 5, workers=1, deterministic=True, progress=progress_updates.append)
+    assert result['status'] == 'candidate_feasible', result
+    assert any(
+        issue['code'] == 'MEMBERSHIP_MISSING'
+        and issue['failure_class'] == 'data'
+        and issue['remediation_type'] == 'data'
+        and {'person_id': unranked} in issue['samples']
+        for issue in result.get('precheck_issues', [])
+    )
+    assert any(
+        row['code'] == 'MEMBERSHIP_MISSING' and unranked in row['sample_person_ids']
+        for row in result.get('record_completeness_issues', [])
+    )
+    # Check failure_class_for covers all 3 classes cleanly.
+    assert failure_class_for('MEMBERSHIP_MISSING') == 'data'
+    assert failure_class_for('PROGRAMME_MISSING') == 'data'
+    assert failure_class_for('CONFLICTING_REQUIREMENTS') == 'configuration'
+    assert failure_class_for('MODEL_INVALID') == 'code'
+    assert failure_class_for('DIAGNOSTIC_MODEL_ERROR') == 'code'
+    assert remediation_type_for('PROGRAMME_MISSING') == 'data'
+    assert remediation_type_for('CALENDAR_CLOSED') == 'configuration'
+    assert remediation_type_for('UNAVAILABLE') == 'override'
+    assert remediation_type_for('COVERAGE_GAP') == 'schedule'
+    assert remediation_type_for('DIAGNOSTIC_MODEL_ERROR') == 'code'
+
+
+def test_shift_create_and_bulk_writes_block_inactive_and_unreasoned_leave(h):
+    workspace = h.workspace()
+    inactive_person, on_leave_person = h.seed['people'][:2]
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, inactive_person).active = False
+        db.add(m.Availability(
+            person_id=on_leave_person,
+            department_id=h.seed['department_id'],
+            start=aware(start),
+            end=aware(end),
+            kind='approved_leave',
+            private_reason='Synthetic private leave note',
+            recorded_by=h.seed['identities']['coordinator'],
+        ))
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        org.input_revision += 1
+        org.availability_revision += 1
+
+    base_payload = {
+        'workspace_id': workspace['id'],
+        'assignment_type_id': h.seed['type'],
+        'location_id': h.seed['locations'][0],
+        'service_ids': [h.seed['services'][0]],
+        'start': start,
+        'end': end,
+    }
+
+    # Interactive shift.create blocks PERSON_INACTIVE (even with an override reason).
+    refused = h.command('coordinator', 'shift.create', {
+        **base_payload,
+        'participants': [{'person_id': inactive_person, 'start': start, 'end': end}],
+    }, revision=workspace['revision'], status=422)
+    assert refused['error']['code'] == 'EDIT_INVALID'
+    assert any(f['code'] == 'PERSON_INACTIVE' for f in refused['error']['details']['findings'])
+
+    refused_with_reason = h.command('coordinator', 'shift.create', {
+        **base_payload,
+        'participants': [{'person_id': inactive_person, 'start': start, 'end': end}],
+        'override_reason': 'Attempting override for inactive person',
+    }, revision=workspace['revision'], status=422)
+    assert refused_with_reason['error']['code'] == 'EDIT_INVALID'
+
+    # Interactive shift.create also blocks unreasoned on-leave assignment.
+    refused_leave = h.command('coordinator', 'shift.create', {
+        **base_payload,
+        'participants': [{'person_id': on_leave_person, 'start': start, 'end': end}],
+    }, revision=workspace['revision'], status=422)
+    assert refused_leave['error']['code'] == 'PERSON_UNAVAILABLE'
+
+    # Bulk shift.create blocks PERSON_INACTIVE (never silently assigned on bulk writes).
+    bulk_body = {
+        'reason': 'Synthetic bulk assignment gate check',
+        'items': [{
+            'item_kind': 'shift.create',
+            'target_id': workspace['id'],
+            'expected_revision': workspace['revision'],
+            'payload': {
+                **base_payload,
+                'participants': [{'person_id': inactive_person, 'start': start, 'end': end}],
+            },
+        }],
+    }
+    preview = h.client('coordinator').post('/api/commands/preview', json={
+        'kind': 'bulk.apply', 'payload': bulk_body,
+    })
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert body['counts']['problem'] == 1
+    assert body['items'][0]['issues'][0]['code'] == 'EDIT_INVALID'
+
+
+def test_canonical_rule_version_and_remediation_type_across_all_surfaces(h):
+    p0, p1 = h.seed['people'][:2]
+    # Create a mandatory rule (rev 1) that will be breached when p0 works 2 shifts in a week.
+    rule = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {'person_id': p0})
+    w = h.workspace()
+    w = h.shift(w, start='2026-10-04T08:00:00+02:00', end='2026-10-04T12:00:00+02:00', people=[p0])['workspace']
+    w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[p0])['workspace']
+    checked = h.lifecycle(w, 'validate')['workspace']
+    findings = checked['validation']['findings']
+    rule_finding = next(f for f in findings if f.get('rule_id') == rule['id'])
+    assert rule_finding['rule_version'] == rule['revision']
+    assert rule_finding['remediation_type'] == 'schedule'
+
+    # Substance identity ignores rule_version and remediation_type.
+    stripped = {k: v for k, v in rule_finding.items() if k not in {'rule_version', 'remediation_type'}}
+    assert finding_key(rule_finding) == finding_key(stripped)
+
+    # Surface 2: Fix list (full & lean) and summary observations.
+    summary = h.get('coordinator', f"/api/workspaces/{w['id']}/summary")
+    obs = next(o for o in summary['observations'] if o.get('rule_id') == rule['id'])
+    assert obs['rule_version'] == rule['revision']
+    assert obs['remediation_type'] == 'schedule'
+
+    fix_lean = h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list?view=lean")
+    cause_lean = next(c for c in fix_lean['causes'] if c.get('rule_id') == rule['id'])
+    assert cause_lean['rule_version'] == rule['revision']
+    assert cause_lean['remediation_type'] == 'schedule'
+
+    fix_full = h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list?view=full")
+    cause_full = next(c for c in fix_full['causes'] if c['id'] == cause_lean['id'])
+    assert cause_full['rule_version'] == rule['revision']
+    assert cause_full['remediation_type'] == 'schedule'
+
+    # Surface 3: rule-map and rules-explained.
+    rmap = h.get('coordinator', f"/api/workspaces/{w['id']}/rule-map")
+    rmap_entry = next(r for r in rmap['rules'] if r['id'] == rule['id'])
+    assert rmap_entry['rule_version'] == rule['revision']
+    assert rmap_entry['remediation_type'] == 'schedule'
+    assert rmap_entry['status']['errors'] >= 1
+
+    explained = h.get('coordinator', f"/api/workspaces/{w['id']}/rules-explained")
+    exp_entry = next(r for r in explained['rules'] if r['rule_id'] == rule['id'])
+    assert exp_entry['rule_version'] == rule['revision']
+    assert exp_entry['remediation_type'] == 'schedule'
+    assert exp_entry['finding_counts']['errors'] >= 1
+
+    # Surface 4: fill-options propagates rule_version and remediation_type.
+    empty_shift = h.shift(checked, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
+    fill = h.client('coordinator').post('/api/planner/fill-options', json={
+        'workspace_id': w['id'],
+        'shift_id': empty_shift['shift_id'],
+        'expected_revision': empty_shift['workspace']['revision'],
+    })
+    assert fill.status_code == 200, fill.text
+    p0_row = next(c for c in fill.json()['candidates'] if c['person_id'] == p0)
+    fill_finding = next(f for f in p0_row['findings'] if f.get('rule_id') == rule['id'])
+    assert fill_finding['rule_version'] == rule['revision']
+    assert fill_finding['remediation_type'] == 'schedule'
+
+
+def test_staff_view_and_exports_project_redacted_canonical_findings(h):
+    from types import SimpleNamespace
+    from apps.api.services.schedule_view import staff_safe_findings
+
+    p0, p1 = h.seed['people'][:2]
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    # Create advisory rules + target-cover duty type so genuine canonical findings survive publication cleanly:
+    # 1) Advisory max_duties on p0 (produces own-session canonical MAX_DUTIES finding for p0 with rule_version)
+    # 2) Advisory max_duties on p1 (produces colleague finding for p1 — must NEVER leak to p0)
+    # 3) Duty type with advisory target=2 (produces department-level COVERAGE_TARGET finding — must NEVER leak to staff)
+    r_p0 = h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'week'}, {'person_id': p0}, severity='advisory')
+    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'week'}, {'person_id': p1}, severity='advisory')
+    target_type = h.configure('assignment_types', {
+        'name': 'Synthetic Target Cover Duty',
+        'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'target': 2}]},
+    })['record']['id']
+
+    w = h.workspace('Synthetic Published Findings Rota')
+    s1 = h.shift(w, typ=target_type, start=start, end=end, people=[p0])
+    s2 = h.shift(s1['workspace'], typ=target_type, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[p1])
+    issued = h.publish(s2['workspace'])
+    pub_id = issued['publication_id']
+
+    # Surface 5: Staff view returns safe, redacted canonical findings for own session only.
+    staff_resp = h.get('staff', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
+    assert len(staff_resp['findings']) == 1
+    own_finding = staff_resp['findings'][0]
+    assert own_finding['code'] == 'MAX_DUTIES'
+    assert own_finding['person_id'] == p0
+    assert own_finding['shift_id'] == s1['shift_id']
+    assert own_finding['rule_id'] == r_p0['id']
+    assert own_finding['rule_version'] == r_p0['revision']
+    assert own_finding['remediation_type'] == 'override'
+    assert all(f.get('person_id') == p0 for f in staff_resp['findings'])
+
+    # Verify strict privacy redaction of UNAVAILABLE leave notes and coordinator override reasons.
+    secret_note_p0 = 'CONFIDENTIAL_P0_MEDICAL_NOTE'
+    secret_note_p1 = 'CONFIDENTIAL_P1_PRIVATE_NOTE'
+    secret_override = 'COORDINATOR_INTERNAL_OVERRIDE_REASON'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).leave_reason_display = 'details'
+        db.add(m.Availability(
+            person_id=p0, department_id=h.seed['department_id'],
+            start=aware(start), end=aware(end), kind='approved_leave',
+            private_reason=secret_note_p0, recorded_by=h.seed['identities']['coordinator'],
+        ))
+        db.add(m.Availability(
+            person_id=p1, department_id=h.seed['department_id'],
+            start=aware('2026-10-05T08:00:00+02:00'), end=aware('2026-10-05T12:00:00+02:00'),
+            kind='approved_leave', private_reason=secret_note_p1,
+            recorded_by=h.seed['identities']['coordinator'],
+        ))
+    raw_sensitive = [
+        {
+            'code': 'UNAVAILABLE', 'severity': 'error',
+            'message': f'Do not leak {secret_note_p0} or {secret_override}',
+            'shift_id': s1['shift_id'], 'person_id': p0,
+            'start': start, 'end': end, 'rule_id': None, 'rule_version': None,
+            'remediation_type': 'override',
+            'detail': {'override_reason': secret_override, 'note': secret_note_p0},
+        },
+        {
+            'code': 'UNAVAILABLE', 'severity': 'error',
+            'message': f'Colleague secret {secret_note_p1}',
+            'shift_id': s2['shift_id'], 'person_id': p1,
+            'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00',
+            'rule_id': None, 'rule_version': None, 'remediation_type': 'override',
+            'detail': {'note': secret_note_p1},
+        },
+        {
+            'code': 'COVERAGE_GAP', 'severity': 'error',
+            'message': 'Department staffing gap',
+            'shift_id': s1['shift_id'], 'person_id': None,
+            'start': start, 'end': end, 'rule_id': 'rule-cover', 'rule_version': 3,
+            'remediation_type': 'schedule',
+        },
+    ]
+    with transaction(h.app.state.engine) as db:
+        staff_actor = SimpleNamespace(
+            identity_id=h.seed['identities']['staff'],
+            organisation_id=h.seed['organisation_id'],
+            department_id=h.seed['department_id'],
+            person_id=p0,
+            roles=frozenset({'staff'}),
+            permits=lambda *roles: 'staff' in roles,
+        )
+        redacted = staff_safe_findings(db, staff_actor, raw_sensitive, own_shift_ids={s1['shift_id']})
+    redacted_text = json.dumps(redacted)
+    assert len(redacted) == 1
+    assert redacted[0]['code'] == 'UNAVAILABLE'
+    assert redacted[0]['person_id'] == p0
+    assert redacted[0]['remediation_type'] == 'override'
+    assert redacted[0].get('detail') is None
+    assert secret_note_p0 not in redacted_text
+    assert secret_note_p1 not in redacted_text
+    assert secret_override not in redacted_text
+
+    # Surface 6a: Server HTML print renders canonical validation findings summary and redacts for staff.
+    team_print = h.client('coordinator').get(f'/api/reports/{pub_id}?format=print&layout=week&on=2026-10-04')
+    assert team_print.status_code == 200
+    assert 'Validation findings' in team_print.text
+    assert 'MAX_DUTIES' in team_print.text
+    assert f'v{r_p0["revision"]}' in team_print.text
+    assert 'override' in team_print.text
+    assert 'style=' not in team_print.text
+
+    staff_print = h.client('staff').get(f'/api/reports/{pub_id}?format=print&layout=week&on=2026-10-04')
+    assert staff_print.status_code == 200
+    assert 'Validation findings' in staff_print.text
+    assert 'MAX_DUTIES' in staff_print.text
+    assert 'SCOPED_COVERAGE_GAP' not in staff_print.text
+    assert 'COVERAGE_TARGET' not in staff_print.text
+    assert 'style=' not in staff_print.text
+
+    # Surface 6b: Schedule CSV export appends Validation findings section when include_findings=True without breaking default CSV.
+    pub_meta = h.get('coordinator', f'/api/publications/{pub_id}')['publication']
+    source = {
+        'kind': 'published', 'id': pub_id, 'sequence': pub_meta['sequence'],
+        'current': pub_meta['current'], 'in_force_until': pub_meta['effective_until'] or pub_meta['ends_on'],
+    }
+    plain_csv = h.client('coordinator').post(s.SCHEDULE_EXPORT_PATH, json={
+        'source': source, 'format': 'csv', 'grouping': 'day',
+    })
+    assert plain_csv.status_code == 200
+    assert 'Validation findings' not in plain_csv.text
+
+    with_findings_csv = h.client('coordinator').post(s.SCHEDULE_EXPORT_PATH, json={
+        'source': source, 'format': 'csv', 'grouping': 'day', 'include_findings': True,
+    })
+    assert with_findings_csv.status_code == 200
+    rows = list(csv.reader(StringIO(with_findings_csv.content.decode('utf-8-sig'), newline='')))
+    assert ['Validation findings'] in rows
+    idx = rows.index(['Validation findings'])
+    assert tuple(rows[idx + 1]) == export_files.FINDING_COLUMNS
+    finding_rows = rows[idx + 2:]
+    assert any(r[0] == 'MAX_DUTIES' and r[3] == str(r_p0['revision']) and r[4] == 'override' for r in finding_rows)
+
+    staff_findings_csv = h.client('staff').post(s.SCHEDULE_EXPORT_PATH, json={
+        'source': source, 'format': 'csv', 'grouping': 'day', 'include_findings': True,
+    })
+    assert staff_findings_csv.status_code == 200
+    srows = list(csv.reader(StringIO(staff_findings_csv.content.decode('utf-8-sig'), newline='')))
+    sidx = srows.index(['Validation findings'])
+    sfindings = srows[sidx + 2:]
+    assert len(sfindings) == 1 and sfindings[0][0] == 'MAX_DUTIES' and sfindings[0][6] == p0

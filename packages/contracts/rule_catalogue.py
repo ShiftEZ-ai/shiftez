@@ -9,7 +9,8 @@ number has several slots, a line's effective settings choose: the first slot who
 from copy import deepcopy
 from typing import get_args, get_origin
 
-from .schemas import (ALWAYS_MANDATORY_KINDS, NEVER_OVERRIDDEN, PATTERN_WISH_KINDS, QUOTA_PRORATION_FIELDS, WORKLOAD_COUNT_KINDS,
+from .schemas import (ALWAYS_MANDATORY_KINDS, NEVER_OVERRIDDEN, PATTERN_WISH_KINDS, QUOTA_PRORATION_FIELDS,
+                      QUOTA_PRORATION_WRITES, WORKLOAD_COUNT_KINDS,
                       Conditions, RuleLine, RulePrimitive, WorkloadPeriod, WishKind, GenerationNotApplied)
 
 FAMILIES = (('staffing', 'Staffing on a session'), ('workload', 'Workload over time'), ('pattern', 'Work pattern'),
@@ -326,8 +327,9 @@ def _line_settings(entry):
         taken = {s['field'] for s in slots} | {k for s in slots for k in s['fixed']}
         # Only Preferred people offers a lead number. It is never a settings fallback.
         taken.add('lead_priority')
-        # Read-only opt-in quota fields stay out of the editor and catalogue until writer activation.
-        taken.update(QUOTA_PRORATION_FIELDS)
+        # Read-only opt-in quota fields stay out of the editor and catalogue only while writer activation is off.
+        if not QUOTA_PRORATION_WRITES:
+            taken.update(QUOTA_PRORATION_FIELDS)
         if kind == 'allocation_preference':
             taken.add('first_trainee_places')
         if kind == 'allocation_preference' and (entry['id'], entry.get('catalogue_version')) != ('allocation_order', 2):
@@ -353,10 +355,12 @@ for _e in RULE_CATALOGUE:
         _e['setting_labels'] = {'run_days': 'Minimum days in the run'}
     if _e['id'] == 'fair_share':
         _e['setting_labels'] = {'metric': 'What to count', 'comparison': 'Groups',
+                                'exclude_fixed_schedule': 'Exclude fixed-schedule staff',
                                 'alternation_unit': 'Alternation unit',
                                 'sequence_starts_on': 'Sequence starts on',
                                 'tiers': 'Tier eligibility, in order'}
         _e['setting_help'] = {
+            'exclude_fixed_schedule': 'Leave people with fixed recurring sessions out of this fair-share redistribution. Their own workload rules and safety checks still apply.',
             'alternation_unit': 'Whole day counts AM and PM sessions on the same local day as one turn and keeps the same lead across the day.',
             'sequence_starts_on': 'Optional start date anchoring the alternating turn sequence.',
             'tiers': 'Ranked fair turns: each place goes to the first tier with someone who can take it, '
@@ -486,7 +490,19 @@ _V2_ENTRIES['workload_limit'].update(
     default_line=_line('max', 5), default_settings={'max_duties': {'window': 'week'}},
     measures=list(get_args(_MODELS['block_quota'].model_fields['metric'].annotation)),
     periods=list(get_args(WorkloadPeriod.model_fields['kind'].annotation)),
-    modes=list(get_args(get_args(RuleLine.model_fields['mode'].annotation)[0])))
+    modes=list(get_args(get_args(RuleLine.model_fields['mode'].annotation)[0])),
+    setting_labels={'workload_mode': 'Workload mode', 'proration_bounds': 'Prorate bounds', 'rounding': 'Round a share'},
+    setting_help={
+        'workload_mode': 'Exact regular workload sets one mandatory amount as both at-least and at-most (regular work only, overtime excluded).',
+        'proration_bounds': 'Choose which bounds scale in partial or leave-shortened periods. Empty keeps the default (minimums and targets scale up; maximums stay whole).',
+        'rounding': 'How a prorated whole count is rounded once.',
+    },
+    setting_option_labels={
+        'workload_mode': {'exact': 'Exact regular workload'},
+        'proration_bounds': {'none': 'Neither bound (keep whole)', 'minimum': 'Minimum only',
+                             'maximum': 'Maximum only', 'both': 'Both minimum and maximum'},
+        'rounding': {'down': 'Down', 'nearest': 'To the nearest', 'up': 'Up'},
+    })
 _V2_ENTRIES['duty_spacing'] = _entry(
     'duty_spacing', 'gaps', 'Rest between duties', 'Elapsed rest, next-day combinations, or preferred duty spacing.',
     None, {'min': [_slot('min_rest', 'hours')],

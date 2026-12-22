@@ -51,7 +51,7 @@ PLACEMENT_GAPS = COVERAGE_CODES | {'HANDOVER_OVERLAP'}
 MANIFEST = {
     "algorithm": ALGORITHM_VERSION,
     "generation_scope": GENERATION_SCOPE_CAPABILITY,
-    "supported_rule_kinds": ["team_lead_requirement", "handover_overlap", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "staffing_combinations", *DUTY_RUN_CODES],
+    "supported_rule_kinds": ["team_lead_requirement", "handover_overlap", "restriction", "max_hours", "max_duties", "min_rest", "forbidden_transition", "max_consecutive_days", "max_consecutive_weekends", "travel_buffer", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity", "allocation_preference", "allocation_overtime", "balance_goal", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart", "duty_alternation", "staffing_combinations", *DUTY_RUN_CODES],
     "supported_type_schema_versions": [1],
     "max_sessions": 1500, "max_people": 500, "max_period_days": 31,
     "preserves_locked_assignments": True,
@@ -371,12 +371,20 @@ def least_used_lead_groups(data, shift, candidates, goals, rules, strengths, ear
     return priorities, groups
 
 
-def lead_history_costs(groups):
+def lead_history_costs(groups, *, same_day_leads=None):
+    from .allocation_score import _Numbers, rotation_leeway
     costs = defaultdict(int)
-    for _, counts in groups:
+    q = _Numbers()
+    same_day_leads = same_day_leads or {}
+    for policy, counts in groups:
+        rule = policy['definition']['rule']
         least = min(counts.values())
+        leeway = rotation_leeway(rule, least, max(counts.values(), default=0), q)
+        unit = rule.get('alternation_unit', 'session')
+        earlier_today = same_day_leads.get(id(policy), set()) & counts.keys() if unit == 'day' else set()
         for pid, turns in counts.items():
-            costs[pid] += turns - least
+            switch_cost = 1000 if (earlier_today and pid not in earlier_today) else 0
+            costs[pid] += switch_cost + max(0, turns - least - leeway)
     return costs
 
 
@@ -2056,13 +2064,94 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
 
     focus_ids = set(data['focus_ids'])
     lead_times = defaultdict(list)
+    zone_name = data['organisation']['timezone']
+    from .patterns import day_of as _day_of, duty_alternation_context, duty_alternation_leeway
+    from .allocation_score import _sequence_start_date
+    alternation_contexts = [
+        (policy, duty_alternation_context(data, policy))
+        for policy in data.get('_counted_policies', data['policies'])
+        if policy['definition']['rule']['kind'] == 'duty_alternation'
+        and policy['definition']['severity'] == 'advisory'
+    ]
+
+    def _alternation_rank(shift, pid, *, lead=False):
+        if not alternation_contexts:
+            return ()
+        sid = shift['id']
+        tier_miss = same_day_switch = turn_excess = repeat_pen = cadence_pos = 0
+        matched = False
+        for policy, ctx in alternation_contexts:
+            if ctx['lead_only'] != lead or sid not in ctx['eligible']:
+                continue
+            pool = ctx['eligible'][sid]
+            if pid not in pool:
+                continue
+            matched = True
+            rule = policy['definition']['rule']
+            unit_kind = ctx['unit']
+            strict_zero_tol = (rule.get('tolerance_units') in (None, 0)
+                               and Fraction(str(rule.get('tolerance_percent', 0))) == 0)
+            active = ctx['active_tier'].get(sid, [])
+            if active and pid not in active:
+                tier_miss += 1
+            turns = defaultdict(int)
+            prev_worked = {}
+            earlier_today = set()
+            target_unit_tier = []
+
+            def _is_on(s, person_id):
+                for p in s.get('participants', ()):
+                    if p['person_id'] == person_id:
+                        return bool(p.get('team_lead')) if lead else True
+                return False
+
+            for _, unit_shifts in ctx['units']:
+                if any(s['id'] == sid for s in unit_shifts):
+                    for s in unit_shifts:
+                        if s['id'] == sid:
+                            break
+                        for p in ctx['active_tier'].get(s['id'], []):
+                            if _is_on(s, p):
+                                earlier_today.add(p)
+                    seen_t = set()
+                    for s in unit_shifts:
+                        for p in ctx['active_tier'].get(s['id'], []):
+                            if p not in seen_t:
+                                seen_t.add(p)
+                                target_unit_tier.append(p)
+                    break
+                worked = {}
+                for s in unit_shifts:
+                    for p in ctx['eligible'].get(s['id'], []):
+                        if _is_on(s, p):
+                            worked[p] = 1
+                for p in worked:
+                    turns[p] += 1
+                prev_worked = worked
+            if unit_kind == 'day' and earlier_today and pid not in earlier_today:
+                if any(p in active and not _is_on(shift, p) for p in earlier_today):
+                    same_day_switch += 1
+            if len(target_unit_tier) >= 2 and pid in target_unit_tier:
+                min_turns = min(turns[p] for p in target_unit_tier)
+                leeway = duty_alternation_leeway(rule, min_turns)
+                turn_excess += max(0, turns[pid] - min_turns - leeway)
+                if strict_zero_tol and prev_worked.get(pid):
+                    if any(other != pid and turns[other] <= min_turns and not prev_worked.get(other)
+                           for other in target_unit_tier):
+                        repeat_pen += 1
+                cadence_pos += target_unit_tier.index(pid)
+        return (tier_miss, same_day_switch, turn_excess, repeat_pen, cadence_pos) if matched else ()
 
     def index_turn(shift, participant, *, remove=False):
         from .fairness import goal_applies
         if shift['id'] not in focus_ids or inactive(shift):
             return
         pid, a, b = participant['person_id'], aware(participant['start']), aware(participant['end'])
+        shift_day = _day_of(a, zone_name)
         for policy, _ in historical_lead_goals:
+            seq_start = _sequence_start_date(policy['definition']['rule'])
+            if seq_start is not None and shift_day < seq_start:
+                continue
             if goal_applies(data, policy, pid, shift, a, b):
                 times, start = lead_times[id(policy), pid], aware(shift['start'])
                 if remove:
@@ -2105,10 +2194,31 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
 
     def lead_order(shift, candidates):
         start = aware(shift['start'])
+        shift_day = _day_of(start, zone_name)
+        active_goals = [
+            (policy, history) for policy, history in historical_lead_goals
+            if (_sequence_start_date(policy['definition']['rule']) is None
+                or shift_day >= _sequence_start_date(policy['definition']['rule']))
+        ]
+        same_day_leads = defaultdict(set)
+        for policy, _ in active_goals:
+            if policy['definition']['rule'].get('alternation_unit', 'session') == 'day':
+                for pid in candidates:
+                    for t in lead_times.get((id(policy), pid), ()):
+                        if t < start and _day_of(t, zone_name) == shift_day:
+                            same_day_leads[id(policy)].add(pid)
+                            break
+
+        def earlier_count(policy, pid):
+            times = lead_times.get((id(policy), pid), ())
+            if policy['definition']['rule'].get('alternation_unit', 'session') == 'day':
+                return len({_day_of(t, zone_name) for t in times if _day_of(t, zone_name) < shift_day})
+            return bisect_left(times, start)
+
         priorities, groups = least_used_lead_groups(
-            data, shift, candidates, historical_lead_goals, lead_preferences, data['_allocation_strengths'],
-            lambda policy, pid: bisect_left(lead_times.get((id(policy), pid), ()), start))
-        return priorities, lead_history_costs(groups)
+            data, shift, candidates, active_goals, lead_preferences, data['_allocation_strengths'],
+            earlier_count)
+        return priorities, lead_history_costs(groups, same_day_leads=same_day_leads)
 
     def lead_rank(shift, pid, priorities, historical_costs):
         turns = lead_turn_counts[pid]
@@ -2116,9 +2226,10 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                            {'person_id': pid, 'start': shift['start'], 'end': shift['end']})
         priority = marginal_priority(data, shift, {**participant, 'team_lead': True}, goals=lead_goals)
         lead = priorities[pid] if pid in priorities else lead_priority(data, lead_preferences, shift, pid)
+        alt = _alternation_rank(shift, pid, lead=True)
         if pid in historical_costs:
-            return (-lead, historical_costs[pid], -priority, 0, pid)
-        return (-lead, 0, -priority, turns, pid)
+            return (-lead, historical_costs[pid], alt, -priority, 0, pid)
+        return (-lead, 0, alt, -priority, turns, pid)
 
     def needs_leads(shift):
         return any(f['code'] == 'LEAD_GAP' and f['shift_id'] == shift['id'] and 'required' in f['detail']
@@ -2293,7 +2404,17 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 and (f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', []))]
             combination_needed = any(f['code'] == STAFFING_COMBINATION_TARGET and f['shift_id'] == shift['id']
                                      for f in finding_observations(baseline))
-            companion_gap = any((f.get('detail') or {}).get('supervisor_shortfalls') for f in coverage_needed)
+            companion_gaps = [f for f in coverage_needed if (f.get('detail') or {}).get('supervisor_shortfalls')]
+            companion_gap = bool(companion_gaps)
+            supervisor_shortfalls = Counter()
+            if companion_gap:
+                shortfall_by_rule = {}
+                for f in companion_gaps:
+                    for sup_id, deficit in ((f.get('detail') or {}).get('supervisor_shortfalls') or {}).items():
+                        key = (f.get('rule_id'), sup_id)
+                        shortfall_by_rule[key] = max(shortfall_by_rule.get(key, 0), deficit)
+                for (_, sup_id), deficit in shortfall_by_rule.items():
+                    supervisor_shortfalls[sup_id] += deficit
             if not quota_need and not (coverage_needed or combination_needed) and not open_first_places:
                 break
             current_ids = {p["person_id"] for p in shift["participants"]}
@@ -2353,9 +2474,21 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             if skill_gaps:
                 skill_misses = {pid for pid in pool if not all(
                     skill in capabilities_for(data, pid, shift, lo, hi) for skill, lo, hi in skill_gaps)}
+            companion_trainees = set()
+            if companion_gap and definition.get('supervision'):
+                for x in pool:
+                    if x in current_ids:
+                        continue
+                    if (trainee_intervals(data, shift, {
+                            'person_id': x, 'start': shift['start'], 'end': shift['end'],
+                            'participation': participation_for(data, x, shift, a, b)})
+                            and any(can_fill_cover(f, shift, x) for f in companion_gaps)):
+                        companion_trainees.add(x)
             ordered = sorted(pool, key=lambda x: (
                 x in skill_misses,
+                x not in companion_trainees if companion_trainees else False,
                 -quota_need.get(x, 0), x not in new_trainees,
+                _alternation_rank(shift, x, lead=False),
                 -settings[x][0] - pattern_priority(x, shift), hours[x], x))
             # A session still short of its team lead fills a seat with someone who may lead first.
             lead = leadership.summary(data, shift)
@@ -2440,7 +2573,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                 order_trainee = intervals and any(
                     allocation_policy_matches(data, p, shift, pid) for p in trainee_order_rules)
                 needs_pair = intervals and (companion_gap or supervision.get('require_pairing') or attached or any(
-                        p['status'] == 'active' and (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly'} or
+                        p['status'] == 'active' and (p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'} or
                             p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor' or
                             p['definition']['rule']['kind'] == 'allocation_preference' and (p['definition']['rule'].get('balance_by') == 'supervisor'
                                 or has_supervisor_preference(p['definition']['rule'])))
@@ -2456,7 +2589,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         pid, shift, lo, hi)
                         for lo, hi in intervals)
                     loads = [p.get('supervisor_person_id') for p in shift['participants']]
-                    balanced = levelled_order(pairings, loads) if level else list(pairings)
+                    spread_order = level or companion_gap
+                    balanced = levelled_order(pairings, loads) if spread_order else list(pairings)
                     ordered_pairs = {s: policy for s in pairings if order_trainee
                         and (policy := trainee_place_policies(data, shift, pid, {s}, order_rules).get(ordinal)) is not None
                         and (ordinal == 1 or stage == policy['definition']['rule']['session_priority'])
@@ -2471,7 +2605,8 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                         (pid, supervisor_id) not in reach_pairs,
                         (0 if supervisor_id in open_pairs else 2) if supervisor_id in ordered_pairs else 1,
                         supervisor_id not in attached,
-                        balanced.index(supervisor_id) if level else 0,
+                        -supervisor_shortfalls.get(supervisor_id, 0) if companion_gap else 0,
+                        balanced.index(supervisor_id) if spread_order else 0,
                         -allocation_settings(data, shift, pid, supervisor_id, history=history[pid],
                                              candidate_overtime=overtime)[0], supervisor_id))
                     if first_place_only:

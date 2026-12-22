@@ -94,7 +94,7 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
             {shift['location_id'] for shift in shifts})))}
         sources.append((shifts, draft.status, draft.id, services, locations))
     from .people import duty_ranks
-    from packages.domain.supervision_teams import team_facts
+    from packages.domain.supervision_teams import session_supervision_summary, team_facts
     ranked = duty_ranks(db, actor.department_id, [s for shifts, *_ in sources for s in shifts], org.timezone)
     ranked_by_id = {s['id']: s for s in ranked}
     for shifts, state, source, services, locations in sources:
@@ -108,10 +108,13 @@ def calendar(db, actor, start, end, workspace_id=None, programme_id=None, catego
                     and (not mode or any(s['mode'] == mode for s in service_labels))
                     and (not (person_id or programme_id or category_id or restricted)
                          or any(p['person_id'] in ids for p in shift['participants']))):
+                sup = session_supervision_summary([] if inactive(shift) else shift['participants'])
                 sessions.append({'shift_id': shift['id'], 'source_id': source, 'state': state,
                     'label': shift['type_snapshot']['name'], 'start': shift['start'], 'end': shift['end'],
                     'location_id': shift['location_id'], 'location_name': locations.get(shift['location_id'], {}).get('name', 'Location not recorded'),
                     'services': service_labels, 'assigned_people': 0 if inactive(shift) else len(shift['participants']),
+                    'supervisor_count': sup['supervisor_count'], 'trainee_count': sup['trainee_count'],
+                    'pairing_credit': sup['pairing_credit'],
                     'cancelled': shift['cancelled'], 'cancellation_reason': shift.get('cancellation_reason'),
                     'closed': shift.get('closed', False), 'closure_reason': shift.get('closure_reason')})
                 if shift.get('double_booking_conflicts'):

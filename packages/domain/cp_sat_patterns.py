@@ -9,16 +9,19 @@ inequalities for weekends, succession and together/apart.
 """
 from collections import defaultdict
 from datetime import timedelta
+from fractions import Fraction
 
-from .patterns import (SHAPE_KINDS, day_of, effective_gap_focus, gap_touches_focus, shape_focus_days,
-                       weekend_of, wish_days, wish_shape)
+from .patterns import (SHAPE_KINDS, day_of, duty_alternation_context, effective_gap_focus, gap_touches_focus,
+                       shape_focus_days, weekend_of, wish_days, wish_shape)
+from .allocation_score import rotation_leeway
 from .validation import counting_policy, policy_applies
 from .cp_sat_score import ScoreModel
 
 ONE = timedelta(days=1)
 
 
-def add_patterns(model, data, by_person, strengths, *, check=None, shape_breaches=None, wish_breaches=None):
+def add_patterns(model, data, by_person, strengths, *, check=None, shape_breaches=None, wish_breaches=None,
+                 leads=None, alternation_losses=None):
     """Returns (raw cost/expression groups, their worst total), scaled together by the caller."""
     zone = data['organisation']['timezone']
     check = check or data.get('_check_budget')
@@ -210,15 +213,127 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
         if combine:
             breach(cost, *rows, include_fixed=True)
 
+    by_shift_person = {}
+    for pid, entries in by_person.items():
+        for s, _, _, _, x in entries:
+            by_shift_person[s['id'], pid] = x
+
+    def add_duty_alternation(policy, cost):
+        rule = policy['definition']['rule']
+        ctx = duty_alternation_context(data, policy)
+        units = ctx['units']
+        if not units:
+            return
+        unit_kind = ctx['unit']
+        lead_only = ctx['lead_only']
+        seq_start = ctx['sequence_starts_on']
+        strict_zero_tol = (rule.get('tolerance_units') in (None, 0)
+                           and Fraction(str(rule.get('tolerance_percent', 0))) == 0)
+        bound = len(units)
+        turns = defaultdict(int)
+        prev_worked = {}
+
+        def var_for(shift, pid):
+            sid = shift['id']
+            if lead_only:
+                if leads is not None:
+                    return leads.get((sid, pid), 0)
+                return int(any(p['person_id'] == pid and p.get('team_lead') for p in shift.get('participants', ())))
+            return by_shift_person.get((sid, pid), 0)
+
+        def record_breach(pid, flag, *, weight_mult=10):
+            if isinstance(flag, int) and not flag:
+                return
+            if shape_breaches is not None:
+                shape_breaches.setdefault((rule_copy_key(policy), pid), []).append(flag)
+                terms.append(cost * flag)
+            else:
+                terms.append((cost, [flag]))
+            worst[0] += cost
+            if alternation_losses is not None:
+                alternation_losses.append(weight_mult * flag)
+
+        for unit_idx, (day, unit_shifts) in enumerate(units):
+            if check:
+                check()
+            in_focus = focus_ids is None or any(s['id'] in focus_ids for s in unit_shifts)
+            worked_today_terms = defaultdict(list)
+            earlier_today_terms = defaultdict(list)
+            for shift_idx, shift in enumerate(unit_shifts):
+                sid = shift['id']
+                pool = ctx['eligible'].get(sid, [])
+                active = ctx['active_tier'].get(sid, [])
+                active_set = set(active)
+                if in_focus and active and len(active) < len(pool):
+                    unassigned_higher = score.any([1 - var_for(shift, p) for p in active])
+                    for pid in pool:
+                        if pid not in active_set:
+                            flag = score.minimum([var_for(shift, pid), unassigned_higher], 1)
+                            record_breach(pid, flag, weight_mult=20)
+                if in_focus and unit_kind == 'day' and shift_idx > 0 and active:
+                    earlier_flags = {p: score.any(earlier_today_terms.get(p, ())) for p in active}
+                    displaced = score.any([score.minimum([earlier_flags[p], 1 - var_for(shift, p)], 1) for p in active])
+                    for pid in active:
+                        flag = score.minimum([var_for(shift, pid), 1 - earlier_flags[pid], displaced], 1)
+                        record_breach(pid, flag, weight_mult=10)
+                for pid in pool:
+                    v = var_for(shift, pid)
+                    if not (isinstance(v, int) and v == 0):
+                        worked_today_terms[pid].append(v)
+                        earlier_today_terms[pid].append(v)
+
+            worked_today = {pid: score.any(xs) for pid, xs in worked_today_terms.items()}
+            unit_tier = []
+            seen_tier = set()
+            for shift in unit_shifts:
+                for pid in ctx['active_tier'].get(shift['id'], []):
+                    if pid not in seen_tier:
+                        seen_tier.add(pid)
+                        unit_tier.append(pid)
+            if in_focus and len(unit_tier) >= 2:
+                min_turns = score.minimum([turns[pid] for pid in unit_tier], bound)
+                leeway = rotation_leeway(rule, min_turns, bound, score)
+                for pos, pid in enumerate(unit_tier):
+                    w = worked_today.get(pid, 0)
+                    if isinstance(w, int) and not w:
+                        continue
+                    excess = score.maximum([0, score.var(turns[pid] - min_turns - leeway)], bound)
+                    turn_breach = score.minimum([w, score.positive(excess)], 1)
+                    if strict_zero_tol and unit_idx > 0:
+                        prev_w = prev_worked.get(pid, 0)
+                        rested_others = [
+                            score.minimum([
+                                1 - score.positive(score.var(turns[other] - min_turns)),
+                                1 - prev_worked.get(other, 0),
+                                1 - worked_today.get(other, 0),
+                            ], 1)
+                            for other in unit_tier if other != pid
+                        ]
+                        repeat_breach = score.minimum([w, prev_w, score.any(rested_others)], 1)
+                        breach_flag = score.any([turn_breach, repeat_breach])
+                    else:
+                        breach_flag = turn_breach
+                    record_breach(pid, breach_flag, weight_mult=10)
+                    # Deterministic cadence anchor tie-break on the first governed unit when sequence_starts_on is set.
+                    if alternation_losses is not None and seq_start is not None and unit_idx == 0 and pos > 0:
+                        alternation_losses.append(pos * w)
+            for pid, w in worked_today.items():
+                if not (isinstance(w, int) and not w):
+                    turns[pid] = score.var(turns[pid] + w)
+            prev_worked = worked_today
+
     for policy in data['policies']:
         if check:
             check()
         rule = policy['definition']['rule']
         if rule['kind'] not in SHAPE_KINDS or policy['definition']['severity'] != 'advisory':
             continue
+        cost = 1000 * strengths[policy['definition'].get('strength', 'medium')]
+        if rule['kind'] == 'duty_alternation':
+            add_duty_alternation(policy, cost)
+            continue
         gap_focus = (effective_gap_focus(policy, focus_days)
                      if shape_breaches is not None and rule['kind'] == 'days_off_run' else ())
-        cost = 1000 * strengths[policy['definition'].get('strength', 'medium')]
         people = sorted(rule['person_ids'] if rule['kind'] == 'together_apart' else by_person)
         rows = {}  # person -> [(day, shift, x)]
         for pid in people:

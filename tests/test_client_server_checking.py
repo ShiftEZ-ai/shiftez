@@ -62,6 +62,30 @@ def test_a_worker_started_after_the_page_opened_is_said_from_the_job_it_queued(c
     assert out['said'] == ['Waiting to check', 'Checking the rota', ''] and out['ended'] == 'succeeded'
 
 
+def test_a_missed_job_wake_is_recovered_by_the_bounded_poll(client_modules):
+    """A lost LISTEN/SSE wake still observes the terminal row without an exponential delivery gap."""
+    out = run(client_modules, r"""
+const timers=[];let timerId=0, calls=0, done=false, nativeSetTimeout=globalThis.setTimeout, nativeClearTimeout=globalThis.clearTimeout;
+globalThis.setTimeout=(fn,ms)=>{if(ms>1000)return nativeSetTimeout(fn,ms);const id=++timerId;timers.push({id,fn});return id;};
+globalThis.clearTimeout=id=>{const i=timers.findIndex(t=>t.id===id);if(i>=0)timers.splice(i,1);else nativeClearTimeout(id);};
+globalThis.fetch=async path=>{
+  if(!String(path).includes('/status'))return {ok:true};
+  calls++;
+  const status=calls<3?'queued':'succeeded';
+  return new Response(JSON.stringify({job:{id:'j1',status}}),{status:200});
+};
+const wait=a.awaitJob({id:'j1',status:'queued'},{every:1});
+wait.then(()=>{done=true;});
+for(let n=0;n<100&&!done;n++){
+  const timer=timers.shift();
+  if(timer)timer.fn();
+  for(let micro=0;micro<10;micro++)await Promise.resolve();
+}
+Object.assign(out,{calls,done,result:(await wait)?.status,pendingTimers:timers.length});
+""")
+    assert out == {'calls': 3, 'done': True, 'result': 'succeeded', 'pendingTimers': 0}
+
+
 # maintenance: the bound is the server's heartbeat window, sent on the rota's summary with the workers' liveness; never a copy.
 WORKERS = ("const live={worker_liveness:'running',worker_heartbeat_max_age_seconds:180},"
            "down={worker_liveness:'not_responding',worker_heartbeat_max_age_seconds:180},"

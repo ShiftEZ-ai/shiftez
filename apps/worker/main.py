@@ -18,7 +18,7 @@ from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 import httpx
 import apps.api.services.catalogue_proof_identity as proof_identity
-from sqlalchemy import Text, cast, delete, event, func, inspect, literal, literal_column, or_, select, text, tuple_, update
+from sqlalchemy import Text, case, cast, delete, event, func, inspect, literal, literal_column, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
@@ -1307,7 +1307,11 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     queued = select(m.Job).where(wanted, queued_job_admission(now, settings), generation_sequence.ready_to_lease())
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
-    job = db.scalar(queued.order_by(m.Job.created_at, m.Job.id).limit(1)
+    # Deferred edit checks are the interactive user's confirmation and should pass an older
+    # background validation already waiting.  They still share the same bounded check slot,
+    # lease and CPU admission, so this ordering cannot evict a running solve or create capacity.
+    priority = case((m.Job.input_snapshot['validation_priority'].as_string() == 'edit', 0), else_=1)
+    job = db.scalar(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     if job is None:
         return None

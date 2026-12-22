@@ -410,7 +410,7 @@ def prepare_feasibility(db, actor, command, settings):
             'event_currencies': (baseline_events, proposed_events), 'snapshot': snapshot}
 
 
-def queue_validation(db, actor, workspace, data, automatic=False):
+def queue_validation(db, actor, workspace, data, automatic=False, *, priority=None):
     """Join matching live checks. A reload observes a missed start until an explicit retry."""
     from .read_projections import input_stamp
     request_key = input_stamp(db, workspace)
@@ -435,9 +435,12 @@ def queue_validation(db, actor, workspace, data, automatic=False):
         job.revision += 1
     if pending:
         db.flush()
+    snapshot = {**data, 'validation_request_key': request_key}
+    if priority is not None:
+        snapshot['validation_priority'] = priority
     values = dict(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                   kind='validation', input_fingerprint=data['fingerprint'],
-                  input_snapshot={**data, 'validation_request_key': request_key})
+                  input_snapshot=snapshot)
     matching = validation_jobs.where(key_column == request_key).execution_options(populate_existing=True).limit(1)
     for attempt in range(2):
         job = m.Job(**values)
@@ -455,6 +458,12 @@ def queue_validation(db, actor, workspace, data, automatic=False):
             if attempt == 1:
                 raise
         else:
+            # Draft saves enqueue their validation inside the workspace command.  That command's
+            # live change is intentionally a workspace delta, so it does not wake the worker's
+            # job lanes.  Publish the durable job topic here, after the insert has succeeded.
+            # PostgreSQL delivers NOTIFY only on commit, and the worker still has its bounded
+            # polling fallback for SQLite, out-of-band inserts, and missed notifications.
+            live.signal(db, job.department_id, scope='jobs', id=job.id)
             return job
 
 

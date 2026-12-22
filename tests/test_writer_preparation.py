@@ -425,6 +425,26 @@ def test_queued_validation_coalesces_without_loading_job_inputs(harness):
         assert db.get(m.Job, replaced).status == 'queued'
 
 
+def test_queued_validation_publishes_a_worker_job_wake(harness, monkeypatch):
+    """A draft save's deferred validation wakes the check lane without waiting for its poll interval."""
+    h = harness
+    w = h.shift(h.workspace())['workspace']
+    actor = SimpleNamespace(department_id=h.seed['department_id'], identity_id=h.seed['identities']['coordinator'])
+    signals = []
+
+    monkeypatch.setattr(jobs.live, 'signal',
+                        lambda db, department_id, **kwargs: signals.append((department_id, kwargs)))
+    with transaction(h.app.state.engine, write=True) as db:
+        workspace = db.get(m.Workspace, w['id'])
+        row = jobs.queue_validation(db, actor, workspace, {
+            'fingerprint': 'w' * 64, 'validation_basis': 'current',
+            'workspace': {'content_revision': workspace.content_revision},
+        }, priority='edit')
+
+    assert signals == [(actor.department_id, {'scope': 'jobs', 'id': row.id})]
+    assert row.input_snapshot['validation_priority'] == 'edit'
+
+
 def test_undoing_an_applied_proposal_loads_only_its_own_job_result(harness):
     from tests.test_generation_apply_scale import completed_proposal
     h = harness

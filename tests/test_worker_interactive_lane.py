@@ -340,6 +340,27 @@ def test_checks_leave_a_slot_for_candidate_jobs_across_workers(h, rota, monkeypa
 
 
 @both
+def test_edit_validation_jumps_an_older_background_check_without_extra_capacity(h, rota):
+    """An edit check is first in the existing bounded check lane, while the older check remains queued."""
+    workspace, _ = rota
+    engine = h.app.state.engine
+    background = queue_check(h, workspace)
+    other = h.workspace('Interactive edit priority')
+    with transaction(engine, write=True) as db:
+        edit = m.Job(department_id=h.seed['department_id'], workspace_id=other['id'],
+                     requested_by=h.seed['identities']['coordinator'], kind='validation',
+                     input_fingerprint='e' * 64,
+                     input_snapshot={'validation_priority': 'edit', 'validation_basis': 'current'},
+                     status='queued')
+        db.add(edit)
+        db.flush()
+        edit_id = edit.id
+    claimed = worker.claim_pending(engine, kinds=worker.CHECK_KINDS)
+    assert claimed['id'] == edit_id
+    assert job(h, background['id'])['status'] == 'queued'
+
+
+@both
 def test_full_slots_skip_claim_writer_on_each_lane(h, rota, caplog):
     workspace, _ = rota
     engine = h.app.state.engine

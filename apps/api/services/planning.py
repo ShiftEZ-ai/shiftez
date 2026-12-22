@@ -53,7 +53,9 @@ def _queue_edit_validation(db, actor, workspace, data=None, *, action=None):
     try:
         if data is None:
             return queue_current_validation(db, actor, workspace)
-        return queue_validation(db, actor, workspace, data)
+        # This is the person's save confirmation.  Keep it in the same bounded check lane,
+        # but let the worker claim it before an older background check.
+        return queue_validation(db, actor, workspace, data, priority='edit')
     except IntegrityError as error:
         if unique_violation(error) == 'uq_jobs_live_validation':
             message = _VALIDATION_CONFLICT_MESSAGES.get(

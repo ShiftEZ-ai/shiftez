@@ -6,6 +6,7 @@ changes, and then the tests closest to its changed code until its workers are fu
 import argparse
 import ast
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 import hashlib
 import json
@@ -14,12 +15,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from scripts import ci_test_history
-from scripts.ci_shard_tests import is_browser, matrix, percentile_75, plan_shards
+from scripts.ci_shard_tests import MATRIX_LIMIT, STARTUP_SECONDS, is_browser, matrix, percentile_75, plan_shards
 
 CODE = ("apps", "packages", "scripts", "tests")
 CONFTEST = "tests/conftest.py"
@@ -28,9 +31,14 @@ POSTGRES = re.compile(r"\bpg\b|postgres|\bscore_check_enabled\b", re.I)  # The l
 # These read the built client or run Node outside Python's own file reads, which the history cannot see, so a
 # recorded run never clears them.
 WEB_REQUIRED = re.compile(r"client_modules|compiled_client|web_assets|build_web|preload_web|node_modules|apps/web"
-                          r"|playwright|[\"'](?:node|dist)[\"']|which\([\"']node", re.I)
+                          r"|[\"']apps[\"']\s*[/,]\s*[\"']web|generated\.[jt]s|playwright"
+                          r"|[\"'](?:node|npm|npx|dist)[\"']|which\([\"']node|\bnode -", re.I)
 # Without a recorded run, anything that starts the app might serve the built client.
 WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
+FULL_RUNS = ("push", "schedule", "workflow_dispatch")
+MIN_FULL_WORKERS = 60  # With fewer, a full run's shards could reach their 30-minute job limit.
+DIRECT_SHARE = 0.25  # Of the budget: what the closest tests may still use when the required ones have used it up.
+API_SECONDS = 15  # For all requests together: a page of 100 jobs can take 4. Planning goes on without the answer.
 # Until main has recorded which tests use which files, changes in these areas also run these tests' unit layer.
 COLD_AREAS = {
     "packages/domain/": ("quotas", "condition_cases", "rule_lines", "rule_groups", "weighted_score", "weekend_rules",
@@ -212,8 +220,13 @@ def select(changed, repository, history, budget):
         callers = [test for test in tests if is_browser(test)]
         if source.startswith("apps/web/") and len(callers) <= browser_tests / 10:
             rank.update((test, (1, 0, 0, breadth[test], cost(test), test)) for test in callers)
+    # Required tests alone can fill the workers. The changed code's own tests run even then, and so do its closest ones
+    # up to their share.
+    direct_budget = max(budget, spent + DIRECT_SHARE * budget)
     for test in sorted(rank, key=rank.get):
-        if chosen.get(test) != "full" and spent + cost(test) <= budget:
+        tier, unnamed, *_ = rank[test]
+        own = tier == 0 and not unnamed
+        if chosen.get(test) != "full" and (own or spent + cost(test) <= (budget if tier else direct_budget)):
             chosen[test] = "full"
             spent += cost(test)
 
@@ -248,6 +261,56 @@ def prepare_base(branch):
     return git("merge-base", "HEAD", remote)
 
 
+def busy_jobs():
+    """How many jobs of this repository's workflow runs have a runner or wait for one."""
+    root = f"{os.environ.get('GITHUB_API_URL') or 'https://api.github.com'}/repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs"
+    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {os.environ['GH_TOKEN']}"}
+    deadline = time.monotonic() + API_SECONDS
+
+    def rows(path, key):
+        found, total = [], 1
+        for page in range(1, 100):
+            if len(found) >= total:
+                break
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("GitHub took too long to list the running jobs")
+            with urlopen(Request(f"{root}{path}&per_page=100&page={page}", headers=headers), timeout=left) as response:
+                answer = json.load(response)
+            total = answer["total_count"]
+            if not answer[key]:
+                break
+            found += answer[key]
+        return found
+
+    active = ("in_progress", "queued")
+    with ThreadPoolExecutor(8) as pool:
+        listed = pool.map(lambda status: rows(f"?status={status}", "workflow_runs"), active)
+        runs = {run["id"] for found in listed for run in found}
+        jobs = pool.map(lambda run: rows(f"/{run}/jobs?filter=latest", "jobs"), sorted(runs))
+        return sum(job["status"] in active for found in jobs for job in found)
+
+
+def worker_limit():
+    """CI_MAX_WORKERS, or for a full run what is free now of the organisation's CI_ORG_CONCURRENCY runners."""
+    fixed = min(int(os.environ.get("CI_MAX_WORKERS") or 16), MATRIX_LIMIT)
+    total = (os.environ.get("CI_ORG_CONCURRENCY") or "").strip()
+    if not total or os.environ.get("EVENT_NAME") not in FULL_RUNS:
+        return fixed
+    try:
+        total, buffer = int(total), int(os.environ.get("CI_PR_BUFFER") or 16)
+        if total < 1 or buffer < 0:
+            raise ValueError("CI_ORG_CONCURRENCY must be positive and CI_PR_BUFFER not negative")
+        busy = busy_jobs()
+    except Exception as error:  # Sizing is an optimisation: whatever goes wrong here must not fail the run.
+        print(f"::warning::Using {fixed} workers, because the free runners are unknown: {type(error).__name__}")
+        return fixed
+    most = min(total, MATRIX_LIMIT)
+    workers = max(min(MIN_FULL_WORKERS, most), min(total - busy - buffer, most))
+    print(f"{workers} workers: {total} runners, {busy} busy or queued jobs, {buffer} kept for pull requests")
+    return workers
+
+
 def main():
     parser = argparse.ArgumentParser(description="Select tests and write the CI shard plan.")
     parser.add_argument("--history", type=Path, default=ROOT / "ci-history/history.json")
@@ -259,11 +322,14 @@ def main():
         for branch in dict.fromkeys(filter(None, options.prepare_base)):
             print(f"origin/{branch} merge base: {prepare_base(branch)}")
         return
-    workers = int(os.environ.get("CI_MAX_WORKERS") or 16)
+    workers = worker_limit()
     target = float(os.environ.get("CI_TARGET_SHARD_SECONDS") or 60)
     cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 4
     if workers < 1 or target <= 0:
         raise SystemExit("CI_MAX_WORKERS and CI_TARGET_SHARD_SECONDS must be positive")
+    # The target covers the whole pytest step, so shards are packed with what is left of it after start-up. The choice
+    # of tests keeps the whole target: start-up must not cost a pull request any coverage.
+    packed = max(target - STARTUP_SECONDS, target / 4)
     changed = options.changed
     if changed is None and os.environ.get("EVENT_NAME") == "pull_request":
         base = prepare_base(os.environ["BASE_REF"])
@@ -276,7 +342,7 @@ def main():
     else:
         repository = Repository(removed=[path for path in changed if path.endswith(".py")])
         selection = select(changed, repository, history, budget=workers * target * cores)
-    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=target, cores=cores)
+    plan = plan_shards(selection, history, repository.needs(history), max_workers=workers, target=packed, cores=cores)
     if changed is not None:
         plan["changed"] = changed
     options.plan.write_text(json.dumps(plan), encoding="utf-8")

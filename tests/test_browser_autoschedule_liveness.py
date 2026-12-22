@@ -8,9 +8,12 @@ from datetime import timedelta
 import pytest
 from playwright.sync_api import expect
 
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.worker import main as worker_main
 from packages.domain.time import now as clock_now
-from .test_browser import browser, live_server, open_rota, route_fetch, sign_in  # noqa: F401
-from .test_browser_cp_sat import cp_server  # noqa: F401
+from .test_browser import browser, live_server, navigate, open_rota, open_scheduling, route_fetch, sign_in, wait_run_created  # noqa: F401
+from .test_browser_cp_sat import _process_and_poll, cp_server  # noqa: F401
 from .test_browser_autoschedule_live import Stream, rota
 
 pytestmark = pytest.mark.browser
@@ -163,5 +166,118 @@ def test_skewed_browser_clock_keeps_healthy_run_active_and_strip_status_clears_o
         expect(strip.get_by_role('status')).to_have_text('Step 2 of 5: Preparing. Worker not responding', timeout=30_000)
         stream.extra = {'attempts': 1, 'started_at': ago(900), 'heartbeat_at': clock_now().isoformat()}
         expect(strip.get_by_role('status')).to_have_text('Step 2 of 5: Preparing', timeout=30_000)
+    finally:
+        context.close()
+
+
+# The tests above write the worker's state into the replies; these use the server's own: no worker has ever checked in,
+# or a worker took the run and died (its claim stays, its heartbeat is older than the lease).
+def generation_jobs(h, w):
+    jobs = [j for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'] if j['kind'] == 'generation']
+    return sorted(jobs, key=lambda j: j['created_at'])
+
+
+def open_and_run(browser, server, h, name):
+    w, _ = rota(h, [(4, 8, []), (5, 8, [])], name=name)
+    context, page = sign_in(browser, server, 'coordinator', viewport=DESKTOP)
+    try:
+        open_rota(page, w['id'])
+        open_scheduling(page)
+        panel = page.locator('#auto-panel')
+        run_again(page, panel)
+    except BaseException:
+        context.close()
+        raise
+    return context, page, panel, w
+
+
+def run_again(page, panel):
+    panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+    wait_run_created(page)
+
+
+def panel_says(page, panel, label, detail):
+    """The footer says it as soon as the worker's state is read; the panel at its next poll, which is brought forward."""
+    expect(page.get_by_role('contentinfo')).to_contain_text(label)
+    page.clock.fast_forward(30_500)
+    expect(panel).to_contain_text(detail)
+
+
+def lose_the_worker(h, job_id):
+    """A worker claims the queued run and dies: nothing renews its lease, which is then past."""
+    claim = worker_main.claim_pending(h.app.state.engine, kinds=('generation',))
+    assert claim and claim['id'] == job_id
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.get(m.Job, job_id)
+        job.started_at = job.heartbeat_at = m.now() - timedelta(seconds=worker_main.JOB_LEASE_SECONDS + 1)
+
+
+def test_a_run_no_worker_takes_says_so_and_runs_again_after_cancel(browser, cp_server, h):
+    context, page, panel, w = open_and_run(browser, cp_server, h, 'Waiting run')
+    try:
+        panel_says(page, panel, 'No worker running', 'No scheduling worker is running yet.')
+        # The waiting run is the only one: neither the panel nor a reload offers or sends a second.
+        expect(panel.get_by_role('button', name='Run auto-schedule', exact=True)).to_have_count(0)
+        page.reload()
+        panel_says(page, panel, 'No worker running', 'No scheduling worker is running yet.')
+        waiting, = generation_jobs(h, w)
+        assert waiting['status'] == 'queued'
+        # Operations shows the same run waiting, with nothing to press. An operator may still cancel by contract
+        # (PERMISSIONS['job.cancel']); an auditor may not, and neither may start a run.
+        for role in ('operator', 'auditor'):
+            other, operations = sign_in(browser, cp_server, role, viewport=DESKTOP, route='system/operations')
+            try:
+                main = operations.get_by_role('main')
+                expect(main).to_contain_text('Never started')
+                queue = main.locator('div').filter(has=operations.get_by_role('heading', name='Scheduling jobs', exact=True)).last
+                expect(queue).to_contain_text(re.compile(r'1\s*queued'))
+                expect(queue.get_by_role('button')).to_have_count(0)
+                expect(main.get_by_role('button', name=re.compile('auto-schedule', re.I))).to_have_count(0)
+            finally:
+                other.close()
+            h.command(role, 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'], status=403)
+
+        h.command('auditor', 'job.cancel', {'reason': 'Not this role'}, waiting['id'], waiting['revision'], status=403)
+
+        cancel = panel.get_by_role('button', name=re.compile('Cancel auto-schedule$'))
+        cancel.click()
+        cancel.click()  # the same button confirms
+        run = panel.get_by_role('button', name='Run auto-schedule', exact=True)
+        expect(run).to_be_enabled()
+        run_again(page, panel)
+        assert _process_and_poll(page, h)
+        expect(panel.get_by_role('region', name='Review')).to_be_visible()
+        assert [(j['id'] == waiting['id'], j['status']) for j in generation_jobs(h, w)] == [(True, 'cancelled'), (False, 'succeeded')]
+    finally:
+        context.close()
+
+
+def test_a_run_whose_worker_died_restarts_as_the_same_job_and_a_lost_one_runs_again(browser, cp_server, h):
+    context, page, panel, w = open_and_run(browser, cp_server, h, 'Worker lost')
+    try:
+        job, = generation_jobs(h, w)
+        lose_the_worker(h, job['id'])
+        page.reload()
+        panel_says(page, panel, 'Worker not responding', 'The scheduling worker stopped responding')
+        expect(panel.get_by_role('button', name='Run auto-schedule', exact=True)).to_have_count(0)
+        # The next worker restarts the same job, and dies too; so does the third, the last attempt.
+        for attempt in (2, 3):
+            lose_the_worker(h, job['id'])
+            page.reload()
+            expect(page.get_by_role('contentinfo')).to_contain_text(f'attempt {attempt}')
+        assert [(j['id'], j['attempts']) for j in generation_jobs(h, w)] == [(job['id'], 3)]
+        assert worker_main.claim_pending(h.app.state.engine, kinds=('generation',)) is None
+        page.reload()
+        open_scheduling(page)  # nothing is running, so the panel no longer opens by itself
+        expect(panel).to_contain_text('Auto-schedule could not finish')
+        expect(panel).not_to_contain_text('gives the same result')  # nothing is wrong with the rota or its rules
+        lost, = generation_jobs(h, w)
+        assert (lost['status'], lost['error_code']) == ('failed', 'WORKER_LEASE_EXPIRED')
+        assert not any(s['participants'] for s in h.detail(w)['shifts'])
+
+        run_again(page, panel)
+        assert _process_and_poll(page, h)
+        expect(panel.get_by_role('region', name='Review')).to_be_visible()
+        assert [(j['id'] == job['id'], j['status']) for j in generation_jobs(h, w)] == [(True, 'failed'), (False, 'succeeded')]
     finally:
         context.close()

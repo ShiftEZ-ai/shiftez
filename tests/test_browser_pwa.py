@@ -734,6 +734,41 @@ def test_admin_sets_the_department_policy_with_a_reason_history_and_undo(browser
         context.close()
 
 
+def test_admin_turns_an_events_email_off_and_on_with_reload_and_undo(browser, h, live_server):
+    department_email(h)
+    stored = lambda: {k: v['email'] for k, v in h.get('admin', '/api/me/push')['policy']['events'].items()}
+    before = stored()
+    assert before['publication'] == before['swap'] == 'on', before
+    context, page = sign_in(browser, live_server, 'admin')
+    try:
+        open_config(page, 'Notifications')
+        published = page.get_by_role('switch', name='Email for Rota published', exact=True)
+        swap = page.get_by_role('switch', name='Email for Swap or give-away', exact=True)
+        expect(published).to_be_checked()
+        published.uncheck()
+        page.get_by_role('button', name='Save…', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Save notifications')
+        expect(dialog.get_by_role('listitem')).to_have_text(['Rota published · Email: On → Off'])  # nothing else changes
+        dialog.get_by_label('Reason').fill('The rota is announced at the morning meeting')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(page.get_by_text('Notifications saved.')).to_be_visible()
+        assert stored() == {**before, 'publication': 'off'}
+
+        page.reload()
+        expect_loaded(page, 'configuration')
+        expect(published).not_to_be_checked()
+        expect(swap).to_be_checked()
+        page.get_by_role('button', name='Undo last change', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Undo the last notifications change')
+        dialog.get_by_label('Reason').fill('People missed the rota')
+        dialog.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.get_by_text('Last notifications change undone.')).to_be_visible()
+        expect(published).to_be_checked()
+        assert stored() == before
+    finally:
+        context.close()
+
+
 SILENT = 'Push delivery is off for this server, so no alerts reach phones or computers, desktop alerts in an open tab included.'
 WIDE = 'Applies to every department on this server at once.'
 

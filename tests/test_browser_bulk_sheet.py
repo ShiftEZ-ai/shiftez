@@ -2027,3 +2027,101 @@ def test_an_empty_calendar_type_offers_paste_that_only_adds_rows(browser, live_s
             (programme['id'], 'Spring block', 'academic_block', '2027-03-01', '2027-04-01')]
     finally:
         context.close()
+
+
+def open_leave_file(browser, server):
+    """Paste from Excel on Leave & availability, in Add rows, with its file field."""
+    context, page = sign_in(browser, server, 'coordinator', route=ROUTE)
+    try:
+        main, _ = open_sheet(page, 'Leave & availability')
+        main.get_by_role('button', name='Paste from Excel').click()
+        dialog = page.get_by_role('dialog', name='Paste from Excel')
+        picker_choose(page, dialog, 'Mode', 'Add rows')
+    except BaseException:
+        context.close()
+        raise
+
+    def choose(data):
+        data = data if isinstance(data, bytes) else '\n'.join(['Staff number,Leave type,From,Until', *data]).encode()
+        dialog.get_by_label('Choose a file').and_(page.locator('input[type="file"]')).set_input_files(
+            {'name': 'Leave.csv', 'mimeType': 'text/csv', 'buffer': data})
+    return context, page, dialog, choose
+
+
+def test_lines_not_found_are_copied_or_said_to_be_blocked(browser, live_server, h):
+    _walk_in_staff_numbers(h)
+    context, page = sign_in(browser, live_server, CRED, route=ROUTE)
+    try:
+        context.grant_permissions(['clipboard-read', 'clipboard-write'], origin=live_server)
+        main, _ = open_sheet(page)
+        main.get_by_role('button', name='Paste from Excel').click()
+        dialog = page.get_by_role('dialog', name='Paste from Excel')
+        missing = ['10999\tWalk-in North\t31/12/2026', '10998\tWalk-in North\t30/11/2026']
+        dialog.get_by_label('Pasted').fill('\n'.join(['Staff number\tClinic\tLast day', '10423\tWalk-in North\t31/12/2026', *missing]))
+        copy = dialog.get_by_role('button', name='Copy not found', exact=True)
+        copy.click()
+        expect(page.get_by_text('2 lines copied.', exact=True)).to_be_visible()
+        # Whole lines, without the one that matched, so they paste back into Excel.
+        assert page.evaluate('navigator.clipboard.readText()').splitlines() == missing
+        page.evaluate("""Object.defineProperty(navigator, 'clipboard', {configurable: true,
+            value: {writeText: async () => { throw new DOMException('Blocked by this test', 'NotAllowedError'); }}})""")
+        copy.click()
+        expect(page.get_by_text('Copying is blocked here; select the lines below and copy them.', exact=True)).to_be_visible()
+        lines = dialog.get_by_role('table', name='Pasted lines to check')
+        expect(lines.get_by_role('row').filter(has_text='Not found')).to_have_count(2)
+        expect(dialog.get_by_role('button', name='Stage 1 change', exact=True)).to_be_enabled()
+    finally:
+        context.close()
+
+
+def test_a_leave_file_too_large_is_refused_and_a_long_one_shows_its_rows_in_parts(browser, live_server, h):
+    from packages.contracts.schemas import BULK_LIMITS, SCORE_CHECK_LIMITS
+    staff_numbers(h)
+    kind = h.get('admin', '/api/catalogues')['leave_types'][0]['name']
+    limit, part = SCORE_CHECK_LIMITS['file_bytes'], BULK_LIMITS['sample_rows']
+    context, page, dialog, choose = open_leave_file(browser, live_server)
+    sent = []
+    page.on('request', lambda r: sent.append(r.url) if '/api/bulk/leave-file' in r.url else None)
+    try:
+        choose(b'x' * (limit + 1))
+        expect(dialog.get_by_role('alert').filter(has_text=f'The file must be at most {limit // 1024 ** 2} MiB.')).to_be_visible()
+        expect(dialog.get_by_role('button', name='Review 0 new rows', exact=True)).to_be_disabled()
+        assert not sent  # refused before the upload
+
+        # The one good row comes last, past every row shown: it still counts and is the only one added.
+        choose([*(f'{20000 + n},{kind},01/04/2027,01/04/2027' for n in range(part + 2)), f'10423,{kind},01/04/2027,02/04/2027'])
+        lines = dialog.get_by_role('table', name='File rows to check')
+        expect(lines.get_by_text('Not found', exact=True)).to_have_count(part)
+        expect(dialog.get_by_role('status').filter(has_text=f'{part + 2} not found')).to_be_visible()
+        more = dialog.get_by_role('button', name='Show more rows', exact=True)
+        more.click()
+        expect(lines.get_by_text('Not found', exact=True)).to_have_count(part + 2)
+        expect(more).to_have_count(0)
+        dialog.get_by_role('button', name='Review 1 new row', exact=True).click()
+        page.get_by_role('button', name=re.compile(r'^Apply ready rows \(1\)')).click()
+        expect(page.get_by_text('Rows added: 1')).to_be_visible()
+        saved, = active_leave(h, h.seed['people'])
+        assert (saved['person_id'], saved['start'][:10], saved['end'][:10]) == (h.seed['people'][0], '2027-03-31', '2027-04-02')
+    finally:
+        context.close()
+
+
+def test_leave_on_a_day_whose_midnight_a_clock_change_skips_is_refused_until_the_day_changes(browser, live_server, h):
+    """Leave runs from the start of its day; in Cairo 30 April 2027 has no 00:00 (clocks go forward at midnight)."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    staff_numbers(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Africa/Cairo'
+    kind = h.get('admin', '/api/catalogues')['leave_types'][0]['name']
+    context, page, dialog, choose = open_leave_file(browser, live_server)
+    try:
+        choose([f'10423,{kind},30/04/2027,01/05/2027'])
+        expect(dialog.get_by_role('status').filter(has_text='local wall time')).to_be_visible()
+        expect(dialog.get_by_role('button', name='Review 0 new rows', exact=True)).to_be_disabled()
+        assert not active_leave(h, h.seed['people'])
+        choose([f'10423,{kind},01/05/2027,01/05/2027'])
+        expect(dialog.get_by_role('button', name='Review 1 new row', exact=True)).to_be_enabled()
+        expect(dialog.get_by_text('local wall time')).to_have_count(0)
+    finally:
+        context.close()

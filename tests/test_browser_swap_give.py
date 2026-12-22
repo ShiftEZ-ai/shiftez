@@ -8,19 +8,20 @@ from playwright.sync_api import expect
 from packages.domain.time import now
 from .governance_support import identity
 from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
-from .test_browser_requests import published, row
+from .test_browser_requests import PHONE, no_horizontal_scroll, published, row
 
 pytestmark = pytest.mark.browser
 
 
-def test_a_give_away_is_accepted_and_confirmed_in_requests(browser, live_server, h):
+@pytest.mark.parametrize('viewport', [None, PHONE], ids=['desktop', 'phone'])
+def test_a_give_away_is_accepted_and_confirmed_in_requests(browser, live_server, h, viewport):
     identity(h, 'staff_two', ['staff'], h.seed['people'][1])
     publication = published(h)
     duty = h.get('staff', '/api/swaps/options')['assignments'][0]
     swap = h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': publication,
                      'assignment_id': duty['assignment_id'], 'recipient_person_id': h.seed['people'][1],
                      'expires_at': (now() + timedelta(days=1)).isoformat(), 'reason': 'Can you take this one?'})['swap']
-    context, page = sign_in(browser, live_server, 'staff_two')
+    context, page = sign_in(browser, live_server, 'staff_two', viewport)
     try:
         navigate(page, 'requests')
         expect(row(page, 'Swap')).to_contain_text('given away')
@@ -28,13 +29,14 @@ def test_a_give_away_is_accepted_and_confirmed_in_requests(browser, live_server,
         row(page, 'Swap').get_by_role('button', name=re.compile(r'^Accept duty:')).click()
         dialog = page.get_by_role('dialog', name='Accept duty')
         expect(dialog).to_contain_text('give nothing in return')
+        no_horizontal_scroll(page)
         dialog.get_by_label('Reason', exact=True).fill('Happy to cover')
         dialog.get_by_role('button', name='Accept duty', exact=True).click()
         expect(page.get_by_text('Accepted. They confirm next', exact=False)).to_be_visible()
     finally:
         context.close()
     assert h.get('staff', '/api/swaps/' + swap['id'])['swap']['status'] == 'counteroffered'
-    context, page = sign_in(browser, live_server, 'staff')
+    context, page = sign_in(browser, live_server, 'staff', viewport)
     try:
         navigate(page, 'requests')
         row(page, 'Swap').get_by_role('button', name=re.compile(r'^Confirm swap:')).click()

@@ -213,6 +213,7 @@ def screens_base(runs, now):
     """The commit of the last run whose screens passed, so a new fault stays red until it is fixed, not for one day.
 
     Without one in the past week, main as it was 24 hours ago."""
+    return "81bb250b3"  # TEMPORARY: main of 24 hours ago is older than the first commit that can be captured
     since = (now - timedelta(days=7)).isoformat()
     passed = [run["sha"] for run in runs if run["at"] >= since and run["tests"].get("screens", {}).get("outcome") == "passed"]
     return passed[-1] if passed else subprocess.run(

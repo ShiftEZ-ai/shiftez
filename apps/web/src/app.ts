@@ -137,7 +137,7 @@ import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
 import {grantRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
-import type {BaselineDependency,WorkspaceBaselineDependenciesPage,BaselineRefreshPreview as GeneratedBaselineRefreshPreview} from './generated.js';
+import type {WorkspaceBaselineDependenciesPage,BaselineRefreshPreview as GeneratedBaselineRefreshPreview} from './generated.js';
 import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
@@ -158,7 +158,7 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
 import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
-import {SAFETY_DECIDED,UNDECIDED,BASELINE_SOURCES,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
+import {SAFETY_DECIDED,UNDECIDED,EVIDENCE_SOURCES,EVIDENCE_MODES,evidenceSourceLabel,evidenceModeLabel,evidenceRow,evidenceSummary,evidenceReader,type EvidenceFilter,type EvidenceNames,type EvidenceView,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -4079,55 +4079,72 @@ type BaselineRefreshPreview=Omit<GeneratedBaselineRefreshPreview,'changes'|'loca
 };
 type BaselineDrift=RefreshPlan|{error:unknown};
 const baselineDriftCache=new Map<string,BaselineDrift|Promise<BaselineDrift>>();
-/** Evidence index for a captured draft baseline. The canonical baseline remains the scheduling authority. */
-type BaselineDependencyEvidence=BaselineDependency;
-type BaselineDependencyPage=WorkspaceBaselineDependenciesPage;
-const baselineDependencies=(w:Row,offset=0,source?:string,capturedOnly=false,read:typeof background=background)=>{
-  const q=new URLSearchParams({limit:'50',offset:String(offset)});
-  if(source)q.set('source_family',source);
-  if(capturedOnly)q.set('mode','captured');
-  return read<BaselineDependencyPage>(`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/dependencies?${q}`);
-};
-const evidenceLabel=(row:BaselineDependencyEvidence)=>String(row.metadata?.label||row.metadata?.name||
-  `${row.metadata?.entity_kind||baselineSourceLabel(row.source_family)} entry`);
-const evidenceSourceLabel=(source:string)=>baselineSourceLabel(source);
-function baselineEvidenceDialog(w:Row,again=false){
-  const current=document.querySelector<HTMLElement>('[data-baseline-evidence]');
-  if(again&&current?.dataset.baselineEvidence!==String(w.id))return;
-  let source='',capturedOnly=false,offset=0;
-  let summary:BaselineDependencyPage|undefined;
-  const rows:BaselineDependencyEvidence[]=[];
-  const render=({body,panel}:{body:HTMLElement;panel:HTMLElement})=>{
-    panel.dataset.baselineEvidence=String(w.id);
-    const controls=el('div',{class:'baseline-evidence-controls'});
-    const sourceSelect=select('Source',[{value:'',label:'All sources'},...BASELINE_SOURCES.map(([value,label])=>({value,label}))]);
-    const changed=el('label',{class:'check'},el('input',{type:'checkbox'}),'Captured rows only');
-    sourceSelect.input.value=source;
-    sourceSelect.input.addEventListener('change',()=>{source=sourceSelect.input.value;offset=0;rows.splice(0);load();});
-    changed.querySelector<HTMLInputElement>('input')!.checked=capturedOnly;
-    changed.querySelector<HTMLInputElement>('input')!.addEventListener('change',ev=>{capturedOnly=(ev.target as HTMLInputElement).checked;offset=0;rows.splice(0);load();});
-    controls.append(sourceSelect.wrap,changed);
-    const summaryNode=el('p',{class:'baseline-evidence-summary',role:'status'});
-    const table=el('div',{class:'baseline-evidence-list'});
-    const loadMore=button('Load more',()=>{if(summary?.has_more)void load();},'secondary small');
-    const paint=()=>{
-      const total=summary?.total??rows.length,manifest=summary?.manifest;
-      const counts=[manifest?.captured_count===undefined?'':`${plural(manifest.captured_count,'captured configuration row')}`,
-        manifest?.live_count===undefined?'':`${plural(manifest.live_count,'live overlay')}`,
-        manifest?.safety_overlay_count===undefined?'':`${plural(manifest.safety_overlay_count,'safety overlay')}`].filter(Boolean);
-      summaryNode.textContent=`${plural(total,'dependency row')}${counts.length?` · ${counts.join(' · ')}`:''}`;
-      table.replaceChildren(...(rows.length?[el('table',{class:'baseline-evidence-table'},el('caption',{class:'sr-only'},'Captured baseline dependencies'),
-        el('thead',{},el('tr',{},el('th',{scope:'col'},'Source'),el('th',{scope:'col'},'Captured row'),el('th',{scope:'col'},'Status'))),
-        el('tbody',{},...rows.map(row=>el('tr',{'data-dependency-row':String(row.row_id||row.id||'')},el('td',{},evidenceSourceLabel(row.source_family)),el('td',{},evidenceLabel(row)),el('td',{},row.mode==='live'?'Live overlay':row.mode==='safety_overlay'?'Safety overlay':row.mode==='derived'?'Derived':'Captured')))))]
-        :[el('p',{class:'cfg-empty',role:'status'},'No dependency rows match these filters.')]));
-      loadMore.hidden=!summary?.has_more;loadMore.disabled=!summary?.has_more;
-    };
-    const load=async()=>{loadMore.disabled=true;if(!rows.length)table.replaceChildren(skeleton('lines','Loading dependency evidence…'));
-      try{const page=await baselineDependencies(w,offset,source,capturedOnly);summary=page;const items=page.items||[];rows.push(...items);offset+=items.length;paint();}
-      catch(error){table.replaceChildren(readFailed('baseline dependency evidence',error,()=>{void load();}));loadMore.hidden=true;}};
-    body.replaceChildren(controls,summaryNode,table,loadMore);void load();
-  };
-  dockPanel({key:'baseline-evidence',title:'Baseline evidence',sub:'Captured configuration and live safety overlays used by this rota. Draft-owned schedule content stays in the rota.',width:720,refresh:again,build:render});
+const EVIDENCE_PAGE=50;
+// Asked afresh: after a refresh or an Undo, never the answer to a read already on its way for the earlier baseline.
+const readBaselineEvidence=(rotaId:string,{source,mode}:EvidenceFilter,offset:number)=>freshBackground<WorkspaceBaselineDependenciesPage>(
+  `/api/workspaces/${encodeURIComponent(rotaId)}/baseline/dependencies?${new URLSearchParams({limit:String(EVIDENCE_PAGE),offset:String(offset),
+    ...(source?{source_family:source}:{}),...(mode?{mode}:{})})}`);
+/** Row names come only from what this account already holds: its lists, its department and its organisation. */
+const evidenceRecord=(list:string,id:string):Row|undefined=>[me!.department,me!.organisation].find((r:Row)=>r.id===id)||find(list,id);
+const evidenceNames:EvidenceNames={record:evidenceRecord,singular:singularOf,
+  named:(list,id)=>list==='people'?name(list,id):labelOf(evidenceRecord(list,id))};
+/** The open Baseline evidence panel: `sync` follows its rota after a page redraw. */
+let evidenceOpen:{rota:string;filter:EvidenceFilter;sync:()=>void;stop:()=>void}|null=null;
+onSessionReset(()=>{evidenceOpen?.stop();evidenceOpen=null;});
+/** The rows a rota's baseline recorded, beside the Schedule. The baseline itself stays the scheduling authority. */
+function baselineEvidenceDialog(w:Row){
+  const id=String(w.id),filter:EvidenceFilter=evidenceOpen?.rota===id?evidenceOpen.filter:{source:'',mode:''};
+  dockPanel({key:'baseline-evidence',title:'Baseline evidence',sub:'What this rota’s baseline recorded',width:720,rota:id,
+    onClose:()=>{evidenceOpen?.stop();evidenceOpen=null;},
+    build:({panel,body})=>{
+      panel.dataset.baselineEvidence=id;
+      const baselineNow=()=>String((plannerRota?.id===id?plannerRota:w).baseline?.id||'');
+      let baseline=baselineNow(),view:EvidenceView={status:'loading',rows:[],page:null};
+      const source=select('Source',[{value:'',label:'All sources'},...EVIDENCE_SOURCES.map(([value,label])=>({value,label}))],filter.source);
+      const mode=select('Status',[{value:'',label:'All statuses'},...EVIDENCE_MODES],filter.mode);
+      // Filters are a way of looking, not an edit: closing never asks about them ([data-lookup], dom.ts guard).
+      const filters=el('div',{class:'evidence-filters','data-lookup':''},source.wrap,mode.wrap);
+      const count=el('strong',{}),split=el('span',{class:'muted'}),summary=el('p',{class:'evidence-summary',role:'status'},count,' ',split);
+      const list=el('div',{class:'evidence-list',tabindex:-1}),failed=el('div',{}),shown=el('span',{class:'muted'});
+      const more=button('Load more',()=>reader.more(),'secondary small'),foot=el('div',{class:'evidence-foot'},shown,more);
+      const clear=()=>{source.input.value=mode.input.value=filter.source=filter.mode='';source.input.focus();void reader.show(filter);};
+      const paintRows=()=>{
+        const {status,rows,page}=view,filtered=!!(filter.source||filter.mode);
+        if(status==='missing')list.replaceChildren(emptyLine('This rota has no saved baseline.'));
+        else if(page&&!page.manifest)list.replaceChildren(emptyLine('This baseline was saved before rows were recorded. It still sets this rota’s configuration.'));
+        else if(rows.length)list.replaceChildren(el('table',{class:'cfg-table'},el('caption',{class:'sr-only'},'Baseline evidence'),
+          el('thead',{},el('tr',{},...['Row','Source','Status'].map(h=>el('th',{scope:'col'},h)))),
+          el('tbody',{},...rows.map(row=>{const {title,detail}=evidenceRow(row,evidenceNames);
+            return el('tr',{'data-dependency-row':String(row.row_id||row.id||'')},
+              el('td',{class:'cfg-name'},el('div',{class:'cfg-item'},title),detail?el('small',{class:'muted'},detail):null),
+              el('td',{},evidenceSourceLabel(row.source_family)),el('td',{},evidenceModeLabel(row.mode)));}))));
+        else if(status==='ready')list.replaceChildren(filtered?emptyLine('No rows match these filters.',button('Clear filters',clear,'link-button')):emptyLine('No rows to show.'));
+        else list.replaceChildren(...(status==='loading'?[skeleton('lines','Loading baseline evidence…')]:[]));
+      };
+      const draw=(next:EvidenceView)=>{
+        if(!alive(body))return;
+        view=next;
+        const {status,rows,page}=view,none=status==='missing'||!!page&&!page.manifest,left=!!page?.has_more&&status!=='failed';
+        filters.hidden=summary.hidden=none;
+        const words=page?.manifest?evidenceSummary(page,!!(filter.source||filter.mode)):null;
+        count.textContent=words?.count||'';if(words||none)split.textContent=words?.split||'';  // the split is the same under every filter
+        paintRows();
+        // A failed page is said under the rows already read; Retry asks for that page again.
+        failed.replaceChildren(...(status==='failed'?[readFailed(rows.length?'more baseline evidence':'the baseline evidence',view.error,()=>void reader.more())]:[]));
+        shown.textContent=page&&rows.length<page.total?`Showing ${rows.length} of ${page.total}`:'';
+        if(!left&&foot.contains(document.activeElement))list.focus({preventScroll:true});
+        more.hidden=!left;foot.hidden=none||!shown.textContent;
+      };
+      const reader=evidenceReader((f,offset)=>readBaselineEvidence(id,f,offset),
+        e=>sessionChanged(e)?'ignore':e instanceof ApiError&&e.code==='BASELINE_MISSING'?'missing':'failed',draw);
+      const start=()=>{if(baseline)void reader.show(filter);else reader.none();};
+      source.input.addEventListener('change',()=>{filter.source=source.input.value;void reader.show(filter);});
+      mode.input.addEventListener('change',()=>{filter.mode=mode.input.value;void reader.show(filter);});
+      // A baseline's rows never change: only another baseline (a refresh, a capture, their Undo) is read again, under the
+      // same filters. Otherwise the rows stay as loaded and only their names follow the lists.
+      evidenceOpen={rota:id,filter,stop:reader.stop,sync:()=>{const now=baselineNow();if(now!==baseline){baseline=now;start();}else paintRows();}};
+      body.append(filters,summary,list,failed,foot);start();
+    }});
 }
 /** A draft's baseline against current department changes: the one call for the bar's count and the review dialog. */
 // A read (maintenance's GET, 93bd145ed): it never takes the write path.
@@ -4301,7 +4318,6 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
         return;
       }
       await refreshPage();
-      if(document.querySelector(`[data-baseline-evidence="${CSS.escape(String(w.id))}"]`))baselineEvidenceDialog(w,true);
       notify('Draft baseline refreshed.','success');
     };
   },'Apply refresh');
@@ -4319,7 +4335,6 @@ async function captureDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
   await command('workspace.baseline.capture',{reason:'Capture the draft baseline before auto-schedule'},w.id,w.revision);
   baselineDriftCache.delete(baselineDriftKey(w));
   await refreshPage();
-  if(document.querySelector(`[data-baseline-evidence="${CSS.escape(String(w.id))}"]`))baselineEvidenceDialog(w,true);
   notify('Draft baseline captured. Auto-schedule is ready to review.','success');
 }
 /** The one Schedule page (replaces Planner, Rota calendar, Team calendar and Published rota): a continuous timeline in
@@ -4915,7 +4930,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
             :draft&&fresh&&!whole&&fixSum?.must?[item('Resolve problems one by one','target',onWhole(()=>{const d=held(w.id);if(d)resolveNow(d);}))]:[]),
           // How many rules and targets this rota changes for itself shows beside each entry (the top bar has no rules chip).
           hold(menuItem(ROTA_TARGETS,'sliders',()=>{close();onWhole(()=>rotaTargetsDialog(w.id))();},{},(w.target_overrides||[]).length?plural((w.target_overrides||[]).length,'change'):'')),
-          ...(!phoneLite()&&w.baseline?[item('Baseline evidence','history',()=>void baselineEvidenceDialog(w))]:[]),
+          ...(!phoneLite()&&w.baseline?[item('Baseline evidence','history',()=>baselineEvidenceDialog(w))]:[]),
           ...(!draft&&canReviewBaseline(w)?[item('Review draft baseline','history',()=>void refreshDraftBaseline(w,refresh).catch(reportError))]:[]),
           ...(!draft&&w.baseline&&!phoneLite()&&permits(CAPABILITY.COORDINATOR)&&['draft','submitted','approved'].includes(String(w.status))?[item(DRAFT_CONFIG_TITLE,'sliders',()=>draftConfig(w))]:[])),
         // Changing a published rota makes an amendment: an edit, not sharing (SR-02).
@@ -5554,6 +5569,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(document.querySelector('[data-rota-targets]')){const other=document.querySelector('dialog[open]');if(other)other.addEventListener('close',reopenTargets,{once:true});else reopenTargets();}
     void data;
   }
+  evidenceOpen?.sync();  // a refresh, a capture or an Undo may have given this rota another baseline
   // Footer, left: the health of what is in view. With a draft: its open places, blocking, overlaps and score (where
   // you act). Published only: the published days in view (planners), or your duties (staff).
   // One definition for drafts and the published layer: the sessions in the period on screen (a draft holds all its days).

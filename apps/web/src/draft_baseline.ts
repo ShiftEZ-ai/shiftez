@@ -1,5 +1,5 @@
 /** Draft Snapshot words and order, one place for New rota and Refresh draft baseline. Pure, for Node tests. */
-import type {WorkspaceBaselineScope} from './generated.js';
+import type {BaselineDependency,WorkspaceBaselineDependenciesPage,WorkspaceBaselineScope} from './generated.js';
 
 export type BaselineSource=NonNullable<WorkspaceBaselineScope['sources']>[number];
 /** Groups offered by the New rota form, in display order. A refresh can also report groups outside this selection. */
@@ -57,4 +57,79 @@ export const GAPS_SHOWN=2;
 export function nearestGaps<G extends {starts_on:string;ends_on:string}>(gaps:G[],from:string,to:string):G[]{
   const away=(g:G)=>g.ends_on<=from?Date.parse(from)-Date.parse(g.ends_on):Math.max(0,Date.parse(g.starts_on)-Date.parse(to));
   return [...gaps].sort((x,y)=>away(x)-away(y)||x.starts_on.localeCompare(y.starts_on));
+}
+
+// Baseline evidence: the rows a baseline recorded, read page by page (GET …/baseline/dependencies).
+export type EvidenceFilter={source:string;mode:string};
+/** Every group a row can be recorded under: the New rota groups, the two always followed live, and derived inputs. */
+export const EVIDENCE_SOURCES:readonly [string,string][]=[...BASELINE_SOURCES,
+  ...(['people','calendars'] satisfies BaselineSource[]).map((s):[string,string]=>[s,baselineSourceLabel(s)]),['derived','Derived inputs']];
+export const evidenceSourceLabel=(source:string)=>EVIDENCE_SOURCES.find(s=>s[0]===source)?.[1]||baselineSourceLabel(source);
+/** Every mode in the contract: a new one fails the type check here. */
+const MODES:Record<BaselineDependency['mode'],string>={captured:'Captured',captured_safety:'Captured safety',live:'Live',
+  safety_overlay:'Safety overlay',derived:'Derived'};
+export const evidenceModeLabel=(mode:BaselineDependency['mode'])=>MODES[mode];
+/** The server's `captured` filter takes the captured safety rows with it, as its captured count does. */
+export const EVIDENCE_MODES:readonly {value:string;label:string;hint?:string}[]=Object.entries(MODES)
+  .map(([value,label])=>value==='captured'?{value,label,hint:'Includes captured safety'}:{value,label});
+/** Kinds of row with no Configuration section of their own, in words; config_kinds.ts names the others. */
+const EVIDENCE_KINDS:Record<string,string>={organisation:'organisation',departments:'department settings',memberships:'rank held',
+  eligibilities:'service eligibility',grants:'skill held',closures:'closure',policies:'rule',exceptions:'rule exception',
+  policy_seed_lines:'default rule line',source_bindings:'rule source',catalogue_conversions:'rule conversion',
+  scheduling_facts:'scheduling fact',type_lead_ownership:'duty lead rule'};
+/** The app's list for a kind of row: only duty types go by another name there. */
+export const evidenceList=(kind:string)=>kind==='types'?'assignment_types':kind;
+/** What a record with no name of its own is about, in reading order. */
+const LINKS:readonly [string,string][]=[['person_id','people'],['mentor_id','people'],['policy_id','policies'],['category_id','categories'],
+  ['capability_id','capabilities'],['service_id','services'],['programme_id','programmes'],['rotation_type_id','rotation_types'],['location_id','locations']];
+export type EvidenceNames={
+  /** A record this account already holds (never one the server withheld from it). */
+  record:(list:string,id:string)=>Record<string,unknown>|undefined;
+  /** Its name in the app's one wording. */
+  named:(list:string,id:string)=>string;
+  /** One item of a configuration kind, in words. */
+  singular:(list:string)=>string};
+/** A row in words. A record the lists no longer hold reads by its kind and a short reference, so rows stay apart. */
+export function evidenceRow(row:BaselineDependency,{record,named,singular}:EvidenceNames):{title:string;detail:string}{
+  const kind=String(row.metadata?.entity_kind||''),list=evidenceList(kind),id=String(row.row_id||'');
+  const words=EVIDENCE_KINDS[kind]||singular(list),noun=words.charAt(0).toUpperCase()+words.slice(1),held=id?record(list,id):undefined;
+  const linked=()=>LINKS.flatMap(([field,to])=>{const v=held?.[field];return typeof v==='string'&&record(to,v)?[named(to,v)]:[];}).join(' · ');
+  const title=String(row.metadata?.label||row.metadata?.name||'')||(!held?'':held.name||held.display_name?named(list,id):linked());
+  return title?{title,detail:noun}:{title:noun,detail:id?`Ref ${id.slice(0,8)}`:''};
+}
+/** The panel's two counts: the rows the filters match out of all of them, then all of them by mode. */
+export function evidenceSummary({total,manifest}:Pick<WorkspaceBaselineDependenciesPage,'total'|'manifest'>,filtered:boolean){
+  const all=manifest?.dependency_count??total,rows=`${all} ${all===1?'row':'rows'}`;
+  const modes:[number|undefined,string][]=[[manifest?.captured_count,'captured'],[manifest?.live_count,'live'],
+    [manifest?.safety_overlay_count,'safety overlay'],[manifest?.derived_count,'derived']];
+  const split=modes.filter(([n])=>n).map(([n,word])=>`${n} ${word}`).join(' · ');
+  return {count:filtered?`${total} of ${rows}`:rows,split:split&&`All rows: ${split}`};
+}
+export type EvidenceView={status:'loading'|'ready'|'failed'|'missing';rows:readonly BaselineDependency[];
+  page:WorkspaceBaselineDependenciesPage|null;error?:unknown};
+/** Reads the rows for one panel. The newest request alone draws; a failed page keeps the rows already read, and asking
+ *  again reads that same page; a baseline replaced between two pages starts over rather than mixing two baselines.
+ *  `outcome`: what a failed read means here ('ignore': the account or page it was for has gone). */
+export function evidenceReader(read:(filter:EvidenceFilter,offset:number)=>Promise<WorkspaceBaselineDependenciesPage>,
+  outcome:(error:unknown)=>'ignore'|'missing'|'failed',draw:(view:EvidenceView)=>void){
+  let turn=0,filter:EvidenceFilter={source:'',mode:''},rows:BaselineDependency[]=[],page:WorkspaceBaselineDependenciesPage|null=null;
+  const more=async():Promise<void>=>{
+    const mine=++turn;draw({status:'loading',rows,page});
+    try{
+      const next=await read(filter,rows.length);
+      if(mine!==turn)return;
+      if(page&&next.manifest?.id!==page.manifest?.id){rows=[];page=null;return more();}
+      rows=[...rows,...(next.items||[])];page=next;draw({status:'ready',rows,page});
+    }catch(error){
+      if(mine!==turn)return;
+      const status=outcome(error);if(status==='ignore')return;
+      if(status==='missing'){rows=[];page=null;}
+      draw({status,rows,page,error});
+    }
+  };
+  return {more,
+    show(next:EvidenceFilter){filter={...next};rows=[];page=null;return more();},
+    /** The rota has no baseline now (Undo of its capture): nothing to read. */
+    none(){turn++;rows=[];page=null;draw({status:'missing',rows,page});},
+    stop(){turn++;}};
 }

@@ -397,3 +397,67 @@ console.log(JSON.stringify({
 
     assert out['afterFontsReady'] > out['afterAfterPrint']
     assert out['afterLoadingDone'] > out['afterFontsReady']
+
+
+def test_follow_layout_scroll_restacks_and_cleans_up_scroll_listener(client_modules):
+    uri = (client_modules / 'dom.js').as_uri()
+    out = run_node(
+        LEGEND_DOM_SHIM
+        + r'''
+const docTarget = new EventTarget();
+const docListeners = [];
+document.addEventListener = (type, fn, opts) => {
+  docListeners.push(['add', type, typeof opts === 'object' ? !!opts.capture : !!opts]);
+  docTarget.addEventListener(type, fn, opts);
+};
+document.removeEventListener = (type, fn, opts) => {
+  docListeners.push(['remove', type, typeof opts === 'object' ? !!opts.capture : !!opts]);
+  docTarget.removeEventListener(type, fn, opts);
+};
+'''
+        + f"const d = await import({json.dumps(uri)});"
+        + r'''
+let trayReads = 0;
+const originalRect = HTMLElement.prototype.getBoundingClientRect;
+HTMLElement.prototype.getBoundingClientRect = function() {
+  if (this.id === 'toast-tray') trayReads++;
+  return originalRect.call(this);
+};
+const close = d.notify('One', 'info');
+for (const frame of frames.splice(0)) frame();
+const afterShow = trayReads;
+const layoutObserver = globalThis.mutationObservers.at(-1);
+const tray = document.querySelector('#toast-tray');
+
+// Tray style mutations are skipped.
+layoutObserver.cb([{type: 'attributes', target: tray, attributeName: 'style'}]);
+for (const frame of frames.splice(0)) frame();
+const afterTrayStyle = trayReads;
+
+// Scroll events are NOT skipped and schedule a restack.
+docTarget.dispatchEvent(new Event('scroll'));
+for (const frame of frames.splice(0)) frame();
+const afterScroll = trayReads;
+
+// Closing the last toast removes the capture-phase scroll listener and stops restacking on scroll.
+close(false);
+layoutObserver.cb([{type: 'childList', target: tray}]);
+for (const frame of frames.splice(0)) frame();
+const beforePostCloseScroll = trayReads;
+docTarget.dispatchEvent(new Event('scroll'));
+for (const frame of frames.splice(0)) frame();
+const afterPostCloseScroll = trayReads;
+
+console.log(JSON.stringify({
+  afterShow, afterTrayStyle, afterScroll,
+  beforePostCloseScroll, afterPostCloseScroll,
+  scrollEvents: docListeners.filter(([, type]) => type === 'scroll'),
+}));
+''',
+    )
+    assert out['afterShow'] == 1
+    assert out['afterTrayStyle'] == 1
+    assert out['afterScroll'] == 2
+    assert out['afterPostCloseScroll'] == out['beforePostCloseScroll']
+    assert ['add', 'scroll', True] in out['scrollEvents']
+    assert ['remove', 'scroll', True] in out['scrollEvents']

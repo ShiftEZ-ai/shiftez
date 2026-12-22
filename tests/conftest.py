@@ -55,6 +55,14 @@ ROLES = ("admin", "coordinator", "approver", "credentialer", "staff", "operator"
 
 
 @pytest.fixture
+def overtime_line_limit_writes(monkeypatch):
+    """The writer-activation stage: per-line overtime limits and converted pins may be written.
+    Request it before `live_server`, which forks the API with the module state at that moment."""
+    from packages.contracts import schemas
+    monkeypatch.setattr(schemas, 'OVERTIME_LINE_LIMIT_WRITES', True)
+
+
+@pytest.fixture
 def common_passwords_file(tmp_path):
     """A copy of tests/fixtures/common-passwords.txt, the mounted list format: one SHA-256 per line of a casefolded
     UTF-8 password. Its only line is the known answer for LISTED_PASSWORD.casefold(), "synthetic strasse password 45!"."""

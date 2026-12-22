@@ -6,6 +6,10 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 
+import pytest
+
+pytestmark = pytest.mark.invariant
+
 
 ROOT = Path(__file__).resolve().parents[1]
 

@@ -366,6 +366,7 @@ def test_group_projection_is_one_partition_and_coupling_blocks_both(h):
     assert sum(payload['planning_context']['counts'].values()) == len(payload['causes'])
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_group_job_scope_default_lookahead_and_actual_witness_projection(h):
     h.settings = replace(h.settings, generation_engine='cp_sat')
     h.app = create_app(h.settings)
@@ -401,7 +402,27 @@ def test_group_job_scope_default_lookahead_and_actual_witness_projection(h):
         progress = db.get(m.Job, job['id']).progress
         assert not progress.get('events') and not progress.get('solution') and progress.get('best_score') is None
     payload = {'workspace_id': workspace['id'], 'job_id': job['id'], 'reason': REASON}
+    path = '/api/jobs/' + job['id']
+    history = '/api/jobs?workspace_id=' + workspace['id']
+    client = h.client('coordinator')
+    initial = client.get(history)
+    with transaction(h.app.state.engine) as db:
+        source = db.get(m.Job, job['id']).result
+    for damage in ({'completion': {**source['completion'], 'witness_hash': None}},
+                   {'proof_scope': 'other'}, {'lookahead': 'other'}, {'diagnostic_proposal': True}):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(m.Job.__table__.update().where(m.Job.id == job['id']).values(result={**source, **damage}))
+        changed = client.get(history, headers={'If-None-Match': initial.headers['etag']})
+        assert changed.status_code == 200 and changed.json()['jobs'][0]['result'] is None
+        for suffix in ('', '?full=true', '/status'):
+            view = h.get('coordinator', path + suffix)['job']
+            assert view['result'] is None and view['outcome'] is None
+        home = h.get('coordinator', '/api/home/rotas?start=2026-10-01&end=2026-11-01')['workspaces']
+        assert 'proposal' not in next(row for row in home if row['id'] == workspace['id'])
+        for section in ('/evidence', '/reconciliation'):
+            assert h.get('coordinator', path + section)['total'] == 0
     with transaction(h.app.state.engine, write=True) as db:
+        db.execute(m.Job.__table__.update().where(m.Job.id == job['id']).values(result=source))
         row = db.get(m.Job, job['id'])
         original_result = row.result
         row.result = {**row.result, 'completion': {**row.result['completion'], 'witness_hash': None}}
@@ -516,6 +537,7 @@ def test_group_joint_status_does_not_invent_feasibility_on_unknown_or_infeasible
 
 
 @pytest.mark.parametrize('status', ['needs_more_time', 'model_invalid', 'translation_error'])
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_coupled_without_a_joint_candidate_stays_unapplicable_on_every_read(h, monkeypatch, status):
     from apps.worker.main import process_one
     from packages.domain import cp_sat

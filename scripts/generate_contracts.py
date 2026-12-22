@@ -2,6 +2,7 @@
 """Generate public TypeScript contracts from the server's Pydantic JSON schemas."""
 from pathlib import Path
 import json
+import subprocess
 import sys
 import typing
 from pydantic import TypeAdapter
@@ -366,13 +367,17 @@ def main():
     content, schemas = render()
     target = ROOT / "apps/web/src/generated.ts"
     contract_file = ROOT / "packages/contracts/public-schemas.json"
+    tool_file = ROOT / "packages/contracts/agent-tools.json"
+    tools = json.loads(subprocess.check_output([sys.executable, "-B", "-m", "apps.api.main"], cwd=ROOT))
     if "--check" in sys.argv:
-        if not target.exists() or target.read_text() != content or json.loads(contract_file.read_text()) != schemas:
+        if (not target.exists() or target.read_text() != content or json.loads(contract_file.read_text()) != schemas
+                or not tool_file.exists() or json.loads(tool_file.read_text()) != tools):
             raise SystemExit("Generated contracts are out of date")
         print("Generated contracts match server schemas")
     else:
         target.write_text(content)
         contract_file.write_text(json.dumps(schemas, indent=2) + "\n")
+        tool_file.write_text(json.dumps(tools, indent=2) + "\n")
         print("Generated TypeScript and JSON schemas")
 
 

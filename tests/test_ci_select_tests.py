@@ -1,7 +1,9 @@
 """A pull request runs the invariant guards, the tests it changes and the tests closest to its changed code."""
+import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 import pytest
 import yaml
@@ -236,22 +238,42 @@ def test_workflow_gates_every_job_with_pinned_actions():
     assert len(installs) == 2 and all(uv in run for run in installs)
 
 
+def gate_passes(event, *results):
+    """Run the real ci-gate script the way GitHub does, with bash -e."""
+    step, = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
+    names = ("EVENT_NAME", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
+    assert set(step["env"]) == set(names) and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+    return subprocess.run(["bash", "-e", "-c", step["run"]], env=dict(zip(names, (event, *results), strict=True)),
+                          capture_output=True).returncode == 0
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push", "schedule", "workflow_dispatch"])
 @pytest.mark.parametrize("results,passes", [
     (("success", "success", "success", "success", '[{"shard":1}]'), True),
-    (("success", "success", "success", "skipped", "[]"), True),
+    (("success", "success", "success", "skipped", "[]"), "pull_request"),
     (("success", "success", "success", "skipped", '[{"shard":1}]'), False),
+    (("success", "success", "success", "success", "[]"), False),
     (("success", "failure", "skipped", "skipped", ""), False),
-    (("success", "success", "skipped", "success", "[]"), False),
-    (("success", "success", "failure", "success", "[]"), False),
-    (("failure", "success", "success", "success", "[]"), False),
+    (("success", "success", "skipped", "success", '[{"shard":1}]'), False),
+    (("success", "success", "failure", "success", '[{"shard":1}]'), False),
+    (("failure", "success", "success", "success", '[{"shard":1}]'), False),
+    (("success", "success", "success", "failure", '[{"shard":1}]'), False),
     (("success", "success", "success", "cancelled", "[]"), False),
 ])
-def test_gate_accepts_only_success_or_an_empty_browser_plan(results, passes):
-    step, = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
-    names = ("STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
-    # GitHub runs a step's script with bash -e.
-    result = subprocess.run(["bash", "-e", "-c", step["run"]], env=dict(zip(names, results)), capture_output=True)
-    assert (result.returncode == 0) == passes
+def test_gate_accepts_an_empty_browser_plan_only_for_a_pull_request(event, results, passes):
+    assert gate_passes(event, *results) == (passes is True or passes == event)
+
+
+def test_a_markdown_only_plan_passes_the_gate_only_for_a_pull_request(tmp_path):
+    output = tmp_path / "output"
+    subprocess.run([sys.executable, "-m", "scripts.ci_select_tests", "--changed", "DELIVERY.md",
+                    "--history", str(tmp_path / "history.json"), "--plan", str(tmp_path / "plan.json")],
+                   cwd=ROOT, env={**os.environ, "EVENT_NAME": "pull_request", "GITHUB_OUTPUT": str(output)}, check=True)
+    planned = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+    assert planned["browser"] == "[]" and planned["tests"] != "[]"
+    for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+        passed = gate_passes(event, "success", "success", "success", "skipped", planned["browser"])
+        assert passed == (event == "pull_request"), event
 
 
 def test_red_main_guard_runs_only_after_the_gate_fails_on_main():

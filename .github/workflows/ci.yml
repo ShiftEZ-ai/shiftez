@@ -308,6 +308,7 @@ jobs:
     steps:
       - name: Verify required checks succeeded
         env:
+          EVENT_NAME: ${{ github.event_name }}
           STATIC_RESULT: ${{ needs.static.result }}
           PLAN_RESULT: ${{ needs.plan.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
@@ -316,8 +317,12 @@ jobs:
         run: |
           echo "static=$STATIC_RESULT plan=$PLAN_RESULT tests=$TESTS_RESULT browser=$BROWSER_RESULT"
           [[ "$STATIC_RESULT" == success && "$PLAN_RESULT" == success && "$TESTS_RESULT" == success ]]
-          # Browser tests may be skipped only when the plan selected none.
-          [[ "$BROWSER_RESULT" == success || ( "$BROWSER_RESULT" == skipped && "$BROWSER_SHARDS" == '[]' ) ]]
+          # Only a pull request may plan no browser tests. Every other event runs the full suite, so an empty plan is a fault.
+          if [[ "$EVENT_NAME" == pull_request && "$BROWSER_SHARDS" == '[]' ]]; then
+            [[ "$BROWSER_RESULT" == skipped ]]
+          else
+            [[ "$BROWSER_RESULT" == success && "$BROWSER_SHARDS" != '[]' ]]
+          fi
 
   # Runs only after ci-gate has failed on main; ci-gate never waits for it. It proposes a revert pull request or opens
   # an issue, and never pushes to main. A cancelled run also fails ci-gate, but says nothing about the commit.
@@ -357,6 +362,8 @@ jobs:
           DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
           PLAN_RESULT: ${{ needs.plan.result }}
           STATIC_RESULT: ${{ needs.static.result }}
+          TESTS_RESULT: ${{ needs.tests.result }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
         run: |
           lists="$RUNNER_TEMP/failed-nodeids"
           mkdir -p "$lists"
@@ -365,6 +372,13 @@ jobs:
           head -n 100 "$RUNNER_TEMP/all_failed_nodeids.txt" > "$RUNNER_TEMP/failed_nodeids.txt"
           count=$(wc -l < "$RUNNER_TEMP/all_failed_nodeids.txt")
           outside=$(find "$lists" -type f -empty | wc -l)
+          # A job that did not succeed yet left no list was lost or timed out, which no retry can clear.
+          if [[ "$TESTS_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-tests-*/*" > /dev/null; then
+            outside=1
+          fi
+          if [[ "$BROWSER_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-browser-*/*" > /dev/null; then
+            outside=1
+          fi
           retry=false
           if [[ "$DOWNLOAD_OUTCOME" == success && "$PLAN_RESULT" == success && "$STATIC_RESULT" == success ]] &&
             (( outside == 0 && count >= 1 && count <= 25 )); then
@@ -374,7 +388,7 @@ jobs:
           if [[ "$retry" == true ]] && grep -q '^[^:]*/test_browser' "$RUNNER_TEMP/failed_nodeids.txt"; then
             browser=true
           fi
-          echo "failed tests=$count, shards that failed outside a test=$outside, retry=$retry"
+          echo "failed tests=$count, failures outside a test=$outside, retry=$retry"
           printf '%s\n' "count=$count" "retry=$retry" "browser=$browser" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -412,7 +426,7 @@ jobs:
           mapfile -t nodeids < "$RUNNER_TEMP/failed_nodeids.txt"
           code=0
           # Stopping at the time limit exits with 124, which the engine does not take for a test failure.
-          timeout 480 python -m pytest -n 2 -m "not (cpu_budget or wall_benchmark)" "${nodeids[@]}" || code=$?
+          timeout 480 python -m pytest -n 2 -m "not (cpu_budget or wall_benchmark)" -- "${nodeids[@]}" || code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
 
       # From here on, a failed setup step still ends in an alert: without a retry result the engine opens an issue.

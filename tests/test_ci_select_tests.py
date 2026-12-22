@@ -252,3 +252,39 @@ def test_gate_accepts_only_success_or_an_empty_browser_plan(results, passes):
     # GitHub runs a step's script with bash -e.
     result = subprocess.run(["bash", "-e", "-c", step["run"]], env=dict(zip(names, results)), capture_output=True)
     assert (result.returncode == 0) == passes
+
+
+def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    guard = jobs["red-main-guard"]
+    # A cancelled run also fails ci-gate, so the guard uses !cancelled() rather than always().
+    assert guard["if"] == ("${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' "
+                           "&& needs.ci-gate.result == 'failure' }}")
+    assert set(guard["needs"]) == {"plan", "static", "tests", "browser", "ci-gate"}
+    assert not [name for name, job in jobs.items() if "red-main-guard" in job.get("needs", [])]
+    assert guard["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
+    assert not [name for name, job in jobs.items() if name != "red-main-guard" and "permissions" in job]
+    # The write token reaches only the steps that call GitHub, never the retried tests.
+    assert guard["steps"][0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
+    assert [step["name"] for step in guard["steps"] if "GH_TOKEN" in step.get("env", {})] == [
+        "List open pull requests and issues", "Open the revert pull request or the alert"]
+
+
+def test_workflow_scripts_never_interpolate_expressions():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    scripts = [step["run"] for job in jobs.values() for step in job["steps"] if "run" in step]
+    assert scripts and not [script for script in scripts if "${{" in script]
+
+
+@pytest.mark.parametrize("job", ["tests", "browser"])
+def test_only_failed_main_shards_upload_their_failed_tests(job):
+    steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"][job]["steps"]
+    main_push = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    run, = [step for step in steps if step.get("name") == "Run shard"]
+    assert run["env"]["CI_FAILED_NODEIDS"] == (
+        "${{ " + main_push + " && format('{0}/failed-nodeids.txt', runner.temp) || '' }}")
+    note, upload = steps[steps.index(run) + 1:][:2]
+    assert note["if"] == upload["if"] == f"failure() && {main_push}"
+    assert upload["with"]["name"] == "failed-nodeids-${{ github.job }}-${{ matrix.shard }}"
+    assert upload["with"]["retention-days"] == 3

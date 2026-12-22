@@ -142,7 +142,7 @@ import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
-import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
+import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
@@ -9116,7 +9116,8 @@ function draftHealth(policy:Row):HTMLElement{
 }
 function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),review?:()=>unknown,position?:PanelPosition){
   const definition=policy.definition,rule=definition.rule,scope=definition.scope||{};
-  const canEdit=policy.status!=='retired'&&may('rule.propose');
+  const catalogueEntry=rule.kind==='catalogue'?catalogueEntryOf(rule):undefined;
+  const canEdit=policy.status!=='retired'&&may('rule.propose')&&!catalogueEntry;
   rulePanel([policy],title,labelOf(policy),position,({body,close})=>{
     const change=()=>ruleChangeForm(ctx(),policy);
     const edit=()=>canEdit?compact(button('Edit',change,'ghost small'),'edit'):'';
@@ -9152,15 +9153,30 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     const replacedBy=rows('policies').filter(p=>p.status!=='retired'&&(p.definition?.overrides||[]).includes(policy.id));
     if(replacedBy.length)notes.push(note(`For some people this rule is replaced by ${replacedBy.map(p=>labelOf(p)+(p.status==='active'?'':' (waiting for approval)')).join(', ')}.${canLookupRules()?' Use “Which rule applies?” to see who.':''}`));
     const details=ruleDetails(rule,zone());
-    panel.append(sheetSection('Who & when',edit(),whoWhen(scope,rule,name,!!definition.listed_only),...(details.length?[el('p',{class:'hint rl-details'},details.join(' '))]:[]),...notes));
-    const limits=allLimits(definition);
-    if(limits.length)panel.append(sheetSection('Numbers',edit(),numbersBlock(limits,perWords(rule))));
-    const lines:Row[]=definition.per_person||[];
-    if(LINE_KINDS.includes(rule.kind)&&(lines.length||canEdit)){
-      if(plainLines(definition))panel.append(sheetSection('Lines for specific people or programmes',canEdit?compact(button('New line',()=>ruleChangeForm(ctx(),policy,-1),'ghost small'),'plus'):'',
-        ...(lines.length?[exceptionList(rule,lines,name,zone(),canEdit?i=>ruleChangeForm(ctx(),policy,i):undefined)]:[]),
-        el('p',{class:'hint'},!lines.length?'None: everyone uses the numbers above.':definition.listed_only?'The rule applies only to these.':'Everyone else uses the numbers above.')));
-      else panel.append(linesSection(policy));
+    if(catalogueEntry){
+      const names=namer(ctx()),catLines=(rule.lines||[]) as Parameters<typeof changeList>[2],settings=ruleSettingsOf(catalogueEntry,policy);
+      const prior=definition.replaces_id?find('policies',definition.replaces_id)
+        :rows('policies').find(p=>p.status==='active'&&p.id!==policy.id&&p.definition?.rule?.kind==='catalogue'&&p.definition.rule.id===rule.id);
+      if(policy.status==='proposed'&&prior?.definition?.rule){
+        panel.append(sheetSection('Proposed changes','', ...catalogueDiffNodes(ctx(),catalogueEntry,prior,policy,names)));
+      }
+      if(policy.status==='proposed'&&policy.created_by===me?.identity_id&&!mayDecide(me!,'rule.activate',true)){
+        notes.push(note('You proposed this change; another approver decides.'));
+      }
+      panel.append(sheetSection('Lines','',catLines.length
+        ?el('ul',{class:'rc-diff'},...catLines.map(l=>el('li',{},lineWords(catalogueEntry,l,names,Infinity,settings))))
+        :el('p',{class:'hint'},'No lines.'),...notes));
+    }else{
+      panel.append(sheetSection('Who & when',edit(),whoWhen(scope,rule,name,!!definition.listed_only),...(details.length?[el('p',{class:'hint rl-details'},details.join(' '))]:[]),...notes));
+      const limits=allLimits(definition);
+      if(limits.length)panel.append(sheetSection('Numbers',edit(),numbersBlock(limits,perWords(rule))));
+      const lines:Row[]=definition.per_person||[];
+      if(LINE_KINDS.includes(rule.kind)&&(lines.length||canEdit)){
+        if(plainLines(definition))panel.append(sheetSection('Lines for specific people or programmes',canEdit?compact(button('New line',()=>ruleChangeForm(ctx(),policy,-1),'ghost small'),'plus'):'',
+          ...(lines.length?[exceptionList(rule,lines,name,zone(),canEdit?i=>ruleChangeForm(ctx(),policy,i):undefined)]:[]),
+          el('p',{class:'hint'},!lines.length?'None: everyone uses the numbers above.':definition.listed_only?'The rule applies only to these.':'Everyone else uses the numbers above.')));
+        else panel.append(linesSection(policy));
+      }
     }
     panel.append(draftHealth(policy));
     panel.append(ruleFacts([['Effective',ruleDatesNode(policy)],['Exception requests',allowsException(policy)?'Allowed with approval':'Not allowed'],
@@ -10610,7 +10626,7 @@ function recoveryNote(r:JobRecovery):HTMLElement{
   return el('p',{class:'run-recovery'},'Running it again gives the same result until it is fixed. ',reportButton(said,new ApiError(r.cause_code,'',500)));
 }
 // Reasons only a credentialer can change (clinic eligibility, rank, skills): the review names who to ask.
-const ELIGIBILITY_CODES=new Set(['ELIGIBILITY_MISSING','MEMBERSHIP_MISSING','RANK_NOT_ALLOWED','CAPABILITY_NOT_GRANTED','INSUFFICIENT_CAPABILITY_CANDIDATES']);
+const ELIGIBILITY_CODES=new Set(['ELIGIBILITY_MISSING','MEMBERSHIP_MISSING','RANK_NOT_ALLOWED','PROGRAMME_MISSING','CAPABILITY_NOT_GRANTED','INSUFFICIENT_CAPABILITY_CANDIDATES']);
 /** One reason a place stayed open, as the summary names it (summary.top_reasons). */
 const reasonLine=(x:Row)=>{const m=String(x.message||'');
   return x.kind==='rule'?`Rule: ${m}`:x.kind==='person'&&x.person_id?`${name('people',x.person_id)}: ${m}`:m.charAt(0).toUpperCase()+m.slice(1);};
@@ -10636,7 +10652,7 @@ function rankedReasons(s:Row):Row[]{
 /** People left out of the whole run (inactive, no department membership), said once (summary.excluded_people). */
 const excludedLine=(s:Row)=>(s.excluded_people||[]).length?el('p',{class:'muted auto-excluded'},(s.excluded_people as Row[]).map(x=>x.message).join(' · ')):'';
 // The per-place wording of those exclusions (packages/domain/solver_summary.py NOT_USABLE).
-const EXCLUDED_LABEL:Record<string,string>={PERSON_INACTIVE:'marked inactive',MEMBERSHIP_MISSING:'without current department membership'};
+const EXCLUDED_LABEL:Record<string,string>={PERSON_INACTIVE:'marked inactive',MEMBERSHIP_MISSING:'without current department membership',PROGRAMME_MISSING:'missing required programme membership'};
 /** Needs you: the run's main reasons above the cards, as the server ranks them, and who it left out once. */
 function mainReasons(s:Row,limit=3):HTMLElement|string{
   const reasons=rankedReasons(s);if(!reasons.length&&!(s.excluded_people||[]).length)return '';
@@ -10742,7 +10758,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // Why nobody can work it, from the server's typed counts (solver_summary exclusion_counts: distinct people per reason;
   // reasons overlap, so the largest decides and nothing is added up). Someone free or at a limit stays the first fix.
   const TYPED_FIX:Partial<Record<SolverExclusionCount['code'],PlaceFix>>={ELIGIBILITY_MISSING:'eligibility',ELIGIBILITY_ENDED:'eligibility',CAPABILITY_NOT_GRANTED:'skill',
-    MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank',PERSON_INACTIVE:'inactive',RESTRICTION:'rule'};
+    MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank',PROGRAMME_MISSING:'rank',PERSON_INACTIVE:'inactive',RESTRICTION:'rule'};
   const topExclusion=(p:Row)=>[...((p.exclusion_counts||[]) as SolverExclusionCount[])].sort((a,b)=>b.people-a.people)[0];
   const typedRule=(p:Row)=>{const t=topExclusion(p);return t?.code==='RESTRICTION'&&t.rule_id?t.rule_id:undefined;};
   const placeFix=(p:Row):PlaceFix=>{const said=placeReason(p,id=>name('people',id)).fix,t=topExclusion(p);
@@ -10759,7 +10775,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
     if(issue.more&&leftOut.length)issue.more=issue.more.filter(m=>!leftOut.some(l=>m.endsWith(' '+l)));
     return issue;});
   // A problem People fixes (a skill, eligibility, a rank) gets that one fix, and the same hand-off when it is not yours.
-  const PEOPLE_FIXES:Record<string,PlaceFix>={CAPABILITY_GAP:'skill',ELIGIBILITY_MISSING:'eligibility',NOT_ELIGIBLE:'eligibility',MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank'};
+  const PEOPLE_FIXES:Record<string,PlaceFix>={CAPABILITY_GAP:'skill',ELIGIBILITY_MISSING:'eligibility',NOT_ELIGIBLE:'eligibility',MEMBERSHIP_MISSING:'rank',RANK_NOT_ALLOWED:'rank',PROGRAMME_MISSING:'rank'};
   // Blocking problems as few cards (hundreds of findings read as their causes): the server's cause groups of this
   // proposal's check (rota_summary.cause_groups), then the rest one card per rule (or kind), each person and session
   // with its numbers behind Who. Nothing is dropped: every finding is in exactly one card, and the card says how many.

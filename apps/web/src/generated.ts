@@ -453,6 +453,9 @@ export type AutoscheduleLiveSolution = {
 
 export type AutoschedulePrecheckIssue = {
   "classification": "blocking" | "protected" | "outside_scope" | "unresolved";
+  "failure_class"?: "data" | "configuration" | "code";
+  "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null;
+  "rule_version"?: number | null;
   "code": string;
   "count": number;
   "samples"?: Array<AutoschedulePrecheckReference>;
@@ -2226,6 +2229,9 @@ export type ExplainedRule = {
   "summary_short"?: string | null;
   "line_ids"?: Array<string>;
   "person_bindings"?: Record<string, ExplainedPersonBinding>;
+  "rule_version"?: number | null;
+  "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null;
+  "finding_counts"?: Record<string, number>;
 };
 
 export type FactCheckChange = {
@@ -2488,6 +2494,8 @@ export type FindingObservationSummary = {
   "shift_id"?: string | null;
   "person_id"?: string | null;
   "rule_id"?: string | null;
+  "rule_version"?: number | null;
+  "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null;
   "start"?: string | null;
   "end"?: string | null;
   "line"?: number | string | null;
@@ -2527,6 +2535,8 @@ export type FindingSummary = {
   "shift_id": string | null;
   "person_id": string | null;
   "rule_id": string | null;
+  "rule_version"?: number | null;
+  "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null;
   "accepted": boolean;
   "cause"?: FindingCause | null;
   "fix_hints"?: Array<FindingFixHint>;
@@ -2580,6 +2590,8 @@ export type FixListCause = {
   "acknowledgement"?: Record<string, unknown> | null;
   "attribution"?: Record<string, unknown> | null;
   "workflow_effect"?: Record<string, unknown> | null;
+  "rule_version"?: number | null;
+  "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null;
 };
 
 export type FixListDelta = {
@@ -2662,6 +2674,8 @@ export type FixListLeanCause = {
   "slot"?: string | null;
   "source_kind"?: "policy" | "fact" | null;
   "policy_revision"?: number | null;
+  "rule_version"?: number | null;
+  "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null;
   "comparison"?: string | null;
   "catalogue_id"?: string | null;
   "adjustable"?: boolean | null;
@@ -3764,9 +3778,13 @@ export type PeriodReadiness = {
   "checked": boolean;
   "complete"?: false;
   "basis"?: "known_records_not_solver_proof";
-  "records_coverage"?: "assigned_people_only" | "paged_duty_candidates";
+  "records_coverage"?: "assigned_people_only" | "paged_duty_candidates" | "department_candidate_pool";
+  "candidate_pool_scanned"?: boolean;
   "groups": Array<ReadinessGroup>;
+  "candidate_pool_issues"?: Array<ReadinessRecordIssue>;
   "shortfalls"?: Array<ReadinessShortfall>;
+  "failure_class"?: "data" | "configuration" | "code" | null;
+  "failure_classes"?: Partial<Record<"data" | "configuration" | "code", number>>;
   "check_action"?: "workspace.validate";
 };
 
@@ -4314,13 +4332,16 @@ export type PlanningContextInput = {
 };
 
 export type PlanningExclusion = {
-  "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
+  "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
+  "failure_class"?: "data" | "configuration" | "code";
   "service_id"?: string | null;
   "rule_id"?: string | null;
   "capability_id"?: string | null;
+  "programme_ids"?: Array<string>;
   "allowed_category_ids"?: Array<string>;
   "related_records"?: Array<PlanningRecordReference>;
   "owner_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
+  "remediation_path"?: string | null;
   "fix_hints"?: Array<FindingFixHint>;
 };
 
@@ -4341,7 +4362,7 @@ export type PlanningGroupInput = {
 };
 
 export type PlanningRecordReference = {
-  "collection": "memberships" | "eligibilities" | "grants" | "rotations" | "availability";
+  "collection": "memberships" | "eligibilities" | "grants" | "rotations" | "availability" | "programme_memberships";
   "id": string;
   "starts_on"?: string | null;
   "ends_on"?: string | null;
@@ -4350,6 +4371,7 @@ export type PlanningRecordReference = {
   "service_id"?: string | null;
   "category_id"?: string | null;
   "capability_id"?: string | null;
+  "programme_id"?: string | null;
 };
 
 export type PlanningRollback = {
@@ -4896,7 +4918,7 @@ export type QuotaProration = {
 };
 
 export type ReadinessGroup = {
-  "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
+  "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
   "service_id"?: string | null;
   "rule_id"?: string | null;
   "people": number;
@@ -4904,10 +4926,26 @@ export type ReadinessGroup = {
   "start": string;
   "end": string;
   "sample_person_ids": Array<string>;
+  "failure_class"?: "data" | "configuration" | "code";
+  "owner_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
+  "remediation_path"?: string | null;
+};
+
+export type ReadinessRecordIssue = {
+  "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
+  "failure_class"?: "data" | "configuration" | "code";
+  "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code";
+  "service_id"?: string | null;
+  "assignment_type_id"?: string | null;
+  "people": number;
+  "sample_person_ids"?: Array<string>;
+  "owner_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
+  "remediation_path"?: string | null;
 };
 
 export type ReadinessShortfall = {
   "code": "RECURRING_SESSIONS_ENDED" | "SUPERVISED_MINIMUM_SHORTFALL" | "PERSON_MINIMUM_SHORTFALL";
+  "failure_class"?: "data" | "configuration" | "code";
   "rule_ids": Array<string>;
   "person_ids": Array<string>;
   "assignment_type_ids": Array<string>;
@@ -5110,9 +5148,13 @@ export type RequirementEvidence = {
   "checked": boolean;
   "complete"?: false;
   "basis"?: "known_records_not_solver_proof";
-  "records_coverage"?: "assigned_people_only" | "paged_duty_candidates";
+  "records_coverage"?: "assigned_people_only" | "paged_duty_candidates" | "department_candidate_pool";
+  "candidate_pool_scanned"?: boolean;
   "groups": Array<ReadinessGroup>;
+  "candidate_pool_issues"?: Array<ReadinessRecordIssue>;
   "shortfalls"?: Array<ReadinessShortfall>;
+  "failure_class"?: "data" | "configuration" | "code" | null;
+  "failure_classes"?: Partial<Record<"data" | "configuration" | "code", number>>;
   "check_action"?: "workspace.validate";
   "observation": FindingObservationSummary;
   "candidates": Array<PlanningCandidate>;
@@ -5813,6 +5855,7 @@ export type ScheduleExportInput = {
   "range"?: ScheduleExportRange | null;
   "shift_ids"?: Array<string>;
   "person_id"?: string | null;
+  "include_findings"?: boolean;
 };
 
 export type ScheduleExportPublished = {
@@ -6790,7 +6833,7 @@ export type SolverConflictTiming = {
 };
 
 export type SolverExclusionCount = {
-  "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
+  "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
   "service_id"?: string | null;
   "rule_id"?: string | null;
   "people": number;
@@ -6884,6 +6927,7 @@ export type Supervision = {
   "capability_id": string;
   "trainees_per_supervisor": number | null;
   "require_pairing"?: boolean;
+  "programme_required"?: boolean;
 };
 
 export type SupervisionContinuity = {
@@ -7239,6 +7283,8 @@ export type TimelineConflict = {
   "start"?: string | null;
   "end"?: string | null;
   "rule_id"?: string | null;
+  "rule_version"?: number | null;
+  "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null;
   "detail"?: Record<string, unknown>;
   "outside_rota"?: boolean;
   "window"?: Partial<Record<"start" | "end", string>> | null;
@@ -7410,6 +7456,8 @@ export type TypeDefinition = {
   "default_timing"?: DutyTiming | null;
   "allowed_category_ids"?: Array<string>;
   "allowed_location_type_ids"?: Array<string>;
+  "programme_required"?: boolean;
+  "required_programme_ids"?: Array<string>;
   "allow_shared_services"?: boolean;
   "shared_duty_reason"?: string;
   "requirements"?: Array<RequirementSegment>;
@@ -7546,6 +7594,8 @@ export type WhyFinding = {
   "kind": string;
   "severity": "error" | "warning";
   "rule_id": string | null;
+  "rule_version"?: number | null;
+  "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null;
   "message": string;
   "detail"?: Record<string, unknown> | null;
   "start"?: string | null;
@@ -7859,7 +7909,7 @@ export const RULE_KINDS = [["handover_overlap", "Handover overlap", "Require two
 export const RULE_HELP = {"handover_overlap": "One person from each duty must be present together at the same place for the minimum uninterrupted time. Both must match Who.", "team_lead_requirement": "Sets the minimum and maximum named leaders. Count them per duty or across matching concurrent duties. Whole-duty leaders cover every required interval; continuous cover may pass between qualified leaders.", "min_rest": "After a duty ends, the person is off for at least this many hours before their next duty starts.", "rest_after_duty_run": "Rest starts when the final duty of the run ends. The person must have this many hours off before starting any duty.", "max_hours": "Adds up each person\u2019s duty hours in a day, a week or a rolling window, and flags anything over the limit.", "max_duties": "Counts each person\u2019s duties in a day, a week or a rolling window, and flags anything over the limit.", "max_consecutive_days": "Counts the days a person works in a row. A day without a duty starts the count again.", "max_consecutive_duty_days": "Counts each local start date with a selected duty type once. A day without any selected duty types breaks the run.", "max_consecutive_weekends": "Counts the weekends a person works in a row. A weekend off starts the count again.", "forbidden_transition": "Stops one kind of duty being followed by another on the next day, even when the rest hours are met.", "travel_buffer": "Leaves enough minutes between duties at two places for the person to get from one to the other.", "minimum_cover": "Each matching session needs at least this many matching people who are eligible and available.", "maximum_participants": "No more than this many matching people on a session, or in a clinic, at the same time.", "staffing_combinations": "On a staffing line, list how many people from each group should work together. The first matching combination is used for advisory scoring.", "supervision_limit": "Limits which trainee ranks each supervisor in scope takes, or how many trainees at once.", "spread_evenly": "Distributes selected members evenly across the supported holders in each session.", "supervision_continuity": "Requires or targets recurring named supervision pairings with the same eligible supervisor in every configured window across a continuing rotation.", "absence_closure": "Controls whether matching recurring sessions may close, auto-close in draft reconciliation or pre-generation, and count toward workload targets when all usual assignees are unavailable.", "block_quota": "Counts duties, hours, session units or credits over a block, or each week or month, against a minimum, maximum or target. People with their own amount get a line in the per-person table.", "allocation_preference": "Steers auto-schedule towards preferred people or a fairer spread. It is advice: safety checks always win.", "allocation_overtime": "Lets auto-schedule suggest overtime once regular staff cannot cover. Every limit still applies.", "restriction": "Keeps matching people off duty on the chosen days and times, such as protected teaching time.", "run_length": "A preference for how many days in a row people work: not single isolated days, not long stretches. Auto-schedule follows it when it can; it never blocks a rota.", "days_off_run": "A preference for days off in blocks (for example two together) rather than single days between duties.", "weekend_shape": "A preference for whole weekends on or off, or for the same duty on each weekend day worked.", "shift_succession": "A preference about which duty follows which: forward rotation, a gap after some duties, or rest after a run of evenings or nights.", "together_apart": "A preference that named people work on the same days, or on different days. Only planners see it."} as const;
 export const RULE_NUMBER_FIELD = {"block_quota": ["amount", "Amount"], "max_hours": ["hours", "Hours"], "max_duties": ["maximum", "Maximum duties"], "max_consecutive_days": ["maximum", "Days in a row"], "max_consecutive_weekends": ["maximum", "Weekends in a row"], "max_consecutive_duty_days": ["maximum", "Days in a row"], "rest_after_duty_run": ["hours", "Rest hours"], "allocation_preference": ["priority", "Priority"], "min_rest": ["hours", "Rest hours"], "minimum_cover": ["minimum", "Minimum people"], "maximum_participants": ["maximum", "Maximum people"], "supervision_limit": ["maximum", "Trainees"], "spread_evenly": ["maximum_gap", "Maximum gap"], "supervision_continuity": ["minimum_pairings", "Minimum pairings"], "travel_buffer": ["minutes", "Minutes"], "team_lead_requirement": ["minimum", "Minimum leaders"]} as const;
 export const RULE_TOPICS = [{"name": "Staffing & cover", "kinds": ["team_lead_requirement", "handover_overlap", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity", "absence_closure", "staffing_combinations"], "icon": "people", "hint": "How many people each session needs, and how selected members are distributed.", "hue": "teal"}, {"name": "Limits & rest", "kinds": ["min_rest", "rest_after_duty_run", "max_hours", "max_duties", "max_consecutive_days", "max_consecutive_duty_days", "max_consecutive_weekends", "forbidden_transition", "travel_buffer"], "icon": "clock", "hint": "Ceilings that keep workload safe.", "hue": "indigo"}, {"name": "Targets & commitments", "kinds": ["block_quota", "balance_goal"], "icon": "chart", "hint": "What people should reach over a period.", "hue": "amber"}, {"name": "Restrictions & protected time", "kinds": ["restriction"], "icon": "lock", "hint": "Times people are kept off duty.", "hue": "sky"}, {"name": "Preferences & fairness", "kinds": ["allocation_preference", "allocation_overtime", "run_length", "days_off_run", "weekend_shape", "shift_succession", "together_apart"], "icon": "layers", "hint": "Advice for auto-schedule; never blocks a rota.", "hue": "violet"}] as const;
-export const FINDING_MESSAGES = {"QUOTA_STRUCTURAL_SHORTFALL": "Workload minimum exceeds available work", "COVERAGE_GAP": "Fewer people than the minimum \u2014 this session still needs someone", "COVERAGE_TARGET": "Fewer people than the preferred number (advisory)", "TIME_OVERLAP": "This person is already working at this time", "EXTERNAL_ROTATION": "This person is away on another rotation", "NOT_ELIGIBLE": "This person is not eligible for this clinic on this date \u2014 check their rank, membership and clinic eligibility under People", "MEMBERSHIP_MISSING": "This person has no current rank in the department \u2014 add one under People", "ELIGIBILITY_MISSING": "This person is not eligible for this clinic \u2014 add clinic eligibility under People", "PERSON_INACTIVE": "This person is marked inactive", "RANK_NOT_ALLOWED": "This person's rank is not allowed for this duty", "TYPE_INACTIVE": "This duty type is not active on this date \u2014 check its dates in Configuration \u203a Duty types", "TYPE_VERSION_CHANGED": "The duty type was edited after this session was added \u2014 refresh the session to use the new settings", "SERVICE_INACTIVE": "This clinic is not active on this date \u2014 check its dates in Configuration \u203a Services", "SERVICE_REQUIRED": "Choose a clinic for this staffed duty", "LOCATION_INACTIVE": "This place, or the building it belongs to, is not active on this date", "LOCATION_TYPE_INACTIVE": "This kind of place is not active on this date \u2014 check Configuration \u203a Location types", "LOCATION_TYPE": "This duty cannot run in this kind of place", "LOCATION_CLOSED": "This place is closed at this time", "CALENDAR_CLOSED": "The session is outside the opening hours", "CALENDAR_UNKNOWN": "The opening hours for this place are missing", "CALENDAR_TIME_UNRESOLVED": "The opening hours are ambiguous at this time (e.g. a clock change) \u2014 review the calendar", "CAPABILITY_GAP": "Nobody here has a required skill for the whole session", "DISTINCT_PERSON_GAP": "More different qualified people are needed", "OPEN_EXTRA_COVER": "Extra cover still open \u2014 nobody allowed overtime has taken it yet", "EXTRA_COVER_NOT_OVERTIME": "This extra-cover duty is overtime only \u2014 mark this person as overtime or pick someone allowed overtime", "DURATION_LIMIT": "The session is longer than this duty type allows", "MAXIMUM_PARTICIPANTS": "More people are scheduled than allowed", "SURPLUS_COVER": "More people are scheduled than the configured cover places need", "SUPERVISION_GAP": "Not enough supervisors for the trainees on this session", "SUPERVISION_LEVEL": "Selected members are not spread evenly across the session supervisors", "SUPERVISION_CONTINUITY": "Trainee did not meet recurring supervision continuity across the continuing rotation", "LEAD_NOT_QUALIFIED": "This person cannot lead this duty \u2014 they do not meet who may lead it, or the duty type has no team lead (Configuration \u203a Duty types \u203a Team lead)", "SUPERVISION_UNCONFIGURED": "Trainees are scheduled but no supervision rule is set up", "SHARED_DUTY_UNAPPROVED": "This duty type cannot be shared between clinics", "RESOURCE_CAPACITY": "Too many sessions at this place at the same time", "POOLED_RESOURCE_CAPACITY": "Not enough of a shared resource (e.g. rooms) at this time", "RESOURCE_INACTIVE": "A required resource is not available on this date", "RESOURCE_UNKNOWN": "A required resource is missing", "RESOURCE_LOCATION": "A required resource belongs to a different place", "PARTICIPATION_INVALID": "Someone's planned presence times are invalid", "REQUIREMENT_OUTSIDE_SHIFT": "A requirement is set outside the session times", "RESOURCE_INTERVAL_OUTSIDE_SHIFT": "A resource is booked outside the session times", "EXTERNAL_LOCATION_UNKNOWN": "An outside duty has no known place, so travel time cannot be checked", "INSUFFICIENT_WHOLE_DUTY_CANDIDATES": "Not enough people can work the whole of this duty", "INSUFFICIENT_CAPABILITY_CANDIDATES": "Not enough people with the required skill can work this duty"} as const;
+export const FINDING_MESSAGES = {"QUOTA_STRUCTURAL_SHORTFALL": "Workload minimum exceeds available work", "COVERAGE_GAP": "Fewer people than the minimum \u2014 this session still needs someone", "COVERAGE_TARGET": "Fewer people than the preferred number (advisory)", "TIME_OVERLAP": "This person is already working at this time", "EXTERNAL_ROTATION": "This person is away on another rotation", "NOT_ELIGIBLE": "This person is not eligible for this clinic on this date \u2014 check their rank, membership and clinic eligibility under People", "MEMBERSHIP_MISSING": "This person has no current rank in the department \u2014 add one under People", "ELIGIBILITY_MISSING": "This person is not eligible for this clinic \u2014 add clinic eligibility under People", "PROGRAMME_MISSING": "This person has no active required programme membership on this date \u2014 update programme membership under People", "PERSON_INACTIVE": "This person is marked inactive", "RANK_NOT_ALLOWED": "This person's rank is not allowed for this duty", "TYPE_INACTIVE": "This duty type is not active on this date \u2014 check its dates in Configuration \u203a Duty types", "TYPE_VERSION_CHANGED": "The duty type was edited after this session was added \u2014 refresh the session to use the new settings", "SERVICE_INACTIVE": "This clinic is not active on this date \u2014 check its dates in Configuration \u203a Services", "SERVICE_REQUIRED": "Choose a clinic for this staffed duty", "LOCATION_INACTIVE": "This place, or the building it belongs to, is not active on this date", "LOCATION_TYPE_INACTIVE": "This kind of place is not active on this date \u2014 check Configuration \u203a Location types", "LOCATION_TYPE": "This duty cannot run in this kind of place", "LOCATION_CLOSED": "This place is closed at this time", "CALENDAR_CLOSED": "The session is outside the opening hours", "CALENDAR_UNKNOWN": "The opening hours for this place are missing", "CALENDAR_TIME_UNRESOLVED": "The opening hours are ambiguous at this time (e.g. a clock change) \u2014 review the calendar", "CAPABILITY_GAP": "Nobody here has a required skill for the whole session", "DISTINCT_PERSON_GAP": "More different qualified people are needed", "OPEN_EXTRA_COVER": "Extra cover still open \u2014 nobody allowed overtime has taken it yet", "EXTRA_COVER_NOT_OVERTIME": "This extra-cover duty is overtime only \u2014 mark this person as overtime or pick someone allowed overtime", "DURATION_LIMIT": "The session is longer than this duty type allows", "MAXIMUM_PARTICIPANTS": "More people are scheduled than allowed", "SURPLUS_COVER": "More people are scheduled than the configured cover places need", "SUPERVISION_GAP": "Not enough supervisors for the trainees on this session", "SUPERVISION_LEVEL": "Selected members are not spread evenly across the session supervisors", "SUPERVISION_CONTINUITY": "Trainee did not meet recurring supervision continuity across the continuing rotation", "LEAD_NOT_QUALIFIED": "This person cannot lead this duty \u2014 they do not meet who may lead it, or the duty type has no team lead (Configuration \u203a Duty types \u203a Team lead)", "SUPERVISION_UNCONFIGURED": "Trainees are scheduled but no supervision rule is set up", "SHARED_DUTY_UNAPPROVED": "This duty type cannot be shared between clinics", "RESOURCE_CAPACITY": "Too many sessions at this place at the same time", "POOLED_RESOURCE_CAPACITY": "Not enough of a shared resource (e.g. rooms) at this time", "RESOURCE_INACTIVE": "A required resource is not available on this date", "RESOURCE_UNKNOWN": "A required resource is missing", "RESOURCE_LOCATION": "A required resource belongs to a different place", "PARTICIPATION_INVALID": "Someone's planned presence times are invalid", "REQUIREMENT_OUTSIDE_SHIFT": "A requirement is set outside the session times", "RESOURCE_INTERVAL_OUTSIDE_SHIFT": "A resource is booked outside the session times", "EXTERNAL_LOCATION_UNKNOWN": "An outside duty has no known place, so travel time cannot be checked", "INSUFFICIENT_WHOLE_DUTY_CANDIDATES": "Not enough people can work the whole of this duty", "INSUFFICIENT_CAPABILITY_CANDIDATES": "Not enough people with the required skill can work this duty"} as const;
 export const TEAM_PROBLEM_WORDS = {"needs": "Needs supervisor", "elsewhere": "Not on this session", "unpaired": "Unpaired", "over": "{n} \u00b7 limit {limit}"} as const;
 export const ISSUE_LIST_LIMIT = 5 as const;
 export const GENERATION_SCOPE_CAPABILITY = {"fields": ["capability_ids", "category_ids", "cohort_ids", "eligible_service_ids", "person_ids", "programme_ids", "roles", "rotation_type_ids", "tags"], "protections": ["keep_existing", "rebalance_selected"], "default_protection": "keep_existing"} as const;

@@ -2,6 +2,7 @@
 from sqlalchemy import event, select, func, column, JSON, true, inspect, case, literal
 from sqlalchemy.orm import Session
 from . import models as m
+from .errors import require
 
 KINDS = {m.Organisation: 'organisation', m.Department: 'department',
          m.Person: 'people', m.Membership: 'memberships', m.Eligibility: 'eligibilities',
@@ -92,17 +93,143 @@ def watermark(db, department_id):
     return db.scalar(select(func.max(m.AuditEvent.seq)).where(m.AuditEvent.department_id == department_id)) or 0
 
 
+def comparison_sources(manifest):
+    """Source rows are retained JSON, including the keys used for attribution lookups."""
+    sources = manifest.get('sources') if isinstance(manifest, dict) else None
+    require(isinstance(sources, dict) and sources and all(
+        isinstance(row, dict) and all(isinstance(row.get(field), str) and row[field]
+                                      for field in ('kind', 'id', 'hash'))
+        and key == row['kind'] + ':' + row['id']
+        and all(isinstance(row[field], str) for field in ('source_kind', 'source_id') if field in row)
+        and (row.get('person_id') is None or isinstance(row['person_id'], str))
+        and isinstance(row.get('facts'), dict) for key, row in sources.items()),
+        'INPUT_COMPARISON_UNAVAILABLE', 'The saved scheduling inputs cannot be compared', 409)
+    return sources
+
+
+def require_comparable(condition):
+    require(condition, 'INPUT_COMPARISON_UNAVAILABLE', 'The saved scheduling inputs cannot be compared', 409)
+
+
+def comparison_person(ident):
+    require_comparable(isinstance(ident, str) and bool(ident.strip()) and '\x00' not in ident)
+    return ident
+
+
+def comparison_people(source):
+    """Collect person references in the retained manifest projection before pagination."""
+    from packages.domain.input_manifest import FIELDS
+
+    facts, kind = source['facts'], source['kind']
+    if kind == 'people':
+        ident = comparison_person(source['id'])
+        require_comparable(facts.get('id') == ident and source.get('source_id', ident) == ident)
+        require_comparable(all(row.get('person_id', ident) == ident for row in (source, facts)))
+        yield ident
+    if 'person_id' in FIELDS.get(kind, ()):
+        require_comparable(source.get('person_id') == facts.get('person_id'))
+    if source.get('person_id') is not None:
+        yield comparison_person(source['person_id'])
+    if kind == 'shifts':
+        participants = facts.get('participants')
+        require_comparable(isinstance(participants, list))
+        for seat in participants:
+            require_comparable(isinstance(seat, dict))
+            yield comparison_person(seat.get('person_id'))
+    if kind == 'tags':
+        members = facts.get('members', {})
+        require_comparable(isinstance(members, dict) and isinstance(members.get('people', []), list))
+        yield from map(comparison_person, members.get('people', []))
+    if kind == 'fairness_history':
+        # Goal measurements are indexed by subject, then by partner for pair exposure.
+        for goal in facts.values():
+            if goal is None:
+                continue
+            require_comparable(isinstance(goal, dict))
+            individuals, pairs = goal.get('people', {}), goal.get('pairs', {})
+            require_comparable(isinstance(individuals, dict) and isinstance(pairs, dict))
+            yield from map(comparison_person, individuals)
+            for subject, partners in pairs.items():
+                yield comparison_person(subject)
+                require_comparable(isinstance(partners, dict))
+                yield from map(comparison_person, partners)
+    if kind == 'applied_planning_population':
+        require_comparable(isinstance(facts.get('value'), list))
+        yield from map(comparison_person, facts['value'])
+    yield from nested_people(facts)
+
+
+def nested_people(facts):
+    # These keys also occur in projected duty participants, template lines,
+    # recurrence defaults and person selectors inside the source facts.
+    pending = [facts]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+        elif isinstance(node, dict):
+            for field in ('_balance_people', 'person_amounts'):
+                if field in node:
+                    require_comparable(isinstance(node[field], dict))
+                    yield from map(comparison_person, node[field])
+            for field in ('person_id', 'mentor_id', 'supervisor_person_id', 'partner_id', 'other_person_id'):
+                if node.get(field) is not None:
+                    yield comparison_person(node[field])
+            for field in ('person_ids', 'population_people', 'default_person_ids', 'excluded_person_ids', 'included_person_ids',
+                          'when_person_ids', 'supervisor_ids', 'usual_assignee_ids'):
+                if node.get(field) is not None:
+                    require_comparable(isinstance(node[field], list))
+                    yield from map(comparison_person, node[field])
+            if node.get('field') in ('person_ids', 'usual_assignee_ids') and 'values' in node:
+                require_comparable(isinstance(node['values'], list))
+                yield from map(comparison_person, node['values'])
+            pending.extend(node.values())
+
+
+def reconciliation_people(receipt):
+    # Include placement conflicts, weekly links and validation details as well
+    # as both sides of every changed fact, even outside the requested page.
+    yield from nested_people(receipt)
+    for fact in receipt.get('changed_facts', []):
+        if fact.get('person_name') is not None:
+            require_comparable(fact.get('person_id') is not None)
+        if fact['kind'] == 'people':
+            yield comparison_person(fact['id'])
+        if fact['kind'] in ('people', 'tags', 'fairness_history', 'applied_planning_population'):
+            for key in ('facts', 'before', 'after'):
+                if fact.get(key) is not None:
+                    yield from comparison_people({**fact, 'facts': fact[key]})
+
+
+def department_names(db, department_id, people):
+    from .auth import department_person
+    if not people:
+        return {}
+    return dict(db.execute(select(m.Person.id, m.Person.display_name).select_from(m.Person)
+        .join(m.Department, m.Department.id == department_id)
+        .where(m.Person.id.in_(people), department_person(m.Department.organisation_id, department_id))).all())
+
+
 def changed_facts(db, frozen, current, department_id, since):
-    if not frozen.get('input_manifest'):
+    if frozen.get('input_manifest') is None:
         return []  # Legacy evidence cannot establish which facts changed or who changed them.
-    before, after = (x.get('input_manifest', {}).get('sources', {}) for x in (frozen, current))
-    rows = []
+    require(type(since) is int and 0 <= since < 2**63,
+            'INPUT_COMPARISON_UNAVAILABLE', 'The saved scheduling history cannot be verified', 409)
+    before, after = (comparison_sources(x.get('input_manifest')) for x in (frozen, current))
+    rows, people = [], set()
     for key in sorted(before.keys() | after.keys()):
         old, new = before.get(key), after.get(key)
         if old and new and old['hash'] == new['hash']:
             continue
+        # Both sides can supply retained facts, even when the label comes
+        # from the current row. Validate before returning any of the batch.
+        for source in (old, new):
+            if source is None:
+                continue
+            people.update(comparison_people(source))
         ref = new or old
-        rows.append({**{k: v for k, v in ref.items() if k not in {'hash', 'created_by'}},
+        rows.append({**{k: ref[k] for k in ('kind', 'id', 'source_id', 'source_kind', 'person_id', 'facts',
+                    'first_day', 'last_day', 'starts_on', 'ends_on', 'start', 'end', 'wish_kind') if k in ref},
             'change': 'added' if old is None else 'removed' if new is None else 'changed',
             'before': (old or {}).get('facts'), 'after': (new or {}).get('facts'),
             'actor': None, 'attribution_complete': False})
@@ -127,8 +254,9 @@ def changed_facts(db, frozen, current, department_id, since):
             actors[kind, ident] = actor
     ids = set(actors.values())
     names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(ids))).all()) if ids else {}
-    people = {r['person_id'] for r in rows if r.get('person_id')}
-    person_names = dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(people))).all()) if people else {}
+    person_names = department_names(db, department_id, people)
+    require(person_names.keys() == people, 'INPUT_COMPARISON_UNAVAILABLE',
+            'The saved scheduling inputs cannot be compared', 409)
     for row in rows:
         actor = actors.get((row.get('source_kind', row['kind']), row.get('source_id', row['id'])))
         row['actor'] = {'id': actor, 'display_name': names.get(actor)} if actor else None

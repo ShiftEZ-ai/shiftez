@@ -2,10 +2,11 @@
 import json
 from copy import deepcopy
 from datetime import date, timedelta
+from itertools import chain, islice
 from math import ceil
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import Text, and_, case, cast, func, or_, select, true, tuple_
 from sqlalchemy.orm import defer, undefer
 
 from apps.api import models as m
@@ -228,12 +229,18 @@ CHECK_RECEIPT = (defer(m.Job.input_snapshot), defer(m.Job.result), undefer(m.Job
 
 def check_result(job):
     """A check job's result without its candidate evidence (models.Job.result_summary); None until it finishes."""
-    return (job.result_summary or {}).get('result')
+    summary = job.result_summary
+    value = summary.get('result') if isinstance(summary, dict) else None
+    return value if isinstance(value, dict) else None
 
 
 def receipt_current(job, receipt, currency, source_hashes, checked_hashes, *, safety_selectors=None):
     """Review and activation accept only the same current, unmodified rule bindings."""
-    bindings = receipt.get('bindings', [])
+    bindings = receipt.get('bindings') if isinstance(receipt, dict) else None
+    if not isinstance(bindings, list) or not all(
+            isinstance(b, dict) and isinstance(b.get('policy_id'), str)
+            and b.get('temporary_change', False) is False for b in bindings):
+        return False
     return (input_current(job.input_fingerprint, currency) is True
         and receipt.get('compiler_version') == COMPILER_VERSION
         and len(bindings) == len(source_hashes)
@@ -242,6 +249,60 @@ def receipt_current(job, receipt, currency, source_hashes, checked_hashes, *, sa
             and b.get('checked_hash') == checked_hashes[b['policy_id']]
             and b.get('safety_selector_currency') == (safety_selectors or {}).get(b['policy_id'])
             and not b.get('temporary_change') for b in bindings))
+
+
+def inconsistent_check(result):
+    """A damaged proof is a contradiction, never an ordinary unresolved comparison."""
+    checks = result.get('checks')
+    if not isinstance(checks, dict) or set(checks) != {'baseline', 'proposed'}:
+        return True
+    if any(not isinstance(phase, dict) or not isinstance(phase.get('status'), str)
+           or phase.get('solver_status') is not None and not isinstance(phase['solver_status'], str)
+           for phase in checks.values()):
+        return True
+    effect = result.get('effect', {'status': 'unresolved'})
+    if not isinstance(effect, dict) or not isinstance(effect.get('status'), str):
+        return True
+    from packages.domain.feasibility import check_outcome
+    baseline, proposed = checks['baseline'], checks['proposed']
+    allowed = {'candidate_feasible': ('FEASIBLE', 'OPTIMAL'), 'requirements_conflict': ('INFEASIBLE',),
+               'unknown_time_limit': ('UNKNOWN',)}
+    for phase in (baseline, proposed):
+        if phase['status'] in allowed and phase.get('solver_status') not in allowed[phase['status']]:
+            # Incomplete old comparisons need not contain a solver receipt. Never allow a contrary literal.
+            if (phase.get('solver_status') is not None or result.get('comparison_complete') is not False
+                    or result.get('full_feasibility_established') is not False):
+                return True
+    # The writer can still compare saved assignments for a fact-only check.
+    # A rule comparison requires two conclusive search phases.
+    bindings = result.get('bindings')
+    facts_only = isinstance(bindings, list) and bindings and all(
+        isinstance(row, dict) and 'fact_id' in row for row in bindings)
+    if not facts_only and result.get('comparison_complete') is True:
+        if result.get('saved_assignments_compared') is not True:
+            return True
+        for phase in checks.values():
+            count = phase.get('candidate_evidence_count')
+            if (phase['status'] not in ('candidate_feasible', 'requirements_conflict')
+                    or not isinstance(phase.get('diagnostics'), list)
+                    or phase['status'] == 'requirements_conflict' and not phase['diagnostics']
+                    or type(count) is not int or count < 0):
+                return True
+        if baseline['candidate_evidence_count'] != proposed['candidate_evidence_count']:
+            return True
+    conflict = baseline['status'] == 'requirements_conflict'
+    feasible = proposed['status'] == 'candidate_feasible'
+    introduced = baseline['status'] == 'candidate_feasible' and proposed['status'] == 'requirements_conflict'
+    if (result.get('status') != check_outcome(proposed['status'])
+            or result.get('pre_existing_conflict') is not conflict
+            or result.get('full_feasibility_established') is not feasible
+            or result.get('conflict_resolved') is not (conflict and feasible)
+            or result.get('newly_introduced_contradiction') is not introduced):
+        return True
+    if 'repair_evidence' in result:
+        return repair_evidence(result) is None
+    return conflict and (feasible or proposed['status'] == 'unknown_time_limit') and (
+        result.get('comparison_complete') is not False or result.get('no_new_problems') is not False)
 
 
 def checked_comparison(result):
@@ -268,21 +329,39 @@ def no_new_problems(result):
             and result.get('new_or_worse_findings') == [])
 
 
+def valid_repair_validation(validation):
+    if not isinstance(validation, dict) or not isinstance(validation.get('findings'), list):
+        return False
+    quota = validation.get('quota_report')
+    if 'quota_report' in validation and (not isinstance(quota, dict) or quota.get('complete') is not True):
+        return False
+    try:
+        return all(isinstance(row, dict) and row.get('severity') == 'warning'
+                   for row in finding_observations({'findings': validation['findings']}))
+    except (AttributeError, TypeError, RecursionError):
+        return False
+
+
 def repair_evidence(result):
     from packages.domain.feasibility import INFEASIBLE_BASELINE_REPAIR
 
     evidence = result.get('repair_evidence') or {}
-    if not evidence:
+    checks = result.get('checks')
+    if not isinstance(evidence, dict) or not evidence or not isinstance(checks, dict):
         return None
-    checks = result.get('checks', {})
-    baseline, proposed = (checks.get(phase, {}) for phase in ('baseline', 'proposed'))
+    baseline, proposed = (checks.get(phase) for phase in ('baseline', 'proposed'))
+    if not all(isinstance(part, dict) for part in (baseline, proposed, result.get('effect'))):
+        return None
     proposed_status = proposed.get('solver_status')
     validation = proposed.get('validation') or {}
-    if (baseline.get('status') == 'requirements_conflict' and baseline.get('solver_status') == 'INFEASIBLE'
-            and proposed.get('status') == 'candidate_feasible' and proposed_status in {'FEASIBLE', 'OPTIMAL'}
+    if (valid_repair_validation(validation) and result.get('status') == 'feasible'
+            and result.get('pre_existing_conflict') is True and result.get('conflict_resolved') is True
+            and baseline.get('status') == 'requirements_conflict' and baseline.get('solver_status') == 'INFEASIBLE'
+            and proposed.get('status') == 'candidate_feasible' and proposed_status in ('FEASIBLE', 'OPTIMAL')
             and result.get('full_feasibility_established') is True and no_new_problems(result)
             and (result.get('effect') or {}).get('status') == 'ready'
-            and validation.get('valid') is True and validation.get('error_count') == 0
+            and validation.get('valid') is True and type(validation.get('error_count')) is int
+            and validation['error_count'] == 0
             and not proposed.get('conflict') and not proposed.get('diagnostics') and not proposed.get('fixed_breaches')
             and result.get('newly_introduced_contradiction') is False and result.get('protected_assignment_conflicts') == []
             and evidence == {'kind': INFEASIBLE_BASELINE_REPAIR, 'safety': 'preserved',
@@ -291,21 +370,191 @@ def repair_evidence(result):
     return None
 
 
-def repair_receipts_disagree(db, job, result):
-    """A second result for the identical inputs cannot disprove either side of this repair."""
-    J = m.Job
-    other = J.result_summary['result']
-    checks = other['checks']
-    snapshot = (job.read_metadata or {}).get('input_snapshot') or {}
-    bindings = {row['policy_id']: row for row in result['bindings']}
-    rows = db.execute(select(other['bindings'], J.read_metadata['input_snapshot']['currency_hint']).where(
-        J.id != job.id, J.workspace_id == job.workspace_id, J.department_id == job.department_id,
-        J.kind == 'feasibility', J.status == 'succeeded', J.input_fingerprint == job.input_fingerprint,
-        other['compiler_version'].as_string() == COMPILER_VERSION,
-        or_(checks['baseline']['solver_status'].as_string().in_(('FEASIBLE', 'OPTIMAL')),
-            checks['proposed']['solver_status'].as_string() == 'INFEASIBLE')))
-    return any(hint == snapshot.get('currency_hint') and {row['policy_id']: row for row in (bound or [])} == bindings
-               for bound, hint in rows)
+def confirmed_receipt_revisions(hint, projection, expected):
+    """Only compare revisions in the same verified baseline, policy, event and context scope."""
+    from apps.api.snapshots import currency_match
+
+    if not isinstance(hint, dict) or not currency_match(hint, projection):
+        return None
+    baseline = hint.get('baseline')
+    if not (isinstance(baseline, list) and len(baseline) == 2
+            and (baseline == [None, None] or all(isinstance(value, str) and value for value in baseline))):
+        return None
+    fields = ('input_revision', 'availability_revision', 'content_revision')
+    if not all(type(source.get(key)) is int and 0 <= source[key] <= expected[key]
+               for source in (hint, projection) for key in fields):
+        return None
+    revisions = {key: hint[key] for key in fields}
+    # The workspace writer determines the applicable fields, including the draft policy basis.
+    # A missing field or an unrecognised extension cannot establish a different set of inputs.
+    return revisions if currency_match(hint, {**expected, **revisions}) else None
+
+
+def repair_bindings(rows, *, allow_empty=False):
+    """Canonicalise only complete identities written by the feasibility request."""
+    required = {'policy_id', 'revision', 'source_hash', 'checked_hash', 'temporary_change'}
+    allowed = required | {'fact_id', 'safety_selector_currency'}
+    if not isinstance(rows, list) or not rows and not allow_empty:
+        return None
+    by_id = {}
+    for row in rows:
+        if not isinstance(row, dict) or not required <= row.keys() <= allowed:
+            return None
+        ident = row['policy_id']
+        if (not isinstance(ident, str) or not ident.strip() or ident in by_id
+                or row.get('fact_id', ident) != ident or type(row['revision']) is not int or row['revision'] < 1
+                or type(row['temporary_change']) is not bool or 'fact_id' in row and row['temporary_change']):
+            return None
+        for key in ('source_hash', 'checked_hash', 'safety_selector_currency'):
+            if key in row and not (isinstance(row[key], str) and len(row[key]) == 64
+                                   and all(c in '0123456789abcdef' for c in row[key])):
+                return None
+        by_id[ident] = row
+    return by_id
+
+
+def comparison_columns(db, source, joins, *, path=()):
+    """Read only the claims used to decide a repair, excluding both phases' candidate pools."""
+    from .job_reads import json_fields
+    claims = json_fields(db, source, (
+        'compiler_version', 'input_fingerprint', 'bindings', 'status', 'repair_evidence', 'checks',
+        'pre_existing_conflict', 'conflict_resolved', 'full_feasibility_established', 'comparison_complete',
+        'newly_introduced_contradiction', 'no_new_problems', 'new_or_worse_findings', 'protected_assignment_conflicts',
+        'saved_assignments_compared', 'effect'), joins, path=path)
+    phases = json_fields(db, claims.pop('checks'), ('baseline', 'proposed'), joins)
+    for phase, value in phases.items():
+        keys = ['status', 'solver_status']
+        if phase == 'proposed':
+            keys.extend(('validation', 'diagnostics', 'conflict', 'fixed_breaches'))
+        fields = json_fields(db, value, keys, joins)
+        if phase == 'proposed':
+            validation = json_fields(db, fields.pop('validation'), ('valid', 'error_count', 'quota_report', 'findings'), joins)
+            claims.update(validation)
+            # Diagnostic rows in a summary omit candidates. Only absence can support a repair.
+            for key in ('diagnostics', 'conflict', 'fixed_breaches'):
+                claims[key] = func.coalesce(cast(fields.pop(key), Text), 'null').not_in(('null', '[]', '{}'))
+        claims.update({phase + '_' + key: field for key, field in fields.items()})
+    return claims
+
+
+def disputed_receipts(db, jobs, hints):
+    """Compare both directions of a conflict in one batch, including the chosen attempts."""
+    from .job_reads import json_fields
+    selected = {}
+    for job in jobs:
+        result = check_result(job)
+        if job.status == 'succeeded' and result and job.workspace_id in hints:
+            selected.setdefault((job.department_id, job.workspace_id, job.input_fingerprint), []).append(job)
+    if not selected:
+        return set()
+    # These are scalar, table-valued JSON projections. ORM result adaptation can
+    # confuse the same field name from separate PostgreSQL lateral records.
+    J, staged = m.Job.__table__.c, m.JobFeasibilityResult.__table__.c
+    ids = {job.id for group in selected.values() for job in group}
+    scope = (J.department_id, J.workspace_id, J.input_fingerprint)
+    joins = []
+    source = case((staged.job_id.is_not(None), staged.payload), else_=J.result)
+    raw = comparison_columns(db, source, joins)
+    summary = comparison_columns(db, J.result_summary, joins, path=('result',))
+    frozen = json_fields(db, J.input_snapshot, ('bindings', 'currency_hint', 'compiler_version', 'fingerprint'), joins)
+    indexed = J.read_metadata['input_snapshot']
+    same = and_(*(cast(raw[key], Text).is_not_distinct_from(cast(value, Text)) for key, value in summary.items()))
+    # Collapse duplicate peers in storage. Only selected jobs need individual identities.
+    fields = {'frozen': frozen['bindings'], 'indexed': indexed['bindings'], 'saved': summary['bindings'],
+              'actual': raw['bindings'], 'compiler': raw['compiler_version'], 'frozen_compiler': frozen['compiler_version'],
+              'saved_compiler': summary['compiler_version'], 'fingerprint': raw['input_fingerprint'],
+              'frozen_fingerprint': frozen['fingerprint'],
+              'hint': frozen['currency_hint'], 'projected_hint': indexed['currency_hint'],
+              'baseline': summary['baseline_status'], 'proposed': summary['proposed_status']}
+    proof = func.nullif(cast(summary['repair_evidence'], Text), 'null')
+    proof_keys = ('status', 'pre_existing_conflict', 'conflict_resolved', 'full_feasibility_established',
+                  'newly_introduced_contradiction', 'comparison_complete', 'no_new_problems', 'effect',
+                  'baseline_solver_status', 'proposed_solver_status', 'valid', 'error_count', 'findings',
+                  'quota_report', 'new_or_worse_findings', 'protected_assignment_conflicts')
+    sensitive = or_(*(cast(claim[key], Text) == '"requirements_conflict"' for claim in (raw, summary)
+                      for key in ('baseline_status', 'proposed_status')),
+                    *(claim['repair_evidence'].is_not(None) for claim in (raw, summary)))
+    disqualified = or_(summary['conflict'], summary['diagnostics'], summary['fixed_breaches'])
+    selected_id = case((J.id.in_(ids), J.id)).label('selected_id')
+    rows = select(*scope, selected_id, same.label('matches'), sensitive.label('sensitive'),
+                  proof.label('proof'), disqualified.label('disqualified'),
+                  *(case((proof.is_not(None), cast(summary[key], Text))).label(key) for key in proof_keys),
+                  *(cast(field, Text).label(name) for name, field in fields.items())).select_from(m.Job.__table__).outerjoin(
+                      m.JobFeasibilityResult.__table__, and_(staged.job_id == J.id, staged.attempt == J.attempts))
+    for record in joins:
+        rows = rows.join(record, true())
+    rows = rows.where(tuple_(*scope).in_(list(selected)), J.kind == 'feasibility', J.status == 'succeeded')
+    rows = rows.distinct().order_by(selected_id.desc().nulls_last())
+
+    def decoded(value):
+        return json.loads(value) if value is not None else None
+
+    def revisions(row):
+        return confirmed_receipt_revisions(decoded(row.hint), decoded(row.projected_hint), hints[row.workspace_id])
+
+    # Retain just the selected attempts. Contradictions can occur anywhere in
+    # the remaining stream, including after many distinct historical revisions.
+    stream = db.execute(rows.execution_options(yield_per=32))
+    chosen = list(islice(stream, len(ids)))
+    verified = {row.selected_id: revisions(row) for row in chosen if row.selected_id is not None}
+    blocked = ids - verified.keys()
+    for row in chain(chosen, stream):
+        scope_key = (row.department_id, row.workspace_id, row.input_fingerprint)
+        ident, matches, relevant, proof = row.selected_id, row.matches, row.sensitive, row.proof
+        frozen_rows, index_rows, saved = decoded(row.frozen), decoded(row.indexed), decoded(row.saved)
+        baseline, proposed = decoded(row.baseline), decoded(row.proposed)
+        if proof is not None:
+            claim = {key: decoded(row._mapping[key]) for key in proof_keys}
+            validation = {key: claim.pop(key) for key in ('valid', 'error_count', 'findings', 'quota_report')}
+            if validation['quota_report'] is None:
+                del validation['quota_report']
+            claim['repair_evidence'] = json.loads(proof)
+            claim['checks'] = {
+                'baseline': {'status': baseline, 'solver_status': claim.pop('baseline_solver_status')},
+                'proposed': {'status': proposed, 'solver_status': claim.pop('proposed_solver_status'),
+                             'validation': validation}}
+            matches = matches and not row.disqualified and repair_evidence(claim) is not None
+        # Only a corroborated identity can exclude a peer. An empty or old
+        # projection alone says nothing about the current staged attempt.
+        identity = repair_bindings(decoded(row.actual), allow_empty=True)
+        compiler = decoded(row.compiler)
+        bound = (identity is not None and repair_bindings(frozen_rows, allow_empty=True) == identity
+                 and repair_bindings(saved, allow_empty=True) == identity
+                 and isinstance(compiler, str) and compiler and compiler == decoded(row.frozen_compiler)
+                 and compiler == decoded(row.saved_compiler)
+                 and decoded(row.fingerprint) == decoded(row.frozen_fingerprint) == row.input_fingerprint)
+        indexed_identity = repair_bindings(index_rows, allow_empty=True)
+        peer = revisions(row)
+        for job in selected[scope_key]:
+            if job.id in blocked:
+                continue
+            result = check_result(job)
+            bindings = repair_bindings(result.get('bindings'), allow_empty=True)
+            if ident == job.id:
+                retained = job.read_metadata.get('input_snapshot') if isinstance(job.read_metadata, dict) else None
+                if (not bound or not matches or bindings is None or identity != bindings
+                        or isinstance(retained, dict) and indexed_identity != identity
+                        or result.get('input_fingerprint') != row.input_fingerprint):
+                    blocked.add(job.id)
+                continue
+            if peer is not None and verified[job.id] is not None and peer != verified[job.id]:
+                continue
+            checks = result.get('checks')
+            before = checks.get('baseline') if isinstance(checks, dict) else None
+            after = checks.get('proposed') if isinstance(checks, dict) else None
+            if not isinstance(before, dict) or not isinstance(after, dict):
+                blocked.add(job.id)
+                continue
+            if not (relevant or 'repair_evidence' in result or before.get('status') == 'requirements_conflict'):
+                continue
+            if not bound or indexed_identity != identity:
+                blocked.add(job.id)
+            elif compiler == COMPILER_VERSION and bindings and identity == bindings:
+                contrary = any('requirements_conflict' in (left, right) and 'candidate_feasible' in (left, right)
+                               for left, right in ((before.get('status'), baseline), (after.get('status'), proposed)))
+                if contrary or not matches or proof is not None and 'repair_evidence' not in result:
+                    blocked.add(job.id)
+    return blocked
 
 
 def predecessor_rows(db, actor, policies, *, replaces_ids=()):
@@ -544,20 +793,30 @@ def review(db, actor, policy_id, *, decision=None):
     from apps.api.snapshots import cheap_fingerprints, currency_hint, currency_match, snapshot_hash
     source_hash, checked_hash = snapshot_hash(record(policy)), snapshot_hash({**record(policy), 'status': 'active'})
     frozen = m.Job.read_metadata['input_snapshot']
+    from .generation_resume import generation_boolean
+
+    def matches(source, root):
+        first = source['bindings'][0]
+        return and_(first['policy_id'].as_string() == policy.id,
+                    first['source_hash'].as_string() == source_hash,
+                    first['checked_hash'].as_string() == checked_hash,
+                    generation_boolean(db, *root, 'bindings', 0, 'temporary_change') == 'false',
+                    source['bindings'][1]['policy_id'].as_string().is_(None),
+                    source['compiler_version'].as_string() == COMPILER_VERSION)
+
+    # Either projection can identify the check for scrutiny. Neither alone
+    # can establish a repair, even when the other projection has been damaged.
     candidate = [m.Job.department_id == actor.department_id, m.Job.kind == 'feasibility',
         m.Job.workspace_id.in_([workspace.id for workspace in workspaces]),
-        frozen['bindings'][0]['policy_id'].as_string() == policy.id,
-        frozen['bindings'][0]['source_hash'].as_string() == source_hash,
-        frozen['bindings'][0]['checked_hash'].as_string() == checked_hash,
-        frozen['bindings'][0]['temporary_change'].as_boolean().is_(False),
-        frozen['bindings'][1]['policy_id'].as_string().is_(None),
-        frozen['compiler_version'].as_string() == COMPILER_VERSION]
+        or_(matches(frozen, (m.Job.read_metadata, 'input_snapshot')),
+            matches(m.Job.result_summary['result'], (m.Job.result_summary, 'result')))]
     safety_selectors = {}
     if s.safety_rule(policy.definition):
         from apps.api.workspace_baselines import safety_selector_currency
         selector_currency = safety_selector_currency(db, actor)
         safety_selectors[policy.id] = selector_currency
-        candidate.append(frozen['bindings'][0]['safety_selector_currency'].as_string() == selector_currency)
+        candidate.append(or_(frozen['bindings'][0]['safety_selector_currency'].as_string() == selector_currency,
+            m.Job.result_summary['result']['bindings'][0]['safety_selector_currency'].as_string() == selector_currency))
     # Read the latest matching job and just its baseline manifest, leaving both large job columns deferred.
     jobs, checks = {}, {}
     if workspaces:
@@ -587,26 +846,33 @@ def review(db, actor, policy_id, *, decision=None):
             m.Job.result_summary['result']['newly_introduced_contradiction'].as_boolean().is_(True)))
         contradictions = {wid for wid, fingerprint, hint in rows
                           if input_current(fingerprint, currencies.get(wid)) and current_hint(wid, hint)}
+    disputes = disputed_receipts(db, jobs.values(), hints)
     effects = []
     for workspace in workspaces:
         matching = jobs.get(workspace.id)
         result = check_result(matching) if matching else None
+        broken = bool(matching and matching.status == 'succeeded' and result and inconsistent_check(result))
+        disputed = broken or bool(matching and matching.id in disputes)
         if matching:
-            metadata = (matching.read_metadata or {}).get('input_snapshot') or {}
+            metadata = matching.read_metadata.get('input_snapshot') if isinstance(matching.read_metadata, dict) else None
+            metadata = metadata if isinstance(metadata, dict) else {}
             if (not current_hint(workspace.id, metadata.get('currency_hint'))
                     or not receipt_current(matching, result or metadata, currencies.get(workspace.id),
                                            {policy.id: source_hash}, {policy.id: checked_hash},
                                            safety_selectors=safety_selectors)):
                 matching = None
         from .policies import context_check_blocker
-        if matching and matching.status == 'succeeded':
+        if broken:
+            completed_result, complete, repair, blocker = {}, False, None, 'RULE_INTRODUCES_CONFLICT'
+            effect = {'status': 'unresolved'}
+        elif matching and matching.status == 'succeeded':
             completed_result = result or {}
             complete, effect, repair = checked_comparison(completed_result)
             blocker = context_check_blocker(completed_result)
         else:
             completed_result, complete, repair, blocker = {}, False, None, None
             effect = {'status': matching.status if matching else 'not_checked'}
-        if workspace.id in contradictions or repair and repair_receipts_disagree(db, matching, completed_result):
+        if workspace.id in contradictions or disputed:
             blocker = 'RULE_INTRODUCES_CONFLICT'
         if not blocker and safety and not complete:
             blocker = 'RULE_CHECK_UNRESOLVED'

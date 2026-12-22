@@ -807,7 +807,8 @@ export async function applyUndone(done:Undone,update?:()=>unknown){
   const current=()=>generation===sessionGeneration&&!signal.aborted;
   try{
     let applied=false;
-    try{applied=await pageUndo?.(done)===true;}
+    // A batch is indivisible. Even its first step must wait until we know every projection is usable.
+    try{if(!done.some(d=>d.result?.workspace_reread_required===true))applied=await pageUndo?.(done)===true;}
     catch(error){if(sessionChanged(error))return;}
     if(!current())return;
     if(!applied){readAfresh();await afterUndo(done);}

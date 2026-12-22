@@ -53,8 +53,141 @@ def unresolved_explanation(result):
                                      'solver_status': 'UNKNOWN', 'proven': False}]}
 
 
-@pytest.mark.parametrize('scenario', ['repair', 'timeout', 'stale', 'contradictory_receipt',
-                                      'proposed_timeout', 'new_warning'])
+def damage_repair_projection(h, workspace, job_id, shape, warm):
+    from sqlalchemy import delete, update
+    from apps.api.services.read_projections import CANONICAL_AUDIENCE, input_stamp
+    from apps.api.snapshots import context_draft_hints, feasibility_fingerprints
+
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Job, job_id)
+        assert row.input_snapshot['currency_hint'] == row.read_metadata['input_snapshot']['currency_hint']
+        projected = row.read_metadata['input_snapshot']
+        if shape.startswith('binding-'):
+            from apps.api.snapshots import snapshot_hash
+            [binding] = row.input_snapshot['bindings']
+            other = {**binding, 'checked_hash': snapshot_hash({'maximum': 2}), 'temporary_change': True}
+            copies = {'binding-empty': [], 'binding-object': [{}], 'binding-duplicate': [binding, binding],
+                      'binding-invalid': [{**binding, 'revision': True}], 'binding-hash': [other]}
+            if shape == 'binding-frozen':
+                changes = {'input_snapshot': {**row.input_snapshot, 'bindings': [other]}}
+            elif shape.startswith('binding-index'):
+                malformed = {'binding-index': [], 'binding-index-object': [{}],
+                             'binding-index-selector': [{**binding, 'safety_selector_currency': []}]}[shape]
+                changes = {'read_metadata': {**row.read_metadata, 'input_snapshot': {**projected, 'bindings': malformed}}}
+            else:
+                changed = [other] if shape == 'binding-different' else copies[shape]
+                changes = {'result_summary': {**row.result_summary,
+                    'result': {**row.result_summary['result'], 'bindings': changed}}}
+                if shape == 'binding-different':
+                    # A distinct identity needs its own matching authoritative attempt.
+                    changes.update(result={**row.result_summary['result'], 'bindings': changed},
+                        input_snapshot={**row.input_snapshot, 'bindings': changed},
+                        read_metadata={**row.read_metadata, 'input_snapshot': {**projected, 'bindings': changed}})
+        elif shape == 'frozen-distinct':
+            changes = {}
+        elif shape.startswith('frozen'):
+            hint = dict(projected['currency_hint'])
+            if shape == 'frozen-empty':
+                hint.clear()
+            elif shape in ('frozen-partial', 'frozen-both-partial'):
+                del hint['baseline']
+            elif shape == 'frozen-both-missing-basis':
+                del hint['draft_policy_basis']
+            elif shape == 'frozen-both-invalid-basis':
+                hint['draft_policy_basis'] = ['invalid']
+                assert hint['input_revision'] > 0
+                hint['input_revision'] -= 1
+            elif shape == 'frozen-both-extra':
+                hint['unrelated'] = True
+            else:
+                hint['input_revision'] += 1
+            changes = {'input_snapshot': {**row.input_snapshot, 'currency_hint': hint}}
+            if shape.startswith('frozen-both-'):
+                changes['read_metadata'] = {**row.read_metadata, 'input_snapshot': {**projected, 'currency_hint': hint}}
+        else:
+            if shape == 'hint':
+                projected = {k: v for k, v in projected.items() if k != 'currency_hint'}
+            else:
+                projected = {'null': None, 'list': ['broken'], 'string': 'broken', 'metadata': None}[shape]
+            changes = {'read_metadata': None if shape == 'metadata' else {**row.read_metadata, 'input_snapshot': projected}}
+        if changes:
+            db.execute(update(m.Job.__table__).where(m.Job.id == job_id).values(**changes))
+        C = m.WorkspaceReadProjection
+        rota = db.get(m.Workspace, workspace['id'])
+        db.execute(delete(C).where(C.workspace_id == rota.id, C.kind == 'feasibility_fingerprint'))
+        if warm:
+            stamp = input_stamp(db, rota, for_feasibility=True,
+                                context_hint=context_draft_hints(db, [rota]).get(rota.id, {}))
+            db.add(C(workspace_id=rota.id, audience=CANONICAL_AUDIENCE, kind='feasibility_fingerprint',
+                     stamp=stamp, value=feasibility_fingerprints(db, [rota])[rota.id]))
+
+
+def assert_repair_interleaving(h, monkeypatch, policy, selected, peer, mode, change):
+    from sqlalchemy import select
+    from apps.api.services import policies
+    from tests.test_approval_completeness import approval_state
+
+    engine = h.app.state.engine
+    ids = [selected, peer]
+    before = approval_state(h, policy, ids)
+    original = policies.prepare_activation
+    changed = {}
+
+    def prepare(*args, **kwargs):
+        prepared = original(*args, **kwargs)
+        assert prepared['evidence'][0]['repair_evidence']
+        with transaction(engine, write=True) as db:
+            for row in db.scalars(select(m.JobFeasibilityResult).where(m.JobFeasibilityResult.job_id.in_(ids))):
+                assert row.attempt == 1 and row.payload['repair_evidence']
+                if change == 'simultaneous' or change == ('selected' if row.job_id == selected else 'peer'):
+                    row.payload = {**row.payload, 'full_feasibility_established': False}
+                changed[row.job_id] = row.payload
+        return prepared
+
+    monkeypatch.setattr(policies, 'prepare_activation', prepare)
+    payload = {'reason': 'Independent decision after preparation', 'check_job_ids': [selected]}
+    if mode == 'single':
+        reply = h.command('approver', 'policy.activate', payload, policy['id'], policy['revision'], status=(200, 409))
+    else:
+        reply = h.command('approver', 'policy.activate_many', {**payload, 'items': [
+            {'policy_id': policy['id'], 'expected_revision': policy['revision']}]}, status=(200, 409))
+    assert set(changed) == set(ids)
+    with transaction(engine) as db:
+        assert {row.job_id: row.payload for row in db.scalars(select(m.JobFeasibilityResult).where(
+            m.JobFeasibilityResult.job_id.in_(ids)))} == changed
+        audits = list(db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.action.in_(['policy.activate', 'policy.activate_many']),
+            m.AuditEvent.reason == payload['reason'])))
+    after = approval_state(h, policy, ids)
+    if change == 'clean':
+        assert after[0] == 'active' and reply['context_check_evidence'][0]['repair_evidence']
+        assert len(audits) == 1 and audits[0].detail['context_check_evidence'] == reply['context_check_evidence']
+    else:
+        assert (reply.get('error', {}).get('code'), after == before, len(audits)) in {
+            ('STALE_INPUTS', True, 0), ('RULE_INTRODUCES_CONFLICT', True, 0)}
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('scenario', ['repair', 'timeout', 'stale', 'contradictory_receipt', 'real_peers',
+                                      'contradictory_older', 'solitary_claim', 'bad_phase', 'bad_status', 'bad_proof',
+                                      'proposed_timeout', 'new_warning', 'stripped_alone', 'forged_ordinary',
+    *(f'interleaved_{mode}_{change}' for mode in ('single', 'many')
+      for change in ('clean', 'selected', 'peer', 'simultaneous')),
+    *(f'{damage}_{order}' for damage in ('stripped', 'shortage', 'quota', 'finding', 'compiler', 'unbound')
+      for order in ('older', 'newer')),
+    *(pytest.param((side, shape, warm), id=f'{side}-{shape}-{"warm" if warm else "cold"}')
+      for side in ('selected', 'sibling', 'alone')
+      for shape in ('metadata', 'null', 'hint', 'list', 'string', 'frozen-empty', 'frozen-partial', 'frozen-mismatch')
+      for warm in (False, True)),
+    *(pytest.param((side, shape, warm), id=f'{side}-{shape}-{warm}')
+      for side in ('selected', 'sibling')
+      for shape in ('binding-empty', 'binding-object', 'binding-duplicate', 'binding-invalid', 'binding-hash',
+                    'binding-index', 'binding-index-object', 'binding-index-selector',
+                    'binding-frozen', 'binding-different')
+      if side == 'sibling' or shape != 'binding-different' for warm in (False, True)),
+    *(pytest.param(('sibling', shape, warm), id=f'{shape}-{"warm" if warm else "cold"}')
+      for shape in ('frozen-both-partial', 'frozen-both-missing-basis', 'frozen-both-invalid-basis',
+                    'frozen-both-extra', 'frozen-distinct') for warm in (False, True))])
 def test_reviewed_repair_requires_a_proven_baseline_and_a_current_receipt(h, monkeypatch, scenario):
     from copy import deepcopy
     from sqlalchemy import select
@@ -91,9 +224,34 @@ def test_reviewed_repair_requires_a_proven_baseline_and_a_current_receipt(h, mon
         return result
 
     monkeypatch.setattr(feasibility, 'generate', generate_with_review_evidence)
-    job = h.command('approver', 'job.create', {'workspace_id': w['id'], 'kind': 'feasibility',
-        'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]},
-        revision=w['revision'])['job']
+    side, shape, warm = scenario if isinstance(scenario, tuple) else (None, None, None)
+    request = {'workspace_id': w['id'], 'kind': 'feasibility',
+               'rule_changes': [{'policy_id': policy['id'], 'expected_revision': policy['revision']}]}
+    if scenario == 'real_peers':
+        proposed = {'name': 'Separate restriction', 'owner': 'Test policy owner',
+                    'source': 'Synthetic workload check', 'starts_on': '2026-01-01',
+                    'definition': {'rule': {'kind': 'restriction', 'weekdays': [0]}}}
+        distinct = h.command('coordinator', 'policy.create', proposed)['record']
+        w = h.detail(w)['workspace']
+        peers = []
+        for options in ({}, {'proposed_rule': {**proposed, 'name': 'Unsaved restriction'}},
+                        {'rule_changes': [{'policy_id': distinct['id'], 'expected_revision': distinct['revision']}]}):
+            other = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'feasibility',
+                              **options}, revision=w['revision'])['job']
+            assert process_one(h.app.state.engine)
+            checked = h.get('approver', '/api/jobs/' + other['id'])['job']
+            assert not checked['check_stale'] and checked['result']['checks']['proposed']['solver_status'] == 'INFEASIBLE'
+            assert [b['policy_id'] for b in checked['result']['bindings']] == (
+                [distinct['id']] if 'rule_changes' in options else [])
+            peers.append(other['id'])
+    if shape == 'frozen-distinct':
+        # Two genuine captures of the same semantic inputs at different organisation revisions.
+        from apps.api.db import bump_snapshot_input_revisions
+        earlier = h.command('approver', 'job.create', request, revision=w['revision'])['job']
+        assert process_one(h.app.state.engine)
+        with transaction(h.app.state.engine, write=True) as db:
+            bump_snapshot_input_revisions(db, [h.seed['organisation_id']])
+    job = h.command('approver', 'job.create', request, revision=w['revision'])['job']
     assert process_one(h.app.state.engine)
     result = h.get('approver', '/api/jobs/' + job['id'])['job']['result']
     baseline, candidate = (result['checks'][phase] for phase in ('baseline', 'proposed'))
@@ -130,24 +288,180 @@ def test_reviewed_repair_requires_a_proven_baseline_and_a_current_receipt(h, mon
     proof = {'kind': 'infeasible_baseline_repair', 'safety': 'preserved',
              'baseline_solver_status': 'INFEASIBLE', 'proposed_solver_status': candidate['solver_status']}
     assert result['repair_evidence'] == proof
+    if scenario == 'real_peers':
+        with transaction(h.app.state.engine) as db:
+            selected = db.get(m.Job, job['id'])
+            for ident in peers:
+                peer = db.get(m.Job, ident)
+                stage = db.get(m.JobFeasibilityResult, (ident, peer.attempts))
+                assert peer.input_fingerprint == selected.input_fingerprint
+                assert (stage.payload['bindings'] == peer.input_snapshot['bindings'] == peer.read_metadata['input_snapshot']['bindings']
+                        == peer.result_summary['result']['bindings'] != selected.input_snapshot['bindings'])
     if scenario == 'stale':
         h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])
         refused = h.command('approver', 'policy.activate', {**payload, 'acknowledge_unresolved': True},
                             policy['id'], policy['revision'], status=409)
         assert refused['error']['code'] == 'RULE_CHECK_REQUIRED'
         return
-    if scenario == 'contradictory_receipt':
+    from tests.test_approval_completeness import approval_state, job_blob_loads, rebuild_spy
+    if isinstance(scenario, str) and scenario.startswith('interleaved_'):
+        _, mode, change = scenario.split('_')
+        peer = h.command('approver', 'job.create', request, revision=w['revision'])['job']
+        assert process_one(h.app.state.engine)
+        assert_repair_interleaving(h, monkeypatch, policy, job['id'], peer['id'], mode, change)
+        assert h.detail(w)['shifts'] == before
+        return
+    ids = [job['id']]
+    substituted = isinstance(scenario, str) and scenario.startswith(('stripped_', 'shortage_', 'quota_', 'finding_', 'forged_', 'compiler_', 'unbound_'))
+    broken_claim = substituted or scenario in {'contradictory_receipt', 'contradictory_older', 'solitary_claim',
+                                               'bad_phase', 'bad_status', 'bad_proof'}
+    if broken_claim or side in ('selected', 'sibling'):
         with transaction(h.app.state.engine, write=True) as db:
             retained = db.get(m.Job, job['id'])
             incompatible = deepcopy(retained.result_summary)
-            incompatible['result']['checks']['proposed'].update(status='requirements_conflict', solver_status='INFEASIBLE')
-            db.add(m.Job(department_id=retained.department_id, workspace_id=retained.workspace_id,
-                kind='feasibility', status='succeeded', requested_by=retained.requested_by,
-                input_fingerprint=retained.input_fingerprint, input_snapshot=retained.input_snapshot,
-                read_metadata=retained.read_metadata, result_summary=incompatible))
-        refused = h.command('approver', 'policy.activate', {**payload, 'acknowledge_unresolved': True},
-                            policy['id'], policy['revision'], status=409)
+            claim = incompatible['result']
+            phase = claim['checks']['proposed']
+            if not substituted:
+                phase.update(status='requirements_conflict', solver_status='INFEASIBLE')
+            elif scenario.startswith('stripped_'):
+                claim.pop('repair_evidence')
+                phase['status'] = 'unknown_time_limit'
+            elif scenario.startswith('quota_'):
+                phase['validation']['quota_report'] = {'complete': False}
+            elif scenario.startswith('finding_'):
+                phase['validation']['findings'].append(finding(severity='error'))
+            else:
+                claim.pop('repair_evidence')
+                claim['checks']['proposed'] = deepcopy(claim['checks']['baseline'])
+                claim.update(status='requirements_conflict', conflict_resolved=False, full_feasibility_established=False)
+            if scenario in {'solitary_claim', 'bad_phase', 'bad_status', 'bad_proof', 'stripped_alone', 'forged_ordinary'}:
+                if scenario == 'bad_phase':
+                    incompatible['result']['checks']['proposed'] = ['bad']
+                if scenario == 'bad_status':
+                    incompatible['result'].pop('repair_evidence')
+                    incompatible['result']['checks']['proposed']['status'] = ['bad']
+                if scenario == 'bad_proof':
+                    incompatible = deepcopy(retained.result_summary)
+                    incompatible['result']['repair_evidence'] = []
+                retained.result_summary = incompatible
+                sibling = retained
+            elif shape == 'frozen-distinct':
+                sibling = db.get(m.Job, earlier['id'])
+                assert sibling.input_fingerprint == retained.input_fingerprint
+                assert sibling.input_snapshot['currency_hint'] != retained.input_snapshot['currency_hint']
+                sibling.result_summary = incompatible
+            else:
+                sibling = m.Job(department_id=retained.department_id, workspace_id=retained.workspace_id,
+                    kind='feasibility', status='succeeded', requested_by=retained.requested_by,
+                    input_fingerprint=retained.input_fingerprint, input_snapshot=retained.input_snapshot,
+                    read_metadata=retained.read_metadata, result_summary=incompatible)
+                if substituted and scenario.startswith(('shortage_', 'compiler_', 'unbound_')):
+                    # A consistent inline legacy receipt conflicts with the separately staged repair.
+                    sibling.result = deepcopy(claim)
+                if scenario == 'contradictory_older' or substituted and scenario.endswith('_older') or (
+                        side and shape.startswith(('frozen', 'binding-'))):
+                    from datetime import timedelta
+                    sibling.created_at = retained.created_at - timedelta(microseconds=1)
+                db.add(sibling)
+            db.flush()
+            if substituted and scenario.startswith(('compiler_', 'unbound_')):
+                summary = deepcopy(retained.result_summary)
+                changes = {'result_summary': summary}
+                if scenario.startswith('compiler_'):
+                    del summary['result']['compiler_version']
+                else:
+                    summary['result']['bindings'] = []
+                    changes['input_snapshot'] = {**retained.input_snapshot, 'bindings': []}
+                    changes['read_metadata'] = {**retained.read_metadata, 'input_snapshot': {
+                        **retained.read_metadata['input_snapshot'], 'bindings': []}}
+                db.execute(m.Job.__table__.update().where(m.Job.id == retained.id).values(**changes))
+            if sibling is not retained:
+                ids.append(sibling.id)
+    if broken_claim:
+        state = approval_state(h, policy, ids)
+        selections = [ids] if len(ids) == 1 else [ids[:1], ids[1:], ids, ids[::-1]]
+        for actor in ('repair_proposer', 'approver'):
+            review = h.get(actor, review_path)
+            assert not review['can_decide']
+            assert review['effect'][0]['activation_blocker'] == 'RULE_INTRODUCES_CONFLICT'
+            for selected in selections:
+                for acknowledge in (False, True):
+                    choice = {'check_job_ids': selected, 'acknowledge_unresolved': acknowledge}
+                    refused = h.command(actor, 'policy.activate', {**payload, **choice},
+                                        policy['id'], policy['revision'], status=409)
+                    assert refused['error']['code'] == 'RULE_INTRODUCES_CONFLICT'
+                    bulk = h.command(actor, 'bulk.apply', {'reason': payload['reason'], 'item_kind': 'policy.activate',
+                        'items': [{'target_id': policy['id'], 'expected_revision': policy['revision'],
+                                   'payload': choice}]}, status=409)
+                    assert bulk['error']['code'] == 'RULE_INTRODUCES_CONFLICT'
+        assert approval_state(h, policy, ids) == state
+        assert h.detail(w)['shifts'] == before
+        return
+    if side:
+        damage_repair_projection(h, w, ids[-1] if side == 'sibling' else ids[0], shape, warm)
+    if side and shape.startswith('binding-'):
+        if shape.startswith('binding-index'):
+            damaged_id = ids[-1] if side == 'sibling' else ids[0]
+            for suffix in ('', '?full=true'):
+                detail = h.get('approver', '/api/jobs/' + damaged_id + suffix)['job']
+                assert detail['check_stale'] and detail['checked_rules'] == []
+        state = approval_state(h, policy, ids)
+        distinct = shape == 'binding-different'
+        with job_blob_loads(h.app.state.engine) as loads:
+            review = h.get('approver', review_path)
+            [effect] = review['effect']
+            assert effect['activation_blocker'] == (None if distinct else 'RULE_INTRODUCES_CONFLICT')
+            assert review['can_decide'] is distinct
+            if not distinct:
+                for acknowledge in (False, True):
+                    refused = h.command('approver', 'policy.activate', {**payload, 'acknowledge_unresolved': acknowledge},
+                                        policy['id'], policy['revision'], status=409)
+                    assert refused['error']['code'] == 'RULE_INTRODUCES_CONFLICT'
+        assert not loads and approval_state(h, policy, ids) == state
+        assert h.detail(w)['shifts'] == before
+        if distinct:
+            with job_blob_loads(h.app.state.engine) as loads:
+                accepted = h.command('approver', 'policy.activate', payload, policy['id'], policy['revision'])
+            assert accepted['record']['status'] == 'active' and not loads
+            assert accepted['context_check_evidence'][0]['repair_evidence'] == proof
+        return
+    if side and shape.startswith('frozen') and len(ids) == 2:
+        state = approval_state(h, policy, ids)
+        with job_blob_loads(h.app.state.engine) as loads:
+            [effect] = h.get('approver', review_path)['effect']
+        assert not loads and effect['job_id'] == job['id']
+        assert effect['activation_blocker'] == (None if shape == 'frozen-distinct' else 'RULE_INTRODUCES_CONFLICT')
+        assert approval_state(h, policy, ids) == state
+    if len(ids) == 2 and shape != 'frozen-distinct':
+        calls, rebuilds = rebuild_spy(monkeypatch)
+        state = approval_state(h, policy, ids)
+        with job_blob_loads(h.app.state.engine) as loads:
+            refused = h.command('approver', 'policy.activate', {**payload, 'acknowledge_unresolved': True},
+                                policy['id'], policy['revision'], status=409)
         assert refused['error']['code'] == 'RULE_INTRODUCES_CONFLICT'
+        assert not loads and approval_state(h, policy, ids) == state
+        if side == 'selected' and not shape.startswith('frozen'):
+            assert calls == [[w['id']]] and rebuilds == ([] if warm else [w['id']])
+        assert h.detail(w)['shifts'] == before
+        return
+    if side == 'alone' or shape == 'frozen-distinct':
+        state = approval_state(h, policy, ids)
+        refused = h.command('repair_proposer', 'policy.activate', payload, policy['id'], policy['revision'], status=403)
+        assert refused['error']['code'] == 'SELF_APPROVAL'
+        # The authorization refusal is audited separately from the rolled-back activation.
+        assert approval_state(h, policy, ids) == (*state[:-1], state[-1] + 1)
+        assert h.detail(w)['shifts'] == before
+        with transaction(h.app.state.engine) as db:
+            [denial] = db.scalars(select(m.AuditEvent).where(m.AuditEvent.target_id == policy['id'],
+                                                            m.AuditEvent.action == 'command.refused'))
+            assert denial.actor_id == proposer
+            assert denial.detail['command_kind'] == 'policy.activate'
+            assert denial.detail['error_code'] == 'SELF_APPROVAL' and denial.detail['status'] == 403
+        with job_blob_loads(h.app.state.engine) as loads:
+            decision = h.command('approver', 'policy.activate', payload, policy['id'], policy['revision'])
+        assert decision['record']['status'] == 'active'
+        assert decision['context_check_evidence'][0]['repair_evidence'] == proof
+        assert not loads and approval_state(h, policy, ids)[3] == state[3]
         return
     review = h.get('approver', review_path)
     [effect] = review['effect']
@@ -566,7 +880,7 @@ def test_incomplete_baseline_does_not_claim_partial_differences_are_rule_additio
     use_checked_activation(h)
     _, policy, checked = shortage_review(h, rule=None if safety else {'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
     baseline = copy.deepcopy(checked['result']['checks']['baseline'])
-    baseline.update(status='unknown_time_limit', diagnostics=[])
+    baseline.update(status='unknown_time_limit', solver_status='UNKNOWN', diagnostics=[])
     phases = iter([baseline, copy.deepcopy(baseline), copy.deepcopy(checked['result']['checks']['proposed'])])
     monkeypatch.setattr(feasibility, 'generate', lambda *args, **kwargs: next(phases))
     with transaction(h.app.state.engine, write=True) as db:
@@ -575,6 +889,7 @@ def test_incomplete_baseline_does_not_claim_partial_differences_are_rule_additio
         assert result['new_or_worse_findings'] and not result['comparison_complete']
         assert not result['no_new_problems'] and not result['newly_introduced_contradiction']
         job.result = result
+        db.get(m.JobFeasibilityResult, (job.id, job.attempts)).payload = result
 
     payload = {'reason': 'Baseline comparison remains unresolved', 'check_job_ids': [checked['id']]}
     refused = h.command('approver', 'policy.activate', payload, policy['id'], policy['revision'], status=409)
@@ -631,12 +946,19 @@ def test_invalid_receipt_cannot_gain_no_new_problems_exemption(h, invalid):
             job.status = 'failed'
         elif invalid == 'compiler':
             result['compiler_version'] = 'old-compiler'
+            job.input_snapshot = {**job.input_snapshot, 'compiler_version': 'old-compiler'}
         elif invalid == 'binding':
-            result['bindings'] = [{**result['bindings'][0], 'checked_hash': 'wrong-definition'}]
+            bindings = [{**result['bindings'][0], 'checked_hash': '0' * 64}]
+            result['bindings'] = bindings
+            job.input_snapshot = {**job.input_snapshot, 'bindings': bindings}
         else:
             for field in ('comparison_complete', 'no_new_problems', 'new_or_worse_findings', 'unchanged_existing_count'):
                 result.pop(field)
+        staged = db.get(m.JobFeasibilityResult, (job.id, job.attempts))
+        if staged is not None:
+            staged.payload = result
         job.result = result
+        job.prepare_read_projections()
     with pytest.raises(Problem) as error:
         activate(h, policy, checked['id'])
     assert error.value.code == ('RULE_CHECK_UNRESOLVED' if invalid == 'missing_comparison' else 'RULE_CHECK_REQUIRED')

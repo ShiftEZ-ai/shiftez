@@ -96,7 +96,7 @@ def test_compiler_checks_preserve_typed_definition_precision_and_context(definit
 
 def test_dev_scale_catalogue_lines_pass_identical_strict_runtime_and_proof_models(h):
     before = fixture(h, people=144, sessions=1)
-    before['policies'] = [source(9000, catalogue_rule(291))]
+    before['policies'] = [{**source(9000, catalogue_rule(291)), 'department_id': before['workspace']['department_id']}]
     plan = plan_v2(before['policies'], department_id=before['workspace']['department_id'])
     assert plan['blocked'] == []
     after = after_snapshot(before, plan)
@@ -114,7 +114,7 @@ def test_dev_scale_catalogue_lines_pass_identical_strict_runtime_and_proof_model
 
 def test_behavior_proof_fails_when_reconstructed_source_fails_scheduler_validation(h, monkeypatch):
     before = fixture(h, people=22, sessions=1)
-    before['policies'] = [source(9000, catalogue_rule(2))]
+    before['policies'] = [{**source(9000, catalogue_rule(2)), 'department_id': before['workspace']['department_id']}]
     after = after_snapshot(before, plan_v2(before['policies'], department_id=before['workspace']['department_id']))
     original = rule_catalogue_migration.source_policy
 

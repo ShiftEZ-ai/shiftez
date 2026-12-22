@@ -87,7 +87,7 @@ def test_the_line_count_sits_in_the_footer_whichever_read_ends_first(browser, li
             # Once its skeleton has shown, a page waits a moment more before it is drawn: with the clock held there, the
             # review is read while the page is still off screen.
             wait_held(page, held)
-            page.clock.pause_at(page.evaluate('Date.now()') / 1000 + 1)
+            page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
             with page.expect_response(lambda r: '/score-review' in r.url) as lines_read, \
                     page.expect_response(lambda r: '/api/rules/catalogue' in r.url) as rules_read:
                 held.pop().continue_()

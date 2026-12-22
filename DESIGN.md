@@ -1047,6 +1047,9 @@ and a desktop window narrowed below it gets the same rule at once.
 - **A phone's Schedule** is one row of tools: the dates, Search, View and filters. Each button opens its own row (kept
   across redraws; Search stays while something is typed) and View and filters shows how many filters are on. The agenda
   opens on today, the days before it one line ("Earlier: Tue 1 Dec – Mon 21 Dec"), unless a link names one of them.
+- **Rest is said in plain words** by one helper (`restWords` in `agenda.ts`): "43 hours of rest before this · 3 days in a
+  row with a duty". The phone list says the gap before each duty of the reader's own; a swap (its row, panel and dialogs)
+  says both. A short gap is always said, with a clock and the warning colour: "Only 11.5 hours of rest after it".
 - **Coverage: the gaps are what stands out**. A covered cell is a tick and its count on the page ("✓ 2/2"), with no
   fill; a cell whose check is not current is the count alone ("Places filled, not checked"), never the tick. A gap is the
   only filled cell and leads with its words: "1 open", "Role gap", "Advisory gap", with a must fix's outline and mark;

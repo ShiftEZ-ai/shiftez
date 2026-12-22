@@ -7121,8 +7121,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .dt-table:has(.dt-check-hit):not(:has(.dt-check-head)){--dt-check-w:var(--target)}
   :root .dt-table .dt-check:has(.dt-check-hit){padding:0;text-align:left}
   :root .dt-table .dt-group>td:not(.dt-check):has(>.dt-check-hit){padding-left:0}
-  /* The one-line legend reserves the whole overflow target while retaining the painted pill. */
-  :root .view-legend{min-height:calc(var(--target) + 1px);padding-block:0}
+  /* The one-line legend reserves the whole overflow target while retaining the painted pill, and stands 1px off the
+     footer under it, whose edge takes the tap of the target's last pixel. */
+  :root .view-legend{min-height:calc(var(--target) + 2px);padding-block:0 1px}
   /* Its target also takes half the 14px gap before it (the mark stays put): a touch at its left edge would otherwise be
      given to the row head under the key stuck to the window's foot, and land on the key's background. */
   :root .view-legend .lg-more>.pill-more{min-width:calc(var(--target) + 7px);height:var(--target);margin-block:0;margin-inline-start:calc(var(--space-px) - var(--space-2));padding-inline-start:calc(var(--space-2) - var(--space-px));border-radius:0}

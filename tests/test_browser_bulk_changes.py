@@ -11,7 +11,7 @@ from apps.api.settings import Settings
 
 from .test_browser import department_tab, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
 from .test_browser import reads_settled, whole_list
-from .test_browser_live_scopes import command
+from .test_browser_live_scopes import RECORD_PULSES, command
 
 pytestmark = pytest.mark.browser
 DESKTOP, PHONE = {'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}
@@ -356,6 +356,8 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
     page.on('requestfinished', lambda r: out.discard(r))
     page.on('requestfailed', lambda r: out.discard(r))
     try:
+        context.add_init_script(RECORD_PULSES)
+        page.reload()
         their_leave_of(page, 'Staff 01(test)')
         pop = toolbar(page.locator('#main'), 'Filter')
         pop.get_by_role('button', name='Clear all filters', exact=True).click()
@@ -408,13 +410,20 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
             # is out, the refresh has been skipped.
             with page.expect_request(lambda r: '/api/workspaces?limit=50' in r.url):
                 held.release('**/api/leave-types*')
-        close_popover(page)
+        no_read_out = lambda: wait_until(page, lambda: not out, lambda: [r.url for r in out])
+        # The live stream pushes the same change too, later than the minute's check on a loaded runner, and the app applies
+        # it 300 ms after that. A push is read whenever it lands, so it lands while the popover holds it: one owed redraw
+        # then pays for both, and none is left to arrive among the reads counted below.
+        page.wait_for_function('activity => window.livePulses.some(p => p.activity >= activity)', arg=h.get('coordinator', '/api/pulse')['activity'])
+        no_read_out()
+        page.clock.run_for(1_000)
+        no_read_out()
         # A read still out when the clock passes its 60 s limit (api.ts READ_TIMEOUT) is aborted, and the app rightly marks
         # the connection lost and repays it with a full refresh. So each minute below starts with no read out and is one
         # jump (fast_forward: the pulse timer fires once, at the end), never a run through its 10 s ticks whose first
         # pulse read could still be out when the clock passes 60 s more.
-        no_read_out = lambda: wait_until(page, lambda: not out, lambda: [r.url for r in out])
-        with page.expect_response(reread):  # the owed redraw, paid by the next tick
+        with page.expect_response(reread):  # the owed redraw, paid by the next tick once the popover is closed
+            close_popover(page)
             page.clock.run_for(10_000)
         reads = []
         page.on('request', lambda r: reads.append(r.url) if '/api/me' in r.url or '/api/bulk/rows' in r.url else None)

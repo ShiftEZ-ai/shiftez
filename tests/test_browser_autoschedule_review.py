@@ -13,7 +13,7 @@ from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
 from .test_browser import (
     open_add_session, auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
-    open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_held, wait_run_created,
+    open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_held, wait_run_created, wait_until,
 )
 from .test_browser_cp_sat import cp_server, _process_and_poll, _review, _finish, _job, _still, _apply
 from .browser_acceptance_support import shot
@@ -1001,24 +1001,33 @@ def test_applied_run_says_why_undo_is_gone(browser, cp_server, h):
     (_process_and_poll), so only opening the rota again can find it: a late answer must not pass for a fresh one."""
     w = h.shift(h.workspace('Later edit elsewhere'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
-    late, draft = [], f"**/api/workspaces/{w['id']}?view=schedule*"
+    late, settled = [], []
+
+    def draft_read(route):
+        # The first read waits with its answer; any later one goes straight to the server.
+        if late:
+            route.continue_()
+        else:
+            late.append((route, route_fetch(route)))
+
     try:
         _run(page, h, panel)
-        page.route(draft, lambda route: late.append((route, route_fetch(route))))
+        page.route(f"**/api/workspaces/{w['id']}?view=schedule*", draft_read)
+        page.on('requestfinished', lambda request: settled.append(request))
+        page.on('requestfailed', lambda request: settled.append(request))
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         expect(_undo(panel)).to_be_visible()
-        expect(panel.locator('.run-list li').filter(has_text='Full rota check')).to_be_visible()
         wait_held(page, late)
         h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
         # A kept answer younger than fresh_ms is shown without a check (api.ts keptReply): this one was asked longer ago.
         page.clock.fast_forward(WEB_KEPT_READS['fresh_ms'])
-        page.unroute(draft)
-        for route, before_the_edit in late:
-            with page.expect_response(lambda r: r.url == route.request.url) as arrived:
-                route.fulfill(response=before_the_edit)
-            arrived.value.finished()
+        # Answered with its route still in place: removing a route sends every read it holds to the server.
+        route, before_the_edit = late[0]
+        route.fulfill(response=before_the_edit)
+        wait_until(page, lambda: route.request in settled, 'the held answer never reached the page')
         open_rota(page, w['id'])
         auto_result(page.locator('#auto-panel'))  # Recent runs
+        expect(page.locator('#auto-panel .run-list li').filter(has_text='Full rota check')).to_be_visible()  # listed above it
         row = page.locator('#auto-panel .run-list li').filter(has_text='Auto-schedule')
         expect(row.locator('.run-no-undo')).to_have_text('Undo not available')
         expect(row.get_by_role('button', name=re.compile('^Undo '))).to_have_count(0)

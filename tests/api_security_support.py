@@ -6,9 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import hashlib
-import json
 from pathlib import Path
-import re
 from typing import Any
 
 from fastapi.testclient import TestClient
@@ -395,7 +393,6 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
     now_utc = datetime(2026, 10, 3, 7, 0, 0, tzinfo=timezone.utc)
     coord_id = h.seed["identities"]["coordinator"]
     staff_id = h.seed["identities"]["staff"]
-    admin_id = h.seed["identities"]["admin"]
     service_id = h.seed["services"][0]
     location_id = h.seed["locations"][0]
 
@@ -623,6 +620,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
             "observation_id": MISSING_ID,
             "token": MISSING_TOKEN,
             "kind": "services",
+            "flag_key": "pilot_planner",
             "object_id": service_id,
         }
 

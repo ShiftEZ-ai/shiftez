@@ -347,6 +347,11 @@ def _(h, kind):
 @case('planning.settings', 'planning.settings.rollback')
 def _(h, kind):
     from .test_planning_groups_drafts import settings
+    for prefix in ('sibling_', 'b_'):  # the neighbours' settings are at the same revision
+        for revision in (None, 1)[:1 if kind == 'planning.settings' else 2]:
+            h.command(prefix + 'admin', 'planning.settings', {'definition': {'coordinator_identity_ids': [
+                h.seed['identities'][prefix + 'coordinator']], 'archive_after_days': 20 + (revision or 0)}, 'reason': REASON},
+                revision=revision)
     first = settings(h, archive_after_days=30)
     if kind == 'planning.settings':
         return Change('admin', {'definition': {**first['definition'], 'archive_after_days': 60}, 'reason': REASON},
@@ -399,13 +404,10 @@ def _(h, kind):
 
 @case('department.leave_balance_settings')
 def _(h, kind):
-    from .test_leave_balances import configure
-    configure(h, 20)
-    saved = h.get('admin', '/api/leave-balance-settings')
-    configuration = saved['configuration']
-    later = {**configuration['allowances'][0], 'person_id': h.seed['people'][0], 'starts_on': '2027-01-01', 'days': 25}
-    return Change('admin', {'reason': REASON, 'configuration': {
-        **configuration, 'allowances': [*configuration['allowances'], later]}}, bare(saved['revision']))
+    from .test_leave_balances import selected
+    allowance = {'leave_type_id': selected(h)['id'], 'days': 20}
+    return Change('admin', {'reason': REASON, 'configuration': {'year_start_month': 1, 'year_start_day': 1, 'carry_over_days': 0,
+        'allowances': [allowance, {**allowance, 'person_id': h.seed['people'][0], 'starts_on': '2027-01-01', 'days': 25}]}})
 
 
 # ---- Ranks, clinics, skills and programmes ----
@@ -951,6 +953,7 @@ def _(h, kind):
 def _(h, kind):
     row = h.command('staff', 'request.create', {'person_id': h.seed['people'][0], 'kind': 'meeting', 'start': at(6),
         'end': at(6, '12:00'), 'private_reason': 'Synthetic meeting'})['record']
+    row = h.command('approver', 'request.decide', {'decision': 'approve', 'reason': REASON}, row['id'], row['revision'])['record']
     return Change('coordinator', {'workspace_id': h.workspace()['id'], 'reason': REASON}, row)
 
 
@@ -981,8 +984,7 @@ def _(h, kind):
 
 @case('swap.prepare')
 def _(h, kind):
-    from .test_staff_swaps import _build_accepted
-    return Change('coordinator', {'reason': REASON}, _build_accepted(h)[0])
+    return Change('coordinator', {'reason': REASON}, ref(after(h, 'swap.confirm')['swap']))
 
 
 # ---- Residency ----
@@ -1001,8 +1003,8 @@ def _(h, kind):
 @case('rotation.swap')
 def _(h, kind):
     r = residency(h)
-    first, second = (h.configure('rotations', {**r.value, 'person_id': person, 'rotation_type_id': typ['id']})['record']
-                     for person, typ in zip(r.people, r.types))
+    first, second = (h.configure('rotations', {**r.value, 'person_id': person, 'ends_on': ends_on})['record']
+                     for person, ends_on in zip(r.people, ('2027-02-01', '2027-03-01')))
     return Change('coordinator', {'rotation_id': first['id'], 'expected_revision': first['revision'],
         'other_rotation_id': second['id'], 'other_expected_revision': second['revision'], 'reason': REASON})
 
@@ -1015,27 +1017,35 @@ def _(h, kind):
 
 
 @case('workspace.validate', 'workspace.submit', 'workspace.approve', 'workspace.publish', 'workspace.reopen',
-      'workspace.reconcile_closures', 'workspace.baseline.capture', 'workspace.designate', 'workspace.share')
+      'workspace.reconcile_closures', 'workspace.designate', 'workspace.share')
 def _(h, kind):
     action = kind.removeprefix('workspace.')
     if action == 'share':
         from .test_planning_groups_drafts import private
         return on_rota(private(h))
-    workspace = h.workspace() if action in {'designate', 'baseline.capture'} else draft(h)[0]
+    workspace = h.workspace() if action == 'designate' else draft(h)[0]
     if action == 'designate':
         from .test_planning_groups_drafts import settings
         settings(h)
         return Change('admin', {'reason': REASON}, workspace)
-    if action == 'baseline.capture':
-        with transaction(h.app.state.engine, write=True) as db:
-            for row in db.scalars(select(m.WorkspaceBaseline).where(m.WorkspaceBaseline.workspace_id == workspace['id'])):
-                db.delete(row)
-            db.get(m.Workspace, workspace['id']).baseline_id = None
     if action in {'approve', 'publish', 'reopen'}:
         workspace = h.lifecycle(workspace, 'submit')['workspace']
     if action == 'publish':
         workspace = h.lifecycle(workspace, 'approve', 'approver')['workspace']
-    return Change('approver' if action in {'approve', 'reopen'} else 'coordinator', {'reason': REASON}, workspace)
+    payload = {'reason': REASON, **({'workspace_id': workspace['id']} if action == 'reconcile_closures' else {})}
+    return Change('approver' if action in {'approve', 'reopen'} else 'coordinator', payload, workspace)
+
+
+@case('workspace.baseline.capture')
+def _(h, kind):
+    from datetime import date
+    author = h.seed['identities']['coordinator']
+    with transaction(h.app.state.engine, write=True) as db:  # a draft from before baselines were kept
+        row = m.Workspace(department_id=h.seed['department_id'], created_by=author, last_edited_by=author,
+                          name='Synthetic older draft', starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11), status='draft')
+        db.add(row)
+        db.flush()
+        return Change('coordinator', {'reason': REASON}, {'id': row.id, 'revision': row.revision})
 
 
 @case('workspace.archive_due')
@@ -1084,12 +1094,12 @@ def _(h, kind):
     changed = change(h, publication, shift)
     payload = {'reason': REASON, **({'change_id': changed['change']['id']} if kind.endswith('undo') else {})}
     if kind.endswith('withdraw'):
-        changed = h.command('coordinator', 'publication.changes.submit', {'reason': REASON}, publication,
-                            changed['workspace']['revision'])
+        h.command('coordinator', 'publication.changes.submit', {'reason': REASON}, publication, changed['workspace']['revision'])
+        changed = h.get('coordinator', f'/api/publications/{publication}/pending-changes')
     return Change('coordinator', payload, {'id': publication, 'revision': changed['workspace']['revision']})
 
 
-@case('import.preview', 'import.refresh', 'import.reference_preview')
+@case('import.preview', 'import.refresh')
 def _(h, kind):
     from .test_operations import batch, csv_source
     source = csv_source([['type', 'location', 'service', 'person', at(5), at(5, '12:00'), 'false']])
@@ -1097,16 +1107,10 @@ def _(h, kind):
     if kind == 'import.preview':
         return Change('coordinator', {'workspace_id': workspace['id'], 'source_name': 'synthetic.csv', 'csv_text': source},
                       bare(workspace['revision']))
-    if kind == 'import.refresh':
-        row = batch(h, workspace, source)
-        workspace = h.shift(workspace)['workspace']
-        return Change('coordinator', {'batch_id': row['id'], 'workspace_id': workspace['id'], 'reason': REASON},
-                      bare(workspace['revision']))
-    with transaction(h.app.state.engine, write=True) as db:
-        row = m.ReferenceImport(department_id=h.seed['department_id'], archive_sha256='c' * 64, source_name='synthetic.zip', manifest={'files': []})
-        db.add(row)
-        db.flush()
-        return Change('coordinator', {'workspace_id': workspace['id'], 'reference_import_id': row.id}, bare(workspace['revision']))
+    row = batch(h, workspace, source)
+    workspace = h.shift(workspace)['workspace']
+    return Change('coordinator', {'batch_id': row['id'], 'workspace_id': workspace['id'], 'reason': REASON},
+                  bare(workspace['revision']))
 
 
 # ---- Background jobs ----
@@ -1125,7 +1129,7 @@ def _(h, kind):
 
 @case('job.cancel')
 def _(h, kind):
-    return Change('coordinator', {'reason': REASON}, queued(h)[1])
+    return Change('coordinator', {'reason': REASON}, {'id': queued(h)[1]['id']})  # it takes no revision: a run moves on by itself
 
 
 @case('job.dismiss')
@@ -1198,7 +1202,9 @@ def _(h, kind):
 
 @case('account.end_other_sessions')
 def _(h, kind):
-    h.client('staff')
+    from .conftest import TEST_PASSWORD
+    from .test_accounts import sign_in
+    assert sign_in(h, 'staff', TEST_PASSWORD)[1] == 200
     return Change('staff', {'reason': REASON})
 
 
@@ -1221,8 +1227,11 @@ def _(h, kind):
 
 @case('identity.bind')
 def _(h, kind):
-    object.__setattr__(h.settings, 'oidc_issuer', 'https://idp.test')
-    return Change('admin', {'issuer': 'https://idp.test', 'subject': 'synthetic-subject', 'person_id': h.seed['people'][1],
+    issuer = 'https://idp.test'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.AuthConfiguration(id='environment', data=s.AuthSettings(mode='both', institutional_enabled=True, issuer=issuer,
+            client_id='synthetic-client', allowed_hosts=['idp.test']).model_dump(mode='json')))
+    return Change('admin', {'issuer': issuer, 'subject': 'synthetic-subject', 'person_id': h.seed['people'][1],
                             'display_name': 'Institutional person (test)', 'reason': REASON})
 
 
@@ -1255,6 +1264,9 @@ def _(h, kind):
 
 @case('event_types.import_defaults')
 def _(h, kind):
+    with transaction(h.app.state.engine, write=True) as db:  # a department from before the defaults existed
+        for row in db.scalars(select(m.EventType).where(m.EventType.department_id == h.seed['department_id'])):
+            db.delete(row)
     return Change('admin', {'reason': REASON})
 
 
@@ -1268,7 +1280,7 @@ def _(h, kind):
         row = h.command('staff', 'department_content.seen', {'ids': [row['id']]})['receipts'][row['id']]
         return Change('staff', {'reason': REASON}, row)
     if kind.endswith('unack'):
-        row = h.command('staff', 'notification.ack', {'reason': REASON}, row['id'], row['revision'])['notification']
+        return Change('staff', h.command('staff', 'notification.ack_all', {})['undo']['payload'])
     return Change('staff', {'reason': REASON}, row)
 
 
@@ -1305,7 +1317,10 @@ def _(h, kind):
 
 def push_ready(h):
     from .test_pwa_push import ready
-    return ready.__wrapped__(h)
+    ready.__wrapped__(h)
+    for prefix, scope in (('sibling_', 'sibling'), ('b_', 'organisation')):  # push is on for the neighbours too
+        h.command(prefix + 'admin', 'notification.policy.update', {'department_id': h.seed['neighbours'][scope]['department_id'],
+            'push_enabled': True, 'reason': REASON}, revision=1)
 
 
 @case('push.subscribe', 'push.rotate', 'push.unsubscribe', 'push.test')
@@ -1342,8 +1357,9 @@ def _(h, kind):
     if kind.endswith('create'):
         return Change('staff', {})
     row = h.command('staff', 'calendar_feed.create', {})
-    return Change('staff', {'detail': 'event_date'} if kind.endswith('settings') else {},
-                  {'id': row['feed_id'], 'revision': row['revision']})
+    if kind.endswith('revoke'):
+        return Change('staff', {})  # always the caller's own feed
+    return Change('staff', {'detail': 'event_date'}, {'id': row['feed_id'], 'revision': row['revision']})
 
 
 @case('planner_view.create', 'planner_view.update', 'planner_view.delete', 'table_view.create')
@@ -1354,7 +1370,7 @@ def _(h, kind):
     if kind.endswith('create'):
         return Change('coordinator', value)
     row = h.command('coordinator', 'planner_view.create', value)['view']
-    return Change('coordinator', {**value, 'name': 'Synthetic renamed view'} if kind.endswith('update') else {}, row)
+    return Change('coordinator', {**value, 'name': 'Synthetic renamed view'} if kind.endswith('update') else {'reason': REASON}, row)
 
 
 @case('bulk.stage', 'bulk.staged.drop')
@@ -1407,8 +1423,11 @@ def _(h, kind):
     from .test_mailboxes import CLIENT, TENANT
     object.__setattr__(h.settings, 'fmuc_data_key', '17' * 32)
     with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Department, h.seed['department_id']).email_settings = {
-            'm365_enabled': True, 'm365_tenant_id': TENANT, 'm365_client_id': CLIENT}
+        for department in db.scalars(select(m.Department)):
+            department.email_settings = {'m365_enabled': True, 'm365_tenant_id': TENANT, 'm365_client_id': CLIENT}
+        if kind.endswith('disconnect'):
+            db.add(m.MailboxConnection(department_id=h.seed['department_id'], identity_id=h.seed['identities']['coordinator'],
+                                       encrypted_refresh_token='synthetic', configuration_hash='a' * 64))
     return Change('coordinator', {'reason': REASON}, environ={'FMUC_M365_CLIENT_SECRET': 'synthetic-client-secret',
                                                               'FMUC_DATA_KEY': '17' * 32})
 
@@ -1465,6 +1484,7 @@ def _(h, kind):
 def _(h, kind):
     from .test_rule_catalogue_v2_api import preview
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
+    h.workspace()
     return Change('approver', {'version': 2, 'plan_hash': preview(h, proof=False)['plan_hash'], 'reason': REASON})
 
 

@@ -13,6 +13,8 @@ import json
 import pytest
 
 from packages.contracts import schemas as s
+from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
+                                 PUB_TEAM, RULE_READ, SCHEDULE, TEAM, roles)
 from .api_security_support import (
     COMPETING_WISH_REASON,
     END,
@@ -36,37 +38,11 @@ from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 
 
-def _roles(*names: str) -> frozenset[str]:
-    """Expand role names with admin inheritance for department roles (matching apps.api.auth._effective)."""
-    base = set(names)
-    if base - s.EXPLICIT_ROLES:
-        base.add("admin")
-    return frozenset(base)
-
-
-ALL = frozenset(s.ROLE_NAMES)
-ADMIN = frozenset({"admin"})
-COORD = _roles("coordinator")
-APPROVER = _roles("approver")
-OPERATOR = frozenset({"operator"})
-INST_ADMIN = _roles(*s.PERMISSIONS["access.installation_admin"])
-AUDITOR = frozenset({"auditor"})
-TEAM = _roles(*s.TEAM_READER_ROLES)
-PLAN_READ = _roles(*s.PERMISSIONS["planning.read"])
-CAT_READ = _roles(*s.PERMISSIONS["catalogue.read"])
-RULE_READ = _roles(*s.PERMISSIONS["rules.read"])
-PUB_TEAM = _roles(*s.PERMISSIONS["publications.read_team"])
-PUB_ALL = _roles("staff", *s.PERMISSIONS["publications.read_team"])
-SCHED_ALL = _roles("staff", *s.PERMISSIONS["schedule.read_team"])
-AUDIT_READ = _roles(*s.PERMISSIONS["audit.read"])
-BRAND_READ = _roles(*s.PERMISSIONS["branding.configure"])
-GH_READ = _roles(*s.PERMISSIONS["integrations.github"])
-ACCESS_READ = _roles("admin", *s.PERMISSIONS["access.system_roles"], *s.PERMISSIONS["access.installation_admin"])
-STAFF_IMP = _roles("admin", "coordinator", "credentialer")
-COORD_APPROVER = _roles("coordinator", "approver")
-TEAM_STAFF = _roles("admin", "coordinator", "approver", "staff")
-SWAP_ROLES = _roles("staff", "coordinator", "approver")
-FEEDBACK_READERS = _roles(*s.PERMISSIONS["feedback.read_all"]) | {"staff"}
+PUB_ALL = PUB_TEAM | {"staff"}
+STAFF_IMP = roles("coordinator", "credentialer")
+COORD_APPROVER = roles("coordinator", "approver")
+TEAM_STAFF = SWAP_ROLES = roles("coordinator", "approver", "staff")
+FEEDBACK_READERS = AUDIT_READ | {"staff"}
 
 NUM_GET_GROUPS = 6
 
@@ -125,10 +101,10 @@ def _dynamic_params(world, template: str) -> dict[str, str]:
 GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/about": GetSpec(ALL, installation_scoped=True),
     "/api/absence-report-settings": GetSpec(ALL),
-    "/api/access": GetSpec(ACCESS_READ),
+    "/api/access": GetSpec(ADMIN | INST_ADMIN),
     "/api/admin/auth-config": GetSpec(INST_ADMIN, installation_scoped=True),
-    "/api/admin/branding": GetSpec(BRAND_READ | ADMIN, installation_scoped=True),
-    "/api/admin/branding/history": GetSpec(BRAND_READ, installation_scoped=True),
+    "/api/admin/branding": GetSpec(INST_ADMIN | ADMIN, installation_scoped=True),
+    "/api/admin/branding/history": GetSpec(INST_ADMIN, installation_scoped=True),
     "/api/admin/notifications/policy": GetSpec(ADMIN),
     "/api/admin/notifications/policy/history": GetSpec(ADMIN),
     "/api/agent-grants": GetSpec(ADMIN),
@@ -142,13 +118,13 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/benchmarks": GetSpec(TEAM),
     "/api/benchmarks/{result_id}": GetSpec(TEAM, object_scoped=True),
     "/api/bulk/collections": GetSpec(ALL),
-    "/api/bulk/rows": GetSpec(_roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
+    "/api/bulk/rows": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/bulk/settings": GetSpec(ALL),
     "/api/bulk/staged": GetSpec(ALL),
     "/api/calendar": GetSpec(TEAM | {"staff"}, params=PERIOD),
     "/api/calendar-feed": GetSpec(ALL),
     "/api/catalogues": GetSpec(CAT_READ),
-    "/api/catalogues/categories/duplicate-codes": GetSpec(_roles("admin", "coordinator", "auditor")),
+    "/api/catalogues/categories/duplicate-codes": GetSpec(roles("admin", "coordinator", "auditor")),
     "/api/catalogues/{kind}/{object_id}/history": GetSpec(CAT_READ, object_scoped=True),
     "/api/commands/{operation_key}": GetSpec(COORD, denied_status=404, object_scoped=True),
     "/api/conditions/catalogue": GetSpec(ALL),
@@ -172,7 +148,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/events/{event_id}/draft.eml": GetSpec(COORD, object_scoped=True),
     "/api/events/{event_id}/email-preview": GetSpec(COORD, object_scoped=True),
     "/api/events/{occurrence_id}/receipts": GetSpec(COORD, object_scoped=True),
-    "/api/exceptions/{exception_id}/approval": GetSpec(_roles("coordinator", "approver", "auditor"), object_scoped=True),
+    "/api/exceptions/{exception_id}/approval": GetSpec(roles("coordinator", "approver", "auditor"), object_scoped=True),
     "/api/fairness/distribution": GetSpec(TEAM | {"staff"}),
     "/api/fairness/exposure": GetSpec(TEAM | {"staff"}),
     "/api/fairness/goals": GetSpec(TEAM | {"staff"}),
@@ -181,12 +157,12 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/feedback/{report_id}": GetSpec(FEEDBACK_READERS, denied_status=404, object_scoped=True),
     "/api/feedback/{report_id}/screenshot": GetSpec(FEEDBACK_READERS, denied_status=404, object_scoped=True),
     "/api/home": GetSpec(ALL),
-    "/api/home/expiring-credentials": GetSpec(_roles("admin", "credentialer")),
+    "/api/home/expiring-credentials": GetSpec(roles("admin", "credentialer")),
     "/api/home/rotas": GetSpec(TEAM, params=PERIOD),
     "/api/imports": GetSpec(COORD),
     "/api/imports/{batch_id}": GetSpec(COORD, path_id_map={"batch_id": "import_batch_id"}, object_scoped=True),
-    "/api/integrations/github": GetSpec(GH_READ),
-    "/api/jobs": GetSpec(_roles("coordinator", "operator", "approver")),
+    "/api/integrations/github": GetSpec(OPERATOR),
+    "/api/jobs": GetSpec(roles("coordinator", "operator", "approver")),
     "/api/jobs/{job_id}": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/evidence": GetSpec(COORD, object_scoped=True),
     "/api/jobs/{job_id}/input-changes": GetSpec(COORD, object_scoped=True),
@@ -208,18 +184,18 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
     "/api/organisation/feature-flags": GetSpec(ADMIN | INST_ADMIN),
     "/api/people-picker": GetSpec(ADMIN),
-    "/api/people/summary": GetSpec(_roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
-    "/api/people/{person_id}/accounts": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True),
-    "/api/people/{person_id}/agent-grants": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True),
-    "/api/people/{person_id}/auth-activity": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True),
+    "/api/people/summary": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
+    "/api/people/{person_id}/accounts": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
+    "/api/people/{person_id}/agent-grants": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
+    "/api/people/{person_id}/auth-activity": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
     "/api/people/{person_id}/availability": GetSpec(TEAM_STAFF, params=PERIOD, object_scoped=True),
     "/api/people/{person_id}/card": GetSpec(ALL, object_scoped=True),
-    "/api/people/{person_id}/contacts/history": GetSpec(_roles("admin", "coordinator", "staff", "programme_lead"), object_scoped=True),
+    "/api/people/{person_id}/contacts/history": GetSpec(roles("admin", "coordinator", "staff", "programme_lead"), object_scoped=True),
     "/api/people/{person_id}/fairness": GetSpec(TEAM | {"staff"}, object_scoped=True),
     "/api/people/{person_id}/rotations": GetSpec(TEAM | {"staff", "credentialer"}, params=PERIOD, object_scoped=True),
     "/api/people/{person_id}/scheduling-facts": GetSpec(TEAM | {"staff"}, object_scoped=True),
     "/api/people/{person_id}/score": GetSpec(TEAM | {"staff"}, object_scoped=True),
-    "/api/people/{person_id}/sessions": GetSpec(_roles("admin", "staff", "programme_lead"), object_scoped=True),
+    "/api/people/{person_id}/sessions": GetSpec(roles("admin", "staff", "programme_lead"), object_scoped=True),
     "/api/people/{person_id}/timeline": GetSpec(TEAM | {"staff"}, params=PERIOD),
     "/api/people/{person_id}/trainee-notes": GetSpec(ADMIN, object_scoped=True),
     "/api/people/{person_id}/workload": GetSpec(TEAM | {"staff"}, object_scoped=True),
@@ -236,7 +212,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/policies/{policy_id}/restoration": GetSpec(APPROVER, path_id_map={"policy_id": "retired_policy_id"}, object_scoped=True),
     "/api/policies/{policy_id}/retirement": GetSpec(APPROVER, object_scoped=True),
     "/api/policies/{policy_id}/review": GetSpec(COORD_APPROVER, object_scoped=True),
-    "/api/programme-calendar-entries/{entry_id}/protections": GetSpec(_roles("admin", "coordinator", "approver", "auditor"), object_scoped=True),
+    "/api/programme-calendar-entries/{entry_id}/protections": GetSpec(roles("admin", "coordinator", "approver", "auditor"), object_scoped=True),
     "/api/publications": GetSpec(PUB_ALL),
     "/api/publications/{publication_id}": GetSpec(PUB_ALL, object_scoped=True),
     "/api/publications/{publication_id}/changes": GetSpec(PUB_TEAM, object_scoped=True),
@@ -245,30 +221,30 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/pulse": GetSpec(ALL),
     "/api/reference-imports": GetSpec(COORD),
     "/api/reports/{publication_id}": GetSpec(PUB_ALL, object_scoped=True),
-    "/api/requests": GetSpec(_roles("admin", "coordinator", "approver", "programme_lead", "staff")),
+    "/api/requests": GetSpec(roles("admin", "coordinator", "approver", "programme_lead", "staff")),
     "/api/requests/all": GetSpec(
         TEAM_STAFF,
         role_statuses={"auditor": 404, "programme_lead": 404},
     ),
-    "/api/requests/overtime-eligibility": GetSpec(_roles("staff", "coordinator"), params={"starts_on": START, "ends_on": END}),
+    "/api/requests/overtime-eligibility": GetSpec(roles("staff", "coordinator"), params={"starts_on": START, "ends_on": END}),
     "/api/requests/{request_id}/absence-replacement": GetSpec(COORD),
-    "/api/requests/{request_id}/leave-balances": GetSpec(_roles("admin", "approver", "staff", "programme_lead"), object_scoped=True),
-    "/api/review-delegations": GetSpec(_roles("admin", "approver", "programme_lead", "auditor")),
+    "/api/requests/{request_id}/leave-balances": GetSpec(roles("admin", "approver", "staff", "programme_lead"), object_scoped=True),
+    "/api/review-delegations": GetSpec(roles("admin", "approver", "programme_lead", "auditor")),
     "/api/review-routes": GetSpec(TEAM),
     "/api/rotation-board": GetSpec(TEAM | {"staff"}, params=PERIOD),
     "/api/rules-explained": GetSpec(RULE_READ),
     "/api/rules/catalogue": GetSpec(RULE_READ),
     "/api/rules/catalogue/conversions": GetSpec(RULE_READ),
     "/api/rules/catalogue/conversions/{conversion_id}": GetSpec(RULE_READ, object_scoped=True),
-    "/api/rules/catalogue/migration": GetSpec(_roles("admin", "coordinator", "approver", "auditor")),
+    "/api/rules/catalogue/migration": GetSpec(roles("admin", "coordinator", "approver", "auditor")),
     "/api/rules/catalogue/{catalogue_id}/detail": GetSpec(RULE_READ),
     "/api/rules/catalogue/{catalogue_id}/history": GetSpec(RULE_READ),
     "/api/rules/duty-staffing-proposals": GetSpec(APPROVER),
-    "/api/schedule/days": GetSpec(SCHED_ALL, params=PERIOD),
-    "/api/schedule/overlaps": GetSpec(_roles("coordinator", "approver", "programme_lead", "auditor"), params={"starts_on": START, "ends_on": END}),
-    "/api/schedule/sessions": GetSpec(SCHED_ALL, params=PERIOD),
+    "/api/schedule/days": GetSpec(SCHEDULE, params=PERIOD),
+    "/api/schedule/overlaps": GetSpec(roles("coordinator", "approver", "programme_lead", "auditor"), params={"starts_on": START, "ends_on": END}),
+    "/api/schedule/sessions": GetSpec(SCHEDULE, params=PERIOD),
     "/api/scheduling-facts/{fact_id}": GetSpec(
-        _roles("admin", "coordinator", "approver", "auditor", "staff"),
+        roles("admin", "coordinator", "approver", "auditor", "staff"),
         denied_status=404,
         object_scoped=True,
     ),
@@ -280,9 +256,9 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/score-imports/{import_id}/check": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),
     "/api/score-imports/{import_id}/matches": GetSpec(COORD, path_id_map={"import_id": "score_import_id"}, object_scoped=True),
     "/api/score-settings": GetSpec(TEAM),
-    "/api/search/references": GetSpec(_roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
-    "/api/self-approval": GetSpec(_roles("admin", "approver", "programme_lead", "auditor")),
-    "/api/series/{series_id}/preview": GetSpec(_roles("admin", "coordinator", "approver"), object_scoped=True),
+    "/api/search/references": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
+    "/api/self-approval": GetSpec(roles("admin", "approver", "programme_lead", "auditor")),
+    "/api/series/{series_id}/preview": GetSpec(roles("admin", "coordinator", "approver"), object_scoped=True),
     "/api/staff-imports": GetSpec(STAFF_IMP),
     "/api/staff-imports/template.csv": GetSpec(STAFF_IMP),
     "/api/staff-imports/{batch_id}": GetSpec(STAFF_IMP, path_id_map={"batch_id": "staff_import_batch_id"}, object_scoped=True),
@@ -305,7 +281,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/fix-list": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/inputs": GetSpec(COORD, object_scoped=True),
     "/api/workspaces/{workspace_id}/parts": GetSpec(TEAM, params={**PERIOD, "part": "shifts"}, object_scoped=True),
-    "/api/workspaces/{workspace_id}/publication-audience": GetSpec(_roles(*s.PERMISSIONS["workspace.publish"]), path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
+    "/api/workspaces/{workspace_id}/publication-audience": GetSpec(COORD_APPROVER, path_id_map={"workspace_id": "other_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/quotas": GetSpec(PLAN_READ, object_scoped=True),
     "/api/workspaces/{workspace_id}/review": GetSpec(PLAN_READ, object_scoped=True),
     "/api/workspaces/{workspace_id}/rule-map": GetSpec(TEAM, object_scoped=True),

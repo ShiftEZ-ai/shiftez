@@ -84,7 +84,10 @@ class CommandWorld:
             TestClient(api.app, base_url=api.settings.public_origin, follow_redirects=False))
 
     def client(self, name):
-        if name not in self.cookies:  # a seeded sign-in, or one the case itself created
+        if name in self.setup.clients:  # the session the case prepared its records with
+            cookies = self.setup.clients[name].cookies
+            return ActorClient(self._transport, cookies['rota_session'], cookies['rota_csrf'])
+        if name not in self.cookies:
             self.cookies[name] = sign_in(self.api.app, self.api.settings.public_origin, name)
         return ActorClient(self._transport, *self.cookies[name])
 

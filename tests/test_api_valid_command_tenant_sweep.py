@@ -14,14 +14,72 @@ import pytest
 from packages.contracts import schemas as s
 from .api_command_cases import CASES
 from .api_command_world import LOCAL, NONMEMBER
-from .api_refusal_sweep import Expected, headers, older, outcome, prepared, refuse_then_accept, worlds  # noqa: F401
-from .api_security_support import db_digest, enumerate_command_kinds
+from .api_refusal_sweep import (ATTEMPT_RECORDS, Expected, changed, headers, older, outcome, prepared, refuse_then_accept,  # noqa: F401
+                                stored, worlds)
+from .api_security_support import enumerate_command_kinds
 from .test_api_write_and_command_sweep import COMMAND_ROLE_EXPECTATIONS
 
 # Kinds without a valid request here, each with its reason. A kind in neither list fails the first test below.
-UNEXERCISED_COMMAND_KINDS = {}
-# What each case answers where that is not the usual refusal (see Expected). Every entry was read against the handler.
-EXPECTED = {}
+UNEXERCISED_COMMAND_KINDS = {
+    'score_check.add_missing': 'A permission name only: the command endpoint answers it with UNKNOWN_COMMAND',
+    'import.reference_preview': 'Reads a column mapping that only a deployment holds; without it no source row is found',
+    **dict.fromkeys(('score_import.upload', 'score_import.add_files', 'score_check.upload'),
+                    'Files come as multipart forms: proven at /api/score-imports in test_api_valid_write_route_sweep.py'),
+}
+
+ELSEWHERE = {'own_scope': {}}  # names no stored record; the same request works in the neighbour's own department
+INSTALLATION = {'installation': True}
+FORBIDDEN, OPERATOR = (403, 'FORBIDDEN'), (403, 'OPERATOR_REQUIRED')
+OWN_ONLY = {'colleague': FORBIDDEN}
+# One organisation shares its sign-ins, so a sibling department is told who may change one instead of NOT_FOUND.
+SHARED_SIGN_IN = {'neighbours': {'sibling': OPERATOR}}
+
+
+def neighbours(answer, **more):
+    return {'neighbours': {'organisation': answer, 'sibling': answer}, **more}
+
+
+# What a case answers where that is not the usual refusal (see Expected). Every entry was read against the handler.
+EXPECTED = {
+    **dict.fromkeys(('absence_report.settings', 'catalogue.create', 'catalogue.create:people', 'event_types.import_defaults',
+                     'email.microsoft.connect', 'email.microsoft.disconnect', 'integration.github.connect',
+                     'policy.create', 'rule.propose', 'rule.unacknowledge', 'review_route.create',
+                     'staff_import.preview', 'table_view.create', 'workspace.create', 'workspace.archive_due'), ELSEWHERE),
+    # They carry a stamp of this department's rules, which no other department's rules match.
+    **dict.fromkeys(('rule.catalogue.check',), {'own_scope': dict.fromkeys(('organisation', 'sibling'), (409, 'STALE_INPUTS'))}),
+    'rule.migrate_to_catalogue': {'own_scope': {'organisation': (409, 'STALE_INPUTS'), 'sibling': (409, 'NOTHING_TO_MOVE')}},
+    'rule.acknowledge': {'own_scope': dict.fromkeys(('organisation', 'sibling'), (409, 'ISSUE_CHANGED'))},
+    'ai_provider.enabled': {'own_scope': {}},
+    # A browser subscription belongs to the one account that registered it.
+    'push.subscribe': {'own_scope': dict.fromkeys(('organisation', 'sibling'), (409, 'PUSH_ENDPOINT_OWNED'))},
+    **dict.fromkeys(('integration.github.test', 'integration.github.disconnect'),
+                    {'own_scope': dict.fromkeys(('organisation', 'sibling'), (409, 'INTEGRATION_NOT_CONNECTED'))}),
+    # Each person's own sessions, feed, inbox and reports.
+    **dict.fromkeys(('account.end_other_sessions', 'calendar_feed.create', 'calendar_feed.revoke', 'feedback.create',
+                     'notification.ack_all'), ELSEWHERE),
+    **dict.fromkeys(('branding.update', 'branding.undo', 'pwa.system.update', 'pwa.provider.resume'), INSTALLATION),
+    **dict.fromkeys(('account.end_sessions', 'account.resend', 'account.reset_link', 'account.revoke_invite',
+                     'account.test_classification', 'identity.link_person'), SHARED_SIGN_IN),
+    **dict.fromkeys(('identity.disable', 'identity.enable'), neighbours(OPERATOR)),
+    **dict.fromkeys(('agent_grant.revoke', 'availability_pattern.end', 'availability_pattern.propose',
+                     'availability_pattern.restore', 'request.create', 'request.edit', 'request.undo_edit',
+                     'request.decide:withdraw', 'wish.create', 'wish.restore', 'wish.update', 'wish.withdraw', 'rotation.request_change'), OWN_ONLY),
+    'notification.preferences.update': {'colleague': (409, 'STALE_REVISION')},  # it only ever writes the caller's own
+    'policy.group': neighbours((409, 'GROUP_CHANGED')),
+    **dict.fromkeys(('planning_group.create', 'planning.settings'), neighbours((422, 'PLANNING_EDITOR_ACCESS'))),
+    'bulk.apply': neighbours((409, 'NOT_FOUND')),
+    # Staging only keeps the caller's own unapplied draft; bulk.apply refuses the foreign person when it is used.
+    'bulk.stage': neighbours((200, None)),
+    # Unknown notices are skipped without a word; a colleague is part of the same audience.
+    'department_content.seen': neighbours((200, None), colleague=None),
+    'event.rsvp': {'colleague': None},
+    # Undo of a creation and removal keep a record that has changed since, and say so in a successful answer.
+    **dict.fromkeys(('membership.undo_create', 'eligibility.undo_create', 'grant.undo_create', 'rotation.undo_plan',
+                     'rotation.remove'), {'stale': (200, None)}),
+    'swap.offer': {'colleague': (404, 'SWAP_ASSIGNMENT_NOT_FOUND')},
+    **dict.fromkeys(('workspace.baseline.refresh.preview', 'workspace.input.preview'), {'reads': True, 'stale': None}),
+    'feedback.export_github': {'reads': True},  # the text to paste; creating the issue is a separate choice
+}
 
 
 def wire(name):
@@ -52,3 +110,17 @@ def test_valid_command_is_refused_for_everyone_else_then_accepted(prepared, name
 
     refuse_then_accept(world, change.role, body, older(body) if older(body) != body else None, send,
                        Expected(change.allowed or COMMAND_ROLE_EXPECTATIONS[wire(name)], **EXPECTED.get(name, {})))
+
+
+@pytest.mark.parametrize('kind', sorted(UNEXERCISED_COMMAND_KINDS))
+def test_command_without_a_valid_request_here_still_asks_who_sent_it(worlds, kind):  # noqa: F811
+    body = {'kind': kind, 'payload': {}}
+    with worlds() as world:
+        before = stored(world)
+        actors = {'signed out': (world.anonymous, (401, 'AUTH_REQUIRED')), 'former member': (world.client(NONMEMBER), FORBIDDEN),
+                  **{role: (world.client(LOCAL + role), FORBIDDEN) for role in s.ROLE_NAMES if role not in COMMAND_ROLE_EXPECTATIONS[kind]}}
+        for who, (client, refusal) in actors.items():
+            if kind.endswith(('.upload', '.add_files')):  # refused before anything is read about the sender
+                refusal = (422, 'UPLOAD_MULTIPART')
+            assert outcome(client.post('/api/commands', headers=headers(world, client), json=body)) == refusal, who
+        assert changed(before, stored(world), ATTEMPT_RECORDS) == []

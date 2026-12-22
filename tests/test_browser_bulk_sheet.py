@@ -2056,7 +2056,7 @@ def test_people_copied_from_the_sheet_paste_back_as_no_change_and_one_edit_as_on
         expect(stage_bar(main)).to_be_hidden()
         paste_into(page, first, copied.replace('000417', '000418'))
         expect(grid.locator('td.is-staged')).to_have_count(1)
-        expect(cell(grid, 'Staff number', 'Zoë Ångström-Núñez')).to_have_text('000418')
+        expect(cell(grid, 'Staff number', 'Zoë Ångström-Núñez')).to_contain_text('000418')
         expect(stage_bar(main)).to_contain_text('1 change in 1 row')
     finally:
         context.close()

@@ -14,7 +14,7 @@ from .unit_seed import SqliteScenarioPool
 # What happened stays recorded, a run or an uploaded file keeps what became of it, and sign-ins and requests are counted:
 # an Undo adds to these, it is not measured by them.
 EVIDENCE = {'record_insertions', 'audit_events', 'command_receipts', 'definition_history', 'change_sets', 'swap_events',
-            'rule_source_bindings', 'outbox', 'jobs', 'import_batches', 'staff_import_batches', 'reference_imports',
+            'rule_source_bindings', 'outbox', 'jobs', 'import_batches', 'staff_import_batches', 'reference_imports', 'source_mappings',
             'sessions', 'rate_limits', 'login_attempts', 'auth_login_events'}
 DERIVED = {'workspace_read_projections', 'read_projection_warm_cursors', 'branding_icon_artifacts'}  # rebuilt from the records
 # Undo adds these again as a new row (a swap or a delegation closes and continues in its successor): they are the same when
@@ -35,7 +35,8 @@ def moves_on(name):
 
 def settled(key, old, new):
     """Undoing an approval retires what was approved instead of proposing it again: it is out of force, as before."""
-    retired = key[0] in APPROVED and (old['status'], new['status']) == ('proposed', 'retired')
+    # A declined proposal is stored as retired too, but nobody approved it.
+    retired = key[0] in APPROVED and (old['status'], new['status']) == ('proposed', 'retired') and new['approved_by']
     return {'status', 'active', 'approved_by', 'approved_at'} if retired else set()
 
 

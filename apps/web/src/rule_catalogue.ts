@@ -2062,10 +2062,11 @@ const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',ov
   when_person_ids:'Only when these people are on duty',mode:'Together or apart',level:'On the same',aggregation:'Counted',assignment_type_ids:'Duty types',service_ids:'Clinics',trainee_category_ids:'Trainee ranks',
   volunteer_required:'Only when they volunteer',overflow_maximum:'Extra places',overflow_category_ids:'Ranks that may use extra places',holder:'Across',maximum_gap:'Maximum gap',required_policy_ids:'Under the limits of',shape:'Shape',participation:'Who counts',rounding:'Round a share',
   proration_basis:'Proration basis',proration_weekdays:'Proration weekdays',prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
-  priority:'Priority',session_priority:'Session order',overtime_priority:'Overtime order',supervisor_relationship:'Supervisor',balance_by:'Balance',balance_weight:'Balance importance',
+  priority:'Priority',session_priority:'Session order',order_scope:'Mandatory order scope',overtime_priority:'Overtime order',supervisor_relationship:'Supervisor',balance_by:'Balance',balance_weight:'Balance importance',
   supervisor_conditions:'Preferred supervisors',
   balance_window:'Balance over',balance_window_days:'Days in the run',balance_target_mode:'Mode to aim for',balance_target_share:'Share to aim for (0–1)',
   share_adjustment:'Share of a fair amount',tolerance_percent:'Leeway around the aim (%)',tolerance_units:'Leeway of at least',
+  alternation_unit:'Alternation unit',sequence_starts_on:'Sequence starts on',lead_only:'Team lead opportunities only',priority_groups:'Priority groups in order',
   credit_conditions:'Counts only alongside others',credit_minimum_others:'Others needed on the duty',selection_order:'Most preferred first',selection_period:'Choose the group for',
   overtime_extension_days:'Extra days with overtime',distribution:'Share out',comparison:'Groups',period_months:'Months back',weight:'Weight',optimize_greedy:'Also used by the basic scheduler',within:'Duties in the share',
   target_share:'Share to aim for (0–1)',distribution_period:'Spread over',continuity:'Leads through the duty'};
@@ -2083,6 +2084,11 @@ const SETTING_HELP:Record<string,string>={continuity:'The same lead: one person 
   window_days:'Used when counted over any run of days.',balance_window_days:'Used when balanced over any run of days.',period_days:'Days or months back, not both.',period_months:'Days or months back, not both.',
   leave_buffer_days:'Also keep this many days free before and after leave.',overflow_maximum:'Places allowed above the number, for the ranks below.',
   series_length:'Days in a row of these duties before the days off.',priority:'Higher is chosen first for a session.',session_priority:'Higher fills matching sessions earlier.',
+  order_scope:'Enforce mandatory fill order within each location separately, or across all locations in the department for the same week.',
+  alternation_unit:'Whole day keeps AM and PM sessions on the same local day with one person and counts them as one turn.',
+  sequence_starts_on:'Optional start date anchoring the alternating sequence.',
+  lead_only:'On: alternate who is named team lead. Off: alternate who is assigned to the clinic or duty.',
+  priority_groups:'Optional rank or tag tiers; only the highest tier with an eligible available person competes.',
   overtime_priority:'Higher is offered overtime first.',volunteer_required:'On: only within the person’s approved Available for overtime request. Off: whenever they are free.',balance_weight:'How much the balance counts against other preferences.',balance_target_share:'For example 0.5: half the duties in that mode.',
   share_adjustment:'A percentage of a fair share (50% is half), or an amount more or less than it in the rule’s unit.',
   tolerance_percent:'Being this close to the aim costs nothing.',tolerance_units:'The leeway is never smaller than this, in the rule’s unit. Empty: 1 (4 for hours).',
@@ -2108,8 +2114,8 @@ const appliesMarked=(kind:string,props:Record<string,Row>):Record<string,Applies
   ...Object.entries((p['x-choice-metrics']||{}) as Record<string,string[]>).map(([v,metrics])=>[`${kind}.${f}=${v}`,{metric:metrics}])]));
 /** Engine kinds as plain section headings: shown only when a rule's Settings has more than one. */
 const KIND_WORDS:Record<string,string>={block_quota:'Counts over dates or months',max_duties:'Duties per day, week or run of days',max_hours:'Hours per day, week or run of days',
-  restriction:'No duties',minimum_cover:'Fewest people',maximum_participants:'Most people',supervision_limit:'Supervision',spread_evenly:'Spread evenly',max_consecutive_weekends:'Weekends in a row',weekend_shape:'Weekend shape',
-  shift_succession:'Duty order',forbidden_transition:'A duty not allowed after another',travel_buffer:'Travel time',together_apart:'Together or apart',allocation_preference:'Who is chosen first',balance_goal:'Fair share',min_rest:'Rest'};
+  restriction:'No duties',minimum_cover:'Fewest people',maximum_participants:'Most people',supervision_limit:'Supervision',spread_evenly:'Spread evenly',supervision_continuity:'Supervision continuity',max_consecutive_weekends:'Weekends in a row',weekend_shape:'Weekend shape',
+  shift_succession:'Duty order',forbidden_transition:'A duty not allowed after another',travel_buffer:'Travel time',together_apart:'Together or apart',duty_alternation:'Duty alternation',allocation_preference:'Who is chosen first',balance_goal:'Fair share',min_rest:'Rest'};
 /** A setting's choices in plain words (the stored values are engine names: "assignment", "service_group"). */
 const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:'The same lead for the whole duty',continuous:'A lead at every moment (may hand over)'},aggregation:{assignment:'Each session on its own',service:'Across the clinic',service_group:'Across the clinic group'},
   group_by:{all:'To all duties together',supervisor:'Separately with each supervisor',weekday:'Separately for each weekday'},
@@ -2125,7 +2131,9 @@ const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:
   period:{rota:'This rota',rolling:'The last few days or months',since:'Since a date',all_history:'All history',month:'Calendar month',quarter:'Calendar quarter',year:'Calendar year',block:'Each person’s rotation block',custom:'Chosen dates'},
   aim:{equal_share:'An equal share',target:'Each person’s target',min_per_pair:'At least once per pair',max_min:'Raise the lowest',workload_spread:'An even workload spread'},share_by:{available_days:'Days each person is available',equal:'Equally',offered:'Overtime each person offered',supervisable_sessions:'Sessions each person can supervise'},
   distribution:{people:'Evenly between people',share:'A share of each person’s duties',period_spread:'Evenly across weeks',pair_limit:'A limit per pair'},
-  distribution_period:{week:'Each week',rota:'The whole rota'},selection_period:{duty:'Each duty',week:'Each week'}};
+  distribution_period:{week:'Each week',rota:'The whole rota'},selection_period:{duty:'Each duty',week:'Each week'},
+  order_scope:{location:'Each location separately',department:'Across all locations (department)'},
+  alternation_unit:{day:'Whole day (AM + PM together)',session:'Each session'}};
 /** A setting that is a condition tree (or an ordered list of them): edited with the shared condition builder. */
 const isTree=(p:Record<string,any>)=>[p,...(p.anyOf||[])].some((x:Record<string,any>)=>String(x.$ref||'').endsWith('/Conditions'));
 const isTreeList=(p:Record<string,any>)=>p.type==='array'&&String(p.items?.$ref||'').endsWith('/Conditions');

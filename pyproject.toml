@@ -32,6 +32,22 @@ include = ["apps*", "packages*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+filterwarnings = [
+  # starlette==1.10.0 / fastapi==0.162.0: TestClient emits StarletteDeprecationWarning
+  # when pinned httpx==0.28.1 is installed instead of httpx2.
+  "ignore:Using `httpx` with `starlette\\.testclient` is deprecated; install `httpx2` instead\\.:UserWarning:fastapi\\.testclient",
+  "ignore:Using `httpx` with `starlette\\.testclient` is deprecated; install `httpx2` instead\\.:UserWarning:starlette\\.testclient",
+  # SQLAlchemy==2.1.6: dialect reflection does not support expression-based indexes
+  # (e.g. uq_catalogue_rule_active) in immutable historical migrations (0109) and reflection tests.
+  # SQLAlchemy's util.warn attributes caller module (migrations/tests), so exclude apps.*/packages.*/scripts.*.
+  "ignore:Skipped unsupported reflection of expression-based index .*:sqlalchemy.exc.SAWarning:(sqlalchemy\\.|alembic\\.|migrations\\.|tests\\.|[0-9]{4}_.*_py$)",
+  # SQLAlchemy==2.1.6: postgresql reflection attaches 'dialect_options' to reflected CHECK constraints
+  # and reflection._reflect_check_constraints unpacks CheckConstraint(**const_d) without popping it.
+  "ignore:Can't validate argument 'dialect_options'; can't locate any SQLAlchemy dialect named 'dialect':sqlalchemy.exc.SAWarning:(sqlalchemy\\.|alembic\\.|migrations\\.|tests\\.|[0-9]{4}_.*_py$)",
+  # alembic==1.20.1: SQLite batch_alter_table in immutable landed migration 0026_rotation_types
+  # omits the unnamed legacy CHECK constraint on reflected table 'rotations'.
+  "ignore:Unnamed CHECK constraint on reflected table 'rotations' is being omitted from the table recreate:UserWarning:alembic\\.operations\\.batch",
+]
 markers = [
   "invariant(guards): safety, tenancy, migration, version or design guard that every pull request runs; with guards, its integration layer runs only when a path with one of those prefixes changes",
   "unit: pure in-memory unit tests (no database, HTTP server, browser, or sleep)",

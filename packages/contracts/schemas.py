@@ -6022,7 +6022,6 @@ class BaselineDependency(Schema):
     source: str | None = None
     row_id: ID | None = None
     row_revision: int | None = None
-    canonical_hash: str | None = None
     mode: BaselineDependencyMode
     field_scope: list[str] = Field(default_factory=list)
     definition_history_id: ID | None = None

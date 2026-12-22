@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from sqlalchemy import func, select
 
-from apps.api import models as m
+from apps.api import baseline_manifest, models as m
 from apps.api.db import transaction
 from apps.api.snapshots import snapshot_inputs
 from apps.api.workspace_baselines import capture
@@ -173,6 +173,103 @@ def test_use_all_defaults_captures_again_clears_entries_and_keeps_rota_rules(h):
     assert rule["id"] not in {policy["id"] for policy in snapshot["policies"]}, "the rota still switches it off"
     [(detail, reason)] = audit(h, draft, "use_all_defaults")
     assert reason == REASON and detail["input_change"]["selection"] == {"all": True}
+
+
+def evidence(h, draft):
+    """Per baseline of the draft, oldest first: its evidence rows without their ids, the stored rows, the hash and whether
+    the product's own check accepts them. None for a baseline without a manifest."""
+    row = m.WorkspaceBaselineDependency
+    found = []
+    with transaction(h.app.state.engine) as db:
+        for ident, _ in stored(h, draft)["baselines"]:
+            manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(m.WorkspaceBaselineManifest.baseline_id == ident))
+            if manifest is None:
+                found.append(None)
+                continue
+            rows = [dict(value) for value in db.execute(select(row.__table__).where(row.manifest_id == manifest.id)
+                                                        .order_by(row.source, row.entity_kind, row.entity_id)).mappings()]
+            content = [{key: value for key, value in value.items() if key not in {"id", "manifest_id", "created_at"}}
+                       for value in rows]
+            found.append({"content": content, "rows": rows, "hash": manifest.manifest_hash, "counts": manifest.source_counts,
+                          "complete": manifest.completeness == "complete" and manifest.dependency_count == len(rows) > 0,
+                          "intact": baseline_manifest.manifest_is_intact(db, manifest)})
+    return found
+
+
+def step(h, draft, kind):
+    return h.command("coordinator", f"workspace.{kind}", {"reason": f"Synthetic {kind}"}, draft["id"],
+                     draft["revision"])["workspace"]
+
+
+def take_all_defaults(h, draft):
+    preview = read(h, draft)
+    return command(h, "use_all_defaults", {"baseline_hash": preview["baseline_hash"], "reason": REASON,
+                                           "comparison_hash": preview["comparison_hash"]}, draft)["workspace"]
+
+
+def test_undo_and_redo_of_use_all_defaults_carry_the_evidence_of_the_baseline_they_restore(h):
+    draft, *_ = two_department_changes(h)
+    draft = take_all_defaults(h, draft)
+    earlier, captured = history = evidence(h, draft)
+    assert earlier["content"] != captured["content"] and earlier["hash"] != captured["hash"]
+    for kind, source in (("undo", earlier), ("redo", captured)):
+        draft = step(h, draft, kind)
+        *before, latest = evidence(h, draft)
+        assert before == history, "the earlier baselines' evidence is history and never changes"
+        assert latest["complete"] and latest["intact"]
+        assert {key: latest[key] for key in ("content", "hash", "counts")} == {
+            key: source[key] for key in ("content", "hash", "counts")}
+        page = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/dependencies?limit=500")
+        assert page["total"] == len(source["rows"]) and page["manifest"]["manifest_hash"] == source["hash"]
+        history = [*before, latest]
+    assert all(found["complete"] and found["intact"] for found in history)
+
+
+def test_a_baseline_from_before_manifests_is_restored_without_one(h, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(baseline_manifest, "capture_manifest", lambda *_: None)
+        draft, *_ = two_department_changes(h)
+    original = stored(h, draft)["baselines"][-1][1]
+    draft = step(h, take_all_defaults(h, draft), "undo")
+    assert stored(h, draft)["baselines"][-1][1] == original
+    earlier, captured, restored = evidence(h, draft)
+    assert earlier is None and captured["intact"] and restored is None
+    page = h.get("coordinator", f"/api/workspaces/{draft['id']}/baseline/dependencies")
+    assert (page["items"], page["total"], page["manifest"]) == ([], 0, None)
+
+
+def test_a_changed_missing_or_added_evidence_row_fails_the_manifest_check(h, monkeypatch):
+    draft = h.workspace("Synthetic evidence check")
+    with transaction(h.app.state.engine) as db:
+        manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(m.WorkspaceBaselineManifest.workspace_id == draft["id"]))
+        rows = baseline_manifest._evidence(db, manifest)
+        # The forms the database could change: no field list, a list of fields, and no history record.
+        assert {type(row["field_scope"]) for row in rows} == {type(None), list} and None in {row["history_id"] for row in rows}
+
+        def intact(found):
+            monkeypatch.setattr(baseline_manifest, "_evidence", lambda *_: found)
+            return baseline_manifest.manifest_is_intact(db, manifest)
+
+        assert intact(rows) and intact(rows[::-1]), "the order of the rows says nothing"
+        for name, value in (("row_hash", "0" * 64), ("entity_revision", 99), ("mode", "derived"), ("field_scope", ["added"])):
+            assert not intact([{**rows[0], name: value}, *rows[1:]]) or rows[0][name] == value, name
+        assert not intact(rows[1:])
+        assert not intact([*rows, {**rows[0], "entity_id": "added"}])
+
+
+def test_a_generation_snapshot_is_held_to_the_manifest_it_names(h):
+    from apps.api.errors import Problem
+    from apps.api.workspace_baselines import baseline_reference, latest, verify_generation_snapshot
+
+    draft = step(h, take_all_defaults(h, two_department_changes(h)[0]), "undo")  # the latest baseline is a copy
+    with transaction(h.app.state.engine) as db:
+        workspace, baseline = db.get(m.Workspace, draft["id"]), latest(db, draft["id"])
+        summary = baseline_manifest.baseline_manifest_summary(baseline)
+        snapshot = lambda manifest: {"baseline": {**baseline_reference(baseline), "manifest": manifest}}
+        assert verify_generation_snapshot(db, workspace, snapshot(summary)).id == baseline.id
+        with pytest.raises(Problem, match="no longer matches its reference") as refused:
+            verify_generation_snapshot(db, workspace, snapshot({**summary, "manifest_hash": "0" * 64}))
+        assert refused.value.code == "BASELINE_INVALID"
 
 
 def test_undo_and_redo_restore_entries_keep_state_and_baseline_exactly(h):

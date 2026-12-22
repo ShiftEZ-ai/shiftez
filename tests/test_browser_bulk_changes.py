@@ -413,11 +413,14 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
         # the connection lost and repays it with a full refresh. So each minute below starts with no read out and is one
         # jump (fast_forward: the pulse timer fires once, at the end), never a run through its 10 s ticks whose first
         # pulse read could still be out when the clock passes 60 s more.
+        # The clock also stands still between the jumps: left to run, a 10 s tick that came due after the check for reads
+        # still out and before the jump sent a pulse read which that jump then put past its limit.
         no_read_out = lambda: wait_until(page, lambda: not out, lambda: [r.url for r in out])
         with page.expect_response(reread):  # the owed redraw, paid by the next tick
             page.clock.run_for(10_000)
         reads = []
         page.on('request', lambda r: reads.append(r.url) if '/api/me' in r.url or '/api/bulk/rows' in r.url else None)
+        page.clock.pause_at(page.evaluate("new Date(Date.now() + 5000).toISOString()"))
         for _ in range(2):
             no_read_out()
             with page.expect_response('**/api/pulse'):

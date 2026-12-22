@@ -142,6 +142,7 @@ def test_the_report_names_each_endpoint_and_server_peak():
     table = load.markdown(report)
     assert "| home: /api/home | 10 | 55 | 96 | 99 | 0.0% | 0 | 0.33 |" in table
     assert "| api memory mb | 350 | 222.5 to 327.5 (GROWING) |" in table
+    assert f"Machine: {os.cpu_count()} x {load.processor()}." in table
     assert "200 staff open a page about every 60 s, and about every 30 s in one busy spell of 180 s" in table
     assert "Breaking point" not in table and "Saturation" not in table
     json.dumps(report)
@@ -149,18 +150,20 @@ def test_the_report_names_each_endpoint_and_server_peak():
 
 LOG = [
     ("one", 101.0, "command_handler_started", {"command_kind": "shift.create", "threadpool_wait_ms": 100.0}),
-    ("one", 101.1, "write_phase_completed", {"phase": "operation", "phase_wait_ms": 7.0}),  # A small write without the lock
-    ("one", 103.0, "write_attempt_started", {}), ("one", 103.0, "write_connection_acquired", {"pool_wait_ms": 50.0}),
-    ("one", 104.0, "write_lock_acquired", {"lock_wait_ms": 1000.0}),
-    ("one", 104.4, "write_phase_completed", {"phase": "operation", "phase_wait_ms": 400.0}),
-    ("one", 104.5, "write_phase_completed", {"phase": "commit", "phase_wait_ms": 100.0}),
-    ("one", 104.5, "write_phase_completed", {"phase": "cleanup", "phase_wait_ms": 1.0}),
+    # A small write beside the command, which counts it for the rate limit
+    ("one", 101.1, "write_attempt_started", {}), ("one", 101.1, "write_lock_acquired", {"lock_wait_ms": 9.0}),
+    ("one", 101.1, "write_phase_completed", {"phase": "operation", "phase_wait_ms": 7.0}),
+    ("one", 103.0, "write_attempt_started", {"command_kind": "shift.create"}), ("one", 103.0, "write_connection_acquired", {"command_kind": "shift.create", "pool_wait_ms": 50.0}),
+    ("one", 104.0, "write_lock_acquired", {"command_kind": "shift.create", "lock_wait_ms": 1000.0}),
+    ("one", 104.4, "write_phase_completed", {"command_kind": "shift.create", "phase": "operation", "phase_wait_ms": 400.0}),
+    ("one", 104.5, "write_phase_completed", {"command_kind": "shift.create", "phase": "commit", "phase_wait_ms": 100.0}),
+    ("one", 104.5, "write_phase_completed", {"command_kind": "shift.create", "phase": "cleanup", "phase_wait_ms": 1.0}),
     ("one", 104.6, "http_request", {"status": 200, "duration_ms": 3700.0}),
     ("two", 102.0, "command_handler_started", {"command_kind": "shift.update", "threadpool_wait_ms": 1.0}),
     ("two", 105.0, "http_request", {"status": 503, "duration_ms": 3001.0}),
     ("three", 105.0, "command_handler_started", {"command_kind": "swap.offer", "threadpool_wait_ms": 1.0}),
-    ("three", 105.0, "write_attempt_started", {}), ("three", 105.0, "write_lock_acquired", {"lock_wait_ms": 0.0}),
-    ("three", 107.0, "write_phase_completed", {"phase": "operation", "phase_wait_ms": 2000.0}),
+    ("three", 105.0, "write_attempt_started", {"command_kind": "swap.offer"}), ("three", 105.0, "write_lock_acquired", {"command_kind": "swap.offer", "lock_wait_ms": 0.0}),
+    ("three", 107.0, "write_phase_completed", {"command_kind": "swap.offer", "phase": "operation", "phase_wait_ms": 2000.0}),
     ("three", 107.0, "http_request", {"status": 200, "duration_ms": 2001.0}),
 ]
 

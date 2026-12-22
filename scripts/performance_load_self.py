@@ -723,6 +723,15 @@ class Sampler(threading.Thread):
         self.join()
 
 
+def processor():
+    """The model of the processor. Hosted runners differ enough to change the result of a run."""
+    try:
+        lines = Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return "unknown"
+    return next((line.partition(":")[2].strip() for line in lines if line.startswith("model name")), "unknown")
+
+
 def growth(values):
     """Compare the middle value of the first and last third of a steady period."""
     third = len(values) // 3
@@ -781,6 +790,8 @@ def command_times(path):
             if key not in commands:
                 continue
             command = commands[key]
+            if message.startswith("write_") and "command_kind" not in row:
+                continue  # A small write beside the command, such as counting it for the rate limit
             if message == "write_attempt_started":
                 command.setdefault("prepared", instant(row))
             elif message == "write_connection_acquired":
@@ -903,7 +914,7 @@ def build_report(name, profile, runs, sampler, commands):
         "saves": save_times(commands, run.steady_from, run.steady_until), "jobs": run.jobs, "correctness": correctness(run),
         "spells": [{"spell": spell, "asked": size, **step_report(run, commands, since, until)}
                    for spell, (size, since, until) in zip(SPELLS, run.steps)], **parts,
-        "revision": os.environ.get("GITHUB_SHA"), "processors": os.cpu_count(), "load_average": [round(n, 1) for n in os.getloadavg()],
+        "revision": os.environ.get("GITHUB_SHA"), "processors": os.cpu_count(), "processor": processor(), "load_average": [round(n, 1) for n in os.getloadavg()],
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -963,7 +974,8 @@ def markdown(report):
              f"spell of {day['busy_seconds']:g} s. About {day['swaps_per_minute']:g} swap steps a minute. {day['shared_planners']} planners share a "
              f"rota and {day['own_planners']} have their own; each saves every {pause(day['save_seconds'])}. A rota check runs every "
              f"{pause(day['check_seconds'])}, beside an auto-schedule run. {report['requests']} requests in {report['load_seconds']} s "
-             f"({report['requests_per_second']}/s) after everybody had signed in. Times are reported, not judged.", "",
+             f"({report['requests_per_second']}/s) after everybody had signed in. Times are reported, not judged. "
+             f"Machine: {report['processors']} x {report['processor']}.", "",
              *listed("Failures", report["failures"]), *listed("Out of time (does not fail this profile)", report["reported_only"]), *step_table("Pages asked/s", report["spells"])]
     lines += ["| Endpoint | Requests | p50 ms | p95 ms | p99 ms | Errors | Expected refusals | Req/s |", "|---|--:|--:|--:|--:|--:|--:|--:|"]
     lines += [f"| {name} | {row['requests']} | {row['p50_ms']:.0f} | {row['p95_ms']:.0f} | {row['p99_ms']:.0f} | "

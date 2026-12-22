@@ -19,8 +19,11 @@ def test_policy_preview_includes_coverage_consequences_without_changing_activati
     assert gap["detail"]["required"] == 1 and gap["detail"]["available"] == 0
     # Preview does not mutate the draft or activate policy. Final validation agrees.
     assert h.detail(workspace)["workspace"]["validation"]["error_count"] == 0
-    h.command("approver", "policy.activate", {"reason": "Independent review"},
-              proposal["id"], proposal["revision"])
+    activated = h.command("approver", "policy.activate", {"reason": "Independent review"},
+                          proposal["id"], proposal["revision"])["record"]
     result = h.lifecycle(workspace, "validate")["workspace"]["validation"]
     assert result["error_count"] == impact["evaluation"]["error_count"]
-    assert result["findings"] == impact["evaluation"]["findings"]
+    # The preview cites the proposed revision and the check cites the activated one; nothing else differs.
+    [checked] = result["findings"]
+    assert restriction["rule_version"] == proposal["revision"] and checked["rule_version"] == activated["revision"]
+    assert {**checked, "rule_version": None} == {**restriction, "rule_version": None}

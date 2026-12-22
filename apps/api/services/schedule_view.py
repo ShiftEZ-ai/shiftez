@@ -560,6 +560,7 @@ def publication_session_flags(db, actor, publication, shifts, zone):
 
 _STAFF_SAFE_DETAIL_KEYS = frozenset({'qualification_failures'})
 _STAFF_UNAVAILABLE_MESSAGE = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
+_STAFF_OVERLAP_MESSAGE = 'Overlapping duties are scheduled at this time'
 
 
 def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_id=None):
@@ -589,6 +590,7 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
         safe_detail = ({k: raw_detail[k] for k in _STAFF_SAFE_DETAIL_KEYS if k in raw_detail}
                        if raw_detail else None) or None
         message = (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
+                   else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
                    else finding.get('message') or '')
         projected.append({
             'code': code,

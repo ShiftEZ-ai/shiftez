@@ -11681,6 +11681,16 @@
             "title": "Code",
             "type": "string"
           },
+          "failure_class": {
+            "default": "configuration",
+            "enum": [
+              "data",
+              "configuration",
+              "code"
+            ],
+            "title": "Failure Class",
+            "type": "string"
+          },
           "strict_status": {
             "const": "INFEASIBLE",
             "title": "Strict Status",

@@ -1,8 +1,9 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from itertools import count
 from random import Random
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
 from sqlalchemy import select
@@ -214,7 +215,11 @@ def test_seeded_refusal_bytes_match_the_full_admission_oracle(h, monkeypatch, ca
     # Freeze only the API's opaque request ID so the complete HTTP bodies can be compared verbatim.
     monkeypatch.setattr(api_main, 'secrets', SimpleNamespace(token_hex=lambda n: '0' * (2 * n)))
     def save():
-        return h.client('coordinator').post('/api/commands', headers={'idempotency-key': str(uuid4())}, json=value)
+        # A refusal cites the unsaved duty by the id its attempt drew. Give both attempts the same id sequence.
+        drawn = count()
+        with monkeypatch.context() as ids:
+            ids.setattr(m, 'uid', lambda: str(uuid5(NAMESPACE_URL, f'{case}:{next(drawn)}')))
+            return h.client('coordinator').post('/api/commands', headers={'idempotency-key': str(uuid4())}, json=value)
     with monkeypatch.context() as full:
         full.setattr(planning, 'assignment_check_scope', lambda *_: None)
         expected = save()

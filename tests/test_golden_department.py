@@ -9,6 +9,7 @@ from packages.domain.cp_sat import generate
 from packages.domain.fill_priority import allocation_tier
 from packages.domain.generation import allocation_settings
 from packages.domain.patterns import day_of
+from packages.domain.recurrence import absence_closure_policy_for
 from packages.domain.validation import evaluate, finding_observations
 from scripts.golden_department import day, load_department, seed_department
 from scripts.golden_scenarios import command_key
@@ -155,6 +156,10 @@ def check_outcomes(h, size, record_property):
                          ('preferences', lambda data, shift, person: allocation_settings(data, shift, person)[0])]:
         without = {**expansion, 'policies': [p for p in expansion['policies'] if p['id'] != ids[key]]}
         assert measure(expansion, night, pid) > measure(without, night, pid), key
+    # A closure policy governs sessions without a finding, so its witness is the policy each session resolves.
+    closure = absence_closure_policy_for(expansion, training)
+    assert closure['policy_id'] == ids['absence_closure'] and closure['allow_closure'] and not closure['auto_close']
+    assert absence_closure_policy_for(expansion, night) is None
 
     result = generate(data, spec['expect']['search_seconds'], workers=1)
     record_property('golden_solver_status', result['solver_status'])

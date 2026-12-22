@@ -4,7 +4,7 @@ from .recurrence import inactive
 from datetime import date, timedelta
 import hashlib
 import json
-from .quotas import rounding_words
+from .quotas import QUOTA_DEVIATION_CODES, rounding_words
 from .time import DEFAULT_TIME_ZONE, aware
 
 
@@ -18,7 +18,11 @@ def contract_cause_sentence(codes, family, fallback):
 
 
 def issue_key(finding):
-    values = [str(finding.get(k) or '') for k in ('code', 'rule_id', 'shift_id', 'person_id', 'start')]
+    # A quota deviation belongs to its person and window. The session it cites, when only one duty counts, is evidence
+    # that comes and goes as duties change, so it must not split or rename the issue.
+    session = None if finding.get('code') in QUOTA_DEVIATION_CODES.values() else finding.get('shift_id')
+    values = [str(value or '') for value in (finding.get('code'), finding.get('rule_id'), session,
+                                             finding.get('person_id'), finding.get('start'))]
     if finding.get('code') == 'CATALOGUE_VALIDITY_CHANGED':
         values.extend(str((finding.get('detail') or {}).get(k) or '') for k in ('catalogue', 'record_id'))
     if transfer := (finding.get('detail') or {}).get('transfer_id'):

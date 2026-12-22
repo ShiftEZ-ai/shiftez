@@ -9135,6 +9135,7 @@ class SolverConflictSession(SolverConflictPerson):
 
 class SolverConflictExplanation(Schema):
     code: Literal['CONFLICTING_REQUIREMENTS', 'CONFLICT_EXPLANATION_UNRESOLVED', 'DIAGNOSTIC_MODEL_ERROR']
+    failure_class: FailureClass = 'configuration'
     strict_status: Literal['INFEASIBLE']
     explanation_status: Literal['INFEASIBLE', 'UNKNOWN', 'MODEL_INVALID']
     implementation_error: bool
@@ -12410,6 +12411,7 @@ RULE_KINDS = (
     ('weekend_shape', 'Weekend shape', 'Prefer whole weekends on or off, or the same duty all weekend.', 'Work both weekend days or neither'),
     ('shift_succession', 'Shift order', 'Prefer forward rotation, avoid quick changes, rest after a run of evenings.', 'No morning within 2 days of an evening'),
     ('together_apart', 'Together or apart', 'Prefer named people on the same days, or on different days.', 'Keep two new residents apart'),
+    ('duty_alternation', 'Duty alternation', 'Prefer people to take turns at matching duties, by whole day or by session.', 'Two consultants alternate clinic days'),
 )
 RULE_HELP = {
     'handover_overlap': 'One person from each duty must be present together at the same place for the minimum uninterrupted time. Both must match Who.',
@@ -12439,6 +12441,7 @@ RULE_HELP = {
     'weekend_shape': 'A preference for whole weekends on or off, or for the same duty on each weekend day worked.',
     'shift_succession': 'A preference about which duty follows which: forward rotation, a gap after some duties, or rest after a run of evenings or nights.',
     'together_apart': 'A preference that named people work on the same days, or on different days. Only planners see it.',
+    'duty_alternation': 'A preference that matching people take turns, by whole day or by session, within the tolerance you set. Auto-schedule follows it when it can; it never blocks a rota.',
 }
 RULE_NUMBER_FIELD = {
     kind: (PER_PERSON_FIELD[kind], label) for kind, label in {
@@ -12461,7 +12464,7 @@ RULE_TOPICS = (
      'icon': 'chart', 'hint': 'What people should reach over a period.', 'hue': 'amber'},
     {'name': 'Restrictions & protected time', 'kinds': ('restriction',),
      'icon': 'lock', 'hint': 'Times people are kept off duty.', 'hue': 'sky'},
-    {'name': 'Preferences & fairness', 'kinds': ('allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart'),
+    {'name': 'Preferences & fairness', 'kinds': ('allocation_preference', 'allocation_overtime', 'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation'),
      'icon': 'layers', 'hint': 'Advice for auto-schedule; never blocks a rota.', 'hue': 'violet'},
 )
 # An issue popover (the shared issue marker, D78) lists at most this many issues, then "Show all M in Fix list".

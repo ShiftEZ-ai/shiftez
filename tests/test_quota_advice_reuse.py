@@ -1589,9 +1589,11 @@ def check_protected_progress(data, result, progress, prepared_issues):
     sid, pid = data['shifts'][0]['id'], fact['person_id']
     rebalance = data.get('generation_options', {}).get('mode') == 'rebalance'
     restored = result['preparation_reused']
-    restriction = {'classification': 'protected', 'code': 'RESTRICTION', 'count': 1,
+    restriction = {'classification': 'protected', 'failure_class': 'configuration', 'remediation_type': 'schedule',
+                   'rule_version': fact['revision'], 'code': 'RESTRICTION', 'count': 1,
                    'samples': [{'shift_id': sid, 'person_id': pid, 'rule_id': fact['id']}]}
-    gap = {'classification': 'protected', 'code': 'COVERAGE_GAP', 'count': 1, 'samples': [{'shift_id': sid}]}
+    gap = {'classification': 'protected', 'failure_class': 'configuration', 'remediation_type': 'schedule',
+           'rule_version': None, 'code': 'COVERAGE_GAP', 'count': 1, 'samples': [{'shift_id': sid}]}
     # Restore publishes the parent issue. Its derived gap is in the preparation until validation
     # replaces the original findings with those for the new assignments.
     checking = [] if restored else [('checking', None)]

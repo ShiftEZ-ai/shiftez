@@ -12,6 +12,8 @@ import subprocess
 import pytest
 
 from packages.contracts import schemas as contract
+from packages.domain.reports import unguarded_cell
+from tests.csv_guard_cases import CASES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -336,6 +338,14 @@ def test_csv_keeps_formula_text_as_text_and_rows_intact(run):
     assert not any(c.startswith(FORMULA) for c in parsed[0] if c not in numbers)
     # Plain numbers (negative too) stay numbers; a field with any locale's separator is quoted.
     assert run('return ["-5","a;b","a\\tb","x"].map(x.csvCell);') == ['-5', '"a;b"', '"a\tb"', 'x']
+
+
+def test_csv_text_cells_follow_the_cases_shared_with_the_server_writer(run):
+    texts, written = zip(*CASES)
+    text = run('return x.csvText(input);', [[cell] for cell in texts if cell])
+    assert list(csv.reader(io.StringIO(text, newline=''))) == [[cell] for cell in written if cell]
+    # What the web writes, the server's reader gives back, a plain negative number included.
+    assert [unguarded_cell(cell) for cell in (*written, '-5')] == [*texts, '-5']
 
 
 def test_export_notes_never_advises_fit_width_when_fit_mode_is_active(run):

@@ -18,9 +18,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && format('ci-push-{0}', github.ref_name)) || format('ci-{0}-{1}', github.event_name, github.run_id) }}
-  # A main or release/* run always finishes; while it does, only the newest waiting push to that branch is kept.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || (github.event_name == 'push' && format('ci-push-{0}', github.ref_name)) || (github.event_name == 'workflow_dispatch' && format('ci-dispatch-{0}-{1}', github.ref_name, inputs.quality || 'none')) || format('ci-{0}-{1}', github.event_name, github.run_id) }}
+  # A started push or requested run on main or release/* always finishes; while it does, only the newest waiting run in
+  # its group is kept. On any other branch, a new requested run cancels the older one with the same quality choice.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref_name != 'main' && !startsWith(github.ref_name, 'release/')) }}
 
 env:
   PYTHON_VERSION: '3.13'
@@ -130,6 +131,8 @@ jobs:
           # A pull request that changes apps/web/ gets these workers instead of CI_PR_MAX_WORKERS. The script has the defaults.
           CI_PR_WEB_MAX_WORKERS: ${{ vars.CI_PR_WEB_MAX_WORKERS }}
           CI_PR_BROWSER_FLOOR: ${{ vars.CI_PR_BROWSER_FLOOR }}
+          CI_PR_WEB_BLAST_THRESHOLD: ${{ vars.CI_PR_WEB_BLAST_THRESHOLD }}
+          CI_PR_FULL_WEB_WORKERS: ${{ vars.CI_PR_FULL_WEB_WORKERS }}
           GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
         run: python3 -m scripts.ci_select_tests --history "$RUNNER_TEMP/ci-history/history.json" --plan "$RUNNER_TEMP/plan.json"
 

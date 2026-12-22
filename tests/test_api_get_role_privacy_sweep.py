@@ -11,7 +11,10 @@ from dataclasses import dataclass, field
 import json
 
 import pytest
+from sqlalchemy import select
 
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.contracts import schemas as s
 from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
                                  PUB_TEAM, RULE_READ, SCHEDULE, TEAM, roles)
@@ -345,7 +348,22 @@ def test_private_and_tenant_markers_have_positive_controls(tenants):
         (world.org2_admin, "/api/directory", ORG2_CONTACT),
         (world.sibling_coordinator, "/api/content", SIBLING_NOTICE_TEXT),
         (world.org2_coordinator, "/api/content", ORG2_NOTICE_TEXT),
+        # The record ids the sweep looks for, each where its own department lists it.
+        (world.org2_admin, "/api/me", world.org2_ids["organisation_id"]),
+        (world.org2_admin, "/api/me", world.org2_ids["department_id"]),
+        (world.org2_coordinator, "/api/workspaces", world.org2_ids["workspace_id"]),
+        (world.org2_admin, "/api/directory", world.org2_ids["person_id"]),
+        (world.sibling_coordinator, "/api/workspaces", world.sibling_ids["workspace_id"]),
+        ("admin", "/api/me", h.seed["organisation_id"]),
+        ("admin", "/api/me", h.seed["department_id"]),
+        ("coordinator", "/api/workspaces", world.ids["workspace_id"]),
+        ("coordinator", "/api/publications", world.ids["publication_id"]),
+        ("coordinator", "/api/jobs", world.ids["job_id"]),
     ]
+    # The names that no refusal of the command and write route sweeps may carry.
+    with transaction(owner) as db:
+        checks += [("coordinator", "/api/directory", name) for name in db.scalars(
+            select(m.Person.display_name).where(m.Person.id.in_(h.seed["people"])))]
     for role, path, marker in checks:
         resp = h.client(role).get(path)
         assert resp.status_code == 200, (role, path, resp.status_code)

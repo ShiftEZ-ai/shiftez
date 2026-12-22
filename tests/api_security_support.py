@@ -21,7 +21,7 @@ from .api_command_cases import PREFERENCE
 from .governance_support import identity
 from .test_events import event as create_event
 from .test_generation_sequence import linked, request as sequence_request
-from .test_organisation_isolation import OTHER, digest as org_digest
+from .test_organisation_isolation import OTHER
 from .test_rule_catalogue_v2_api import proposed
 from .test_scheduling_facts_api import workload
 from .test_series_overlap_api import candidate, reviewed
@@ -210,10 +210,6 @@ def db_digest(engine) -> dict[str, str]:
             rows = conn.execute(select(table).order_by(*order)).all()
             out[name] = hashlib.sha256(repr(rows).encode()).hexdigest()
     return out
-
-
-def org_data_digest(engine, organisation_id: str, department_ids: list[str]) -> dict[str, str]:
-    return org_digest(engine, organisation_id, department_ids)
 
 
 def text_body(response) -> str:

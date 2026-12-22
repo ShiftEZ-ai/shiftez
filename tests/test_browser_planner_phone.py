@@ -554,8 +554,11 @@ def test_hidden_completed_jobs_load_on_open_and_live_jobs_still_auto_open(browse
         last_action = panel.get_by_role('button', name='Run auto-schedule', exact=True)
         last_action.focus()
         expect(last_action).to_be_focused()
-        assert last_action.evaluate("""e=>{const r=e.getBoundingClientRect();return r.top>=document.querySelector('.topbar').getBoundingClientRect().bottom&&
-            r.bottom<=document.querySelector('.app-footer').getBoundingClientRect().top;}""")
+        # Read in one step from what holds the focus now: the finished check's refresh swaps the button for a new one in
+        # the same place, and a button found just before the swap measures as 0.
+        place = page.evaluate("""()=>{const e=document.activeElement,r=e.getBoundingClientRect(),edge=s=>document.querySelector(s).getBoundingClientRect();
+            return {focus:e.textContent.trim(),topbar:edge('.topbar').bottom,top:r.top,bottom:r.bottom,footer:edge('.app-footer').top};}""")
+        assert place['focus'] == 'Run auto-schedule' and place['topbar'] <= place['top'] < place['bottom'] <= place['footer'], place
         shot(page, 'auto-panel-phone-last-action-' + str(viewport['width']), full_page=False)
         # A sibling panel replaces Auto in the same slot and is also before the calendar.
         planner_tool(page, 'Rules in this rota')

@@ -26,7 +26,7 @@ import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSour
 import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
-import {ruleNotices,type RuleNotice} from './rule_notices.js';
+import {ruleProblemDetails,type RuleNotice} from './rule_notices.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
@@ -962,7 +962,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // Person lines go through approval like any line; a safety rule's never weaken it.
     live?el('div',{class:'rc-facts'},ruleFacts([['Person lines',e.safety&&!e.mixed_safety?'Allowed, never weaker, with approval':'Allowed, with approval'],['Checked against','Rotas being planned']])):'',
     movedNote(e,names,()=>void refresh()),waiting||'',
-    ...ruleNotices(dateNotices.filter(n=>n.status!=='proposed'),n=>panel.open(n.line_id!),false),...ruleNotices(dateNotices.filter(n=>n.status==='proposed'),null,false),issues,
+    ...ruleProblemDetails(dateNotices,id=>panel.open(id)),issues,
     editable&&e.legacy_leads?leadsNote(e.legacy_leads):'',
     table.root,marks.watch(table.root,...(waiting?[waiting]:[])),add?el('div',{class:'rc-add'},add):'',
     live&&o.inDraft?o.inDraft(live):'',

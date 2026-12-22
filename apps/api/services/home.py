@@ -30,7 +30,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 21
+_HOME_PROJECTION_VERSION = 22
 
 
 def _pending_acknowledgements(actor, today):
@@ -240,6 +240,9 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
                 conflicts.with_only_columns(P.display_name, A.person_id, A.id, A.start, A.end, W.id, W.name, S.id, func.min(R.id))
                 .join(P, P.id == A.person_id).group_by(A.id, P.display_name, A.start, A.end, W.id, W.name, S.id, S.start)
                 .order_by(S.start, A.id).limit(5))] if n else [])
+            from .duty_relative import department_notices
+            problems = department_notices(db, dept, today, waiting=False)
+            add(20, 'rule_problems', len({n['rule_id'] for n in problems}), sample=problems)
             stale = [w for w in live if w.id in outdated]
             add(30, "resubmit", len(stale), **first(stale))
             flags = schedule.flags(db, dept, live)

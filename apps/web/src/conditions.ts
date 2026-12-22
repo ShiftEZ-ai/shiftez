@@ -342,7 +342,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
       return el('div',{class:'picker-exact'},el('div',{class:'picker-group'},el('span',{},'Exact date')),box);})():undefined;
     const footer=kind!=='date'?undefined:rule?'Rules compare each duty with an exact date. For repeating days use days of the week, or a date set.':'Last / Next N always include today.';
     const closeIt=openPicker(anchor,anchor.parentElement||root,{label:`${f.label} value`,choices,multiple:false,selected:new Set(),query,lookup,extra:exact,footer,
-      emptyText:kind==='date'?'':kind==='number'?'Type a number':'Type the text to compare',
+      emptyText:kind==='date'?(rule&&within?'Choose another comparison first, such as “Is on or after”':''):kind==='number'?'Type a number':'Type the text to compare',
       onClear:()=>set(null),onPick:value=>{
         if(value.startsWith('n:')){const token=value.slice(2);requestAnimationFrame(()=>openValue(anchor,c,f,set,example[token]||''));return;}
         const x=ops.get(value);if(x!==undefined)set(x);}});

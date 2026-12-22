@@ -5229,6 +5229,9 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .feedback-button:hover{color:var(--ink)}
 /* A phone keeps its footer to one row: Send feedback is in the account menu there. */
 @media(max-width:720px){.feedback-button{display:none}}
+.notice.rule-problem>.icon{flex:none}
+.notice.rule-problem-details>ul{list-style:none;margin:var(--space-2) 0;padding:0;display:grid;gap:var(--space-1-5)}
+.notice.rule-problem-details li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5) var(--space-3)}
 .notice .notice-report{color:inherit;text-decoration:underline;font-size:inherit;padding:0}
 .dialog.fb-dialog{max-width:1080px}
 /* Desktop: what you write on the left, the screenshot on the right; one column below 900px. */

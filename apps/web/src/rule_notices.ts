@@ -1,26 +1,48 @@
-/** What a stored rule with a date relative to the duty does now (the server's `rule_notices`): the same box on Needs
- *  attention, the rule itself and a rota's Fix list. Each sentence shows once, then one row per line with its dates. It is
- *  information: it never blocks a rota and cannot be acknowledged away. */
-import {button,el,formatDate,plural} from './dom.js';
+/** A stored rule whose date is compared with the duty itself does not do what it says (the server's `rule_notices`). One
+ *  source for every page: the short mark ("1 rule protects no one", a press opens the rule) wherever a page would else
+ *  say that all is well, and the whole explanation on the rule itself. It never blocks a rota. */
+import {button,el,footerAct,formatDate,icon,popover} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import type {DutyRelativeDateNotice} from './generated.js';
 
 export type RuleNotice=DutyRelativeDateNotice;
-export const RULE_PROBLEM=(n:number)=>plural(n,'rule problem');
+type Notices=readonly RuleNotice[]|undefined;
+type Open=(n:RuleNotice)=>unknown;
+
+// The strongest first: a mandatory rule that protects nobody.
+const KINDS:[(n:RuleNotice)=>boolean,(n:number)=>string][]=[
+  [n=>n.effect==='never'&&n.mandatory,n=>n===1?'1 rule protects no one':`${n} rules protect no one`],
+  [n=>n.effect==='every_date',n=>n===1?'1 rule applies every day':`${n} rules apply every day`],
+  [n=>n.effect==='never',n=>n===1?'1 rule never applies':`${n} rules never apply`],
+  [()=>true,n=>n===1?'1 rule has a date that does nothing':`${n} rules have a date that does nothing`]];
+const kindOf=(n:RuleNotice)=>KINDS.findIndex(([is])=>is(n));
+/** One notice per rule, by its strongest line. */
+export const rulesOf=(list:Notices)=>[...new Map([...list||[]].sort((a,b)=>kindOf(b)-kindOf(a)).map(n=>[n.rule_id,n])).values()].sort((a,b)=>kindOf(a)-kindOf(b));
+/** "1 rule protects no one · 2 rules apply every day", or '' when every rule does what it says. */
+export const ruleProblemWords=(list:Notices):string=>KINDS.map(([,words],k)=>{const n=rulesOf(list).filter(x=>kindOf(x)===k).length;return n?words(n):'';}).filter(Boolean).join(' · ');
+
+/** The mark on a page: its words and one button per rule. */
+export function ruleProblemMark(list:Notices,open?:Open|null):HTMLElement[]{
+  const rules=rulesOf(list);
+  return rules.length?[el('div',{class:'notice warning rule-problem',role:'note'},icon('alert'),el('strong',{},ruleProblemWords(list)),
+    ...(open?rules.map(n=>button(rules.length===1?'Open rule':n.name||'Personal limit',()=>open(n),'secondary small',{'aria-label':`Open ${n.name||'rule'}`})):[]))]:[];
+}
+/** The mark in a footer: a press opens the one rule, or the list of them. */
+export function ruleProblemPill(key:string,list:Notices,open:Open):HTMLElement|null{
+  const rules=rulesOf(list),words=ruleProblemWords(list);if(!rules.length)return null;
+  const pill=el('button',{type:'button',class:'health-pill warn rule-problem','aria-label':words,'data-ctip':words},icon('alert'),el('span',{class:'label'},words)) as HTMLButtonElement;
+  footerAct(pill,'rule-problem:'+key,()=>rules.length===1?open(rules[0]):popover(pill,(panel,close)=>panel.append(...ruleProblemMark(list,n=>{close();open(n);})),{label:words,placement:'below'}));
+  return pill;
+}
 
 const dates=(n:RuleNotice)=>{const from=n.starts_on?formatDate(n.starts_on):'',to=n.ends_on?formatDate(lastIncludedDate(n.ends_on)):'';
   return from&&to?`${from} – ${to}`:from?`From ${from}`:to?`Until ${to}`:'All dates';};
-
-/** `open`: opens the rule at that line (null: no button, it is open already). `named` false: on the rule's own page. */
-export function ruleNotices(list:readonly RuleNotice[]|undefined,open:((n:RuleNotice)=>unknown)|null,named=true):HTMLElement[]{
+/** On the opened rule: what it does now, for which lines and dates, and how to correct it. */
+export function ruleProblemDetails(list:Notices,openLine?:((lineId:string)=>unknown)|null):HTMLElement[]{
   const groups=new Map<string,RuleNotice[]>();
-  // A mandatory rule that protects nobody comes first.
-  for(const n of [...list||[]].sort((a,b)=>Number(b.mandatory&&b.effect==='never')-Number(a.mandatory&&a.effect==='never')))
-    groups.set(n.message,[...(groups.get(n.message)||[]),n]);
-  return [...groups].map(([message,items])=>el('div',{class:'notice warning rule-problem',role:'note'},
-    el('p',{},el('strong',{},message)),
-    el('ul',{},...items.map(n=>{const line=n.line==null?'':`Line ${n.line+1}`,name=named?n.name||'Personal limit':'',label=[name,line].filter(Boolean).join(' · ');
-      return el('li',{},el('span',{},label?el('strong',{},label):'',label?' · ':'',dates(n)),
-        open?button(named?'Open rule':'Open line',()=>open(n),'secondary small',{'aria-label':`Open ${label||'rule'}`}):'');})),
-    el('p',{},items[0].correction)));
+  for(const n of [...list||[]].sort((a,b)=>kindOf(a)-kindOf(b)))groups.set(n.message,[...(groups.get(n.message)||[]),n]);
+  return [...groups].map(([message,items])=>el('div',{class:'notice warning rule-problem-details',role:'note'},el('strong',{},message),
+    el('ul',{},...items.map(n=>el('li',{},el('span',{},n.line==null?dates(n):`Line ${n.line+1} · ${dates(n)}`),
+      openLine&&n.line_id&&n.status!=='proposed'?button('Open line',()=>openLine(n.line_id!),'secondary small',{'aria-label':`Open line ${n.line!+1}`}):''))),
+    el('span',{},items[0].correction)));
 }

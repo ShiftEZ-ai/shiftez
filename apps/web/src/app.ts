@@ -97,7 +97,7 @@ import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
-import {ruleNotices,RULE_PROBLEM,type RuleNotice} from './rule_notices.js';
+import {ruleProblemPill,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
 import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
@@ -144,7 +144,7 @@ import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
-import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
+import {ruleCataloguePage,readRuleCatalogue,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
@@ -268,6 +268,8 @@ window.addEventListener('rota-auto-schedule',e=>{const id=String((e as CustomEve
 /** The sessions the Schedule last drew, before and after its filters (Print or export reads them). */
 let exportSessions:PlannerSession[]=[],exportVisibleSessions:PlannerSession[]=[];
 let plannerMemo:{id:string;offset:number;page?:RotaList;views?:SavedView<PlannerSaved>[];window?:WorkspaceData;windowKey?:string}|null=null,reusePlanner=false,reuseFor=0;
+// The rota list as last read: the first draw needs its rule notices before plannerMemo holds the page.
+let rotaRows:Row[]=[];
 function redraw(live=false){reusePlanner=view==='schedule';return renderPage(live);}
 /** The rota and revision your own Undo left (its reply): Redo is offered there until the rota changes again (H-11). */
 let redoAfter:{id:string;revision:number}|null=null;
@@ -2618,7 +2620,7 @@ async function drawPage(live=false,readsBefore?:number){
   try{if(needsDeferredCatalogues()&&!keepHeldCatalogues(keepScheduleCatalogues))await ensureCatalogues();
     if(serial===renderSerial){quietRenderSerial=frameShown||keep&&quiet?serial:0;deferredPlannerBar=null;}
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
-    home:t=>{const phone=phoneLite();return homePage(ctx(),t,{shown:homeNow,openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
+    home:t=>{const phone=phoneLite();return homePage(ctx(),t,{shown:homeNow,openNotice,openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
     schedule:t=>schedulePage(t,serial),
     // A redraw that lands after another address was set (its hashchange still to come) or read never writes over it.
     requests:t=>requestsPage(ctx(),t,{query:routeQuery,setQuery:q=>{if(view!=='requests'||location.hash!==routeSeen)return;
@@ -4419,6 +4421,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // An automatic rota choice also writes the address. Wait for the current list instead of choosing from a kept reply.
   const readList=workspaceId||draftNone||sourcePublication||bareSchedule?get:background;
   const page=planner?memo?.page||await (listAhead||readList<RotaList>(`/api/workspaces?limit=50&offset=${workspaceListOffset}`)):{workspaces:[] as Row[],total:0,has_more:false};
+  rotaRows=page.workspaces;
   const work:Row[]=[...page.workspaces];
   const initialViews=await savedViewsOutcome;
   if(initialViews.status!=='unavailable'){
@@ -5559,7 +5562,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const shownPublished=noDraft&&planner&&layer?.shifts.length&&schedView!=='year'?layered(null,layer,layerMode,period,zoneNow):null;
   const absent=layer?absentOnDuty(layer,{shifts:live}):[];
   const publishedHealth=shownPublished&&layer?.summary?(()=>{
-    const pills=healthPills(shownPublished,!liveUnavailable,layer.summary,absent);
+    const published=rotaRows.filter(r=>r.publication_id&&String(r.starts_on)<=period.days.at(-1)!&&String(r.ends_on)>period.days[0]);
+    const pills=healthPills(shownPublished,!liveUnavailable,layer.summary,absent,ruleProblemPill('published',published.flatMap(r=>r.rule_notices as RuleNotice[]||[]),openNotice));
     return liveUnavailable?labelHistoricalHealth(pills):pills;
   })()
     :noDraft&&absent.length&&(!scope.hidePlanningBadges||scope.ownOnly)?absencePill(absent,live,layer?.people,scope.ownOnly):null;
@@ -6448,7 +6452,7 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   // the rota's current check's score, which the complete check patches into the held draft (applyCheckDelta).
   const held=fixCache.get(id)?.list,added=!g&&held&&agrees(held,s)?held.causes.filter(c=>c.level==='must'&&c.new).length:0;
   const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFixList(id),held:()=>{const h=fixCache.get(id)?.list;return h&&agrees(h,s)?h:heldFixList(id,s);},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
-  const problem=ruleProblemPill(id);if(problem)pills.append(problem);
+  const problem=ruleProblemPill(id,rotaNotices(id),openNotice);if(problem)pills.append(problem);
   if(g)pills.prepend(el('span',{class:'footer-group'},g.name));
   if(data&&proposalShown(data))pills.prepend(proposalPill(data));
   // Owner, 7 Nov 2026: the score shows whenever the rota has one, not only once nothing must be fixed. Capped, it says
@@ -7239,10 +7243,8 @@ function otherFixes(c:FixCause,data:WorkspaceData|null):HTMLElement[]{
 }
 // A cause with sessions is shown in focus (R3); one about people only (a quota) marks them in the People view.
 const openNotice=(n:RuleNotice)=>void openRuleSource(n.rule_id,{personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind}).catch(reportError);
-/** The footer's own mark for a rule in force that does not do what it says, so it is seen without opening a list. */
-const ruleProblemPill=(id:string)=>{const list=fixCache.get(id)?.list?.rule_notices??plannerMemo?.page?.workspaces.find(r=>r.id===id)?.rule_notices as RuleNotice[]|undefined;
-  return list?.length?healthPill(null,'warn rule-problem','rules',RULE_PROBLEM(list.length),`${RULE_PROBLEM(list.length)}: what a rule does not do on this rota's dates`,()=>[],undefined,
-    close=>el('div',{class:'popover-section'},...ruleNotices(list,n=>{close();openNotice(n);}))):null;};
+/** The rules that do not do what they say on these rotas' days, from the list held or the rota list. */
+const rotaNotices=(id:string)=>fixCache.get(id)?.list?.rule_notices??rotaRows.find(r=>r.id===id)?.rule_notices as RuleNotice[]|undefined;
 const fixHooks=(id:string,data:WorkspaceData|null,w:Row|null|undefined=data?.workspace):FixHooks=>{let starts:Map<string,string>|undefined;return {act:c=>fixAction(c,id,data),fixes:c=>otherFixes(c,data),
   addSession:w?.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?()=>(data?Promise.resolve(data):wholeRota(id)).then(d=>shiftForm(ctx(),d)).catch(reportError):undefined,
   show:(c,all)=>{if(causeShifts(c).length)focusCause(id,all,all.indexOf(c));else if(data){workspaceId=id;draftNone=false;showAffected(data,c.evidence as Row[]);}},
@@ -7451,7 +7453,7 @@ function healthPill(data:WorkspaceData|null,tone:string,name:IconName,text:strin
  *  Must fix and Could improve are the one rota health (fix_list.ts fixPills, UIUX-AUDIT C3): the same pills, shapes,
  *  tones and words as a draft's, each opening the issued check's list; the published layer's own signals (absences on
  *  duty, extra cover, the score) sit beside them. */
-function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<ScheduleWindow['summary']>,absent:PublishedOperationalWarning[]=[]){
+function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<ScheduleWindow['summary']>,absent:PublishedOperationalWarning[]=[],problem:HTMLElement|null=null){
   const v=data.workspace.validation;
   let wrap:HTMLElement=el('div',{class:'health-pills',role:'group','aria-label':'Rota health'});
   if(proposalShown(data))wrap.append(proposalPill(data));
@@ -7473,9 +7475,10 @@ function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<Schedul
   // Published days: an approved absence that now overlaps an issued duty (the server's current warning, apart from the
   // stored check the other pills read). The publication stays as approved; the duty still needs cover.
   if(absent.length)wrap.append(absencePill(absent,data.shifts));
+  if(problem)wrap.append(problem);
   if(extra)wrap.append(healthPill(data,'info extra-cover','clock',`${extra} extra cover open`,EXTRA_COVER_OPEN(extra),close=>rotaIssues(data,close).extraCover));
   if(!data.shifts.some(s=>!s.cancelled)&&!must&&!could&&!extra)wrap.append(el('span',{class:'health-pill neutral','data-ctip':'No sessions yet'},icon('calendar'),el('span',{class:'label'},'No sessions yet')));
-  else if(!must&&!could&&!extra&&!absent.length){const t=fresh?'All clear':'Was clear';wrap.append(el('span',{class:'health-pill ok','data-ctip':t},icon('check'),el('span',{class:'label','aria-hidden':'true'},t),el('span',{class:'sr-only'},t)));} // a tight bar (phones) shows just the tick
+  else if(!must&&!could&&!extra&&!absent.length&&!problem){const t=fresh?'All clear':'Was clear';wrap.append(el('span',{class:'health-pill ok','data-ctip':t},icon('check'),el('span',{class:'label','aria-hidden':'true'},t),el('span',{class:'sr-only'},t)));} // a tight bar (phones) shows just the tick
   // Keyed by the rota and its session count: adding or removing sessions (an empty rota filled from templates) starts a
   // new baseline, so the footer never claims a jump like −100 from an empty rota; edits to assignments show their change.
   // No score while there is nothing to score (an empty rota): "No sessions yet" says it, no second "n/a" pill (G-41).
@@ -9311,6 +9314,9 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     const edit=()=>canEdit?compact(button('Edit',change,'ghost small'),'edit'):'';
     const buildDetails=()=>{
     const panel=el('div',{class:'rule-detail-content rl-sheet-body'});
+    // A date compared with the duty itself: what the rule does now, in the server's words (read only where one is stored).
+    if(policy.status!=='retired'&&/"token":"(?:duty_|days_\w+_duty")/.test(JSON.stringify(definition))){const said=el('div');panel.append(said);
+      void readRuleCatalogue(ctx()).then(c=>said.replaceChildren(...ruleProblemDetails(c.rule_notices?.filter(n=>n.rule_id===policy.id)))).catch(()=>undefined);}
     // Notes on how the rule behaves beyond who, when and its numbers.
     const notes:HTMLElement[]=[];
     if(policy._conversion_id)notes.push(el('div',{class:'actions'},el('span',{class:'muted'},'Retained source · current destinations:'),

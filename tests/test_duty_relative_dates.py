@@ -366,3 +366,24 @@ def test_the_host_command_reads_a_schema_older_than_this_release(tmp_path, capsy
     assert 'Synthetic organisation | Synthetic department | Synthetic cover (p) | the whole rule | active | mandatory | never applies' \
         in capsys.readouterr().out
     assert path.read_bytes() == before
+
+
+def test_the_rota_list_and_home_say_so_at_once_and_stop_when_it_is_retired(h, store):
+    draft = h.shift(h.workspace())['workspace']
+    advice = {'scope': {'conditions': where('duty_week', NEVER)}, 'rule': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}}
+    client = h.client('coordinator')
+
+    def said():
+        # As the page reads them: with the tag of the reply it holds, so an unchanged tag would keep an old answer.
+        reply = client.get('/api/workspaces', headers={'If-None-Match': said.tag} if said.tag else {})
+        assert reply.status_code == 200
+        said.tag = reply.headers['ETag']
+        rota = next(row for row in reply.json()['workspaces'] if row['id'] == draft['id'])
+        home = [row for row in h.get('coordinator', '/api/home')['attention'] if row['key'] == 'rule_problems']
+        return [n['rule_id'] for n in rota.get('rule_notices', [])], [(row['count'], row['sample'][0]['rule_id']) for row in home]
+    said.tag = None
+    assert said() == ([], [])
+    row = store('policy.create', {**cover(NEVER), 'definition': advice})
+    assert said() == ([row['id']], [(1, row['id'])])
+    h.command('approver', 'policy.retire', {'reason': 'It never applied'}, row['id'], row['revision'])
+    assert said() == ([], [])

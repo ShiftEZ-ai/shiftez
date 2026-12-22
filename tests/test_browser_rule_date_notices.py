@@ -5,7 +5,7 @@ from datetime import date
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, open_rota, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, open_rota, sign_in, reads_settled  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_home import identity
 from .test_duty_relative_dates import EVERY, NEVER, catalogue_cover, cover, store, where  # noqa: F401
@@ -289,6 +289,8 @@ def test_a_list_read_before_a_rule_was_retired_is_not_shown_again(browser, live_
         if read_by == 'an_edit':
             page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click()
             expect(page.locator('#toast-tray .toast').filter(has_text=re.compile('^Undone'))).to_be_visible(timeout=30_000)
+            reads_settled(page)  # the edit redraws the footer: its mark is back before the rule goes
+        expect(page.locator('.app-footer .health-pill.rule-problem')).to_have_count(1)
         h.command('approver', 'policy.retire', {'reason': 'It never applied'}, row['id'], row['revision'])
         expect(page.locator('.app-footer .health-pill.rule-problem')).to_have_count(0, timeout=45_000)  # the server's 20-second check
         ready.click(timeout=60_000)

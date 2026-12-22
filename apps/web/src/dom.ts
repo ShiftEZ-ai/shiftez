@@ -2025,10 +2025,10 @@ export function settledWords(e:unknown):string|null{
     :'It changed meanwhile';
   return `${what}. Nothing was saved; the page shows it as it is now.`;
 }
-/** Newest toast on top, at most 2 (phone) or 3 showing. Older plain messages go; older Undo toasts wait, hidden,
+/** Newest toast on top, at most 2 (phone; 1 when a keyboard leaves it short) or 3 showing. Older plain messages go; older Undo toasts wait, hidden,
  *  until they expire or a slot frees up. The tray sits above any bar pinned to the bottom of the screen. */
 function stackToasts(tray:Element){
-  const max=phoneQuery.matches?2:3,items=[...tray.children] as HTMLElement[];
+  const max=phoneQuery.matches?innerHeight<480?1:2:3,items=[...tray.children] as HTMLElement[];
   let shown=0;
   // The message focus is in stays shown (WCAG 2.2.1), even when newer ones arrive.
   for(const t of items){if(shown<max||t.contains(document.activeElement)){t.hidden=false;shown++;}else if(t.classList.contains('with-action')){if(!t.hidden)t.hidden=true;}else t.remove();}
@@ -2077,7 +2077,7 @@ function stackToasts(tray:Element){
   }
   // A dialog shorter than the screen leaves the messages their place beside it.
   if(under&&inDialog&&host.getBoundingClientRect().bottom<=innerHeight-(lift?lift+8:12)-trayHeight)under=null;
-  makeRoom(under,under?Math.ceil(trayHeight)+16:0);
+  makeRoom(under,under?Math.ceil(trayHeight)+24:0);  // with a gap on both sides, also under a page's key
 }
 /** Room at the end of what the messages lie over on a phone (issue 4121): its last control can always be scrolled clear of
  *  them. Nothing already on the screen moves: the room is added below it (a dialog or panel keeps its height and scrolls),

@@ -33,6 +33,15 @@ TO_END = """root => {for (const n of [document.scrollingElement, root, ...root.q
 LAST = """root => {const all = [...root.querySelectorAll('button,a[href]')].filter(n => !n.disabled && !n.closest('#toast-tray,[inert],.sr-only')
     && n.checkVisibility({visibilityProperty: true}) && n.getBoundingClientRect().height > 1);
     all.sort((a, b) => a.getBoundingClientRect().bottom - b.getBoundingClientRect().bottom); return all.at(-1);}"""
+# From the end, scrolled up a little at a time, until a press on the middle of the control reaches it: no message lies there, nor
+# a bar of the page. A card's own words lie over its open button and pass the press on.
+REACHED = """async n => {const card = n.closest('li,article,.dt-card') || n, frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    let s = n.parentElement; while (s && !(s.scrollHeight > s.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(s).overflowY))) s = s.parentElement;
+    s ||= document.scrollingElement;
+    for (let step = 0; step < 20; step++) {const r = n.getBoundingClientRect(), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (hit && (n.contains(hit) || card.contains(hit))) return true;
+        s.scrollTop -= 16; await frame();}
+    return false;}"""
 
 
 def box(control):
@@ -71,14 +80,14 @@ def test_every_phone_pages_last_control_can_be_pressed_while_messages_show(brows
                 main = page.locator('#main')
                 to_end(page, main)
                 found = main.evaluate(CONTROLS)
-                assert found['messages'] == len(words), (key, found)
+                assert found['messages'] == (1 if height < 480 else len(words)), (key, found)
                 if not found['controls']:
                     continue
                 checked.add(key)
                 if found['covered']:
                     problems[f'{key}, {len(words)}'] = found['covered']
-                last = main.evaluate_handle(LAST).as_element()
-                last.click(trial=True)
+                if not main.evaluate_handle(LAST).as_element().evaluate(REACHED):
+                    problems[f'{key}, {len(words)}'] = 'the last control cannot be reached'
         assert not problems
         assert checked >= {'home', 'inbox', 'requests'}, checked
         if role != 'staff':
@@ -129,11 +138,11 @@ def test_a_sheets_last_controls_stay_reachable_under_messages(browser, live_serv
         sheet = new_request(page, 'Leave')
         reads_settled(page)
         page.evaluate(SAY, ['Swap rota change in review', 'Your leave request was sent to the approver'])
-        expect(sheet.locator('#toast-tray .toast')).to_have_count(2)
+        expect(sheet.locator('#toast-tray .toast:not([hidden])')).to_have_count(1 if height < 480 else 2)
         to_end(page, sheet)
         found = sheet.evaluate(CONTROLS)
         assert found['controls'] and not found['covered'], found
-        sheet.evaluate_handle(LAST).as_element().click(trial=True)
+        assert sheet.evaluate_handle(LAST).as_element().evaluate(REACHED)
     finally:
         context.close()
 
@@ -147,6 +156,7 @@ def test_a_sheet_that_does_not_scroll_keeps_its_place_when_a_message_comes_and_g
                 const b = document.createElement('button'); b.className = 'button'; b.textContent = 'Last control'; body.append(b);});}""", lines)
         sheet, last = page.get_by_role('dialog', name='Short sheet'), page.get_by_role('button', name='Last control', exact=True)
         sheet.evaluate("n => Promise.all(n.getAnimations({subtree: true}).map(a => a.finished))")
+        sheet.locator('.dialog-body').evaluate('n => {n.scrollTop = 0;}')  # it opened on its first control
         before = box(sheet), box(last)
         page.evaluate(SAY, ['Swap rota change in review'])
         page.evaluate(FRAMES)

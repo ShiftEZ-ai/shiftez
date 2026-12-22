@@ -332,7 +332,7 @@ def test_a_job_records_all_its_tests_once_and_a_generated_failure_can_be_replaye
     failed, passed = (f"random-data: test_generated.py::{name}" for name in ("test_small", "test_fine"))
     assert planned == results.keys() == {failed, passed} and statuses == {"random-data": 1}
     assert results[passed]["outcome"] == "passed" and "replay" not in results[passed]
-    assert "number=1000" in results[failed]["replay"] and "@reproduce_failure(" in results[failed]["replay"]
+    assert results[failed]["replay"].startswith("Failing test case: test_small(\n    number=1000,") and "@reproduce_failure(" in results[failed]["replay"]
     brief, _ = render("weekly", RUN["url"], results, found(results, lane="weekly"))
     assert "### Replay" in brief and "@reproduce_failure(" in brief
 

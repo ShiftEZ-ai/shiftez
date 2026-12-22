@@ -24,6 +24,7 @@ from statistics import median
 import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 import time
 
 from scripts.ci_shard_tests import pack, percentile_75
@@ -172,9 +173,9 @@ def failure_message(report):
 
 def replay(report):
     """The generated case that failed, as Hypothesis prints it, with the line that repeats it."""
-    lines = [re.sub(r"^E? {0,3}", "", line) for line in str(report.longrepr).splitlines() if line.startswith("E ")]
+    lines = [line[1:] for line in str(report.longrepr).splitlines() if line.startswith("E ")]
     start = next((number for number, line in enumerate(lines) if REPLAY.search(line)), None)
-    return "" if start is None else "\n".join(lines[start:])[:REPLAY_LENGTH]
+    return "" if start is None else dedent("\n".join(lines[start:]))[:REPLAY_LENGTH]
 
 
 def pytest_collectreport(report):

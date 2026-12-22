@@ -838,7 +838,8 @@ def test_release_workflow_contracts_and_security_hygiene():
     triggers = data.get("on", data.get(True))
     # A workflow_run release compared main's current head with the commit CI had verified, so it skipped every release
     # while pull requests merged faster than CI finished. ci.yml now calls this workflow for the commit it verified.
-    assert set(triggers) == {"workflow_call", "push", "workflow_dispatch"}
+    assert set(triggers) == {"workflow_call", "push", "schedule", "workflow_dispatch"}
+    assert triggers["schedule"] == [{"cron": "17 */6 * * *"}]
     call_inputs = triggers["workflow_call"]["inputs"]
     assert {name: (spec["required"], spec["type"]) for name, spec in call_inputs.items()} == {
         "ci_run_id": (True, "string"),
@@ -891,6 +892,11 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "^sha256:[0-9a-f]{64}$" in plan_scripts
     assert "docker buildx imagetools inspect" in plan_scripts
     assert 'gh attestation verify "oci://${IMAGE_NAME}@${ROLLBACK_DIGEST}" --repo "${GITHUB_REPOSITORY}"' in plan_scripts
+    assert 'gh attestation verify "oci://${IMAGE_NAME}@${lkgr_prior_digest}" --repo "${GITHUB_REPOSITORY}"' in plan_scripts
+    existing_digest = (
+        "github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.rollback_digest != '')"
+    )
+    assert [step["if"] for step in plan_job["steps"] if step.get("uses", "").startswith("docker/")] == [existing_digest] * 2
     assert "2>/dev/null || true" not in plan_scripts, "OCI metadata inspection errors must not be swallowed"
     assert "scripts/ci_change_scope.py" in plan_scripts
     assert "scripts/ci_lkgr_revert.py lkgr-check" in plan_scripts
@@ -945,7 +951,10 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "needs.plan-release.result == 'success'" in stg_job["if"]
     assert "needs.plan-release.outputs.run_stg == 'true'" in stg_job["if"]
     assert "needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success'" in stg_job["if"]
-    assert "needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped'" in stg_job["if"]
+    assert (
+        "((needs.plan-release.outputs.mode == 'rollback' || needs.plan-release.outputs.mode == 'promote_lkgr') && "
+        "needs.build-and-publish.result == 'skipped')"
+    ) in " ".join(stg_job["if"].split())
     assert "needs.deploy-dev.result == 'success'" in stg_job["if"]
     assert "needs.plan-release.outputs.run_dev != 'true' && needs.deploy-dev.result == 'skipped'" in stg_job["if"]
     assert stg_job["environment"] == "stg"
@@ -958,6 +967,11 @@ def test_release_workflow_contracts_and_security_hygiene():
     stg_deploy_step = next(step for step in stg_job["steps"] if step.get("id") == "deploy")
     assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["IMAGE_REF"]
     assert "needs.plan-release.outputs.mode == 'rollback'" in stg_deploy_step["env"]["DIGEST"]
+    for name in ("IMAGE_REF", "DIGEST"):
+        assert "needs.plan-release.outputs.mode == 'promote_lkgr') && needs.plan-release" in stg_deploy_step["env"][name]
+    assert stg_deploy_step["env"]["COMMIT_SHA"].startswith(
+        "${{ needs.plan-release.outputs.mode == 'promote_lkgr' && needs.plan-release.outputs.image_revision || "
+    )
     assert 'staging_deployed=false' in stg_deploy_step["run"]
     assert 'staging_deployed=true' in stg_deploy_step["run"]
 
@@ -968,6 +982,8 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "!cancelled()" in prod_job["if"]
     assert "needs.plan-release.result == 'success'" in prod_job["if"]
     assert "needs.plan-release.outputs.run_prod == 'true'" in prod_job["if"]
+    assert "github.event_name != 'schedule'" in prod_job["if"]
+    assert "promote_lkgr" not in prod_job["if"]
     assert "needs.deploy-dev.result == 'success'" in prod_job["if"]
     assert "needs.plan-release.outputs.run_dev != 'true' && needs.deploy-dev.result == 'skipped'" in prod_job["if"]
     assert "needs.deploy-staging.result == 'success'" in prod_job["if"]
@@ -999,7 +1015,7 @@ def test_release_workflow_contracts_and_security_hygiene():
     assert "github.sha == inputs.ci_head_sha" in lkgr_job["if"]
     assert "needs.plan-release.outputs.mode == 'build'" in lkgr_job["if"]
     assert "needs.deploy-dev.result == 'success'" in lkgr_job["if"]
-    assert "needs.deploy-staging.result == 'success'" in lkgr_job["if"]
+    assert "needs.deploy-staging.result == 'success'" not in lkgr_job["if"]
     assert "needs.plan-release.outputs.mode == 'skip_build'" in lkgr_job["if"]
     assert "needs.deploy-dev.result == 'skipped'" in lkgr_job["if"]
     assert "needs.deploy-staging.result == 'skipped'" in lkgr_job["if"]
@@ -1199,8 +1215,10 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
         }
 
     # 0. A call from ci.yml keeps the caller's push event. It releases only main, and only the verified commit.
-    from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA}
-    released = ("plan-release", "build-and-publish", "deploy-dev", "deploy-staging", "record-lkgr")
+    # It deploys dev and advances LKGR; staging waits for the schedule.
+    from_ci = {"event_name": "push", "ci_run_id": "9001", "ci_head_sha": COMMIT_SHA, "run_stg": "false",
+               "stg_res": "skipped"}
+    released = ("plan-release", "build-and-publish", "deploy-dev", "record-lkgr")
     ci_ctx = make_ctx(**from_ci)
     assert [name for name in jobs if _eval_gha_expr(jobs[name]["if"], ci_ctx)] == list(released)
     for wrong in (
@@ -1222,6 +1240,23 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
     ):
         for name in ("plan-release", "build-and-publish"):
             assert _eval_gha_expr(jobs[name]["if"], make_ctx(**allowed)) is True, (name, allowed)
+
+    for failed in ({"build_res": "failure", "dev_res": "skipped"}, {"dev_res": "failure"}, {"dev_res": "skipped"},
+                   {"stg_res": "failure"}):
+        assert _eval_gha_expr(jobs["record-lkgr"]["if"], make_ctx(**{**from_ci, **failed})) is False, failed
+    docs_only = make_ctx(**from_ci, mode="skip_build", run_dev="false", build_res="skipped", dev_res="skipped")
+    assert [name for name in jobs if _eval_gha_expr(jobs[name]["if"], docs_only)] == ["plan-release", "record-lkgr"]
+
+    # The schedule runs only on main and reaches staging only, whatever the plan outputs claim.
+    promoted = {"event_name": "schedule", "mode": "promote_lkgr", "run_dev": "false", "build_res": "skipped",
+                "dev_res": "skipped"}
+    on_schedule = lambda **extra: [name for name in jobs if _eval_gha_expr(jobs[name]["if"], make_ctx(**{**promoted, **extra}))]
+    assert on_schedule() == ["plan-release", "deploy-staging"]
+    assert on_schedule(run_dev="true", run_prod="true", dev_res="success", promote_production=True) == [
+        "plan-release", "deploy-staging"]
+    assert on_schedule(mode="skip_build", run_stg="false", stg_res="skipped") == ["plan-release"]
+    assert "plan-release" not in on_schedule(ref="refs/heads/release/v0.1", ref_name="release/v0.1")
+    assert "deploy-production" not in on_schedule(mode="build", build_res="success", run_prod="true", ref="refs/tags/v0.1.3")
 
     # 1. Tier 2 backport / version tag push (v0.1.3): skips deploy-dev, runs deploy-staging -> deploy-production
     tag_ctx = make_ctx(
@@ -1323,10 +1358,8 @@ def test_release_workflow_job_graph_conditions_enforce_monotonicity_and_rollback
         **from_ci,
         mode="build",
         run_dev="true",
-        run_stg="true",
         run_prod="false",
         dev_res="failure",
-        stg_res="skipped",
     )
     assert _eval_gha_expr(jobs["deploy-staging"]["if"], dev_failed_main_ctx) is False
     assert _eval_gha_expr(jobs["record-lkgr"]["if"], dev_failed_main_ctx) is False
@@ -1375,6 +1408,8 @@ def test_delivery_doc_covers_lkgr_schema_pinned_rollback_and_three_tier_runbook(
         "staging_deployed",
         "git merge-base --is-ancestor",
         "gh attestation verify",
+        "17 */6 * * *",
+        "promote_lkgr",
         "3-Tier Hotfix & Emergency Rollback Runbook",
         "Tier 0",
         "rollback_digest",
@@ -1442,7 +1477,7 @@ def test_release_workflow_plan_and_record_lkgr_scripts_execute_end_to_end(tmp_pa
         f"""#!/usr/bin/env bash
 set -euo pipefail
 if [[ "$*" == *"Manifest.Digest"* ]]; then
-  printf '"%s"\\n' "{PRIOR_DIGEST}"
+  printf '"%s"\\n' "${{MOCK_REGISTRY_DIGEST:-{PRIOR_DIGEST}}}"
   exit 0
 fi
 if [[ "$*" == *"json .Image"* ]]; then
@@ -1450,7 +1485,7 @@ if [[ "$*" == *"json .Image"* ]]; then
     echo "simulated OCI image inspect failure" >&2
     exit 1
   fi
-  printf '{{"config":{{"Labels":{{"org.opencontainers.image.revision":"%s"}}}}}}\\n' "{sha1}"
+  printf '{{"config":{{"Labels":{{"org.opencontainers.image.revision":"%s"}}}}}}\\n' "${{MOCK_REVISION-{sha1}}}"
   exit 0
 fi
 exit 1
@@ -1494,7 +1529,7 @@ exit 0
         kv = dict(line.split("=", 1) for line in gh_out.read_text(encoding="utf-8").splitlines() if "=" in line)
         return proc, kv, summary.read_text(encoding="utf-8")
 
-    # 1. Unset SHIFTEZ_LKGR_STATE on a call from ci.yml -> fail-closed mode=build, run_dev=true, run_stg=true, run_prod=false
+    # 1. Unset SHIFTEZ_LKGR_STATE on a call from ci.yml -> fail-closed mode=build, dev only
     git("checkout", "--quiet", sha1)
     _, kv1, _ = run_bash(
         plan_script,
@@ -1513,7 +1548,7 @@ exit 0
     assert kv1["deployable_changed"] == "true"
     assert kv1["lkgr_prior_valid"] == "false"
     assert kv1["run_dev"] == "true"
-    assert kv1["run_stg"] == "true"
+    assert kv1["run_stg"] == "false"
     assert kv1["run_prod"] == "false"
 
     # P1 #4: Dry-run deploy-dev and deploy-staging explicitly output dev_deployed=false and staging_deployed=false
@@ -1650,7 +1685,7 @@ exit 0
     assert kv3["mode"] == "build"
     assert kv3["deployable_changed"] == "true"
     assert kv3["run_dev"] == "true"
-    assert kv3["run_stg"] == "true"
+    assert kv3["run_stg"] == "false"
     assert kv3["run_prod"] == "false"
 
     run_bash(
@@ -1886,6 +1921,53 @@ exit 0
         assert kv_rb["checkout_sha"] == sha3
         assert "Tier 0 Instant Rollback Planned" in sum_rb
         assert f"Rollback Target:** `{target}`" in sum_rb
+
+    # 7. Schedule: promotes the verified LKGR digest to staging only, and never builds, deploys dev or deploys production
+    gh_log.unlink()
+    scheduled = {
+        "EVENT_NAME": "schedule",
+        "GITHUB_SHA": sha3,
+        "GITHUB_REF": "refs/heads/main",
+        "EXPECTED_CI_HEAD_SHA": "",
+        "SKIP_DEPLOY": "false",
+        # The workflow never passes these two on a schedule; even if it did, they must change nothing.
+        "PROMOTE_PRODUCTION": "true",
+        "ROLLBACK_DIGEST": TARGET_DIGEST,
+        "ROLLBACK_TARGET": "all",
+    }
+    for missing in ("", "not json", json.dumps({**lkgr2, "digest": "sha256:bad"})):
+        _, kv_none, sum_none = run_bash(plan_script, {**scheduled, "PRIOR_LKGR_JSON": missing})
+        assert kv_none["mode"] == "skip_build"
+        assert kv_none["change_reason"] == "schedule_skipped_no_valid_lkgr"
+        assert (kv_none["run_dev"], kv_none["run_stg"], kv_none["run_prod"]) == ("false", "false", "false")
+        assert "Scheduled Staging Promotion Skipped" in sum_none
+    assert not gh_log.exists()
+
+    # lkgr2 is the docs-only record: commit sha2 with the image that was built from sha1.
+    _, kv_sched, sum_sched = run_bash(plan_script, {**scheduled, "PRIOR_LKGR_JSON": lkgr2_text})
+    assert kv_sched["mode"] == "promote_lkgr"
+    assert kv_sched["change_reason"] == "scheduled_staging_promotion"
+    assert (kv_sched["run_dev"], kv_sched["run_stg"], kv_sched["run_prod"]) == ("false", "true", "false")
+    assert (kv_sched["digest"], kv_sched["image_ref"]) == (PRIOR_DIGEST, f"{REPO}@{PRIOR_DIGEST}")
+    assert kv_sched["target_commit_sha"] == kv_sched["lkgr_prior_sha"] == sha2
+    assert kv_sched["image_revision"] == sha1
+    assert kv_sched["checkout_sha"] == sha2, "deploy helpers must come from the verified commit, not main's head"
+    assert "Scheduled Staging Promotion Planned" in sum_sched
+    assert gh_log.read_text(encoding="utf-8") == (
+        f"attestation verify oci://{REPO}@{PRIOR_DIGEST} --repo ShiftEZ-ai/shiftez\n"
+    )
+
+    for broken, message in (
+        ({"MOCK_REGISTRY_DIGEST": TARGET_DIGEST}, "does not match the LKGR digest"),
+        ({"MOCK_GH_ATTEST_FAIL": "1"}, "foreign repository"),
+        ({"MOCK_IMAGE_INSPECT_FAIL": "1"}, "simulated OCI image inspect failure"),
+        ({"MOCK_REVISION": ""}, "no valid revision label"),
+        ({"MOCK_REVISION": sha3}, "not in the history"),
+    ):
+        proc_bad, kv_bad, _ = run_bash(plan_script, {**scheduled, "PRIOR_LKGR_JSON": lkgr2_text, **broken}, check=False)
+        assert proc_bad.returncode != 0, broken
+        assert message in proc_bad.stderr
+        assert kv_bad == {}, "a failed check must not produce a plan"
 
     gh_calls = gh_log.read_text(encoding="utf-8")
     assert f"attestation verify oci://{REPO}@{PRIOR_DIGEST} --repo ShiftEZ-ai/shiftez" in gh_calls

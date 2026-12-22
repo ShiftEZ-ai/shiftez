@@ -339,7 +339,7 @@ def test_rule_exceptions_safety_lines_stay_flat_and_keep_the_lock(browser, live_
         item = page.locator('.rt-item').filter(has=page.get_by_role('button', name='Team leads lines', exact=True))
         item.get_by_role('button', name='Team leads lines', exact=True).click()
         expect(item.locator('.rt-sub, ol.rt-exc, .rt-instead')).to_have_count(0)
-        expect(item.locator('[aria-label^="Safety rule"]')).to_have_count(1)
+        expect(item.locator('[aria-label^="Safety · always mandatory. Safety rule"]')).to_have_count(1)
         expect(item.locator('.rt-ln .rs-text').first).to_contain_text('at least 1 team lead')
     finally:
         context.close()

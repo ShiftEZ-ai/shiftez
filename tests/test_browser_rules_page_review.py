@@ -173,7 +173,7 @@ def test_future_and_ended_lines_are_plain_secondary_text(browser, live_server, h
         page.emulate_media(color_scheme=theme)
         navigate(page, 'rules')
         page.evaluate('t => {document.documentElement.dataset.theme=t;}', theme)
-        item = page.locator('.rt-item').filter(has=page.get_by_role('button', name='Workload limit lines', exact=True))
+        item = page.locator('li.rt-item[data-rule="workload_limit"]')
         item.get_by_role('button', name='Workload limit lines', exact=True).click()
 
         def plain(ident, words):

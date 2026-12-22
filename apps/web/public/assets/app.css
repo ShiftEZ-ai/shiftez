@@ -1914,6 +1914,11 @@ tr.dt-linked>td{background:var(--accent-soft)}
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>.rp-lines>[data-table=rule-line-db]:has(>.dt-body>.table-scroll),
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>.rp-lines>[data-table=rule-line-db]>.dt-body:has(>.table-scroll){display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
   #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>.rp-lines>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
+  /* A phone's rule page scrolls as one page: what is left under its summary is too short a window for the table. */
+  @media(max-width:720px){
+    .page.page-contained:has(>div>div>.rp-lines){display:block;overflow-y:auto}
+    .page-contained>div>div>.rp-lines:has(>[data-table=rule-line-db]){display:block}
+  }
   .page.page-contained:where(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):where(:has(.rt,[data-table=rule-line-db])){padding-bottom:calc(var(--space-10) + var(--toast-clearance,var(--space-0)))}
 }
 /* A dialog's own scroll never chains to the page behind it; a sheet too short to scroll does not move it either. */
@@ -5000,7 +5005,7 @@ mark.rs-hit{padding:0 var(--space-px);border-radius:var(--radius-2xs);background
 .rc-live{position:sticky;top:0;z-index:2;background:var(--surface);padding-bottom:var(--space-2);max-height:42vh;overflow-y:auto;border-bottom:1px solid var(--line-soft)}
 .rc-live>.rc-lp-section{padding:var(--space-2) 0 0;border-bottom:0}
 .rc-was{margin:0 0 var(--space-1-5);padding-bottom:var(--space-1);border-bottom:1px solid color-mix(in srgb,var(--accent) 22%,transparent);color:var(--muted);overflow-wrap:anywhere}
-.rc-was .rc-says-text{font-size:var(--text-sm)}
+.rc-was-text{margin:0;overflow-wrap:anywhere;font-size:var(--text-sm)}
 .rc-was .rs-lead{color:inherit;font-weight:inherit}
 mark.rc-was-word{background:none;color:var(--ink);text-decoration:line-through;text-decoration-thickness:1px}
 mark.rc-now-word{padding:0 var(--space-0-5);border-radius:var(--radius-2xs);background:var(--warn-soft);color:var(--ink);font-weight:650}

@@ -728,7 +728,7 @@ def test_rules_list_shows_one_safety_lock_and_none_for_a_preference_in_each_grou
             expect(non_safety).to_have_count(1)
             lock = safety.locator('.rk-lockmark[role="img"]')
             expect(lock).to_have_count(1)
-            expect(lock).to_have_accessible_name(re.compile('^' + re.escape(SAFETY_LOCK)))
+            expect(lock).to_have_accessible_name(re.compile('^Safety · always mandatory. ' + re.escape(SAFETY_LOCK)))
             expect(non_safety.locator('.rk-lockmark[role="img"]')).to_have_count(0)
     finally:
         context.close()

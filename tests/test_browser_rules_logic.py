@@ -126,6 +126,8 @@ def test_filtered_bulk_selection_changes_only_the_visible_line(browser, live_ser
             condition(page.locator('.dt-pop'), 'Lines: Who', ['People'])
             page.keyboard.press('Escape')
         expect(page.locator('li.rt-ln')).to_have_count(1)
+        if scope == 'search' and pick == 'Select Workload over time':
+            pick = 'Select Only in a note'  # the words are only in the line's note: such lines come last, under their own heading
         page.get_by_label(pick, exact=True).check()
         expect(selection(page)).to_contain_text('1 rule · 1 line')
         set_numbers(page, max=2)

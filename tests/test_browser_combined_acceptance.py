@@ -127,9 +127,10 @@ def test_rule_level_tag_reference_matches_the_real_rules_tree(browser, live_serv
         shot(page, 'combined-rules-tag-related-text', full_page=False)
         option(bar, 'Search in', scopes['self'])
         expect(page.locator('.rt-item')).to_have_count(0)
-        # Reset keeps legacy plain-text search: policy tags are related records only with explicit options.
+        # A plain search reads a rule's own #tags too, as its placeholder says ("Duty, clinic, person, rule or #tag").
         options(bar).get_by_role('button', name='Reset search options', exact=True).click()
-        expect(page.locator('.rt-item')).to_have_count(0)
+        expect(workload).to_be_visible()
+        expect(unrelated).to_have_count(0)
         bar.get_by_role('searchbox').fill('')
         expect(workload).to_be_visible()
         expect(unrelated).to_be_visible()

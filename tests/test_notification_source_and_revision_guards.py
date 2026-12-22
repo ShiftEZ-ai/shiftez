@@ -179,3 +179,65 @@ def test_notification_scope_correlates_event_occurrence_subquery_on_postgresql(h
     finally:
         object.__setattr__(h.settings, "publish_test_people_only", previous)
         h.app.state.engine.update_execution_options(rota_write_settings=h.settings)
+
+
+def test_link_announcement_and_routine_source_kind_keep_source_guards_intact(h):
+    other = _announcement(h, "Synthetic unrelated notice")
+    link = h.configure("department_content", {
+        "kind": "link",
+        "name": "Synthetic guarded link",
+        "url": "https://example.org/guarded-link",
+        "description": "Synthetic link body",
+        "starts_on": "2020-01-01",
+        "active": True,
+        "audience": {"roles": ["staff"]},
+        "notify": True,
+    })["record"]
+    with transaction(h.app.state.engine, write=True) as db:
+        dispatch_batch_after_undo(db)
+
+    staff_id = h.seed["identities"]["staff"]
+    listed = {item["source_id"]: item for item in h.get("staff", "/api/notifications")["notifications"]}
+    assert link["id"] in listed
+    link_note_id, link_note_rev = listed[link["id"]]["id"], listed[link["id"]]["revision"]
+
+    with transaction(h.app.state.engine, write=True) as db:
+        # Tampering a link announcement's source_id still hides it and blocks reading.
+        db.get(m.Notification, link_note_id).source_id = other["id"]
+        # Routine copy with a non-receipt source_kind and no source_id stays visible;
+        # tampered routine copies (non-null source_id, receipt source_kind, or dangling event_id) stay hidden.
+        routine_outbox = m.Outbox(department_id=h.seed["department_id"], event_key=m.uid(),
+                                  kind="publication", payload={})
+        forged_event_outbox = m.Outbox(department_id=h.seed["department_id"], event_key=m.uid(),
+                                       kind="event.reminder", payload={"event_id": m.uid()})
+        db.add_all([routine_outbox, forged_event_outbox])
+        db.flush()
+        valid_routine = m.Notification(outbox_id=routine_outbox.id, identity_id=staff_id,
+                                       title="Synthetic routine publication", message="Allowed",
+                                       source_kind="publication", source_id=None)
+        forged_event = m.Notification(outbox_id=forged_event_outbox.id, identity_id=staff_id,
+                                      title="Synthetic dangling event", message="Blocked")
+        db.add_all([valid_routine, forged_event])
+        db.flush()
+        valid_routine_id, forged_event_id = valid_routine.id, forged_event.id
+
+        forged_ids = []
+        for bad_kind, bad_source in (("publication", other["id"]), ("department_content", None), ("event", None)):
+            extra = m.Outbox(department_id=h.seed["department_id"], event_key=m.uid(),
+                             kind="publication", payload={})
+            db.add(extra)
+            db.flush()
+            note = m.Notification(outbox_id=extra.id, identity_id=staff_id,
+                                  title="Synthetic tampered routine", message="Blocked",
+                                  source_kind=bad_kind, source_id=bad_source)
+            db.add(note)
+            db.flush()
+            forged_ids.append(note.id)
+
+    listed_ids = {item["id"] for item in h.get("staff", "/api/notifications")["notifications"]}
+    assert valid_routine_id in listed_ids
+    assert link_note_id not in listed_ids
+    assert forged_event_id not in listed_ids
+    assert not (set(forged_ids) & listed_ids)
+    h.command("staff", "notification.ack", {"reason": "Synthetic forged link read"},
+              link_note_id, link_note_rev, status=404)

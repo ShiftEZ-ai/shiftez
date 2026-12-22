@@ -8,30 +8,100 @@
 
 ## Continuous Integration
 
-Every pull request and push to `main` runs the GitHub Actions CI suite:
+Every pull request and every push to `main` or a `release/*` hotfix branch runs the GitHub Actions CI suite. Pushes are never cancelled part way:
 
 - **Static checks:** TypeScript typecheck (`npm run typecheck`), contract sync (`python scripts/generate_contracts.py --check`), frontend build (`npm run build`), Python lint (`ruff`), and tenancy/migration safety checks.
-- **Python test suite:** Unit and integration tests via `pytest` (including PostgreSQL and migration/safety tests).
-- **Browser tests:** End-to-end UI journeys via Playwright against a running API and database.
+- **Plan:** `scripts/ci_select_tests.py` chooses the tests and `scripts/ci_shard_tests.py` packs them into shards of equal duration, using the durations and file use recorded by the last `main` run (a committed seed in `scripts/ci_test_durations.json` until then).
+- **Python test suite:** Unit and integration tests via `pytest` (including PostgreSQL and migration/safety tests). Pushes to `main` and `release/*`, nightly and manual runs run every file. A pull request runs the tests marked `invariant`, the test files it changes, and the tests closest to its changed code.
+- **Browser tests:** End-to-end UI journeys via Playwright against a running API and database. A pull request runs those it changes, plus those specific to the web files it changes.
 - **`ci-gate`:** Single aggregate status check gating merges into `main`.
 
-## Releases
+Repository variables size the runs: `CI_MAIN_MAX_WORKERS` (120, for full runs), `CI_PR_MAX_WORKERS` (16) and `CI_TARGET_SHARD_SECONDS` (120 on full runs, 60 on pull requests).
 
-Releases are cut from verified commits on `main` using annotated semantic version tags:
+Mark a guard that every pull request must run with `pytest.mark.invariant`. With `guards=(...)`, its integration layer runs only when a path with one of those prefixes changes.
+
+## Releases & Continuous Deployment
+
+### Immutable LKGR Pointer & Change-Aware Releases (`dev` -> `stg` -> `prod`, `dev >= stg >= prod`)
+
+Deployments follow a strict 3-environment progression across the `dev`, `stg`, and `prod` GitHub Environments with **`dev >= stg >= prod`** monotonicity: `dev` tracks verified green `main` first, `stg` promotes the exact same verified `@sha256:...` digest after `dev` succeeds, and `prod` promotes that exact digest only behind required owner approval.
+
+Every push to `main` is verified by the full `CI` workflow (`static`, `tests`, `full-suite`, `browser`, `ci-gate`). Only when the entire `CI` workflow finishes with `conclusion == 'success'` and `github.sha == workflow_run.head_sha` does `.github/workflows/release.yml` run for that exact verified commit SHA:
+
+1. **`plan-release` (change-aware gate, `< 15s`):** Checks out full git history (`fetch-depth: 0`), reads and snapshots the prior Last Known Good Release (LKGR) JSON record from repository variable `vars.SHIFTEZ_LKGR_STATE` (`scripts/ci_lkgr_revert.py lkgr-check`), and runs `scripts/ci_change_scope.py` against `prior_lkgr_sha..GITHUB_SHA` (failing closed as `deployable_changed=true` whenever `SHIFTEZ_LKGR_STATE` is unset, invalid, or the diff cannot be computed). Outputs explicit environment flags (`run_dev`, `run_stg`, `run_prod`) and the captured `prior_lkgr_json`.
+   - **Docs/tests-only green `main` commits (`deployable_changed=false` with valid prior LKGR):** Enters `mode=skip_build`, skips `build-and-publish`, `deploy-dev`, and `deploy-staging` in seconds, and advances the LKGR commit pointer while reusing the existing verified immutable `@sha256:...` digest.
+   - **Deployable changes (`deployable_changed=true`):** Enters `mode=build` and runs the full build, scan, attest, `deploy-dev`, and `deploy-staging` pipeline (`run_dev=true`, `run_stg=true`, `run_prod=false`).
+2. **`build-and-publish`:** Builds the production container image once from `infra/Dockerfile`, scans it with Trivy (`CRITICAL,HIGH`, ignoring unfixed), generates an SPDX SBOM, runs an import smoke check (`apps.api.main`), publishes to `ghcr.io/shiftez-ai/shiftez:sha-<short>` (+ `:vX.Y.Z` on version tags), extracts its exact registry `@sha256:...` digest, and attaches build provenance + SBOM attestations.
+3. **`deploy-dev`:** Automatically deploys that exact `@sha256:...` digest (zero rebuild) to the `dev` GitHub Environment when `run_dev == 'true'` and `vars.DEPLOY_ENABLED == 'true'`, emitting `dev_deployed=true` only after a live deploy succeeds (`false` on dry-run summary). Skipped automatically on `v*` tag pushes and non-`main` dispatches so backports never downgrade `dev`.
+4. **`deploy-staging`:** Automatically promotes that exact `@sha256:...` digest (zero rebuild) to the `stg` GitHub Environment after `deploy-dev` succeeds (or was intentionally skipped when `run_dev != 'true'`), emitting `staging_deployed=true` only after a live deploy succeeds (`false` on dry-run summary), running pre-migration checks (`check-migrations`), additive migrations (`migrate`), zero-downtime `api-next` swap (`infra/compose.yml`), `/health/ready` + worker heartbeat verification, and schema-pinned automatic rollback (`PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER` with no migration applied; failing closed loudly for roll-forward whenever a migration ran or the prior schema revision is missing/mismatched) (`scripts/deploy_digest.sh`).
+5. **`record-lkgr`:** Runs only on verified green `main` after `build-and-publish` + `deploy-dev` + `deploy-staging` succeed (or cleanly skip on `skip_build`), verifies commit monotonicity (`git merge-base --is-ancestor "$PRIOR_SHA" "$GITHUB_SHA"`) using `plan-release`'s captured `prior_lkgr_json` so an older slower run can never move LKGR backwards, computes the immutable LKGR JSON record via `scripts/ci_lkgr_revert.py lkgr-advance`, records `dev_deployed` and `staging_deployed` explicitly in the Step Summary and `lkgr-metadata.json`, uploads `lkgr-state.json` + `lkgr-metadata.json` in the `lkgr-state` workflow artifact, and optionally updates repository variable `SHIFTEZ_LKGR_STATE` when `secrets.SHIFTEZ_LKGR_VAR_TOKEN` is configured (re-checking live monotonicity under the `lkgr-state-main` concurrency lock, and logging a one-line note without failing the run if the token is unset or lacks repository variable write scope).
+
+### Red-`main` Fail-Closed Gate & Guarded Revert Engine
+
+Red `main` CI runs fail closed: `release.yml` never builds, deploys, or advances the LKGR pointer (LKGR stays frozen on the last verified green `main` digest). When `ci-gate` fails on a push to `main`, the `red-main-guard` job in `ci.yml` runs `scripts/ci_lkgr_revert.py red-main-action`:
+
+- **Single-retry flake filter:** Retries only the failing test nodeids once (at most 25, and only when nothing but tests failed; otherwise it opens the alert issue without a retry); transient flakes that pass on retry (`retry_exit_code == 0`) are logged as warnings without opening a revert PR.
+- **Migration safety guard (Hard Product Invariant #3):** If the offending commit touches `migrations/versions/` or `migrations/safety_declarations.json` (or cannot be inspected cleanly / produces a revert conflict), automated revert is **blocked** in favor of an idempotent high-priority roll-forward alert issue.
+- **Guarded Revert PR:** Confirmed non-migration failures open an idempotent Pull Request from `revert/auto-<short_sha>` targeting `main` — never pushing directly to `main`.
+- **Reviewing a revert PR:** A `main` run can cover several merges, so check that the reverted commit is the cause. GitHub may not start CI for a pull request opened with the workflow token; if `ci-gate` is missing, close and reopen it. The repository setting **Allow GitHub Actions to create and approve pull requests** must be on; while it is off, the job fails with a link to the pushed branch.
+
+### Production Releases (Owner-Approved `prod` Promotion)
+
+Production releases are cut from verified commits on `main` (or emergency `release/vX.Y` backport branches) using annotated semantic version tags, or manually triggered via `workflow_dispatch` with `promote_production=true`:
 
 ```bash
 git tag -a vX.Y.Z -m "Release vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-Pushing an annotated `vX.Y.Z` tag triggers the release pipeline, which:
+1. `build-and-publish` verifies the tag matches `apps/api/version.py` (`vX.Y.Z` and patch tags `vX.Y.(Z+1)`), builds once, scans with Trivy, generates the SPDX SBOM, runs the import smoke check, publishes, and attests the immutable digest.
+2. `deploy-dev` runs on `workflow_dispatch` from `main` (`dev` -> `stg` -> owner-approved `prod`), while `v*` tag pushes (including Tier 2 backport tags `vX.Y.(Z+1)`) intentionally **skip `deploy-dev`** (`run_dev=false`) so `dev` is never downgraded below `main` (`dev >= stg >= prod`).
+3. `deploy-staging` deploys and verifies that exact `@sha256:...` digest on `stg`.
+4. `deploy-production` targets the protected `prod` GitHub Environment and pauses for required owner approval before promoting the exact same `@sha256:...` digest (zero rebuild) via `api-next` zero-downtime swap, health/worker verification, and schema-pinned automatic rollback (`PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER` with no migration applied; failing closed loudly for roll-forward whenever a migration already upgraded `alembic_version` or the prior schema pin is missing/mismatched). Pre-release `-rc.*` tags stop at `stg` and never queue `deploy-production`.
 
-1. Builds the production container image from `infra/Dockerfile`.
-2. Scans the image for vulnerabilities with Trivy.
-3. Generates build provenance attestations.
-4. Publishes the image to GitHub Container Registry: `ghcr.io/shiftez-ai/shiftez`.
+Self-hosted deployments pull published images strictly by SHA-256 digest (`infra/compose.yml`). Deployment configuration, environment files, host addresses, and secrets live solely in GitHub Environments and on deployment hosts—never in this repository.
 
-Self-hosted deployments pull published images by explicit version tag and SHA-256 digest (`infra/compose.yml`). Deployment configuration, environment files, and secrets live solely on the deployment host—never in this repository.
+## 3-Tier Hotfix & Emergency Rollback Runbook
+
+When a production incident occurs, choose the lowest tier that safely restores service without violating Hard Product Invariants (clinical safety rules, multi-tenant isolation, append-only migrations):
+
+### Tier 0 — Instant Recovery (`< 60s`, Zero Rebuild)
+
+Use when service must be restored immediately and the target image is compatible with the current database schema:
+
+1. **Feature-flag off** (if the faulty behavior is guarded by a runtime setting/flag), **or**
+2. **Instant LKGR `@sha256:...` digest rollback** via the **Release** workflow (`workflow_dispatch`):
+   - Set `rollback_digest` to the verified `sha256:<64hex>` digest from `SHIFTEZ_LKGR_STATE`, the `lkgr-state` artifact, or the previous verified release summary.
+   - Select `rollback_target` (`dev`, `stg`, `prod`, or `all`; default `stg`, used only when `rollback_digest` is non-empty):
+     - `dev`: rolls back `dev` only (`run_dev=true, run_stg=false, run_prod=false`).
+     - `stg` (default): rolls back `stg` only (`run_dev=false, run_stg=true, run_prod=false`).
+     - `prod`: rolls back `prod` directly after `plan-release` (`run_dev=false, run_stg=false, run_prod=true`) — still strictly gated on `environment: prod` required reviewer approval — without touching or downgrading `dev` or `stg`.
+     - `all`: rolls back `dev` -> `stg` -> owner-approved `prod` (`run_dev=true, run_stg=true, run_prod=true`).
+   - `plan-release` strictly validates `^sha256:[0-9a-f]{64}$` and `rollback_target`, verifies the digest exists in `ghcr.io/shiftez-ai/shiftez` via `docker buildx imagetools inspect`, verifies build provenance attestation via `gh attestation verify` against this repository (failing closed on unverified or foreign-repo images), skips `build-and-publish` completely (zero rebuild), and routes the exact verified digest directly to the selected environment(s).
+   - `scripts/deploy_digest.sh` swaps cleanly via `api-next` when the database `alembic_version` matches the rollback digest's schema. Under expand/contract migrations, if the database schema already moved forward to a revision the older image does not contain, `check-migrations` fails closed loudly before touching live containers — proceed to Tier 1 or Tier 2 to roll forward.
+
+### Tier 1 — Default Hotfix (Roll Forward from `main`)
+
+Use whenever `main` is releasable (the default path, and mandatory whenever an irreversible/forward schema migration already ran):
+
+1. Open a minimal fix PR + regression test targeting `main` and merge once `ci-gate` is green.
+2. Full `main` CI runs and triggers `.github/workflows/release.yml` automatically, deploying the new verified digest through `dev` -> `stg` with smoke verification and advancing LKGR.
+3. Cut and push the next annotated release tag `vX.Y.Z` (or run `Release` `workflow_dispatch` with `promote_production=true`) to queue owner-approved promotion of that exact verified digest to `prod`.
+
+### Tier 2 — Emergency Backport (`release/vX.Y` When `main` Cannot Ship)
+
+Use only when `main` contains unshippable work and production requires an urgent patch on top of the currently deployed release:
+
+1. **Fix on `main` first:** Merge the fix + regression test into `main` so `main` never regresses.
+2. **Cut maintenance branch:** An Org Admin cuts `release/vX.Y` from the deployed production tag `vX.Y.Z`.
+3. **Backport PR:** Open a cherry-pick PR onto `release/vX.Y` that backports the fix from `main` and bumps `apps/api/version.py` to `X.Y.(Z+1)`.
+4. **Verify:** Wait for `ci-gate` and full `release/*` verification checks to pass before merging into `release/vX.Y`.
+5. **Tag & promote:** Push the annotated patch tag `vX.Y.(Z+1)` from `release/vX.Y`:
+   ```bash
+   git tag -a vX.Y.(Z+1) -m "Hotfix release vX.Y.(Z+1)"
+   git push origin vX.Y.(Z+1)
+   ```
+   `release.yml` verifies the tag matches `apps/api/version.py`, builds/scans/attests the immutable digest, skips `deploy-dev` (preserving `dev >= stg >= prod` monotonicity because the fix already landed on `main`), verifies it on `stg` with smoke checks, and queues owner-approved `prod` promotion (without overwriting `main`'s LKGR pointer).
 
 ## Environments
 
@@ -69,5 +139,5 @@ The recommended floors leave margin for allocator overhead, longer search budget
 - **Expand/contract migrations:** Never edit, rename, or delete landed migrations. Introduce schema changes additively, deploy code that supports both shapes, backfill safely, and only remove legacy columns or tables in a later release.
 - **Pre-migration checks:** Run `python scripts/manage.py check-migrations` before applying upgrades in production (`python scripts/manage.py migrate`).
 - **Host-side backups:** Deployment hosts must run automated, encrypted PostgreSQL backups stored off-host and verified with periodic restore drills (`scripts/backup.py`, `scripts/restore_drill.py`) before and between releases.
-- **Rollback:** Because migrations are additive and images are immutable by digest, application rollbacks redeploy the previous image digest without destructive database downgrades.
+- **Schema-pinned rollback:** Because migrations are additive and images are immutable by digest, application rollbacks redeploy the previous verified `@sha256:...` digest without destructive database downgrades whenever the prior digest's recorded schema revision matches the current database (`PRIOR_SCHEMA_REV == SCHEMA_REV_AFTER` and no schema migration was applied). If a migration already advanced `alembic_version` or the schema pin is missing/mismatched, `scripts/deploy_digest.sh` refuses automatic downgrade and fails loudly for roll-forward.
 - **Known limitation (first administrator recovery):** `python scripts/manage.py reissue-first-admin` works only on installations initialised with v0.1.2 or later (which record verifiable bootstrap setup evidence). On older installations, the command refuses with: "No unique pending first administrator with verifiable setup evidence. Use the original setup link if it still works. Otherwise ask the installation owner for verified recovery before upgrading."

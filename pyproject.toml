@@ -18,7 +18,8 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]==3.3.6"]
-test = ["pytest==9.2.0", "pytest-cov==7.1.0", "pytest-timeout==2.4.0", "pytest-xdist==3.8.0", "playwright==1.64.1", "hypothesis==6.170.13"]
+test = ["pytest==9.2.0", "pytest-cov==7.1.0", "pytest-timeout==2.4.0", "pytest-xdist==3.8.0", "playwright==1.64.1", "hypothesis==6.170.13",
+        "mcp==2.3.0"]
 
 
 
@@ -48,6 +49,7 @@ filterwarnings = [
   "ignore:Unnamed CHECK constraint on reflected table 'rotations' is being omitted from the table recreate:UserWarning:alembic\\.operations\\.batch",
 ]
 markers = [
+  "invariant(guards): safety, tenancy, migration, version or design guard that every pull request runs; with guards, its integration layer runs only when a path with one of those prefixes changes",
   "unit: pure in-memory unit tests (no database, HTTP server, browser, or sleep)",
   "integration: tests exercising database, API, worker, or local-service boundaries",
   "cpu_budget: isolated CPU-time or wall-clock budgets; quiet cpu-budget lane only, never retry; core checks stay unmarked",

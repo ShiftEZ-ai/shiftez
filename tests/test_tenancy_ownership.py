@@ -8,6 +8,8 @@ from apps.api.models import Base
 from packages.contracts import tenancy
 from scripts import check_tenancy as check
 
+pytestmark = pytest.mark.invariant
+
 
 def test_repository_ownership():
     check.check_repository()

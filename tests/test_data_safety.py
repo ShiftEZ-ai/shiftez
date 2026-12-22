@@ -27,6 +27,12 @@ from scripts import backup_job, manage
 from apps.api.settings import Settings
 from .migration_support import current_seed_columns
 
+pytestmark = pytest.mark.invariant(guards=(
+    "tests/conftest.py", "requirements/", "pyproject.toml",
+    "migrations/", "alembic.ini", "apps/api/db.py", "apps/api/models.py", "apps/api/schema.py",
+    "packages/contracts/tenancy.py", "apps/api/auth.py", "apps/api/services/test_classification.py",
+))
+
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = '0043_announcements_workers'  # last revision the grandfather inventory was taken at
 
@@ -2263,6 +2269,7 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'EventStreamLease',  # disposable per-identity SSE stream admission leases released on close or pruned after expiry
                 'Session', 'LoginAttempt',  # worker pruning of expired security state: it authorises nothing
                 'TestClassification', 'PersonTestClassification',  # audited sign-in command or person snapshot retains each change
+                'AgentCall',  # bounded expiry of agent call metadata under the deployment retention setting
                 'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
 ALLOWED_ROW = {'apps/api/services/catalogue.py': 2,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained
                'apps/api/services/jobs.py': 1,           # applying a draft replacement suggestion
@@ -2281,8 +2288,8 @@ def test_hard_delete_paths_are_inventoried():
         for p in (ROOT / base).rglob('*.py'):
             text = p.read_text(encoding='utf-8')
             deleted = set(re.findall(r'\bdelete\(m\.(\w+)\)', text))
-            if 'AuthLoginEvent' in deleted:
-                assert p == ROOT / 'apps/worker/main.py'  # The owner approved worker retention only.
+            if deleted & {'AuthLoginEvent', 'AgentCall'}:
+                assert p == ROOT / 'apps/worker/main.py'  # Only the worker runs bounded retention.
             bulk |= deleted
             if n := len(re.findall(r'\bdb\.delete\(', text)):
                 rows[p.relative_to(ROOT).as_posix()] = n

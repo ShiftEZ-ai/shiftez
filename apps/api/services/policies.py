@@ -635,8 +635,9 @@ def require_policy_version(db, actor, *definitions, retained=(), converted=False
 def create_policy(db, actor, command, catalogue=False):
     require_role(actor, "coordinator", "admin")
     value = s.PolicyInput.model_validate(command.payload)
-    from apps.api.errors import require_compatible_supervision
+    from apps.api.errors import require_compatible_overtime_lines, require_compatible_supervision
     require_compatible_supervision(command.payload)
+    require_compatible_overtime_lines(command.payload)
     if value.definition.replaces_id:
         previous = scoped(db, m.Policy, value.definition.replaces_id, actor).definition
         require_compatible_supervision(previous)
@@ -797,7 +798,7 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
         return context['evidence']
     policies = [p for p, _ in pending]
     from .rule_effects import (CHECK_RECEIPT, affected_workspaces, check_result, checked_comparison, effects_allow_decision,
-                               no_new_problems, receipt_current, repair_receipts_disagree, touches_safety_rules)
+                               disputed_receipts, inconsistent_check, no_new_problems, receipt_current, touches_safety_rules)
     source_hashes = {p.id: snapshot_hash(source_records[p.id] if source_records is not None else record(p)) for p in policies}
     checked_hashes = {p.id: snapshot_hash(checked_records[p.id] if checked_records is not None else {**record(p), 'status': 'active'})
                       for p in policies}
@@ -809,7 +810,11 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
         selector_currency = safety_selector_currency(db, actor)
         safety_selectors = dict.fromkeys(safety_ids, selector_currency)
     jobs = [scoped(db, m.Job, ident, actor, options=CHECK_RECEIPT) for ident in {i for d in decisions for i in d.check_job_ids}]
-    positions = dict(db.execute(select(m.Job.id, m.Job.seq).where(m.Job.id.in_([job.id for job in jobs]))).all()) if jobs else {}
+    from apps.api.snapshots import FEASIBILITY_RECEIPT_MANIFEST
+    receipt_rows = db.execute(select(m.Job.id, m.Job.seq, *FEASIBILITY_RECEIPT_MANIFEST)
+                              .where(m.Job.id.in_([job.id for job in jobs]))).all() if jobs else []
+    positions = {ident: seq for ident, seq, *_ in receipt_rows}
+    receipt_manifests = {ident: tuple(values) for ident, _, *values in receipt_rows}
     workspaces = affected_workspaces(db, actor, policies)
     require(len(workspaces) <= 100, 'IMPACT_LIMIT', 'Too many current rotas for an interactive review')
     evidence = []
@@ -826,12 +831,15 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
     candidate_jobs = {workspace.id: [job for job in jobs if job.workspace_id == workspace.id
                                      and job.kind == 'feasibility' and job.status == 'succeeded' and check_result(job)]
                       for workspace in workspaces}
-    from apps.api.snapshots import activation_shared_inputs, receipt_currencies
+    from apps.api.snapshots import activation_shared_inputs, currency_hint, receipt_currencies
     def build_currencies(db, rows):
         org = db.get(m.Organisation, actor.organisation_id)
         return _activation_phase(db, 'feasibility_fingerprints', feasibility_fingerprints,
             db, rows, shared_inputs=activation_shared_inputs(db, org))
-    feasibility_currencies = receipt_currencies(db, workspaces, candidate_jobs, build_currencies)
+    hints = {workspace.id: currency_hint(db, workspace) for workspace in workspaces}
+    feasibility_currencies = receipt_currencies(db, workspaces, candidate_jobs, build_currencies,
+                                                feasibility_manifests=receipt_manifests, hints=hints)
+    disputes = disputed_receipts(db, (job for group in candidate_jobs.values() for job in group), hints)
     for workspace in workspaces:
         if not any(p.starts_on < workspace.ends_on and (p.ends_on is None or p.ends_on > workspace.starts_on)
                    and p.definition.get("workspace_id") in (None, workspace.id) for p in policies):
@@ -840,8 +848,12 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
         valid = []
         for job in candidates:
             result = check_result(job)
-            if receipt_current(job, result, feasibility_currencies.get(workspace.id), source_hashes, checked_hashes,
-                               safety_selectors=safety_selectors):
+            require(not inconsistent_check(result) and job.id not in disputes, 'RULE_INTRODUCES_CONFLICT',
+                    'Resolve conflicting check evidence before deciding', 409,
+                    {'workspace_id': workspace.id, 'check_job_id': job.id})
+            current = receipt_current(job, result, feasibility_currencies.get(workspace.id), source_hashes,
+                                      checked_hashes, safety_selectors=safety_selectors)
+            if current:
                 valid.append(job)
         # Missing receipts are explicit unresolved evidence, never a successful or feasible check.
         if not valid and acknowledged and len(policies) == 1:
@@ -887,9 +899,6 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
             require(not unchecked_calendar_retirement
                     and all(set(d.replaces_ids) <= replacements for d in decisions),
                     'RULE_CHECK_REQUIRED', RULE_CHECK_REQUIRED_MESSAGE, 409, {'workspace_id': workspace.id})
-            require(not repair_receipts_disagree(db, job, result), 'RULE_INTRODUCES_CONFLICT',
-                    'Checks disagree on whether these rules can be met; resolve the contradiction before activation',
-                    409, {'workspace_id': workspace.id, 'check_job_id': job.id})
         require(complete or not safety_check_required, 'RULE_CHECK_UNRESOLVED',
                 'Safety rules require a complete effect check; uncertainty cannot be acknowledged',
                 409, {'workspace_id': workspace.id, 'check_job_id': job.id})
@@ -1224,6 +1233,17 @@ def activate_policies(db, actor, commands, require_checks=False):
                             finding['message'], 409, {'workspace_id': impact['workspace_id']})
         evidence = []
     repair = any(row.get('repair_evidence') for row in evidence)
+    if prepared is not None and repair and check_ids:
+        from .rule_effects import CHECK_RECEIPT, disputed_receipts
+        from apps.api.snapshots import currency_hint
+        jobs = [scoped(db, m.Job, ident, actor, options=CHECK_RECEIPT) for ident in check_ids]
+        hints = {row['workspace_id']: currency_hint(db, scoped(db, m.Workspace, row['workspace_id'], actor))
+                 for row in evidence if row.get('workspace_id')}
+        disputes = disputed_receipts(db, jobs, hints)
+        for job in jobs:
+            require(job.id not in disputes, 'RULE_INTRODUCES_CONFLICT',
+                    'Resolve conflicting check evidence before deciding', 409,
+                    {'workspace_id': job.workspace_id, 'check_job_id': job.id})
     for (policy, _), value in zip(pending, decisions):
         _activation_independence(db, actor, policy, value, repair=repair)
     # Retire the copies being replaced before activating their successors. `replaced`: the rules
@@ -2323,7 +2343,19 @@ def duplicate_groups(db, actor):
     from packages.domain.rule_groups import duplicates
     copies = duplicates(rows, held, week_start)
     held |= {c["rule_ids"][0] for c in copies}
-    groups = plan(rows, labels, week_start, held)
+    # Advice and the grouping proof need the approved path, including any
+    # intermediate versions. Retired rows never enter the candidate pool.
+    needed = {i for p in rows if p["kind"] == "allocation_overtime"
+              for i in p["definition"]["rule"].get("required_policy_ids") or []}
+    retired = []
+    if needed:
+        from sqlalchemy import false
+        from apps.api.snapshots import _snapshot_policy_where
+        reachable = _snapshot_policy_where(db, [actor.department_id], false())
+        retired = [record(p) for p in db.scalars(select(m.Policy).where(
+            m.Policy.department_id == actor.department_id, m.Policy.status == "retired",
+            or_(m.Policy.id.in_(needed), reachable)))]
+    groups = plan(rows + retired, labels, week_start, held)
     entries = list(db.scalars(select(m.ProgrammeCalendarEntry).where(m.ProgrammeCalendarEntry.department_id == actor.department_id)))
     protected = re.compile(PROTECTED_TIME, re.I)
     for g in groups:
@@ -2348,9 +2380,6 @@ def duplicate_groups(db, actor):
     # offers switched off by retired limits pointed at the limits in force.
     from packages.domain.rule_groups import goal_conversions, overtime_switch_on
     services = {c.id: {"mode": c.mode} for c in db.scalars(select(m.Service).where(m.Service.department_id == actor.department_id))}
-    needed = {i for p in rows if p["kind"] == "allocation_overtime" for i in p["definition"]["rule"].get("required_policy_ids") or []}
-    retired = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id, m.Policy.status == "retired",
-                                                                  m.Policy.id.in_(list(needed) or [""])))]
     changes = [c for c in goal_conversions(rows, services) + overtime_switch_on(rows + retired, week_start)
                if not set(c["rule_ids"]) & grouped and not (c["shape"] == "overtime" and c["missing"])]
     if not grouped:

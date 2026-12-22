@@ -51,7 +51,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 67: prove weekly turns against actual required staffing and quota shortfalls.
 # 68: bind weekly checks to the requested-work contract.
 # 71: bind trial handover findings to their session and recheck changed transfer qualifications.
-ENGINE_VERSION = "manual-core-71"
+# 73: invalidate checks made without per-line overtime limits and dated service combinations (72 is retired).
+ENGINE_VERSION = "manual-core-73"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -59,7 +60,7 @@ OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
 
 
 # Rule kinds the per-person rule loop of `evaluate` leaves to other checks (restrictions, quotas, cover, shapes...).
-NOT_PERSON_RULES = frozenset({"restriction", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly",
+NOT_PERSON_RULES = frozenset({"restriction", "block_quota", "minimum_cover", "maximum_participants", "supervision_limit", "spread_evenly", "supervision_continuity",
                               "allocation_preference", "allocation_overtime", "balance_goal", "team_lead_requirement",
                               "staffing_combinations", "handover_overlap"}) | SHAPE_KINDS
 PERSON_ROWS = ("memberships", "grants", "eligibilities", "availability", "rotations", "programme_memberships", "mentorships")
@@ -2913,9 +2914,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         add("DISTINCT_PERSON_GAP", "Capability clauses require more distinct qualified people", sid, a=a, b=b,
                             extra=detail)
             supervision = definition.get("supervision")
+            interval_supervisors, interval_trainees = None, None
             if supervision:
                 trainees = [p for p in available if is_trainee(data, supervision, p, a, b)]
                 supervisors = [p for p in available if qualified_supervisor(data, shift, p, a, b, definition=definition)]
+                interval_supervisors, interval_trainees = supervisors, trainees
                 supervisor_ids = {p['person_id'] for p in supervisors}
                 paired_by_supervisor = defaultdict(list)
                 for trainee in trainees:
@@ -3058,11 +3061,19 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # A segment is a gap when it is short of cover; too many people (a maximum) is an error, not an open place.
             segment_failed = any(f["severity"] == "error" and f["code"] not in OVER_MAXIMUM for f in findings[found_before:])
             from .coverage import coverage_places
+            from .supervision_teams import session_supervision_summary
+            sup_summary = session_supervision_summary(
+                available, supervisors=interval_supervisors, trainees=interval_trainees,
+            )
             row = {"shift_id": sid, "start": a.isoformat(), "end": b.isoformat(),
                              "scheduled": len(scheduled), "available_eligible": len(available),
                              "required": max((r["minimum"] for r in applicable), default=0),
                              "status": "gap" if segment_failed else "covered" if applicable else "not_staffed",
-                             "availability_basis": "known_records_not_attendance"}
+                             "availability_basis": "known_records_not_attendance",
+                             "supervisor_count": sup_summary["supervisor_count"],
+                             "trainee_count": sup_summary["trainee_count"],
+                             "pairing_credit": sup_summary["pairing_credit"],
+                             "supervisors": sup_summary["supervisors"]}
             coverage.append({**row, **coverage_places(row, place_requirements)})
         if session_cache is not None:
             session_cache[sid] = (shift, findings[found_at:], coverage[covered_at:], added_keys[keys_at:],
@@ -3076,7 +3087,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 coverage.append({"shift_id": shift["id"], "start": shift["start"], "end": shift["end"],
                                  "scheduled": len(shift["participants"]), "available_eligible": 0,
                                  "required": 0, "status": 'closed' if shift.get('closed') else 'cancelled',
-                                 "availability_basis": "known_records_not_attendance"})
+                                 "availability_basis": "known_records_not_attendance",
+                                 "supervisor_count": 0, "trainee_count": 0, "pairing_credit": 0, "supervisors": []})
     if complete_partial:
         _merge_session_checks(partial, data['shifts'], findings, coverage, non_session_found)
     findings = grouped_findings(findings, coverage)
@@ -3129,6 +3141,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                        if person_shifts is not None else data)
         weekly_spread_findings(weekly_data, shifts, focus, counted_policies, add, check,
                                selected=selected_session_ids(data), touched=touched)
+    if (not data.get('skip_coverage') and (partial is None or complete_partial)
+            and any(p['definition']['rule']['kind'] == 'supervision_continuity' for p in counted_policies)):
+        from .supervision_continuity import evaluate_supervision_continuity
+        evaluate_supervision_continuity(data, shifts, focus, counted_policies, add, check)
     from .weekly_rounds import round_report, strict_rules
     # Partial edits, candidate trials and score passes are never proof of a
     # complete rota. A final check may also collect session parts for reuse.

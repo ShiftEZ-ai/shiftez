@@ -69,7 +69,7 @@ def post_login(client, username=USERNAME, password=PASSWORD, **kwargs):
 
 def load_cookie(client, name, value, attributes="Path=/; Secure; SameSite=lax"):
     response = httpx.Response(200, headers={"set-cookie": f"{name}={value}; {attributes}"},
-                              request=httpx.Request("POST", client.base_url.join("/auth/login")))
+                              request=httpx.Request("POST", str(client.base_url.join("/auth/login"))))
     client.cookies.extract_cookies(response)
 
 
@@ -254,9 +254,7 @@ def test_secure_legacy_refresh_reissues_proof_and_expires_host_cookie(h, tmp_pat
         closing(TestClient(first.app, base_url=first.base_url, headers=first.headers)) as second,
     ):
         # Two tabs on the same origin share the jar. Use the renamed writer's wire layout for a real session.
-        session_cookie = f"__Host-rota={issued['token']}; Path=/; Secure; HttpOnly; SameSite=lax"
-        first.cookies.extract_cookies(httpx.Response(200, headers={"set-cookie": session_cookie},
-                                                     request=httpx.Request("POST", first.base_url.join("/auth/login"))))
+        load_cookie(first, "__Host-rota", issued["token"], "Path=/; Secure; HttpOnly; SameSite=lax")
         load_host_csrf_cookie(first, issued["csrf"])
         if layout == "both":
             first.cookies.set("rota_csrf", "stale-legacy", domain="rota.test", path="/")

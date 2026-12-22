@@ -387,8 +387,10 @@ def test_staff_rotation_answers_use_the_staff_view_and_keep_every_decision(h, le
     if allowed:
         # A reply stored before the staff view existed is read like a new one: repeated, or by its key.
         with transaction(h.app.state.engine, write=True) as db:
-            receipt = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.key == key))
-            receipt.result = {**receipt.result, "conflicts": planned["conflicts"]}
+            saved = db.scalar(select(m.CommandReceipt).where(m.CommandReceipt.key == key))
+            key = str(uuid.uuid4())  # Saved replies cannot be edited, so the older one is a second receipt.
+            db.add(m.CommandReceipt(key=key, result={**saved.result, "conflicts": planned["conflicts"]}, **{
+                name: getattr(saved, name) for name in ("department_id", "actor_id", "command_kind", "required_roles", "payload_hash")}))
         answers += [gesture(h, value, "staff", key=key), h.committed("staff", key)]
         assert all(answer["conflicts"] == mine["conflicts"] for answer in answers)
         # The roles held while reading decide, not those held when the command was sent.

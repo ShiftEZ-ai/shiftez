@@ -257,14 +257,11 @@ def test_schedule_view_304_zero_shift_loads_and_invalidation_and_isolation(h, mo
     sess_etag = r_sess.headers["etag"]
     days_etag = r_days.headers["etag"]
 
-    # 304 must NOT load shift rows or call session_overlap_flags / published_operational.project.
-    overlap_calls, shift_load_calls = [], []
+    # 304 must NOT load shifts or call session_overlap_flags / published_operational.project.
+    overlap_calls = []
     orig_overlap = schedule_view.session_overlap_flags
-    orig_viewer_shifts = schedule_view.viewer_published_shifts
     monkeypatch.setattr(schedule_view, "session_overlap_flags",
                         lambda *a, **kw: (overlap_calls.append(True), orig_overlap(*a, **kw))[1])
-    monkeypatch.setattr(schedule_view, "viewer_published_shifts",
-                        lambda *a, **kw: (shift_load_calls.append(True), orig_viewer_shifts(*a, **kw))[1])
 
     r_sess_304, sess_sql = _count_queries(
         h.app.state.engine,
@@ -276,15 +273,9 @@ def test_schedule_view_304_zero_shift_loads_and_invalidation_and_isolation(h, mo
     )
     assert r_sess_304.status_code == 304 and r_days_304.status_code == 304
     assert not overlap_calls, "304 must skip session_overlap_flags"
-    assert not shift_load_calls, "304 must skip viewer_published_shifts"
-    assert not any("FROM shifts" in sql and "UNION ALL" not in sql.upper() for sql in sess_sql), (
-        "sessions 304 must not load shift rows outside the single UNION ALL currency stamp"
-    )
-    assert not any("FROM shifts" in sql and "UNION ALL" not in sql.upper() for sql in days_sql), (
-        "days 304 must not load shift rows outside the single UNION ALL currency stamp"
-    )
+    assert not any("FROM shifts" in sql for sql in sess_sql), "sessions 304 must not query shifts"
+    assert not any("FROM shifts" in sql for sql in days_sql), "days 304 must not query shifts"
     monkeypatch.setattr(schedule_view, "session_overlap_flags", orig_overlap)
-    monkeypatch.setattr(schedule_view, "viewer_published_shifts", orig_viewer_shifts)
 
     # Immediate invalidation on Availability (leave) added overlapping the published duty.
     person_id = r_sess.json()["shifts"][0]["participants"][0]["person_id"]
@@ -1179,52 +1170,31 @@ def test_amendment_attributes_and_type_definition_commands_invalidate_warm_sched
     assert action_of(r3_sess)["amendment_shift_state"] == "changed_or_missing"
 
 
-def test_schedule_revision_stamp_detects_shift_assignment_and_service_changes_in_one_query(h, monkeypatch):
-    """_schedule_revision_stamp executes one SQL query and detects Shift, Assignment, and ShiftService changes."""
+def test_schedule_revision_stamp_is_one_query_and_never_reads_shifts(h, monkeypatch):
+    """_schedule_revision_stamp runs as one compact UNION ALL and never touches shifts, assignments, or shift_services."""
     from apps.api.auth import authenticate
 
     freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
-    w, pub_res, shift_id = _publish_single_shift(
+    _, pub_res, _ = _publish_single_shift(
         h, "Stamp Pub", "2027-02-01", "2027-03-01",
         "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00",
     )
-    amendment = fast_workspace(h, "Stamp Amendment", start="2027-02-01", end="2027-03-01",
-                               base=pub_res["publication_id"])
-    clone_id = h.detail(amendment)["shifts"][0]["id"]
+    fast_workspace(h, "Stamp Amendment", start="2027-02-01", end="2027-03-01",
+                   base=pub_res["publication_id"])
     client = h.client("coordinator")
     start_d, end_d = date(2027, 2, 1), date(2027, 3, 1)
 
-    def read_stamp():
+    for drafts in (False, True):
         with transaction(h.app.state.engine) as db:
             actor = authenticate(db, client.cookies["rota_session"])
-            zone, rows = schedule_view.sources(db, actor, start_d, end_d, drafts=False)
+            zone, rows = schedule_view.sources(db, actor, start_d, end_d, drafts=drafts)
             org = db.get(m.Organisation, actor.organisation_id)
             dept = db.get(m.Department, actor.department_id)
-            return _count_queries(
+            _, sql = _count_queries(
                 h.app.state.engine,
                 lambda: schedule_view._schedule_revision_stamp(db, actor, zone, start_d, end_d, org, dept, rows),
             )
-
-    stamp0, sql0 = read_stamp()
-    assert len(sql0) == 1, f"Expected 1 SQL query for _schedule_revision_stamp, got {len(sql0)}"
-
-    # Shift.revision change on the amendment draft moves the stamp immediately.
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Shift, clone_id).revision += 1
-    stamp1, sql1 = read_stamp()
-    assert len(sql1) == 1 and stamp1 != stamp0
-
-    # Assignment.revision change on the amendment draft moves the stamp immediately.
-    with transaction(h.app.state.engine, write=True) as db:
-        asg = db.scalar(select(m.Assignment).where(m.Assignment.shift_id == clone_id))
-        assert asg is not None
-        asg.revision += 1
-    stamp2, sql2 = read_stamp()
-    assert len(sql2) == 1 and stamp2 != stamp1
-
-    # ShiftService change on the amendment draft moves the stamp immediately.
-    with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.ShiftService(shift_id=clone_id, service_id=h.seed["services"][1]))
-    stamp3, sql3 = read_stamp()
-    assert len(sql3) == 1 and stamp3 != stamp2
-    assert shift_id != clone_id
+        assert len(sql) == 1, f"Expected 1 SQL query for _schedule_revision_stamp (drafts={drafts}), got {len(sql)}"
+        lowered = sql[0].lower()
+        assert "from shifts" not in lowered and "join shifts" not in lowered
+        assert "from assignments" not in lowered and "from shift_services" not in lowered

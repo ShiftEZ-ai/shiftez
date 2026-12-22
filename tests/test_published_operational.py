@@ -1706,9 +1706,13 @@ def test_changed_or_missing_amendment_demand_has_no_invented_target_and_refreshe
                 row.attributes = {'synthetic_demand': 'changed'}
             else:
                 row.type_snapshot = {**row.type_snapshot, 'name': 'Changed demand definition'}
-            row.revision += 1
-            # Raw fixture writes bypass command stamps; discard disposable read projections.
+            # Raw fixture writes bypass command stamps (real shift commands advance Workspace.revision);
+            # discard disposable read projections and in-process schedule caches.
             db.execute(delete(m.WorkspaceReadProjection))
+        from apps.api.services import schedule_view
+        schedule_view._schedule_etags.clear()
+        schedule_view._operational_cache.clear()
+        schedule_view._summaries.clear()
     action = warning_action(h, pub, ids[0])
     assert action['amendment_workspace_id'] == amendment['id'] and action['shift_id'] == ids[0]
     assert action['amendment_shift_state'] == 'changed_or_missing' and action['amendment_shift_id'] is None

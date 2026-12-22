@@ -52,12 +52,11 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
     lo_pad = local_midnight(start - timedelta(days=1), zone)
     hi_pad = local_midnight(end + timedelta(days=1), zone)
     org_depts = select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)
-    W, P, A, AP, Rot, Req, RS, DS, Ev, EvO, Per, PP, PC, CT, Mem, S, Asg, SS = (
+    W, P, A, AP, Rot, Req, RS, DS, Ev, EvO, Per, PP, PC, CT, Mem = (
         m.Workspace, m.Publication, m.Availability, m.AvailabilityPattern,
         m.Rotation, m.RequestRecord, m.RecurringSeries, m.DateSet,
         m.Event, m.EventOccurrence, m.Person, m.PublicationPerson,
         m.PersonContact, m.ContactType, m.Membership,
-        m.Shift, m.Assignment, m.ShiftService,
     )
     pub_ids = select(P.id).where(P.department_id == actor.department_id, P.current.is_(True))
     ws_sig = (
@@ -68,7 +67,7 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
         + '|' + func.coalesce(cast(W.access_version_id, String), '')
         + '|' + func.coalesce(cast(W.created_at, String), '')
     )
-    queries = [
+    queries = (
         # Exact per-workspace rows (no SUM over workspaces) so Undo/Restore or opposite edits cannot cancel out.
         select(literal(0).label('k'), literal(0).label('c'),
                W.revision.label('r'), W.content_revision.label('m'),
@@ -162,46 +161,7 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
                func.coalesce(func.sum(cast(Mem.withdrawn, Integer)), 0).label('cr'),
                cast(func.max(Mem.created_at), String).label('t'))
         .where(Mem.department_id == actor.department_id),
-    ]
-    pub_source_ids = [s['id'] for s, _, _ in rows if s.get('kind') == 'published']
-    source_ws_ids = sorted({s.get('workspace_id') or s['id'] for s, _, _ in rows})
-    amendment_ws_ids = (
-        select(W.id).where(
-            W.department_id == actor.department_id,
-            W.archived_at.is_(None),
-            W.status.in_(schedule.LIVE),
-            W.base_publication_id.in_(pub_source_ids),
-        ) if pub_source_ids else None
     )
-    if source_ws_ids and amendment_ws_ids is not None:
-        relevant_ws = or_(S.workspace_id.in_(source_ws_ids), S.workspace_id.in_(amendment_ws_ids))
-    elif source_ws_ids:
-        relevant_ws = S.workspace_id.in_(source_ws_ids)
-    elif amendment_ws_ids is not None:
-        relevant_ws = S.workspace_id.in_(amendment_ws_ids)
-    else:
-        relevant_ws = None
-    if relevant_ws is not None:
-        queries.extend((
-            select(literal(15).label('k'), func.count(S.id).label('c'),
-                   func.coalesce(func.sum(S.revision), 0).label('r'),
-                   func.coalesce(func.max(S.revision), 0).label('m'),
-                   func.coalesce(func.sum(cast(S.cancelled, Integer)), 0).label('cr'),
-                   cast(func.max(S.created_at), String).label('t'))
-            .where(relevant_ws),
-            select(literal(16).label('k'), func.count(Asg.id).label('c'),
-                   func.coalesce(func.sum(Asg.revision), 0).label('r'),
-                   func.coalesce(func.max(Asg.revision), 0).label('m'),
-                   literal(0).label('cr'),
-                   cast(func.max(Asg.created_at), String).label('t'))
-            .select_from(Asg).join(S, S.id == Asg.shift_id).where(relevant_ws),
-            select(literal(17).label('k'), func.count(SS.shift_id).label('c'),
-                   literal(0).label('r'),
-                   literal(0).label('m'),
-                   literal(0).label('cr'),
-                   cast(func.max(SS.service_id), String).label('t'))
-            .select_from(SS).join(S, S.id == SS.shift_id).where(relevant_ws),
-        ))
     agg = tuple(sorted(
         ((k, c, r, mx, cr, t) for k, c, r, mx, cr, t in db.execute(union_all(*queries))),
         key=lambda row: (row[0], row[5] or '', row[1], row[2], row[3], row[4]),

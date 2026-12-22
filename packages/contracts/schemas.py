@@ -44,6 +44,7 @@ DATABASE_TIMEOUT_MESSAGES = {
 }
 # A 503 is definite only when raised before any request write can commit; otherwise the client must confirm.
 UNAVAILABLE_OUTCOME: dict[str, Literal['definite', 'unknown']] = {
+    'AUDIT_CURSOR_UNCONFIGURED': 'definite',
     'CATALOGUE_BUSY': 'definite',
     COMMAND_WRITE_TIMEOUT: 'unknown',
     'DATABASE_NOT_READY': 'definite',

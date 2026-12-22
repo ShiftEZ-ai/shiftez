@@ -915,6 +915,7 @@ def test_opening_a_duty_keeps_saturday_visible_and_suppresses_resting_pointer_ho
             navigate(page, route)
             chips = page.locator('.wk-grid button.pchip')
             expect(chips.nth(3)).to_be_visible()
+            reads_settled(page)  # the grid is drawn again as its later reads arrive (the live cover check)
             target = chips.nth(3)
             box = target.bounding_box()
             assert box

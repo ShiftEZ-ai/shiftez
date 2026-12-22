@@ -1,6 +1,4 @@
 """Timeline gestures reuse the checked rotation writers and their existing approval and Undo paths."""
-from copy import deepcopy
-
 from packages.contracts import schemas as s
 from apps.api import models as m
 from apps.api.auth import person_access, require_role
@@ -12,7 +10,7 @@ from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from . import catalogue, training
 from .common import expected, local_date_span, scoped
-from .leave_disclosure import staff_overlap_labels
+from .timeline import staff_timeline_findings
 
 
 def _prepare(db, actor, value):
@@ -92,12 +90,13 @@ def _conflicts(db, actor, value, rotations, source):
         participant["person_id"] == pid and aware(participant["start"]) < end and start < aware(participant["end"])
         for participant in shift["participants"] for pid, start, end in spans)}
     material = lambda finding: snapshot_hash({key: val for key, val in finding.items() if key != "message"})
-    # Each evaluation owns its indexes; replacing the list on evaluated data would reuse stale person caches.
-    proposed = deepcopy(data)
+    # Each evaluation owns its indexes; copy top-level mapping and replace only rotations cleanly.
     previous = {material(finding) for finding in evaluate({**prepare_conflict_check(data, people), '_skip_rounds': True})["findings"]}
-    proposed["rotations"] = [row for row in proposed["rotations"] if row["id"] != replace]
-    proposed["rotations"].extend({**rotation.model_dump(mode="json"), "id": replace or m.uid(),
-        "department_id": actor.department_id} for rotation in rotations)
+    proposed = {**data, "rotations": [row for row in data["rotations"] if row["id"] != replace] + [
+        {**rotation.model_dump(mode="json"), "id": replace or m.uid(),
+         "department_id": actor.department_id} for rotation in rotations]}
+    for cache_key in ("_person_rows", "_active_policies", "_person_dates_cache", "_scope_interval_cache"):
+        proposed.pop(cache_key, None)
     for finding in evaluate({**prepare_conflict_check(proposed, people), '_skip_rounds': True})["findings"]:
         person_id, shift_id = finding.get("person_id"), finding.get("shift_id")
         peer_ids = set((finding.get("detail") or {}).get("affected_shift_ids", []))
@@ -108,12 +107,25 @@ def _conflicts(db, actor, value, rotations, source):
                 and material(finding) not in previous
                 and (not finding.get("start") or aware(finding["start"]) < hi and lo < aware(finding["end"]))):
             findings.append(finding)
+    return _reader_conflicts(db, actor, findings)
+
+
+def _reader_conflicts(db, actor, findings):
     if not actor.permits(*s.TEAM_READER_ROLES):
-        findings = staff_overlap_labels(findings)
+        # Rotation leave decides whether the change may be saved and holds only the person's own dates: it stays.
+        leave = [finding for finding in findings if finding["code"].startswith("ROTATION_LEAVE_")]
+        findings = [*leave, *staff_timeline_findings(db, actor, [row for row in findings if row not in leave])]
     # Validator findings also carry comparison and leave fields this contract does not expose.
     fields = s.TimelineConflict.model_fields
     return [s.TimelineConflict.model_validate({**{key: val for key, val in finding.items() if key in fields},
         "detail": finding.get("detail") or {}}).model_dump(mode="json") for finding in findings]
+
+
+def read_command_result(db, actor, result):
+    """A stored reply is read in the reader's current view, like a new one."""
+    if actor.permits(*s.TEAM_READER_ROLES) or not result.get("conflicts"):
+        return result
+    return {**result, "conflicts": _reader_conflicts(db, actor, result["conflicts"])}
 
 
 def _apply(db, actor, value, rotations, source, requires_approval):

@@ -1,7 +1,13 @@
 """The planner's Why tab (/api/planner/why): everyone sorted into groups with the shared reasons, and score effects."""
 import copy
+from datetime import datetime, timedelta
 import gc
 import pytest
+from sqlalchemy import delete, insert, select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.contracts.schemas import CATALOGUE_SCHEMAS
 
 PATH = '/api/planner/why'
 
@@ -59,6 +65,232 @@ def test_why_rejects_cached_session_findings_outside_partial_scope(h):
     result = staffing.why(scoped, {}, WhyInput(workspace_id=w['id'], expected_revision=w['revision'],
                                                shift_ids=[current], person_id=candidate))
     assert result['sessions'][0]['shift_id'] == current
+
+
+def _names(result):
+    return {row['display_name'] for session in result['sessions'] for row in session['rows']}
+
+
+@pytest.fixture
+def kept_answers(monkeypatch):
+    """The answers this process keeps. Nothing here clears them: another API process would not hear of it either."""
+    from apps.api.services import staffing
+    monkeypatch.setattr(staffing, '_WHY_SOURCE_CACHE', {})
+    monkeypatch.setattr(staffing, '_WHY_RESULT_CACHE', {})
+    return staffing._WHY_RESULT_CACHE
+
+
+def test_why_answers_follow_name_changes(h, kept_answers):
+    person = h.seed['people'][0]
+    workspace = h.shift(h.workspace('Why names'), people=[person])['workspace']
+    shift = h.detail(workspace)['shifts'][0]['id']
+    record = next(row for row in h.get('admin', '/api/catalogues?include=people')['people'] if row['id'] == person)
+    earlier = record['display_name']
+    assert earlier in _names(why(h, workspace, [shift]))
+
+    def update(**changes):
+        nonlocal record
+        record = h.configure('people', changes, person, record['revision'])['record']
+
+    update(display_name='Synthetic new name')
+    renamed = _names(why(h, workspace, [shift]))
+    assert 'Synthetic new name' in renamed and earlier not in renamed
+    update(display_name=earlier)
+    again = _names(why(h, workspace, [shift]))
+    assert earlier in again and 'Synthetic new name' not in again
+    # The key, not a clearing, kept the three answers apart; asking again uses the last one.
+    assert len(kept_answers) == 3
+    assert _names(why(h, workspace, [shift])) == again and len(kept_answers) == 3
+
+
+def test_fix_list_and_summary_follow_name_changes(h):
+    """A check that a read works out is stored for every process, so its stamp has to tell the names apart."""
+    person = h.seed['people'][0]
+    workspace = h.shift(h.workspace('Fix list names'), people=[person])['workspace']
+    # Leave after the saved check: the reads now work out and store a current one, with a finding about this person.
+    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
+    record = next(row for row in h.get('admin', '/api/catalogues?include=people')['people'] if row['id'] == person)
+    earlier = record['display_name']
+    pages = [f"/api/workspaces/{workspace['id']}/{page}" for page in ('fix-list', 'summary')]
+    assert all(earlier in str(h.get('coordinator', page)) for page in pages)
+    h.configure('people', {'display_name': 'Synthetic new name'}, person, record['revision'])
+    for page in pages:
+        text = str(h.get('coordinator', page))
+        assert 'Synthetic new name' in text and earlier not in text, page
+
+    # Only a name does that. An edit that shows nowhere in the check keeps the stored one.
+    def stored():
+        C = m.WorkspaceReadProjection
+        with transaction(h.app.state.engine) as db:
+            return db.execute(select(C.stamp, C.value).where(C.workspace_id == workspace['id'], C.kind == 'summary_check_v2')).one()
+    kept = stored()
+    service = next(row for row in h.get('admin', '/api/catalogues?include=services')['services'] if row['id'] == h.seed['services'][0])
+    known = CATALOGUE_SCHEMAS['services'].model_fields
+    h.configure('services', {**{key: value for key, value in service.items() if key in known}, 'description': 'Synthetic other words'},
+                service['id'], service['revision'])
+    for page in pages:
+        h.get('coordinator', page)
+    assert stored() == kept
+
+
+def _fix_list_with_a_finding(h):
+    person = h.seed['people'][0]
+    workspace = h.shift(h.workspace('Fix list rows'), people=[person])['workspace']
+    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
+        'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
+
+    def read():
+        pages = [h.get('coordinator', f"/api/workspaces/{workspace['id']}/{page}") for page in ('fix-list', 'summary')]
+        return _without_clock(pages)
+    return workspace, read
+
+
+def _without_clock(value):
+    if isinstance(value, dict):
+        return {key: _without_clock(item) for key, item in value.items() if key not in ('as_of', 'checked_at')}
+    return [_without_clock(item) for item in value] if isinstance(value, list) else value
+
+
+def test_a_stored_check_follows_every_name_it_can_show(h):
+    from datetime import date
+    from apps.api.services.rota_summary import named_inputs, shown_names_stamp
+    workspace, read = _fix_list_with_a_finding(h)
+    read()
+    department, organisation = h.seed['department_id'], h.seed['organisation_id']
+    engine, first = h.app.state.engine, {'department_id': department, 'starts_on': date(2020, 1, 1)}
+    with transaction(engine, write=True) as db:
+        programme = db.scalar(select(m.Programme)) or m.Programme(name='Synthetic programme', **first)
+        db.add(programme)
+        db.flush()
+        needed = {
+            m.OperatingCalendar: {**first, 'definition': {}}, m.ResourcePool: {**first, 'capacity': 1},
+            m.Cohort: {**first, 'ends_on': date(2030, 1, 1), 'programme_id': programme.id},
+            m.RecurringSeries: {**first, 'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0], 'definition': {}},
+            m.DateSet: {'department_id': department}, m.Tag: {'department_id': department, 'labels': ['people']},
+            m.Policy: {**first, 'kind': 'max_hours', 'owner': 'Synthetic', 'source': 'Synthetic', 'status': 'retired',
+                       'definition': {'rule': {'kind': 'max_hours', 'hours': 60, 'window_days': 7}, 'scope': {},
+                                      'severity': 'advisory', 'exception_allowed': False}},
+            m.ProgrammeCalendarEntry: {'department_id': department, 'programme_id': programme.id, 'kind': 'academic_block',
+                                       'starts_on': date(2026, 10, 4), 'ends_on': date(2026, 10, 11)},
+        }
+        for model, name in named_inputs():
+            if db.scalar(select(model).limit(1)) is None:
+                db.add(model(name='Synthetic ' + model.__tablename__, **needed.get(model, first)))
+                db.flush()
+    names = {model for model, _ in named_inputs()}
+    assert {m.Person, m.AssignmentType, m.Service, m.Location, m.LocationType, m.Capability, m.Category, m.RotationType,
+            m.Cohort, m.Programme, m.Policy, m.OperatingCalendar, m.ResourcePool, m.Tag, m.DateSet} <= names
+    for model, name in named_inputs():
+        read()
+        with transaction(engine) as db:
+            before = shown_names_stamp(db, organisation)
+        with transaction(engine, write=True) as db:
+            row = db.scalar(select(model).order_by(model.id).limit(1))
+            setattr(row, name.key, 'Synthetic other ' + model.__tablename__)
+        with transaction(engine) as db:
+            assert shown_names_stamp(db, organisation) != before, model
+        warm = read()
+        with transaction(engine, write=True) as db:
+            db.execute(delete(m.WorkspaceReadProjection))
+        assert warm == read(), model
+
+
+def test_two_versions_side_by_side_keep_their_own_stored_check(h, monkeypatch):
+    from apps.api.services import rota_summary
+    from apps.api.services.read_projections import CANONICAL_AUDIENCE
+    workspace, read = _fix_list_with_a_finding(h)
+    C, checks, evaluate = m.WorkspaceReadProjection, [], rota_summary.evaluate
+    monkeypatch.setattr(rota_summary, 'evaluate', lambda *args, **kwargs: checks.append(1) or evaluate(*args, **kwargs))
+    earlier = {'workspace_id': workspace['id'], 'audience': CANONICAL_AUDIENCE, 'kind': 'summary_check'}
+
+    def version_before(stamp):
+        """It knows only its own kind of row and writes it whenever the stamp is not its own."""
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(delete(C).where(C.workspace_id == workspace['id'], C.kind == 'summary_check'))
+            db.execute(insert(C), [{**earlier, 'stamp': stamp, 'value': {'validation': 'of the version before'}}])
+
+    version_before('first')
+    answer = read()
+    assert len(checks) == 1  # one calculation after the update, for both pages
+    for stamp in ('second', 'third'):
+        version_before(stamp)
+        assert read() == answer
+    assert len(checks) == 1
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(C.stamp).where(C.workspace_id == workspace['id'], C.kind == 'summary_check')) == 'third'
+
+
+def test_why_answers_carry_the_current_rota_revision(h, kept_answers):
+    workspace = h.shift(h.workspace('Why revision'))['workspace']
+    shift = h.detail(workspace)['shifts'][0]['id']
+    assert why(h, workspace, [shift])['workspace_revision'] == workspace['revision']
+    submitted = h.lifecycle(workspace, 'submit')['workspace']
+    assert submitted['revision'] > workspace['revision']
+    assert why(h, submitted, [shift])['workspace_revision'] == submitted['revision']
+
+
+def test_why_answers_follow_an_event_that_ends_today(h, kept_answers, monkeypatch):
+    from .clock_support import freeze_clock
+    from .test_events import event, event_type, repeat
+    person = h.seed['people'][0]
+    during = datetime.fromisoformat('2026-10-04T07:30:00+00:00')  # 09:30 in the department
+    # Created a month earlier with the shortest horizon, so today's occurrence, 09:00 to 10:00, is projected from the clock.
+    freeze_clock(monkeypatch, during - timedelta(days=30))
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).event_horizon_days = 7
+    event_id = event(h, event_type(h, blocks_duties=True, default_audience={'everyone': True}), repeat=repeat())['id']
+    h.clients.pop('coordinator').close()
+    freeze_clock(monkeypatch, during)
+    current = h.shift(h.workspace('Why events'), '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00', people=[])
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.EventOccurrence.id).where(m.EventOccurrence.event_id == event_id)) is None
+
+    def group():
+        [row] = why(h, current['workspace'], [current['shift_id']], person_id=person)['sessions'][0]['rows']
+        return row['group']
+    assert group() == 'rule'
+    freeze_clock(monkeypatch, during + timedelta(hours=1))  # the same local day
+    assert group() == 'free'
+    assert len(kept_answers) == 2
+
+
+def test_why_answers_follow_a_new_stored_check(h, kept_answers):
+    workspace = h.shift(h.workspace('Why stored check'))['workspace']
+    shift = h.detail(workspace)['shifts'][0]['id']
+    why(h, workspace, [shift])
+    checked = h.command('coordinator', 'workspace.validate', {'reason': 'Synthetic check'}, workspace['id'], workspace['revision'])['workspace']
+    assert checked['revision'] == workspace['revision']
+    why(h, workspace, [shift])
+    assert len(kept_answers) == 2
+
+
+def test_why_answers_of_a_source_without_revisions_are_not_kept(h, kept_answers):
+    from apps.api.services import staffing
+    from packages.contracts.schemas import WhyInput
+    workspace = h.shift(h.workspace('Why without a key'))['workspace']
+    source = h.snapshot(workspace)
+    staffing.why(source, {}, WhyInput(workspace_id=workspace['id'], expected_revision=workspace['revision'],
+                                      shift_ids=[source['shifts'][0]['id']]))
+    assert kept_answers == {}
+
+
+@pytest.mark.parametrize('scores_first', [True, False])
+def test_why_answers_with_and_without_scores_are_kept_apart(h, kept_answers, scores_first):
+    """Rules asks without scores and Schedule asks with them, about the same session: neither may be given the other's answer."""
+    person = h.seed['people'][0]
+    workspace = h.shift(h.workspace('Why with and without scores'), people=[person])['workspace']
+    shift = h.detail(workspace)['shifts'][0]['id']
+
+    def ask(scores):
+        [row] = why(h, workspace, [shift], person_id=person, scores=scores)['sessions'][0]['rows']
+        assert bool(row.get('effect')) is scores
+        return row
+    first, second = ask(scores_first), ask(not scores_first)
+    assert first['group'] == second['group'] == 'assigned'
+    assert len(kept_answers) == 2
+    assert (ask(scores_first), ask(not scores_first)) == (first, second)  # each from its own kept answer
+    assert len(kept_answers) == 2
 
 
 def test_why_refreshes_after_linked_context_draft_session_changes(h):

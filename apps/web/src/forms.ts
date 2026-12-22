@@ -1347,6 +1347,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         throw new Error(serviceChoices.length?'Choose at least one clinic.':'A staffed duty needs at least one service. Add services in Configuration first.');
       const next=assignNext;assignNext='';const result=await save();
       d.clean();
+      if(result.workspace_reread_required===true)return;
       const name=next&&fullNameOf(ctx.catalogues.people.find(p=>p.id===next)),saved=(result.shifts as Row[]|undefined)?.find(s=>s.id===result.shift_id);
       if(name&&saved&&ctx.fill)notify(shift?'Session saved.':'Session added.','success',undefined,undefined,{label:`Assign ${name} in the fill panel`,run:()=>ctx.fill!(ws.id,saved,name)});};
   },'Save draft session')});
@@ -2353,6 +2354,16 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         }else{
           readRule=()=>({kind:value,assignment_type_ids:types.values(),maximum:Number(days.input.value)});
         }
+      }else if(value==='absence_closure'){
+        const given=scope.rule?.kind==='absence_closure'?scope.rule:{};
+        const allow=check('Allow closure when all usual assignees are unavailable',given.allow_closure??true);
+        const autoClose=check('Automatically close eligible draft sessions',given.auto_close??false);
+        const excludeTargets=check('Exclude closed sessions from workload targets',given.exclude_from_workload_targets??true);
+        const blockCover=check('Block auto-closure when mandatory cover is affected',given.block_when_mandatory_cover_affected??true);
+        const syncAuto=()=>{if(!allow.input.checked)autoClose.input.checked=false;autoClose.input.disabled=!allow.input.checked;};
+        allow.input.addEventListener('change',syncAuto);syncAuto();
+        config.append(el('div',{class:'span-2 form-grid'},allow.wrap,autoClose.wrap,excludeTargets.wrap,blockCover.wrap));
+        readRule=()=>({kind:value,allow_closure:allow.input.checked,auto_close:autoClose.input.checked,exclude_from_workload_targets:excludeTargets.input.checked,block_when_mandatory_cover_affected:blockCover.input.checked});
       }else if(value==='max_consecutive_weekends'){
         const maximum=field('Maximum consecutive weekends','number',1,{required:true,min:1,max:4});
         const first=select('Weekend starts',weekdayOptions(),'4');

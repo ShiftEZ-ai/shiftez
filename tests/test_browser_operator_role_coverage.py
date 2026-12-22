@@ -4,6 +4,7 @@ Initial scheduling data and unread items are explicit API/database fixtures. Act
 under test use the real UI; each persisted outcome is checked independently and
 after an actual page reload. No transport mocks or deployment/demo access.
 """
+from datetime import date
 import re
 import uuid
 
@@ -157,8 +158,13 @@ def test_all_role_routes_forbidden_controls_and_common_help(browser, live_server
 
 
 def unread_item(db, h, recipient, title):
+    content = m.DepartmentContent(department_id=h.seed['department_id'], kind='announcement', name=title,
+                                  starts_on=date(2020, 1, 1), active=False)
+    db.add(content)
+    db.flush()
     event = m.Outbox(department_id=h.seed['department_id'], event_key=str(uuid.uuid4()),
-                     kind='announcement', payload={}, state='available_in_app', next_attempt_at=m.now())
+                     kind='announcement', payload={'content_id': content.id},
+                     state='available_in_app', next_attempt_at=m.now())
     db.add(event)
     db.flush()
     item = m.Notification(outbox_id=event.id, identity_id=recipient, title=title,

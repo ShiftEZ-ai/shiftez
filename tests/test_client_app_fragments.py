@@ -105,6 +105,7 @@ def tab_alert_script(client_modules):
         "globalThis.document={cookie:'',hidden:false};"
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
+        f"const {{DUTY_REMINDER_EVENT_ID}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
         r"""
 const {freshInboxAlerts,beginInboxRise,takeInboxArrivals,failInboxRise}=n;
 let inboxAlerts=freshInboxAlerts(),seenUnread=null,tabPushEnabled=false,wanted=true,pushOnDevice=false,release,reads=0,unreadShown=0;
@@ -561,6 +562,7 @@ let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redr
   deferredPulse=null,seenActivity=5,catalogues={_versions:{policies:'v1'}},catalogueDirty=0,catalogueClean=0,hydrating=null,
   inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=Date.now();
 let view='schedule',routeParts=[],workspaceId='w1',workspaceListOffset=0,plannerMemo={id:'w1',offset:0};
+const checkViewDraft=()=>workspaceId;
 let popoverOpen=true;
 const LIST_SCOPES=['catalogue','people','rules','access'],LIST_ROLES=['coordinator'],missingCatalogueIds=new Set();
 const permits=()=>true,ownChange=()=>false,savingNow=()=>false,editingNow=()=>false;
@@ -611,7 +613,14 @@ const unhydratedLoad={loads:listLoads.length,hydrated:hydrated()};
 popoverOpen=false;
 await onPulse(deferredPulse);
 const replayedAfterClose={held:!!deferredPulse,refreshes:refreshes.slice()};
-console.log(JSON.stringify({afterHeld,inPlaceWhileOpen,differentRota,navRefresh,afterClose,unhydratedLoad,replayedAfterClose}));""")
+// A foreign edit with no session rows waits behind the same popover, then invalidates this rota's Fix list.
+const discarded=[],forgetDraftFixes=id=>discarded.push(id);
+popoverOpen=true;
+await onPulse({activity:9,input_revision:4,availability_revision:1,roles:['coordinator'],changes:[{scope:'workspace',id:'w2'}]});
+const waiting=[discarded.length,refreshes.length];
+popoverOpen=false;await onPulse(deferredPulse);
+const bare={waiting,discarded,refreshes:refreshes.slice(1)};
+console.log(JSON.stringify({afterHeld,inPlaceWhileOpen,differentRota,navRefresh,afterClose,unhydratedLoad,replayedAfterClose,bare}));""")
     assert got == {
         'afterHeld': {'held': True, 'refreshes': 0, 'loads': 0, 'dirty': True},
         'inPlaceWhileOpen': {'loads': 0, 'dirty': True},
@@ -620,6 +629,7 @@ console.log(JSON.stringify({afterHeld,inPlaceWhileOpen,differentRota,navRefresh,
         'afterClose': {'loads': 3, 'dirty': False},
         'unhydratedLoad': {'loads': 4, 'hydrated': True},
         'replayedAfterClose': {'held': False, 'refreshes': [['catalogue']]},
+        'bare': {'waiting': [0, 1], 'discarded': ['w2'], 'refreshes': [['workspace']]},
     }, got
 
 
@@ -1474,6 +1484,7 @@ def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(cli
         "globalThis.document={cookie:'',hidden:false};"
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});"
         f"const n=await import({json.dumps((client_modules / 'notifications.js').as_uri())});"
+        f"const {{DUTY_REMINDER_EVENT_ID}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});"
         r"""
 const {freshInboxAlerts, setInboxBaseline, beginInboxRise, takeInboxArrivals, failInboxRise} = n;
 let inboxAlerts = freshInboxAlerts(), seenUnread = null, tabPushEnabled = false;

@@ -31,6 +31,15 @@ def create(h, w, population=None, **extra):
         **({'generation_scope': population} if population is not None else {}), **extra}, revision=w['revision'])['job']
 
 
+def prepared_run(h, w, population):
+    job = create(h, w, population)
+    with transaction(h.app.state.engine, write=True) as db:
+        claim = claim_job(db)
+    prepare_deferred_generation(h.app.state.engine, claim, h.settings)
+    with transaction(h.app.state.engine) as db:
+        return job, deepcopy(db.get(m.Job, job['id']).input_snapshot)
+
+
 def result(h, job):
     return h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
 
@@ -181,12 +190,7 @@ def test_apply_rejects_untrusted_scoped_proposal_before_any_assignment_writes(h,
     outsider, selected = h.seed['people'][:2]
     w = h.shift(h.workspace(), people=[outsider])['workspace']
     baseline = deepcopy(h.detail(w)['shifts'])
-    job = create(h, w, scope('person_ids', selected, protection=protection))
-    with transaction(h.app.state.engine, write=True) as db:
-        row = db.get(m.Job, job['id'])
-        request = row.input_snapshot
-    source = {**request, **h.snapshot(w),
-              'generation_scope_source': catalogue_proof_identity()['source_digest']}
+    job, source = prepared_run(h, w, scope('person_ids', selected, protection=protection))
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
         shift = source['shifts'][0]
@@ -221,7 +225,8 @@ def test_apply_rejects_untrusted_scoped_proposal_before_any_assignment_writes(h,
     finally:
         event.remove(h.app.state.engine, 'before_cursor_execute', record_write)
     assert writes == []
-    assert reply['error']['code'] in {'STALE_SCHEDULER', 'INVALID_SCOPE', 'PROTECTED_ASSIGNMENT'}
+    assert reply['error']['code'] == {'old_worker': 'STALE_SCHEDULER', 'source': 'STALE_SCHEDULER',
+        'remove': 'PROTECTED_ASSIGNMENT', 'overwrite': 'PROTECTED_ASSIGNMENT'}.get(attack, 'INVALID_SCOPE')
     assert h.detail(w)['shifts'] == baseline
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Job, job['id']).status == 'succeeded'
@@ -358,12 +363,7 @@ def test_queued_population_binds_source_and_rejects_changed_build_at_lease(h, mo
 def test_apply_checks_population_against_actual_assignment_not_only_duty_start(h, protection):
     pid, other = h.seed['people'][:2]
     w = h.shift(h.workspace(), people=[other])['workspace']
-    job = create(h, w, scope('person_ids', pid, protection=protection))
-    with transaction(h.app.state.engine, write=True) as db:
-        row = db.get(m.Job, job['id'])
-        request = deepcopy(row.input_snapshot)
-    source = {**request, **h.snapshot(w),
-              'generation_scope_source': catalogue_proof_identity()['source_digest']}
+    job, source = prepared_run(h, w, scope('person_ids', pid, protection=protection))
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
         shift = source['shifts'][0]

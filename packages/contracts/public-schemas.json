@@ -2836,7 +2836,9 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -2844,6 +2846,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -3282,6 +3285,69 @@
               "$ref": "#/$defs/LeadSource"
             },
             "title": "Sources",
+            "type": "array"
+          },
+          "matched_tier": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matched Tier"
+          },
+          "matched_tier_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matched Tier Label"
+          },
+          "winning_tier": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Winning Tier"
+          },
+          "winning_tier_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Winning Tier Label"
+          },
+          "higher_tier_blocker_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Higher Tier Blocker Ids",
+            "type": "array"
+          },
+          "higher_tier_blocker_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Higher Tier Blocker Names",
             "type": "array"
           }
         },
@@ -4004,6 +4070,42 @@
   },
   "JobInput": {
     "$defs": {
+      "AbsenceClosurePolicy": {
+        "additionalProperties": false,
+        "description": "Configurable policy governing closure of recurring sessions when all usual assignees are unavailable.",
+        "properties": {
+          "kind": {
+            "const": "absence_closure",
+            "title": "Kind",
+            "type": "string"
+          },
+          "allow_closure": {
+            "default": true,
+            "title": "Allow Closure",
+            "type": "boolean"
+          },
+          "auto_close": {
+            "default": false,
+            "title": "Auto Close",
+            "type": "boolean"
+          },
+          "exclude_from_workload_targets": {
+            "default": true,
+            "title": "Exclude From Workload Targets",
+            "type": "boolean"
+          },
+          "block_when_mandatory_cover_affected": {
+            "default": true,
+            "title": "Block When Mandatory Cover Affected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "AbsenceClosurePolicy",
+        "type": "object"
+      },
       "AbsoluteOperand": {
         "additionalProperties": false,
         "properties": {
@@ -4129,6 +4231,15 @@
             ],
             "default": null,
             "title": "Strict Weekly Group"
+          },
+          "order_scope": {
+            "default": "location",
+            "enum": [
+              "location",
+              "department"
+            ],
+            "title": "Order Scope",
+            "type": "string"
           },
           "first_trainee_places": {
             "default": false,
@@ -4590,6 +4701,38 @@
             ],
             "default": null,
             "title": "Tolerance Units"
+          },
+          "alternation_unit": {
+            "default": "session",
+            "enum": [
+              "session",
+              "day"
+            ],
+            "title": "Alternation Unit",
+            "type": "string",
+            "x-applies-to": {
+              "aim": [
+                "least_used_lead"
+              ]
+            }
+          },
+          "sequence_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sequence Starts On",
+            "x-applies-to": {
+              "aim": [
+                "least_used_lead"
+              ]
+            }
           }
         },
         "required": [
@@ -5312,6 +5455,78 @@
         "title": "DaysOffRun",
         "type": "object"
       },
+      "DutyAlternation": {
+        "additionalProperties": false,
+        "description": "Alternate governed sessions or whole days fairly across matching people, anchored from an optional start date.",
+        "properties": {
+          "kind": {
+            "const": "duty_alternation",
+            "title": "Kind",
+            "type": "string"
+          },
+          "alternation_unit": {
+            "default": "day",
+            "enum": [
+              "day",
+              "session"
+            ],
+            "title": "Alternation Unit",
+            "type": "string"
+          },
+          "sequence_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sequence Starts On"
+          },
+          "tolerance_percent": {
+            "default": 0,
+            "maximum": 1000000,
+            "minimum": 0,
+            "title": "Tolerance Percent",
+            "type": "number"
+          },
+          "tolerance_units": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tolerance Units"
+          },
+          "lead_only": {
+            "default": false,
+            "title": "Lead Only",
+            "type": "boolean"
+          },
+          "priority_groups": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 20,
+            "title": "Priority Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "DutyAlternation",
+        "type": "object"
+      },
       "FactCheckChange": {
         "additionalProperties": false,
         "properties": {
@@ -5587,6 +5802,12 @@
             "minimum": 1,
             "title": "Pair Limit Max Opportunities",
             "type": "integer"
+          },
+          "supervision_spread_tiebreak": {
+            "default": true,
+            "description": "When higher-priority objectives tie, minimise trainee-count spread across eligible supervisors on supervised sessions.",
+            "title": "Spread trainees evenly on ties",
+            "type": "boolean"
           },
           "scoring": {
             "$ref": "#/$defs/ScoringSettings"
@@ -6478,12 +6699,14 @@
           "rule": {
             "discriminator": {
               "mapping": {
+                "absence_closure": "#/$defs/AbsenceClosurePolicy",
                 "allocation_overtime": "#/$defs/AllocationOvertime",
                 "allocation_preference": "#/$defs/AllocationPreference",
                 "balance_goal": "#/$defs/BalanceGoal",
                 "block_quota": "#/$defs/BlockQuota",
                 "catalogue": "#/$defs/CatalogueRule",
                 "days_off_run": "#/$defs/DaysOffRun",
+                "duty_alternation": "#/$defs/DutyAlternation",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
                 "handover_overlap": "#/$defs/HandoverOverlap",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
@@ -6500,6 +6723,7 @@
                 "shift_succession": "#/$defs/ShiftSuccession",
                 "spread_evenly": "#/$defs/SpreadEvenly",
                 "staffing_combinations": "#/$defs/StaffingCombinations",
+                "supervision_continuity": "#/$defs/SupervisionContinuity",
                 "supervision_limit": "#/$defs/SupervisionLimit",
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
@@ -6558,7 +6782,13 @@
                 "$ref": "#/$defs/SpreadEvenly"
               },
               {
+                "$ref": "#/$defs/SupervisionContinuity"
+              },
+              {
                 "$ref": "#/$defs/TeamLeadRequirement"
+              },
+              {
+                "$ref": "#/$defs/AbsenceClosurePolicy"
               },
               {
                 "$ref": "#/$defs/AllocationPreference"
@@ -6580,6 +6810,9 @@
               },
               {
                 "$ref": "#/$defs/TogetherApart"
+              },
+              {
+                "$ref": "#/$defs/DutyAlternation"
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
@@ -7268,7 +7501,9 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -7276,6 +7511,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -7942,6 +8178,57 @@
           }
         },
         "title": "StrengthMultipliers",
+        "type": "object"
+      },
+      "SupervisionContinuity": {
+        "additionalProperties": false,
+        "description": "Require or target recurring named supervision with the same eligible supervisor across a continuing rotation.",
+        "properties": {
+          "kind": {
+            "const": "supervision_continuity",
+            "title": "Kind",
+            "type": "string"
+          },
+          "minimum_pairings": {
+            "default": 1,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Minimum Pairings",
+            "type": "integer"
+          },
+          "period_days": {
+            "default": 28,
+            "maximum": 366,
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "same_supervisor": {
+            "default": true,
+            "title": "Same Supervisor",
+            "type": "boolean"
+          },
+          "chain_rotations": {
+            "default": true,
+            "title": "Chain Rotations",
+            "type": "boolean"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "SupervisionContinuity",
         "type": "object"
       },
       "SupervisionLimit": {
@@ -9418,6 +9705,13 @@
               "$ref": "#/$defs/FixListMissing"
             },
             "title": "Missing",
+            "type": "array"
+          },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
             "type": "array"
           },
           "detail_line": {
@@ -11436,6 +11730,31 @@
         "title": "SolverConflictTiming",
         "type": "object"
       },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
+        "type": "object"
+      },
       "WeeklyRoundExcluded": {
         "additionalProperties": false,
         "properties": {
@@ -12856,6 +13175,12 @@
             "minimum": 1,
             "title": "Pair Limit Max Opportunities",
             "type": "integer"
+          },
+          "supervision_spread_tiebreak": {
+            "default": true,
+            "description": "When higher-priority objectives tie, minimise trainee-count spread across eligible supervisors on supervised sessions.",
+            "title": "Spread trainees evenly on ties",
+            "type": "boolean"
           },
           "scoring": {
             "$ref": "#/$defs/ScoringSettings"
@@ -18594,6 +18919,42 @@
   },
   "PolicyInput": {
     "$defs": {
+      "AbsenceClosurePolicy": {
+        "additionalProperties": false,
+        "description": "Configurable policy governing closure of recurring sessions when all usual assignees are unavailable.",
+        "properties": {
+          "kind": {
+            "const": "absence_closure",
+            "title": "Kind",
+            "type": "string"
+          },
+          "allow_closure": {
+            "default": true,
+            "title": "Allow Closure",
+            "type": "boolean"
+          },
+          "auto_close": {
+            "default": false,
+            "title": "Auto Close",
+            "type": "boolean"
+          },
+          "exclude_from_workload_targets": {
+            "default": true,
+            "title": "Exclude From Workload Targets",
+            "type": "boolean"
+          },
+          "block_when_mandatory_cover_affected": {
+            "default": true,
+            "title": "Block When Mandatory Cover Affected",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "AbsenceClosurePolicy",
+        "type": "object"
+      },
       "AbsoluteOperand": {
         "additionalProperties": false,
         "properties": {
@@ -18719,6 +19080,15 @@
             ],
             "default": null,
             "title": "Strict Weekly Group"
+          },
+          "order_scope": {
+            "default": "location",
+            "enum": [
+              "location",
+              "department"
+            ],
+            "title": "Order Scope",
+            "type": "string"
           },
           "first_trainee_places": {
             "default": false,
@@ -19180,6 +19550,38 @@
             ],
             "default": null,
             "title": "Tolerance Units"
+          },
+          "alternation_unit": {
+            "default": "session",
+            "enum": [
+              "session",
+              "day"
+            ],
+            "title": "Alternation Unit",
+            "type": "string",
+            "x-applies-to": {
+              "aim": [
+                "least_used_lead"
+              ]
+            }
+          },
+          "sequence_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sequence Starts On",
+            "x-applies-to": {
+              "aim": [
+                "least_used_lead"
+              ]
+            }
           }
         },
         "required": [
@@ -19900,6 +20302,78 @@
           "kind"
         ],
         "title": "DaysOffRun",
+        "type": "object"
+      },
+      "DutyAlternation": {
+        "additionalProperties": false,
+        "description": "Alternate governed sessions or whole days fairly across matching people, anchored from an optional start date.",
+        "properties": {
+          "kind": {
+            "const": "duty_alternation",
+            "title": "Kind",
+            "type": "string"
+          },
+          "alternation_unit": {
+            "default": "day",
+            "enum": [
+              "day",
+              "session"
+            ],
+            "title": "Alternation Unit",
+            "type": "string"
+          },
+          "sequence_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sequence Starts On"
+          },
+          "tolerance_percent": {
+            "default": 0,
+            "maximum": 1000000,
+            "minimum": 0,
+            "title": "Tolerance Percent",
+            "type": "number"
+          },
+          "tolerance_units": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tolerance Units"
+          },
+          "lead_only": {
+            "default": false,
+            "title": "Lead Only",
+            "type": "boolean"
+          },
+          "priority_groups": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 20,
+            "title": "Priority Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "DutyAlternation",
         "type": "object"
       },
       "ForbiddenTransition": {
@@ -20820,12 +21294,14 @@
           "rule": {
             "discriminator": {
               "mapping": {
+                "absence_closure": "#/$defs/AbsenceClosurePolicy",
                 "allocation_overtime": "#/$defs/AllocationOvertime",
                 "allocation_preference": "#/$defs/AllocationPreference",
                 "balance_goal": "#/$defs/BalanceGoal",
                 "block_quota": "#/$defs/BlockQuota",
                 "catalogue": "#/$defs/CatalogueRule",
                 "days_off_run": "#/$defs/DaysOffRun",
+                "duty_alternation": "#/$defs/DutyAlternation",
                 "forbidden_transition": "#/$defs/ForbiddenTransition",
                 "handover_overlap": "#/$defs/HandoverOverlap",
                 "max_consecutive_days": "#/$defs/ConsecutiveDays",
@@ -20842,6 +21318,7 @@
                 "shift_succession": "#/$defs/ShiftSuccession",
                 "spread_evenly": "#/$defs/SpreadEvenly",
                 "staffing_combinations": "#/$defs/StaffingCombinations",
+                "supervision_continuity": "#/$defs/SupervisionContinuity",
                 "supervision_limit": "#/$defs/SupervisionLimit",
                 "team_lead_requirement": "#/$defs/TeamLeadRequirement",
                 "together_apart": "#/$defs/TogetherApart",
@@ -20900,7 +21377,13 @@
                 "$ref": "#/$defs/SpreadEvenly"
               },
               {
+                "$ref": "#/$defs/SupervisionContinuity"
+              },
+              {
                 "$ref": "#/$defs/TeamLeadRequirement"
+              },
+              {
+                "$ref": "#/$defs/AbsenceClosurePolicy"
               },
               {
                 "$ref": "#/$defs/AllocationPreference"
@@ -20922,6 +21405,9 @@
               },
               {
                 "$ref": "#/$defs/TogetherApart"
+              },
+              {
+                "$ref": "#/$defs/DutyAlternation"
               },
               {
                 "$ref": "#/$defs/BalanceGoal"
@@ -21517,7 +22003,9 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -21525,6 +22013,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -22007,6 +22496,57 @@
           "combinations"
         ],
         "title": "StaffingCombinations",
+        "type": "object"
+      },
+      "SupervisionContinuity": {
+        "additionalProperties": false,
+        "description": "Require or target recurring named supervision with the same eligible supervisor across a continuing rotation.",
+        "properties": {
+          "kind": {
+            "const": "supervision_continuity",
+            "title": "Kind",
+            "type": "string"
+          },
+          "minimum_pairings": {
+            "default": 1,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Minimum Pairings",
+            "type": "integer"
+          },
+          "period_days": {
+            "default": 28,
+            "maximum": 366,
+            "minimum": 1,
+            "title": "Period Days",
+            "type": "integer"
+          },
+          "same_supervisor": {
+            "default": true,
+            "title": "Same Supervisor",
+            "type": "boolean"
+          },
+          "chain_rotations": {
+            "default": true,
+            "title": "Chain Rotations",
+            "type": "boolean"
+          },
+          "supervisor_conditions": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Conditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "SupervisionContinuity",
         "type": "object"
       },
       "SupervisionLimit": {
@@ -23133,6 +23673,65 @@
   },
   "ScheduleSession": {
     "$defs": {
+      "ClosureSourceAbsence": {
+        "additionalProperties": false,
+        "description": "Structured provenance for an absence record that triggered a session closure.",
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "availability",
+              "rotation",
+              "event"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Id"
+          },
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Codes",
+            "type": "array"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "title": "Starts At",
+            "type": "string"
+          },
+          "ends_at": {
+            "format": "date-time",
+            "title": "Ends At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "source_kind",
+          "starts_at",
+          "ends_at"
+        ],
+        "title": "ClosureSourceAbsence",
+        "type": "object"
+      },
       "InstantInterval": {
         "additionalProperties": false,
         "properties": {
@@ -23720,6 +24319,39 @@
           }
         ],
         "title": "Cancellation Reason"
+      },
+      "closure_source_absences": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/ClosureSourceAbsence"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Closure Source Absences"
+      },
+      "closure_policy_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Closure Policy Id"
+      },
+      "auto_closed": {
+        "default": false,
+        "title": "Auto Closed",
+        "type": "boolean"
       },
       "locked": {
         "title": "Locked",
@@ -26469,6 +27101,21 @@
             ],
             "default": null,
             "title": "Slot"
+          },
+          "supervisor_shortfalls": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Shortfalls"
           }
         },
         "required": [
@@ -26607,6 +27254,21 @@
             },
             "title": "Fix Hints",
             "type": "array"
+          },
+          "supervisor_shortfalls": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Shortfalls"
           }
         },
         "required": [
@@ -26825,6 +27487,13 @@
               "$ref": "#/$defs/FixListMissing"
             },
             "title": "Missing",
+            "type": "array"
+          },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
             "type": "array"
           },
           "detail_line": {
@@ -28213,6 +28882,31 @@
             },
             "title": "Person Ids",
             "type": "array"
+          },
+          "supervisor_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Supervisor Count",
+            "type": "integer"
+          },
+          "trainee_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Trainee Count",
+            "type": "integer"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          },
+          "supervisors": {
+            "items": {
+              "$ref": "#/$defs/SessionSupervisionItem"
+            },
+            "title": "Supervisors",
+            "type": "array"
           }
         },
         "required": [
@@ -28223,6 +28917,58 @@
           "has_gap"
         ],
         "title": "SessionSummary",
+        "type": "object"
+      },
+      "SessionSupervisionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "trainee_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Trainee Ids",
+            "type": "array"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "supervisor_person_id"
+        ],
+        "title": "SessionSupervisionItem",
+        "type": "object"
+      },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
         "type": "object"
       }
     },
@@ -28788,6 +29534,21 @@
             ],
             "default": null,
             "title": "Slot"
+          },
+          "supervisor_shortfalls": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Shortfalls"
           }
         },
         "required": [
@@ -33542,7 +34303,9 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -33550,6 +34313,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -36031,7 +36795,9 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -36039,6 +36805,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -60065,7 +60832,9 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -60073,6 +60842,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -61403,7 +62173,9 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -61411,6 +62183,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -69707,6 +70480,13 @@
             "title": "Missing",
             "type": "array"
           },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
+            "type": "array"
+          },
           "detail_line": {
             "default": "",
             "title": "Detail Line",
@@ -70172,6 +70952,31 @@
           "action"
         ],
         "title": "RotaSubmissionIssue",
+        "type": "object"
+      },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
         "type": "object"
       }
     },
@@ -73685,6 +74490,67 @@
     "type": "object"
   },
   "ShiftAction": {
+    "$defs": {
+      "ClosureSourceAbsence": {
+        "additionalProperties": false,
+        "description": "Structured provenance for an absence record that triggered a session closure.",
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "availability",
+              "rotation",
+              "event"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Id"
+          },
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Codes",
+            "type": "array"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "title": "Starts At",
+            "type": "string"
+          },
+          "ends_at": {
+            "format": "date-time",
+            "title": "Ends At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "source_kind",
+          "starts_at",
+          "ends_at"
+        ],
+        "title": "ClosureSourceAbsence",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "workspace_id": {
@@ -73721,6 +74587,39 @@
         "minLength": 3,
         "title": "Reason",
         "type": "string"
+      },
+      "closure_source_absences": {
+        "anyOf": [
+          {
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "items": {
+                  "$ref": "#/$defs/ClosureSourceAbsence"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Closure Source Absences"
+      },
+      "closure_policy_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Closure Policy Id"
       }
     },
     "required": [
@@ -81965,6 +82864,35 @@
     "type": "object"
   },
   "CoverageInterval": {
+    "$defs": {
+      "SessionSupervisionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "trainee_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Trainee Ids",
+            "type": "array"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "supervisor_person_id"
+        ],
+        "title": "SessionSupervisionItem",
+        "type": "object"
+      }
+    },
     "additionalProperties": true,
     "description": "Basic headcount remains evidence; places_* includes scoped/qualified-cover shortages.",
     "properties": {
@@ -82014,6 +82942,60 @@
         ],
         "default": null,
         "title": "Places Open"
+      },
+      "supervisor_count": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Supervisor Count"
+      },
+      "trainee_count": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Trainee Count"
+      },
+      "pairing_credit": {
+        "anyOf": [
+          {
+            "minimum": 0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Pairing Credit"
+      },
+      "supervisors": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/$defs/SessionSupervisionItem"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Supervisors"
       }
     },
     "required": [
@@ -82234,6 +83216,13 @@
               "$ref": "#/$defs/FixListMissing"
             },
             "title": "Missing",
+            "type": "array"
+          },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
             "type": "array"
           },
           "detail_line": {
@@ -82824,6 +83813,31 @@
         ],
         "title": "RotaSubmissionIssue",
         "type": "object"
+      },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -83196,6 +84210,13 @@
             "default": "",
             "title": "Detail Line",
             "type": "string"
+          },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
+            "type": "array"
           },
           "where": {
             "anyOf": [
@@ -83762,6 +84783,31 @@
         ],
         "title": "RotaSubmissionIssue",
         "type": "object"
+      },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -83969,6 +85015,13 @@
               "$ref": "#/$defs/FixListMissing"
             },
             "title": "Missing",
+            "type": "array"
+          },
+          "supervisor_shortfalls": {
+            "items": {
+              "$ref": "#/$defs/SupervisorShortfallItem"
+            },
+            "title": "Supervisor Shortfalls",
             "type": "array"
           },
           "detail_line": {
@@ -84190,6 +85243,31 @@
           "label"
         ],
         "title": "FixListWhere",
+        "type": "object"
+      },
+      "SupervisorShortfallItem": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "shortfall": {
+            "minimum": 1,
+            "title": "Shortfall",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "shortfall"
+        ],
+        "title": "SupervisorShortfallItem",
         "type": "object"
       }
     },
@@ -87744,6 +88822,21 @@
             ],
             "default": null,
             "title": "Slot"
+          },
+          "supervisor_shortfalls": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Shortfalls"
           }
         },
         "required": [
@@ -89650,6 +90743,29 @@
   },
   "NotificationPolicyInput": {
     "$defs": {
+      "DutyReminderRange": {
+        "additionalProperties": false,
+        "properties": {
+          "minimum": {
+            "maximum": 10080,
+            "minimum": 1,
+            "title": "Minimum",
+            "type": "integer"
+          },
+          "maximum": {
+            "maximum": 10080,
+            "minimum": 1,
+            "title": "Maximum",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "minimum",
+          "maximum"
+        ],
+        "title": "DutyReminderRange",
+        "type": "object"
+      },
       "PwaDeliverySettings": {
         "additionalProperties": false,
         "properties": {
@@ -89747,6 +90863,9 @@
     },
     "additionalProperties": false,
     "properties": {
+      "duty_reminder_range": {
+        "$ref": "#/$defs/DutyReminderRange"
+      },
       "push_enabled": {
         "default": false,
         "title": "Push Enabled",
@@ -89766,7 +90885,7 @@
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 16,
+        "maxProperties": 17,
         "title": "Event Defaults",
         "type": "object"
       },
@@ -89863,11 +90982,25 @@
     },
     "additionalProperties": false,
     "properties": {
+      "duty_reminder_minutes": {
+        "anyOf": [
+          {
+            "maximum": 10080,
+            "minimum": 1,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Duty Reminder Minutes"
+      },
       "event_overrides": {
         "additionalProperties": {
           "$ref": "#/$defs/PwaEventChannels"
         },
-        "maxProperties": 16,
+        "maxProperties": 17,
         "title": "Event Overrides",
         "type": "object"
       },
@@ -90780,7 +91913,9 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -90788,6 +91923,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -91983,7 +93119,9 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -91991,6 +93129,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],
@@ -99252,6 +100391,24 @@
             "title": "Assigned People",
             "type": "integer"
           },
+          "supervisor_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Supervisor Count",
+            "type": "integer"
+          },
+          "trainee_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Trainee Count",
+            "type": "integer"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          },
           "cancelled": {
             "title": "Cancelled",
             "type": "boolean"
@@ -99842,6 +100999,65 @@
   },
   "ScheduleWindow": {
     "$defs": {
+      "ClosureSourceAbsence": {
+        "additionalProperties": false,
+        "description": "Structured provenance for an absence record that triggered a session closure.",
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "source_kind": {
+            "enum": [
+              "availability",
+              "rotation",
+              "event"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Id"
+          },
+          "codes": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Codes",
+            "type": "array"
+          },
+          "starts_at": {
+            "format": "date-time",
+            "title": "Starts At",
+            "type": "string"
+          },
+          "ends_at": {
+            "format": "date-time",
+            "title": "Ends At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "source_kind",
+          "starts_at",
+          "ends_at"
+        ],
+        "title": "ClosureSourceAbsence",
+        "type": "object"
+      },
       "DateSetMarker": {
         "additionalProperties": false,
         "properties": {
@@ -100031,6 +101247,60 @@
             ],
             "default": null,
             "title": "Places Open"
+          },
+          "supervisor_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Count"
+          },
+          "trainee_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Trainee Count"
+          },
+          "pairing_credit": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pairing Credit"
+          },
+          "supervisors": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/SessionSupervisionItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisors"
           },
           "start": {
             "anyOf": [
@@ -100615,6 +101885,38 @@
             ],
             "title": "Cancellation Reason"
           },
+          "closure_source_absences": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ClosureSourceAbsence"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Closure Source Absences"
+          },
+          "closure_policy_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Closure Policy Id"
+          },
+          "auto_closed": {
+            "default": false,
+            "title": "Auto Closed",
+            "type": "boolean"
+          },
           "locked": {
             "title": "Locked",
             "type": "boolean"
@@ -100778,6 +102080,24 @@
             "title": "Own Approved Leave Ids",
             "type": "array"
           },
+          "supervisor_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Supervisor Count",
+            "type": "integer"
+          },
+          "trainee_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Trainee Count",
+            "type": "integer"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          },
           "staffing": {
             "anyOf": [
               {
@@ -100916,6 +102236,24 @@
           },
           "places_open": {
             "title": "Places Open",
+            "type": "integer"
+          },
+          "supervisor_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Supervisor Count",
+            "type": "integer"
+          },
+          "trainee_count": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Trainee Count",
+            "type": "integer"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
             "type": "integer"
           }
         },
@@ -101417,6 +102755,33 @@
           "end"
         ],
         "title": "ScheduleReadSegment",
+        "type": "object"
+      },
+      "SessionSupervisionItem": {
+        "additionalProperties": false,
+        "properties": {
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "trainee_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Trainee Ids",
+            "type": "array"
+          },
+          "pairing_credit": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Pairing Credit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "supervisor_person_id"
+        ],
+        "title": "SessionSupervisionItem",
         "type": "object"
       }
     },
@@ -108009,7 +109374,9 @@
               "maximum_participants",
               "supervision_limit",
               "spread_evenly",
+              "supervision_continuity",
               "team_lead_requirement",
+              "absence_closure",
               "allocation_preference",
               "allocation_overtime",
               "run_length",
@@ -108017,6 +109384,7 @@
               "weekend_shape",
               "shift_succession",
               "together_apart",
+              "duty_alternation",
               "balance_goal",
               "staffing_combinations"
             ],

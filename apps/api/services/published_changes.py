@@ -719,6 +719,9 @@ def restore_rows(db, actor, workspace, rows):
         db.execute(delete(m.Assignment).where(m.Assignment.shift_id == row.id))
         db.flush()
         row.cancelled, row.cancellation_reason = data['cancelled'], data.get('cancellation_reason')
+        row.closure_source_absences = data.get('closure_source_absences')
+        row.closure_policy_id = data.get('closure_policy_id')
+        row.auto_closed = bool(data.get('auto_closed', False))
         row.series_modified = data.get('series_modified', False)
         row.series_snapshot = data.get('series_snapshot')
         row.revision += 1

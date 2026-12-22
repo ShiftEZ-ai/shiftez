@@ -1,5 +1,5 @@
 """Shared dimensionless score formulas; the solver supplies integer arithmetic."""
-from .recurrence import inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from math import ceil, floor, gcd
 from fractions import Fraction
 from datetime import timedelta
@@ -72,7 +72,7 @@ def rule_opportunities(data):
             return len(points) > 2 and any(policy_applies(data, scoped, pid, s, lo, hi) and member(lo, hi)
                                           for lo, hi in zip(points, points[1:]))
 
-        if kind in SESSION_KINDS:
+        if kind in SESSION_KINDS or kind == 'spread_evenly':
             scoped = {**policy, 'definition': {**policy['definition'], 'scope': session_scope(policy['definition']['scope'])}}
             subjects = [s['id'] for s in shifts if matches(scoped, None, s)]
         else:
@@ -102,7 +102,8 @@ def workload_normalization(data, measure):
 
     check = data.get('_check_budget', lambda: None)
     focus = frozenset(data['focus_ids'])
-    shifts = [s for s in data['shifts'] if s['id'] in focus and not inactive(s)]
+    closure_policies = active_absence_closure_policies(data)
+    shifts = [s for s in data['shifts'] if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)]
     # Only trials with unchanged dated facts opt in; assignments never choose this audience.
     cache = data.get('_workload_normalization_cache')
     key = measure, frozenset(s['id'] for s in shifts)
@@ -153,9 +154,10 @@ def workload_limit(data, measure, audience, demand):
     from .time import aware
 
     focus = set(data['focus_ids'])
+    closure_policies = active_absence_closure_policies(data)
     quantities = [1] if measure == 'duties' else [
         (aware(s['end']) - aware(s['start'])) // timedelta(microseconds=1) for s in data['shifts']
-        if s['id'] in focus and not inactive(s)]
+        if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)]
     quantum = reduce(gcd, quantities, 0) or 1
     return max(max(quantities, default=1), quantum * ceil(Fraction(demand) / (len(audience) * quantum)))
 

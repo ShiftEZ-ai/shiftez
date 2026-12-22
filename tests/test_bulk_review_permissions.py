@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from apps.api import models as m
 from apps.api.auth import Actor, digest
 from apps.api.commands import command_roles
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from apps.api.errors import Problem
 from apps.api.services import bulk, independence
 from apps.worker import main as worker
@@ -135,6 +135,7 @@ def test_preview_restores_nontransactional_anonymisation_state(h):
     with transaction(h.app.state.engine, write=True) as db:
         actor = Actor(h.seed["identities"]["admin"], h.seed["department_id"], h.seed["organisation_id"],
                       "Synthetic admin", frozenset({"admin"}), None, "synthetic-session")
+        bind_organisation(db, actor.organisation_id)
         db.info["anonymised_people"] = {"previous"}
         db.info["bulk_staged_authorized"] = {"previous": {"item_count": 1}}
         checked = bulk.preview(db, actor, s.Command(kind="bulk.apply", payload=payload), h.settings)

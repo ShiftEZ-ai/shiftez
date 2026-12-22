@@ -12,9 +12,28 @@ class NotificationAudienceDefinition:
 
 
 COVER_ALERT_EVENT_ID = 'cover_shortfall'
+DUTY_REMINDER_EVENT_ID = 'duty_reminder'
+# ponytail: reader-first release (DELIVERY.md § Rollback-safe stored formats). Readers accept reminder settings,
+# outbox rows and Inbox rows; writes keep the predecessor's stored format, the opt-in stays hidden and no worker
+# produces reminders. A separate activation issue flips this code constant after rollback-target and retained-record
+# proof. Operators cannot change it.
+DUTY_REMINDERS_ACTIVE = False
+# A tab that can project reminders safely names the kind in this request header. Predecessor tabs never see them.
+NOTICE_KINDS_HEADER = 'X-Rota-Notice-Kinds'
+
+
+def duty_reminders_active():
+    """Read at call time so one constant governs API, worker and tests."""
+    return DUTY_REMINDERS_ACTIVE
+# Time-sensitive alerts must not replay an attempt with an unknown provider outcome.
+TIMED_DUTY_UNCONFIRMED = {
+    COVER_ALERT_EVENT_ID: 'COVER_ALERT_DELIVERY_UNCONFIRMED',
+    DUTY_REMINDER_EVENT_ID: 'DUTY_REMINDER_DELIVERY_UNCONFIRMED',
+}
 
 
 NOTIFICATION_AUDIENCES = {
+    DUTY_REMINDER_EVENT_ID: NotificationAudienceDefinition('Staff who choose a reminder for their own published duties'),
     'duty_changed': NotificationAudienceDefinition('The affected person'),
     'absence_reported': NotificationAudienceDefinition('People with the Coordinator role'),
     'publication': NotificationAudienceDefinition(

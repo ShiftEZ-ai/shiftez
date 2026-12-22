@@ -269,16 +269,26 @@ def test_apply_reads_unchanged_proposal_payload_once(pg):
     assert payload_reads == [{'input_snapshot', 'result'}]
 
 
-def test_apply_refuses_addition_absent_from_frozen_shifts_without_writes(h, monkeypatch):
-    assert_apply_refuses_addition_absent_from_frozen_shifts(h, monkeypatch)
+FROZEN_SHIFT_LOSS = pytest.mark.parametrize('lost,code,message', [
+    # The selection still names the missing session, so the frozen input itself is damaged.
+    (('shifts',), 'STALE_SCHEDULER', 'The scheduler changed; start a fresh auto-schedule run'),
+    (('shifts', 'focus_ids', 'generation_session_ids'), 'STALE_INPUTS',
+     'This proposal has no complete frozen inputs; run auto-schedule again'),
+], ids=['still_selected', 'unselected'])
+
+
+@FROZEN_SHIFT_LOSS
+def test_apply_refuses_addition_absent_from_frozen_shifts_without_writes(h, monkeypatch, lost, code, message):
+    assert_apply_refuses_addition_absent_from_frozen_shifts(h, monkeypatch, lost, code, message)
 
 
 @pytest.mark.postgres
-def test_postgres_apply_refuses_addition_absent_from_frozen_shifts_without_writes(pg, monkeypatch):
-    assert_apply_refuses_addition_absent_from_frozen_shifts(pg, monkeypatch)
+@FROZEN_SHIFT_LOSS
+def test_postgres_apply_refuses_addition_absent_from_frozen_shifts_without_writes(pg, monkeypatch, lost, code, message):
+    assert_apply_refuses_addition_absent_from_frozen_shifts(pg, monkeypatch, lost, code, message)
 
 
-def assert_apply_refuses_addition_absent_from_frozen_shifts(h, monkeypatch):
+def assert_apply_refuses_addition_absent_from_frozen_shifts(h, monkeypatch, lost, code, message):
     from apps.api.auth import authenticate
     from apps.api.services import generation_reconciliation
     from packages.contracts.schemas import Command
@@ -296,7 +306,7 @@ def assert_apply_refuses_addition_absent_from_frozen_shifts(h, monkeypatch):
     assert plan['receipt']['addition_indexes'] == [0]
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.Job, job['id'])
-        row.input_snapshot = {**row.input_snapshot, 'shifts': []}
+        row.input_snapshot = {**row.input_snapshot, **{key: [] for key in lost}}
     # The writer must refuse incomplete frozen inputs even with a previously prepared plan.
     monkeypatch.setattr(generation_reconciliation, 'read_selection', lambda *args, **kwargs: {})
     monkeypatch.setattr(generation_reconciliation, 'solve_selection', lambda: plan)
@@ -308,8 +318,7 @@ def assert_apply_refuses_addition_absent_from_frozen_shifts(h, monkeypatch):
 
     before = retained()
     reply = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'], status=409)
-    assert reply['error']['code'] == 'STALE_INPUTS'
-    assert reply['error']['message'] == 'This proposal has no complete frozen inputs; run auto-schedule again'
+    assert (reply['error']['code'], reply['error']['message']) == (code, message)
     assert retained() == before
 
 

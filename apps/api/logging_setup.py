@@ -47,9 +47,10 @@ def configure_logging():
         handler = logging.StreamHandler(sys.stdout)
         handler.setFormatter(JsonFormatter())
         root.addHandler(handler)
-    # httpx logs full URLs at INFO (OIDC calls); keep only its warnings.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    for name in ("uvicorn.access", "httpx"):
+    # httpx and httpx2 log full URLs at INFO (OIDC and client calls); keep only their warnings.
+    for name in ("httpx", "httpx2"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    for name in ("uvicorn.access", "httpx", "httpx2"):
         logger = logging.getLogger(name)
         if not any(isinstance(item, CallbackSecretsFilter) for item in logger.filters):
             logger.addFilter(CallbackSecretsFilter())

@@ -1,0 +1,104 @@
+{
+  "id": "A-ABSENCE-CLOSURE-01",
+  "check": "check_absence_closure",
+  "revision": 1,
+  "title": "Policy-gated absence closure, mandatory-cover gate, and workload-target exclusion",
+  "intent": "An effective-dated absence closure policy governs whether sessions whose usual assignees are absent may close, auto-close, respect mandatory cover, and count toward workload targets.",
+  "pressure": "The usual clinician is on approved leave for Monday's recurring clinic while a backup clinician is available; mandatory cover blocks automatic closure until lifted, while allow/auto toggles and workload-target exclusion govern closure eligibility and target denominators.",
+  "covers": {
+    "kind.absence_closure": [
+      "mandatory_cover_gate",
+      "allow_and_auto_closure",
+      "workload_target_exclusion",
+      "seed_robustness"
+    ],
+    "kind.absence_closure.allow_closure": [
+      "allow_and_auto_closure"
+    ],
+    "kind.absence_closure.auto_close": [
+      "mandatory_cover_gate",
+      "allow_and_auto_closure"
+    ],
+    "kind.absence_closure.block_when_mandatory_cover_affected": [
+      "mandatory_cover_gate",
+      "seed_robustness"
+    ],
+    "kind.absence_closure.exclude_from_workload_targets": [
+      "workload_target_exclusion"
+    ]
+  },
+  "commands": [
+    {"key": "rank", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "categories", "value": {"name": "A-ABSENCE-CLOSURE-01 Clinician", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
+    {"key": "service", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "services", "value": {"name": "A-ABSENCE-CLOSURE-01 Clinic", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
+    {"key": "room_type", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "location_types", "value": {"name": "A-ABSENCE-CLOSURE-01 Room type", "starts_on": "2027-01-01"}, "reason": "Synthetic scenario"}},
+    {"key": "room", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "locations", "value": {"name": "A-ABSENCE-CLOSURE-01 Clinic room", "starts_on": "2027-01-01", "location_type_id": "$room_type", "capacity": 4}, "reason": "Synthetic scenario"}},
+    {"key": "p0", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "people", "value": {"display_name": "Absence closure staff 001 (test)", "tags": ["golden"]}, "reason": "Synthetic scenario"}},
+    {"key": "p0_rank", "role": "admin", "kind": "membership.create",
+     "payload": {"person_id": "$p0", "category_id": "$rank", "starts_on": "2027-01-01"}},
+    {"key": "p0_service", "role": "credentialer", "kind": "eligibility.create",
+     "payload": {"person_id": "$p0", "service_id": "$service", "starts_on": "2027-01-01"}},
+    {"key": "p1", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "people", "value": {"display_name": "Absence closure staff 002 (test)", "tags": ["golden"]}, "reason": "Synthetic scenario"}},
+    {"key": "p1_rank", "role": "admin", "kind": "membership.create",
+     "payload": {"person_id": "$p1", "category_id": "$rank", "starts_on": "2027-01-01"}},
+    {"key": "p1_service", "role": "credentialer", "kind": "eligibility.create",
+     "payload": {"person_id": "$p1", "service_id": "$service", "starts_on": "2027-01-01"}},
+    {"key": "duty_type", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "assignment_types", "value": {"name": "A-ABSENCE-CLOSURE-01 Clinic session", "starts_on": "2027-01-01", "definition": {"requirements": [{"minimum": 0, "maximum": 1}]}}, "reason": "Synthetic scenario"}},
+    {"key": "series", "role": "admin", "kind": "catalogue.create",
+     "payload": {"catalogue": "recurring_series", "value": {"name": "A-ABSENCE-CLOSURE-01 Recurring clinic", "starts_on": "2027-01-04", "assignment_type_id": "$duty_type", "location_id": "$room", "definition": {"anchor": "2027-01-04", "timezone": "Etc/GMT-2", "days": [{"weekday": 0, "start_time": "08:00", "end_time": "12:00"}, {"weekday": 2, "start_time": "08:00", "end_time": "12:00"}], "service_ids": ["$service"], "default_person_ids": ["$p0"], "usual_assignees_fixed": false}}, "reason": "Synthetic scenario"}},
+    {"key": "workspace", "role": "coordinator", "kind": "workspace.create",
+     "payload": {"name": "A-ABSENCE-CLOSURE-01", "starts_on": "2027-01-04", "ends_on": "2027-01-08"}},
+    {"key": "cover_policy", "role": "coordinator", "kind": "policy.create",
+     "payload": {"name": "A-ABSENCE-CLOSURE-01 mandatory cover", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "minimum_cover", "minimum": 1}, "scope": {"service_id": "$service"}, "severity": "mandatory", "workspace_id": "$workspace"}}},
+    {"key": "cover_policy_active", "role": "approver", "kind": "policy.activate", "target": "$cover_policy", "revision": "$cover_policy.revision",
+     "payload": {"reason": "Independent synthetic approval"}},
+    {"key": "closure_policy", "role": "coordinator", "kind": "policy.create",
+     "payload": {"name": "A-ABSENCE-CLOSURE-01 absence closure", "owner": "Scenario coordinator", "source": "Synthetic scenario", "starts_on": "2027-01-01", "definition": {"rule": {"kind": "absence_closure", "allow_closure": true, "auto_close": true, "exclude_from_workload_targets": true, "block_when_mandatory_cover_affected": true}, "scope": {"service_id": "$service"}, "severity": "advisory", "workspace_id": "$workspace"}}},
+    {"key": "closure_policy_active", "role": "approver", "kind": "policy.activate", "target": "$closure_policy", "revision": "$closure_policy.revision",
+     "payload": {"reason": "Independent synthetic approval"}},
+    {"key": "leave", "role": "coordinator", "kind": "availability.record",
+     "payload": {"person_id": "$p0", "start": "2027-01-04T08:00:00+02:00", "end": "2027-01-04T12:00:00+02:00", "kind": "recorded_leave", "private_reason": "Synthetic leave"}},
+    {"key": "expanded", "role": "coordinator", "kind": "series.expand", "revision": "$workspace.revision",
+     "payload": {"workspace_id": "$workspace", "series_id": "$series"}}
+  ],
+  "expect": {
+    "binding_rules": [
+      "closure_policy",
+      "cover_policy"
+    ],
+    "mandatory_cover_gate": {
+      "absent_day": "2027-01-04",
+      "present_day": "2027-01-06",
+      "absent_person": "p0"
+    },
+    "allow_and_auto_closure": {
+      "source_kind": "availability",
+      "absent_person": "p0"
+    },
+    "workload_target_exclusion": {
+      "excluded_by_default": false,
+      "counted_when_disabled": true
+    },
+    "seed_robustness": {
+      "backup_person": "p1",
+      "usual_person": "p0",
+      "seeds": [
+        11,
+        29,
+        47
+      ],
+      "workers": 1
+    }
+  },
+  "inputs": {
+    "generation_options": {
+      "shortlist_width": 0
+    }
+  }
+}

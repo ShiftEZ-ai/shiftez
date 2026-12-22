@@ -139,13 +139,13 @@ jobs:
       postgres:
         # An empty image starts no service.
         image: ${{ matrix.postgres && 'postgres:17' || '' }}
-        env:
+        env: &postgres_env
           POSTGRES_DB: rota_disposable_test
           POSTGRES_USER: rota_test
           POSTGRES_PASSWORD: ephemeral-ci-only-password
-        ports:
+        ports: &postgres_ports
           - 5432:5432
-        options: >-
+        options: &postgres_options >-
           --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=1g
           --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
           --health-interval=5s
@@ -154,7 +154,7 @@ jobs:
     env: &shard_env
       ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
       ROTA_ALLOW_TEST_ROLES: 'yes'
-      TEST_POSTGRES_URL: postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
+      TEST_POSTGRES_URL: &postgres_url postgresql+psycopg://rota_test:ephemeral-ci-only-password@127.0.0.1:5432/rota_disposable_test
       SHARD: ${{ matrix.shard }}
     steps: &shard_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -168,20 +168,20 @@ jobs:
           path: ${{ runner.temp }}
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
+        with: &python_options
           python-version: ${{ env.PYTHON_VERSION }}
           cache: pip
           cache-dependency-path: requirements/uv-tool.lock
 
       # Only GitHub's own actions are allowed here, so uv comes from its hash-pinned lock.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &uv_cache_options
           path: ~/.cache/uv
           key: uv-shards-${{ runner.os }}-${{ hashFiles('requirements/*.lock') }}
           restore-keys: uv-shards-${{ runner.os }}-
 
       - name: Install Python dependencies
-        run: |
+        run: &install_python |
           python -m pip install --require-hashes --only-binary=:all: -r requirements/uv-tool.lock
           uv pip install --system --require-hashes --only-binary=:all: \
             -r requirements/build.lock \
@@ -191,13 +191,13 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         if: matrix.web
-        with:
+        with: &node_options
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
       - name: Build web assets for tests
         if: matrix.web
-        run: |
+        run: &build_web |
           npm ci --ignore-scripts
           python scripts/build_web.py --skip-contracts
           python scripts/compiled_client.py stamp
@@ -228,7 +228,21 @@ jobs:
         env:
           CI_HISTORY_DIR: ${{ github.ref == 'refs/heads/main' && format('{0}/ci-records', runner.temp) || '' }}
           CI_SHARD: ${{ github.job }}-${{ matrix.shard }}
+          CI_FAILED_NODEIDS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/failed-nodeids.txt', runner.temp) || '' }}
         run: python -m scripts.ci_shard_tests --plan "$RUNNER_TEMP/plan.json" --bucket "$GITHUB_JOB" --shard "$SHARD"
+
+      # An empty list tells the red main guard that this shard failed outside a test.
+      - name: List failed tests for the red main guard
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: touch "$RUNNER_TEMP/failed-nodeids.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: failed-nodeids-${{ github.job }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/failed-nodeids.txt
+          retention-days: 3
+          overwrite: true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
@@ -294,6 +308,7 @@ jobs:
     steps:
       - name: Verify required checks succeeded
         env:
+          EVENT_NAME: ${{ github.event_name }}
           STATIC_RESULT: ${{ needs.static.result }}
           PLAN_RESULT: ${{ needs.plan.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
@@ -302,5 +317,209 @@ jobs:
         run: |
           echo "static=$STATIC_RESULT plan=$PLAN_RESULT tests=$TESTS_RESULT browser=$BROWSER_RESULT"
           [[ "$STATIC_RESULT" == success && "$PLAN_RESULT" == success && "$TESTS_RESULT" == success ]]
-          # Browser tests may be skipped only when the plan selected none.
-          [[ "$BROWSER_RESULT" == success || ( "$BROWSER_RESULT" == skipped && "$BROWSER_SHARDS" == '[]' ) ]]
+          # Only a pull request may plan no browser tests. Every other event runs the full suite, so an empty plan is a fault.
+          if [[ "$EVENT_NAME" == pull_request && "$BROWSER_SHARDS" == '[]' ]]; then
+            [[ "$BROWSER_RESULT" == skipped ]]
+          else
+            [[ "$BROWSER_RESULT" == success && "$BROWSER_SHARDS" != '[]' ]]
+          fi
+
+  # Runs only after ci-gate has failed on main; ci-gate never waits for it. It proposes a revert pull request or opens
+  # an issue, and never pushes to main. A cancelled run also fails ci-gate, but says nothing about the commit.
+  red-main-guard:
+    name: Red main guard
+    needs: [plan, static, tests, browser, ci-gate]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # Push the revert/auto-* branch
+      pull-requests: write
+      issues: write
+    services:
+      postgres:
+        image: postgres:17
+        env: *postgres_env
+        ports: *postgres_ports
+        options: *postgres_options
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0 # The engine inspects and reverts the commit
+          persist-credentials: false # The retried tests never see the write token
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: download
+        continue-on-error: true
+        with:
+          pattern: failed-nodeids-*
+          path: ${{ runner.temp }}/failed-nodeids
+
+      # A passing retry clears the run only if failed tests are all that went wrong, so anything else skips the retry.
+      - name: Collect failed tests
+        id: failed
+        env:
+          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          STATIC_RESULT: ${{ needs.static.result }}
+          TESTS_RESULT: ${{ needs.tests.result }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
+        run: |
+          lists="$RUNNER_TEMP/failed-nodeids"
+          mkdir -p "$lists"
+          find "$lists" -type f -exec cat {} + | sed '/^$/d' | sort -u > "$RUNNER_TEMP/all_failed_nodeids.txt"
+          # GitHub limits the length of an issue, so a badly broken main names only its first failures.
+          head -n 100 "$RUNNER_TEMP/all_failed_nodeids.txt" > "$RUNNER_TEMP/failed_nodeids.txt"
+          count=$(wc -l < "$RUNNER_TEMP/all_failed_nodeids.txt")
+          outside=$(find "$lists" -type f -empty | wc -l)
+          # A job that did not succeed yet left no list was lost or timed out, which no retry can clear.
+          if [[ "$TESTS_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-tests-*/*" > /dev/null; then
+            outside=1
+          fi
+          if [[ "$BROWSER_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-browser-*/*" > /dev/null; then
+            outside=1
+          fi
+          retry=false
+          if [[ "$DOWNLOAD_OUTCOME" == success && "$PLAN_RESULT" == success && "$STATIC_RESULT" == success ]] &&
+            (( outside == 0 && count >= 1 && count <= 25 )); then
+            retry=true
+          fi
+          browser=false
+          if [[ "$retry" == true ]] && grep -q '^[^:]*/test_browser' "$RUNNER_TEMP/failed_nodeids.txt"; then
+            browser=true
+          fi
+          echo "failed tests=$count, failures outside a test=$outside, retry=$retry"
+          printf '%s\n' "count=$count" "retry=$retry" "browser=$browser" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: steps.failed.outputs.retry == 'true'
+        with: *python_options
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.failed.outputs.retry == 'true'
+        with: *uv_cache_options
+
+      - name: Install Python dependencies
+        if: steps.failed.outputs.retry == 'true'
+        run: *install_python
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.failed.outputs.retry == 'true'
+        with: *node_options
+
+      - name: Build web assets for tests
+        if: steps.failed.outputs.retry == 'true'
+        run: *build_web
+
+      - name: Install Chromium
+        if: steps.failed.outputs.browser == 'true'
+        run: python -m playwright install --with-deps chromium
+
+      - name: Retry the failed tests once
+        id: retry
+        if: steps.failed.outputs.retry == 'true'
+        env:
+          ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+          ROTA_ALLOW_TEST_ROLES: 'yes'
+          TEST_POSTGRES_URL: *postgres_url
+        run: |
+          mapfile -t nodeids < "$RUNNER_TEMP/failed_nodeids.txt"
+          code=0
+          # Stopping at the time limit exits with 124, which the engine does not take for a test failure.
+          timeout 480 python -m pytest -n 2 -m "not (cpu_budget or wall_benchmark)" -- "${nodeids[@]}" || code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+
+      # From here on, a failed setup step still ends in an alert: without a retry result the engine opens an issue.
+      - name: List open pull requests and issues
+        if: ${{ !cancelled() }}
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr list --state open --limit 100 --json number,title,headRefName,url > "$RUNNER_TEMP/existing_prs.json"
+          gh issue list --state open --limit 100 --json number,title,url > "$RUNNER_TEMP/existing_issues.json"
+
+      - name: Decide between a recovered flake, a revert and an alert
+        id: decide
+        if: ${{ !cancelled() }}
+        env:
+          RETRY_EXIT_CODE: ${{ steps.retry.outputs.exit_code }}
+        run: |
+          args=(red-main-action --commit-sha "$GITHUB_SHA"
+            --failed-nodeids-file "$RUNNER_TEMP/failed_nodeids.txt"
+            --existing-prs-file "$RUNNER_TEMP/existing_prs.json"
+            --existing-issues-file "$RUNNER_TEMP/existing_issues.json"
+            --workflow-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            --workflow-run-id "$GITHUB_RUN_ID"
+            --execute-revert --github-output "$GITHUB_OUTPUT")
+          if [[ -n "$RETRY_EXIT_CODE" ]]; then
+            args+=(--retry-exit-code "$RETRY_EXIT_CODE")
+          fi
+          code=0
+          python3 scripts/ci_lkgr_revert.py "${args[@]}" > "$RUNNER_TEMP/decision.json" || code=$?
+          cat "$RUNNER_TEMP/decision.json"
+          exit "$code"
+
+      - name: Open the revert pull request or the alert
+        if: ${{ !cancelled() }}
+        env:
+          ACTION: ${{ steps.decide.outputs.action }}
+          EXISTING_URL: ${{ steps.decide.outputs.existing_url }}
+          FAILED_COUNT: ${{ steps.failed.outputs.count }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          REVERT_BRANCH: ${{ steps.decide.outputs.branch }}
+        run: |
+          decision="$RUNNER_TEMP/decision.json"
+          body="$RUNNER_TEMP/body.md"
+          summary() { printf '%s\n' "$@" >> "$GITHUB_STEP_SUMMARY"; }
+          case "$ACTION" in
+            flake_recovered)
+              summary '### Red main: transient flake' '' 'Every failed test passed its single retry, so nothing was opened:' ''
+              sed 's/.*/- `&`/' "$RUNNER_TEMP/failed_nodeids.txt" >> "$GITHUB_STEP_SUMMARY"
+              summary '' 'This run stays red and nothing is released from it. Re-run its failed jobs to verify the commit.'
+              ;;
+            noop_duplicate_pr | noop_duplicate_issue)
+              summary "### Red main: already open" '' "$EXISTING_URL"
+              ;;
+            open_revert_pr)
+              if [[ ! "$REVERT_BRANCH" =~ ^revert/auto-[0-9a-f]{12}$ || "$REVERT_BRANCH" == main ]]; then
+                echo "::error::Refusing to push the unexpected branch '$REVERT_BRANCH'"
+                exit 1
+              fi
+              title=$(jq -er .title "$decision")
+              jq -er .body "$decision" > "$body"
+              ref="refs/heads/$REVERT_BRANCH"
+              auth=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
+              # An earlier attempt may have pushed the same revert and then failed to open its pull request.
+              if git "${auth[@]}" fetch --quiet origin "$ref"; then
+                if ! git diff --quiet FETCH_HEAD "$ref"; then
+                  echo "::error::$REVERT_BRANCH already exists with other changes"
+                  exit 1
+                fi
+              else
+                git "${auth[@]}" push origin "$ref:$ref"
+              fi
+              if ! url=$(gh pr create --base main --head "$REVERT_BRANCH" --title "$title" --body-file "$body" --label kind:bug); then
+                compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$REVERT_BRANCH?expand=1"
+                summary '### Red main: open the revert pull request by hand' '' "The branch is ready: $compare"
+                echo "::error::Could not open the revert pull request. Its branch is ready: $compare"
+                exit 1
+              fi
+              summary '### Red main: revert proposed' '' "$url"
+              ;;
+            open_rollforward_issue)
+              title=$(jq -er .title "$decision")
+              jq -er .body "$decision" > "$body"
+              if (( ${FAILED_COUNT:-0} > 100 )); then
+                printf '\n%s\n' "Only the first 100 of $FAILED_COUNT failed tests are listed." >> "$body"
+              fi
+              url=$(gh issue create --title "$title" --body-file "$body" --label kind:bug)
+              summary '### Red main: roll-forward alert' '' "$url"
+              ;;
+            *)
+              summary '### Red main: no decision' '' 'The guard could not decide what to do, so this commit needs a person.'
+              echo "::error::The red main guard stopped without a safe action: '${ACTION:-none}'"
+              exit 1
+              ;;
+          esac

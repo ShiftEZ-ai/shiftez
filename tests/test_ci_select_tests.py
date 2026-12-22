@@ -106,7 +106,7 @@ def test_indirect_callers_are_selected_within_the_budget(repository, seed):
     for changed in ("apps/api/commands.py", "apps/api/services/notifications.py"):
         chosen = select([changed], repository, seed, BUDGET)
         assert chosen["tests/test_bulk_command_permissions.py"] == "full"
-        spent = sum(seed["files"][path].get("unit", 0) if depth == "unit" else seed["files"].get(path, {}).get("seconds", 60)
+        spent = sum(seed["files"].get(path, {}).get("unit", 0) if depth == "unit" else seed["files"].get(path, {}).get("seconds", 60)
                     for path, depth in chosen.items())
         assert spent < 1.1 * BUDGET
         assert not any(map(ci_select_tests.is_browser, chosen))

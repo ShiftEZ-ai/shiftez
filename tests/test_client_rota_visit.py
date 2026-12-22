@@ -33,8 +33,8 @@ def test_every_page_says_what_lets_a_reader_see_other_people(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     pages = cut(source, r'\n(const paths = .*?\n\}\);)\n')
     keys = re.findall(r"^    (\w+): \{", pages, re.M)
-    assert len(keys) == 12 and re.findall(r"^    (\w+): \{ holds: \(\) => ", pages, re.M) == keys
-    assert re.findall(r"^    (\w+): \{ holds: \(\) => \[\],", pages, re.M) == ['inbox', 'feedback']
+    assert len(keys) == 12 and re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => ", pages, re.M) == keys
+    assert re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => \[\],", pages, re.M) == ['inbox', 'feedback']
 
 
 AGAIN, CLOSE, STAY = 'again', 'close', 'stay'

@@ -1095,7 +1095,7 @@ def test_a_withdrawal_read_by_any_refresh_expires_the_press_before_a_regrant_is_
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh_once = cut(source, r'\n(async function refreshOnce\(.*?\n\})\n')
     render_page = cut(source, r'\n(function renderPage\(.*?)\nasync function drawPage\(')
-    harness = manual_check_harness(client_modules).replace("const CAPABILITY = {COORDINATOR:'coordinator'}, TERMS = {needsCheck:'Needs a check'};", '')
+    harness = re.sub(r"const CAPABILITY = \{.*?\}, TERMS = \{.*?\};", '', manual_check_harness(client_modules), count=1)
     harness = harness.replace('(me.roles ?? roles).includes(k)', 'hasAccess(me.roles ?? roles, k)')
     # The real access rule and restart (followAccess, startAgain), so an account read here is withdrawn and given back as
     # in the app. Start-up itself is short: it reads the account and draws.

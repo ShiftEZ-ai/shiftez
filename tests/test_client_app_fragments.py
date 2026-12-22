@@ -1475,7 +1475,7 @@ def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(cli
     """Issue 2427: boot records the initial unread count from /api/pulse, and inboxPulse uses freshBackground
     so back-to-back rises never lose a toast or duplicate one."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    boot_src = cut(source, r'\n(async function boot\(card\) \{.*?\n\})\n')
+    boot_src = cut(source, r'\n(async function boot\(card, shown\) \{.*?\n\})\n')
     assert 'setUnreadBaseline(p.unread)' in boot_src and 'showUnread(p.unread)' in boot_src
     assert "'notification.ack', 'notification.acknowledge', 'notification.ack_all', 'notification.unack'" in source
     assert "'notification.read'" not in source

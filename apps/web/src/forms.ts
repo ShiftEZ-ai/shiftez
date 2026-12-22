@@ -1347,6 +1347,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         throw new Error(serviceChoices.length?'Choose at least one clinic.':'A staffed duty needs at least one service. Add services in Configuration first.');
       const next=assignNext;assignNext='';const result=await save();
       d.clean();
+      if(result.workspace_reread_required===true)return;
       const name=next&&fullNameOf(ctx.catalogues.people.find(p=>p.id===next)),saved=(result.shifts as Row[]|undefined)?.find(s=>s.id===result.shift_id);
       if(name&&saved&&ctx.fill)notify(shift?'Session saved.':'Session added.','success',undefined,undefined,{label:`Assign ${name} in the fill panel`,run:()=>ctx.fill!(ws.id,saved,name)});};
   },'Save draft session')});
@@ -1730,7 +1731,7 @@ type LineCol=string;
 const LINE_COLS:[LineCol,string][]=[['programme','Programme'],['ranks','Ranks'],['dates','Dates'],['days','Days'],['hours','Hours'],['clinics','Clinics'],['types','Duty types']];
 const EXTRA_COLS:LineCol[]=['ranks','days','hours','clinics','types'];
 /** What a line's own settings are called (which a kind's lines may set: LINE_SETTINGS, generated). Empty: the rule's. */
-export const SETTING_LABELS:Record<string,string>={when_person_ids:'When on duty',supervisor_ids:'Led by',mode:'Supervises',
+export const SETTING_LABELS:Record<string,string>={required_policy_ids:'Required limits',when_person_ids:'When on duty',supervisor_ids:'Led by',mode:'Supervises',
   supervisor_conditions:'Preferred supervisors',
   trainee_category_ids:'Trainee ranks',overflow_maximum:'Extra places',overflow_category_ids:'Extra places for',maximum_amount:'Maximum',target_amount:'Target'};
 /** A quota line's number is its minimum (a range, or a minimum), its maximum or its amount. */
@@ -1801,7 +1802,9 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   const goal=opts.dates===false,personKinds=goal||PER_PERSON_KINDS.includes(kind),lineKinds=!goal&&LINE_KINDS.includes(kind);
   // The line's own settings (a rule for its lines only): columns like the others, empty meaning the rule's.
   const readOnlySpread=kind===spread.id&&!ctx.me.supervision_writes;
-  const settingKeys:string[]=goal||readOnlySpread?[]:[...(LINE_SETTINGS[kind]||[])],ruleNow=():Record<string,any>=>({kind,...(opts.rule?.()||{})});
+  // Reader first: a stored rule keeps its own overtime limits per line, but a new one cannot add them yet.
+  const keptLimits=(k:string)=>k!=='required_policy_ids'||!!ctx.me.overtime_line_limit_writes||given.some(r=>r.settings?.required_policy_ids!=null);
+  const settingKeys:string[]=goal||readOnlySpread?[]:(LINE_SETTINGS[kind]||[]).filter(keptLimits),ruleNow=():Record<string,any>=>({kind,...(opts.rule?.()||{})});
   const allCols:[LineCol,string][]=[...LINE_COLS,...settingKeys.map(k=>[k,settingLabel(kind,k)] as [LineCol,string])];
   const numberField=goal?'amount':lineField(kind,{line_number:opts.lineNumber});
   const quota=!goal&&kind==='block_quota',label=()=>opts.label||(quota?quotaNumberLabel(ruleNow()):lineLabel(kind,numberField));
@@ -1817,7 +1820,7 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   const tone=(choices:Choice[],t:string)=>choices.map(c=>({...c,tone:t}));  // chip colours by kind (.rp)
   const people=tone(peopleChoices(ctx),'person'),programmes=options(all(ctx,'programmes')),services=tone(options(all(ctx,'services')),'place'),types=tone(options(all(ctx,'assignment_types')),'place'),ranks=rankOptions(ctx);
   const nameOf=(list:Choice[],id?:string|null)=>id?list.find(c=>c.value===id)?.label||'':'';
-  const setIn=(r:PersonAmount,k:string)=>{const v=(r.settings as Record<string,unknown>|null|undefined)?.[k];return v!=null&&!(Array.isArray(v)&&!v.length);};
+  const setIn=(r:PersonAmount,k:string)=>{const v=(r.settings as Record<string,unknown>|null|undefined)?.[k];return v!=null&&(k==='required_policy_ids'||!Array.isArray(v)||v.length>0);};
   const uses:Record<LineCol,(r:PersonAmount)=>boolean>={programme:r=>!!r.programme_id,ranks:r=>!!r.category_ids?.length,dates:r=>!!(r.starts_on||r.ends_on),days:r=>!!r.weekdays,hours:r=>!!r.start_time,clinics:r=>!!r.service_ids?.length,types:r=>!!r.assignment_type_ids?.length,
     ...Object.fromEntries(settingKeys.map(k=>[k,(r:PersonAmount)=>setIn(r,k)]))};
   const shown=new Set<LineCol>(allCols.map(c=>c[0]).filter(k=>rows.some(uses[k])));
@@ -1873,6 +1876,15 @@ export function perPersonEditor(ctx:Context,kind:string,given:PersonAmount[]=[],
   /** One of a line's own settings: people, ranks, the kind of limit or a number. Empty: the rule's. */
   function settingCell(r:PersonAmount,k:string,text:string):HTMLElement{
     const s=()=>(r.settings||{}) as Record<string,unknown>,put=(v:unknown)=>{r.settings={...s(),[k]:v} as LineSettings;};
+    if(k==='required_policy_ids'){
+      const policies=all(ctx,'policies'),ids:string[]=ruleNow().required_policy_ids||[];
+      const choices=ids.map(value=>{
+        const policy=policies.find(p=>p.id===value)||policies.find(p=>p.definition?.merged_ids?.includes(value));
+        return {value,label:policy?labelOf(policy):'Earlier limit'};
+      });
+      const p=multiPick(text,choices,r.settings?.required_policy_ids??ids,put,'No required limits');
+      return el('div',{class:'field pp-multi'},el('span',{class:'sr-only'},text),p.wrap);
+    }
     if(k==='supervisor_conditions'){
       const b=conditionBuilder(ruleConditionFields(ctx).filter(f=>!SESSION_FIELDS.includes(f.key)),
         r.settings?.supervisor_conditions,{allOf:true,startEmpty:true,context:'rule'});
@@ -2303,26 +2315,36 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         const windowDays=field('Days in each block','number',given.window_days||28,{min:1,max:366,required:true});
         const prorate=check('Scale the target to each person’s days in the department',!!given.prorate_department_days);
         const referenceDays=field('Target is for this many days','number',given.reference_days||28,{required:true,min:1,max:366});
+        const workloadMode=select('Workload mode',[{value:'',label:'Standard (limits or target)'},{value:'exact',label:'Exact regular workload'}],given.workload_mode||'');
+        const prorationBounds=select('Prorate bounds',[{value:'',label:'Default (minimums and targets scale up; maximums fixed)'},{value:'none',label:'Neither bound (keep whole)'},{value:'minimum',label:'Minimum only'},{value:'maximum',label:'Maximum only'},{value:'both',label:'Both minimum and maximum'}],given.proration_bounds||'');
         const rounding=select('Round to whole duties',[{value:'nearest',label:'Nearest'},{value:'down',label:'Down'},{value:'up',label:'Up'}],given.rounding||'nearest');
         let wasSeverity=severity.input.value;
         const syncQuota=()=>{
           // Only a target (no minimum or maximum) is advisory, and only it may scale to departmental days.
           const onlyTarget=limits.onlyTarget();prorate.wrap.hidden=!onlyTarget;if(!onlyTarget)prorate.input.checked=false;
           if(prorate.input.checked)repeat.input.value='once';repeat.input.disabled=prorate.input.checked;
-          referenceDays.wrap.hidden=rounding.wrap.hidden=!prorate.input.checked;referenceDays.input.disabled=!prorate.input.checked;
+          const hideExplicit=onlyTarget||prorate.input.checked;
+          workloadMode.wrap.hidden=prorationBounds.wrap.hidden=hideExplicit;
+          workloadMode.input.disabled=prorationBounds.input.disabled=hideExplicit;
+          if(hideExplicit){workloadMode.input.value='';prorationBounds.input.value='';}
+          referenceDays.wrap.hidden=!prorate.input.checked;referenceDays.input.disabled=!prorate.input.checked;
+          const showRounding=prorate.input.checked||Boolean(prorationBounds.input.value);
+          rounding.wrap.hidden=!showRounding;rounding.input.disabled=!showRounding;
           windowDays.wrap.hidden=!inBlocks();windowDays.input.disabled=!inBlocks();
           for(const field of [weekendStart,weekendDays])field.wrap.hidden=field.input.disabled=metric.input.value!=='weekends';
           // A target alone is advisory; once a limit is set again the classification goes back to what it was.
           if(onlyTarget&&!severity.input.disabled){wasSeverity=severity.input.value;severity.input.value='advisory';}else if(!onlyTarget&&severity.input.disabled)severity.input.value=wasSeverity;severity.input.disabled=onlyTarget;
           allowed.input.disabled=onlyTarget||repeat.input.value!=='once';if(allowed.input.disabled)allowed.input.checked=false;
           limits.step(['duties','lead_turns','weekends'].includes(metric.input.value)?'1':'any');};
-        for(const c of [limits.wrap,repeat.input,prorate.input,metric.input]){c.addEventListener('input',syncQuota);c.addEventListener('change',syncQuota);}
+        for(const c of [limits.wrap,repeat.input,prorate.input,prorationBounds.input,workloadMode.input,metric.input]){c.addEventListener('input',syncQuota);c.addEventListener('change',syncQuota);}
         syncQuota();
         for(const w of [types.wrap,participation.wrap])w.classList.add('span-2');
         config.append(limits.wrap,metric.wrap,weekendStart.wrap,weekendDays.wrap,overtime.wrap,types.wrap,participation.wrap,
-          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,rounding.wrap,
+          el('fieldset',{class:'span-2 form-grid quota-period'},el('legend',{},'Period'),dateRange('Dates',blockStart,blockEnd),repeat.wrap,windowDays.wrap,prorate.wrap,referenceDays.wrap,workloadMode.wrap,prorationBounds.wrap,rounding.wrap,
             el('p',{class:'hint span-2'},'Weeks start on the department’s first day of the week. Duties count on the day they start.')));
         readRule=()=>({kind:value,...limits.read(),...preservedProration(given),
+          ...(workloadMode.input.value?{workload_mode:workloadMode.input.value}:{}),
+          ...(prorationBounds.input.value?{proration_bounds:prorationBounds.input.value}:{}),
           prorate_department_days:prorate.input.checked,reference_days:Number(referenceDays.input.value),rounding:rounding.input.value,
           window_days:inBlocks()?Number(windowDays.input.value):null,window_alignment:repeat.input.value==='once'?'rolling':repeat.input.value,
           starts_on:dateValue(blockStart.input),ends_on:dateValue(blockEnd.input),metric:metric.input.value,overtime:overtime.input.value,assignment_type_ids:types.values(),participation:participation.values(),
@@ -2342,6 +2364,16 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         }else{
           readRule=()=>({kind:value,assignment_type_ids:types.values(),maximum:Number(days.input.value)});
         }
+      }else if(value==='absence_closure'){
+        const given=scope.rule?.kind==='absence_closure'?scope.rule:{};
+        const allow=check('Allow closure when all usual assignees are unavailable',given.allow_closure??true);
+        const autoClose=check('Automatically close eligible draft sessions',given.auto_close??false);
+        const excludeTargets=check('Exclude closed sessions from workload targets',given.exclude_from_workload_targets??true);
+        const blockCover=check('Block auto-closure when mandatory cover is affected',given.block_when_mandatory_cover_affected??true);
+        const syncAuto=()=>{if(!allow.input.checked)autoClose.input.checked=false;autoClose.input.disabled=!allow.input.checked;};
+        allow.input.addEventListener('change',syncAuto);syncAuto();
+        config.append(el('div',{class:'span-2 form-grid'},allow.wrap,autoClose.wrap,excludeTargets.wrap,blockCover.wrap));
+        readRule=()=>({kind:value,allow_closure:allow.input.checked,auto_close:autoClose.input.checked,exclude_from_workload_targets:excludeTargets.input.checked,block_when_mandatory_cover_affected:blockCover.input.checked});
       }else if(value==='max_consecutive_weekends'){
         const maximum=field('Maximum consecutive weekends','number',1,{required:true,min:1,max:4});
         const first=select('Weekend starts',weekdayOptions(),'4');

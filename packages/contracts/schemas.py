@@ -11,7 +11,7 @@ from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
-from .notification_audiences import COVER_ALERT_EVENT_ID, audience_definition
+from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
 from packages.domain.time import DEFAULT_TIME_ZONE
 from packages.domain.worker_contract import OUTBOX_STATES
 
@@ -363,6 +363,18 @@ class WorkspacePartQuery(Schema):
     offset: int = Field(default=0, ge=0)
 
 
+class SessionSupervisionItem(Schema):
+    supervisor_person_id: str
+    trainee_ids: list[str] = Field(default_factory=list)
+    pairing_credit: int = Field(default=0, ge=0)
+
+
+class SupervisorShortfallItem(Schema):
+    person_id: str
+    display_name: str
+    shortfall: int = Field(ge=1)
+
+
 class CoverageInterval(BaseModel):
     """Basic headcount remains evidence; places_* includes scoped/qualified-cover shortages."""
     model_config = ConfigDict(extra='allow')
@@ -371,6 +383,10 @@ class CoverageInterval(BaseModel):
     places_needed: int | None = Field(default=None, ge=0)
     places_filled: int | None = Field(default=None, ge=0)
     places_open: int | None = Field(default=None, ge=0)
+    supervisor_count: int | None = Field(default=None, ge=0)
+    trainee_count: int | None = Field(default=None, ge=0)
+    pairing_credit: int | None = Field(default=None, ge=0)
+    supervisors: list[SessionSupervisionItem] | None = None
 
 
 class WorkspacePartPage(Schema):
@@ -404,6 +420,20 @@ class DraftEditCoverage(DraftEditScope):
     items: list[dict[str, Any]] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['coverage'])
 
 
+class DraftEditQuotas(Schema):
+    """Quota rows replaced by an edit delta for affected people, plus report metadata."""
+    person_ids: list[ID] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['coverage'])
+    rows: list[dict[str, Any]] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['findings'])
+    complete: bool = True
+    metric_version: str | None = None
+    timezone: str | None = None
+    basis: str | None = None
+    fingerprint: str | None = None
+    source_state: str | None = None
+    empty_policy_ids: list[ID] | None = None
+    absent: bool = False
+
+
 class DraftEditDelta(Schema):
     """A bounded, revision-bound patch returned by a draft edit command.
 
@@ -421,6 +451,7 @@ class DraftEditDelta(Schema):
     removed_assignment_ids: list[ID] = Field(default_factory=list, max_length=EDIT_DELTA_LIMITS['shifts'])
     findings: DraftEditFindings | None = None
     coverage: DraftEditCoverage | None = None
+    quota_report: DraftEditQuotas | None = None
     summary_counts: dict[str, int] = Field(default_factory=dict)
     current_fingerprint: str = Field(min_length=1)
     current_input_revision: int | None = Field(default=None, ge=0)
@@ -517,11 +548,15 @@ class MeDutyType(Schema):
 
 # Enable only after every rollback target can read the new supervision formats.
 SUPERVISION_WRITES = False
+# Reader first (DELIVERY.md, Rollback-safe stored formats): rules may hold per-line overtime limits and
+# converted overtime pins, but nothing writes them until a follow-up enables this after every rollback target reads them.
+OVERTIME_LINE_LIMIT_WRITES = False
 
 
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
     supervision_writes: bool = False
+    overtime_line_limit_writes: bool = False
 
     identity_id: ID
     display_name: str
@@ -980,7 +1015,7 @@ class PersonFairnessGoal(Schema):
 class PersonFairness(Schema):
     person_id: ID
     peers_visible: bool
-    workspace: PersonRecordWorkspace | None
+    workspace: PersonRecordWorkspace | None = None
     goals: list[PersonFairnessGoal]
 
 
@@ -1053,7 +1088,7 @@ class PersonWorkloadTotals(Schema):
     overtime_hours: float
     overtime_offered_hours: float
     lead_turns: int
-    nights: None
+    nights: None = None
 
 
 class PersonWorkloadWeekend(Schema):
@@ -1074,8 +1109,8 @@ class PersonWorkloadLimit(Schema):
     actual: float
     maximum: float
     group_by: Literal['all', 'weekday', 'supervisor']
-    group: str | int | None
-    line_id: str | None
+    group: str | int | None = None
+    line_id: str | None = None
 
 
 class PersonWorkloadPeriod(Schema):
@@ -1095,7 +1130,7 @@ class PersonWorkload(Schema):
     timezone: str
     basis: str
     rule_basis: str
-    workspace: PersonRecordWorkspace | None
+    workspace: PersonRecordWorkspace | None = None
     periods: list[PersonWorkloadPeriod]
     unsupported_metrics: list[str]
 
@@ -2270,6 +2305,9 @@ class GenerationOptions(Schema):
         title='First-round fill time share (0–0.5)',
         description='Reserve this share of the remaining fill-priority time for each first-round trainee stage. 0 keeps the even split.')
     pair_limit_max_opportunities: int = Field(default=50000, ge=1, le=1000000, strict=True)
+    supervision_spread_tiebreak: bool = Field(default=True, strict=True,
+        title='Spread trainees evenly on ties',
+        description='When higher-priority objectives tie, minimise trainee-count spread across eligible supervisors on supervised sessions.')
     scoring: ScoringSettings = Field(default_factory=ScoringSettings)
 
     @model_validator(mode='before')
@@ -2878,6 +2916,7 @@ class Supervision(Schema):
     capability_id: ID
     trainees_per_supervisor: int | None = Field(ge=1, le=20)  # None = no cap; still required, so never omitted by accident
     require_pairing: bool = False
+    programme_required: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class TeamLead(Schema):
@@ -2966,6 +3005,8 @@ class TypeDefinition(Schema):
     default_timing: DutyTiming | None = None
     allowed_category_ids: list[ID] = Field(default_factory=list, max_length=100)
     allowed_location_type_ids: list[ID] = Field(default_factory=list, max_length=100)
+    programme_required: bool = Field(default=False, exclude_if=lambda value: not value)
+    required_programme_ids: list[ID] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value)
     allow_shared_services: bool = False
     shared_duty_reason: str = Field(default="", max_length=500)
     requirements: list[RequirementSegment] = Field(default_factory=lambda: [RequirementSegment()], max_length=24)
@@ -3284,16 +3325,16 @@ BLOCK_QUOTA_MAX_DAYS = 366
 OvertimeDutyCap = Annotated[int, Field(ge=0, le=QUOTA_AMOUNT_MAX, strict=True)]
 QuotaProrationBasis = Literal['department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days']
 DEFAULT_QUOTA_PRORATION_BASIS = 'department_days'
-# The bases an explicit per-bound proration policy reads: dated working days known before any choice is made.
-EXPLICIT_PRORATION_BASES = ('department_days', 'rotation_weekdays')
+# The bases an explicit per-bound proration policy reads: dated working days or eligible/countable session days.
+EXPLICIT_PRORATION_BASES = ('department_days', 'rotation_weekdays', 'countable_session_days', 'eligible_duty_days')
 QuotaRounding = Literal['down', 'nearest', 'up']
 # Which mandatory bounds a partial counting period prorates. Absent: the legacy reading (minimums and targets round
 # up, maximums stay whole), kept unchanged until a new rule version chooses a policy.
 QuotaProrationBounds = Literal['none', 'minimum', 'maximum', 'both']
 QuotaWorkloadMode = Literal['exact']
-# Reader first (DELIVERY.md § Rollback-safe stored formats): every check reads these opt-in quota fields, but admission,
-# the catalogue's line settings and the editor offer them only after a separate writer activation sets this constant.
-QUOTA_PRORATION_WRITES = False
+# Writer activation: admission, the catalogue's line settings and the editor offer opt-in exact workloads and
+# per-bound proration policies. Can still be toggled off in tests or rollback checks via QUOTA_PRORATION_WRITES.
+QUOTA_PRORATION_WRITES = True
 QUOTA_PRORATION_FIELDS = ('workload_mode', 'proration_bounds')
 QUOTA_PRORATION_READ_ONLY = ('Exact workloads and bound proration policies are read-only in this version; '
                              'keep the existing quota settings')
@@ -3562,6 +3603,8 @@ class AllocationPreference(Schema):
     lead_priority: int = Field(default=0, ge=0, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value == 0)
     strict_weekly_group: int | None = Field(default=None, ge=1, le=MAX_SCORE_INPUT, strict=True,
                                             exclude_if=lambda value: value is None)
+    order_scope: Literal['location', 'department'] = Field(default='location',
+                                                           exclude_if=lambda value: value == 'location')
     first_trainee_places: bool = Field(default=False, strict=True)
     trainee_place: int | None = Field(default=None, ge=1, le=MAX_SCORE_INPUT, strict=True, exclude_if=lambda value: value is None)
     count: Literal['places', 'distinct_trainees'] = Field(default='places', exclude_if=lambda value: value == 'places')
@@ -3665,6 +3708,21 @@ class SpreadEvenly(Schema):
         return self
 
 
+class SupervisionContinuity(Schema):
+    """Require or target recurring named supervision with the same eligible supervisor across a continuing rotation."""
+    kind: Literal['supervision_continuity']
+    minimum_pairings: int = Field(default=1, ge=1, le=100, strict=True)
+    period_days: int = Field(default=28, ge=1, le=366, strict=True)
+    same_supervisor: bool = Field(default=True, strict=True)
+    chain_rotations: bool = Field(default=True, strict=True)
+    supervisor_conditions: Conditions | None = Field(default=None)
+
+    @model_validator(mode='after')
+    def valid_supervisor_conditions(self):
+        only_fields(self.supervisor_conditions, LEAD_FIELDS, 'Supervisor conditions')
+        return self
+
+
 class AllocationOvertime(Schema):
     kind: Literal["allocation_overtime"]
     required_policy_ids: list[ID] = Field(default_factory=list, max_length=100)
@@ -3758,6 +3816,15 @@ class BalanceGoal(Schema):
     tolerance_percent: float = Field(default=10, ge=0, le=MAX_SCORE_INPUT)
     # None preserves the metric's default: four hours for hours, one unit otherwise.
     tolerance_units: float | None = Field(default=None, ge=0, le=MAX_SCORE_INPUT)
+    # Opt-in exclusion of fixed-schedule employees (usual_assignees_fixed recurring sessions) from generic fair-share
+    # redistribution while keeping their own mandatory workload rules, safety checks and audit trails intact.
+    exclude_fixed_schedule: bool = Field(default=False, exclude_if=lambda value: not value)
+    alternation_unit: Literal['session', 'day'] = Field(
+        default='session', exclude_if=lambda value: value == 'session',
+        json_schema_extra={'x-applies-to': {'aim': ['least_used_lead']}})
+    sequence_starts_on: date | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-applies-to': {'aim': ['least_used_lead']}})
 
     @model_validator(mode='before')
     @classmethod
@@ -3777,6 +3844,10 @@ class BalanceGoal(Schema):
         _balance_share_metric(self.metric, self.share_by)
         if self.aim == 'least_used_lead' and self.metric != 'lead_turns':
             raise ValueError('Prefer the lead with fewer turns is only available for Lead turns')
+        if self.alternation_unit != 'session' and self.aim != 'least_used_lead':
+            raise ValueError('Alternation unit applies only to least-used lead rotation')
+        if self.sequence_starts_on is not None and self.aim != 'least_used_lead':
+            raise ValueError('Sequence start date applies only to least-used lead rotation')
         if (self.metric == 'workload') != (self.aim == 'workload_spread'):
             raise ValueError('Workload uses the workload spread aim, and only workload does')
         if self.metric == 'workload' and self.period != 'rota':
@@ -3914,8 +3985,35 @@ class TogetherApart(Schema):
         return value
 
 
-SHAPE_RULES = (RunLength, DaysOffRun, WeekendShape, ShiftSuccession, TogetherApart)
-SHAPE_KINDS = frozenset({'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart'})
+class AbsenceClosurePolicy(Schema):
+    """Configurable policy governing closure of recurring sessions when all usual assignees are unavailable."""
+    kind: Literal['absence_closure']
+    allow_closure: bool = True
+    auto_close: bool = False
+    exclude_from_workload_targets: bool = True
+    block_when_mandatory_cover_affected: bool = True
+
+    @model_validator(mode='after')
+    def consistent_auto_close(self):
+        if self.auto_close and not self.allow_closure:
+            raise ValueError('Automatic closure cannot be enabled when closure is disallowed')
+        return self
+
+
+class DutyAlternation(Schema):
+    """Alternate governed sessions or whole days fairly across matching people, anchored from an optional start date."""
+    kind: Literal['duty_alternation']
+    alternation_unit: Literal['day', 'session'] = 'day'
+    sequence_starts_on: date | None = None
+    tolerance_percent: float = Field(default=0, ge=0, le=MAX_SCORE_INPUT)
+    tolerance_units: float | None = Field(default=None, ge=0, le=MAX_SCORE_INPUT)
+    lead_only: bool = False
+    priority_groups: StaffingSelectionOrder = Field(default_factory=list)
+
+
+SHAPE_RULES = (RunLength, DaysOffRun, WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation)
+SHAPE_KINDS = frozenset({'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart',
+                         'duty_alternation'})
 
 # The rule catalogue: one rule per catalogue entry (packages/contracts/rule_catalogue.py),
 # its lines saying who, where, when and the numbers. packages/domain/rule_lines.py reads it as the old kinds above.
@@ -3935,8 +4033,8 @@ WorkloadMeasure = BlockQuota.model_fields['metric'].annotation
 PRIMITIVE_MODELS = (Restriction, MaxHours, MaxDuties, MinRest, HandoverOverlap, ForbiddenTransition, ConsecutiveDays,
                     ConsecutiveDutyDays, RestAfterDutyRun,
                     ConsecutiveWeekends, TravelBuffer, BlockQuota, MinimumCover, MaximumParticipants,
-                    SupervisionLimit, SpreadEvenly, TeamLeadRequirement, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
-                    WeekendShape, ShiftSuccession, TogetherApart, BalanceGoal, StaffingCombinations)
+                    SupervisionLimit, SpreadEvenly, SupervisionContinuity, TeamLeadRequirement, AbsenceClosurePolicy, AllocationPreference, AllocationOvertime, RunLength, DaysOffRun,
+                    WeekendShape, ShiftSuccession, TogetherApart, DutyAlternation, BalanceGoal, StaffingCombinations)
 PrimitiveKind = Literal[tuple(get_args(model.model_fields['kind'].annotation)[0] for model in PRIMITIVE_MODELS)]
 
 
@@ -3999,6 +4097,8 @@ class RuleLine(Schema):
     note: str = Field(default='', max_length=500, json_schema_extra={"bulk": True})
     apply_max_deficit: float | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     source_bindings: dict[str, RuleSourceBinding] = Field(default_factory=dict, max_length=6)
+    # Original required limit -> current grouped holder on a converted offer.
+    overtime_pins: dict[ID, ID] = Field(default_factory=dict, max_length=100, exclude_if=lambda value: not value)
     source_default: 'RuleLine | None' = None
     # Editor inputs translate once; persisted snapshots contain only canonical primitive settings.
     mode: Literal['count', 'no_duties'] | None = Field(default=None, exclude=True)
@@ -4283,7 +4383,7 @@ PER_PERSON_FIELD = {'block_quota': 'amount', 'max_hours': 'hours', 'max_duties':
                     'max_consecutive_weekends': 'maximum', 'allocation_preference': 'priority', 'min_rest': 'hours',
                     'max_consecutive_duty_days': 'maximum', 'rest_after_duty_run': 'hours',
                     'minimum_cover': 'minimum', 'maximum_participants': 'maximum', 'supervision_limit': 'maximum',
-                    'spread_evenly': 'maximum_gap'}
+                    'spread_evenly': 'maximum_gap', 'supervision_continuity': 'minimum_pairings'}
 # Numbers a line may set instead (a rule chooses one with `line_number`): an allocation order ranks sessions, so its
 # lines set the session priority. The first is the usual one.
 LINE_NUMBER_FIELDS = {kind: [field] for kind, field in PER_PERSON_FIELD.items()} | {'allocation_preference': ['priority', 'session_priority']}
@@ -4297,7 +4397,8 @@ def line_field(definition):
 
 # Rules checked person by person, so a line can narrow them to one person (with their own number when the rule has one).
 PER_PERSON_KINDS = frozenset({'block_quota', 'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends',
-                              'allocation_preference', 'restriction', 'allocation_overtime', 'forbidden_transition', 'min_rest'})
+                              'allocation_preference', 'restriction', 'allocation_overtime', 'forbidden_transition', 'min_rest',
+                              'supervision_continuity'})
 # Rules whose lines may also pick a programme, ranks or sessions (clinics, duty types, days, hours) instead of a person:
 # a rule for its lines only, each line one narrower copy of the rule. On staffing levels a line's person or ranks are
 # who counts (a placement: this fellow attends this clinic); on supervision limits, the supervisors it limits.
@@ -4305,9 +4406,10 @@ LINE_KINDS = PER_PERSON_KINDS | {'minimum_cover', 'maximum_participants', 'super
 # Settings a line may set for itself (a rule for its lines only): a staffing level's line may apply only when named
 # people are on duty; an allocation order's line may prefer sessions those supervisors lead; a supervision limit's line
 # says which trainee ranks, and how.
-LINE_SETTINGS = {'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
+LINE_SETTINGS = {'allocation_overtime': ['required_policy_ids'], 'minimum_cover': ['when_person_ids'], 'allocation_preference': ['supervisor_ids', 'supervisor_conditions'],
                  'supervision_limit': ['mode', 'trainee_category_ids', 'overflow_maximum', 'overflow_category_ids'],
                  'spread_evenly': ['holder', 'within', 'mode'],
+                 'supervision_continuity': ['period_days', 'same_supervisor', 'chain_rotations', 'supervisor_conditions'],
                  'block_quota': ['maximum_amount', 'target_amount']}
 # Kinds whose every line may set its own settings (a quota line's own at-most and target), not only a rule for its lines.
 ANY_LINE_SETTINGS = frozenset({'block_quota'})
@@ -4392,6 +4494,7 @@ def safety_rule(definition, *, catalogue_slot=None):
 
 class LineSettings(Schema):
     """A line's own settings (LINE_SETTINGS says which a rule's lines may set); empty: the rule's."""
+    required_policy_ids: list[ID] | None = Field(default=None, max_length=100, exclude_if=lambda value: value is None)
     when_person_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_ids: list[ID] | None = Field(default=None, max_length=100)
     supervisor_conditions: Conditions | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -4562,6 +4665,8 @@ class PolicyDefinition(Schema):
             allowed = set(LINE_SETTINGS.get(self.rule.kind, ())) if self.listed_only or self.rule.kind in ANY_LINE_SETTINGS else set()
             if not set(own) <= allowed:
                 raise ValueError(f"Line {n}: a line of this rule cannot set its own {', '.join(sorted(set(own) - allowed)).replace('_', ' ')}")
+            if 'required_policy_ids' in own and not set(own['required_policy_ids']) <= set(self.rule.required_policy_ids):
+                raise ValueError(f'Line {n}: select the required overtime limits on the rule first')
             if row.amount is not None and self.rule.kind == 'supervision_limit' and {**base, **own}['mode'] == 'allowed_ranks':
                 raise ValueError(f'Line {n}: a list of allowed ranks has no number; leave it empty')
             try:
@@ -4573,6 +4678,12 @@ class PolicyDefinition(Schema):
                     row.amount = getattr(validated, field)
                 if row.settings and row.settings.target_amount is not None:
                     row.settings.target_amount = validated.target_amount
+        if self.rule.kind == 'allocation_overtime' and self.listed_only:
+            referenced = {i for row in self.per_person for i in (
+                row.settings.required_policy_ids if row.settings and row.settings.required_policy_ids is not None
+                else self.rule.required_policy_ids)}
+            if referenced != set(self.rule.required_policy_ids):
+                raise ValueError('Each selected overtime limit must be required by at least one line')
         return self
 
     @model_validator(mode="after")
@@ -4922,6 +5033,10 @@ class SessionSummary(Schema):
     end: datetime | None = None
     locked: bool = False
     person_ids: list[str] = Field(default_factory=list)
+    supervisor_count: int = Field(default=0, ge=0)
+    trainee_count: int = Field(default=0, ge=0)
+    pairing_credit: int = Field(default=0, ge=0)
+    supervisors: list[SessionSupervisionItem] = Field(default_factory=list)
 
 
 FindingCauseCode = Literal['no_candidate_sessions', 'no_eligible_people', 'capacity_short',
@@ -5022,6 +5137,10 @@ class FindingFixHint(Schema):
     matching_series: list[FindingSeriesMatch] = Field(default_factory=list)
 
 
+FailureClass = Literal['data', 'configuration', 'code']
+RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code']
+
+
 class FindingSummary(Schema):
     key: str
     code: str
@@ -5029,9 +5148,12 @@ class FindingSummary(Schema):
     shift_id: str | None
     person_id: str | None
     rule_id: str | None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     accepted: bool
     cause: FindingCause | None = None
     fix_hints: list[FindingFixHint] = Field(default_factory=list)
+    supervisor_shortfalls: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class FindingCauseGroup(Schema):
@@ -5107,10 +5229,13 @@ class FindingObservationSummary(Schema):
     shift_id: str | None = None
     person_id: str | None = None
     rule_id: str | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     start: datetime | None = None
     end: datetime | None = None
     line: int | str | None = None
     slot: str | None = None
+    supervisor_shortfalls: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RotaRepairTask(Schema):
@@ -5183,6 +5308,7 @@ class FixListCause(Schema):
     meta: str
     where: FixListWhere | None = None
     missing: list[FixListMissing] = Field(default_factory=list)
+    supervisor_shortfalls: list[SupervisorShortfallItem] = Field(default_factory=list)
     detail_line: str = ''
     session_findings: dict[str, str] = Field(default_factory=dict)
     action: FixListAction
@@ -5199,6 +5325,8 @@ class FixListCause(Schema):
     acknowledgement: dict[str, Any] | None = None
     attribution: dict[str, Any] | None = None
     workflow_effect: dict[str, Any] | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
 
 
 class FixListLeanActionScope(Schema):
@@ -5246,6 +5374,7 @@ class FixListLeanCause(Schema):
     acknowledgeable: bool
     new: bool
     detail_line: str = ''
+    supervisor_shortfalls: list[SupervisorShortfallItem] = Field(default_factory=list)
     where: FixListWhere | None = None
     session_findings: dict[str, str] = Field(default_factory=dict)
     finding_keys: list[str]
@@ -5256,6 +5385,8 @@ class FixListLeanCause(Schema):
     slot: str | None = None
     source_kind: Literal['policy', 'fact'] | None = None
     policy_revision: int | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     comparison: str | None = None
     catalogue_id: str | None = None
     adjustable: bool | None = None
@@ -5983,6 +6114,8 @@ class WhyFinding(Schema):
     kind: str
     severity: Literal['error', 'warning']
     rule_id: str | None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     message: str
     detail: dict | None = None
     start: datetime | None = None
@@ -6081,11 +6214,30 @@ class ShiftEdit(ShiftInput):
     override_reason: Reason | None = None
 
 
+class ClosureSourceAbsence(Schema):
+    """Structured provenance for an absence record that triggered a session closure."""
+    person_id: ID
+    source_kind: Literal['availability', 'rotation', 'event']
+    source_id: ID | None = None
+    codes: list[str] = Field(default_factory=list, max_length=8)
+    starts_at: datetime
+    ends_at: datetime
+
+
 class ShiftAction(Schema):
     workspace_id: ID
     shift_ids: list[ID] = Field(min_length=1, max_length=500)
     action: Literal["cancel", "reopen", "lock", "unlock", "remove", "refresh_types", "release_unavailable", "unassign"]
     reason: Reason
+    closure_source_absences: dict[ID, list[ClosureSourceAbsence]] | None = None
+    closure_policy_id: ID | None = None
+
+
+class WorkspaceReconcileClosures(Schema):
+    workspace_id: ID
+    starts_on: date | None = None
+    ends_on: date | None = None
+    reason: Reason | None = None
 
 
 IssueKey = Annotated[str, StringConstraints(min_length=3, max_length=400)]
@@ -6590,6 +6742,8 @@ class RuleMapCatalogueLine(Schema):
 class RuleMapEntry(Schema):
     model_config = ConfigDict(extra='allow')
     binding_value: float | None
+    rule_version: int | None = None
+    remediation_type: RemediationType | None = None
     lines: list[RuleMapCatalogueLine | PersonAmount]
 
 
@@ -6647,6 +6801,9 @@ class ExplainedRule(Schema):
     summary_short: str | None = None
     line_ids: list[ID] = Field(default_factory=list, max_length=2000)
     person_bindings: dict[ID, ExplainedPersonBinding] = Field(default_factory=dict)
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
+    finding_counts: dict[str, int] = Field(default_factory=dict)
 
 
 class ExplainedConflictReach(Schema):
@@ -7361,6 +7518,9 @@ class ScheduleSession(InstantInterval):
     attributes: dict[str, Any]
     cancelled: bool
     cancellation_reason: Reason | None
+    closure_source_absences: list[ClosureSourceAbsence] | None = None
+    closure_policy_id: ID | None = None
+    auto_closed: bool = False
     locked: bool
     closed: bool = False
     series_state_frozen: bool = False
@@ -8558,6 +8718,12 @@ class LeadContextFailure(InstantInterval):
     code: Literal['LEAD_NOT_QUALIFIED', 'LEAD_NOT_ENABLED', 'NOT_ELIGIBLE', 'EXTERNAL_ROTATION', 'UNAVAILABLE', 'RESTRICTION']
     message: str
     sources: list[LeadSource]
+    matched_tier: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    matched_tier_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    winning_tier: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    winning_tier_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    higher_tier_blocker_ids: list[ID] = Field(default_factory=list, exclude_if=lambda value: not value)
+    higher_tier_blocker_names: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class LeadContextPerson(Schema):
@@ -8859,7 +9025,9 @@ GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota
     'weekly_staffing': 'Places needed for weekly allocation',
     'transition_protection': 'Protected duties',
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
-    'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score'}
+    'duty_alternation': 'Duty and clinic alternation',
+    'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score',
+    'supervision_spread_tiebreak': 'Supervision spread tie-breaker'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
 
@@ -8940,6 +9108,9 @@ class AutoschedulePrecheckReference(Schema):
 
 class AutoschedulePrecheckIssue(Schema):
     classification: Literal['blocking', 'protected', 'outside_scope', 'unresolved']
+    failure_class: FailureClass = 'configuration'
+    remediation_type: RemediationType | None = None
+    rule_version: int | None = Field(default=None, ge=1)
     code: str = Field(min_length=1, max_length=160)
     count: int = Field(ge=1, strict=True)
     samples: list[AutoschedulePrecheckReference] = Field(default_factory=list,
@@ -8998,7 +9169,7 @@ class GenerationScope(Schema):
 
 
 PlanningExclusionCode = Literal['PERSON_INACTIVE', 'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED',
-    'ELIGIBILITY_MISSING', 'ELIGIBILITY_ENDED', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION',
+    'ELIGIBILITY_MISSING', 'ELIGIBILITY_ENDED', 'PROGRAMME_MISSING', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION',
     'USUAL_ASSIGNEES_FIXED', 'OVERTIME_NOT_ALLOWED', 'OUTSIDE_GENERATION_POPULATION',
     'CAPABILITY_NOT_GRANTED', 'DUTY_NOT_EDITABLE', 'SUPERVISION_UNAVAILABLE']
 GENERATION_SESSION_LIMIT = 1500
@@ -9042,7 +9213,7 @@ class RequirementEvidenceInput(PlanningContextInput):
 
 
 class PlanningRecordReference(Schema):
-    collection: Literal['memberships', 'eligibilities', 'grants', 'rotations', 'availability']
+    collection: Literal['memberships', 'eligibilities', 'grants', 'rotations', 'availability', 'programme_memberships']
     id: str
     starts_on: date | None = None
     ends_on: date | None = None
@@ -9051,16 +9222,20 @@ class PlanningRecordReference(Schema):
     service_id: str | None = None
     category_id: str | None = None
     capability_id: str | None = None
+    programme_id: str | None = None
 
 
 class PlanningExclusion(Schema):
     code: PlanningExclusionCode
+    failure_class: FailureClass = 'data'
     service_id: str | None = None
     rule_id: str | None = None
     capability_id: str | None = None
+    programme_ids: list[str] = Field(default_factory=list)
     allowed_category_ids: list[str] = Field(default_factory=list)
     related_records: list[PlanningRecordReference] = Field(default_factory=list)
     owner_roles: list[RoleName] = Field(default_factory=list)
+    remediation_path: str | None = None
     fix_hints: list[FindingFixHint] = Field(default_factory=list)
 
 
@@ -9077,10 +9252,26 @@ class ReadinessGroup(SolverExclusionCount):
     start: datetime
     end: datetime
     sample_person_ids: list[str]
+    failure_class: FailureClass = 'data'
+    owner_roles: list[RoleName] = Field(default_factory=list)
+    remediation_path: str | None = None
+
+
+class ReadinessRecordIssue(Schema):
+    code: PlanningExclusionCode
+    failure_class: FailureClass = 'data'
+    remediation_type: RemediationType = 'data'
+    service_id: str | None = None
+    assignment_type_id: str | None = None
+    people: int = Field(ge=1)
+    sample_person_ids: list[str] = Field(default_factory=list)
+    owner_roles: list[RoleName] = Field(default_factory=list)
+    remediation_path: str | None = None
 
 
 class ReadinessShortfall(Schema):
     code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL']
+    failure_class: FailureClass = 'configuration'
     rule_ids: list[ID]
     person_ids: list[ID]
     assignment_type_ids: list[ID]
@@ -9104,9 +9295,13 @@ class PeriodReadiness(Schema):
     checked: bool
     complete: Literal[False] = False
     basis: Literal['known_records_not_solver_proof'] = 'known_records_not_solver_proof'
-    records_coverage: Literal['assigned_people_only', 'paged_duty_candidates'] = 'assigned_people_only'
+    records_coverage: Literal['assigned_people_only', 'paged_duty_candidates', 'department_candidate_pool'] = 'assigned_people_only'
+    candidate_pool_scanned: bool = False
     groups: list[ReadinessGroup]
+    candidate_pool_issues: list[ReadinessRecordIssue] = Field(default_factory=list)
     shortfalls: list[ReadinessShortfall] = Field(default_factory=list)
+    failure_class: FailureClass | None = None
+    failure_classes: dict[FailureClass, int] = Field(default_factory=dict)
     check_action: Literal['workspace.validate'] = 'workspace.validate'
 
 
@@ -9401,6 +9596,7 @@ PwaDetail = Annotated[Literal['generic', 'event', 'event_date'], BeforeValidator
 CalendarFeedSettingsInput.model_rebuild()
 PWA_ICON_PROFILE = {'version': 1, 'variants': [('any', 192), ('any', 512), ('maskable', 192), ('maskable', 512), ('apple', 180)]}
 PWA_NOTIFICATION_EVENTS = [
+    {'id': DUTY_REMINDER_EVENT_ID, 'label': 'Duty reminder', 'audience': audience_definition(DUTY_REMINDER_EVENT_ID).description, 'roles': ['staff'], 'required': False},
     {'id': 'duty_changed', 'label': 'A duty of mine changed', 'audience': audience_definition('duty_changed').description, 'roles': ['staff'], 'required': True},
     {'id': 'absence_reported', 'label': ABSENCE_REPORT_LABEL + " reported", 'audience': audience_definition('absence_reported').description, 'roles': ['coordinator'], 'required': True},
     {'id': 'publication', 'label': 'Rota published', 'audience': audience_definition('publication').description, 'roles': list(ROLE_NAMES), 'required': False},
@@ -9518,7 +9714,23 @@ class PwaDeliverySettings(Schema):
     concurrency: int = Field(default=4, ge=1, le=16)
 
 
+DUTY_REMINDER_LIMITS = {'minimum': 1, 'maximum': 7 * 24 * 60}
+ReminderMinutes = Annotated[int, Field(strict=True, ge=DUTY_REMINDER_LIMITS['minimum'], le=DUTY_REMINDER_LIMITS['maximum'])]
+
+
+class DutyReminderRange(Schema):
+    minimum: ReminderMinutes
+    maximum: ReminderMinutes
+
+    @model_validator(mode='after')
+    def ordered(self):
+        if self.minimum > self.maximum:
+            raise ValueError('Minimum reminder time must not exceed the maximum')
+        return self
+
+
 class NotificationPolicy(Schema):
+    duty_reminder_range: DutyReminderRange = Field(default_factory=lambda: DutyReminderRange(minimum=1, maximum=24 * 60))
     push_enabled: bool = False
     lock_screen_detail: PwaDetail = 'generic'
     event_defaults: dict[str, PwaEventChannels] = Field(default_factory=dict, max_length=len(PWA_EVENT_IDS), validate_default=True)
@@ -9549,6 +9761,7 @@ class NotificationPolicyInput(NotificationPolicy):
 
 
 class NotificationPreferences(Schema):
+    duty_reminder_minutes: ReminderMinutes | None = None
     event_overrides: dict[str, PwaEventChannels] = Field(default_factory=dict, max_length=len(PWA_EVENT_IDS))
     detail: PwaDetail | None = None
 
@@ -9957,6 +10170,8 @@ class TimelineConflict(Schema):
     start: datetime | None = None
     end: datetime | None = None
     rule_id: ID | None = None
+    rule_version: int | None = Field(default=None, ge=1)
+    remediation_type: RemediationType | None = None
     detail: dict[str, Any] = Field(default_factory=dict)
     outside_rota: bool = False
     window: dict[Literal['start', 'end'], datetime] | None = None
@@ -10473,7 +10688,7 @@ PLANNER_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "role": "Ran
                          "time_of_day": "Time of day"}
 PLANNER_COLOUR_TAG_LIMIT = VIEW_CHOICE_LIMIT
 # People layout totals after the days: these measures, a time of day by its code (time:M) or a duty type (type:<id>).
-PLANNER_TOTAL_MEASURES = {"hours": "Hours", "duties": "Duties", "weekend_days": "Weekend days"}
+PLANNER_TOTAL_MEASURES = {"hours": "Hours", "duties": "Duties", "session_units": "Session units", "weekend_days": "Weekend days"}
 PLANNER_TOTALS_LIMIT = VIEW_CHOICE_LIMIT
 PLANNER_PERSON_DISPLAYS = {"person": "Matched person", "team": "Recorded supervision team", "duty": "Everyone on matching duties"}
 PLANNER_PERSON_DISPLAY_DEFAULT = "duty"
@@ -11226,7 +11441,7 @@ def _bulk_collection(label, cls=None, *, catalogue=None, actions=None, parent_of
         columns.update({name: {'label': _bulk_label(name, cls.model_fields[name]),
                               'read_only': name not in fields}
                         for name, prop in schema['properties'].items()
-                        if name not in {'private_reason', 'reason', 'source_bindings', 'source_default'}
+                        if name not in {'private_reason', 'reason', 'source_bindings', 'source_default', 'overtime_pins'}
                         and not prop.get('writeOnly') and not cls.model_fields[name].exclude})
     return {'label': label, 'schema': cls.__name__ if cls else None, 'catalogue': catalogue,
             'item_kinds': tuple(dict.fromkeys(a['kind'] for a in declared.values())), 'fields': fields,
@@ -12014,6 +12229,8 @@ RULE_KINDS = (
      'Prefer 1 senior and 2 trainees, then 2 seniors and 1 trainee'),
     ('supervision_limit', 'Supervision', 'Limit which trainees a supervisor takes, or how many.', 'Up to 2 residents per consultant'),
     ('spread_evenly', 'Spread evenly', 'Distribute selected members evenly across supported session holders.', 'Level residents across the consultants in a session'),
+    ('supervision_continuity', 'Supervision continuity', 'Require or target recurring pairings with the same eligible supervisor across a continuing rotation.', 'At least 1 pairing every 28 days with the same supervisor'),
+    ('absence_closure', 'Absence closure policy', 'Control closure, auto-closure, and workload-target counting when all usual assignees are unavailable.', 'Auto-close clinic sessions when usual staff are away'),
     ('block_quota', 'Quota or commitment', 'A minimum, maximum and target amount over a period, each week or month.', 'Between 6 and 8 session units a week, aim for 7'),
     ('balance_goal', 'Balance goal', 'Count something for a group over a period and aim for a fair share, a target or a minimum per pair.', 'Fair weekends; each resident sees each consultant twice a block'),
     ('allocation_preference', 'Allocation preference', 'Guide auto-schedule towards preferred people or sessions.', 'Prefer residents for continuity clinic'),
@@ -12042,6 +12259,8 @@ RULE_HELP = {
     STAFFING_COMBINATION_KIND: 'On a staffing line, list how many people from each group should work together. The first matching combination is used for advisory scoring.',
     'supervision_limit': 'Limits which trainee ranks each supervisor in scope takes, or how many trainees at once.',
     'spread_evenly': 'Distributes selected members evenly across the supported holders in each session.',
+    'supervision_continuity': 'Requires or targets recurring named supervision pairings with the same eligible supervisor in every configured window across a continuing rotation.',
+    'absence_closure': 'Controls whether matching recurring sessions may close, auto-close in draft reconciliation or pre-generation, and count toward workload targets when all usual assignees are unavailable.',
     'block_quota': 'Counts duties, hours, session units or credits over a block, or each week or month, against a minimum, maximum or target. People with their own amount get a line in the per-person table.',
     'allocation_preference': 'Steers auto-schedule towards preferred people or a fairer spread. It is advice: safety checks always win.',
     'allocation_overtime': 'Lets auto-schedule suggest overtime once regular staff cannot cover. Every limit still applies.',
@@ -12059,11 +12278,12 @@ RULE_NUMBER_FIELD = {
         'max_consecutive_duty_days': 'Days in a row', 'rest_after_duty_run': 'Rest hours',
         'allocation_preference': 'Priority', 'min_rest': 'Rest hours', 'minimum_cover': 'Minimum people',
         'maximum_participants': 'Maximum people', 'supervision_limit': 'Trainees', 'spread_evenly': 'Maximum gap',
+        'supervision_continuity': 'Minimum pairings',
     }.items()
 } | {'travel_buffer': ('minutes', 'Minutes'), 'team_lead_requirement': ('minimum', 'Minimum leaders')}
 RULE_TOPICS = (
     {'name': 'Staffing & cover', 'kinds': ('team_lead_requirement', 'handover_overlap', 'minimum_cover', 'maximum_participants',
-                                           'supervision_limit', 'spread_evenly', STAFFING_COMBINATION_KIND),
+                                           'supervision_limit', 'spread_evenly', 'supervision_continuity', 'absence_closure', STAFFING_COMBINATION_KIND),
      'icon': 'people', 'hint': 'How many people each session needs, and how selected members are distributed.', 'hue': 'teal'},
     {'name': 'Limits & rest', 'kinds': ('min_rest', 'rest_after_duty_run', 'max_hours', 'max_duties', 'max_consecutive_days',
                                     'max_consecutive_duty_days', 'max_consecutive_weekends', 'forbidden_transition', 'travel_buffer'),
@@ -12095,6 +12315,7 @@ FINDING_MESSAGES = {
     'NOT_ELIGIBLE': 'This person is not eligible for this clinic on this date — check their rank, membership and clinic eligibility under People',
     'MEMBERSHIP_MISSING': 'This person has no current rank in the department — add one under People',
     'ELIGIBILITY_MISSING': 'This person is not eligible for this clinic — add clinic eligibility under People',
+    'PROGRAMME_MISSING': 'This person has no active required programme membership on this date — update programme membership under People',
     'PERSON_INACTIVE': 'This person is marked inactive',
     'RANK_NOT_ALLOWED': "This person's rank is not allowed for this duty",
     'TYPE_INACTIVE': 'This duty type is not active on this date — check its dates in Configuration › Duty types',
@@ -12117,6 +12338,7 @@ FINDING_MESSAGES = {
     'SURPLUS_COVER': 'More people are scheduled than the configured cover places need',
     'SUPERVISION_GAP': 'Not enough supervisors for the trainees on this session',
     'SUPERVISION_LEVEL': 'Selected members are not spread evenly across the session supervisors',
+    'SUPERVISION_CONTINUITY': 'Trainee did not meet recurring supervision continuity across the continuing rotation',
     'LEAD_NOT_QUALIFIED': 'This person cannot lead this duty — they do not meet who may lead it, or the duty type has no team lead (Configuration › Duty types › Team lead)',
     'SUPERVISION_UNCONFIGURED': 'Trainees are scheduled but no supervision rule is set up',
     'SHARED_DUTY_UNAPPROVED': 'This duty type cannot be shared between clinics',
@@ -12243,6 +12465,9 @@ class CalendarSession(ReadProjection):
     location_name: str
     services: list[CalendarService]
     assigned_people: int
+    supervisor_count: int = Field(default=0, ge=0)
+    trainee_count: int = Field(default=0, ge=0)
+    pairing_credit: int = Field(default=0, ge=0)
     cancelled: bool
     cancellation_reason: str | None
     closed: bool | None
@@ -12410,6 +12635,9 @@ class PublishedScheduleShift(ReadRecord):
     end: str
     cancelled: bool
     cancellation_reason: str | None
+    closure_source_absences: list[ClosureSourceAbsence] | None = None
+    closure_policy_id: str | None = None
+    auto_closed: bool = False
     locked: bool
     attributes: dict[str, Any]
     series_id: str | None
@@ -12428,6 +12656,9 @@ class PublishedScheduleShift(ReadRecord):
     double_booking_conflicts: list[ScheduleReadOverlap] = Field(default_factory=list)
     absence_reports: list[PublishedAbsenceReport]
     own_approved_leave_ids: list[ID] = Field(default_factory=list)
+    supervisor_count: int = Field(default=0, ge=0)
+    trainee_count: int = Field(default=0, ge=0)
+    pairing_credit: int = Field(default=0, ge=0)
     staffing: PublishedScheduleStaffing | None = None
 
 
@@ -12493,6 +12724,7 @@ class ScheduleExportInput(Schema):
     range: ScheduleExportRange | None = None
     shift_ids: list[ID] = Field(default_factory=list, max_length=SCHEDULE_EXPORT_MAX_SHIFTS)
     person_id: ID | None = None
+    include_findings: bool = False
 
     @model_validator(mode="after")
     def download_scope(self):
@@ -12530,17 +12762,18 @@ class DepartmentContentItem(DepartmentReadRecord):
     starts_on: str
     ends_on: str | None
     active: bool
-    audience: dict[str, Any]
     importance: Literal['normal', 'important', 'must_acknowledge']
-    sent_outbox_id: str | None
-    receipts_checked_on: str | None
-    last_reminded_at: str | None
-    reminder_empty_checked_on: str | None
-    also_email: bool | None
-    email_sender: str | None
-    email_sender_identity_id: str | None
     receipt: DepartmentContentReceipt | None
     acknowledgement_required: bool
+    # Absent unless the reader may manage department content (announcements.MANAGER_FIELDS and the receipt counts).
+    audience: dict[str, Any] | None = None
+    sent_outbox_id: str | None = None
+    receipts_checked_on: str | None = None
+    last_reminded_at: str | None = None
+    reminder_empty_checked_on: str | None = None
+    also_email: bool | None = None
+    email_sender: str | None = None
+    email_sender_identity_id: str | None = None
     receipts: DepartmentContentCounts | None = None
 
 

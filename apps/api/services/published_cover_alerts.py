@@ -14,7 +14,6 @@ from . import schedule
 
 
 MINIMUM_FINDINGS = frozenset({'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP'})
-UNCONFIRMED = 'COVER_ALERT_DELIVERY_UNCONFIRMED'
 
 
 @dataclass(frozen=True)
@@ -37,7 +36,7 @@ def duty_lineage(shift):
     return func.coalesce(shift.lineage_id, shift.id)
 
 
-def current_duties(db, department_id, references, *, publication_visible=True):
+def current_duties(db, department_id, references, *, publication_visible=True, include_started=False):
     """Resolve issued duty references by lineage within the department's in-force rota."""
     if not references:
         return {}
@@ -52,7 +51,7 @@ def current_duties(db, department_id, references, *, publication_visible=True):
         .where(issued.id.in_({shift_id for _, shift_id in references}),
         source.department_id == department_id, P.department_id == department_id, W.department_id == department_id,
         P.current.is_(True), W.status == 'published', W.archived_at.is_(None), S.cancelled.is_(False),
-        S.start > m.now(), publication_visible))
+        (S.end if include_started else S.start) > m.now(), publication_visible))
     duties, ambiguous = {}, set()
     for source_id, issued_id, pub, workspace, shift, zone in rows:
         ref = (source_id, issued_id)

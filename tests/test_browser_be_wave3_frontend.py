@@ -86,8 +86,11 @@ def test_break_rule_needs_a_reason_and_an_armed_confirm(browser, live_server, h,
         expect(page.get_by_role('status').filter(has_text='added to the draft')).to_be_visible(timeout=20000)
         detail = h.detail(w)
         assert [(p['person_id'], p['override_reason']) for p in detail['shifts'][0]['participants']] == [(person, REASON)]
-        # The conflict still blocks review after saving.
-        assert any(f['code'] == 'UNAVAILABLE' and f['severity'] == 'error' for f in detail['workspace']['validation']['findings'])
+        # The audited override stays visible as a warning and fills the open place.
+        assert any(f['code'] == 'UNAVAILABLE' and f['severity'] == 'warning'
+                   and (f.get('detail') or {}).get('override_applied') is True
+                   for f in detail['workspace']['validation']['findings'])
+        assert all(row['places_open'] == 0 for row in detail['workspace']['validation']['coverage'])
     finally:
         context.close()
 

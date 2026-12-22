@@ -412,6 +412,38 @@ def test_summary_rechecks_stale_legacy_and_incomplete_checks_read_only(h, monkey
         assert db.get(m.Workspace, w['id']).validation == check
 
 
+
+@pytest.mark.parametrize('version', ['score-v13', 'score-v14', 'current'])
+def test_summary_rescores_a_check_saved_by_an_earlier_score_engine_at_identical_settings(h, monkeypatch, version):
+    """score-v13 is main's engine and score-v14 a retired one; only the engine differs from the saved check."""
+    from apps.api.services import rota_summary as service
+    from packages.domain import score
+    assert score.VERSION == 'score-v15'  # A later bump must extend the earlier versions above.
+    w = h.shift(h.workspace(), people=[])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, w['id'])
+        check = copy.deepcopy(row.validation)
+        assert check['score']['version'] == score.VERSION
+        settings = copy.deepcopy(check['score']['settings'])
+        if version != 'current':
+            check['score']['version'] = version
+        row.validation = check
+    calls, original = [], service.evaluate
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(service, 'evaluate', counted)
+    summary = h.get('coordinator', f"/api/workspaces/{w['id']}/summary")
+    if version == 'current':
+        # Positive control: the same saved check is reused, so a guard refusing everything cannot pass.
+        assert calls == [] and summary['score'] == check['score']
+    else:
+        assert calls == [1] and summary['score']['version'] == score.VERSION
+    assert summary['score']['settings'] == settings
+    assert summary['issues']['blocking'] == 1
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, w['id']).validation == check
+
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_summary_observation_contract_keeps_existing_role_and_privacy_scope(h, role):
     from .governance_support import identity
@@ -421,7 +453,7 @@ def test_summary_observation_contract_keeps_existing_role_and_privacy_scope(h, r
     summary = h.get('summary-reader', f"/api/workspaces/{w['id']}/summary", status=200 if allowed else 403)
     if allowed:
         assert summary['observations'] and summary['repair_tasks']
-        assert all(set(o) == {'id','finding_key','code','severity','shift_id','person_id','rule_id','start','end','line','slot'} for o in summary['observations'])
+        assert all(set(o) == {'id','finding_key','code','severity','shift_id','person_id','rule_id','rule_version','remediation_type','start','end','line','slot'} for o in summary['observations'])
         assert 'private_reason' not in str(summary)
 
 

@@ -3,6 +3,7 @@ import {labelOf,toLocal,WEEKEND_DAYS} from './dom.js';
 import type {Row,Catalogues,PlannerSession} from './types.js';
 import {PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers,type WhyLeave} from './generated.js';
 import {lastIncludedDate} from './date_picker.js';
+import {ABSENCE_CODES,assignedOn} from './terms.js';
 
 /** The Schedule's Layers before anyone changes them (the contract's PLANNER_LAYER_DEFAULTS): a draft shown (which one
  *  the Schedule chooses), leave and wishes shown, rotations shown, everyone's duties, one draft to edit. */
@@ -89,19 +90,21 @@ export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filte
 /** A session nobody works: closed by a coordinator (cancelled), or closed because every usual assignee of its recurring
  *  session is away for all of it (`closed`, derived by the server: packages/domain/recurrence.py series_state). */
 export const isClosed=(s:Row)=>!!(s.cancelled||s.closed);
-export const ABSENCE_CODES=['UNAVAILABLE','EXTERNAL_ROTATION'];
-/** Live blocking conflicts belong to the duty. A supplemental leave read can confirm more about the viewer. */
+export {ABSENCE_CODES,assignedOn};
+/** Live blocking conflicts belong to the duty. A supplemental leave read can confirm more about the viewer.
+ *  When participants are present, ignore unassigned usual-team absence entries (those are shown separately via usualAbsenceWords). */
 export const unavailableOnDuty=(s:Row)=>{
-  const people=new Set<string>();
-  for(const c of (s.double_booking_conflicts||[]) as Row[])if(ABSENCE_CODES.includes(String(c.code)))people.add(String(c.person_id));
+  const assigned=assignedOn(s),people=new Set<string>();
+  for(const c of (s.double_booking_conflicts||[]) as Row[])if(ABSENCE_CODES.includes(String(c.code))&&(!assigned||assigned.has(String(c.person_id))))people.add(String(c.person_id));
   return people;};
 /** Published attendance follows current duty conflicts and reports. A draft also uses its checked findings. */
 export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
+  const assigned=assignedOn(s),onDuty=(pid:unknown)=>!assigned||assigned.has(String(pid));
   const out=unavailableOnDuty(s);
   if(status!=='published'&&!s.context){
-    for(const f of findings as Row[])if(f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code)))out.add(String(f.person_id));
+    for(const f of findings as Row[])if(f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code))&&onDuty(f.person_id))out.add(String(f.person_id));
   }
-  for(const r of (s.absence_reports||[]) as Row[])out.add(String(r.person_id));
+  for(const r of (s.absence_reports||[]) as Row[])if(onDuty(r.person_id))out.add(String(r.person_id));
   return out;};
 export type AwayPerson={person_id:string;code?:string;codes?:string[];fully_unavailable?:boolean;leave?:Pick<WhyLeave,'type'>|null};
 /** Why a usual person is away, as this reader may see it: "On rotation", the leave type the server disclosed
@@ -140,7 +143,17 @@ export const findingAppliesTo=(f:Row,shiftId:string)=>f.shift_id===shiftId
 /** One session's coverage projection. Interval deficits use peaks, never sums. `current` is false while the stored check is
  * stale. Explicit findings remain visible in that case, while an otherwise unproven session is Unknown. */
 export function coverageProjection(rows:readonly Row[],findings:readonly Row[],current=true):CoverageProjection{
-  const relevant=findings.filter(f=>COVERAGE_CODES.has(String(f.code)));
+  const expanded:Row[]=[];
+  const collect=(items:readonly Row[])=>{
+    for(const f of items){
+      if(!f||typeof f!=='object')continue;
+      expanded.push(f);
+      const derived=f.detail?.derived_findings;
+      if(Array.isArray(derived))collect(derived as Row[]);
+    }
+  };
+  collect(findings);
+  const relevant=expanded.filter(f=>COVERAGE_CODES.has(String(f.code)));
   let headcount=0,qualification=0,advisory=false,known=false;
   for(const r of rows){
     const status=String(r.status||''),required=Math.max(0,Number(r.required)||0),available=Math.max(0,Number(r.available_eligible)||0);

@@ -114,6 +114,9 @@ globalThis.document = {{
   createTextNode: text => new FakeText(text),
   getElementById: () => null,
   querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {{}},
+  removeEventListener() {{}},
 }};
 globalThis.location = {{ hash: '#home' }};
 globalThis.window = {{ addEventListener() {{}}, dispatchEvent() {{}}, setTimeout, clearTimeout }};
@@ -144,6 +147,25 @@ const forbidden = new api.ApiError('FORBIDDEN', 'Forbidden', 403);
 const denied = dom.unavailableNote('saved views', forbidden, {{ retry: () => {{ retried++; }}, stale: true }});
 assert.equal(denied.textContent, dom.ROLE_REFUSED);
 assert.equal(denied.children.some(c => c instanceof FakeNode && c.tagName === 'BUTTON'), false);
+
+const requests = await import({json.dumps((client_modules / 'requests.js').as_uri())});
+assert.equal(requests.replacesFactNode({{ status: 'none' }}, () => {{}}), null);
+assert.equal(requests.replacesFactNode({{ status: 'loaded', text: 'At most 5 duties' }}, () => {{}}), 'At most 5 duties');
+
+let retryCalls = 0;
+const failedReplaces = requests.replacesFactNode({{ status: 'unavailable', error: err }}, () => {{ retryCalls++; }});
+assert.match(failedReplaces.textContent, /Couldn’t load the previous value\\./);
+const replacesRetry = failedReplaces.children.find(c => c instanceof FakeNode && c.tagName === 'BUTTON');
+assert.ok(replacesRetry);
+assert.equal(replacesRetry.getAttribute('aria-label'), 'Retry loading the previous value');
+for (const fn of replacesRetry.listeners.get('click') || []) fn({{ preventDefault() {{}}, stopPropagation() {{}} }});
+assert.equal(retryCalls, 1);
+
+const secretForbidden = new api.ApiError('FORBIDDEN', 'Private predecessor details', 403);
+const deniedReplaces = requests.replacesFactNode({{ status: 'unavailable', error: secretForbidden }}, () => {{ retryCalls++; }});
+assert.equal(deniedReplaces.textContent, dom.ROLE_REFUSED);
+assert.doesNotMatch(deniedReplaces.textContent, /Private predecessor details/);
+assert.equal(deniedReplaces.children.some(c => c instanceof FakeNode && c.tagName === 'BUTTON'), false);
 """
     _run_node(script)
 

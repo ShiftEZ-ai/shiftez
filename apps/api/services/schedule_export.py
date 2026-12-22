@@ -114,13 +114,24 @@ def _check_version(matches):
     require(matches, "STALE_REVISION", "The rota changed. Reload the schedule and try again.", 409)
 
 
-def _draft_shifts(db, workspace, window, selected):
+def _draft_shifts(db, workspace, window, selected, *, include_coverage=False):
     ids = _bounded_selection(db, m.Shift.workspace_id == workspace.id, window, selected)
     if not ids:
         return []
     shifts = workspace_shifts(db, workspace.id, window=window, shift_ids=selected)
     # Draft recurrence checks annotate absence and conflicts. Only the saved cancellation closes a draft session.
-    return project_draft_type_labels(db, workspace, shifts)
+    shifts = project_draft_type_labels(db, workspace, shifts)
+    if include_coverage and any(
+            (row.get("series_snapshot") or {}).get("definition", {}).get(key)
+            for row in shifts for key in ("usual_assignees_fixed", "close_when_all_usual_unavailable")):
+        from apps.api.snapshots import overlap_projection_inputs
+        projected = overlap_projection_inputs(db, workspace, shifts, window=window)
+        by_id = {row["id"]: row for row in projected["shifts"]}
+        missing = [row["id"] for row in shifts if row["id"] not in by_id]
+        require(not missing, "EXPORT_PROJECTION_INCOMPLETE",
+                "Could not project session coverage for every selected session.", 500)
+        shifts = [by_id[row["id"]] for row in shifts]
+    return shifts
 
 
 def _published_shifts(db, publication, value, zone, selected, own):
@@ -151,8 +162,13 @@ def _published_shifts(db, publication, value, zone, selected, own):
 
 def _labels(db, actor, shifts, person_id):
     person, location, service = m.Person, m.Location, m.Service
-    people_ids = {p["person_id"] for row in shifts for p in row["participants"]
-                  if person_id is None or p["person_id"] == person_id}
+    people_ids = set()
+    for row in shifts:
+        for p in row["participants"]:
+            if person_id is None or p["person_id"] == person_id:
+                people_ids.add(p["person_id"])
+                if p.get("supervisor_person_id"):
+                    people_ids.add(p["supervisor_person_id"])
     location_ids = {row["location_id"] for row in shifts}
     service_ids = {sid for row in shifts for sid in row["service_ids"]}
     people = dict(db.execute(select(person.id, person.display_name).where(person.id.in_(people_ids),
@@ -180,6 +196,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
     private = False
     include_coverage = actor.permits(*s.PERMISSIONS["schedule.read_team"])
     validation = None
+    raw_validation = None
     if isinstance(source, s.ScheduleExportDraft):
         require_permission(actor, "planning.read")
         workspace = _workspace(db, actor, source.id)
@@ -187,9 +204,10 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         require(workspace.status in schedule.LIVE, "NOT_FOUND", "Draft not found", 404)
         private = access_record(db, workspace)["visibility"] == "private"
         first, last, window = _scope(workspace.starts_on, workspace.ends_on, value.range, zone)
-        shifts = _draft_shifts(db, workspace, window, selected)
+        shifts = _draft_shifts(db, workspace, window, selected, include_coverage=include_coverage)
         if include_coverage:
-            validation = _current_draft_validation(db, workspace, shifts, workspace.validation)
+            raw_validation = workspace.validation
+            validation = _current_draft_validation(db, workspace, shifts, raw_validation)
         version = {"revision": source.revision}
     else:
         require_role(actor, "staff", *s.PERMISSIONS["schedule.read_team"])
@@ -205,8 +223,10 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         require(publication.current or actor.permits(*s.PERMISSIONS["publications.read_team"]),
                 "NOT_FOUND", "Publication not found", 404)
         first, last, shifts = _published_shifts(db, publication, value, zone, selected, own)
+        if include_coverage or value.include_findings:
+            raw_validation = publication.validation
         if include_coverage:
-            validation = _published_validation(publication, shifts, publication.validation)
+            validation = _published_validation(publication, shifts, raw_validation)
         version = {"sequence": source.sequence, "current": source.current, "in_force_until": source.in_force_until.isoformat()}
 
     labels = _labels(db, actor, shifts, person_id)
@@ -214,10 +234,26 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         shifts, *labels, zone, person_id, validation=validation,
         include_coverage=include_coverage), MAX_ROWS + 1))
     require(len(rows) <= MAX_ROWS, "EXPORT_LIMIT", TOO_LARGE)
+    export_findings = None
+    if value.include_findings and value.grouping is not None:
+        from packages.domain.rota_summary import normalized_check
+        check = normalized_check(raw_validation) or {}
+        visible_shift_ids = {s["id"] for s in shifts}
+        if not include_coverage:
+            export_findings = schedule_view.staff_safe_findings(
+                db, actor, check.get("findings", []), own_shift_ids=visible_shift_ids, person_id=person_id)
+        else:
+            export_findings = [
+                f for f in check.get("findings", [])
+                if (not f.get("shift_id") or f.get("shift_id") in visible_shift_ids)
+                and (person_id is None or f.get("person_id") == person_id)
+            ]
     if value.grouping is None:
         body, media_type = files.schedule_xlsx(rows), files.XLSX_MEDIA
     else:
-        body, media_type = files.schedule_csv(rows, value.grouping), files.CSV_MEDIA
+        body = (files.schedule_csv(rows, value.grouping, findings=export_findings)
+                if export_findings is not None else files.schedule_csv(rows, value.grouping))
+        media_type = files.CSV_MEDIA
     response = Response(body, media_type=media_type, headers={
         "Content-Disposition": _attachment(neutral_rota_name(workspace.name), source.kind, first, last, value.format),
         "Cache-Control": "private, no-store",

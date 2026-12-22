@@ -15,6 +15,9 @@
     "kind.balance_goal.period_months": [
       "pooled",
       "day_window"
+    ],
+    "kind.balance_goal.exclude_fixed_schedule": [
+      "exclude_fixed_schedule"
     ]
   },
   "commands": [
@@ -206,7 +209,20 @@
     "solver_choice": {
       "pooled": "p1",
       "within_group": "p0"
-    }
+    },
+    "exclude_fixed_schedule": [
+      {
+        "start": "2027-02-28",
+        "end": "2027-03-31",
+        "rows": [
+          [
+            "p1",
+            0,
+            0
+          ]
+        ]
+      }
+    ]
   },
   "inputs": {
     "generation_options": {

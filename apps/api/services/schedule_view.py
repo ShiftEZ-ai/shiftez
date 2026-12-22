@@ -19,7 +19,7 @@ from packages.domain import conditions
 from packages.domain.date_sets import resolve_date_sets
 from packages.domain.time import aware, local_midnight
 from packages.domain.recurrence import inactive
-from packages.domain.supervision_teams import own_and_paired
+from packages.domain.supervision_teams import own_and_paired, session_supervision_summary
 from packages.domain.overlap import evaluate_overlaps, overlap_dates, per_session_overlaps
 from apps.api.services.common import rota_names
 
@@ -558,6 +558,56 @@ def publication_session_flags(db, actor, publication, shifts, zone):
     return [row for row in projected if row['id'] in ids]
 
 
+_STAFF_SAFE_DETAIL_KEYS = frozenset({'qualification_failures'})
+_STAFF_UNAVAILABLE_MESSAGE = 'Known unavailability overlaps the scheduled participation; no private reason is disclosed'
+
+
+def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_id=None):
+    """Project a privacy-redacted subset of canonical findings for one staff member's own duties.
+
+    Never includes colleague findings, department-wide staffing gaps, private leave notes,
+    or coordinator override reasons. Applies `leave_disclosure` redaction in `own_only=True` mode.
+    """
+    from packages.domain.validation import remediation_type_for
+    from .leave_disclosure import disclose_leave
+
+    target_person = person_id if person_id is not None else actor.person_id
+    if not target_person:
+        return []
+    allowed_shifts = set(own_shift_ids) if own_shift_ids is not None else None
+    projected = []
+    for finding in raw_findings or ():
+        if not isinstance(finding, dict):
+            continue
+        if finding.get('person_id') != target_person:
+            continue
+        sid = finding.get('shift_id')
+        if allowed_shifts is not None and sid not in allowed_shifts:
+            continue
+        code = finding.get('code')
+        raw_detail = finding.get('detail') if isinstance(finding.get('detail'), dict) else None
+        safe_detail = ({k: raw_detail[k] for k in _STAFF_SAFE_DETAIL_KEYS if k in raw_detail}
+                       if raw_detail else None) or None
+        message = (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
+                   else finding.get('message') or '')
+        projected.append({
+            'code': code,
+            'severity': finding.get('severity'),
+            'message': message,
+            'shift_id': sid,
+            'person_id': target_person,
+            'start': finding.get('start'),
+            'end': finding.get('end'),
+            'rule_id': finding.get('rule_id'),
+            'rule_version': finding.get('rule_version'),
+            'remediation_type': finding.get('remediation_type') or remediation_type_for(code, detail=raw_detail),
+            'detail': safe_detail,
+        })
+    if projected:
+        disclose_leave(db, actor, projected, own_only=True)
+    return projected
+
+
 def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_filter=None, *, session_id=None,
              include_colleagues=False):
     """In-force published duties and their directory labels, with stored coverage and findings for planners."""
@@ -635,10 +685,46 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
             coverage += [r for r in (check or {}).get("coverage", []) if r.get("shift_id") in ids]
             findings += [f for f in (check or {}).get("findings", []) if f.get("shift_id") in ids]
         from packages.domain.rota_summary import rota_summary
-        summary = rota_summary({'coverage': coverage, 'findings': findings})
+        summary = rota_summary({'coverage': coverage, 'findings': findings}, shifts)
         by_session = {row['shift_id']: row for row in summary['sessions']}
-        shifts = [{**row, 'staffing': {'on_duty': len({p['person_id'] for p in row['participants']}),
-                    'places_open': by_session.get(row['id'], {}).get('places_open', 0)}} for row in shifts]
+        enriched = []
+        for row in shifts:
+            sup = session_supervision_summary([] if inactive(row) else row['participants'])
+            sess = by_session.get(row['id'], {})
+            sup_count = sess.get('supervisor_count', sup['supervisor_count'])
+            trn_count = sess.get('trainee_count', sup['trainee_count'])
+            pair_credit = sess.get('pairing_credit', sup['pairing_credit'])
+            enriched.append({
+                **row,
+                'supervisor_count': sup_count,
+                'trainee_count': trn_count,
+                'pairing_credit': pair_credit,
+                'staffing': {
+                    'on_duty': len({p['person_id'] for p in row['participants']}),
+                    'places_open': sess.get('places_open', 0),
+                },
+            })
+        shifts = enriched
+    else:
+        enriched = []
+        for row in shifts:
+            visible = row['participants'][:staff_participant_counts.get(row['id'], len(row['participants']))]
+            sup = session_supervision_summary([] if inactive(row) else visible)
+            enriched.append({
+                **row,
+                'supervisor_count': sup['supervisor_count'],
+                'trainee_count': sup['trainee_count'],
+                'pairing_credit': sup['pairing_credit'],
+            })
+        shifts = enriched
+        if actor.person_id is not None:
+            own_shift_ids = {s["id"] for s in shifts if any(p["person_id"] == actor.person_id for p in s["participants"])}
+            pub_ids = {s["publication_id"] for s in shifts if s["id"] in own_shift_ids}
+            if pub_ids:
+                P = m.Publication
+                raw_findings = [f for check in db.scalars(select(P.validation).where(P.id.in_(pub_ids)))
+                                for f in (check or {}).get("findings", [])]
+                findings = staff_safe_findings(db, actor, raw_findings, own_shift_ids=own_shift_ids)
     colleague_ids = set()
     for shift in shifts:
         if (count := staff_participant_counts.get(shift['id'])) is not None:

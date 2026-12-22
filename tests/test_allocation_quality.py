@@ -2579,7 +2579,8 @@ def test_round_upgrade_rejects_old_checkpoint_and_legacy_restore(h, monkeypatch)
     solved = cp_sat.generate(launch, 10, deterministic=True, workers=1, checkpoint=capture)
     assert_round_preferences(solved, .5)
     state = incumbents[-1]
-    job = SimpleNamespace(input_snapshot=launch, input_fingerprint=launch['fingerprint'],
+    job = SimpleNamespace(input_snapshot=launch, input_fingerprint=launch['fingerprint'], result=None,
+                          search_control=None, read_metadata=None,
                           resume_state=solver_resume.compress_state(state), resume_checkpoint=state)
     stopped = {'status': 'needs_more_time', 'stop_reason': 'operator_stop'}
     recovered = worker.recover_saved_checkpoint(job, stopped)

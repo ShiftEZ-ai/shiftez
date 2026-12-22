@@ -54,7 +54,8 @@ from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
 from .logging_setup import configure_logging
-from .serialization import record, job_record, json_value, projection_json_value, without_round_evidence
+from .serialization import record, job_record, json_value, progress_mapping, projection_json_value, without_round_evidence
+from . import agent_transport
 from .services import agent_oauth
 from .services.job_slots import expired_validation, reported_job_status
 from .services.leave_disclosure import disclose_leave
@@ -69,6 +70,7 @@ from .services.access import SWAP_AUTOMATION_ISSUER
 from .services.schedule import in_force_snapshot
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
+from .services import notifications as notification_service
 from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
 from .services import reviews, swaps, planner_tools, availability, operations as service_operations
@@ -281,8 +283,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 "Too many reports or exports in a short time; wait a minute and try again")
 
     def actor_for(request, db, write=False):
-        actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
-                             settings=settings, expected_session_id=request.headers.get(session_header))
+        actor = agent_transport.read_actor(request, write)
+        if actor is None:
+            actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
+                                 settings=settings, expected_session_id=request.headers.get(session_header))
+        else:
+            from .services import workspace_access  # register shared graph visibility as in session authentication
+            from .db import bind_organisation
+            bind_organisation(db, actor.organisation_id)  # row security and fail-closed tenant reads, as in authenticate
+            db.info['workspace_actor'] = actor
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
@@ -327,6 +336,11 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database = db_work = RequestDatabase(
             after_response.add_task, has_session_cookie=not bearer_endpoint and bool(request.cookies.get(cookie_name)))
         db_token = request_database.set(db_work)
+        # Which notice kinds this tab can project: lists, counts, badges and command replies follow it alike.
+        # EventSource cannot send headers, so the live stream names them in its query under the same name.
+        kinds_token = notification_service.NOTICE_KINDS.set(notification_service.notice_kinds(
+            request.headers.get(s.NOTICE_KINDS_HEADER) or (request.query_params.get(s.NOTICE_KINDS_HEADER)
+                                                           if request.url.path == '/api/events' else None)))
         started = time.monotonic()
         limiter = current_default_thread_limiter()
         # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
@@ -414,6 +428,7 @@ def create_app(settings: Settings | None = None, engine=None):
         if reason := legacy_web_client(request, path):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
+        notification_service.NOTICE_KINDS.reset(kinds_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
@@ -598,7 +613,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, 'admin')
             value, row = pwa.policy(db, actor.department_id)
-            return {'policy': value, 'revision': row.revision if row else 1,
+            return {'policy': pwa.stored_format(m.NotificationPolicyVersion, value), 'revision': row.revision if row else 1,
                     'email_configured': pwa.email_configured(db, actor.department_id)}
 
     @app.get('/api/me/notification-preferences')
@@ -1003,6 +1018,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "supervision_writes": s.SUPERVISION_WRITES,
+                    "overtime_line_limit_writes": s.OVERTIME_LINE_LIMIT_WRITES,
                     "roles": sorted(actor.roles), "person_id": actor.person_id,
                     "permissions": sorted(name for name in s.PERMISSION_NAMES if actor.permits(*s.PERMISSIONS[name])),
                     "bulk_staged_count": db.scalar(select(func.count()).select_from(m.BulkStaged).where(
@@ -1104,7 +1120,8 @@ def create_app(settings: Settings | None = None, engine=None):
             progress = {}
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),
-                m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id)))) or 0
+                m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id,
+                                                                       *notification_service.shown())))) or 0
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
                     "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],
@@ -1316,8 +1333,10 @@ def create_app(settings: Settings | None = None, engine=None):
             receipts = {r.content_id: record(r) for r in db.scalars(select(m.AnnouncementReceipt).where(
                 m.AnnouncementReceipt.content_id.in_([r.id for r in items]),
                 m.AnnouncementReceipt.identity_id == actor.identity_id))}
-            counts = announcements.counts(db, actor, items) if actor.permits('admin', 'coordinator') else {}
-            body = {"items": [{**record(r), "receipt": receipts.get(r.id),
+            manages = actor.permits(*s.PERMISSIONS['catalogue.department'])
+            counts = announcements.counts(db, actor, items) if manages else {}
+            hidden = () if manages else announcements.MANAGER_FIELDS
+            body = {"items": [{**record(r, exclude=hidden), "receipt": receipts.get(r.id),
                                "acknowledgement_required": r.kind == 'announcement' and r.importance == 'must_acknowledge',
                                **({"receipts": counts[r.id]} if r.id in counts else {})} for r in items],
                     "page": page, "page_size": page_size, "total": total}
@@ -2871,6 +2890,32 @@ def create_app(settings: Settings | None = None, engine=None):
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
                                               "ends_on": ends_on.isoformat(), "sessions": sessions}, category_only=True)
 
+    @app.post("/api/workspaces/{workspace_id}/reconcile-closures")
+    async def reconcile_workspace_closures(workspace_id: str, request: Request, expected_revision: int | None = None,
+                                           starts_on: s.date | None = None, ends_on: s.date | None = None,
+                                           reason: s.Reason | None = None):
+        """Apply policy-gated automatic closures to unlocked draft sessions via the audited command bus."""
+        request.state.database.write_intent = True
+        payload = {"workspace_id": workspace_id}
+        if starts_on is not None:
+            payload["starts_on"] = starts_on.isoformat()
+        if ends_on is not None:
+            payload["ends_on"] = ends_on.isoformat()
+        if reason is not None:
+            payload["reason"] = reason
+        command = s.Command(kind="workspace.reconcile_closures", target_id=workspace_id,
+                            expected_revision=expected_revision, payload=payload)
+
+        def handle():
+            limit_command_request(request.cookies.get(cookie_name), account=False)
+            result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
+                             request.headers.get("idempotency-key"), command, request.state.correlation_id)
+            return project_reply_seats(request, result)
+
+        result = await run_in_threadpool(handle)
+        request.state.session_authenticated = True
+        return await run_in_threadpool(JSONResponse, result)
+
     @app.get("/api/workspaces/{workspace_id}/rule-map", response_model=s.RuleMapResponse)
     def workspace_rule_map(workspace_id: str, request: Request):
         """Which rules touch which sessions, people and days of this rota, and the marks that explain them
@@ -2926,10 +2971,17 @@ def create_app(settings: Settings | None = None, engine=None):
                         for finding in validation.get('findings', [])]
             short = short_days(result, data, findings)
             counts = {}
+            rule_remediations = {}
+            from packages.domain.validation import remediation_type_for
+            remediation_priority = {'code': 0, 'data': 1, 'configuration': 2, 'override': 3, 'schedule': 4}
             for f in findings:
                 if f.get("rule_id"):
                     c = counts.setdefault(f["rule_id"], {"errors": 0, "warnings": 0})
                     c["errors" if f["severity"] == "error" else "warnings"] += 1
+                    rt = f.get("remediation_type") or remediation_type_for(f.get("code"), detail=f.get("detail"))
+                    prev = rule_remediations.get(f["rule_id"])
+                    if prev is None or remediation_priority.get(rt, 5) < remediation_priority.get(prev, 5):
+                        rule_remediations[f["rule_id"]] = rt
             from .services.people import visible_identity_names
             identity_ids = {rule["adjusted"].get("by") for rule in result["rules"] if rule.get("adjusted")}
             identity_ids.update(marker.get("by") for marker in result["markers"])
@@ -2966,6 +3018,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 c = counts.get(rule["id"], {"errors": 0, "warnings": 0})
                 state = "unchecked" if not fresh else "breach" if c["errors"] else "warning" if c["warnings"] else "met"
                 rule["status"] = {"state": state, **c}
+                rule["remediation_type"] = (
+                    rule_remediations.get(rule["id"])
+                    or ('override' if (not rule.get("safety") and rule.get("exception_allowed")) else 'schedule')
+                )
                 rule["short_days"] = short.get(rule["id"], [])
                 if rule["adjusted"]:
                     rule["adjusted"]["by_name"] = names.get(rule["adjusted"].get("by"))
@@ -2992,13 +3048,34 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
-                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+                defer(m.Workspace.review_snapshot),))
             data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False, explain_rules=True)
             from packages.domain.rule_explainer import explain_rules
+            from packages.domain.rota_summary import normalized_check
+            from packages.domain.validation import remediation_type_for
             from .services.rule_catalogue import explained_conflicts
             people = set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id))))
-            return {**explain_rules(data, who=who, where=where, permitted_people=people),
-                    'conflicts': explained_conflicts(data)}
+            explained = explain_rules(data, who=who, where=where, permitted_people=people)
+            validation = normalized_check(workspace.validation) or {}
+            counts, remediations = {}, {}
+            priority = {'code': 0, 'data': 1, 'configuration': 2, 'override': 3, 'schedule': 4}
+            for finding in validation.get('findings', []):
+                rid = finding.get('rule_id')
+                if not rid:
+                    continue
+                bucket = counts.setdefault(rid, {'errors': 0, 'warnings': 0})
+                bucket['errors' if finding.get('severity') == 'error' else 'warnings'] += 1
+                rt = finding.get('remediation_type') or remediation_type_for(
+                    finding.get('code'), detail=finding.get('detail'))
+                prev = remediations.get(rid)
+                if prev is None or priority.get(rt, 5) < priority.get(prev, 5):
+                    remediations[rid] = rt
+            for row in explained['rules']:
+                rid = row['rule_id']
+                row['finding_counts'] = counts.get(rid, {'errors': 0, 'warnings': 0})
+                if rid in remediations:
+                    row['remediation_type'] = remediations[rid]
+            return {**explained, 'conflicts': explained_conflicts(data)}
 
     @app.get("/api/rules-explained", response_model=s.DepartmentRulesExplainedResponse)
     def department_rules_explained(request: Request, group_by: Literal['question'] = 'question',
@@ -3053,6 +3130,30 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, 'coordinator')
             return refresh_preview(db, actor, s.Command(kind='workspace.baseline.refresh.preview',
                                                         target_id=workspace_id, payload={}))
+
+    @app.get("/api/workspaces/{workspace_id}/quotas")
+    def workspace_quotas_export(workspace_id: str, request: Request, format: str = "csv", person_id: str | None = None):
+        limit_exports(request)
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "planning.read")
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            if person_id:
+                scoped(db, m.Person, person_id, actor)
+            from packages.domain.quotas import project_report, quota_csv
+            from .services.planning import command_evaluate
+            from .snapshots import domain_snapshot
+            snapshot = domain_snapshot(db, workspace)
+            report = command_evaluate(db, snapshot, quota_only=True).get("quota_report")
+            require(report is not None, "QUOTA_REPORT_NOT_AVAILABLE",
+                    "This workspace has no applicable block-quota report", 404)
+            projected = project_report(report, person_id)
+            if format == "json":
+                return projected
+            if format == "csv":
+                headers = {"Content-Disposition": f'attachment; filename="rota-draft-{workspace.revision}-quotas.csv"'}
+                return Response(quota_csv(projected, workspace.id, workspace.revision), media_type="text/csv", headers=headers)
+            raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are csv and json")
 
     @app.get("/api/workspaces/{workspace_id}/review")
     @app.get("/api/workspaces/{workspace_id}")
@@ -3450,8 +3551,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(all(sid in projection['services'] for sid in service_ids or []), 'NOT_FOUND', 'Service not found in this publication', 404)
                 # The department-level score is for planners; personal prints leave it out.
                 score = issued_score if not own_only and not person_id else None
+                check = normalized_check(pub.validation) or {}
+                raw_findings = check.get('findings', [])
+                if own_only or person_id:
+                    from .services.schedule_view import staff_safe_findings
+                    print_findings = staff_safe_findings(db, actor, raw_findings, person_id=person_id)
+                else:
+                    print_findings = raw_findings
                 return Response(schedule_print(projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
-                                               stylesheet_url=asset_url('print.css', WEB)),
+                                               findings=print_findings, stylesheet_url=asset_url('print.css', WEB)),
                                 media_type='text/html')
             require(grouping in {None, 'week', 'month'}, 'REPORT_GROUPING', 'Choose week or month grouping')
             if grouping:
@@ -4107,9 +4215,11 @@ def create_app(settings: Settings | None = None, engine=None):
                   undo_revision: int | None = Query(None, ge=1)):
         # The toolbar's target and the draft revision must come from one snapshot.
         postgres = engine.dialect.name == 'postgresql'
-        reader = engine.execution_options(isolation_level='REPEATABLE READ') if undo_revision is not None and postgres else engine
+        reuse_stamp = bool(request.headers.getlist('if-none-match'))
+        consistent = undo_revision is not None or reuse_stamp
+        reader = engine.execution_options(isolation_level='REPEATABLE READ') if consistent and postgres else engine
         with transaction(reader) as db:
-            if undo_revision is not None and not postgres:
+            if consistent and not postgres:
                 db.execute(text('BEGIN'))
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "operator", "approver")
@@ -4122,7 +4232,8 @@ def create_app(settings: Settings | None = None, engine=None):
             department = db.get(m.Department, actor.department_id)
             organisation = db.get(m.Organisation, department.organisation_id)
             from .services.job_reads import (current_source_digest, generation_currency, job_stamp,
-                                              projected_job_metadata, result_stale)
+                                              history_versions, projected_job_metadata, reconciliation_column,
+                                              result_stale, result_state_column)
             from .serialization import effective_input_fingerprint
             from .services.jobs import application_recheckable, superseded_flag
             history_fields = (m.Job.kind, m.Job.workspace_id, m.Job.requested_by, m.Job.status,
@@ -4139,12 +4250,17 @@ def create_app(settings: Settings | None = None, engine=None):
                 *([m.Job.workspace_id == workspace_id] if workspace_id else []),
                 # SW3-D-24: Operations opens the jobs in one state (its failed or cancelled count), newest first.
                 *([job_status == status] if status else [])]
+            conditional = not operator_only and reuse_stamp
+            stamp = job_stamp(db, department_id=actor.department_id, now=now,
+                              history=(history_filters, offset, limit) if conditional else None)
+            if conditional:
+                stamp, visibility = stamp
             tag = revision_etag("jobs-list", actor.department_id, actor.identity_id, actor.person_id,
                                 sorted(actor.roles), workspace_id, status, limit, offset,
                                 (workspace.revision, workspace.status) if workspace else None,
                                 (department.revision, organisation.revision, organisation.input_revision,
                                  organisation.availability_revision, settings.generation_engine, build()["release"],
-                                 job_stamp(db, department_id=actor.department_id, now=now)))
+                                 stamp))
             toolbar = {}
             if undo_revision is not None:
                 from .services.workspace_access import require_edit
@@ -4158,22 +4274,30 @@ def create_app(settings: Settings | None = None, engine=None):
                                              'content_revision': workspace.content_revision, **undo}}
                 # A name or its visibility can change independently of the jobs and draft.
                 tag = revision_etag('jobs-list-undo', tag, undo_revision, toolbar)
-            cached = conditional_response(request, tag)
-            if isinstance(cached, Response):
-                return cached
-            response.headers.update(cached)
+            if conditional or operator_only:
+                cached = conditional_response(request, tag if operator_only else revision_etag('jobs-page', tag, visibility))
+                if isinstance(cached, Response):
+                    return cached
+                response.headers.update(cached)
             if operator_only:
                 jobs, has_more = service_operations.operator_job_history(
                     db, actor, job_status, workspace_id=workspace_id, status=status, offset=offset, limit=limit)
                 return {"jobs": jobs, "limit": limit, "offset": offset, "has_more": has_more,
                         "generation_capability": generation_manifest() if settings.generation_engine == "cp_sat" else MANIFEST}
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db, now))
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db, now),
+                                      result_state_column(db), reconciliation_column(), *([] if conditional else history_versions(db)))
                 .options(load_only(*history_fields)).where(*history_filters)
                 .order_by(m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit + 1)).all()
-            rows = [row for row, _, _ in found]
-            expired = {row.id for row, _, timed_out in found if timed_out}
-            projections = projected_job_metadata(db, rows[:limit])
-            superseded = {row.id for row, flag, _ in found if flag and row.kind == 'generation' and row.status == 'succeeded'}
+            # A conditional miss shares the page stamp's snapshot, including same-revision repairs.
+            if not conditional:
+                visibility = [(row.id, row.revision, row.attempts, *versions)
+                              for row, _, _, _, _, *versions in found[:limit]]
+            response.headers.update({'ETag': revision_etag('jobs-page', tag, visibility), 'Cache-Control': 'private, no-cache'})
+            rows = [item[0] for item in found]
+            expired = {row.id for row, _, timed_out, *_ in found if timed_out}
+            projections = projected_job_metadata(db, [(row, state, receipt) for row, _, _, state, receipt, *_ in found[:limit]])
+            superseded = {row.id for row, flag, *_ in found
+                          if flag and row.kind == 'generation' and row.status == 'succeeded'}
             deferred = {row.id: True if row.read_metadata is None and row.status in {'queued', 'running'} else None
                         for row in rows}
             workspaces = {w.id: w for w in db.scalars(select(m.Workspace).where(
@@ -4183,7 +4307,8 @@ def create_app(settings: Settings | None = None, engine=None):
             candidates = {wid: [row for row in rows[:limit] if row.kind == 'generation' and row.workspace_id == wid]
                           for wid in workspaces}
             fingerprints = receipt_currencies(db, list(workspaces.values()), candidates, read_fingerprints)
-            source = current_source_digest() if any((row.read_metadata or {}).get('input_snapshot', {}).get('generation_scope') is not None for row in rows[:limit]) else None
+            source = current_source_digest() if any(item['input_snapshot'].get('generation_scope') is not None
+                                                    for item in projections.values()) else None
             list_input_keys = {'generation_engine', 'generation_options', 'compiler_version', 'diagnostic_proposal', 'bindings',
                                'generation_scope', 'generation_scope_source', 'run_context', 'generation_manifest',
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
@@ -4227,7 +4352,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.Job.input_snapshot['audit_watermark']).where(m.Job.id == job.id)).one()
             current = domain_snapshot(db, workspace)
             from .input_changes import changed_facts
-            rows = changed_facts(db, {'input_manifest': frozen}, current, actor.department_id, since or 0)
+            rows = changed_facts(db, {'input_manifest': frozen}, current, actor.department_id, 0 if since is None else since)
             return {'changes': rows[offset:offset + limit], 'total': len(rows), 'offset': offset, 'limit': limit,
                     'has_more': offset + limit < len(rows), 'current_fingerprint': current['fingerprint'],
                     'attribution_complete': bool(frozen) and all(r['attribution_complete'] for r in rows)}
@@ -4267,14 +4392,14 @@ def create_app(settings: Settings | None = None, engine=None):
                 projection = metadata(job, load_legacy=False)
                 input_fingerprint = effective_input_fingerprint(job, projection=projection)
             else:
-                projection = status_metadata(db, job.id)
+                projection = status_metadata(db, job.id, version=(job.revision, job.attempts))
                 input_fingerprint = projection.get('input_fingerprint')
             snapshot = projection['input_snapshot']
             include_events = events and job.kind == 'generation' and job.status == 'running'
-            if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
-                                   or (job.progress or {}).get('precheck_issues')):
-                snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
-                    m.Job.id == job.id)) or []}
+            progress = progress_mapping(job.progress) if include_events else None
+            if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
+                from .services.job_reads import job_event_focus
+                snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
             value = job_record(job, expired=found[2], include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
                                input_fingerprint=input_fingerprint, include_error_detail=True)
@@ -4294,7 +4419,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 value['currency'] = generation_currency(
                     job, projection, stale=stale,
                     can_recheck=application_recheckable(projection['input_snapshot'], projection['result'], source),
-                    superseded=bool(found[1]),
+                    superseded=job.status == 'succeeded' and bool(found[1]),
                     deferred=deferred)
             value['delta'] = complete_validation_delta(db, job, workspace)
             return {'job': disclose_leave(db, actor, json_value(value))}
@@ -4304,8 +4429,8 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import (current_source_digest, full_job_result, generation_currency,
-                                              legacy_generation_results, legacy_projection_versions, legacy_run_context,
-                                              metadata, result_stale, valid_job_reconciliation_ids)
+                                              checkpoint_result, legacy_run_context, private_results, result_state_column,
+                                              metadata, result_stale, reconciliation_column, retained_reconciliations)
             from .services.jobs import superseded_flag
             from .serialization import (JOB_RESULT_VISIBILITY, effective_input_fingerprint, job_detail_result,
                                         job_result_with_reconciliation, public_generation_result,
@@ -4319,7 +4444,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                   m.Job.heartbeat_at, m.Job.progress, m.Job.id, m.Job.revision,
                                   m.Job.created_at, m.Job.department_id)
                 options = [load_only(*detail_fields)]
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db))
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db),
+                                      result_state_column(db), reconciliation_column())
                                .where(m.Job.id == job_id).options(*options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             # Keep the loaded row alive so scoped reuses it while enforcing its access checks.
@@ -4329,7 +4455,7 @@ def create_app(settings: Settings | None = None, engine=None):
             deferred = True if job.read_metadata is None and job.status in {'queued', 'running'} else None
             require_role(actor, "coordinator", *( ["approver"] if job.kind in {'feasibility', 'catalogue_proof'} else []))
             workspace = scoped(db, m.Workspace, job.workspace_id, actor)
-            legacy = legacy_generation_results(db, legacy_projection_versions([job]), detail=True)
+            legacy = private_results(db, [(job, found[3])], detail=True)
             retained = metadata(job, load_legacy=False, legacy_results=legacy)
             snapshot = metadata(job)['input_snapshot'] if full and job.read_metadata is None else retained['input_snapshot']
             if job.id in legacy:
@@ -4337,22 +4463,26 @@ def create_app(settings: Settings | None = None, engine=None):
             elif full and retained.get(JOB_RESULT_VISIBILITY) is not False:
                 result = result_with_public_reconciliation(full_job_result(db, job))
             else:
-                result = job_detail_result(job.kind, (job.result_summary or {}).get('result'))
-                if result is not None and job.kind == 'generation':
-                    if 'reconciliation' in result and job.id not in valid_job_reconciliation_ids(db, [job]):
-                        result.pop('reconciliation')
-                    if job.read_metadata is None:
-                        snapshot = {**snapshot, 'run_context': legacy_run_context(db, job)}
+                summary = job.result_summary if isinstance(job.result_summary, dict) else {}
+                result = job_detail_result(job.kind, summary.get('result'))
+                if job.kind == 'generation' and job.read_metadata is None:
+                    snapshot = {**snapshot, 'run_context': legacy_run_context(db, job)}
+            if result is not None and job.kind == 'generation':
+                result = {key: value for key, value in result.items() if key != 'reconciliation'}
+                receipt = retained_reconciliations(db, [(job, found[3], found[4])]).get(job.id)
+                if receipt is not None:
+                    result['reconciliation'] = receipt if full else job_detail_result(
+                        'generation', {'reconciliation': receipt})['reconciliation']
             if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
                 result = job_result_with_reconciliation(job, result)
-            result = public_generation_result(result)
+            result = public_generation_result(checkpoint_result(result, found[3]))
             if job.kind != 'generation' and isinstance(result, dict):
                 result = without_round_evidence(result)
             include_events = job.kind == 'generation' and job.status == 'running'
-            if include_events and ((job.progress or {}).get('events') or (job.progress or {}).get('solution')
-                                   or (job.progress or {}).get('precheck_issues')):
-                snapshot = {**snapshot, 'focus_ids': db.scalar(select(m.Job.input_snapshot['focus_ids']).where(
-                    m.Job.id == job.id)) or []}
+            progress = progress_mapping(job.progress) if include_events else None
+            if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
+                from .services.job_reads import job_event_focus
+                snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
             value = job_record(job, expired=found[2], input_snapshot=snapshot, result_summary=result, include_events=include_events,
                                input_fingerprint=effective_input_fingerprint(job, projection=retained),
                                include_error_detail=True)
@@ -4390,18 +4520,24 @@ def create_app(settings: Settings | None = None, engine=None):
                      'can_accept': (workspace.status == 'draft' and workspace.archived_at is None
                                     and check.get('fingerprint') == current and issue_key(f) in current_advisory
                                     and issue_key(f) not in accepted)}
-                    for f in (result or {}).get('validation', {}).get('findings', []) if f['severity'] == 'warning']}
+                    for f in ((result or {}).get('validation') or {}).get('findings', []) if f.get('severity') == 'warning']}
             if job.kind == 'feasibility':
                 from packages.domain.solver_rules import COMPILER_VERSION
                 from .snapshots import feasibility_fingerprint
                 workspace = db.get(m.Workspace, job.workspace_id)
                 stale = metadata(job).get('input_fingerprint') != feasibility_fingerprint(db, workspace) or snapshot.get('compiler_version') != COMPILER_VERSION
-                selector_currencies = {binding['safety_selector_currency'] for binding in snapshot.get('bindings', [])
+                from .services.rule_effects import repair_bindings
+                bindings = repair_bindings(snapshot.get('bindings'), allow_empty=True)
+                if bindings is None or (job.status == 'succeeded' and
+                        repair_bindings((result or {}).get('bindings'), allow_empty=True) != bindings):
+                    stale, bindings = True, {}
+                    value['checked_rules'] = []
+                selector_currencies = {binding['safety_selector_currency'] for binding in bindings.values()
                                        if 'safety_selector_currency' in binding}
                 if not stale and selector_currencies:
                     from .workspace_baselines import safety_selector_currency
                     stale = selector_currencies != {safety_selector_currency(db, actor)}
-                for binding in snapshot.get('bindings', []):
+                for binding in bindings.values():
                     # A person/calendar fact binding names the fact (its policy_id is the fact id).
                     policy = db.get(m.SchedulingFact if binding.get('fact_id') else m.Policy, binding['policy_id'])
                     stale = stale or policy is None or snapshot_hash(record(policy)) != binding['source_hash']
@@ -5224,6 +5360,8 @@ def create_app(settings: Settings | None = None, engine=None):
             return response
         return await index()
 
+    agent_transport.register(app)
+
     @app.get("/n/{token}")
     @app.get("/invite/{token}")
     @app.get("/reset/{token}")
@@ -5234,5 +5372,11 @@ def create_app(settings: Settings | None = None, engine=None):
     return app
 
 
-configure_logging()
-app = create_app()
+if __name__ == "__main__":
+    # Contract generation needs registered routes only. The lifespan never runs and the engine stays unopened.
+    from .agent_tools import tool_routes
+    contract_app = create_app(Settings(environment="test", database_url="sqlite:///:memory:"))
+    print(json.dumps([tool.declaration() for tool in tool_routes(contract_app.routes).values()]))
+else:
+    configure_logging()
+    app = create_app()

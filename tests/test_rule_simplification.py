@@ -112,7 +112,20 @@ def joined(groups):
     return {g['name']: g for g in groups if 'payload' in g}
 
 
-def test_every_production_family_becomes_one_rule_that_checks_the_same():
+def test_before_writer_activation_overtime_slots_group_only_with_the_same_limits():
+    rules = production_families()
+    made = joined(plan(rules, LABELS, WEEK_START))
+    slots = [r for r in rules if r['kind'] == 'allocation_overtime']
+    grouped = set(made['UCC overtime slot']['rule_ids'])
+    # One person's slots share their monthly caps and still group; another person's limits stay on their own rule.
+    assert len({tuple(r['definition']['rule']['required_policy_ids']) for r in slots if r['id'] in grouped}) == 1
+    assert [r['name'] for r in rules if r['id'] not in {i for g in made.values() for i in g['rule_ids']}] == [
+        r['name'] for r in slots if r['id'] not in grouped]
+    assert all('required_policy_ids' not in (row.get('settings') or {})
+               for g in made.values() for row in g['payload']['definition'].get('per_person') or ())
+
+
+def test_every_production_family_becomes_one_rule_that_checks_the_same(overtime_line_limit_writes):
     rules = production_families()
     groups = plan(rules, LABELS, WEEK_START)
     made = joined(groups)
@@ -325,7 +338,12 @@ def test_grouping_through_governance_checks_the_same_and_undoes(h):
     assert all(active[record['id']]['active'] for record in made)
     assert not {record['id'] for record in result['records']} & active.keys()
     w = h.refresh_draft_baseline(h.detail(w)['workspace'])
-    assert evaluate(h.snapshot(w))['findings'] == checked['findings']
+    restored_findings = evaluate(h.snapshot(w))['findings']
+    assert [{k: v for k, v in f.items() if k != 'rule_version'} for f in restored_findings] == [
+        {k: v for k, v in f.items() if k != 'rule_version'} for f in checked['findings']
+    ]
+    assert all(f['rule_version'] == active[f['rule_id']]['revision']
+               for f in restored_findings if f.get('rule_id') in active)
 
 
 def test_grouping_refuses_a_stale_or_partial_selection(h):
@@ -333,3 +351,230 @@ def test_grouping_refuses_a_stale_or_partial_selection(h):
     rules = [activate(h, propose(h, {'kind': 'max_hours', 'hours': hours}, {'person_id': who}, name='Weekly hours'))['id'] for who, hours in ((a, 40), (b, 48))]
     h.command('coordinator', 'policy.group', {'groups': [rules[:1]], 'reason': 'Only half of the group'}, status=409)
     h.command('coordinator', 'policy.group', {'groups': [rules, rules[:1]], 'reason': 'A rule twice'}, status=422)
+
+
+def _overtime_permissions(rows, people, day='2026-10-05', captured=None):
+    from packages.domain.conditions import resolved_rule_context
+    from packages.domain.generation import allocation_overtime_allowed, overtime_authority
+    from packages.domain.rule_groups import normal
+    from tests.test_overtime_offer_index import probe
+
+    typ = next(iter(TYPE.values()))
+    rows = [{**p, 'definition': normal(p['definition'])} for p in rows]
+    source = {"policies": rows}
+    authority, offers = overtime_authority(source, source, "d", ())
+    # `captured`: the rules a draft saved earlier, read under today's approved rules.
+    saved = rows if captured is None else [{**p, 'definition': normal(p['definition'])} for p in captured]
+    data = resolved_rule_context({"_overtime_authority": authority, "_overtime_current_offers": offers,
+                                  'organisation': {'timezone': 'Etc/GMT-2'}, 'people': {p: {} for p in people},
+                                  'memberships': [], 'grants': [], 'policies': saved, 'types': {typ: {'department_id': 'd'}}})
+    return [allocation_overtime_allowed(data, {**probe(day), 'assignment_type_id': typ}, p) for p in people]
+
+
+def _join_overtime(rows):
+    group, = [g for g in plan(rows, LABELS, WEEK_START) if 'payload' in g]
+    return [{**p, 'status': 'retired', 'active': False, 'approved_by': next(ids)} for p in rows] + [
+        {**group['payload'], 'id': next(ids), 'kind': group['kind'], 'department_id': 'd', 'status': 'active', 'active': True}]
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+def test_grouping_keeps_each_overtime_pin_on_its_own_line(reverse, overtime_line_limit_writes):
+    from packages.domain.rule_catalogue_migration import plan as catalogue_plan
+    people = list(PERSON.values())[:2]
+    caps = [rule(f'Duty limit · {n}', quota('2026-10-01', '2026-11-01', 3, 'maximum', 'duties', overtime='only'),
+                 {'person_id': p}, '2026-10-01', '2026-11-01') for n, p in enumerate(people)]
+    offers = [rule(f'Duty offer · {n}', {'kind': 'allocation_overtime', 'required_policy_ids': [caps[n]['id']]},
+                   {'person_id': p}, severity='advisory') for n, p in enumerate(people)]
+    wrong = {**offers[1], 'definition': {**offers[1]['definition'], 'rule': offers[0]['definition']['rule']}}
+    if reverse:
+        caps.reverse()
+        offers.reverse()
+    grouped_caps, grouped_offers = _join_overtime(caps), _join_overtime(offers)
+    for limits in (caps, grouped_caps):
+        for slots in (offers, grouped_offers):
+            assert _overtime_permissions(limits + slots, people) == [True, True]
+        assert _overtime_permissions(limits + [wrong], people) == [False, False]
+    assert _overtime_permissions([grouped_caps[-1], wrong], people) == [False, False]
+    # A converted line names the grouped holder but must retain its own source pin.
+    for slot, expected in [(grouped_offers[-1], [True, True]), (wrong, [False, False])]:
+        proposals, problems = catalogue_plan([grouped_caps[-1], slot], {}, WEEK_START, 'd')
+        assert not problems
+        converted = next(x['row'] for x in proposals if x['catalogue_id'] == 'overtime_offers')
+        assert _overtime_permissions(grouped_caps + [converted], people) == expected
+
+
+def test_migrated_group_cannot_transfer_a_pin_to_a_new_line_with_the_same_scope():
+    from packages.domain.rule_catalogue_migration import plan as catalogue_plan
+    people = list(PERSON.values())[:2]
+    caps = [rule(f'Duty limit · {n}', quota('2026-10-01', '2026-11-01', 3, 'maximum', 'duties'),
+                 {'person_id': p}, '2026-10-01', '2026-11-01') for n, p in enumerate(people)]
+    offer = rule('Duty offer', {'kind': 'allocation_overtime', 'required_policy_ids': [caps[0]['id']]},
+                 {'person_id': people[0]}, severity='advisory')
+    *retired, group = _join_overtime(caps)
+    proposals, problems = catalogue_plan([group], {}, WEEK_START, 'd')
+    assert not problems
+    converted = proposals[0]['row']
+    group.update(status='retired', active=False, approved_by=next(ids))
+    rows = retired + [group, converted, offer]
+    assert _overtime_permissions(rows, people) == [True, False]
+    for line in converted['definition']['rule']['lines']:
+        line['id'] = next(ids)
+    assert _overtime_permissions(rows, people) == [False, False]
+
+
+def test_names_do_not_change_period_equivalence_or_extend_one_pin_to_another_month():
+    person = next(iter(PERSON.values()))
+    caps = [rule(name, quota(s, e, 3, 'maximum', 'duties'), {'person_id': person}, s, e)
+            for name, s, e in [('Monthly limit', '2026-10-01', '2026-11-01'), ('Second month', '2026-11-01', '2026-12-01')]]
+    both = rule('Duty offer', {'kind': 'allocation_overtime', 'required_policy_ids': [c['id'] for c in caps]},
+                {'person_id': person}, severity='advisory')
+    first = copy.deepcopy(both)
+    first['definition']['rule']['required_policy_ids'].pop()
+    for limits in (caps, _join_overtime(caps)):
+        for day in ('2026-10-05', '2026-11-05'):
+            assert _overtime_permissions(limits + [both], [person], day) == [True]
+            assert _overtime_permissions(limits + [first], [person], day) == [day == '2026-10-05']
+    different = copy.deepcopy(caps)
+    different[1]['definition']['rule']['amount'] = 4
+    assert _overtime_permissions(different + [both], [person]) == [False]
+
+
+def test_group_advice_loads_both_approved_predecessors(h):
+    person = h.seed['people'][0]
+    limit = quota('2026-10-01', '2026-11-01', 3, 'maximum', 'duties')
+    old = activate(h, propose(h, limit, {'person_id': person}, name='Duty limit'))
+    slot = activate(h, propose(h, {'kind': 'allocation_overtime', 'required_policy_ids': [old['id']]},
+                               {'person_id': person}, name='Duty offer', severity='advisory'))
+    middle = activate(h, propose(h, limit, {'person_id': person}, name='Revised duty limit', replaces_id=old['id']))
+    current = activate(h, propose(h, limit, {'person_id': person}, name='Latest duty limit', replaces_id=middle['id']))
+    advice = h.get('coordinator', '/api/policies/groups')
+    assert not [c for c in advice['changes'] if c['shape'] == 'overtime']
+    assert not any(set(g['rule_ids']) & {old['id'], middle['id']} for g in advice['groups'])
+
+    from packages.domain.rule_groups import overtime_switch_on
+    for invalid in ({'approved_by': None}, {'department_id': 'other'}):
+        history = [{**old, 'status': 'retired'}, {**middle, 'status': 'retired', **invalid}, current, slot]
+        assert overtime_switch_on(history)[0]['rule_ids'] == [slot['id']]
+
+
+def test_common_overtime_limits_need_no_new_storage_and_legacy_groups_keep_all_requirements():
+    from packages.contracts.schemas import RuleLine
+
+    people = list(PERSON.values())[:2]
+    caps = [rule(f'Duty limit · {n}', quota('2026-10-01', '2026-11-01', 3, 'maximum', 'duties'),
+                 {'person_id': p}, '2026-10-01', '2026-11-01') for n, p in enumerate(people)]
+    required = [cap['id'] for cap in caps]
+    offers = [rule(f'Duty offer · {n}', {'kind': 'allocation_overtime', 'required_policy_ids': required},
+                   {'person_id': p}, severity='advisory') for n, p in enumerate(people)]
+    grouped = _join_overtime(offers)[-1]
+    saved = PolicyDefinition.model_validate(grouped['definition']).model_dump(mode='json')
+    for line in saved['per_person']:
+        assert 'required_policy_ids' not in (line.get('settings') or {})
+    assert saved['rule']['required_policy_ids'] == required
+    assert _overtime_permissions(caps + [{**grouped, 'definition': saved}], people) == [False, False]
+    # Unrelated edits to an existing line must not emit a new key, even with defaults included.
+    unchanged = RuleLine.model_validate({'id': next(ids), 'numbers': {'apply': {'level': 'medium'}}})
+    assert 'overtime_pins' not in unchanged.model_dump(mode='json')
+    assert 'overtime_pins' not in RuleLine.model_validate_json(unchanged.model_dump_json()).model_dump()
+
+
+def _personal_overtime(people):
+    caps = [rule(f'Duty limit · {n}', quota('2026-10-01', '2026-11-01', 3, 'maximum', 'duties', overtime='only'),
+                 {'person_id': p}, '2026-10-01', '2026-11-01') for n, p in enumerate(people)]
+    offers = [rule(f'Duty offer · {n}', {'kind': 'allocation_overtime', 'required_policy_ids': [caps[n]['id']]},
+                   {'person_id': p}, severity='advisory') for n, p in enumerate(people)]
+    return caps, offers
+
+
+def test_a_group_of_groups_keeps_each_personal_overtime_limit():
+    people = list(PERSON.values())[:3]
+    caps, offers = _personal_overtime(people)
+    *first, inner = _join_overtime(caps[:2])
+    regrouped = first + _join_overtime([inner, caps[2]])
+    outer = regrouped[-1]
+    assert outer['definition']['merged_ids'] == [inner['id'], caps[2]['id']]
+    wrong = {**offers[1], 'definition': {**offers[1]['definition'], 'rule': offers[0]['definition']['rule']}}
+    for captured in (None, caps + offers):  # a fresh draft, and one saved before both groups
+        assert _overtime_permissions(regrouped + offers, people, captured=captured) == [True, True, True]
+        assert _overtime_permissions(regrouped + [wrong], people,
+                                     captured=None if captured is None else caps + [wrong]) == [False, False, False]
+        # Each hop keeps only its own dates: a later month is outside every approved limit.
+        assert _overtime_permissions(regrouped + offers, people, '2026-11-05', captured=captured) == [False, False, False]
+    ended = regrouped[:-1] + [{**outer, 'status': 'retired', 'active': False, 'approved_by': next(ids)}]
+    assert _overtime_permissions(ended + offers, people) == [False, False, False]
+    assert _overtime_permissions(ended + offers, people, captured=caps + offers) == [False, False, False]
+    # An unapproved inner group grants nothing to the people it held.
+    unapproved = [{**r, 'approved_by': None} if r['id'] == inner['id'] else r for r in regrouped]
+    assert _overtime_permissions(unapproved + offers, people) == [False, False, True]
+
+
+def test_a_merge_cycle_cannot_widen_overtime_authority():
+    people = list(PERSON.values())[:3]
+    caps, offers = _personal_overtime(people)
+    *first, inner = _join_overtime(caps[:2])
+    regrouped = first + _join_overtime([inner, caps[2]])
+    looped = [copy.deepcopy(r) for r in regrouped]
+    next(r for r in looped if r['id'] == inner['id'])['definition']['merged_ids'].append(looped[-1]['id'])
+    assert _overtime_permissions(looped + offers, people) == [True, True, True]
+    assert _overtime_permissions(looped + offers, people, '2026-11-05') == [False, False, False]
+
+
+def test_a_draft_saved_before_conversion_keeps_its_standing_offer():
+    from packages.domain.rule_catalogue_migration import plan as catalogue_plan
+    person = next(iter(PERSON.values()))
+    caps, offers = _personal_overtime([person])
+    proposals, problems = catalogue_plan(caps + offers, {}, WEEK_START, 'd')
+    assert not problems
+    converted = {x['catalogue_id']: {**x['row'], 'id': next(ids), 'department_id': 'd', 'status': 'active', 'active': True}
+                 for x in proposals}
+    retired = [{**p, 'status': 'retired', 'active': False, 'approved_by': next(ids)} for p in caps + offers]
+    for moved in (['overtime_offers'], ['overtime_offers', 'duties_per_period']):
+        rows = [r for r in retired if r['kind'] != 'block_quota' or 'duties_per_period' in moved] + [
+            r for r in caps if 'duties_per_period' not in moved] + [converted[c] for c in moved]
+        for line in converted['overtime_offers']['definition']['rule']['lines']:
+            assert line['settings']['allocation_overtime']['required_policy_ids']
+        assert _overtime_permissions(rows, [person]) == [True]  # a fresh draft
+        assert _overtime_permissions(rows, [person], captured=caps + offers) == [True], moved
+        assert _overtime_permissions(rows, [person], '2026-11-05', captured=caps + offers) == [False]
+        # A replacement line with a new identity is a new approval, never the captured line.
+        changed = copy.deepcopy(rows)
+        for row in changed:
+            if row['definition']['rule'].get('id') == 'overtime_offers':
+                for line in row['definition']['rule']['lines']:
+                    line['id'] = next(ids)
+        assert _overtime_permissions(changed, [person], captured=caps + offers) == [False]
+        assert _overtime_permissions(changed, [person]) == [True]
+
+
+def test_new_overtime_formats_are_written_only_once_enabled(monkeypatch):
+    from packages.contracts import schemas
+    from packages.domain.rule_catalogue_migration import plan as catalogue_plan
+
+    people = list(PERSON.values())[:2]
+    caps, offers = _personal_overtime(people)
+    *_, holder = _join_overtime(caps)
+    for enabled in (False, True):
+        monkeypatch.setattr(schemas, 'OVERTIME_LINE_LIMIT_WRITES', enabled)
+        groups = [g for g in plan(offers, LABELS, WEEK_START) if 'payload' in g]
+        lines = [row for g in groups for row in g['payload']['definition']['per_person']]
+        # The previous format cannot say which line needs which limit: different limits stay separate rules.
+        assert bool(groups) is enabled
+        assert any('required_policy_ids' in (row.get('settings') or {}) for row in lines) is enabled
+        proposals, problems = catalogue_plan([holder, *offers], {}, WEEK_START, 'd')
+        if not enabled:
+            # Without pins a converted line would need the whole group: the offers stay as they are, with their limit.
+            assert {p['rule_id']: p['reason_code'] for p in problems} == {
+                holder['id']: 'overtime_limit_needed', **{o['id']: 'different_checks' for o in offers}}
+            assert not any(line.get('overtime_pins') for x in proposals for line in x['row']['definition']['rule'].get('lines', ()))
+            continue
+        assert not problems
+        converted = next(x['row'] for x in proposals if x['catalogue_id'] == 'overtime_offers')
+        assert all(line['overtime_pins'] for line in converted['definition']['rule']['lines'])
+        for line in converted['definition']['rule']['lines']:
+            assert line['settings']['allocation_overtime']['required_policy_ids'] == [holder['id']]
+    # Groups with the same limits never needed the new format.
+    monkeypatch.setattr(schemas, 'OVERTIME_LINE_LIMIT_WRITES', False)
+    shared = [{**o, 'definition': {**o['definition'], 'rule': {**o['definition']['rule'],
+              'required_policy_ids': [c['id'] for c in caps]}}} for o in offers]
+    group, = [g for g in plan(shared, LABELS, WEEK_START) if 'payload' in g]
+    assert all('required_policy_ids' not in (row.get('settings') or {}) for row in group['payload']['definition']['per_person'])

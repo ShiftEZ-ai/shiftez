@@ -158,7 +158,7 @@ def _result(run):
 
 
 # These native entries have independent lines. They never translate a legacy entry or take over its identity.
-NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order'})
+NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order', 'absence_closure'})
 
 
 def _mixed_registry(legacy, native, rows, native_ids):
@@ -958,6 +958,15 @@ def _proposal_line(line, previous):
             for key, value in after.items() if key in previous or value != before.get(key)}
 
 
+def keep_overtime_pins(line, previous, *, supplied):
+    """Preserve server-derived limit identities on an existing line."""
+    stored = (previous or {}).get('overtime_pins') or {}
+    require(not supplied or line.overtime_pins == stored,
+            'SOURCE_BINDING_IMMUTABLE', 'Only a reviewed catalogue conversion may change overtime limit bindings', 409)
+    if stored:
+        line.overtime_pins = dict(stored)
+
+
 def _kept_safety_numbers(entry, rule, lines, previous):
     """Carry forward an unchanged legacy number at the mandatory level it already applies at."""
     from packages.contracts.rule_catalogue import slot_for_number
@@ -1657,7 +1666,7 @@ def _acknowledged(db, actor, issues, stored):
         x["fingerprint"] = fingerprint(x, stored)
     rows = _acknowledgements(db, actor, [x["fingerprint"] for x in issues])
     names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
-        m.Identity.id.in_({a.acknowledged_by for a in rows.values()} or {""}))).tuples().all())
+        m.Identity.id.in_({a.acknowledged_by for a in rows.values()} or {""}))).all())
     for x in issues:
         a = rows.get(x["fingerprint"])
         x["acknowledged"] = a and {"by": names.get(a.acknowledged_by, ""), "by_id": a.acknowledged_by, "at": a.created_at.isoformat(), "note": a.note}
@@ -2082,6 +2091,8 @@ def propose(db, actor, command):
     defaults = {ident: line.get('source_default') for ident, line in previous.items()}
     require(all(line.model_dump(mode='json').get('source_default') == defaults.get(line.id) for line in value.lines),
             'SOURCE_BINDING_IMMUTABLE', 'Preserved source defaults cannot be changed through the line editor', 409)
+    for line in value.lines:
+        keep_overtime_pins(line, previous.get(line.id), supplied='overtime_pins' in line.model_fields_set)
     authored = [_proposal_line(line, previous.get(line.id)) for line in value.lines]
     for authored_line, parsed in zip(authored, value.lines):
         if parsed.id not in previous:
@@ -2116,8 +2127,9 @@ def propose(db, actor, command):
             line['settings'] = checked_line['settings']
     require(not found["issues"], "SOLVER_RULE_INCOMPATIBLE", "Adjust the highlighted lines before proposing", 422, found["issues"])
     require(not found["duplicates"], "DUPLICATE_LINES", "Two lines are the same line; remove one or change its dates or days", 422, found["duplicates"])
-    from apps.api.errors import require_compatible_supervision
+    from apps.api.errors import require_compatible_overtime_lines, require_compatible_supervision
     require_compatible_supervision((current_definition, command.payload, body))
+    require_compatible_overtime_lines((current_definition, command.payload, body))
     validated = s.PolicyDefinition.model_validate({"legacy_lead_conversion": conversion, "rule": {"kind": "catalogue", "id": value.catalogue_id, **body},
                                                     'balance_between_people': balance,
                                                     "merged_ids": [current.id] if current else [],

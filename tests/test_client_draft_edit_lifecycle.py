@@ -5,6 +5,8 @@ large/windowed drafts immediately while keeping validation non-current until aut
 obsolete prior checks never wipe a newer committed revision."""
 import json
 
+import pytest
+
 from tests.test_client_app_fragments import cut, node
 from tests.test_client_fix_gate_check import GATE_DOM
 from tests.test_client_read_recovery import run
@@ -161,7 +163,7 @@ assert.equal(commandKeys[1],commandKeys[0]);
 
 
 def test_session_editor_closes_on_commit_without_waiting_on_slow_or_failed_refresh(client_modules):
-    for mode in ('slow', 'fail'):
+    for mode in ('slow', 'fail', 'reread'):
         run(client_modules, f"const refreshMode={json.dumps(mode)};" + r"""
 const baseMatches=N.prototype.matches;
 N.prototype.matches=function(s){return s.split(',').some(p=>{p=p.trim();
@@ -179,7 +181,7 @@ const refreshGate=hold(),sent=hold(),ack=hold();
 let refreshCalls=0,openAtRefresh;
 ctx.refresh=()=>{
   refreshCalls++;openAtRefresh=form.isConnected;
-  if(refreshMode==='fail')return Promise.reject(new Error('Refresh timed out'));
+  if(refreshMode!=='slow')return Promise.reject(new Error('Refresh timed out'));
   return refreshGate.promise;
 };
 const at={start:'2026-10-04T06:00:00Z',end:'2026-10-04T10:00:00Z'};
@@ -217,6 +219,8 @@ globalThis.fetch=async(path,opts={})=>{
   if(url.includes('/api/commands')){
     const parsed=JSON.parse(opts.body);
     savedPayloads.push(parsed.payload);sent.send();await ack.promise;
+    if(refreshMode==='reread')return json({workspace:{id:'w1',revision:5,undo_change_id:'committed'},
+      workspace_reread_required:true,shifts:[],removed_shift_ids:[],delta:null});
     return json({workspace:{...w,revision:5,validation_current:false,validation:{scope:'command_changes',checking:true}},
       shifts:[{...shift,participants:parsed.payload.participants}],removed_shift_ids:[],shift_id:'s1'});
   }
@@ -242,6 +246,11 @@ assert.equal(openAtRefresh,false,'the refresh starts after the editor closes');
 assert.equal(form.isConnected,false,'editor must close immediately on write ack without waiting on '+refreshMode+' refresh');
 assert.equal(refreshCalls,1);
 if(refreshMode==='slow'){refreshGate.send();await settle();}
+if(refreshMode==='reread'){
+  assert.equal(api.savingNow(),false);assert.equal(api.knownRevision('w1'),5);
+  assert.doesNotMatch(body.textContent,/Saving|Not saved|Couldn't save/);
+  assert.ok(api.takeUndo());
+}
 """)
 
 
@@ -366,7 +375,10 @@ let resolveCheck;
 const runCheck=()=>new Promise(r=>{resolveCheck=r;});
 """ + auto_check + r"""
 autoCheck({workspace:w,current_fingerprint:'fp4'});
-resolveCheck({id:'job-old',delta:{revision:4}});
+// The job record a status read returns: the settled check names its own revision (4), behind the edit held (5).
+resolveCheck({id:'job-old',workspace_id:'w1',kind:'validation',status:'succeeded',
+  delta:{kind:'complete_check',workspace_id:'w1',revision:4,current_fingerprint:'fp4',
+    validation:{valid:true,error_count:0,fingerprint:'fp4',evaluated_at:'2026-10-04T08:00:00Z'}}});
 await new Promise(r=>setImmediate(r));
 console.log(JSON.stringify({
   forgotSchedule,
@@ -449,7 +461,7 @@ const get=async path=>{
   return {job:{id,workspace_id:'w',kind:'validation',status:'running'}};
 };
 const command=async(kind,payload,target,revision)=>{
-  creates.push([kind,payload.workspace_id,revision]);return {job:{id:'fallback'}};
+  creates.push([kind,payload.workspace_id,revision]);return {job:{id:'fallback',workspace_id:'w',kind:'validation',status:'queued'}};
 };
 const checkStoppable=job=>joined.push(job.id),waitCheck=async job=>job,checkEnded=job=>job;
 """ + on_saved + "\n" + run_check + r"""
@@ -471,6 +483,75 @@ console.log(JSON.stringify({reads,creates,joined}));
         'joined': ['current', 'fallback', 'fallback'],
     }
 
+
+
+def test_a_followed_check_superseded_by_a_newer_save_is_retired_quietly_and_never_cancelled(client_modules):
+    """#3846: the check a save named, followed by this page, is retired by the server (STALE_INPUTS) when a newer edit
+    supersedes it. The page drops it without a stopped line or a job.cancel (another page may share that check) and
+    joins the newer save's own check. Failed as stale while the rota did not move on, it is still said as stopped, with
+    the input change that stopped it."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    on_saved = cut(source, r"\n(const checkOwed = new Map\(\);\nwindow.addEventListener\('rota-saved',.*?\n\}\);)")
+    job_stopped = cut(source, r'\n(class CheckJobStopped extends ApiError \{.*?\n\})\n')
+    not_reached = cut(source, r'\n(class CheckNotReached extends ApiError \{.*?\n\})\n')
+    got = node(modules(client_modules, ('api.js', 'ApiError,transientRead,serverRefused,serverChecking'),
+                       ('rule_check_api.js', 'checkEndedStopped,checkStoppedWords'),
+                       ('job_state_api.js', 'checkRuntimeMs'))
+        + app_fn(source, 'savedChecked') + lost_contact(source) + app_fn(source, 'checkNotReached') + job_stopped
+        + not_reached + r"""
+const window=new EventTarget(),automatic=()=>false;
+let known=5,serverRevision=5;const knownRevision=()=>known;
+const save=(revision,jobId)=>window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'shift.update',payload:{workspace_id:'w'},
+  result:{workspace:{id:'w',revision,status:'draft'},validation:{scope:'command_changes'},shifts:[],removed_shift_ids:[],
+    delta:{base_revision:revision-1,revision,current_fingerprint:'fp'+revision,validation_job_id:jobId}}}}));
+const probeWorkers=async()=>{},workersKnown=()=>true,sayCheck=()=>{},noteCheckActivity=()=>{},
+  sessionChanged=()=>false,reportError=e=>{throw e;},rotaCheckCurrent=async()=>false;
+let autoCheckKey='',checkCancelled='',checkSync=false,checkJob=null;
+const reads=[],commands=[],joined=[],ends=new Map();
+const record=(id,revision)=>({id,workspace_id:'w',kind:'validation',status:'running',revision:1,input_fingerprint:'fp'+revision});
+const get=async path=>{reads.push(path);const id=path.split('/')[3];
+  if(path.includes('/input-changes'))return {changes:[{kind:'shift',action:'update'}]};
+  return {job:record(id,id==='job-5'?5:6)};};
+const rotaMeta=async id=>({workspace:{id,revision:serverRevision}});
+const command=async(kind,payload,target,revision)=>{commands.push([kind,target??payload.workspace_id,revision]);
+  return {job:record('coalesced',revision)};};
+const checkStoppable=job=>joined.push(job.id);
+// The job's own status reads, as the server ends it: superseded jobs fail STALE_INPUTS, the current one succeeds.
+const waitCheck=async job=>({...job,...ends.get(job.id)});
+""" + on_saved + "\n" + app_fn(source, 'runCheck') + app_fn(source, 'checkEnded')
+        + cut(source, r'\n(const stopJob = .*?;)\n') + r"""
+const outcome=p=>p.then(job=>job?[job.id,job.status]:null,e=>[e.code,e instanceof CheckJobStopped,e.details??null]);
+const follow=w=>{autoCheckKey=`w:${w.revision}:pending`;
+  return runCheck({id:'w',revision:w.revision,status:'draft',validation:{scope:'command_changes'}},autoCheckKey,undefined,checkOwed.get('w')?.jobId);};
+const out={};
+// This page's save at 5 names job-5 and follows it.
+save(5,'job-5');out.owed5=checkOwed.get('w');
+const first=follow({revision:5});
+// A newer save (6) supersedes it: the server retires job-5 as stale and names job-6.
+known=6;serverRevision=6;save(6,'job-6');out.owed6=checkOwed.get('w');
+ends.set('job-5',{status:'failed',error_code:'STALE_INPUTS'});ends.set('job-6',{status:'succeeded'});
+out.superseded=await outcome(first);
+out.newer=await outcome(follow({revision:6}));
+out.afterNewer={commands:[...commands],reads:[...reads],joined:[...joined]};
+// Failed as stale while the rota stayed at its revision: a stopped check, said with the change that stopped it.
+ends.set('job-7',{status:'failed',error_code:'STALE_INPUTS'});
+known=7;save(7,'job-7');serverRevision=7;
+out.stoppedHere=await outcome(follow({revision:7}));
+out.commands=commands;out.reads=reads;out.joined=joined;
+console.log(JSON.stringify(out));
+""")
+    assert got['owed5'] == {'revision': 5, 'jobId': 'job-5'}
+    assert got['owed6'] == {'revision': 6, 'jobId': 'job-6'}
+    # Dropped quietly: no stopped check, and the newer save's own check is joined and settles.
+    assert got['superseded'] is None
+    assert got['newer'] == ['job-6', 'succeeded']
+    # Nothing was cancelled or asked again: both checks were the server's, read by their own ids.
+    assert got['afterNewer'] == {'commands': [], 'reads': ['/api/jobs/job-5/status', '/api/jobs/job-6/status'],
+                                 'joined': ['job-5', 'job-6']}
+    assert got['stoppedHere'] == ['STALE_INPUTS', True, {'changed_facts': [{'kind': 'shift', 'action': 'update'}]}]
+    assert got['commands'] == []
+    assert got['reads'][-2:] == ['/api/jobs/job-7/status', '/api/jobs/job-7/input-changes?offset=0&limit=1']
+    assert not any(kind == 'job.cancel' for kind, *_ in got['commands'])
 
 # Issue 3846: delayed, abbreviated and fallback reads never draw an older revision or promote provisional results; a save
 # checked in full says its results are loading (never Check now); a lost connection is never a stopped check.
@@ -1091,3 +1172,64 @@ console.log(JSON.stringify([
 """)
     assert got == [['CHECK_NOT_REACHED', True], ['CHECK_NOT_REACHED', True], ['FORBIDDEN', False],
                    ['MIGRATION_REQUIRED', False], ['DATABASE_NOT_READY', False]]
+
+
+def test_committed_without_projection_forgets_the_draft_and_windows_before_any_patch(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    forget = cut(source, r'\n(const forgetSchedule = .*?\n\};)\n')
+    got = node(save_harness(client_modules) + forget + r"""
+let publishedCache=null,scheduleEpoch=0;
+const absent={workspace:{id:'w1',revision:5,undo_change_id:'edit'},workspace_reread_required:true,
+  shifts:[],removed_shift_ids:[],delta:null};
+const delta={...EXACT,current_fingerprint:'fp5'};
+const poison={...receipt(CHECKED,delta),workspace_reread_required:true};
+const out=[];
+for(const reply of [absent,poison]){
+  setup({rowRev:4,heldRev:4,windowRev:4,knownRev:5,reading:4,other:4});
+  const held=scheduleCache.drafts.get('w1'),win=plannerMemo.window,row=plannerMemo.page.workspaces[0];
+  const applied=patchDraft(reply,'shift.update');
+  if(!applied)forgetSchedule();
+  out.push([applied,held.workspace.revision,win.workspace.revision,row.revision,scheduleCache.drafts.size,
+    scheduleCache.windows.size,wholeReads.size,plannerMemo===null,wholeCalls.length,windowReads.length,
+    applyEditDelta(held,reply),applyCommittedShiftRows(win,reply),exactEditDelta(win,reply),savedChecked(reply)]);
+}
+setup({rowRev:6,heldRev:6,windowRev:6,knownRev:6});
+const replay=[patchDraft(poison,'workspace.undo'),scheduleCache.drafts.get('w1').workspace.revision,plannerMemo.window.workspace.revision];
+// An actual empty edit can still advance the checked copy without a read.
+setup({rowRev:4,heldRev:4,knownRev:5});
+const empty={...receipt(CHECKED,{...delta,shifts:[]}),shifts:[]};
+const control=[patchDraft(empty,'shift.update'),label(scheduleCache.drafts.get('w1')),wholeCalls.length];
+console.log(JSON.stringify({out,replay,control}));
+""")
+    assert got['out'] == [[False, 4, 4, 4, 0, 0, 0, True, 0, 0, None, None, None, False]] * 2
+    assert got['replay'] == [True, 6, 6]
+    assert got['control'] == [True, {'rev': 5, 'label': 'Clinic A', 'flags': 0, 'current': True}, 0]
+
+
+def test_marked_reply_invalidates_fix_lists_and_a_late_read_cannot_restore_them(client_modules):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    run(client_modules, ''.join(app_fn(source, name) for name in ('forgetDraftFixes', 'applyFixReply', 'fixListFor')) + r"""
+const {readFixList,forgetFixList,lastFixList,heldFixList,fixSummaryOf,fixDeltaOf,deltaWords}=await mod('fix_list.js');
+const fixCache=new Map(),fixReading=new Map(),fixKey=String,settleDone=()=>{},fixPanelRota='w';
+let fixDraws=0,reads=0;
+const older=hold(),started=hold(),summary={must:1,could:0,checked_at:'earlier'};
+const result=revision=>json({workspace_id:'w',revision,causes:[],summary});
+globalThis.fetch=async path=>{
+  assert.match(path,/fix-list\?view=lean$/);
+  if(++reads===2){started.send();return older.promise;}
+  return result(reads===1?4:6);
+};
+const read=(revision,force=false)=>fixListFor('w',{workspace:{revision}},force);
+const initial=await read(4);
+assert.equal(heldFixList('w',summary),initial);
+const pending=read(4,true);await started.promise;
+const marked={workspace:{id:'w',revision:5},workspace_reread_required:true,fix_list:initial,
+  fix_list_delta:{summary,causes:[],cleared:['old'],changed:[],new:['new']}};
+assert.equal(deltaWords(marked),'');assert.equal(fixSummaryOf(marked),null);
+applyFixReply(marked);
+assert.equal(fixCache.size,0);assert.equal(fixReading.size,0);assert.equal(lastFixList('w'),null);
+const fresh=await read(6);assert.equal(fresh.revision,6);
+older.send(result(4));await assert.rejects(pending,/Fix list changed/);
+applyFixReply(marked);
+assert.equal(await read(6),fresh);assert.equal(lastFixList('w'),fresh);assert.equal(reads,3);
+""")

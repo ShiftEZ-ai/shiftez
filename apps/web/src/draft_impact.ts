@@ -1,7 +1,7 @@
-import {isolate,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords} from './dom.js';
+import {bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
-import {request,command,ApiError,staleSessionInputs,UnconfirmedSave} from './api.js';
+import {get,request,command,ownErrors,rotaMeta,ApiError,staleSessionInputs,UnconfirmedSave} from './api.js';
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {supervisorReads} from './supervisor_options.js';
@@ -49,6 +49,67 @@ export function refreshAfterSave(form:HTMLFormElement,ctx:Context,failure:string
     void Promise.resolve().then(()=>ctx.refresh()).catch(error=>reportError(error,failure));
   },{once:true});
 }
+function stableValue(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(stableValue);
+  if(value&&typeof value==='object'){
+    const out:Record<string,unknown>={};
+    for(const key of Object.keys(value as Record<string,unknown>).sort()){
+      const v=(value as Record<string,unknown>)[key];
+      if(v!==undefined)out[key]=stableValue(v);
+    }
+    return out;
+  }
+  return value===undefined?null:value;
+}
+const canonicalJson=(value:unknown)=>JSON.stringify(stableValue(value));
+const findingSignature=(f:Row)=>{
+  const {technical:_t,...rest}=f;
+  return canonicalJson({
+    ...rest,
+    severity:f.severity??null,
+    code:f.code??null,
+    rule_id:f.rule_id??null,
+    shift_id:f.shift_id??null,
+    person_id:f.person_id??null,
+    start:f.start??null,
+    end:f.end??null,
+    availability_id:f.availability_id??null,
+    message:f.technical??f.message??null,
+    detail:f.detail??null,
+  });
+};
+const sortedFindingSignatures=(findings:unknown)=>
+  (Array.isArray(findings)?(findings as Row[]):[]).map(findingSignature).sort();
+const sameStringList=(a:string[],b:string[])=>a.length===b.length&&a.every((v,i)=>v===b[i]);
+type PreviewSnapshot={valid:boolean;errorCount:number;warningCount:number;findings:string[];counts:string;changes:string};
+const stripVolatile=(row:Row|null|undefined)=>{
+  if(!row)return null;
+  const {updated_at:_u,revision:_r,...rest}=row;
+  return rest;
+};
+const snapshotPreview=(result:Row):PreviewSnapshot=>{
+  const v=(result.validation||{}) as Row;
+  const findings=Array.isArray(v.findings)?(v.findings as Row[]):[];
+  const changes=Array.isArray(result.impact?.changes)?(result.impact.changes as Row[]):[];
+  return {
+    valid:Boolean(v.valid),
+    errorCount:Number(v.error_count??findings.filter(f=>f.severity==='error').length),
+    warningCount:Number(v.warning_count??findings.filter(f=>f.severity==='warning').length),
+    findings:sortedFindingSignatures(findings),
+    counts:canonicalJson(result.impact?.counts??null),
+    changes:canonicalJson(changes.map(r=>({
+      kind:r.kind??null,
+      before_id:r.before_id??null,
+      after_id:r.after_id??null,
+      fields:Array.isArray(r.fields)?[...r.fields].sort():[],
+      before:stripVolatile(r.before),
+      after:stripVolatile(r.after),
+    }))),
+  };
+};
+const samePreview=(a:PreviewSnapshot,b:PreviewSnapshot)=>
+  a.valid===b.valid&&a.errorCount===b.errorCount&&a.warningCount===b.warningCount
+  &&sameStringList(a.findings,b.findings)&&a.counts===b.counts&&a.changes===b.changes;
 export function refreshAfterDraftSave(form:HTMLFormElement,ctx:Context){
   refreshAfterSave(form,ctx,'Draft saved. Could not refresh the rota. ');
 }
@@ -64,7 +125,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   refreshAfterDraftSave(form,ctx);
   const reopenTarget=session?.mode==='move'?'Move':session?.sessionTarget;
   const output=el('div',{class:'span-2','aria-live':'polite'});
-  let captured='',fingerprint='',epoch=0,running:Promise<void>|null=null,saving=false;
+  let captured='',fingerprint='',capturedPreview:PreviewSnapshot|null=null,epoch=0,running:Promise<void>|null=null,saving=false;
   let stopPreview:AbortController|null=null,cancelLive=()=>{};
   let inFlightSave:Promise<Row>|null=null,retryAttempt:{body:string;fingerprint:string|undefined}|null=null;
   let recovery:UnconfirmedSave|undefined,edits=0;
@@ -122,19 +183,20 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     }else if([401,403,404].includes(error.status)||error.code==='STALE_REVISION')
       form.dispatchEvent(new Event('supervisors-stale'));
   };
-  const describe=(row:Row|null,showLinks:boolean)=>{
+  const describe=(row:Row|null,showLinks:boolean):Child=>{
     if(!row)return 'None';
     const zone=ctx.me.organisation.timezone;
     const name=(id:string)=>fullNameOf(ctx.catalogues.people.find(person=>person.id===id));
-    const names=row.participants.map((p:Row)=>{
+    const names=row.participants.flatMap((p:Row,i:number):Child[]=>{
       const role=!showLinks?'':p.participation==='trainee'?' · Trainee':p.participation==='supervisor'?' · Supervisor':'';
-      const supervisor=showLinks&&p.supervisor_person_id?' · supervised by '+isolate(name(p.supervisor_person_id)):'';
+      const supervisor=showLinks&&p.supervisor_person_id?[' · supervised by ',bidi(name(p.supervisor_person_id))]:[];
       const presence=p.segments?.length?' [presence '+p.segments.map((part:Row)=>formatTime(part.start,zone)+'–'+formatTime(part.end,zone)).join('; ')+']':'';
       const person=name(p.person_id);
-      return (role||supervisor?isolate(person):person)+role+supervisor+presence;
-    }).join(', ')||'Unassigned';
+      return [i?', ':'',role||supervisor.length?bidi(person):person,role,...supervisor,presence];
+    });
     const location=labelOf(ctx.catalogues.locations.find(item=>item.id===row.location_id));
-    return `${formatDate(row.start,zone)} ${formatTime(row.start,zone)} → ${formatDate(row.end,zone)} ${formatTime(row.end,zone)} · ${location} · ${names}${row.cancelled?' · Closed':''}${row.locked?' · Locked':''}`;
+    return el('span',{},`${formatDate(row.start,zone)} ${formatTime(row.start,zone)} → ${formatDate(row.end,zone)} ${formatTime(row.end,zone)} · ${location} · `,
+      ...(names.length?names:['Unassigned']),`${row.cancelled?' · Closed':''}${row.locked?' · Locked':''}`);
   };
   // One calculation at a time: asking again while one runs queues one more run after it (overlapping runs could
   // leave the form with no usable result).
@@ -149,7 +211,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   async function run(prepared?:Prepared){
     if(saving||!form.isConnected)return;
     if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
-    captured='';fingerprint='';refused='';const started=epoch;let body='';
+    captured='';fingerprint='';capturedPreview=null;refused='';const started=epoch;let body='';
     const stop=new AbortController();stopPreview=stop;
     const obsolete=()=>stop.signal.aborted||saving||!form.isConnected||started!==epoch;
     output.replaceChildren(note('Calculating from current server inputs. Nothing has been saved.'));
@@ -163,7 +225,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const current=JSON.stringify(await read());
       if(obsolete())return;
       if(current!==body){output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));return;}
-      captured=body;fingerprint=result.source_fingerprint;
+      captured=body;fingerprint=result.source_fingerprint;capturedPreview=snapshotPreview(result);
       if(supervisorRefusal?.body===body)supervisorRefusal=undefined;
       form.dispatchEvent(new Event('impact-calculated'));
       // A preview is neutral (never success green): nothing is saved until Save.
@@ -205,9 +267,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     epoch++;refused='';
     const wasCalculating=!!stopPreview;abortPreview();
     if(session?.problem()){
-      captured='';fingerprint='';
+      captured='';fingerprint='';capturedPreview=null;
       showProblem();
-    }else if(captured){captured='';fingerprint='';output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}
+    }else if(captured){captured='';fingerprint='';capturedPreview=null;output.replaceChildren(note('Values changed. Recalculate draft impact.','warning'));}
     else if(wasCalculating)output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));
     else if(output.querySelector('.notice.error,.preview-unavailable'))output.replaceChildren();
   };
@@ -249,17 +311,60 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     const listSettled=(event as CustomEvent<{listSettled:boolean}>).detail?.listSettled;
     if(!listSettled)edited();
     // A queued direct save needs no new preview. Adding or removing a row still invalidates it, even if the row is incomplete.
-    if(saving&&!captured&&!refused){
+    if(saving){
       if(!listSettled)invalidate();
       return;
     }
     const was=epoch;if(running)await running.catch(()=>{});
-    if(was!==epoch||running)return;
+    if(saving||was!==epoch||running)return;
     // With no result to compare, an async read could finish after Save and cancel that newer request.
     if(!captured&&!refused){if(probeValidity(form)){invalidate();soon();}return;}
     const now=await Promise.resolve().then(()=>read()).then(value=>JSON.stringify(value),()=>'');
-    if(was!==epoch||running||(now?now===captured||now===refused:!captured&&!refused))return;
+    if(saving||was!==epoch||running||(now?now===captured||now===refused:!captured&&!refused))return;
     invalidate();soon();});
+  // Non-supervised draft edits: automatically reconcile once on 409 STALE_REVISION / STALE_PREVIEW / STALE_INPUTS.
+  const reconcileStaleDraft=async(value:Command,workspaceId:string,seen:boolean,unchanged?:()=>boolean):Promise<Row>=>{
+    try{
+      const meta=await rotaMeta(workspaceId,path=>get<Row>(path,{fresh:true}) as never);
+      const freshW=(meta as unknown as Row).workspace as Row|undefined;
+      if(!freshW||freshW.status!=='draft'){
+        void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
+        throw new Error('This rota is no longer a draft, so nothing was saved.');
+      }
+      const freshCmd:Command={...value,expected_revision:freshW.revision};
+      const preview=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify(freshCmd)});
+      const freshSnap=snapshotPreview(preview);
+      const changed=seen
+        ?(!capturedPreview||!samePreview(capturedPreview,freshSnap))
+        :(!freshSnap.valid||freshSnap.errorCount>0||freshSnap.warningCount>0||freshSnap.findings.length>0);
+      if(changed){
+        const showLinks=freshCmd.kind==='draft.move'||freshCmd.kind==='shift.update'||freshCmd.kind==='shift.create';
+        output.replaceChildren(
+          note(seen
+            ?'The rota changed while you were working and the draft impact no longer matches what you reviewed. Nothing was saved. Review the updated impact and try saving again.'
+            :'The rota changed while you were working and this edit now has new checks to review. Nothing was saved. Review the updated impact and try saving again.','warning'),
+          table(['Change','Before','After','Changed fields'],preview.impact.changes.map((r:Row)=>[r.kind,describe(r.before,showLinks),describe(r.after,showLinks),r.fields.join(', ')||'Whole session'])),
+          ...(preview.validation.findings?.length?[previewFindings(ctx,preview.validation.findings,preview.impact.changes.flatMap((r:Row)=>[r.before_id,r.after_id].filter(Boolean)))]:[]));
+        void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
+        throw new Error('');
+      }
+      return await ownErrors(()=>command(freshCmd.kind,freshCmd.payload,freshCmd.target_id??undefined,freshW.revision,preview.source_fingerprint,unchanged));
+    }catch(reconcileError){
+      if(reconcileError instanceof Error&&reconcileError.message==='')throw reconcileError;
+      if(reconcileError instanceof ApiError&&reconcileError.status>=400&&reconcileError.status<500){
+        if(reconcileError.status===409&&['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS'].includes(reconcileError.code)){
+          void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
+          throw new Error('The rota changed again while retrying. Review the updated draft and try again.');
+        }
+        const findings:Row[]=((reconcileError.details as {findings?:Row[]}|undefined)?.findings||[]).filter(f=>f.severity==='error');
+        output.replaceChildren(note(reconcileError.message,'error',reconcileError),
+          ...(findings.length?[previewFindings(ctx,findings,findings.map(f=>f.shift_id),['draft.swap','draft.move'].includes(value.kind))]:[]));
+        void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
+        throw new Error('');
+      }
+      throw reconcileError;
+    }
+  };
   form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),calculate,output));
   return async()=>{
     // D-077: a draft edit saves on one press. The preview is optional: the server refuses what it will not admit, keeps
@@ -299,21 +404,27 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const saveFingerprint=sameRetry?sameRetry.fingerprint:(seen?fingerprint:undefined);
       if(!sameRetry)recovery=undefined;
       retryAttempt={body:now,fingerprint:saveFingerprint};
-      const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged).catch(error=>{
+      const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged).catch(async error=>{
         if(error instanceof ApiError&&error.status>0&&error.status<500){retryAttempt=null;recovery=undefined;}
         if(error instanceof UnconfirmedSave){
           if(session&&submitted===edits){
             // “Not saved yet” is no longer known. Keep the original fingerprint only for a same-key retry.
-            recovery=error;captured='';fingerprint='';output.replaceChildren();showProblem();
+            recovery=error;captured='';fingerprint='';capturedPreview=null;output.replaceChildren();showProblem();
           }
           throw error;
         }
         if(session?.valid()&&error instanceof ApiError&&error.code==='STALE_REVISION')throw new Error(session.requireReopen());
         // A fingerprint can fail before the revision check. It describes only the proposal sent.
-        const changed=staleSessionInputs(error,saveFingerprint);
+        const changed=staleSessionInputs(error,saveFingerprint)
+          ||(error instanceof ApiError&&error.status===409&&error.code==='STALE_INPUTS'?'Scheduling inputs changed.':undefined);
         if(session&&changed){
           if(!unchanged?.())throw new Error(session.problem()||'The earlier changes were not saved.');
           throw new Error(session.requireReopen(`${changed} Reopen ${reopenTarget} to check who can work.`));
+        }
+        const workspaceId=typeof value.payload?.workspace_id==='string'?value.payload.workspace_id:'';
+        if(!session&&workspaceId&&error instanceof ApiError&&error.status===409
+          &&['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS'].includes(error.code)){
+          return await reconcileStaleDraft(value,workspaceId,seen,unchanged);
         }
         if(started===epoch&&(!session||session.valid()))checkAccess(error,now);
         if(session?.problem())throw new Error(session.problem());

@@ -18,7 +18,7 @@ const scheduleCoverage=(rows:Row[])=>rows.map(row=>withoutDetail(row,SCHEDULE_DE
  *  held draft at the delta's base revision). Without its scoped findings and coverage it is partial: null, read whole. */
 export function remoteEdit(c:LiveChange):Row|null{
   const x=c as unknown as Row,d=x.delta as EditDelta|undefined;
-  return c.scope==='workspace'&&!!c.id&&d&&x.workspace&&x.health&&Array.isArray(d.findings?.items)&&Array.isArray(d.coverage?.items)?x:null;
+  return c.scope==='workspace'&&!!c.id&&x.workspace_reread_required!==true&&d&&x.workspace&&x.health&&Array.isArray(d.findings?.items)&&Array.isArray(d.coverage?.items)?x:null;
 }
 
 /** A pulse's changes with this page's own rota check taken out (PERF slice c: the worker names the check's job on its
@@ -72,14 +72,20 @@ export function missingCatalogueRefs(
   return [...missing];
 }
 
+export interface EditDeltaQuotas {
+  person_ids?:string[];rows:Row[];complete?:boolean;metric_version?:string|null;timezone?:string|null;
+  basis?:string|null;fingerprint?:string|null;source_state?:string|null;empty_policy_ids?:string[]|null;absent?:boolean;
+}
+
 /** A draft edit's delta (edit, Undo and Redo replies: build/handoff/EDIT-DELTA.md): what changed from `base_revision`
- * to `revision`. Findings and coverage are replaced inside their scope, never merged by guess. */
+ * to `revision`. Findings, coverage and quota rows are replaced inside their scope, never merged by guess. */
 export interface EditDelta {
   base_revision:number;revision:number;stale?:boolean;
   shifts?:Row[];removed_shift_ids?:string[];
   assignments?:Row[];removed_assignment_ids?:string[];
   findings?:{shift_ids?:string[];person_ids?:string[];items:Row[]};
   coverage?:{shift_ids?:string[];person_ids?:string[];items:Row[]};
+  quota_report?:EditDeltaQuotas|null;
   current_fingerprint?:string;current_input_revision?:number;current_availability_revision?:number;
 }
 
@@ -164,9 +170,28 @@ function findingShown(finding:Row,shown:ShownWindow):boolean{
     return related.length?related.some(id=>shown.ids.has(id)):shown.overlaps(o);});
 }
 
+function patchQuotaReport(held:Record<string,unknown>|null|undefined,patch:EditDeltaQuotas|null|undefined):Record<string,unknown>|undefined{
+  if(!patch)return held??undefined;
+  if(patch.absent)return undefined;
+  const people=new Set((patch.person_ids||[]).map(String));
+  const kept=((held?.rows||[]) as Row[]).filter(r=>!people.has(String(r.person_id)));
+  const rows=[...kept,...(patch.rows||[])].sort((a,b)=>
+    String(a.display_name||'').toLowerCase().localeCompare(String(b.display_name||'').toLowerCase())
+    ||String(a.person_id||'').localeCompare(String(b.person_id||''))
+    ||String(a.policy_id||'').localeCompare(String(b.policy_id||''))
+    ||String(a.starts_on||'').localeCompare(String(b.starts_on||''))
+    ||String(a.comparison||'').localeCompare(String(b.comparison||'')));
+  const meta:Record<string,unknown>={};
+  for(const k of ['metric_version','timezone','basis','fingerprint','source_state','empty_policy_ids'] as const){
+    if(patch[k]!==undefined&&patch[k]!==null)meta[k]=patch[k];
+  }
+  return {...(held||{}),...meta,complete:patch.complete??held?.complete??true,rows};
+}
+
 /** The draft as the server now has it, from the copy held and the reply's delta; null when it cannot be applied exactly
  *  (no delta, stale, a different revision, only a window held, no current fingerprint): the caller reads the rota whole. */
 export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
+  if(reply?.workspace_reread_required===true)return null;
   const d=reply?.delta as EditDelta|undefined,w=reply?.workspace as Row|undefined;
   // An amendment's change list (change_diff) is the server's to recompute: read it whole.
   // A provisional draft patched only from committed shift rows (current_fingerprint === '') holds stale
@@ -188,12 +213,13 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   const shifts=orderedSessions(byId);
   const old=held.workspace.validation||{};
   const findings=replaceScoped(old.findings,d.findings,true),coverage=replaceScoped(old.coverage,d.coverage&&{...d.coverage,items:scheduleCoverage(d.coverage.items)});
-  // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings and coverage, patched, stay.
+  const quotaReport=patchQuotaReport(old.quota_report,d.quota_report);
+  // The reply's workspace carries the check as a summary (counts, fingerprint); the held findings, coverage and quota rows, patched, stay.
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
   // Provisional check fields belong only to the reply that carries them, never inherited from an earlier provisional check.
   const summary=(w.validation||reply!.validation||{}) as Row;
-  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
-  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage};
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,...base}=old;
+  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage,...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
   const hasCurrent=summary.scope==='command_changes'||typeof w.validation_current==='boolean'||typeof held.workspace.validation_current==='boolean';
   const current=summary.scope==='command_changes'?false
     :typeof w.validation_current==='boolean'?w.validation_current
@@ -207,17 +233,111 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
  *  the sessions it names. Null for no delta, a stale one, another base, or one about assignments (its sessions are not
  *  the ones changed): those rows lack the sessions' current details until the rota is read again. */
 export function exactEditDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):EditDelta|null{
+  if(reply?.workspace_reread_required===true)return null;
   const d=reply?.delta as EditDelta|null|undefined,w=reply?.workspace as Row|undefined;
   return !!held&&!!w&&!!d&&d.stale!==true&&Number(d.base_revision)===Number(held.workspace.revision)&&Number(d.revision)===Number(w.revision)
     &&Array.isArray(d.shifts)&&!d.assignments?.length&&!d.removed_assignment_ids?.length?d:null;
 }
+const hasAuditedOverride=(p:Row)=>typeof p.override_reason==='string'&&p.override_reason.trim().length>=3;
+const ABSENCE_CONFLICT_CODES=new Set(['UNAVAILABLE','EXTERNAL_ROTATION']);
+function provisionalPresentCount(shift:Row):number{
+  const participants=(shift.participants||[]) as Row[];
+  const reported=new Set(((shift.absence_reports||[]) as Row[]).map(r=>String(r.person_id)));
+  const overlap=new Set(((shift.double_booking_conflicts||[]) as Row[]).filter(c=>String(c.code)==='TIME_OVERLAP').map(c=>String(c.person_id)));
+  const absent=new Set(((shift.double_booking_conflicts||[]) as Row[]).filter(c=>ABSENCE_CONFLICT_CODES.has(String(c.code))).map(c=>String(c.person_id)));
+  return participants.filter(p=>{
+    const pid=String(p.person_id);
+    if(reported.has(pid)||overlap.has(pid))return false;
+    if(!absent.has(pid))return true;
+    return hasAuditedOverride(p);
+  }).length;
+}
+function requiredMinimumOf(shift:Row):number{
+  const reqs=shift.type_snapshot?.definition?.requirements;
+  if(!Array.isArray(reqs))return 0;
+  return reqs.reduce((max:number,r:Row)=>Math.max(max,Math.max(0,Number(r?.minimum)||0)),0);
+}
+function isRealCoverageRow(cov:Row):boolean{
+  return 'required' in cov||'available_eligible' in cov||'places_open' in cov||'status' in cov;
+}
+function patchCommittedCoverage(held:WorkspaceData,oldCoverage:Row[]|undefined,rows:Row[],removed:string[],reply:Row,overlaps:(row:Row)=>boolean):Row[]{
+  const gone=new Set(removed.map(String));
+  const changedById=new Map<string,Row>(rows.map(s=>[String(s.id),s]));
+  const affected=new Set<string>([...gone,...changedById.keys()]);
+  const replyDelta=reply.delta as EditDelta|null|undefined;
+  const matchingDelta=!!replyDelta&&replyDelta.stale!==true
+    &&Number(replyDelta.base_revision)===Number(held.workspace.revision)
+    &&Number(replyDelta.revision)===Number(reply.workspace?.revision);
+  const serverItems=matchingDelta&&Array.isArray(replyDelta.coverage?.items)
+    ?scheduleCoverage(replyDelta.coverage!.items)
+    :Array.isArray(reply.coverage)?scheduleCoverage(reply.coverage as Row[]):null;
+  if(serverItems){
+    const scope=matchingDelta&&replyDelta.coverage?.shift_ids?.length?replyDelta.coverage:{shift_ids:[...affected],person_ids:[],items:serverItems};
+    const shown=held.partial?{ids:new Set([...held.shifts.map(s=>String(s.id)),...rows.map(s=>String(s.id))].filter(id=>!gone.has(id))),overlaps}:undefined;
+    return replaceScoped(oldCoverage,{...scope,items:serverItems},false,shown)||[];
+  }
+  const priorShiftById=new Map<string,Row>((held.shifts||[]).map(s=>[String(s.id),s as unknown as Row]));
+  const seenShifts=new Set<string>();
+  const kept:Row[]=[];
+  for(const cov of oldCoverage||[]){
+    const sid=String(cov.shift_id);
+    if(gone.has(sid))continue;
+    const s=changedById.get(sid);
+    if(!s){kept.push(cov);continue;}
+    seenShifts.add(sid);
+    if(!isRealCoverageRow(cov)){kept.push(cov);continue;}
+    const scheduled=(s.participants||[]).length;
+    if(s.cancelled||s.closed){
+      kept.push({...cov,start:s.start,end:s.end,scheduled,available_eligible:0,required:0,places_needed:0,places_filled:0,places_open:0,status:s.closed?'closed':'cancelled'});
+      continue;
+    }
+    const present=provisionalPresentCount(s);
+    const priorShift=priorShiftById.get(sid);
+    if(priorShift&&String(priorShift.start)===String(s.start)&&String(priorShift.end)===String(s.end)){
+      const oldPresent=provisionalPresentCount(priorShift);
+      const delta=present-oldPresent;
+      const required=Math.max(0,Number(cov.required??(cov.status==='gap'?1:0)));
+      const needed=Math.max(required,Number(cov.places_needed??required));
+      const baseAvail=cov.available_eligible!=null?Number(cov.available_eligible):oldPresent;
+      const available=Math.min(present,Math.max(0,baseAvail+delta));
+      const open=Math.max(0,needed-available);
+      const filled=Math.max(0,needed-open);
+      const status=needed===0&&required===0?(cov.status==='not_staffed'?'not_staffed':'covered'):open>0?'gap':'covered';
+      kept.push({...cov,scheduled,available_eligible:available,places_needed:needed,places_filled:filled,places_open:open,status});
+      continue;
+    }
+    const required=requiredMinimumOf(s);
+    const open=Math.max(0,required-present);
+    const filled=Math.max(0,required-open);
+    kept.push({...cov,start:s.start,end:s.end,scheduled,available_eligible:present,required,places_needed:required,places_filled:filled,places_open:open,
+      status:required===0?'not_staffed':open>0?'gap':'covered'});
+  }
+  for(const [sid,s] of changedById){
+    if(seenShifts.has(sid))continue;
+    if(held.partial&&!priorShiftById.has(sid)&&!overlaps(s))continue;
+    if(!s.cancelled&&!s.closed&&!Array.isArray(s.type_snapshot?.definition?.requirements))continue;
+    const scheduled=(s.participants||[]).length;
+    if(s.cancelled||s.closed){
+      kept.push({shift_id:s.id,start:s.start,end:s.end,scheduled,available_eligible:0,required:0,places_needed:0,places_filled:0,places_open:0,status:s.closed?'closed':'cancelled'} as unknown as Row);
+      continue;
+    }
+    const present=provisionalPresentCount(s);
+    const required=requiredMinimumOf(s);
+    const open=Math.max(0,required-present);
+    const filled=Math.max(0,required-open);
+    kept.push({shift_id:s.id,start:s.start,end:s.end,scheduled,available_eligible:present,required,places_needed:required,places_filled:filled,places_open:open,
+      status:required===0?'not_staffed':open>0?'gap':'covered'} as unknown as Row);
+  }
+  return kept;
+}
+
 /** Applies committed shift rows from a draft-edit receipt when `applyEditDelta` cannot patch findings/coverage
  *  authoritatively (e.g. bounded delta omitted on a large rota, or a windowed draft). Always marks validation
  *  non-current and clears `current_fingerprint` so review stays blocked until authoritative validation finishes
  *  and the follow-up server read replaces provisional check data while rejecting any older revision. */
 export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|null|undefined,overlaps:(row:Row)=>boolean=()=>true):WorkspaceData|null{
   const w=reply?.workspace as Row|undefined;
-  if(!held||!reply||!w||held.workspace.base_publication_id||w.base_publication_id||w.status!=='draft'||held.workspace.id!==w.id)return null;
+  if(!held||!reply||reply.workspace_reread_required===true||!w||held.workspace.base_publication_id||w.base_publication_id||w.status!=='draft'||held.workspace.id!==w.id)return null;
   if(Number(w.revision)!==Number(held.workspace.revision)+1)return null;
   // #3846: a delta from exactly this copy's revision is the edit's own account (exactEditDelta). The rest stays the held,
   // older check: provisional.
@@ -228,12 +348,15 @@ export function applyCommittedShiftRows(held:WorkspaceData|undefined,reply:Row|n
   const shifts=orderedSessions(patchSessions(held,rows,removed));
   const old=held.workspace.validation||{};
   const summary=(w.validation||reply?.validation||{}) as Row;
-  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,...base}=old;
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,...base}=old;
   // #3846: a window lists only the findings and coverage of the sessions it shows (readWindow); a delta's rows about others stay out.
   const shown=held.partial&&exact?{ids:new Set(shifts.filter(overlaps).map(s=>String(s.id))),overlaps}:undefined;
   const findings=exact?replaceScoped(old.findings,d!.findings,true,shown):old.findings;
-  const coverage=exact?replaceScoped(old.coverage,d!.coverage&&{...d!.coverage,items:scheduleCoverage(d!.coverage.items||[])},false,shown):old.coverage;
-  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings:findings||[],coverage:coverage||[]};
+  const coverage=exact
+    ?replaceScoped(old.coverage,d!.coverage&&{...d!.coverage,items:scheduleCoverage(d!.coverage.items||[])},false,shown)
+    :patchCommittedCoverage(held,old.coverage,rows,removed,reply,overlaps);
+  const quotaReport=exact?patchQuotaReport(old.quota_report,d!.quota_report):old.quota_report;
+  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings:findings||[],coverage:coverage||[],...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
   return {
     ...held,
     workspace:{...held.workspace,...w,validation,validation_current:false},

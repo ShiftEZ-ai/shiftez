@@ -1,4 +1,4 @@
-import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,isolate,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
+import {legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,bidi,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,request} from './api.js';
@@ -126,10 +126,14 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
       const origin=blocked.has(source.id);
       const names=(blocked.get(origin?source.id:destination)??[]).flatMap(id=>{
         const person=ctx.catalogues.people.find(row=>row.id===id);
-        return person?[isolate(fullNameOf(person))]:[];
+        return person?[bidi(fullNameOf(person))]:[];
       });
-      repair.append(note((names.length?'Edit the '+(origin?'source':'destination')+' session first. Repair the saved supervisor link for '+names.join(', ')+'.'
-        :'Check the saved supervisor links in both sessions.')+' After repairing the link, reopen Move.','warning'));
+      const warning=note('','warning');
+      if(names.length)warning.append('Edit the '+(origin?'source':'destination')+' session first. Repair the saved supervisor link for ',
+        ...names.flatMap((name,i)=>i?[', ',name]:[name]),'.');
+      else warning.append('Check the saved supervisor links in both sessions.');
+      warning.append(' After repairing the link, reopen Move.');
+      repair.append(warning);
     };
     form.addEventListener('supervisors-stale',event=>{
       const seats=(event as CustomEvent<ReadonlyMap<string,string>>).detail;

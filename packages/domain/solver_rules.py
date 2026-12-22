@@ -36,7 +36,9 @@ from .rule_serialization import stored_definition
 # 62: bind repair evidence to the mandatory handover checks.
 # 63: keep sessions that request staffing within that request in every run, not only with fair share goals.
 # 64: keep handover duties uncapped and lift staffing limits only where a fixed balance target counts.
-COMPILER_VERSION = 'cp-sat-64'
+# 65: bind each overtime line to its approved limits and dated offered-hour shares.
+# 66: compile advisory spread_evenly, supervision spread tie-breaker, and recurring supervision_continuity.
+COMPILER_VERSION = 'cp-sat-66'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 
@@ -50,10 +52,11 @@ def session_span_days(shifts):
     return (last - first).total_seconds() / 86400
 SUPPORTED_RULES = frozenset({
     'team_lead_requirement', 'handover_overlap', 'restriction', 'min_rest', 'minimum_cover', 'maximum_participants',
-    'supervision_limit', 'spread_evenly', 'max_hours', 'max_duties', 'block_quota',
+    'supervision_limit', 'spread_evenly', 'supervision_continuity', 'absence_closure', 'max_hours', 'max_duties', 'block_quota',
     'forbidden_transition', 'max_consecutive_days', 'travel_buffer', *DUTY_RUN_CODES,
     'max_consecutive_weekends', 'allocation_overtime', 'allocation_preference', 'balance_goal',
-    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'staffing_combinations',
+    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession', 'together_apart', 'duty_alternation',
+    'staffing_combinations',
     'catalogue',  # its lines are the kinds above (packages/domain/rule_lines.py), each checked here
 })
 

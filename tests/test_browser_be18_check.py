@@ -1,6 +1,6 @@
 """Resume the real complete check queued by an assignment edit, through the existing UI."""
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -10,7 +10,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
 from packages.contracts.schemas import JOB_STOPS
-from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until
+from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until, pause_clock
 from .test_be18_command_latency import edit, worker_up
 from .browser_acceptance_support import shot
 
@@ -444,8 +444,7 @@ def test_undo_check_settles_after_dropped_settle_redraw_and_missed_worker_pulse(
                      if j['kind'] == 'validation' and j['status'] == 'queued')
         wait_until(page, lambda: any(f"job_id={check['id']}" in r.request.url for r in job_streams),
                    'the Undo check never subscribed to its job stream')
-        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
-        page.clock.pause_at(clock + timedelta(milliseconds=100))
+        pause_clock(page, 100)
         try:
             wait_until(page, lambda: state['status_in_flight'] == 0,
                        'a status read was still on its way before the worker ran')

@@ -2,11 +2,12 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
+import logging
 import re
 from typing import Annotated, Any, ClassVar, Literal, Union, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from uuid import uuid4
-from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, field_validator, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, WrapValidator, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
@@ -5130,7 +5131,8 @@ class SessionSummary(Schema):
 
 
 FindingCauseCode = Literal['no_candidate_sessions', 'no_eligible_people', 'capacity_short',
-                           'person_unavailable', 'empty_population', 'partial_window', 'unfilled', 'above_limit']
+                           'person_unavailable', 'empty_population', 'partial_window', 'unfilled', 'above_limit',
+                           'allocation_order_skipped']
 
 
 QuotaProrationStatus = Literal['full', 'prorated', 'zero', 'fixed']
@@ -5195,6 +5197,55 @@ class FindingCause(Schema):
     basis: Literal['known_records_not_solver_proof'] = 'known_records_not_solver_proof'
 
 
+# A stored check keeps these for grouping and diagnostics. An answer never carries them: they say which duties lie in a
+# person's leave and why each candidate was passed over, or repeat what the finding's own detail already names.
+INTERNAL_CAUSE_FIELDS = frozenset({
+    'classification', 'leave_shift_ids', 'candidates', 'skip_reasons', 'earlier_shift_id', 'later_shift_id',
+    'earlier_priority_tier', 'priority_tier', 'order_scope', 'rule_id', 'rule_version'})
+
+
+def _explanation_dropped(part, value, error):
+    """Codes and contract field names only: a value, or a key the contract does not know, can name people or their leave."""
+    code = value.get('code') if isinstance(value, dict) else None
+    known = {name for model in (FindingCause, QuotaProration, FindingFixHint, FindingFixPrefill, FindingSeriesMatch,
+                                FindingCauseGroup) for name in model.model_fields}
+    logging.getLogger('rota.contracts').error('finding_explanation_dropped', extra={
+        'part': part, 'cause_code': code if code in get_args(FindingCauseCode) else 'unknown',
+        'fields': sorted({'.'.join(p if p in known else 'unknown' for p in e['loc'] if isinstance(p, str)) for e in error.errors(include_url=False, include_input=False)})})
+
+
+def _public_cause(value, handler):
+    """A cause outside the contract is left out of the answer; its finding, and everyone else's, stay."""
+    if isinstance(value, dict):
+        value = {key: item for key, item in value.items() if key not in INTERNAL_CAUSE_FIELDS}
+    try:
+        return handler(value)
+    except ValidationError as error:
+        _explanation_dropped('cause', value, error)
+        return None
+
+
+def _fitting_rows(part):
+    def rows(value, handler):
+        try:
+            return handler(value)
+        except ValidationError as error:
+            if not isinstance(value, list):
+                _explanation_dropped(part, value, error)
+                return []
+        kept = []
+        for row in value:
+            try:
+                kept += handler([row])
+            except ValidationError as error:
+                _explanation_dropped(part, row, error)
+        return kept
+    return WrapValidator(rows)
+
+
+PublicFindingCause = Annotated[FindingCause | None, WrapValidator(_public_cause)]
+
+
 class FindingFixPrefill(Schema):
     starts_on: date
     ends_on: date
@@ -5227,6 +5278,9 @@ class FindingFixHint(Schema):
     matching_series: list[FindingSeriesMatch] = Field(default_factory=list)
 
 
+PublicFixHints = Annotated[list[FindingFixHint], _fitting_rows('fix_hints')]
+
+
 FailureClass = Literal['data', 'configuration', 'code']
 RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code']
 
@@ -5241,8 +5295,8 @@ class FindingSummary(Schema):
     rule_version: int | None = Field(default=None, ge=1)
     remediation_type: RemediationType | None = None
     accepted: bool
-    cause: FindingCause | None = None
-    fix_hints: list[FindingFixHint] = Field(default_factory=list)
+    cause: PublicFindingCause = None
+    fix_hints: PublicFixHints = Field(default_factory=list)
     supervisor_shortfalls: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -5254,7 +5308,10 @@ class FindingCauseGroup(Schema):
     finding_keys: list[str]
     person_ids: list[str]
     rule_ids: list[str]
-    fix_hints: list[FindingFixHint]
+    fix_hints: PublicFixHints
+
+
+PublicCauseGroups = Annotated[list[FindingCauseGroup], _fitting_rows('cause_groups')]
 
 
 class RotaCoverageGap(Schema):
@@ -5589,7 +5646,7 @@ class RotaCauseSummary(Schema):
     fingerprint: str
     observations: list[FindingObservationSummary] = Field(default_factory=list)
     repair_tasks: list[RotaRepairTask] = Field(default_factory=list)
-    cause_groups: list[FindingCauseGroup] = Field(default_factory=list)
+    cause_groups: PublicCauseGroups = Field(default_factory=list)
 
 
 class RotaSummary(Schema):
@@ -5622,7 +5679,7 @@ class RotaSummary(Schema):
     people: PeopleCounts
     sessions: list[SessionSummary]
     findings: list[FindingSummary]
-    cause_groups: list[FindingCauseGroup] = Field(default_factory=list)
+    cause_groups: PublicCauseGroups = Field(default_factory=list)
     coverage_gaps: list[RotaCoverageGap]
 
 
@@ -9559,7 +9616,7 @@ class PlanningExclusion(Schema):
     related_records: list[PlanningRecordReference] = Field(default_factory=list)
     owner_roles: list[RoleName] = Field(default_factory=list)
     remediation_path: str | None = None
-    fix_hints: list[FindingFixHint] = Field(default_factory=list)
+    fix_hints: PublicFixHints = Field(default_factory=list)
 
 
 class PlanningCandidate(Schema):
@@ -9636,7 +9693,7 @@ class RequirementEvidence(PeriodReadiness):
     limit: int = Field(ge=1, le=100)
     has_more: bool
     requirement_scope_complete: Literal[False] = False
-    fix_hints: list[FindingFixHint]
+    fix_hints: PublicFixHints
 
 
 class JobInput(Schema):
@@ -10498,8 +10555,8 @@ class TimelineConflict(Schema):
     detail: dict[str, Any] = Field(default_factory=dict)
     outside_rota: bool = False
     window: dict[Literal['start', 'end'], datetime] | None = None
-    cause: FindingCause | None = None
-    fix_hints: list[FindingFixHint] = Field(default_factory=list)
+    cause: PublicFindingCause = None
+    fix_hints: PublicFixHints = Field(default_factory=list)
 
 
 class CatalogueConflictDetails(Schema):

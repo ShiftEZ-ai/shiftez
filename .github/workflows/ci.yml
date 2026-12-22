@@ -640,7 +640,7 @@ jobs:
   # quality-report. The lane may use eight runners at once.
   quality-plan:
     name: Speed and scale plan
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.quality != 'none') || github.head_ref == 'ci/speed-scale-lane'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.quality != 'none')
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -655,7 +655,7 @@ jobs:
       - name: Choose the lane and fetch its history
         env:
           GH_TOKEN: ${{ github.token }}
-          QUALITY_LANE: ${{ inputs.quality || 'daily' }} # TEMPORARY default for the proof run
+          QUALITY_LANE: ${{ inputs.quality }}
         run: python3 -m scripts.ci_quality plan --plan "$RUNNER_TEMP/quality-plan.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -680,7 +680,7 @@ jobs:
         image: postgres:17
         env: *postgres_env
         ports: *postgres_ports
-        # The department-size databases and up to 1 GiB of write-ahead log do not fit the 1 GiB of the other jobs.
+        # Daily shards peak near 0.8 GiB, too close to the 1 GiB of the other jobs, which a full try has already run out of.
         options: >-
           --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=4g
           --health-cmd="pg_isready -U rota_test -d rota_disposable_test"
@@ -725,11 +725,6 @@ jobs:
         env: *chromium_cache_hit
         run: *install_chromium
 
-      - name: Sample the database's peak size (temporary)
-        run: |
-          id=$(docker ps -q --filter ancestor=postgres:17)
-          nohup bash -c 'peak=0; while sleep 2; do now=$(docker exec "$0" df -k --output=used /var/lib/postgresql/data | tail -1); (( now > peak )) && peak=$now && echo "$(date -u +%T) $peak KiB, memory free $(free -m | awk "/Mem/{print \$7}") MiB" >> "$1"; done' "$id" "$RUNNER_TEMP/peak.txt" > /dev/null 2>&1 &
-
       # One test at a time and no retries. The step's limit is below the job's, so a stuck shard still leaves its records.
       - name: Run the tests one at a time
         timeout-minutes: 100
@@ -737,10 +732,6 @@ jobs:
           QUALITY_PLAN: ${{ runner.temp }}/quality-plan.json
           QUALITY_RECORDS: ${{ runner.temp }}/quality-records
         run: python -m pytest tests -p scripts.ci_quality --continue-on-collection-errors --timeout 2400 --durations 10
-
-      - name: Show the database's peak size (temporary)
-        if: ${{ !cancelled() }}
-        run: tail -n 5 "$RUNNER_TEMP/peak.txt"; nproc; free -m
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -754,7 +745,7 @@ jobs:
   quality-report:
     name: Speed and scale report
     needs: [quality-plan, quality]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.head_ref == 'ci/speed-scale-lane') && needs.quality-plan.result != 'skipped' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10

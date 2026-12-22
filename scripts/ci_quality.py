@@ -135,7 +135,9 @@ def pytest_collection_modifyitems(config, items):
 def failure_message(report):
     crash = getattr(report.longrepr, "reprcrash", None)
     text = crash.message if crash else report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
-    return " ".join(text.split())[:MESSAGE_LENGTH]
+    text, half = " ".join(text.split()), MESSAGE_LENGTH // 2
+    # A long message starts with the measurements and ends with the comparison that failed. Both are needed.
+    return text if len(text) <= MESSAGE_LENGTH else f"{text[:half]} ... {text[-half:]}"
 
 
 def pytest_collectreport(report):

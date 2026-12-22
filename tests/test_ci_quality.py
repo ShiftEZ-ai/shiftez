@@ -96,7 +96,7 @@ def test_scale(size, record_property):
     record_property("solve_seconds", 2.5)
 
 @pytest.mark.wall_benchmark
-def test_slow(): assert 3 < 2, "3 s is over the 2 s limit"
+def test_slow(): assert 3 < 2, "3 s is over the 2 s limit" + " and more" * 100
 
 @pytest.fixture
 def broken(): raise RuntimeError("no database")
@@ -137,7 +137,8 @@ def test_the_plugin_records_every_result_of_the_lane_once(tmp_path, lane):
     assert outcomes == {**dict.fromkeys(cases, "passed"), "test_slow": "failed", "test_setup": "error",
                         "test_skipped": "skipped"}
     assert results["test_one.py::test_scale[department]"]["properties"] == {"solve_seconds": 2.5}
-    assert "3 s is over the 2 s limit" in results["test_one.py::test_slow"]["message"]
+    message = results["test_one.py::test_slow"]["message"]
+    assert "3 s is over the 2 s limit" in message and message.endswith("assert 3 < 2") and len(message) < 420
     assert results["test_unreadable.py"]["outcome"] == "error"
 
 
@@ -285,7 +286,7 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
     jobs = workflow["jobs"]
     lane = {"quality-plan", "quality", "quality-report"}
     assert jobs["quality-plan"]["if"] == ("github.event_name == 'schedule' || "
-                                          "(github.event_name == 'workflow_dispatch' && inputs.quality != 'none') || github.head_ref == 'ci/speed-scale-lane'")
+                                          "(github.event_name == 'workflow_dispatch' && inputs.quality != 'none')")
     # PyYAML reads the "on" key as True.
     assert workflow[True]["workflow_dispatch"]["inputs"]["quality"]["default"] == "none"
     assert len(workflow[True]["schedule"]) == 1

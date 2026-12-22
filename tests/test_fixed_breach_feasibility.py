@@ -139,9 +139,9 @@ def test_a_place_beside_pinned_absence_that_someone_can_fill_is_filled(h):
     assert [f['detail']['available'] for f in errors(result['validation']) if f['code'] == 'COVERAGE_GAP'] == [1]
 
 
-def test_a_fillable_place_is_not_fixed_until_the_search_proves_it(h, monkeypatch):
-    """A search stopped before its proof may hold a rota with a place still open: a gap, not a fixed breach."""
-    data = rota(h, [(DAY, 1, 1, [0], [0])], people=1, leave=[day_off(0)])
+@pytest.fixture
+def unproven_search(monkeypatch):
+    """Every search stops with a rota but before its proof."""
     solve = cp_model.CpSolver.solve
 
     def stopped(self, *args, **kwargs):
@@ -150,6 +150,11 @@ def test_a_fillable_place_is_not_fixed_until_the_search_proves_it(h, monkeypatch
 
     monkeypatch.setattr(cp_sat.cp_model.CpSolver, 'solve', stopped)
     monkeypatch.setattr(cp_sat.cp_model.CpSolver, 'best_objective_bound', property(lambda self: 0.0))
+
+
+def test_a_fillable_place_is_not_fixed_until_the_search_proves_it(h, unproven_search):
+    """A search stopped before its proof may hold a rota with a place still open: a gap, not a fixed breach."""
+    data = rota(h, [(DAY, 1, 1, [0], [0])], people=1, leave=[day_off(0)])
     result = generate(data, 5, feasibility_only=True)
     assert (result['status'], result['solver_status']) == ('candidate_with_gaps', 'FEASIBLE'), result
     assert codes(result['fixed_breaches']) == ['UNAVAILABLE']
@@ -223,3 +228,9 @@ def test_a_share_cap_breach_nobody_can_remove_stays_fixed(h):
     assert (result['status'], result['solver_status']) == ('candidate_feasible', 'FEASIBLE'), result
     assert codes(result['fixed_breaches']) == ['BALANCE_GOAL']
     assert [a['participant']['person_id'] for a in result['additions']] == [h.seed['people'][1]]
+
+
+def test_a_share_cap_breach_is_not_fixed_until_the_search_proves_it(h, unproven_search):
+    result = generate(share_cap_rota(h, [(5, True, [0], [0]), (6, True, [], [])]), 5, feasibility_only=True)
+    assert (result['status'], result['solver_status']) == ('candidate_with_gaps', 'FEASIBLE'), result
+    assert not result.get('fixed_breaches')

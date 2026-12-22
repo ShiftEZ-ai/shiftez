@@ -427,8 +427,13 @@ def test_apply_checks_live_mandatory_rules_independently_of_rule_drift(request, 
             workspace = db.get(m.Workspace, w['id'])
             legacy = domain_snapshot(db, workspace, mandatory_rules=False)
             stored.input_fingerprint = legacy['fingerprint']
+            # That worker's launch receipt names the same frozen build as its input manifest.
+            manifest, launch = legacy['input_manifest'], stored.input_snapshot['generation_manifest']
+            launch = {**launch, 'input_fingerprint': stored.input_fingerprint, 'generation': {**launch['generation'],
+                'toolchain': manifest['components']['toolchain'], 'build_digest': manifest['token']}}
             stored.input_snapshot = {**stored.input_snapshot, 'fingerprint': stored.input_fingerprint,
-                'input_manifest': legacy['input_manifest'], 'audit_watermark': watermark(db, workspace.department_id),
+                'input_manifest': manifest, 'generation_manifest': launch,
+                'audit_watermark': watermark(db, workspace.department_id),
                 'currency_hint': currency_hint(db, workspace, mandatory_rules=False)}
             stored.result = {**stored.result, 'input_fingerprint': stored.input_fingerprint}
         return person, w, job, cap

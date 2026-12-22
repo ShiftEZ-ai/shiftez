@@ -196,7 +196,7 @@ export const reachNode=(n:number|null|undefined,line?:RuleLine,today=departmentT
 /** Supervision's number-free slot restricts which trainee ranks a supervisor may take (mode: allowed_ranks). */
 export const allowedRanksApply=(e:Pick<RuleCatalogueEntry,'numbers'>)=>!!e.numbers?.apply?.some(s=>s.kind==='supervision_limit'&&s.fixed?.mode==='allowed_ranks');
 const combinationSlot=(e:RuleCatalogueEntry,k='apply')=>e.numbers?.[k]?.some(slot=>slot.kind===STAFFING_COMBINATION_KIND);
-export const appliesWord=(e:RuleCatalogueEntry)=>e.modes?.includes('no_duties')?'no duties':allowedRanksApply(e)?MODE_LABELS.allowed_ranks.toLowerCase():combinationSlot(e)?'staffing combinations':undefined;
+export const appliesWord=(e:RuleCatalogueEntry)=>e.id==='absence_closure'?'closure policy':e.modes?.includes('no_duties')?'no duties':allowedRanksApply(e)?MODE_LABELS.allowed_ranks.toLowerCase():combinationSlot(e)?'staffing combinations':undefined;
 /** "Everyone · All clinics": a line named for an inherited number's tooltip. */
 export const sourceWords=(lines:()=>RuleLine[],names:Namer)=>(id:string)=>{const l=lines().find(x=>x.id===id);return l?`${countWords(l.who,names,'Everyone')} · ${countWords(l.where,names,'All clinics')}`:'a broader line';};
 /** Who a line names, in the order the most specific wins: a person (3) › a group or #tag (2) › everyone (1): the
@@ -388,6 +388,15 @@ export function conditionWords(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})
     if(s.leave_buffer_days)out.push(`within ${plural(Number(s.leave_buffer_days),'day')} of leave`);
     // shortcut: only a restriction's own conditions are worded; any other of its settings set says "Conditions apply".
     if(Object.keys(s).some(f=>!['weekdays','start_time','end_time','leave_buffer_days'].includes(f)&&s[f]!=null&&s[f]!==''&&!(Array.isArray(s[f])&&!(s[f] as unknown[]).length)))out.push('Conditions apply');
+  }
+  for(const kind of kinds.filter(k=>k==='absence_closure')){
+    const s={...e.default_settings?.[kind],...rule[kind],...l.settings?.[kind]} as Record<string,unknown>;
+    if(s.allow_closure===false)out.push('Closure disallowed');
+    else{
+      if(s.auto_close===true)out.push('Auto-close enabled');
+      if(s.block_when_mandatory_cover_affected===false)out.push('Allow auto-close with mandatory cover');
+    }
+    if(s.exclude_from_workload_targets===false)out.push('Count closed in workload targets');
   }
   return out.join(' · ');
 }
@@ -2070,7 +2079,11 @@ const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',ov
   alternation_unit:'Alternation unit',sequence_starts_on:'Sequence starts on',lead_only:'Team lead opportunities only',priority_groups:'Priority groups in order',
   credit_conditions:'Counts only alongside others',credit_minimum_others:'Others needed on the duty',selection_order:'Most preferred first',selection_period:'Choose the group for',
   overtime_extension_days:'Extra days with overtime',distribution:'Share out',comparison:'Groups',period_months:'Months back',weight:'Weight',optimize_greedy:'Also used by the basic scheduler',within:'Duties in the share',
-  target_share:'Share to aim for (0–1)',distribution_period:'Spread over',continuity:'Leads through the duty'};
+  target_share:'Share to aim for (0–1)',distribution_period:'Spread over',continuity:'Leads through the duty',
+  allow_closure:'Allow closure when all usual assignees are unavailable',
+  auto_close:'Automatically close eligible draft sessions',
+  exclude_from_workload_targets:'Exclude closed sessions from workload targets',
+  block_when_mandatory_cover_affected:'Block auto-closure when mandatory cover is affected'};
 /** A field that means something different in two kinds of one rule reads differently in each (QA, 13 Oct 2026: a
  *  quota's counting block and a limit's run were both "Days in the run", side by side with different values). */
 const KIND_SETTING_WORDS:Record<string,string>={'block_quota.window_days':'Days in each counting block','block_quota.window_alignment':'Counting blocks start',
@@ -2118,7 +2131,7 @@ const appliesMarked=(kind:string,props:Record<string,Row>):Record<string,Applies
   ...Object.entries((p['x-choice-metrics']||{}) as Record<string,string[]>).map(([v,metrics])=>[`${kind}.${f}=${v}`,{metric:metrics}])]));
 /** Engine kinds as plain section headings: shown only when a rule's Settings has more than one. */
 const KIND_WORDS:Record<string,string>={block_quota:'Counts over dates or months',max_duties:'Duties per day, week or run of days',max_hours:'Hours per day, week or run of days',
-  restriction:'No duties',minimum_cover:'Fewest people',maximum_participants:'Most people',supervision_limit:'Supervision',spread_evenly:'Spread evenly',supervision_continuity:'Supervision continuity',max_consecutive_weekends:'Weekends in a row',weekend_shape:'Weekend shape',
+  restriction:'No duties',minimum_cover:'Fewest people',maximum_participants:'Most people',supervision_limit:'Supervision',spread_evenly:'Spread evenly',supervision_continuity:'Supervision continuity',absence_closure:'Absence closure policy',max_consecutive_weekends:'Weekends in a row',weekend_shape:'Weekend shape',
   shift_succession:'Duty order',forbidden_transition:'A duty not allowed after another',travel_buffer:'Travel time',together_apart:'Together or apart',duty_alternation:'Duty alternation',allocation_preference:'Who is chosen first',balance_goal:'Fair share',min_rest:'Rest'};
 /** A setting's choices in plain words (the stored values are engine names: "assignment", "service_group"). */
 const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:'The same lead for the whole duty',continuous:'A lead at every moment (may hand over)'},aggregation:{assignment:'Each session on its own',service:'Across the clinic',service_group:'Across the clinic group'},

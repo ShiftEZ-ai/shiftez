@@ -19,7 +19,7 @@ from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, Participa
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, WHOLE_COUNT_METRICS, _canonical_tree,
                                         line_rule)
 from .draft_assignment_rules import defer_draft_assignment_rule
-from .recurrence import inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .participation import presence_intervals
 from .weekends import presence_weekends
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
@@ -633,14 +633,17 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
             return credit['credits'] > 0
         return bool(credit['intervals'])
 
+    closure_policies = active_absence_closure_policies(data)
     if key not in cache:
         days = defaultdict(dict)
         trainee_ranks, supervisor_capabilities = set(), set()
         span_start, span_end = b, a
         for shift in data['shifts']:
-            if shift.get('cancelled') or data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
+            if data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
                 continue
-            if shift.get('closed') and not (eligible and shift.get('closure_reason') == 'usual_assignees_unavailable'):
+            if (not counts_in_workload_targets(data, shift, policies=closure_policies)
+                    and not (eligible and shift.get('closed') and not shift.get('cancelled')
+                             and shift.get('closure_reason') == 'usual_assignees_unavailable')):
                 continue
             start, end = aware(shift['start']), aware(shift['end'])
             day = start.astimezone(zone).date()
@@ -696,7 +699,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
             cache[dept_dates_key] = frozenset(
                 aware(shift['start']).astimezone(zone).date()
                 for shift in data['shifts']
-                if not inactive(shift) and data['types'][shift['assignment_type_id']]['department_id'] == dept_id
+                if counts_in_workload_targets(data, shift, policies=closure_policies) and data['types'][shift['assignment_type_id']]['department_id'] == dept_id
             )
         dept_active_shift_dates = cache[dept_dates_key]
         proration_weekdays = tuple(sorted(rule['proration_weekdays'])) if rule.get('proration_weekdays') is not None else None
@@ -705,7 +708,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
             matched_weekdays = set()
             policy_start, policy_end = policy.get('starts_on'), policy.get('ends_on')
             for shift in data['shifts']:
-                if inactive(shift) or data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
+                if not counts_in_workload_targets(data, shift, policies=closure_policies) or data['types'][shift['assignment_type_id']]['department_id'] != dept_id:
                     continue
                 shift_day = aware(shift['start']).astimezone(zone).date()
                 if proration_weekdays is not None and shift_day.weekday() not in proration_weekdays:
@@ -1443,9 +1446,10 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     if person_shifts is None:
         person_shifts = data.get('_quota_person_shifts')
     by_person = defaultdict(list)
+    closure_policies = active_absence_closure_policies(data)
     if person_shifts is None:
         for shift in data["shifts"]:
-            if inactive(shift) or data["types"][shift["assignment_type_id"]]["department_id"] != dept:
+            if not counts_in_workload_targets(data, shift, policies=closure_policies) or data["types"][shift["assignment_type_id"]]["department_id"] != dept:
                 continue
             for participant in shift["participants"]:
                 by_person[participant["person_id"]].append((shift, participant))
@@ -1680,9 +1684,31 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     row['quota_bound'] = bound
             if state not in {"met", "unresolved"}:
                 code = "RULE_EXCEPTION" if exc else QUOTA_DEVIATION_CODES[state]
-                severity = "warning" if exc or comparison == "target" or row["severity"] == "advisory" else "error"
                 affected_shift_ids = list(dict.fromkeys(item['shift_id'] for item in contributing))
                 single_shift = affected_shift_ids[0] if not exc and len(affected_shift_ids) == 1 else None
+                overridden = False
+                if (state == 'above_maximum' and not exc and row["severity"] == "mandatory"):
+                    from packages.contracts.schemas import safety_rule
+                    if not safety_rule(policy['definition']):
+                        from .assignment_override import has_override_reason, policy_override_allowed
+                        overlap_pairs = data.get('_overlap_pairs') or ()
+                        probe_finding = {
+                            'code': code, 'severity': 'error', 'person_id': pid,
+                            'start': a.isoformat(), 'end': b.isoformat(), 'rule_id': policy_id,
+                            'detail': {'amount': amount, 'comparison': comparison,
+                                       **({'slot': row['slot']} if row['slot'] is not None else {}),
+                                       **({'line': row['line']} if row['line'] is not None else {})},
+                        }
+                        if policy_override_allowed(data, probe_finding):
+                            unoverridden_pairs = [(s_row, p_row) for s_row, p_row in by_person[pid]
+                                                  if not (has_override_reason(p_row)
+                                                          and (s_row.get('id'), pid) not in overlap_pairs)]
+                            if len(unoverridden_pairs) < len(by_person[pid]):
+                                base_contrib = _contributions(data, policy, pid, unoverridden_pairs, members, a, b)
+                                base_actual = _measured(metric, base_contrib[2], base_contrib[5],
+                                                        base_contrib[4], base_contrib[1], base_contrib[0])
+                                overridden = base_actual <= amount + 1e-9
+                severity = "warning" if exc or overridden or comparison == "target" or row["severity"] == "advisory" else "error"
                 add(code, "Approved full-block quota exception applies" if exc else policy["name"],
                     shift=single_shift, person=pid, a=a, b=b, severity=severity, rule=policy, extra={
                         "actual": row["actual"], "amount": amount, "metric": metric,
@@ -1692,6 +1718,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         'quota_bound': bound,
                         'affected_shift_ids': affected_shift_ids,
                         'contributing_assignments': [dict(item) for item in contributing],
+                        **({'override_applied': True} if overridden else {}),
                         **({'slot': row['slot']} if row['slot'] is not None else {}),
                         **({'count_bucket': row['count_bucket']} if 'count_bucket' in row else {}),
                         # Keep each line's observation when the validator groups the visible issue.

@@ -1661,17 +1661,17 @@ export type DepartmentContentItem = {
   "starts_on": string;
   "ends_on": string | null;
   "active": boolean;
-  "audience": Record<string, unknown>;
   "importance": "normal" | "important" | "must_acknowledge";
-  "sent_outbox_id": string | null;
-  "receipts_checked_on": string | null;
-  "last_reminded_at": string | null;
-  "reminder_empty_checked_on": string | null;
-  "also_email": boolean | null;
-  "email_sender": string | null;
-  "email_sender_identity_id": string | null;
   "receipt": DepartmentContentReceipt | null;
   "acknowledgement_required": boolean;
+  "audience"?: Record<string, unknown> | null;
+  "sent_outbox_id"?: string | null;
+  "receipts_checked_on"?: string | null;
+  "last_reminded_at"?: string | null;
+  "reminder_empty_checked_on"?: string | null;
+  "also_email"?: boolean | null;
+  "email_sender"?: string | null;
+  "email_sender_identity_id"?: string | null;
   "receipts"?: DepartmentContentCounts | null;
 };
 

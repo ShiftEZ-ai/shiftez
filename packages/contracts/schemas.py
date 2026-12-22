@@ -12709,17 +12709,18 @@ class DepartmentContentItem(DepartmentReadRecord):
     starts_on: str
     ends_on: str | None
     active: bool
-    audience: dict[str, Any]
     importance: Literal['normal', 'important', 'must_acknowledge']
-    sent_outbox_id: str | None
-    receipts_checked_on: str | None
-    last_reminded_at: str | None
-    reminder_empty_checked_on: str | None
-    also_email: bool | None
-    email_sender: str | None
-    email_sender_identity_id: str | None
     receipt: DepartmentContentReceipt | None
     acknowledgement_required: bool
+    # Absent unless the reader may manage department content (announcements.MANAGER_FIELDS and the receipt counts).
+    audience: dict[str, Any] | None = None
+    sent_outbox_id: str | None = None
+    receipts_checked_on: str | None = None
+    last_reminded_at: str | None = None
+    reminder_empty_checked_on: str | None = None
+    also_email: bool | None = None
+    email_sender: str | None = None
+    email_sender_identity_id: str | None = None
     receipts: DepartmentContentCounts | None = None
 
 

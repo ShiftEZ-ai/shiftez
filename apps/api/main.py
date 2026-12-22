@@ -1333,8 +1333,10 @@ def create_app(settings: Settings | None = None, engine=None):
             receipts = {r.content_id: record(r) for r in db.scalars(select(m.AnnouncementReceipt).where(
                 m.AnnouncementReceipt.content_id.in_([r.id for r in items]),
                 m.AnnouncementReceipt.identity_id == actor.identity_id))}
-            counts = announcements.counts(db, actor, items) if actor.permits('admin', 'coordinator') else {}
-            body = {"items": [{**record(r), "receipt": receipts.get(r.id),
+            manages = actor.permits(*s.PERMISSIONS['catalogue.department'])
+            counts = announcements.counts(db, actor, items) if manages else {}
+            hidden = () if manages else announcements.MANAGER_FIELDS
+            body = {"items": [{**record(r, exclude=hidden), "receipt": receipts.get(r.id),
                                "acknowledgement_required": r.kind == 'announcement' and r.importance == 'must_acknowledge',
                                **({"receipts": counts[r.id]} if r.id in counts else {})} for r in items],
                     "page": page, "page_size": page_size, "total": total}

@@ -126,9 +126,9 @@ export function keepNewerDraft(held:WorkspaceData|undefined,incoming:WorkspaceDa
   return compareCheckedAt(heldV?.evaluated_at,nextV?.evaluated_at)>0?held:incoming;
 }
 
-/** Applies a terminal complete-check envelope to the held full rota. A partial,
- * stale or missing envelope must use the authoritative workspace read. */
-export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
+/** The one currency test for a finished check: its envelope when it is the complete check of exactly this whole copy
+ *  (rota, revision, content and scheduling inputs by fingerprint, never older than the check it holds), else null. */
+function currentCheck(held:WorkspaceData|undefined,reply:Row|null|undefined):CompleteCheckDelta|null{
   const d=reply?.delta as CompleteCheckDelta|undefined;
   if(!held||held.partial||!d||d.kind!=='complete_check'||d.stale!==false||d.partial||!d.validation||!d.health?.summary
     ||String(d.workspace_id)!==String(held.workspace.id)||Number(d.revision)!==Number(held.workspace.revision)
@@ -136,8 +136,33 @@ export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|unde
   const previous=held.workspace.validation,fingerprint=d.current_fingerprint??d.validation.fingerprint;
   if(!fingerprint||fingerprint!==held.current_fingerprint||d.validation.fingerprint!==fingerprint
     ||previous?.evaluated_at&&(!d.validation.evaluated_at||compareCheckedAt(d.validation.evaluated_at,previous.evaluated_at)<0))return null;
+  return d;
+}
+/** Applies a terminal complete-check envelope to the held full rota. A partial,
+ * stale or missing envelope must use the authoritative workspace read. */
+export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
+  const d=currentCheck(held,reply);
+  if(!held||!d)return null;
   const validation={...withoutDetail(d.validation,SCHEDULE_DETAIL_FIELDS.check),coverage:scheduleCoverage(d.validation.coverage)};
-  return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health};
+  return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health??undefined};
+}
+/** What a finished check says about the rota on screen (`shown`), which can be older than the copy held: the read behind a
+ *  save lands while the redraw waits for an open form. `checked`: the held copy with this check applied (applyCheckDelta),
+ *  or null. Only `current` proves the screen. `newer`: the rota's inputs moved on from what is drawn. A copy drawn from a
+ *  save's receipt has no fingerprint: its revision and both input revisions must be the checked copy's. */
+export function checkOfShown(shown:WorkspaceData|null|undefined,held:WorkspaceData|undefined,checked:WorkspaceData|null|undefined,
+  reply:Row|null|undefined):'current'|'newer'|'unproven'{
+  if(!shown)return 'unproven';
+  const d=reply?.delta as CompleteCheckDelta|undefined,revision=Number(shown.workspace.revision),id=String(shown.workspace.id);
+  if(checked&&String(checked.workspace.id)===id&&Number(checked.workspace.revision)===revision){
+    if(shown.current_fingerprint)return shown.current_fingerprint===checked.current_fingerprint?'current':'newer';
+    return typeof shown.current_input_revision==='number'&&typeof shown.current_availability_revision==='number'
+      &&shown.current_input_revision===checked.current_input_revision
+      &&shown.current_availability_revision===checked.current_availability_revision?'current':'newer';
+  }
+  if(d?.kind!=='complete_check'||String(d.workspace_id)!==id||Number(d.revision)!==revision)return 'unproven';
+  const fingerprint=d.current_fingerprint??d.validation?.fingerprint;
+  return d.stale===true||[shown,held].some(x=>x?.current_fingerprint&&fingerprint&&x.current_fingerprint!==fingerprint)?'newer':'unproven';
 }
 
 function patchSessions(held:WorkspaceData,rows:Row[],removed:string[]){

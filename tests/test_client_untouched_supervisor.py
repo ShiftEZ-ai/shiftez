@@ -120,8 +120,14 @@ if(code==='ordinary'){
 }else{
 recheck=true;api.forgetReads(new Set(['catalogue']));await settle();
 assert.equal(options.length,2);
-if(moving)assert.deepEqual(options.at(-1),options.at(-2));
-else assert.equal(options.at(-1).shift.participants[0].supervisor_person_id,'s2');
+// The recheck is the same proposal, field for field; only the trainee's own link carries the choice made since.
+const [first,again]=options.slice(-2);
+if(!moving){
+  assert.equal(first.shift.participants[0].person_id,'p1');
+  assert.deepEqual([first,again].map(q=>q.shift.participants[0].supervisor_person_id),[null,'s2']);
+  first.shift.participants[0].supervisor_person_id='s2';
+}
+assert.deepEqual(again,first);
 const blocked=()=>{
   assert.ok(form.isConnected&&link.disabled);
   assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]|Grant skill/);

@@ -1,7 +1,7 @@
 import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
-import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
+import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_NEWER,CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
 import {homePage,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
@@ -77,7 +77,7 @@ import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession,DutyRevisions} from './types.js';
 import {fillOptions} from './candidates.js';
-import {applyEditDelta,applyCommittedShiftRows,exactEditDelta,applyDecision,applyCheckDelta,compareCheckedAt,keepNewerDraft,withoutOwnCheck,remoteEdit,hasListChange,missingCatalogueRefs} from './edit_delta.js';
+import {applyEditDelta,applyCommittedShiftRows,exactEditDelta,applyDecision,applyCheckDelta,checkOfShown,compareCheckedAt,keepNewerDraft,withoutOwnCheck,remoteEdit,hasListChange,missingCatalogueRefs} from './edit_delta.js';
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
@@ -993,7 +993,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
   window.clearTimeout(recheckTimer);recheckTimer=undefined;
   autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;checkExplicit=false;checkLost=checkRejoined='';
-  quietRenderSerial=0;heldRenderSerial=0;deferredPlannerBar=null;
+  quietRenderSerial=0;heldRenderSerial=0;deferredPlannerBar=null;drawnDrafts.clear();
   checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkOwed.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
   leaveCheck=null;
   plannerPutBack.end();
@@ -3165,36 +3165,38 @@ const checkLine=()=>{const key=autoCheckKey,said=checkSaid();
   const b=line.querySelector('button');line.dataset.checkLine=said;line.dataset.checkOwner=key;
   line.removeAttribute('role');  // #1436: nothing is said while the check runs; its end is said once (autoCheck)
   if(b){b.dataset.checkCancel=checkJob?.id||'';b.hidden=!checkCancelShown(key);}return line;};
-/** The finished job proves the rota at `w`'s revision was checked in full and nothing newer is known. */
-const checkProves=(job:Row|null|undefined,w:Row)=>{const d=job?.delta as Row|undefined;
-  return d?.kind==='complete_check'&&d.stale===false&&!d.partial&&!!d.validation&&d.workspace_id===w.id
-    &&Number(d.revision)===Number(w.revision)&&!checkSuperseded(String(w.id),Number(w.revision));};
 /** #3816: the check `key` ended while its redraw waits for someone mid-task (checkBusy). Its clock stops at once and the
  *  footer, the Fix list gate and Submit say how it ended, in place: the grid, the open form, the focus and the scroll are
- *  left alone. Counts still drawn are marked as the last check's. Submit opens only when the job proves this revision.
+ *  left alone. Submit opens only when this check is proven to be the one of the rota on screen (`proof`: edit_delta.ts
+ *  checkOfShown, with no newer inputs named by a waiting pulse). Counts still drawn are marked as the last check's while its
+ *  results wait, and go when it ended any other way.
  *  False while a save is on its way (its own hold stands: asked again); a newer revision's check speaks for itself. */
-function sayCheckEnded(key:string,w:Row,job?:Row|null):boolean{
+function sayCheckEnded(key:string,w:Row,job:Row|null|undefined,proof:ReturnType<typeof checkOfShown>):boolean{
   if(ownSavingNow())return false;
   if(autoCheckKey!==key||checkSuperseded(String(w.id),Number(w.revision)))return true;
-  const landed=!!job||job===null&&checkSync,stopped=checkUnstarted===key?CHECK_NOT_STARTED:checkStopFor(w)?checkingWords('failed'):'';
-  const words=landed?CHECK_RESULTS_LOADING:stopped||waitingWord('queued');
+  const failed=checkStopFor(w)||job?.status==='failed',cancelled=job?.status==='cancelled';
+  const landed=job?.status==='succeeded'||job===null&&checkSync;
+  const [words,wait,warn]=checkUnstarted===key?[CHECK_NOT_STARTED,CHECK_INCOMPLETE,true]:failed?[checkingWords('failed'),CHECK_INCOMPLETE,true]
+    :cancelled?[CHECK_CANCELLED,CHECK_RESULTS_WAIT,false]:!landed?[waitingWord('queued'),CHECK_WAIT,false]
+    :proof==='newer'?[CHECK_NEWER,CHECK_NEWER_WAIT,false]:[CHECK_RESULTS_LOADING,CHECK_RESULTS_WAIT,false];
+  const waiting=words===CHECK_RESULTS_LOADING,glyph=warn?'alert':'clock';
   for(const line of document.querySelectorAll<HTMLElement>('.app-footer [data-check-line]')){
     if(line.dataset.checkOwner!==key)continue;
-    const pills=line.closest<HTMLElement>('.fix-pills'),focused=line.contains(document.activeElement);
-    if(pills){
+    const pills=line.closest<HTMLElement>('.fix-pills');let focused=line.contains(document.activeElement);
+    const said=el('span',{class:'health-pill '+(warn?'warn':'neutral'),role:'status',tabindex:'-1','data-focus-key':CHECK_RESULTS_FOCUS},icon(glyph),words);
+    if(pills&&waiting){
       for(const b of pills.querySelectorAll<HTMLElement>('.health-pill[aria-busy]')){b.removeAttribute('aria-busy');
         b.querySelector('.spinner')?.replaceWith(icon(b.classList.contains('err')?'alert':b.classList.contains('could')?'notice':'check'));}
-      staleHealth(pills,line);}
-    const said=el('span',{class:'health-pill '+(stopped?'warn':'neutral'),role:'status',tabindex:'-1','data-focus-key':CHECK_RESULTS_FOCUS},icon(stopped?'alert':'clock'),words);
+      staleHealth(pills,line);
+    }else if(pills)for(const b of pills.querySelectorAll<HTMLElement>('[data-footer-act^="fix-pill:"]')){focused||=b.contains(document.activeElement);b.remove();}
     line.replaceWith(said);if(focused)focusQuietly(said);
   }
   for(const n of document.querySelectorAll<HTMLElement>('.fix-gate .fix-checking'))if(n.dataset.checkOwner===key){
-    delete n.dataset.checkOwner;n.replaceChildren(icon(stopped?'alert':'clock'),words);}
-  const open=landed&&checkProves(job,w);
+    delete n.dataset.checkOwner;n.replaceChildren(icon(glyph),words);}
   for(const b of document.querySelectorAll<HTMLButtonElement>('.rota-decisions [data-check-hold],.fix-bar [data-check-hold]')){delete b.dataset.checkHold;
     // The Fix list's own Submit was drawn from the rota as it was: it waits for the redraw.
-    if(open&&b.closest('.rota-decisions'))releaseHold(b,b.dataset.stepTip||'');
-    else notYet(b,landed?CHECK_RESULTS_WAIT:stopped?CHECK_INCOMPLETE:CHECK_WAIT,true);}
+    if(waiting&&proof==='current'&&b.closest('.rota-decisions'))releaseHold(b,b.dataset.stepTip||'');
+    else notYet(b,wait,true);}
   return true;
 }
 /** Every check line drawn shows its Cancel only while its own check can be stopped (checkCancelShown): a line drawn for
@@ -3865,6 +3867,11 @@ function watchGateCheck(id:string,data:WorkspaceData|null,summary:FixSummary,sta
 }
 const issuesDraft=()=>routeQuery.get('draft')||workspaceId;
 const checkViewDraft=()=>view!=='schedule'?'':routeParts[0]==='issues'?issuesDraft():schedSubPage()?'':workspaceId;
+/** The draft copy each recent draw was made from, by its serial: only the one that mounted (renderedSerial) is on screen. */
+const drawnDrafts=new Map<number,WorkspaceData>();
+/** Whether a live update waiting for an open form names newer scheduling inputs than the copy on screen. */
+const inputsMoved=(shown:WorkspaceData|undefined)=>!!shown&&!!deferredPulse&&(Number(deferredPulse.input_revision)>Number(shown.current_input_revision)
+  ||Number(deferredPulse.availability_revision)>Number(shown.current_availability_revision));
 /** `existing`: a check already queued or running (Check the whole rota, another tab, a reload): D76 makes it this same
  *  footer item, with its elapsed time and Cancel, instead of the Auto-schedule panel's. */
 function autoCheck(data:WorkspaceData,existing?:Row){
@@ -3933,7 +3940,10 @@ function autoCheck(data:WorkspaceData,existing?:Row){
       // grid and the panel never wait on it (QA cycle 3 maintenance).
       // ME-21: focus left on the Auto-schedule panel (its Apply) is not work in progress: the panel survives a redraw (its
       // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
-      if(checkBusy()){told||=sayCheckEnded(key,w,job);window.clearTimeout(checkSettleTimer);checkSettleTimer=window.setTimeout(show,1500);return;}
+      if(checkBusy()){
+        const shown=drawnDrafts.get(renderedSerial);
+        told||=sayCheckEnded(key,w,job,inputsMoved(shown)?'newer':checkOfShown(shown,heldNow,patched,job));
+        window.clearTimeout(checkSettleTimer);checkSettleTimer=window.setTimeout(show,1500);return;}
       const ours=renderSerial+1;
       void redraw(true).then(()=>{
         if(renderedSerial>settled&&!refreshFailed)adoptCheckActivity(jobId);
@@ -4409,8 +4419,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const button=document.querySelector<HTMLElement>(again);
     if(button)button.click();else notify('This action is no longer available.','info');};
   const withDraft=(f:(d:WorkspaceData)=>unknown,again?:string)=>()=>windowDraft?loadWhole(null,pressAgain(again,()=>f(held(w!.id)!))):
-    // A check that landed since this draw (sayCheckEnded) is in the held copy, or needs the rota read again.
-    Promise.resolve(held(w!.id)||(whole?.workspace.validation_current===true?whole:null)||readDraft(w!.id)).then(f).catch(reportError);
+    // The held copy first: a check that landed since this draw is in it (sayCheckEnded).
+    Promise.resolve(held(w!.id)||whole||readDraft(w!.id)).then(f).catch(reportError);
   // First use reads and redraws once. The pressed button uses the shared busy state, and a failure keeps the window. `replay`: the press that
   // asked, run again on the page drawn whole (onWholeUse). A name card still open when the whole rota lands is shown
   // again on its chip drawn whole, with its rota hours and rest; focus stays where it was.
@@ -4518,6 +4528,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const checkCurrent=!!draftData&&w!.validation_current===true;
   const fresh=checkCurrent||!!w?.base_publication_id&&draftData?.health?.fresh===true;
   if(w)requestBaselineDrift(w);
+  for(const serial of drawnDrafts.keys())if(serial<renderedSerial)drawnDrafts.delete(serial);
+  if(draftData)drawnDrafts.set(mySerial,draftData);
   // The server says a check job exists (a provisional check): join it, so the status shown is that job's own. A window
   // is checked too: a check needs the rota's revision and inputs (runCheck), never its sessions. An out-of-date draft
   // starts its own check only when this page asked for one (checkOwed, #432): opening it writes nothing.

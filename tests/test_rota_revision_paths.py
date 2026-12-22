@@ -3,11 +3,13 @@ import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
+from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
 from .api_command_cases import REASON, at
 from .api_refusal_sweep import prepared  # noqa: F401
 from .cache_freshness import (NOT_CONTENT, NOT_THE_ROTA, OF_A_ROTA, OF_PUBLISHED_ROTAS, READS, Freshness, empty, points_at_a_rota,
                               revisions_rise)
 from .command_freshness import worlds  # noqa: F401
+from .governance_support import identity
 from .test_published_changes import change
 
 
@@ -70,13 +72,14 @@ def test_the_department_moves_to_another_time_zone(prepared):  # noqa: F811
     empty(world)
     h.publish(h.shift(h.workspace(), at(5), at(5, '23:30'))['workspace'])
     h.shift(h.workspace('Synthetic later rota', '2026-10-11', '2026-10-18'), at(12), at(12, '23:30'))
-    me = h.get('admin', '/api/me')
+    identity(h, 'synthetic_owner', ['admin', INSTALLATION_ADMIN_ROLE])  # the organisation's settings take both roles
+    me = h.get('synthetic_owner', '/api/me')
     organisation, department = me['organisation'], me['department']
     assert organisation['timezone'] != 'Pacific/Auckland'
 
     def move():
         with revisions_rise(world, 'department.settings with another time zone'):
-            h.command('admin', 'department.settings', {'department_name': department['name'], 'department_revision': department['revision'],
+            h.command('synthetic_owner', 'department.settings', {'department_name': department['name'], 'department_revision': department['revision'],
                 'organisation_name': organisation['name'], 'timezone': 'Pacific/Auckland', 'week_start': organisation['week_start'],
                 'reason': REASON}, department['id'], organisation['revision'])
     Freshness(world, reads=READS + OF_PUBLISHED_ROTAS).after(move, 'the move')

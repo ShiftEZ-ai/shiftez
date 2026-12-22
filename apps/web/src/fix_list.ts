@@ -12,6 +12,7 @@ import type {Row} from './types.js';
 import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListDetail,FixListLean,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
 import {FIX_ACTION_LABELS} from './generated.js';
 import {lastIncludedDate} from './date_picker.js';
+import {ruleNotices,type RuleNotice} from './rule_notices.js';
 
 /** The Fix list (owner decision D9): ONE server object (packages/domain/rota_summary.py, GET /api/workspaces/{id}/fix-list,
  *  also attached as `fix_list` to rota summaries, lifecycle replies and Home items) drawn on its page, the footer, Home,
@@ -152,6 +153,7 @@ export interface FixHooks{
   act?:(c:FixCause)=>unknown;
   openLine?:(l:FixRuleLine)=>unknown;
   ruleName?:(id:string)=>string;
+  /** Opens the rule a notice is about (rule_notices). */openNotice?:(n:RuleNotice)=>unknown;
   /** Names for ids inside evidence rows (person_id → the person). */
   label?:(key:string,id:string)=>string;
   /** A session's start (ISO), for its chip's day and time in the one issue list (causeIssues). */
@@ -415,7 +417,7 @@ export function fixPanelNodes(list:FixList,h:FixHooks,step:FixStep='submit'):HTM
   const levels=[...(must.length?[fixLevel('must',must,h,{primary:true,panel:false})]:[]),
     ...(could.length?[fixLevel('could',could,h,{primary:!must.length,panel:false,collapsed:!!must.length})]:[])];
   // The key follows the rows shown (a collapsed level, a row hidden in place): dom.ts legend `follow`.
-  return [fixGate(list.summary,undefined,undefined,step,gateCheckOf(h,list.summary)),...levels,h.key.follow(levels)];
+  return [fixGate(list.summary,undefined,undefined,step,gateCheckOf(h,list.summary)),...ruleNotices(list.rule_notices,h.openNotice||null),...levels,h.key.follow(levels)];
 }
 
 /** THE rota health in the footer (A2/A7; UIUX-AUDIT C3: one health for a draft and the published rota): "⚠ 3 must fix"
@@ -554,7 +556,7 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
     const summary=h.checkSummary?.(list.summary)??list.summary;
     const gateState=gateCheckOf(h,summary)??summaryGateCheck(summary);
     const busy=gateBusy(gateState.kind);
-    const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateState)];
+    const parts:HTMLElement[]=[fixGate(summary,undefined,filtered?{count:must.length,view:active()?.name||'this view'}:undefined,h.step,gateState),...ruleNotices(list.rule_notices,h.openNotice||null)];
     if(list.summary.submission_issue&&h.addSession)parts.push(button('Add session',h.addSession,'primary small'));
     if(view.group==='rule'){
       const by=new Map<string,FixCause[]>();for(const c of shown){const k=h.ruleName?.(c.rule_lines[0]?.rule_id||'')||'Other';by.set(k,[...(by.get(k)||[]),c]);}

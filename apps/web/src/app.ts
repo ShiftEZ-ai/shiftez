@@ -97,6 +97,7 @@ import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
+import {ruleNotices,RULE_PROBLEM,type RuleNotice} from './rule_notices.js';
 import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
@@ -2637,7 +2638,7 @@ async function drawPage(live=false,readsBefore?:number){
       if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
         staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},
         resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
-        openLine:openRuleRow,inDraft:draftHealth,ahead:rulesRead,
+        openLine:openRuleRow,openNotice,inDraft:draftHealth,ahead:rulesRead,
         source:rulesSource,frame:()=>{if(t.isConnected){liftHeader(t);liftFooterStatus(t);closeOrphanPopover();}}});else{if(routeQuery.get('status')==='waiting'){rulesView.status='proposed';rulesSavedId='';rulesPreset='';}await rulesPage(t);}
       // Needs you › Rule exception links the record itself (home.py: ?source=<rule>&exception=<id>).
       if(routeQuery.has('exception'))exceptionsPanel(routeQuery.get('exception')!);
@@ -6417,6 +6418,7 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   // the rota's current check's score, which the complete check patches into the held draft (applyCheckDelta).
   const held=fixCache.get(id)?.list,added=!g&&held&&agrees(held,s)?held.causes.filter(c=>c.level==='must'&&c.new).length:0;
   const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFixList(id),held:()=>{const h=fixCache.get(id)?.list;return h&&agrees(h,s)?h:heldFixList(id,s);},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
+  const problem=ruleProblemPill(id);if(problem)pills.append(problem);
   if(g)pills.prepend(el('span',{class:'footer-group'},g.name));
   if(data&&proposalShown(data))pills.prepend(proposalPill(data));
   // Owner, 7 Nov 2026: the score shows whenever the rota has one, not only once nothing must be fixed. Capped, it says
@@ -7206,11 +7208,16 @@ function otherFixes(c:FixCause,data:WorkspaceData|null):HTMLElement[]{
   return [...leaveActions,...fixActions(data,hints,()=>{},[],{except:c.action?.kind,quiet:true}),...(people?[people]:[])];
 }
 // A cause with sessions is shown in focus (R3); one about people only (a quota) marks them in the People view.
+const openNotice=(n:RuleNotice)=>void openRuleSource(n.rule_id,{personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind}).catch(reportError);
+/** The footer's own mark for a rule in force that does not do what it says, so it is seen without opening a list. */
+const ruleProblemPill=(id:string)=>{const list=fixCache.get(id)?.list?.rule_notices??plannerMemo?.page?.workspaces.find(r=>r.id===id)?.rule_notices as RuleNotice[]|undefined;
+  return list?.length?healthPill(null,'warn rule-problem','rules',RULE_PROBLEM(list.length),`${RULE_PROBLEM(list.length)}: what a rule does not do on this rota's dates`,()=>[],undefined,
+    close=>el('div',{class:'popover-section'},...ruleNotices(list,n=>{close();openNotice(n);}))):null;};
 const fixHooks=(id:string,data:WorkspaceData|null,w:Row|null|undefined=data?.workspace):FixHooks=>{let starts:Map<string,string>|undefined;return {act:c=>fixAction(c,id,data),fixes:c=>otherFixes(c,data),
   addSession:w?.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?()=>(data?Promise.resolve(data):wholeRota(id)).then(d=>shiftForm(ctx(),d)).catch(reportError):undefined,
   show:(c,all)=>{if(causeShifts(c).length)focusCause(id,all,all.indexOf(c));else if(data){workspaceId=id;draftNone=false;showAffected(data,c.evidence as Row[]);}},
   shows:c=>causeShifts(c).length>0||!!data&&c.person_ids.length>0,
-  openLine:l=>void openRuleSource(l.rule_id,{personId:l.person_id??undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError),ruleName:rid=>String(find('policies',rid)?.name||''),
+  openLine:l=>void openRuleSource(l.rule_id,{personId:l.person_id??undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError),openNotice,ruleName:rid=>String(find('policies',rid)?.name||''),
   label:(kind,x)=>{if(kind!=='shifts')return name(kind,x);const s=data?.shifts.find(y=>y.id===x);return s?`${s.type_snapshot?.name||'Session'} · ${dayName(s.start)} ${hours(s.start,s.end)}`:x;},
   start:x=>{starts??=new Map((data?.shifts||[]).map(s=>[s.id,String(s.start)]));return starts.get(x);}};};
 /** One cause's one action (maintenance action kinds), on its own rota. Nothing here changes the rota: each opens the step that

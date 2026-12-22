@@ -305,6 +305,20 @@ def live_amendment(workspace):
     return bool(workspace.base_publication_id and workspace.archived_at is None and workspace.status in LIVE)
 
 
+def named_inputs():
+    """Every scheduling input with a name of its own: (model, name column). A later input joins without an edit here.
+
+    A check shows no rota's, account's or organisation's name, and rotas are created all day."""
+    from apps.api.snapshots import snapshot_input_specs
+    found = {}
+    for spec in snapshot_input_specs():
+        columns = spec.model.__table__.c
+        name = 'display_name' if spec.model is m.Person else 'name'
+        if name in columns and spec.model not in (m.Workspace, m.Organisation):
+            found[spec.model] = columns[name]
+    return list(found.items())
+
+
 def shown_names_stamp(db, organisation_id):
     """A digest of every name a stored check can show: the input fingerprint leaves labels out on purpose.
 
@@ -312,12 +326,12 @@ def shown_names_stamp(db, organisation_id):
     private drafts the reader may see."""
     from .conditional_reads import row_revision_stamp
     departments = select(m.Department.__table__.c.id).where(m.Department.__table__.c.organisation_id == organisation_id)
-    people = m.Person.__table__.c
-    labels = [select(people.id, people.display_name.label('revision')).where(people.organisation_id == organisation_id)]
-    for model in (m.Policy, m.AssignmentType, m.Location, m.LocationType, m.Service, m.Category, m.Capability,
-                  m.Programme, m.RotationType, m.Cohort, m.OperatingCalendar, m.ResourcePool):
+    labels = []
+    for model, name in named_inputs():
         columns = model.__table__.c
-        labels.append(select(columns.id, columns.name.label('revision')).where(columns.department_id.in_(departments)))
+        owner = (columns.organisation_id == organisation_id if 'organisation_id' in columns
+                 else columns.department_id.in_(departments))
+        labels.append(select(columns.id, name.label('revision')).where(owner))
     return db.scalar(select(row_revision_stamp(db, union_all(*labels))))
 
 
@@ -384,12 +398,14 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
             focus = set(data['focus_ids'])
             return {'validation': check, 'shifts': [s for s in data['shifts'] if s['id'] in focus]}
         # Invalidate amendment projections when their check scope changes.
-        stamp = ['summary-check-v2', shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
+        stamp = [shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
                  workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
                  base_until.isoformat() if base_until else None]
         if workspace.base_publication_id:
             stamp.extend((display_contract(), organisation.input_revision, organisation.availability_revision))
-        value = cached(db, {workspace.id: workspace}, 'summary_check', {workspace.id: digest(stamp)}, build)[workspace.id]
+        # Not the rows of the version before, `summary_check`: while both versions run during an update, each finds the
+        # row it wrote. In one row they would take turns to work the same check out again.
+        value = cached(db, {workspace.id: workspace}, 'summary_check_v2', {workspace.id: digest(stamp)}, build)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']
     return current_fingerprint, {**validation, **check_job}, shifts or [], checked_at

@@ -1564,6 +1564,10 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
     )
     db.add(row)
     db.flush()
+    # Keep the aggregate baseline as authority while indexing every captured
+    # payload row for explainability and paged dependency review.
+    from .baseline_manifest import capture_manifest
+    capture_manifest(db, row, payload, included)
     for name in ('_baseline_rows', '_baseline_hints'):
         rows = db.info.get(name, {})
         for key in list(rows):
@@ -1779,6 +1783,20 @@ def verify_generation_snapshot(db, workspace, snapshot):
             "BASELINE_INVALID", "The generation baseline hash no longer matches its reference", 409)
     require(reference.get("schema_version") in (None, expected["schema_version"]),
             "BASELINE_INVALID", "The generation baseline schema no longer matches its reference", 409)
+    # Row-level manifest provenance is additive.  Older jobs have no manifest
+    # reference and continue to verify against the aggregate baseline hash.
+    manifest_ref = reference.get("manifest") if isinstance(reference, Mapping) else None
+    if isinstance(manifest_ref, Mapping):
+        from .baseline_manifest import baseline_manifest_summary, manifest_is_intact
+        actual_manifest = baseline_manifest_summary(row)
+        require(actual_manifest is not None,
+                "BASELINE_INVALID", "The generation baseline manifest is missing", 409)
+        db_manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(
+            m.WorkspaceBaselineManifest.baseline_id == row.id))
+        require(manifest_is_intact(db, db_manifest),
+                "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
+        require(manifest_ref.get("manifest_hash") == actual_manifest.get("manifest_hash"),
+                "BASELINE_INVALID", "The generation baseline manifest no longer matches its reference", 409)
     verify(row)
     return row
 
@@ -1804,11 +1822,13 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
     require("continuation" not in snapshot or valid_continuation(continuation),
             "STALE_SCHEDULER", "The previous run cannot be verified. Start a fresh run", 409)
     predecessor = continuation["from_job_id"] if continuation else None
+    from .baseline_manifest import baseline_manifest_summary
+    row_manifest = baseline_manifest_summary(row)
     return {
         "format": GENERATION_MANIFEST_VERSION,
         "workspace": {"id": snapshot.get("workspace", {}).get("id", row.workspace_id),
                       "revision": snapshot.get("workspace", {}).get("revision", row.workspace_revision)},
-        "baseline": baseline_reference(row),
+        "baseline": {**baseline_reference(row), **({"manifest": row_manifest} if row_manifest else {})},
         # The draft's inputs the run used: its baseline with its store entries (issue 195); None for older runs.
         "effective_inputs": snapshot.get("effective_inputs"),
         "sources": {"requested": info["requested_sources"], "included": info["included_sources"],
@@ -1821,7 +1841,15 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
                        "engine": snapshot.get("generation_engine"), "compiler": snapshot.get("compiler_version"),
                        "toolchain": input_manifest.get("components", {}).get("toolchain"),
                        "source_digest": snapshot.get("generation_scope_source"),
-                       "build_digest": input_manifest.get("token")},
+                       "build_digest": input_manifest.get("token"),
+                       **({"baseline_manifest_hash": row_manifest.get("manifest_hash"),
+                           "baseline_dependency_count": row_manifest.get("dependency_count"),
+                           "baseline_dependency_counts": {
+                               "captured": row_manifest.get("captured_count", 0),
+                               "live": row_manifest.get("live_count", 0),
+                               "safety_overlay": row_manifest.get("safety_overlay_count", 0),
+                               "derived": row_manifest.get("derived_count", 0),
+                           }} if row_manifest else {})},
         "scope": {"session_ids": selected_session_ids(snapshot),
                   "population": snapshot.get("planning_population"), "generation_scope": snapshot.get("generation_scope"),
                   "source_identity": snapshot.get("generation_scope_source")},
@@ -1880,6 +1908,7 @@ def projection(row):
         return None
     return {
         **baseline_reference(row),
+        "workspace_id": row.workspace_id,
         "scope": row.scope_mode,
         "requested_sources": row.requested_sources or [],
         "included_sources": row.included_sources or [],
@@ -2619,13 +2648,18 @@ def _refresh_comparison(db, actor, command, *, applying=False):
         "changes": changes, "unknown": unknown,
     })
     preview = {"workspace_id": workspace.id, "revision": workspace.revision,
-               "baseline": projection(row), "current_hash": snapshot_hash(scoped_payload(current, included)),
+               "baseline": projection(row), "baseline_hash": row.payload_hash if row is not None else None,
+               "current_hash": snapshot_hash(scoped_payload(current, included)),
                "comparison_hash": comparison_hash, "changes": changes, "unknown_sources": unknown,
                "unknown_omitted_sources": [source for source in unknown if source in omitted],
                "conflicts": [item["source"] for item in changes if item["status"] == "conflict"],
                "ready": not any(item["status"] == "conflict" for item in changes),
+               "captured_initial": None, "manifest": None,
                "local_adjustments": deepcopy(workspace.rule_adjustments or []),
                "target_overrides": deepcopy(workspace.target_overrides or [])}
+    if row is not None:
+        from .baseline_manifest import baseline_manifest_summary
+        preview["manifest"] = baseline_manifest_summary(row)
     return preview, workspace, row, current, base
 
 

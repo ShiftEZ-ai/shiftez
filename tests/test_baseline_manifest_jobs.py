@@ -1,0 +1,387 @@
+"""Generation jobs bind and verify immutable baseline manifest references across their lifecycle."""
+from datetime import date, timedelta
+from uuid import uuid4
+
+import pytest
+from ortools.sat.python import cp_model
+from sqlalchemy import delete, null, select, text, update
+
+from apps.api import baseline_manifest, models as m
+from apps.api.db import retry_write, transaction
+from apps.api.errors import Problem
+from apps.api.workspace_baselines import latest as latest_baseline
+from apps.worker import main as worker
+from packages.domain import cp_sat
+from packages.domain.solver_control import SolverControl
+from tests.test_autoschedule_budget_api import budget_h, start  # noqa: F401
+from tests.test_autoschedule_budget_worker import expire
+from tests.test_solver_diagnostic_continuation import shortfall
+
+
+def _corrupt_dependency(db, baseline_id, mode="modify_row"):
+    manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(
+        m.WorkspaceBaselineManifest.baseline_id == baseline_id))
+    assert manifest is not None
+    dep = db.scalar(select(m.WorkspaceBaselineDependency).where(
+        m.WorkspaceBaselineDependency.manifest_id == manifest.id).limit(1))
+    assert dep is not None
+    if mode == "modify_row":
+        if db.get_bind().dialect.name == "sqlite":
+            db.execute(text("DROP TRIGGER IF EXISTS workspace_baseline_dependencies_no_update"))
+            try:
+                db.execute(update(m.WorkspaceBaselineDependency).where(
+                    m.WorkspaceBaselineDependency.id == dep.id).values(
+                    row_hash="0" * 64 if dep.row_hash != "0" * 64 else "1" * 64))
+            finally:
+                db.execute(text(
+                    "CREATE TRIGGER workspace_baseline_dependencies_no_update "
+                    "BEFORE UPDATE ON workspace_baseline_dependencies "
+                    "BEGIN SELECT RAISE(ABORT, 'immutable workspace_baseline_dependencies'); END"
+                ))
+        else:
+            db.execute(text("ALTER TABLE workspace_baseline_dependencies DISABLE TRIGGER workspace_baseline_dependencies_guard"))
+            try:
+                db.execute(update(m.WorkspaceBaselineDependency).where(
+                    m.WorkspaceBaselineDependency.id == dep.id).values(
+                    row_hash="0" * 64 if dep.row_hash != "0" * 64 else "1" * 64))
+            finally:
+                db.execute(text("ALTER TABLE workspace_baseline_dependencies ENABLE TRIGGER workspace_baseline_dependencies_guard"))
+    elif mode == "delete_row":
+        if db.get_bind().dialect.name == "sqlite":
+            db.execute(text("DROP TRIGGER IF EXISTS workspace_baseline_dependencies_no_delete"))
+            try:
+                db.execute(delete(m.WorkspaceBaselineDependency).where(m.WorkspaceBaselineDependency.id == dep.id))
+            finally:
+                db.execute(text(
+                    "CREATE TRIGGER workspace_baseline_dependencies_no_delete "
+                    "BEFORE DELETE ON workspace_baseline_dependencies "
+                    "BEGIN SELECT RAISE(ABORT, 'immutable workspace_baseline_dependencies'); END"
+                ))
+        else:
+            db.execute(text("ALTER TABLE workspace_baseline_dependencies DISABLE TRIGGER workspace_baseline_dependencies_guard"))
+            try:
+                db.execute(delete(m.WorkspaceBaselineDependency).where(m.WorkspaceBaselineDependency.id == dep.id))
+            finally:
+                db.execute(text("ALTER TABLE workspace_baseline_dependencies ENABLE TRIGGER workspace_baseline_dependencies_guard"))
+    elif mode == "insert_row":
+        db.add(m.WorkspaceBaselineDependency(
+            department_id=dep.department_id,
+            manifest_id=manifest.id,
+            source="derived",
+            entity_kind="organisation",
+            entity_id=str(uuid4()),
+            entity_revision=1,
+            row_hash="f" * 64,
+            mode="derived",
+            field_scope=None,
+            history_id=None,
+        ))
+    else:
+        raise AssertionError(f"Unknown corruption mode: {mode}")
+    db.flush()
+
+
+def test_generation_queue_preparation_continuation_requeue_and_retry_bind_manifest_reference(budget_h, monkeypatch):
+    h = budget_h
+    engine = h.app.state.engine
+    workspace, queued = start(h)
+
+    with transaction(engine) as db:
+        baseline = latest_baseline(db, workspace["id"])
+        expected_manifest = baseline_manifest.baseline_manifest_summary(baseline)
+        assert expected_manifest is not None
+        row = db.get(m.Job, queued["id"])
+        assert row.input_snapshot["baseline"]["manifest"] == expected_manifest
+
+    # Preparation preserves the bound manifest reference.
+    claim = retry_write(engine, worker.claim_job)
+    assert claim["id"] == queued["id"]
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    with transaction(engine) as db:
+        row = db.get(m.Job, queued["id"])
+        assert row.input_snapshot["baseline"]["manifest"] == expected_manifest
+
+    # Worker lease-expiry retry preserves and backfills missing manifest references on legacy pre-fix snapshots.
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, queued["id"])
+        stripped_baseline = {k: v for k, v in row.input_snapshot["baseline"].items() if k != "manifest"}
+        row.input_snapshot = {**row.input_snapshot, "baseline": stripped_baseline}
+        expire(db, queued["id"])
+    retried_claim = retry_write(engine, worker.claim_job)
+    assert retried_claim["id"] == queued["id"]
+    with transaction(engine) as db:
+        row = db.get(m.Job, queued["id"])
+        assert row.input_snapshot["baseline"]["manifest"] == expected_manifest
+
+    # Non-deferred preparation fast path also binds a missing manifest reference on retry.
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, queued["id"])
+        stripped_baseline = {k: v for k, v in row.input_snapshot["baseline"].items() if k != "manifest"}
+        row.input_snapshot = {**row.input_snapshot, "baseline": stripped_baseline}
+        retried_claim["input"] = row.input_snapshot
+    worker.prepare_deferred_generation(engine, retried_claim, h.settings)
+    with transaction(engine) as db:
+        row = db.get(m.Job, queued["id"])
+        assert row.input_snapshot["baseline"]["manifest"] == expected_manifest
+
+    # Finish as needs_more_time with a saved checkpoint, then test continuation binding (including pre-fix backfill).
+    h.command("coordinator", "job.cancel", {"reason": "Clear running attempt before continuation test"}, queued["id"])
+    first_ws, first = start(h)
+    with monkeypatch.context() as paused:
+        paused.setattr(SolverControl, "solve", lambda *args: cp_model.UNKNOWN)
+        assert worker.process_one(engine)
+    with transaction(engine, write=True) as db:
+        first_manifest = baseline_manifest.baseline_manifest_summary(latest_baseline(db, first_ws["id"]))
+        previous = db.get(m.Job, first["id"])
+        assert previous.result["status"] == "needs_more_time"
+        assert previous.input_snapshot["baseline"]["manifest"] == first_manifest
+        stripped = {k: v for k, v in previous.input_snapshot["baseline"].items() if k != "manifest"}
+        previous.input_snapshot = {**previous.input_snapshot, "baseline": stripped}
+    continued = h.command("coordinator", "job.continue", {"minutes": 3, "reason": "Continue search"}, first["id"])["job"]
+    with transaction(engine) as db:
+        row = db.get(m.Job, continued["id"])
+        assert row.input_snapshot["baseline"]["manifest"] == first_manifest
+    h.command("coordinator", "job.cancel", {"reason": "Clear queued continuation before requeue test"}, continued["id"])
+
+    # Same-job conflict requeue (`requeue_conflicted_generation`) also binds the manifest reference.
+    conflict_data = shortfall(h, quota=True)
+    conflict_ws = h.detail(conflict_data["workspace"]["id"])["workspace"]
+    conflict_job = h.command("coordinator", "job.create", {
+        "workspace_id": conflict_ws["id"], "kind": "generation",
+        "generation_options": {"on_conflict": "report"},
+    }, revision=conflict_ws["revision"])["job"]
+    assert worker.process_one(engine)
+    with transaction(engine, write=True) as db:
+        conflict_baseline = latest_baseline(db, conflict_ws["id"])
+        conflict_manifest = baseline_manifest.baseline_manifest_summary(conflict_baseline)
+        previous = db.get(m.Job, conflict_job["id"])
+        assert previous.status == "succeeded" and previous.result["status"] == "requirements_conflict"
+        assert previous.input_snapshot["baseline"]["manifest"] == conflict_manifest
+        stripped = {k: v for k, v in previous.input_snapshot["baseline"].items() if k != "manifest"}
+        previous.input_snapshot = {**previous.input_snapshot, "baseline": stripped}
+    requeued = h.command("coordinator", "job.continue", {"reason": "Continue past strict conflict"}, conflict_job["id"])["job"]
+    assert requeued["id"] == conflict_job["id"] and requeued["status"] == "queued"
+    with transaction(engine) as db:
+        row = db.get(m.Job, requeued["id"])
+        assert row.input_snapshot["baseline"]["manifest"] == conflict_manifest
+
+
+@pytest.mark.parametrize("corruption", ["modify_row", "delete_row", "insert_row"])
+def test_corrupted_baseline_dependency_rows_fail_queued_generation_job_closed(budget_h, corruption):
+    h = budget_h
+    engine = h.app.state.engine
+    workspace, queued = start(h)
+
+    with transaction(engine, write=True) as db:
+        baseline = latest_baseline(db, workspace["id"])
+        row = db.get(m.Job, queued["id"])
+        assert row.input_snapshot["baseline"]["manifest"]["baseline_id"] == baseline.id
+        _corrupt_dependency(db, baseline.id, corruption)
+
+    assert worker.process_one(engine)
+    with transaction(engine) as db:
+        failed = db.get(m.Job, queued["id"])
+        assert failed.status == "failed"
+        assert failed.error_code == "BASELINE_INVALID"
+        assert failed.result is None
+
+
+def test_corrupted_baseline_dependency_rows_fail_during_solve_retry_continuation_and_requeue(budget_h, monkeypatch):
+    h = budget_h
+    engine = h.app.state.engine
+
+    # 1. Corrupt dependency rows after preparation, while the solver is running -> completion fails closed.
+    ws_solve, job_solve = start(h)
+    original_generate = cp_sat.generate
+
+    def corrupt_during_solve(snapshot, *args, **kwargs):
+        with transaction(engine, write=True) as db:
+            baseline = latest_baseline(db, ws_solve["id"])
+            _corrupt_dependency(db, baseline.id, "modify_row")
+        return original_generate(snapshot, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(cp_sat, "generate", corrupt_during_solve)
+        assert worker.process_one(engine)
+    with transaction(engine) as db:
+        failed = db.get(m.Job, job_solve["id"])
+        assert failed.status == "failed" and failed.error_code == "BASELINE_INVALID" and failed.result is None
+
+    # 2. Corrupt dependency rows before worker lease-expiry retry -> claim_job fails the job closed instead of retrying.
+    ws_retry, job_retry = start(h)
+    claim = retry_write(engine, worker.claim_job)
+    assert claim["id"] == job_retry["id"]
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    with transaction(engine, write=True) as db:
+        baseline = latest_baseline(db, ws_retry["id"])
+        _corrupt_dependency(db, baseline.id, "delete_row")
+        expire(db, job_retry["id"])
+    assert retry_write(engine, worker.claim_job) is None
+    with transaction(engine) as db:
+        failed = db.get(m.Job, job_retry["id"])
+        assert failed.status == "failed" and failed.error_code == "BASELINE_INVALID" and failed.result is None
+
+    # 3. Corrupt dependency rows before non-deferred retry preparation -> prepare_deferred_generation fails closed.
+    ws_prep, job_prep = start(h)
+    prep_claim = retry_write(engine, worker.claim_job)
+    assert prep_claim["id"] == job_prep["id"]
+    worker.prepare_deferred_generation(engine, prep_claim, h.settings)
+    with transaction(engine, write=True) as db:
+        baseline = latest_baseline(db, ws_prep["id"])
+        _corrupt_dependency(db, baseline.id, "insert_row")
+    with pytest.raises(Problem) as refused:
+        worker.prepare_deferred_generation(engine, prep_claim, h.settings)
+    assert refused.value.code == "BASELINE_INVALID"
+    h.command("coordinator", "job.cancel", {"reason": "Clean up running test job"}, job_prep["id"])
+
+    # 4. Corrupt dependency rows before continuation (`job.continue`) -> API fails closed with 409 BASELINE_INVALID.
+    ws_cont, job_cont = start(h)
+    with monkeypatch.context() as paused:
+        paused.setattr(SolverControl, "solve", lambda *args: cp_model.UNKNOWN)
+        assert worker.process_one(engine)
+    with transaction(engine, write=True) as db:
+        baseline = latest_baseline(db, ws_cont["id"])
+        _corrupt_dependency(db, baseline.id, "modify_row")
+    rejected = h.command("coordinator", "job.continue", {"minutes": 2, "reason": "Continue corrupted baseline"},
+                         job_cont["id"], status=409)
+    assert rejected["error"]["code"] == "BASELINE_INVALID"
+
+    # 5. Corrupt dependency rows before conflict requeue (`requeue_conflicted_generation`) -> API fails closed.
+    conflict_data = shortfall(h, quota=True)
+    conflict_ws = h.detail(conflict_data["workspace"]["id"])["workspace"]
+    conflict_job = h.command("coordinator", "job.create", {
+        "workspace_id": conflict_ws["id"], "kind": "generation",
+        "generation_options": {"on_conflict": "report"},
+    }, revision=conflict_ws["revision"])["job"]
+    assert worker.process_one(engine)
+    with transaction(engine, write=True) as db:
+        baseline = latest_baseline(db, conflict_ws["id"])
+        _corrupt_dependency(db, baseline.id, "delete_row")
+    rejected_requeue = h.command("coordinator", "job.continue", {"reason": "Requeue corrupted baseline"},
+                                 conflict_job["id"], status=409)
+    assert rejected_requeue["error"]["code"] == "BASELINE_INVALID"
+
+
+def test_legacy_no_manifest_baseline_preserves_queue_prepare_continue_retry_and_completion(budget_h, monkeypatch):
+    h = budget_h
+    engine = h.app.state.engine
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(baseline_manifest, "capture_manifest", lambda *_: None)
+        workspace, queued = start(h)
+
+    with transaction(engine) as db:
+        baseline = latest_baseline(db, workspace["id"])
+        assert baseline is not None
+        assert baseline_manifest.baseline_manifest_summary(baseline) is None
+        row = db.get(m.Job, queued["id"])
+        assert "manifest" not in row.input_snapshot["baseline"]
+        assert "manifest" not in row.input_snapshot["generation_manifest"]["baseline"]
+
+    with monkeypatch.context() as paused:
+        paused.setattr(SolverControl, "solve", lambda *args: cp_model.UNKNOWN)
+        assert worker.process_one(engine)
+    with transaction(engine) as db:
+        row = db.get(m.Job, queued["id"])
+        assert row.status == "succeeded" and row.result["status"] == "needs_more_time"
+        assert "manifest" not in row.input_snapshot["baseline"]
+
+    continued = h.command("coordinator", "job.continue", {"minutes": 2, "reason": "Continue legacy baseline"},
+                          queued["id"])["job"]
+    with transaction(engine) as db:
+        row = db.get(m.Job, continued["id"])
+        assert "manifest" not in row.input_snapshot["baseline"]
+
+    # Expire and retry the legacy-baseline continuation, then complete it.
+    claim = retry_write(engine, worker.claim_job)
+    assert claim["id"] == continued["id"]
+    worker.prepare_deferred_generation(engine, claim, h.settings)
+    with transaction(engine, write=True) as db:
+        expire(db, continued["id"])
+    assert worker.process_one(engine)
+    with transaction(engine) as db:
+        finished = db.get(m.Job, continued["id"])
+        assert finished.status == "succeeded"
+        assert finished.result["status"] == "candidate_feasible"
+        assert "manifest" not in finished.input_snapshot["baseline"]
+
+
+def test_finished_job_detail_status_and_list_manifest_handling_is_consistent(h):
+    engine = h.app.state.engine
+    # Create a sibling department with a person and rank so the whole org manifest exceeds caller-visible counts.
+    with transaction(engine, write=True) as db:
+        org = db.get(m.Organisation, h.seed["organisation_id"])
+        org.share_people_between_departments = False
+        sibling = m.Department(organisation_id=org.id, name="Synthetic sibling dept")
+        db.add(sibling)
+        db.flush()
+        other_person = m.Person(organisation_id=org.id, display_name="Synthetic sibling person")
+        db.add(other_person)
+        db.flush()
+        other_rank = m.Category(department_id=sibling.id, name="Synthetic sibling rank", starts_on=date(2020, 1, 1))
+        db.add(other_rank)
+        db.flush()
+        db.add(m.Membership(department_id=sibling.id, person_id=other_person.id, category_id=other_rank.id,
+                            starts_on=date(2020, 1, 1)))
+        db.flush()
+
+    workspace = h.shift(h.workspace("Finished manifest consistency"), people=[])["workspace"]
+    expected = {k: v for k, v in h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/dependencies")["manifest"].items()
+                if k != "dependencies"}
+    queued = h.command("coordinator", "job.create", {
+        "workspace_id": workspace["id"], "kind": "generation",
+    }, revision=workspace["revision"])["job"]
+    assert worker.process_one(engine)
+
+    with transaction(engine) as db:
+        finished = db.get(m.Job, queued["id"])
+        assert finished.status == "succeeded"
+        whole = finished.input_snapshot["baseline"]["manifest"]["dependency_count"]
+        assert whole > expected["dependency_count"]
+        assert finished.input_snapshot["generation_manifest"]["baseline"]["manifest"]["dependency_count"] == whole
+
+    # 1. Standard finished job: list scopes generation_manifest; detail and status never leak unscoped counts.
+    page = h.get("coordinator", f"/api/jobs?workspace_id={workspace['id']}")
+    listed_job = next(row for row in page["jobs"] if row["id"] == queued["id"])
+    listed_manifest = listed_job["result"]["generation_manifest"]
+    assert listed_manifest["baseline"]["manifest"] == expected
+    assert listed_manifest["generation"]["baseline_dependency_count"] == expected["dependency_count"]
+    assert listed_manifest["generation"]["baseline_dependency_counts"] == {
+        "captured": expected["captured_count"], "live": expected["live_count"],
+        "safety_overlay": expected["safety_overlay_count"], "derived": expected["derived_count"],
+    }
+    for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true", f"/api/jobs/{queued['id']}/status"):
+        public = h.get("coordinator", path)["job"]["result"]
+        assert public is not None and "generation_manifest" not in public
+
+    # 2. If a finished job's result payload itself retains generation_manifest (even without read_metadata),
+    # detail scopes it consistently with list and strips manifests with a mismatched owner.
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, queued["id"])
+        stored_manifest = row.input_snapshot["generation_manifest"]
+        db.execute(update(m.Job.__table__).where(m.Job.id == queued["id"]).values(
+            result={**row.result, "generation_manifest": stored_manifest},
+            read_metadata=null(),
+            result_summary={"result": {**row.result, "generation_manifest": stored_manifest}},
+        ))
+
+    for suffix in ("", "?full=true"):
+        detail_manifest = h.get("coordinator", f"/api/jobs/{queued['id']}{suffix}")["job"]["result"]["generation_manifest"]
+        assert detail_manifest["baseline"]["manifest"] == expected
+        assert detail_manifest["generation"]["baseline_dependency_count"] == expected["dependency_count"]
+        assert detail_manifest["generation"]["baseline_dependency_counts"] == {
+            "captured": expected["captured_count"], "live": expected["live_count"],
+            "safety_overlay": expected["safety_overlay_count"], "derived": expected["derived_count"],
+        }
+
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, queued["id"])
+        mismatched = {**row.input_snapshot["generation_manifest"], "job": {"id": "other-job", "run_id": "other-job"}}
+        db.execute(update(m.Job.__table__).where(m.Job.id == queued["id"]).values(
+            result={**row.result, "generation_manifest": mismatched},
+            result_summary={"result": {**row.result, "generation_manifest": mismatched}},
+        ))
+
+    for suffix in ("", "?full=true"):
+        detail_result = h.get("coordinator", f"/api/jobs/{queued['id']}{suffix}")["job"]["result"]
+        assert "generation_manifest" not in detail_result

@@ -1353,23 +1353,22 @@ def job_record(row, *, expired=False, include_result=True, include_events=False,
                 result = {**result, 'continuation': continuation, 'search_elapsed_seconds': current}
     error_detail = job_error_detail(result) if include_error_detail else None
     if include_result:
-        value['result'] = job_result_summary(result)
+        result = value['result'] = job_result_summary(result)
     else:
         result = value['result'] = job_result_metadata(result)
-        result = scoped_generation_manifest(result, generation_manifest_summary)
-        value['result'] = result
-        manifest = (result or {}).get('generation_manifest')
-        if isinstance(manifest, dict) and row.kind == 'generation':
-            owner = manifest.get('job')
-            if not isinstance(owner, Mapping) or owner.get('id') != row.id or owner.get('run_id') != row.id:
-                result.pop('generation_manifest')
-                if result == {'status': None}:
-                    result = value['result'] = None
-                manifest = None
-            elif row.status in {'queued', 'running'} or row.status == 'cancelled' and owner.get('status') != 'cancelled':
-                result['generation_manifest'] = {**manifest, 'job': {**owner, 'status': row.status,
-                    'started_at': row.started_at.isoformat() if row.started_at else None,
-                    'completed_at': row.completed_at.isoformat() if row.completed_at else None}}
+    manifest = (result or {}).get('generation_manifest')
+    if isinstance(manifest, dict) and row.kind == 'generation':
+        owner = manifest.get('job')
+        if not isinstance(owner, Mapping) or owner.get('id') != row.id or owner.get('run_id') != row.id:
+            result.pop('generation_manifest')
+            if not include_result and result == {'status': None}:
+                result = value['result'] = None
+            manifest = None
+        elif row.status in {'queued', 'running'} or row.status == 'cancelled' and owner.get('status') != 'cancelled':
+            result['generation_manifest'] = {**manifest, 'job': {**owner, 'status': row.status,
+                'started_at': row.started_at.isoformat() if row.started_at else None,
+                'completed_at': row.completed_at.isoformat() if row.completed_at else None}}
+    if not include_result:
         retained = manifest.get('result') if isinstance(manifest, dict) else None
         if isinstance(retained, dict):
             if (count := candidate_evidence_count(retained.get(CANDIDATE_EVIDENCE_REF))) is not None:

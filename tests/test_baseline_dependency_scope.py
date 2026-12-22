@@ -133,22 +133,34 @@ def test_generation_job_responses_scope_manifest_totals(world):
         stored = db.get(m.Job, queued["id"])
         whole = stored.input_snapshot["generation_manifest"]["generation"]["baseline_dependency_count"]
         assert whole >= len(records[here] | records[there])
+        assert stored.input_snapshot["baseline"]["manifest"]["dependency_count"] == whole
 
     expected = listed(h, "coordinator", drafts[here])[1]
-    page = h.get("coordinator", f"/api/jobs?workspace_id={drafts[here]['id']}")
-    listed_job = next(row for row in page["jobs"] if row["id"] == queued["id"])
-    result = listed_job["result"]["generation_manifest"]
-    assert {key: result["baseline"]["manifest"].get(key) for key in result["baseline"]["manifest"]} == {
-        key: expected[key] for key in result["baseline"]["manifest"]}
-    assert result["generation"]["baseline_dependency_count"] == expected["dependency_count"]
-    assert result["generation"]["baseline_dependency_counts"] == {
-        "captured": expected["captured_count"], "live": expected["live_count"],
-        "safety_overlay": expected["safety_overlay_count"], "derived": expected["derived_count"]}
-    for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}/status"):
-        # A queued job has no result yet. A list row may expose only the launch metadata.
-        public = h.get("coordinator", path)["job"]["result"]
-        if public and "generation_manifest" in public:
-            assert public["generation_manifest"]["baseline"]["manifest"] == expected
+
+    def check_views():
+        page = h.get("coordinator", f"/api/jobs?workspace_id={drafts[here]['id']}")
+        listed_job = next(row for row in page["jobs"] if row["id"] == queued["id"])
+        result = listed_job["result"]["generation_manifest"]
+        assert {key: result["baseline"]["manifest"].get(key) for key in result["baseline"]["manifest"]} == {
+            key: expected[key] for key in result["baseline"]["manifest"]}
+        assert result["generation"]["baseline_dependency_count"] == expected["dependency_count"]
+        assert result["generation"]["baseline_dependency_counts"] == {
+            "captured": expected["captured_count"], "live": expected["live_count"],
+            "safety_overlay": expected["safety_overlay_count"], "derived": expected["derived_count"]}
+        for path in (f"/api/jobs/{queued['id']}", f"/api/jobs/{queued['id']}?full=true", f"/api/jobs/{queued['id']}/status"):
+            public = h.get("coordinator", path)["job"]["result"]
+            if public and "generation_manifest" in public:
+                manifest = public["generation_manifest"]["baseline"]["manifest"]
+                assert {key: manifest.get(key) for key in manifest} == {key: expected[key] for key in manifest}
+                assert public["generation_manifest"]["generation"]["baseline_dependency_count"] == expected["dependency_count"]
+
+    check_views()
+    assert h.process_jobs()
+    with transaction(owner) as db:
+        finished = db.get(m.Job, queued["id"])
+        assert finished.status == "succeeded"
+        assert finished.input_snapshot["baseline"]["manifest"]["dependency_count"] == whole
+    check_views()
 
 
 def test_a_withdrawn_record_of_the_department_stays_in_its_evidence(world):

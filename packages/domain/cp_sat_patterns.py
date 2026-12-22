@@ -12,13 +12,11 @@ from collections import defaultdict
 from datetime import timedelta
 from fractions import Fraction
 
-from ortools.sat.python import cp_model
-
 from .patterns import (SHAPE_KINDS, day_of, duty_alternation_context, effective_gap_focus, gap_touches_focus,
                        shape_focus_days, weekend_of, wish_days, wish_shape)
 from .allocation_score import rotation_leeway
 from .validation import counting_policy, policy_applies
-from .cp_sat_score import ScoreModel
+from .cp_sat_score import ScoreModel, _linear_sum
 
 ONE = timedelta(days=1)
 
@@ -93,9 +91,7 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
                         for lo, hi in (score.bounds(t) for t in (*plus, *minus))):
                     broken.append(score.minimum([*plus, *(1 - t for t in minus)], 1))
                 else:
-                    p_sum = cp_model.LinearExpr.sum(plus) if plus else 0
-                    m_sum = cp_model.LinearExpr.sum(minus) if minus else 0
-                    broken.append(score.positive(p_sum - m_sum - k))
+                    broken.append(score.positive(_linear_sum(plus) - _linear_sum(minus) - k))
             flag = gated_any(broken, active)
             if shape_breaches is not None:
                 shape_breaches.setdefault((rule_copy_key(policy), person), []).append(flag)
@@ -123,9 +119,7 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
         for index, (plus, minus, k) in enumerate(live):
             if check and index % 64 == 0:
                 check()
-            p_sum = cp_model.LinearExpr.sum(plus) if plus else 0
-            m_sum = cp_model.LinearExpr.sum(minus) if minus else 0
-            model.add(v >= p_sum - m_sum - k)
+            model.add(v >= _linear_sum(plus) - _linear_sum(minus) - k)
         terms.append((cost, [v]))
         worst[0] += cost
 

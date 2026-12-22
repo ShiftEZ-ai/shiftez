@@ -16,6 +16,8 @@ def _linear_sum(terms):
         return 0
     if len(terms) == 1:
         return terms[0]
+    if all(type(t) is int for t in terms):
+        return sum(terms)
     return cp_model.LinearExpr.sum(terms)
 
 

@@ -2,8 +2,7 @@
 
 from collections import defaultdict
 
-from ortools.sat.python import cp_model
-
+from .cp_sat_score import _linear_sum
 from .solver_provenance import policy_name
 from .supervision_levelling import spread_gap
 
@@ -34,7 +33,7 @@ def _signatures(model, opportunities, check):
             return
         for pid, signature in packed.items():
             pid_terms = terms.get(pid)
-            value = cp_model.LinearExpr.sum(pid_terms) if pid_terms else 0
+            value = _linear_sum(pid_terms) if pid_terms else 0
             if not isinstance(value, int):
                 key = model.new_int_var(0, width - 1, 'weekly_spread_key')
                 model.add(key == value)
@@ -104,7 +103,7 @@ def _load(model, terms):
     terms = list(terms)
     if not terms:
         return 0, 0
-    total = terms[0] if len(terms) == 1 else cp_model.LinearExpr.sum(terms)
+    total = _linear_sum(terms)
     if isinstance(total, int):
         return total, total
     maximum = sum(term if isinstance(term, int) else term.domain.max() for term in terms)

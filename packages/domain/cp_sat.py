@@ -50,7 +50,7 @@ from .solver_progress import precheck_issues
 from .solver_provenance import policy_name
 from .generation_scope import pooled_anchor, population_allows, protects_existing, scope_receipt, selected_session_ids
 from .generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, safety_count_conflict
-from .cp_sat_score import ScorePrecisionError
+from .cp_sat_score import ScorePrecisionError, _linear_sum
 from .cp_sat_weekly_spread import add_weekly_spread
 from .recurrence import inactive, with_series_state, series_placement_allowed, series_definition
 from .rota_summary import issue_key
@@ -78,14 +78,6 @@ _STATUS_NAMES = {
     cp_model.UNKNOWN: 'UNKNOWN',
     cp_model.MODEL_INVALID: 'MODEL_INVALID',
 }
-
-
-def _linear_sum(terms):
-    if not terms:
-        return 0
-    if len(terms) == 1:
-        return terms[0]
-    return cp_model.LinearExpr.sum(terms)
 
 
 def _eval_completion_ops(model, ops, score_variable_start, prefix_values, check):
@@ -1947,7 +1939,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     for policy in data['policies']:
         scope = policy['definition']['scope']
         key = (tuple(scope.get('weekdays', range(7))), scope.get('start_time', '00:00'),
-               scope.get('end_time', '24:00'), scope.get('programme_id'), scope.get('rotation_type_id'))
+               scope.get('end_time', '24:00'), scope.get('programme_id'), scope.get('rotation_type_id'),
+               bool(scope.get('_current_safety_scope')))
         if key not in boundary_scopes_seen:
             boundary_scopes_seen.add(key)
             boundary_scopes.append(scope)

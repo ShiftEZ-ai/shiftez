@@ -5,31 +5,25 @@ from collections import defaultdict
 from functools import cache
 from datetime import timedelta
 from fractions import Fraction
-from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
 from .cp_sat import runs
+from .cp_sat_score import _linear_sum
 
 from .conditions import counting_views, has_session_lines, scope_tree
 from .time import aware, local_midnight
 from .validation import (ancestor_ids, exception_for, named_people, person_free, policy_applies,
                          scope_intervals, workload_matches, workload_windows, person_rows, workload_gap_blockers,
                          workload_weekend_groups, consecutive_day_count)
-from .weekends import presence_weekends
-
-
-def _linear_sum(terms):
-    if not terms:
-        return 0
-    if len(terms) == 1:
-        return terms[0]
-    return cp_model.LinearExpr.sum(terms)
+from .weekends import _zone_info, presence_weekends
 
 
 def _weighted_sum(vars_list, coeffs_list):
     if not vars_list:
         return 0
+    if all(type(v) is int for v in vars_list):
+        return sum(v * c for v, c in zip(vars_list, coeffs_list))
     return cp_model.LinearExpr.weighted_sum(vars_list, coeffs_list)
 
 
@@ -38,7 +32,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
     check = data.get('_check_budget', lambda: None)
     original_penalise = penalise
     zone, focus = data['organisation']['timezone'], set(data['focus_ids'])
-    tz = ZoneInfo(zone)
+    tz = _zone_info(zone)
     editable = set(data.get('_generation_editable', focus))
     has_non_editable = any(row[0]['id'] not in editable for entries in by_person.values() for row in entries)
     has_non_focus = any(row[0]['id'] not in focus for entries in by_person.values() for row in entries)

@@ -19,18 +19,10 @@ _ORIGINAL_CONTRIBUTION = contribution
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .time import aware
 from .conditions import conditions_match
-from .cp_sat_score import SCORE_SCALE, ScoreModel, ScorePrecisionError, score_expression
+from .cp_sat_score import SCORE_SCALE, ScoreModel, ScorePrecisionError, _linear_sum, score_expression
 from .score_normalization import round_goal_cost_ticks
 from .validation import effective_type_definition, person_free
 from .weekends import participant_weekends
-
-
-def _linear_sum(terms):
-    if not terms:
-        return 0
-    if len(terms) == 1:
-        return terms[0]
-    return cp_model.LinearExpr.sum(terms)
 
 
 def _augment_closed_counted(model, shifts, choices, participants):

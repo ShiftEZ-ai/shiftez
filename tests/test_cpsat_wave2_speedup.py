@@ -389,3 +389,19 @@ def test_solver_control_immutable_mapping_proxy_poll_tracks_updates():
     late_cancel.cancelled = lambda: True
     with pytest.raises(Cancelled):
         late_cancel.check()
+
+
+def test_weekly_spread_and_linear_sum_preserve_integer_expressions():
+    from packages.domain import cp_sat_score, cp_sat_weekly_spread
+
+    assert cp_sat_score._linear_sum([]) == 0 and type(cp_sat_score._linear_sum([])) is int
+    assert cp_sat_score._linear_sum([1, 2, 3]) == 6 and type(cp_sat_score._linear_sum([1, 2, 3])) is int
+    m = cp_model.CpModel()
+    load, upper = cp_sat_weekly_spread._load(m, [1, 1])
+    assert (load, upper) == (2, 2) and type(load) is int
+    assert len(m.proto.variables) == 0 and len(m.proto.constraints) == 0
+    # Integer-only opportunity signatures must stay integers (not allocate weekly_spread_key IntVars).
+    opportunities = [(1, {'s1': (('a',), 1), 's2': (('a',), 1)})]
+    packed, _, _ = cp_sat_weekly_spread._signatures(m, opportunities, lambda: None)
+    assert all(isinstance(v, int) for sig in packed.values() for v in sig)
+    assert len(m.proto.variables) == 0

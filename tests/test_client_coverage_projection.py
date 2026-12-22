@@ -30,6 +30,32 @@ def test_covered_usual_absence_is_covered_with_a_separate_neutral_fact(client_mo
                    'projection': 'Covered'}
 
 
+def test_clashes_of_keeps_time_overlap_and_other_clashes_for_unassigned_usual_assignee(client_modules):
+    out = node(client_modules, 'double_booking.js', (
+        f"const pl=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});"
+        "const s={id:'sh1',participants:[{person_id:'staying'}],"
+        "double_booking_conflicts:["
+        "{person_id:'usual',code:'TIME_OVERLAP',shift_id:'sh1',other_shift_id:'sh2'},"
+        "{person_id:'usual',code:'CUSTOM_CONFLICT',shift_id:'sh1'},"
+        "{person_id:'usual',code:'UNAVAILABLE',shift_id:'sh1'},"
+        "{person_id:'usual',code:'EXTERNAL_ROTATION',shift_id:'sh1'},"
+        "{person_id:'staying',code:'UNAVAILABLE',shift_id:'sh1'}"
+        "]};"
+        "console.log(JSON.stringify({"
+        "overlaps:m.clashesOf(s).map(c=>[c.person_id,c.code]),"
+        "all:m.clashesOf(s,undefined,true).map(c=>[c.person_id,c.code]),"
+        "unavailable:[...pl.unavailableOnDuty(s)],"
+        "absent:[...pl.absentFrom(s,'draft',[])]"
+        "}));"
+    ))
+    assert out == {
+        'overlaps': [['usual', 'TIME_OVERLAP']],
+        'all': [['usual', 'TIME_OVERLAP'], ['usual', 'CUSTOM_CONFLICT'], ['staying', 'UNAVAILABLE']],
+        'unavailable': ['staying'],
+        'absent': ['staying'],
+    }
+
+
 def test_peak_intervals_keep_headcount_and_qualification_deficits_separate(client_modules):
     out = project(client_modules, [
         {'status': 'gap', 'required': 3, 'available_eligible': 1, 'places_open': 2},

@@ -127,7 +127,10 @@ def _draft_shifts(db, workspace, window, selected, *, include_coverage=False):
         from apps.api.snapshots import overlap_projection_inputs
         projected = overlap_projection_inputs(db, workspace, shifts, window=window)
         by_id = {row["id"]: row for row in projected["shifts"]}
-        shifts = [by_id[row["id"]] for row in shifts if row["id"] in by_id]
+        missing = [row["id"] for row in shifts if row["id"] not in by_id]
+        require(not missing, "EXPORT_PROJECTION_INCOMPLETE",
+                "Could not project session coverage for every selected session.", 500)
+        shifts = [by_id[row["id"]] for row in shifts]
     return shifts
 
 

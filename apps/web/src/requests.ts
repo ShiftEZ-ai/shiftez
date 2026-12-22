@@ -1030,6 +1030,19 @@ function showPanel(ctx:Context,row:Row|null,hooks:RequestHooks,setQuery:(change:
     onClose:leaving=>{if(panel?.id===id){panel=null;if(!leaving)setQuery(q=>q.delete('open'));}},
     build:d=>fillPanel(ctx,id,hooks,setQuery,d,row,onResolved)});
 }
+export type ReplacesState=
+  |{status:'none'}
+  |{status:'loading'}
+  |{status:'loaded';text:string}
+  |{status:'unavailable';error:unknown};
+/** The replaced scheduling fact for the request side panel: its prior value, a compact loading cue, or an honest
+ *  unavailable/refused notice (403 shows the shared role-refusal copy with no details or retry; other errors offer Retry). */
+export function replacesFactNode(state:ReplacesState,retry:()=>void):Node|string|null{
+  if(state.status==='none')return null;
+  if(state.status==='loading')return el('span',{class:'muted'},'Loading…');
+  if(state.status==='loaded')return state.text||null;
+  return unavailableNote('the previous value',state.error,{retry,what:'the previous value',compact:true});
+}
 /** `row`: the request as the list just read it (the same item the detail read returns). The panel draws from it at once
  *  (after a save, the list read after it), and its history follows from the detail read: never a blank wait for a
  *  second read of what is already on the page. */
@@ -1041,6 +1054,8 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
   // The leave balances are read once per panel: the detail's redraw keeps them unless the stage they project from changed.
   let balances:{waiting:boolean;node:HTMLElement}|null=null;
   let drawnSnapshot:string|null=null,statusSlot:HTMLElement|null=null,historySlot:HTMLElement|null=null;
+  let latestItem:Row|null=null,latestHistory:RequestListDetail['history']|undefined;
+  let replaces:ReplacesState={status:'none'},replacesId='',replacesTurn=0;
   const markControls=(node:Element,prefix:string)=>{
     node.querySelectorAll<HTMLElement>(FOCUS_CONTROLS).forEach((control,i)=>{
       if(!control.hasAttribute('data-focus-key'))control.setAttribute('data-focus-key',`${prefix}:${i}:${(control.getAttribute('aria-label')||control.textContent||control.tagName).trim()}`);
@@ -1050,6 +1065,17 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
   // again, a person's Leave & requests does not, and a stale draw would send the pre-save revision with the next action.
   let reads=0;
   const here:Context=Object.assign(Object.create(ctx),{refresh:async()=>{const before=reads;await ctx.refresh();if(panel===self&&reads===before)await fill();}});
+  const loadReplaces=async(priorId:string)=>{
+    const turn=++replacesTurn;
+    try{
+      const outcome=await readOutcome(()=>get<RequestListDetail>(`/api/requests/all?id=${encodeURIComponent(priorId)}`),r=>!r?.item);
+      if(panel!==self||turn!==replacesTurn)return;
+      replaces=outcome.status==='unavailable'?{status:'unavailable',error:outcome.error}
+        :outcome.status==='loaded'?{status:'loaded',text:[...factWords(outcome.data.item as Row),when(outcome.data.item as Row,zone)].filter(Boolean).join(' · ')}
+          :{status:'unavailable',error:new Error('The previous value is no longer available.')};
+      if(latestItem)draw(latestItem,latestHistory);
+    }catch(e){if(!sessionChanged(e))reportError(e);}
+  };
   const fill=async()=>{
     reads++;
     let data:RequestListDetail;
@@ -1064,16 +1090,18 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
       swapDecliners.set(String(item.id),decliner);
       if(decliner&&prev!==decliner)onResolved?.();
     }
-    let replacesText='';
-    const replacesId=item.source==='scheduling_fact'&&data.fact?.replaces_id?String(data.fact.replaces_id):'';
-    if(replacesId){
-      const prior=await get<RequestListDetail>(`/api/requests/all?id=${encodeURIComponent(replacesId)}`).catch(()=>null);
-      if(panel!==self)return;
-      if(prior?.item)replacesText=[...factWords(prior.item as Row),when(prior.item as Row,zone)].filter(Boolean).join(' · ');
+    latestItem=item;latestHistory=data.history;
+    const nextReplacesId=item.source==='scheduling_fact'&&data.fact?.replaces_id?String(data.fact.replaces_id):'';
+    replacesId=nextReplacesId;
+    if(nextReplacesId){
+      if(replaces.status==='none'){replaces={status:'loading'};draw(item,data.history);}
+      await loadReplaces(nextReplacesId);
+    }else{
+      replaces={status:'none'};
+      draw(item,data.history);
     }
-    draw(item,data.history,replacesText);
   };
-  const draw=(r:Row,history?:RequestListDetail['history'],replacesText='')=>{
+  const draw=(r:Row,history?:RequestListDetail['history'])=>{
     const own=ownRequest(ctx,r);
     // "An approver decides" says nothing to the person who decides: their decision buttons are below.
     // Decision reason already sits in the facts list below; don't echo it a second time beside the status badge.
@@ -1101,7 +1129,8 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
       // An undo's reason is the generic "Undo": "Decision undone" says it all.
       el('small',{class:'muted'},`${formatDate(e.at,zone)} ${formatTime(e.at,zone)}`),showWhy?el('p',{class:'request-history-why'},e.reason):null);})));
     markControls(historyNode,`request-panel:${id}:history`);
-    const snapshot=JSON.stringify([r,replacesText]);
+    const replacesNode=replacesFactNode(replaces,()=>{if(replacesId)void loadReplaces(replacesId);});
+    const snapshot=JSON.stringify([r,replaces.status,replaces.status==='loaded'?replaces.text:replacesTurn]);
     // When the detail read returns the same item already drawn from the list row, update only the status and history
     // sections in place so focused controls in Facts, Schedule or Actions are never torn down mid-interaction.
     if(snapshot===drawnSnapshot&&statusSlot?.isConnected&&historySlot?.isConnected){
@@ -1119,7 +1148,7 @@ function fillPanel(ctx:Context,id:string,hooks:RequestHooks,setQuery:(change:(q:
     const hasDetail=Array.isArray(detailContent)?detailContent.length>0:Boolean(detailContent);
     const swapTurnaround=r.source==='swap'?turnaroundNode(r.viewer_turnaround,'request-turnaround',{includeIsolated:true}):null;
     const facts:[string,Node|string|(Node|string)[]][]=[...(own?[]:[[requestSubjectLabel(r),requestPeople(ctx,r)] as [string,Node|string]]),['Dates',requestWhenNode(r,zone)],...(nonBlocking(r)?[['Duties',NOT_BLOCKING] as [string,string]]:[]),...(hasDetail?[['Details',detailContent] as [string,string|(Node|string)[]]]:[]),
-      ...(replacesText?[['Replaces',replacesText] as [string,string]]:[]),
+      ...(replacesNode?[['Replaces',replacesNode] as [string,Node|string]]:[]),
       ...(swapTurnaround?[['Your turnaround',swapTurnaround] as [string,Node]]:[]),
       ...(r.private_reason&&r.source!=='availability'?[['Reason (visible to approvers)',r.private_reason] as [string,string]]:[]),...(r.decision_reason?[['Decision reason',r.decision_reason] as [string,string]]:[])
     ];  // a swap's message is in its Details

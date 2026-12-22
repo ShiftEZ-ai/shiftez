@@ -3,6 +3,7 @@ import {labelOf,toLocal,WEEKEND_DAYS} from './dom.js';
 import type {Row,Catalogues,PlannerSession} from './types.js';
 import {PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers,type WhyLeave} from './generated.js';
 import {lastIncludedDate} from './date_picker.js';
+import {ABSENCE_CODES,assignedOn} from './terms.js';
 
 /** The Schedule's Layers before anyone changes them (the contract's PLANNER_LAYER_DEFAULTS): a draft shown (which one
  *  the Schedule chooses), leave and wishes shown, rotations shown, everyone's duties, one draft to edit. */
@@ -89,8 +90,7 @@ export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filte
 /** A session nobody works: closed by a coordinator (cancelled), or closed because every usual assignee of its recurring
  *  session is away for all of it (`closed`, derived by the server: packages/domain/recurrence.py series_state). */
 export const isClosed=(s:Row)=>!!(s.cancelled||s.closed);
-export const ABSENCE_CODES=['UNAVAILABLE','EXTERNAL_ROTATION'];
-const assignedOn=(s:Row)=>s.participants||s.colleagues?new Set([...((s.participants||[]) as Row[]),...((s.colleagues||[]) as Row[])].map(p=>String(p.person_id))):null;
+export {ABSENCE_CODES,assignedOn};
 /** Live blocking conflicts belong to the duty. A supplemental leave read can confirm more about the viewer.
  *  When participants are present, ignore unassigned usual-team absence entries (those are shown separately via usualAbsenceWords). */
 export const unavailableOnDuty=(s:Row)=>{

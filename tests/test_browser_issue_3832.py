@@ -355,6 +355,118 @@ def test_pending_review_links_in_classic_and_modern_layouts(browser, live_server
     assert not errors, errors
 
 
+def test_classic_rule_sheet_diff_settings_only_and_changed_unit(browser, live_server, h):
+    department = h.get('admin', '/api/me')['department']
+    h.command('admin', 'department.display', {
+        'rule_catalogue': False,
+        'reason': 'Use classic Rules layout to verify ruleSheet settings-only and changed-unit diffs',
+    }, department['id'], department['revision'])
+
+    base_line = api_line(numbers={'target': {'value': 2, 'level': 'medium'}})
+    active_rule = approve_policy(h, propose_policy(
+        h, 'fair_share', [base_line],
+        settings={'balance_goal': {'metric': 'duties', 'period': 'week'}},
+    )['record'])
+
+    # 1. Settings-only change: lines unchanged, only period changes week -> month.
+    settings_only = propose_policy(
+        h, 'fair_share', [base_line],
+        settings={'balance_goal': {'metric': 'duties', 'period': 'month'}},
+        policy_id=active_rule['id'], revision=active_rule['revision'],
+    )['record']
+
+    ctx, page = sign_in(browser, live_server, 'approver', viewport={'width': 1440, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    try:
+        navigate(page, f"rules?source={settings_only['id']}")
+        sheet = page.locator('.dock-panel.rule-sheet')
+        proposed_sec = sheet.locator('section.rl-sec', has_text='Proposed changes')
+        expect(proposed_sec).to_be_visible()
+        expect(proposed_sec.locator('table.rc-settings-diff')).to_be_visible()
+        expect(proposed_sec).to_contain_text(re.compile(r'week', re.I))
+        expect(proposed_sec).to_contain_text(re.compile(r'month', re.I))
+        expect(proposed_sec).not_to_contain_text('No line changed')
+
+        # Decline settings-only proposal so we can propose a changed-unit change on the same active rule.
+        h.command('approver', 'policy.decline', {'reason': 'Move on to changed-unit check'},
+                  settings_only['id'], settings_only['revision'])
+
+        # 2. Changed-unit case: metric duties -> hours and line target 2 -> 8.
+        changed_line = {**base_line, 'numbers': {'target': {'value': 8, 'level': 'medium'}}}
+        changed_unit = propose_policy(
+            h, 'fair_share', [changed_line],
+            settings={'balance_goal': {'metric': 'hours', 'period': 'week'}},
+            policy_id=active_rule['id'], revision=active_rule['revision'],
+        )['record']
+        restart_app(page)
+        navigate(page, f"rules?source={changed_unit['id']}")
+        sheet = page.locator('.dock-panel.rule-sheet')
+        proposed_sec = sheet.locator('section.rl-sec', has_text='Proposed changes')
+        expect(proposed_sec.locator('table.rc-settings-diff')).to_be_visible()
+        expect(proposed_sec).to_contain_text('Duties')
+        expect(proposed_sec).to_contain_text('Hours')
+        expect(proposed_sec).to_contain_text('→ 2 duties')
+        expect(proposed_sec).to_contain_text('→ 8 hours')
+        expect(proposed_sec).not_to_contain_text('2 hours')
+    finally:
+        ctx.close()
+    assert not errors, errors
+
+
+def test_request_panel_replaced_value_failure_retry_and_refusal(browser, live_server, h):
+    first_fact = decide_fact(h, h.command('coordinator', 'person.workload.propose', workload_input(h, 5))['fact'])['fact']
+    pending_fact = replace_fact(h, first_fact, 4)
+
+    ctx, page = sign_in(browser, live_server, 'approver', viewport={'width': 1440, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    mode = {'state': 'fail_once', 'hits': 0}
+
+    def intercept_prior(route):
+        if f"id={first_fact['id']}" not in route.request.url:
+            route.continue_()
+            return
+        mode['hits'] += 1
+        if mode['state'] == 'fail_once' and mode['hits'] == 1:
+            route.fulfill(status=500, content_type='application/json',
+                          body='{"error":{"code":"SERVER_ERROR","message":"Temporary problem loading predecessor."}}')
+            return
+        if mode['state'] == 'forbid':
+            route.fulfill(status=403, content_type='application/json',
+                          body='{"error":{"code":"FORBIDDEN","message":"Hidden predecessor detail"}}')
+            return
+        route.continue_()
+
+    try:
+        page.route('**/api/requests/all*', intercept_prior)
+        navigate(page, f"requests?open={pending_fact['id']}")
+        panel = page.locator('.request-panel')
+        expect(panel).to_contain_text('Replaces')
+        expect(panel).to_contain_text('Couldn’t load the previous value.')
+        retry_btn = panel.get_by_role('button', name='Retry loading the previous value', exact=True)
+        expect(retry_btn).to_be_visible()
+        expect(panel.get_by_role('button', name='Approve', exact=True)).to_be_visible()
+        expect(panel.get_by_role('button', name='Decline', exact=True)).to_be_visible()
+
+        retry_btn.click()
+        expect(panel).to_contain_text('At most 5 duties per calendar week · Mandatory', timeout=15000)
+
+        mode['state'] = 'forbid'
+        restart_app(page)
+        navigate(page, f"requests?open={pending_fact['id']}")
+        panel = page.locator('.request-panel')
+        expect(panel).to_contain_text('Replaces')
+        expect(panel).to_contain_text('Not available for your role.')
+        expect(panel).not_to_contain_text('Hidden predecessor detail')
+        expect(panel.get_by_role('button', name='Retry loading the previous value', exact=True)).to_have_count(0)
+        expect(panel.get_by_role('button', name='Approve', exact=True)).to_be_visible()
+        expect(panel.get_by_role('button', name='Decline', exact=True)).to_be_visible()
+    finally:
+        ctx.close()
+    assert not errors, errors
+
+
 def test_large_searchable_multiselect_picker_under_delayed_renders(browser, live_server, h):
     department = h.get('admin', '/api/me')['department']
     h.command('admin', 'department.display', {

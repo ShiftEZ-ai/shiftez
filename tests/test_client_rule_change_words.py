@@ -106,3 +106,114 @@ def test_supervision_allowed_ranks_label_and_combined_limit_summary(client_modul
         'both': '≤ 2; only these ranks · Mandatory',
     }
     assert '≤ 2 · Mandatory' in got['change'][0] and '≤ 2; only these ranks · Mandatory' in got['change'][1]
+
+
+def test_catalogue_diff_uses_old_settings_for_old_lines_and_handles_settings_only_changes(client_modules):
+    script = f"""
+import assert from 'node:assert/strict';
+
+class FakeNode {{
+  constructor(tag) {{
+    this.tagName = tag.toUpperCase();
+    this.attrs = new Map();
+    this.children = [];
+    this.listeners = new Map();
+    this.parentElement = null;
+    this.style = {{}};
+    this.dataset = {{}};
+    this.classList = {{
+      _set: new Set(),
+      add: (...xs) => xs.forEach(x => this.classList._set.add(x)),
+      contains: x => this.classList._set.has(x),
+      toggle: (x, on) => (on ? this.classList._set.add(x) : this.classList._set.delete(x)),
+    }};
+  }}
+  set className(v) {{ this.classList._set = new Set(String(v || '').split(/\\s+/).filter(Boolean)); }}
+  get className() {{ return [...this.classList._set].join(' '); }}
+  setAttribute(k, v) {{ this.attrs.set(k, String(v)); }}
+  getAttribute(k) {{ return this.attrs.get(k) ?? null; }}
+  hasAttribute(k) {{ return this.attrs.has(k); }}
+  removeAttribute(k) {{ this.attrs.delete(k); }}
+  addEventListener(k, fn) {{ this.listeners.set(k, [...(this.listeners.get(k) || []), fn]); }}
+  append(...nodes) {{
+    for (const n of nodes) {{
+      if (n && typeof n === 'object') n.parentElement = this;
+      this.children.push(n);
+    }}
+  }}
+  get textContent() {{
+    return this.children.map(c => typeof c === 'string' ? c : (c && typeof c === 'object' ? c.textContent : '')).join('');
+  }}
+  set textContent(v) {{ this.children = v === '' || v == null ? [] : [String(v)]; }}
+  querySelector(sel) {{ return this.querySelectorAll(sel)[0] ?? null; }}
+  querySelectorAll(sel) {{
+    const out = [];
+    const walk = n => {{
+      if (!(n instanceof FakeNode)) return;
+      if (sel.startsWith('.') && n.classList.contains(sel.slice(1))) out.push(n);
+      for (const c of n.children) walk(c);
+    }};
+    walk(this);
+    return out;
+  }}
+}}
+globalThis.Node = FakeNode;
+globalThis.HTMLElement = FakeNode;
+globalThis.Element = FakeNode;
+globalThis.document = {{
+  body: new FakeNode('body'),
+  createElement: tag => new FakeNode(tag),
+  createElementNS: (_ns, tag) => new FakeNode(tag),
+  createTextNode: t => ({{ textContent: String(t) }}),
+  getElementById: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {{}},
+  removeEventListener() {{}},
+}};
+globalThis.location = {{ hash: '#rules' }};
+globalThis.window = {{ addEventListener() {{}}, dispatchEvent() {{}}, setTimeout, clearTimeout }};
+
+const m = await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});
+const g = await import({json.dumps((client_modules / 'generated.js').as_uri())});
+const fair = g.RULE_CATALOGUE_V2.find(x => x.id === 'fair_share');
+const ctx = {{ catalogues: {{}}, me: {{ organisation: {{ timezone: 'UTC' }} }} }};
+const names = {{ label: (_f, v) => v, tag: () => undefined }};
+
+// 1. Changed-unit case: old line values render in old unit (duties), new values in new unit (hours),
+//    removed line renders in old unit (duties), and the changed setting is listed.
+const oldLine = {{ id: 'l1', numbers: {{ target: {{ value: 2, level: 'medium' }} }} }};
+const removedLine = {{ id: 'l2', numbers: {{ target: {{ value: 3, level: 'medium' }} }} }};
+const newLine = {{ id: 'l1', numbers: {{ target: {{ value: 8, level: 'medium' }} }} }};
+const priorUnit = {{ definition: {{ rule: {{ kind: 'catalogue', id: 'fair_share', lines: [oldLine, removedLine], settings: {{ balance_goal: {{ metric: 'duties' }} }} }} }} }};
+const proposedUnit = {{ definition: {{ rule: {{ kind: 'catalogue', id: 'fair_share', lines: [newLine], settings: {{ balance_goal: {{ metric: 'hours' }} }} }} }} }};
+const unitNodes = m.catalogueDiffNodes(ctx, fair, priorUnit, proposedUnit, names);
+const unitText = unitNodes.map(n => n.textContent).join(' || ');
+assert.match(unitText, /Duties/, unitText);
+assert.match(unitText, /Hours/, unitText);
+assert.match(unitText, /→ 2 duties [^→]*→ → 8 hours/, unitText);
+assert.match(unitText, /→ 3 duties/, unitText);
+assert.doesNotMatch(unitText, /2 hours/, unitText);
+assert.doesNotMatch(unitText, /3 hours/, unitText);
+
+// Modern layout changeTable also keeps old/removed lines in the old unit.
+const entry = {{ ...fair, rule: priorUnit, proposed: proposedUnit }};
+const changes = m.lineChanges([oldLine, removedLine], [newLine]);
+const tableNode = m.changeTable(ctx, entry, changes, [], names, () => {{}}, {{ balance_goal: {{ metric: 'hours' }} }});
+const tableText = tableNode.textContent;
+assert.match(tableText, /was → 2 duties/, tableText);
+assert.match(tableText, /3.*duties/, tableText);
+assert.doesNotMatch(tableText, /was → 2 hours/, tableText);
+assert.doesNotMatch(tableText, /3.*hours/, tableText);
+
+// 2. Settings-only case: lines unchanged, only rule settings changed -> lists changed setting, never "No line changed".
+const priorSettings = {{ definition: {{ rule: {{ kind: 'catalogue', id: 'fair_share', lines: [oldLine], settings: {{ balance_goal: {{ metric: 'duties', period: 'week' }} }} }} }} }};
+const proposedSettings = {{ definition: {{ rule: {{ kind: 'catalogue', id: 'fair_share', lines: [oldLine], settings: {{ balance_goal: {{ metric: 'duties', period: 'month' }} }} }} }} }};
+const settingsNodes = m.catalogueDiffNodes(ctx, fair, priorSettings, proposedSettings, names);
+const settingsText = settingsNodes.map(n => n.textContent).join(' || ');
+assert.match(settingsText, /week/i, settingsText);
+assert.match(settingsText, /month/i, settingsText);
+assert.doesNotMatch(settingsText, /No line changed/, settingsText);
+"""
+    done = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert done.returncode == 0, f'stdout:\n{done.stdout}\nstderr:\n{done.stderr}'

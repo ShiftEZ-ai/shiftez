@@ -142,7 +142,7 @@ import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
-import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies,type Settings} from './rule_catalogue.js';
+import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
@@ -9130,11 +9130,11 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     if(replacedBy.length)notes.push(note(`For some people this rule is replaced by ${replacedBy.map(p=>labelOf(p)+(p.status==='active'?'':' (waiting for approval)')).join(', ')}.${canLookupRules()?' Use “Which rule applies?” to see who.':''}`));
     const details=ruleDetails(rule,zone());
     if(catalogueEntry){
-      const names=namer(ctx()),catLines=(rule.lines||[]) as Parameters<typeof changeList>[2],settings=(rule.settings||{}) as Settings;
+      const names=namer(ctx()),catLines=(rule.lines||[]) as Parameters<typeof changeList>[2],settings=ruleSettingsOf(catalogueEntry,policy);
       const prior=definition.replaces_id?find('policies',definition.replaces_id)
         :rows('policies').find(p=>p.status==='active'&&p.id!==policy.id&&p.definition?.rule?.kind==='catalogue'&&p.definition.rule.id===rule.id);
-      if(policy.status==='proposed'&&prior?.definition?.rule?.lines){
-        panel.append(sheetSection('Proposed changes','',changeList(catalogueEntry,prior.definition.rule.lines,catLines,names,settings)));
+      if(policy.status==='proposed'&&prior?.definition?.rule){
+        panel.append(sheetSection('Proposed changes','', ...catalogueDiffNodes(ctx(),catalogueEntry,prior,policy,names)));
       }
       if(policy.status==='proposed'&&policy.created_by===me?.identity_id&&!mayDecide(me!,'rule.activate',true)){
         notes.push(note('You proposed this change; another approver decides.'));

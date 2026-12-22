@@ -1304,6 +1304,45 @@ console.log(JSON.stringify({told,clock:/\d:\d\d/.test(footer.textContent),
                    'counts': {'busy': None, 'label': '3 must fix · from the last check'}, **expected}
 
 
+@pytest.mark.parametrize('status', ['needs-a-check', 'counts-and-needs-a-check', 'waiting', 'counts-and-waiting', 'stopped'])
+@pytest.mark.parametrize('proof', ['current', 'newer', 'unproven'])
+def test_a_draw_begun_before_the_check_ended_never_says_it_is_still_needed(client_modules, status, proof):
+    """#1227: such a draw mounts after the check ended, under an open menu, with the status of the rota as it was. Its
+    footer and Submit take the ended check's words, by the same proof; a stopped check's own words and action stay."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node(PAGE + modules(client_modules,
+                              ('dom.js', 'el,icon,notYet,releaseHold,focusQuietly'),
+                              ('rule_check_api.js', 'checkingWords,waitingWord,CHECK_NOT_STARTED,CHECK_RESULTS_LOADING,CHECK_NEWER,'
+                               'CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_WAIT,CHECK_RESULTS_FOCUS,CHECK_INCOMPLETE,CHECK_WAIT'))
+        + f"const status={json.dumps(status)},proof={json.dumps(proof)};" + r"""
+const w={id:'w1',revision:5},checkUnstarted='',checkSync=false,autoCheckKey='w1:5:fp',ownSavingNow=()=>false,checkSuperseded=()=>false,
+  checkStopFor=()=>status==='stopped'?{}:null;
+""" + app_fn(source, 'staleHealth') + app_fn(source, 'resultsTarget') + app_fn(source, 'sayCheckEnded') + r"""
+// The footer as schedulePage builds it for a rota without a current check.
+const again=status==='stopped'?'Check stopped · Check again':'Needs a check';
+const validate=el('button',{class:'health-pill warn'},icon('clock'),el('span',{class:'label'},again));validate.dataset.checkRequest='';
+const pills=()=>el('div',{class:'health-pills fix-pills'},el('button',{class:'health-pill err','aria-haspopup':'dialog','aria-label':'3 must fix'},'3 must fix'));
+const counts=status.startsWith('counts');
+let health=status.endsWith('waiting')?(counts?pills():el('span',{class:'health-pill neutral'},'Waiting to check')):counts?staleHealth(pills(),validate):validate;
+if(counts&&status.endsWith('waiting'))health.append(el('span',{class:'muted fix-checking'},'Waiting to check'));
+resultsTarget(health);
+const footer=el('div',{class:'app-footer'},health),submit=el('button',{},'Submit for review…');
+submit.dataset.step='';submit.dataset.stepTip='Check it first';notYet(submit,'Needs a complete check',true);
+document.body.append(footer,el('div',{class:'rota-decisions'},submit));mirror(document.body);
+sayCheckEnded(autoCheckKey,w,status==='stopped'?undefined:{id:'j',status:'succeeded'},proof,true);
+const count=footer.querySelector('.err');
+console.log(JSON.stringify({words:footer.textContent.replace('3 must fix',''),count:count&&count.getAttribute('aria-label'),
+  held:submit.getAttribute('aria-disabled')==='true',tip:submit.dataset.tip}));process.exit(0);
+""")
+    if status == 'stopped':
+        assert got == {'words': 'Check stopped · Check again', 'count': None, 'held': True, 'tip': 'Needs a complete check'}
+        return
+    last = '3 must fix · from the last check' if status.startswith('counts') and proof != 'newer' else None
+    said = NEWER if proof == 'newer' else RESULTS
+    assert got == {'words': said['words'], 'count': last, 'held': proof != 'current',
+                   'tip': 'Check it first' if proof == 'current' else said['tip']}
+
+
 def test_inputs_that_moved_before_a_save_keep_the_checked_rota_unproven_until_it_is_read(client_modules):
     """Leave recorded while the person was typing, then their save: its reply names the newer inputs, but the page has
     not drawn that leave. A check of those inputs never proves the screen, also after a second save."""

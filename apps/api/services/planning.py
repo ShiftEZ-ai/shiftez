@@ -1569,7 +1569,61 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
                                         and (not previous[pid].override_reason or pid not in participant_fields_changed)
                                         and pid in known['override_allowed_people']}
     from apps.api.workspace_baselines import _zero_limit_policy
-    zero_limits = [zero for policy in data['policies'] if (zero := _zero_limit_policy(policy)) is not None]
+    zero_policies = [(id(policy), zero) for policy in data['policies']
+                     if (zero := _zero_limit_policy(policy)) is not None]
+    zero_ids = {pid_key for pid_key, _ in zero_policies}
+    zero_limits = [zero for _, zero in zero_policies]
+    exception_policies = [policy for policy in data['policies']
+                          if existing is not None and id(policy) not in zero_ids
+                          and not s.safety_rule(policy['definition'])
+                          and policy['definition'].get('exception_allowed')]
+    if exception_policies and counted - blocked:
+        from packages.domain.proposal_reconciliation import comparison as compare_checks
+        trial_people = counted - blocked
+        trial_shift = {**shift, 'participants': [
+            {**p, 'id': command_id(db), 'shift_id': shift['id'],
+             **({'override_reason': None} if p['person_id'] in trial_people else {})}
+            for p in shift['participants']]}
+        own_shifts = known.get('own_shifts')
+        if own_shifts is None:
+            own_shifts = workspace_shifts(db, workspace.id)
+            known['own_shifts'] = own_shifts
+        context_shifts = [row for row in data['shifts'] if row.get('workspace_id') != workspace.id]
+        before_shifts = list(own_shifts) + context_shifts
+        after_own = [trial_shift if row['id'] == shift['id'] else row for row in own_shifts]
+        if existing is None or not any(row['id'] == shift['id'] for row in own_shifts):
+            after_own.append(trial_shift)
+        after_shifts = after_own + context_shifts
+        focus_ids = sorted({row['id'] for row in after_own})
+        base_trial = {**data, 'policies': exception_policies, '_active_policies': exception_policies,
+                      'focus_ids': focus_ids, 'quota_subjects': trial_people,
+                      '_partial': {'shifts': {shift['id']}, 'people': trial_people}}
+        before_checked = evaluate({**base_trial, 'shifts': before_shifts}, explain_findings=False)
+        after_checked = evaluate({**base_trial, 'shifts': after_shifts}, explain_findings=False)
+        def _person_check(checked):
+            findings = checked['person_findings']
+            return {'valid': not any(f.get('severity') == 'error' for f in findings), 'findings': findings}
+        diff = compare_checks(_person_check(before_checked), _person_check(after_checked))
+        exc_findings = [
+            {'code': f['code'], 'message': f['message'], 'person_id': f['person_id'],
+             'start': f.get('start') or shift['start'], 'end': f.get('end') or shift['end'],
+             'severity': f.get('severity'), 'rule_id': f.get('rule_id'), 'detail': f.get('detail')}
+            for f in diff['new_or_worse_findings']
+            if f.get('severity') == 'error' and f.get('person_id') in trial_people
+            and assignment_reason_allowed(data, {**f, 'start': f.get('start') or shift['start'],
+                                                 'end': f.get('end') or shift['end']})]
+        if exc_findings:
+            blocked |= {f['person_id'] for f in exc_findings}
+            known['override_findings'].extend(exc_findings)
+            known['override_allowed_people'] = {pid for pid in blocked if all(
+                assignment_reason_allowed(data, finding)
+                for finding in known['override_findings'] if finding['person_id'] == pid)}
+            known['existing_allowed_people'] = {pid for pid in blocked
+                                                if pid in previous
+                                                and (aware(previous[pid].start), aware(previous[pid].end)) ==
+                                                next((p.start, p.end) for p in value.participants if p.person_id == pid)
+                                                and (not previous[pid].override_reason or pid not in participant_fields_changed)
+                                                and pid in known['override_allowed_people']}
     if zero_limits and counted - blocked:
         shift['participants'] = [{**p, 'id': command_id(db), 'shift_id': shift['id']} for p in shift['participants']]
         trial = {**data, 'policies': zero_limits, 'shifts': [shift], 'focus_ids': [shift['id']],
@@ -1703,8 +1757,13 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
                     'Enter a reason for one person at a time; each admission covers one person and their findings'
                     + (f' (current department rule {current_rule})' if current_rule else ''), 422, details)
         first = details['findings'][0] if details['findings'] else None
+        from packages.domain.assignment_override import _mandatory_zero_limit
+        if first and first['code'] in ZERO_LIMIT_FINDING_CODES and not _mandatory_zero_limit(first):
+            lead = ((first.get('message') or 'A mandatory rule limit applies').rstrip('.') + '. ')
+        else:
+            lead = blocker_text(first['code']) + ' ' if first else ''
         require(reasoned and len(needs_reason) == 1, 'PERSON_UNAVAILABLE',
-                (blocker_text(first['code']) + ' ' if first else '') + override_refusal, 422, details)
+                lead + override_refusal, 422, details)
         blockers = []
         for finding in known.get('override_findings', []):
             if finding.get('person_id') not in needs_reason:
@@ -2467,7 +2526,8 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
         return compare_checks(before_check, after_check), after_check
 
     def check_admission():
-        if draft_assignment_save and assignment_check_scope(data, before):
+        has_reason = override_reason is not None and len(override_reason.strip()) >= 3
+        if draft_assignment_save and not has_reason and assignment_check_scope(data, before):
             changed_rows = [row for row in touched if row['participants'] != old[row['id']]['participants']]
             settle_scope = bounded_assignment_scope(data, [old[row['id']] for row in changed_rows], changed_rows,
                                                     masks=rule_masks(db, workspace) if db is not None else None)
@@ -2576,9 +2636,9 @@ def save_shift(db, actor, command, update=False):
     inputs = {'edit_sources': edit_sources} if assignment_reply else {}
     # The session editor (a new session, or its impact preview) has no reason field; the fill panel does.
     # Both send expected_fingerprint, so it cannot tell them apart.
-    refusal = ('Save the session without this person, then use the planner fill panel to assign them with a reason; the conflict still blocks submission'
+    refusal = ('Save the session without this person, then use the planner fill panel to assign them with a reason; the conflict stays recorded as an audited warning'
                if not update or db.info.get('_planner_preview')
-               else 'Enter a reason to assign them anyway; the conflict still blocks submission')
+               else 'Enter a reason to assign them anyway; the conflict stays recorded as an audited warning')
     # Run the same synchronous gate for every interactive write; unchanged person/interval
     # assignments are exempted inside assignment_override_people, while changed flags or times
     # must pass the current reason decision before the scoped admission comparison runs.

@@ -1600,7 +1600,29 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     row['quota_bound'] = bound
             if state not in {"met", "unresolved"}:
                 code = "RULE_EXCEPTION" if exc else QUOTA_DEVIATION_CODES[state]
-                severity = "warning" if exc or comparison == "target" or row["severity"] == "advisory" else "error"
+                overridden = False
+                if (state == 'above_maximum' and not exc and row["severity"] == "mandatory"):
+                    from packages.contracts.schemas import safety_rule
+                    if not safety_rule(policy['definition']):
+                        from .assignment_override import has_override_reason, policy_override_allowed
+                        overlap_pairs = data.get('_overlap_pairs') or ()
+                        probe_finding = {
+                            'code': code, 'severity': 'error', 'person_id': pid,
+                            'start': a.isoformat(), 'end': b.isoformat(), 'rule_id': policy_id,
+                            'detail': {'amount': amount, 'comparison': comparison,
+                                       **({'slot': row['slot']} if row['slot'] is not None else {}),
+                                       **({'line': row['line']} if row['line'] is not None else {})},
+                        }
+                        if policy_override_allowed(data, probe_finding):
+                            unoverridden_pairs = [(s_row, p_row) for s_row, p_row in by_person[pid]
+                                                  if not (has_override_reason(p_row)
+                                                          and (s_row.get('id'), pid) not in overlap_pairs)]
+                            if len(unoverridden_pairs) < len(by_person[pid]):
+                                base_contrib = _contributions(data, policy, pid, unoverridden_pairs, members, a, b)
+                                base_actual = _measured(metric, base_contrib[2], base_contrib[5],
+                                                        base_contrib[4], base_contrib[1], base_contrib[0])
+                                overridden = base_actual <= amount + 1e-9
+                severity = "warning" if exc or overridden or comparison == "target" or row["severity"] == "advisory" else "error"
                 add(code, "Approved full-block quota exception applies" if exc else policy["name"],
                     person=pid, a=a, b=b, severity=severity, rule=policy, extra={
                         "actual": row["actual"], "amount": amount, "metric": metric,
@@ -1608,6 +1630,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         'display': row['display'], **({'proration': proration} if proration else {}),
                         'rule_severity': row['severity'], 'rule_strength': row['strength'],
                         'quota_bound': bound,
+                        **({'override_applied': True} if overridden else {}),
                         **({'slot': row['slot']} if row['slot'] is not None else {}),
                         **({'count_bucket': row['count_bucket']} if 'count_bucket' in row else {}),
                         # Keep each line's observation when the validator groups the visible issue.

@@ -27,15 +27,29 @@ export const totalChoices=(src:TotalSource):Choice[]=>[...Object.keys(MEASURES),
 export function totalCount(key:string,duties:readonly {shift:Row;p:Row}[],zone:string,times:readonly TimeOfDay[]):number{
   const live=duties.filter(x=>!x.shift.cancelled);
   if(key==='hours')return live.reduce((a,x)=>a+(Date.parse(x.p.end)-Date.parse(x.p.start))/3600000,0);
+  if(key==='session_units')return live.reduce((a,x)=>{
+    const def=x.shift.type_snapshot?.definition as Row|undefined;
+    const base=typeof def?.session_units==='number'?def.session_units:1;
+    if(def?.session_unit_basis==='proportional'){
+      const shiftMs=Date.parse(x.shift.end)-Date.parse(x.shift.start);
+      if(shiftMs<=0)return a;
+      const segs=Array.isArray(x.p.segments)&&x.p.segments.length?x.p.segments as {start:string;end:string}[]:[{start:String(x.p.start),end:String(x.p.end)}];
+      const presentMs=segs.reduce((m,g)=>m+Math.max(0,Date.parse(g.end)-Date.parse(g.start)),0);
+      return a+base*(presentMs/shiftMs);
+    }
+    return a+base;
+  },0);
   if(key==='weekend_days')return new Set(live.map(x=>toLocal(x.shift.start,zone).slice(0,10)).filter(isWeekend)).size;
   if(key.startsWith('time:'))return live.filter(x=>timeOfDayAt(times,toLocal(x.shift.start,zone).slice(11,16)).code===key.slice(5)).length;
   if(key.startsWith('type:'))return live.filter(x=>x.shift.assignment_type_id===key.slice(5)).length;
   return live.length;}
 
 const HOURS=new Set(['reserved_hours','scheduled_hours']);
-/** The total a quota row measures: Hours, Duties, or one duty type's duties ('' for any other quota). */
+/** The total a quota row measures: Hours, Session units, Duties, or one duty type's duties ('' for any other quota). */
 export const quotaMeasure=(r:QuotaRow)=>{const ids=r.assignment_type_ids||[];
-  return HOURS.has(r.metric)&&!ids.length?'hours':r.metric!=='duties'?'':!ids.length?'duties':ids.length===1?'type:'+ids[0]:'';};
+  return HOURS.has(r.metric)&&!ids.length?'hours'
+    :r.metric==='session_units'&&!ids.length?'session_units'
+    :r.metric!=='duties'?'':!ids.length?'duties':ids.length===1?'type:'+ids[0]:'';};
 /** Prefer the view's own quota, then the whole rota's if it contains the view. Within either window prefer a
  *  maximum or target to a minimum. Keep the server's count paired with its amount, even for scoped quotas. */
 export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota:Row){

@@ -1,5 +1,5 @@
 """Shared dimensionless score formulas; the solver supplies integer arithmetic."""
-from .recurrence import inactive
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from math import ceil, floor, gcd
 from fractions import Fraction
 from datetime import timedelta
@@ -72,7 +72,7 @@ def rule_opportunities(data):
             return len(points) > 2 and any(policy_applies(data, scoped, pid, s, lo, hi) and member(lo, hi)
                                           for lo, hi in zip(points, points[1:]))
 
-        if kind in SESSION_KINDS:
+        if kind in SESSION_KINDS or kind == 'spread_evenly':
             scoped = {**policy, 'definition': {**policy['definition'], 'scope': session_scope(policy['definition']['scope'])}}
             subjects = [s['id'] for s in shifts if matches(scoped, None, s)]
         else:
@@ -93,31 +93,37 @@ def rule_loss(violated, total, *, unit=1, clip=min, divide=truediv):
     return divide(clip(violated, unit * total), max(1, total))
 
 
-def workload_normalization(data, measure):
+def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
     """Eligible focused audience and fixed cover budget; None means legacy snapshots lack those facts."""
     from .candidate_evidence import candidate_eligible, potential_candidate_people
     from .time import aware
     from .validation import effective_type_definition, index_person_rows, person_rows
-    from .recurrence import series_definition
+    from .recurrence import fixed_schedule_people, series_definition
 
     check = data.get('_check_budget', lambda: None)
     focus = frozenset(data['focus_ids'])
-    shifts = [s for s in data['shifts'] if s['id'] in focus and not inactive(s)]
+    closure_policies = active_absence_closure_policies(data)
+    shifts = [s for s in data['shifts'] if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)]
     # Only trials with unchanged dated facts opt in; assignments never choose this audience.
     cache = data.get('_workload_normalization_cache')
-    key = measure, frozenset(s['id'] for s in shifts)
+    key = (measure, frozenset(s['id'] for s in shifts), bool(exclude_fixed_schedule))
     if cache is not None and key in cache:
         return cache[key]
     if (any('requirements' not in s['type_snapshot'].get('definition', {}) for s in shifts)
             or any('active' not in person for person in data['people'].values())):
         return (), None  # Historical snapshots cannot establish a decision-independent audience and budget.
     data = {**data, '_person_rows': data.get('_person_rows') or index_person_rows(data)}
+    fixed_people = fixed_schedule_people(data, shifts) if exclude_fixed_schedule else frozenset()
+    active_shifts = ([s for s in shifts if not series_definition(s).get('usual_assignees_fixed', False)]
+                     if exclude_fixed_schedule else shifts)
     eligible_shifts = [{**s, 'participants': []} if series_definition(s).get('usual_assignees_fixed', False) else s
-                       for s in shifts]
+                       for s in active_shifts]
     potential = potential_candidate_people(data, eligible_shifts)
     service_scopes = {frozenset(s['service_ids']) for s in eligible_shifts}
     audience = []
     for pid in data['people']:
+        if pid in fixed_people:
+            continue
         if potential is not None and pid not in potential:
             continue
         services = {row['service_id'] for row in person_rows(data, 'eligibilities', pid)}
@@ -130,7 +136,7 @@ def workload_normalization(data, measure):
                 break
     audience = tuple(sorted(audience))
     total = Fraction(0)
-    for s in shifts:
+    for s in active_shifts:
         check()
         duration = (aware(s['end']) - aware(s['start'])) // timedelta(microseconds=1)
         requirements = effective_type_definition(data, s)['requirements']
@@ -153,9 +159,10 @@ def workload_limit(data, measure, audience, demand):
     from .time import aware
 
     focus = set(data['focus_ids'])
+    closure_policies = active_absence_closure_policies(data)
     quantities = [1] if measure == 'duties' else [
         (aware(s['end']) - aware(s['start'])) // timedelta(microseconds=1) for s in data['shifts']
-        if s['id'] in focus and not inactive(s)]
+        if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)]
     quantum = reduce(gcd, quantities, 0) or 1
     return max(max(quantities, default=1), quantum * ceil(Fraction(demand) / (len(audience) * quantum)))
 

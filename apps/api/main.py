@@ -70,6 +70,7 @@ from .services.access import SWAP_AUTOMATION_ISSUER
 from .services.schedule import in_force_snapshot
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
+from .services import notifications as notification_service
 from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
 from .services import reviews, swaps, planner_tools, availability, operations as service_operations
@@ -335,6 +336,11 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database = db_work = RequestDatabase(
             after_response.add_task, has_session_cookie=not bearer_endpoint and bool(request.cookies.get(cookie_name)))
         db_token = request_database.set(db_work)
+        # Which notice kinds this tab can project: lists, counts, badges and command replies follow it alike.
+        # EventSource cannot send headers, so the live stream names them in its query under the same name.
+        kinds_token = notification_service.NOTICE_KINDS.set(notification_service.notice_kinds(
+            request.headers.get(s.NOTICE_KINDS_HEADER) or (request.query_params.get(s.NOTICE_KINDS_HEADER)
+                                                           if request.url.path == '/api/events' else None)))
         started = time.monotonic()
         limiter = current_default_thread_limiter()
         # Route templates redact path tokens and arbitrary unmatched input; never log query strings.
@@ -422,6 +428,7 @@ def create_app(settings: Settings | None = None, engine=None):
         if reason := legacy_web_client(request, path):
             log.info("legacy_web_client", extra={"reason": reason, "method": request.method, "route": path})
         request_database.reset(db_token)
+        notification_service.NOTICE_KINDS.reset(kinds_token)
         if after_response.tasks:
             # call_next's response runs this list serially after forwarding the final body.
             response.background = after_response
@@ -606,7 +613,7 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, 'admin')
             value, row = pwa.policy(db, actor.department_id)
-            return {'policy': value, 'revision': row.revision if row else 1,
+            return {'policy': pwa.stored_format(m.NotificationPolicyVersion, value), 'revision': row.revision if row else 1,
                     'email_configured': pwa.email_configured(db, actor.department_id)}
 
     @app.get('/api/me/notification-preferences')
@@ -1113,7 +1120,8 @@ def create_app(settings: Settings | None = None, engine=None):
             progress = {}
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),
-                m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id)))) or 0
+                m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id,
+                                                                       *notification_service.shown())))) or 0
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
                     "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],
@@ -1325,8 +1333,10 @@ def create_app(settings: Settings | None = None, engine=None):
             receipts = {r.content_id: record(r) for r in db.scalars(select(m.AnnouncementReceipt).where(
                 m.AnnouncementReceipt.content_id.in_([r.id for r in items]),
                 m.AnnouncementReceipt.identity_id == actor.identity_id))}
-            counts = announcements.counts(db, actor, items) if actor.permits('admin', 'coordinator') else {}
-            body = {"items": [{**record(r), "receipt": receipts.get(r.id),
+            manages = actor.permits(*s.PERMISSIONS['catalogue.department'])
+            counts = announcements.counts(db, actor, items) if manages else {}
+            hidden = () if manages else announcements.MANAGER_FIELDS
+            body = {"items": [{**record(r, exclude=hidden), "receipt": receipts.get(r.id),
                                "acknowledgement_required": r.kind == 'announcement' and r.importance == 'must_acknowledge',
                                **({"receipts": counts[r.id]} if r.id in counts else {})} for r in items],
                     "page": page, "page_size": page_size, "total": total}
@@ -2880,6 +2890,32 @@ def create_app(settings: Settings | None = None, engine=None):
             return disclose_leave(db, actor, {"workspace_id": workspace.id, "starts_on": starts_on.isoformat(),
                                               "ends_on": ends_on.isoformat(), "sessions": sessions}, category_only=True)
 
+    @app.post("/api/workspaces/{workspace_id}/reconcile-closures")
+    async def reconcile_workspace_closures(workspace_id: str, request: Request, expected_revision: int | None = None,
+                                           starts_on: s.date | None = None, ends_on: s.date | None = None,
+                                           reason: s.Reason | None = None):
+        """Apply policy-gated automatic closures to unlocked draft sessions via the audited command bus."""
+        request.state.database.write_intent = True
+        payload = {"workspace_id": workspace_id}
+        if starts_on is not None:
+            payload["starts_on"] = starts_on.isoformat()
+        if ends_on is not None:
+            payload["ends_on"] = ends_on.isoformat()
+        if reason is not None:
+            payload["reason"] = reason
+        command = s.Command(kind="workspace.reconcile_closures", target_id=workspace_id,
+                            expected_revision=expected_revision, payload=payload)
+
+        def handle():
+            limit_command_request(request.cookies.get(cookie_name), account=False)
+            result = execute(engine, settings, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"),
+                             request.headers.get("idempotency-key"), command, request.state.correlation_id)
+            return project_reply_seats(request, result)
+
+        result = await run_in_threadpool(handle)
+        request.state.session_authenticated = True
+        return await run_in_threadpool(JSONResponse, result)
+
     @app.get("/api/workspaces/{workspace_id}/rule-map", response_model=s.RuleMapResponse)
     def workspace_rule_map(workspace_id: str, request: Request):
         """Which rules touch which sessions, people and days of this rota, and the marks that explain them
@@ -2935,10 +2971,17 @@ def create_app(settings: Settings | None = None, engine=None):
                         for finding in validation.get('findings', [])]
             short = short_days(result, data, findings)
             counts = {}
+            rule_remediations = {}
+            from packages.domain.validation import remediation_type_for
+            remediation_priority = {'code': 0, 'data': 1, 'configuration': 2, 'override': 3, 'schedule': 4}
             for f in findings:
                 if f.get("rule_id"):
                     c = counts.setdefault(f["rule_id"], {"errors": 0, "warnings": 0})
                     c["errors" if f["severity"] == "error" else "warnings"] += 1
+                    rt = f.get("remediation_type") or remediation_type_for(f.get("code"), detail=f.get("detail"))
+                    prev = rule_remediations.get(f["rule_id"])
+                    if prev is None or remediation_priority.get(rt, 5) < remediation_priority.get(prev, 5):
+                        rule_remediations[f["rule_id"]] = rt
             from .services.people import visible_identity_names
             identity_ids = {rule["adjusted"].get("by") for rule in result["rules"] if rule.get("adjusted")}
             identity_ids.update(marker.get("by") for marker in result["markers"])
@@ -2975,6 +3018,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 c = counts.get(rule["id"], {"errors": 0, "warnings": 0})
                 state = "unchecked" if not fresh else "breach" if c["errors"] else "warning" if c["warnings"] else "met"
                 rule["status"] = {"state": state, **c}
+                rule["remediation_type"] = (
+                    rule_remediations.get(rule["id"])
+                    or ('override' if (not rule.get("safety") and rule.get("exception_allowed")) else 'schedule')
+                )
                 rule["short_days"] = short.get(rule["id"], [])
                 if rule["adjusted"]:
                     rule["adjusted"]["by_name"] = names.get(rule["adjusted"].get("by"))
@@ -3001,13 +3048,34 @@ def create_app(settings: Settings | None = None, engine=None):
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
-                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+                defer(m.Workspace.review_snapshot),))
             data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False, explain_rules=True)
             from packages.domain.rule_explainer import explain_rules
+            from packages.domain.rota_summary import normalized_check
+            from packages.domain.validation import remediation_type_for
             from .services.rule_catalogue import explained_conflicts
             people = set(db.scalars(select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id))))
-            return {**explain_rules(data, who=who, where=where, permitted_people=people),
-                    'conflicts': explained_conflicts(data)}
+            explained = explain_rules(data, who=who, where=where, permitted_people=people)
+            validation = normalized_check(workspace.validation) or {}
+            counts, remediations = {}, {}
+            priority = {'code': 0, 'data': 1, 'configuration': 2, 'override': 3, 'schedule': 4}
+            for finding in validation.get('findings', []):
+                rid = finding.get('rule_id')
+                if not rid:
+                    continue
+                bucket = counts.setdefault(rid, {'errors': 0, 'warnings': 0})
+                bucket['errors' if finding.get('severity') == 'error' else 'warnings'] += 1
+                rt = finding.get('remediation_type') or remediation_type_for(
+                    finding.get('code'), detail=finding.get('detail'))
+                prev = remediations.get(rid)
+                if prev is None or priority.get(rt, 5) < priority.get(prev, 5):
+                    remediations[rid] = rt
+            for row in explained['rules']:
+                rid = row['rule_id']
+                row['finding_counts'] = counts.get(rid, {'errors': 0, 'warnings': 0})
+                if rid in remediations:
+                    row['remediation_type'] = remediations[rid]
+            return {**explained, 'conflicts': explained_conflicts(data)}
 
     @app.get("/api/rules-explained", response_model=s.DepartmentRulesExplainedResponse)
     def department_rules_explained(request: Request, group_by: Literal['question'] = 'question',
@@ -3062,6 +3130,30 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, 'coordinator')
             return refresh_preview(db, actor, s.Command(kind='workspace.baseline.refresh.preview',
                                                         target_id=workspace_id, payload={}))
+
+    @app.get("/api/workspaces/{workspace_id}/quotas")
+    def workspace_quotas_export(workspace_id: str, request: Request, format: str = "csv", person_id: str | None = None):
+        limit_exports(request)
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, "planning.read")
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            if person_id:
+                scoped(db, m.Person, person_id, actor)
+            from packages.domain.quotas import project_report, quota_csv
+            from .services.planning import command_evaluate
+            from .snapshots import domain_snapshot
+            snapshot = domain_snapshot(db, workspace)
+            report = command_evaluate(db, snapshot, quota_only=True).get("quota_report")
+            require(report is not None, "QUOTA_REPORT_NOT_AVAILABLE",
+                    "This workspace has no applicable block-quota report", 404)
+            projected = project_report(report, person_id)
+            if format == "json":
+                return projected
+            if format == "csv":
+                headers = {"Content-Disposition": f'attachment; filename="rota-draft-{workspace.revision}-quotas.csv"'}
+                return Response(quota_csv(projected, workspace.id, workspace.revision), media_type="text/csv", headers=headers)
+            raise Problem(422, "FORMAT_UNSUPPORTED", "Supported formats are csv and json")
 
     @app.get("/api/workspaces/{workspace_id}/review")
     @app.get("/api/workspaces/{workspace_id}")
@@ -3459,8 +3551,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(all(sid in projection['services'] for sid in service_ids or []), 'NOT_FOUND', 'Service not found in this publication', 404)
                 # The department-level score is for planners; personal prints leave it out.
                 score = issued_score if not own_only and not person_id else None
+                check = normalized_check(pub.validation) or {}
+                raw_findings = check.get('findings', [])
+                if own_only or person_id:
+                    from .services.schedule_view import staff_safe_findings
+                    print_findings = staff_safe_findings(db, actor, raw_findings, person_id=person_id)
+                else:
+                    print_findings = raw_findings
                 return Response(schedule_print(projection, pub.sequence, pub.current, layout, on, person_id, service_id, service_ids, score,
-                                               stylesheet_url=asset_url('print.css', WEB)),
+                                               findings=print_findings, stylesheet_url=asset_url('print.css', WEB)),
                                 media_type='text/html')
             require(grouping in {None, 'week', 'month'}, 'REPORT_GROUPING', 'Choose week or month grouping')
             if grouping:

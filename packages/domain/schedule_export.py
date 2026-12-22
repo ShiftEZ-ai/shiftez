@@ -13,6 +13,7 @@ from packages.contracts.schemas import ScheduleExportGrouping
 from .participation import presence_intervals
 from .recurrence import inactive
 from .reports import csv_text
+from .supervision_teams import own_and_paired, session_supervision_summary
 from .time import aware
 from .validation import finding_observations
 
@@ -22,7 +23,9 @@ XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 SHEETS: dict[ScheduleExportGrouping, str] = {"day": "By day", "person": "By person", "service": "By service"}
 COLUMNS = ("Date", "Session ID", "Duty", "Location", "Services", "Status", "Session start", "Session end",
            "Person", "Role", "Reserved start", "Reserved end", "Presence start", "Presence end", "Presence interval",
-           "Coverage")
+           "Supervisor", "Supervisor count", "Trainee count", "Pairing credit", "Coverage")
+FINDING_COLUMNS = ("Code", "Severity", "Rule ID", "Rule version", "Remediation type", "Session ID", "Person ID",
+                   "Start", "End", "Message")
 
 _HEADCOUNT_GAPS = frozenset({"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"})
 _QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_GAP", "SUPERVISION_LEVEL"})
@@ -257,21 +260,26 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
         status = ("Cancelled" if shift.get("cancelled") else "Closed" if shift.get("closed")
                   else "Scheduled" if participants else "Unassigned")
         coverage = _coverage_value(shift, validation, include_coverage=include_coverage)
+        sup_scope = participants if person_id is None else own_and_paired(participants, person_id)
+        sup = session_supervision_summary(sup_scope)
+        sup_counts = (sup["supervisor_count"], sup["trainee_count"], sup["pairing_credit"])
         session_cells = (start.astimezone(zone).date().isoformat(), shift["id"], shift["type_snapshot"]["name"],
                          locations.get(shift["location_id"], ""), service_names, status,
                          stamp(start), stamp(shift["end"]))
         if not participants and person_id is None:
-            cells = (*session_cells, "", "", "", "", "", "", "")
+            cells = (*session_cells, "", "", "", "", "", "", "", "", *sup_counts)
             yield ScheduleExportRow(start, ("", ""), service_key, cells + ((coverage,) if include_coverage else ()))
         for participant in participants:
             pid = participant["person_id"]
             if person_id is not None and person_id != pid:
                 continue
             name = people.get(pid, "Former staff")
+            sup_id = participant.get("supervisor_person_id")
+            supervisor_name = people.get(sup_id, "") if sup_id else ""
             reservation = (name, participant.get("participation") or "staff", stamp(participant["start"]),
                            stamp(participant["end"]))
             for index, (first, last) in enumerate(presence_intervals(participant, cache_result=False), 1):
-                cells = (*session_cells, *reservation, stamp(first), stamp(last), index)
+                cells = (*session_cells, *reservation, stamp(first), stamp(last), index, supervisor_name, *sup_counts)
                 yield ScheduleExportRow(start, (name.casefold(), pid), service_key,
                                         cells + ((coverage,) if include_coverage else ()))
 
@@ -294,8 +302,45 @@ def grouped_rows(rows, grouping: ScheduleExportGrouping):
     return chain((columns,), (row.cells for row in sorted(rows, key=key)))
 
 
-def schedule_csv(rows, grouping: ScheduleExportGrouping):
-    return csv_text(grouped_rows(rows, grouping)).encode()
+def finding_summary_rows(findings):
+    """Structured canonical finding summary rows for diagnostic and schedule CSV exports."""
+    from .validation import remediation_type_for
+    rows = []
+    for finding in findings or ():
+        if not isinstance(finding, dict):
+            continue
+        code = str(finding.get("code") or "")
+        version = finding.get("rule_version")
+        version_cell = version if isinstance(version, int) and version >= 1 else ""
+        remediation = str(finding.get("remediation_type") or remediation_type_for(code, detail=finding.get("detail")))
+        message = ("Known unavailability overlaps the scheduled participation; no private reason is disclosed"
+                   if code == "UNAVAILABLE" else str(finding.get("message") or ""))
+        rows.append((
+            code,
+            str(finding.get("severity") or ""),
+            str(finding.get("rule_id") or ""),
+            version_cell,
+            remediation,
+            str(finding.get("shift_id") or ""),
+            str(finding.get("person_id") or ""),
+            str(finding.get("start") or ""),
+            str(finding.get("end") or ""),
+            message,
+        ))
+    return rows
+
+
+def findings_csv(findings):
+    """Standalone canonical validation findings CSV with remediation type and rule version."""
+    return csv_text(chain((FINDING_COLUMNS,), finding_summary_rows(findings))).encode()
+
+
+def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None):
+    all_rows = grouped_rows(rows, grouping)
+    if findings is not None:
+        summary = finding_summary_rows(findings)
+        all_rows = chain(all_rows, (("",), ("Validation findings",), FINDING_COLUMNS), summary)
+    return csv_text(all_rows).encode()
 
 
 def _cell(column, index, value):

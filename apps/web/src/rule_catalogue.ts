@@ -107,7 +107,7 @@ export function movedNote(e:Entry,names:Namer,redraw:()=>void):HTMLElement|''{
   const d=movedDrafts.get(e.id);if(!d)return '';
   const box=note(TERMS.changedWhileEditing(e.name),'warning');
   // Discarding cannot be undone (the draft lives in this tab only): the armed same-button confirm.
-  box.append(el('p',{},TERMS.unsentChangeKept),changeList(e,linesOf(e),d.lines,names,d.settings,[TERMS.ruleNow,TERMS.yourChange]),
+  box.append(el('p',{},TERMS.unsentChangeKept),changeList(e,linesOf(e),d.lines,names,d.settings,[TERMS.ruleNow,TERMS.yourChange],settingsOf(e)),
     armed(button(TERMS.discardUnsentChange,()=>{movedDrafts.delete(e.id);redraw();},'secondary small')));
   return box;
 }
@@ -196,7 +196,7 @@ export const reachNode=(n:number|null|undefined,line?:RuleLine,today=departmentT
 /** Supervision's number-free slot restricts which trainee ranks a supervisor may take (mode: allowed_ranks). */
 export const allowedRanksApply=(e:Pick<RuleCatalogueEntry,'numbers'>)=>!!e.numbers?.apply?.some(s=>s.kind==='supervision_limit'&&s.fixed?.mode==='allowed_ranks');
 const combinationSlot=(e:RuleCatalogueEntry,k='apply')=>e.numbers?.[k]?.some(slot=>slot.kind===STAFFING_COMBINATION_KIND);
-export const appliesWord=(e:RuleCatalogueEntry)=>e.modes?.includes('no_duties')?'no duties':allowedRanksApply(e)?MODE_LABELS.allowed_ranks.toLowerCase():combinationSlot(e)?'staffing combinations':undefined;
+export const appliesWord=(e:RuleCatalogueEntry)=>e.id==='absence_closure'?'closure policy':e.modes?.includes('no_duties')?'no duties':allowedRanksApply(e)?MODE_LABELS.allowed_ranks.toLowerCase():combinationSlot(e)?'staffing combinations':undefined;
 /** "Everyone · All clinics": a line named for an inherited number's tooltip. */
 export const sourceWords=(lines:()=>RuleLine[],names:Namer)=>(id:string)=>{const l=lines().find(x=>x.id===id);return l?`${countWords(l.who,names,'Everyone')} · ${countWords(l.where,names,'All clinics')}`:'a broader line';};
 /** Who a line names, in the order the most specific wins: a person (3) › a group or #tag (2) › everyone (1): the
@@ -388,6 +388,15 @@ export function conditionWords(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})
     if(s.leave_buffer_days)out.push(`within ${plural(Number(s.leave_buffer_days),'day')} of leave`);
     // shortcut: only a restriction's own conditions are worded; any other of its settings set says "Conditions apply".
     if(Object.keys(s).some(f=>!['weekdays','start_time','end_time','leave_buffer_days'].includes(f)&&s[f]!=null&&s[f]!==''&&!(Array.isArray(s[f])&&!(s[f] as unknown[]).length)))out.push('Conditions apply');
+  }
+  for(const kind of kinds.filter(k=>k==='absence_closure')){
+    const s={...e.default_settings?.[kind],...rule[kind],...l.settings?.[kind]} as Record<string,unknown>;
+    if(s.allow_closure===false)out.push('Closure disallowed');
+    else{
+      if(s.auto_close===true)out.push('Auto-close enabled');
+      if(s.block_when_mandatory_cover_affected===false)out.push('Allow auto-close with mandatory cover');
+    }
+    if(s.exclude_from_workload_targets===false)out.push('Count closed in workload targets');
   }
   return out.join(' · ');
 }
@@ -929,7 +938,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   // What the retire brings back is the server's answer (retireConfirmation), as on app.ts's rule sheet.
   const retire=live&&grants(ctx.me.roles,'policy.retire')?button('Retire rule',async()=>{
     // The returning version by what changes back to it (as History lists each version's changes).
-    const confirm=await retireConfirmation(live,ctx.me.identity_id,r=>changeList(e,linesOf(e),(r.definition?.rule?.lines||[]) as RuleLine[],names,(live.definition?.rule?.settings||{}) as Settings));
+    const confirm=await retireConfirmation(live,ctx.me.identity_id,r=>changeList(e,linesOf(e),(r.definition?.rule?.lines||[]) as RuleLine[],names,ruleSettingsOf(e,r),undefined,settingsOf(e)));
     confirmAction(`Retire ${e.name}`,confirm.words,async reason=>{
       const r=await confirm.retire(reason);
       // A first of several approvals: the rule stays active; the toast says who else must approve and offers withdrawal.
@@ -984,7 +993,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const turned=draft.on!==isOn(e);
     const intro=el('div',{class:'span-2'},...(turned?[el('p',{},el('b',{},'~ '),draft.on?'Turns the rule on':'Turns the rule off')]:[]),...(settingsChanged?[settingsChange(ctx,names,settingsOf(e),draft.settings)||'']:[]),
       ...(draft.balance!==balanceOf(e)?[el('p',{},el('b',{},'~ '),'Balance between people: '+balanceWords(draft.balance))]:[]),
-      lineChanges(saved,draft.lines).length||!settingsChanged&&!turned&&draft.balance===balanceOf(e)?changeList(e,saved,draft.lines,names,draft.settings):'');
+      lineChanges(saved,draft.lines).length||!settingsChanged&&!turned&&draft.balance===balanceOf(e)?changeList(e,saved,draft.lines,names,draft.settings,undefined,settingsOf(e)):'');
     confirmAction(`Propose ${plural(changes(),'change')} to ${e.name}`,'',async reason=>{
       const record=await propose(e,draft,reason).catch(err=>{
         // Duty types still set their own lead: the first version must be their conversion (offered, never guessed).
@@ -2034,8 +2043,11 @@ export async function checkBeforeProposing(items:{e:Entry;body:Body}[],retry:()=
   catch(err){if(sessionChanged(err))throw err;
     notify(`Nothing was proposed: the changes could not be checked. ${(err as Error).message}`,'error',{label:'Retry',run:retry},err);return null;}
 }
+/** The rule's settings by old kind: the given version, else the entry's defaults (fair share keeps an empty object). */
+export const ruleSettingsOf=(e:Pick<RuleCatalogueEntry,'default_settings'>,policy:Row|null|undefined):Settings=>
+  (policy?.definition?.rule?.settings??(policy&&e.default_settings?.balance_goal?{}:e.default_settings??{})) as Settings;
 /** The rule's settings by old kind: the version in force, else the entry's defaults. */
-export const settingsOf=(e:Entry):Settings=>e.rule?.definition.rule.settings??(e.rule&&e.default_settings?.balance_goal?{}:e.default_settings??{});
+export const settingsOf=(e:Entry):Settings=>ruleSettingsOf(e,e.rule);
 /** Balance between people (on by default): everyone under the rule is compared together for fairness; off, each line
  *  on its own. It changes quota targets only, so only those rules show it (Fair share has its Groups setting). */
 export const balanceOf=(e:Entry):boolean=>e.rule?.definition.balance_between_people??true;
@@ -2061,14 +2073,20 @@ const SETTING_WORDS:Record<string,string>={include_overtime:'Counts overtime',ov
   to_type_ids:'Not these duty types',within_days:'Within days',series_length:'After a run of',rest_days:'Days off after',from_location_id:'From place',to_location_id:'To place',person_ids:'People',
   when_person_ids:'Only when these people are on duty',mode:'Together or apart',level:'On the same',aggregation:'Counted',assignment_type_ids:'Duty types',service_ids:'Clinics',trainee_category_ids:'Trainee ranks',
   volunteer_required:'Only when they volunteer',overflow_maximum:'Extra places',overflow_category_ids:'Ranks that may use extra places',holder:'Across',maximum_gap:'Maximum gap',required_policy_ids:'Under the limits of',shape:'Shape',participation:'Who counts',rounding:'Round a share',
+  workload_mode:'Workload mode',proration_bounds:'Prorate bounds',exclude_fixed_schedule:'Exclude fixed-schedule staff',
   proration_basis:'Proration basis',proration_weekdays:'Proration weekdays',prorate_department_days:'Adjust for time in the department',reference_days:'Days for the full number',leave_buffer_days:'Days around leave',period:'Period',period_days:'Days back',aim:'Aim',share_by:'Share by',pairing:'A pair counts when',partners:'Partners',
-  priority:'Priority',session_priority:'Session order',overtime_priority:'Overtime order',supervisor_relationship:'Supervisor',balance_by:'Balance',balance_weight:'Balance importance',
+  priority:'Priority',session_priority:'Session order',order_scope:'Mandatory order scope',overtime_priority:'Overtime order',supervisor_relationship:'Supervisor',balance_by:'Balance',balance_weight:'Balance importance',
   supervisor_conditions:'Preferred supervisors',
   balance_window:'Balance over',balance_window_days:'Days in the run',balance_target_mode:'Mode to aim for',balance_target_share:'Share to aim for (0–1)',
   share_adjustment:'Share of a fair amount',tolerance_percent:'Leeway around the aim (%)',tolerance_units:'Leeway of at least',
+  alternation_unit:'Alternation unit',sequence_starts_on:'Sequence starts on',lead_only:'Team lead opportunities only',priority_groups:'Priority groups in order',
   credit_conditions:'Counts only alongside others',credit_minimum_others:'Others needed on the duty',selection_order:'Most preferred first',selection_period:'Choose the group for',
   overtime_extension_days:'Extra days with overtime',distribution:'Share out',comparison:'Groups',period_months:'Months back',weight:'Weight',optimize_greedy:'Also used by the basic scheduler',within:'Duties in the share',
-  target_share:'Share to aim for (0–1)',distribution_period:'Spread over',continuity:'Leads through the duty'};
+  target_share:'Share to aim for (0–1)',distribution_period:'Spread over',continuity:'Leads through the duty',
+  allow_closure:'Allow closure when all usual assignees are unavailable',
+  auto_close:'Automatically close eligible draft sessions',
+  exclude_from_workload_targets:'Exclude closed sessions from workload targets',
+  block_when_mandatory_cover_affected:'Block auto-closure when mandatory cover is affected'};
 /** A field that means something different in two kinds of one rule reads differently in each (QA, 13 Oct 2026: a
  *  quota's counting block and a limit's run were both "Days in the run", side by side with different values). */
 const KIND_SETTING_WORDS:Record<string,string>={'block_quota.window_days':'Days in each counting block','block_quota.window_alignment':'Counting blocks start',
@@ -2077,12 +2095,20 @@ const KIND_SETTING_WORDS:Record<string,string>={'block_quota.window_days':'Days 
 /** `e`: the catalogue entry, whose own labels (`setting_labels`) come first. */
 export const settingWords=(kind:string,f:string,e?:Pick<RuleCatalogueEntry,'setting_labels'>)=>e?.setting_labels?.[f]||KIND_SETTING_WORDS[`${kind}.${f}`]||SETTING_WORDS[f]||words(f);
 const SETTING_HELP:Record<string,string>={continuity:'The same lead: one person leads from start to end. Hand over: people present for part of the duty may each lead their part.',repeat:'With no counting end, counting follows the line’s Valid dates.',window_anchor_on:'Blocks repeat from this date. Empty: from the first counting date.',prorate_department_days:'Someone in the department for part of the period gets a matching share of the number.',
-  proration_basis:'Rotation weekdays use the rotation clinic’s opening days, or department days if the clinic has no calendar. Countable session days use the dates of matching sessions; eligible duty days count only days with sessions the person is eligible for. Maximums stay fixed.',
-  proration_weekdays:'Limit proration to these weekdays within the department calendar. Empty uses every working day. Maximums stay fixed.',
+  proration_basis:'Rotation weekdays use the rotation clinic’s opening days, or department days if the clinic has no calendar. Countable session days use the dates of matching sessions; eligible duty days count only days with sessions the person is eligible for.',
+  proration_weekdays:'Limit proration to these weekdays within the department calendar. Empty uses every working day.',
+  workload_mode:'Exact regular workload sets one mandatory amount as both at-least and at-most (regular work only, overtime excluded).',
+  proration_bounds:'Choose which bounds scale in partial or leave-shortened periods. Empty keeps the default (minimums and targets scale up; maximums stay whole).',
+  exclude_fixed_schedule:'Leave people with fixed recurring sessions out of this fair-share redistribution. Their own workload rules and safety checks still apply.',
   reference_days:'Someone in the department this many days gets the whole number.',rounding:'How a part share becomes a whole number.',
   window_days:'Used when counted over any run of days.',balance_window_days:'Used when balanced over any run of days.',period_days:'Days or months back, not both.',period_months:'Days or months back, not both.',
   leave_buffer_days:'Also keep this many days free before and after leave.',overflow_maximum:'Places allowed above the number, for the ranks below.',
   series_length:'Days in a row of these duties before the days off.',priority:'Higher is chosen first for a session.',session_priority:'Higher fills matching sessions earlier.',
+  order_scope:'Enforce mandatory fill order within each location separately, or across all locations in the department for the same week.',
+  alternation_unit:'Whole day keeps AM and PM sessions on the same local day with one person and counts them as one turn.',
+  sequence_starts_on:'Optional start date anchoring the alternating sequence.',
+  lead_only:'On: alternate who is named team lead. Off: alternate who is assigned to the clinic or duty.',
+  priority_groups:'Optional rank or tag tiers; only the highest tier with an eligible available person competes.',
   overtime_priority:'Higher is offered overtime first.',volunteer_required:'On: only within the person’s approved Available for overtime request. Off: whenever they are free.',balance_weight:'How much the balance counts against other preferences.',balance_target_share:'For example 0.5: half the duties in that mode.',
   share_adjustment:'A percentage of a fair share (50% is half), or an amount more or less than it in the rule’s unit.',
   tolerance_percent:'Being this close to the aim costs nothing.',tolerance_units:'The leeway is never smaller than this, in the rule’s unit. Empty: 1 (4 for hours).',
@@ -2108,12 +2134,14 @@ const appliesMarked=(kind:string,props:Record<string,Row>):Record<string,Applies
   ...Object.entries((p['x-choice-metrics']||{}) as Record<string,string[]>).map(([v,metrics])=>[`${kind}.${f}=${v}`,{metric:metrics}])]));
 /** Engine kinds as plain section headings: shown only when a rule's Settings has more than one. */
 const KIND_WORDS:Record<string,string>={block_quota:'Counts over dates or months',max_duties:'Duties per day, week or run of days',max_hours:'Hours per day, week or run of days',
-  restriction:'No duties',minimum_cover:'Fewest people',maximum_participants:'Most people',supervision_limit:'Supervision',spread_evenly:'Spread evenly',max_consecutive_weekends:'Weekends in a row',weekend_shape:'Weekend shape',
-  shift_succession:'Duty order',forbidden_transition:'A duty not allowed after another',travel_buffer:'Travel time',together_apart:'Together or apart',allocation_preference:'Who is chosen first',balance_goal:'Fair share',min_rest:'Rest'};
+  restriction:'No duties',minimum_cover:'Fewest people',maximum_participants:'Most people',supervision_limit:'Supervision',spread_evenly:'Spread evenly',supervision_continuity:'Supervision continuity',absence_closure:'Absence closure policy',max_consecutive_weekends:'Weekends in a row',weekend_shape:'Weekend shape',
+  shift_succession:'Duty order',forbidden_transition:'A duty not allowed after another',travel_buffer:'Travel time',together_apart:'Together or apart',duty_alternation:'Duty alternation',allocation_preference:'Who is chosen first',balance_goal:'Fair share',min_rest:'Rest'};
 /** A setting's choices in plain words (the stored values are engine names: "assignment", "service_group"). */
 const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:'The same lead for the whole duty',continuous:'A lead at every moment (may hand over)'},aggregation:{assignment:'Each session on its own',service:'Across the clinic',service_group:'Across the clinic group'},
   group_by:{all:'To all duties together',supervisor:'Separately with each supervisor',weekday:'Separately for each weekday'},
   overtime:{include:'Counted',exclude:'Not counted',only:'Only overtime is counted'},rounding:{down:'Down',nearest:'To the nearest',up:'Up'},
+  workload_mode:{exact:'Exact regular workload'},
+  proration_bounds:{none:'Neither bound (keep whole)',minimum:'Minimum only',maximum:'Maximum only',both:'Both minimum and maximum'},
   proration_basis:{department_days:'Department days',rotation_weekdays:'Rotation weekdays',countable_session_days:'Countable session days',eligible_duty_days:'Eligible duty days'},
   window:{day:'A day',week:'A calendar week',rolling:'Any run of days'},window_alignment:{rolling:'On any day (rolling)',fixed:'Every few days from the first date',calendar_week:'Each calendar week',calendar_month:'Each calendar month'},
   metric:METRIC_WORDS,
@@ -2125,7 +2153,9 @@ const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:
   period:{rota:'This rota',rolling:'The last few days or months',since:'Since a date',all_history:'All history',month:'Calendar month',quarter:'Calendar quarter',year:'Calendar year',block:'Each person’s rotation block',custom:'Chosen dates'},
   aim:{equal_share:'An equal share',target:'Each person’s target',min_per_pair:'At least once per pair',max_min:'Raise the lowest',workload_spread:'An even workload spread'},share_by:{available_days:'Days each person is available',equal:'Equally',offered:'Overtime each person offered',supervisable_sessions:'Sessions each person can supervise'},
   distribution:{people:'Evenly between people',share:'A share of each person’s duties',period_spread:'Evenly across weeks',pair_limit:'A limit per pair'},
-  distribution_period:{week:'Each week',rota:'The whole rota'},selection_period:{duty:'Each duty',week:'Each week'}};
+  distribution_period:{week:'Each week',rota:'The whole rota'},selection_period:{duty:'Each duty',week:'Each week'},
+  order_scope:{location:'Each location separately',department:'Across all locations (department)'},
+  alternation_unit:{day:'Whole day (AM + PM together)',session:'Each session'}};
 /** A setting that is a condition tree (or an ordered list of them): edited with the shared condition builder. */
 const isTree=(p:Record<string,any>)=>[p,...(p.anyOf||[])].some((x:Record<string,any>)=>String(x.$ref||'').endsWith('/Conditions'));
 const isTreeList=(p:Record<string,any>)=>p.type==='array'&&String(p.items?.$ref||'').endsWith('/Conditions');
@@ -2175,12 +2205,12 @@ export function settingValue(ctx:Context,names:Namer,f:string,x:unknown):string{
     typeof x==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(x)?formatDate(f==='ends_on'?lastIncludedDate(x):x):x&&typeof x==='object'&&!Array.isArray(x)?tree(x):Array.isArray(x)?idWords(ctx,f,x):x===null||x===undefined?'None':x===''?'—':typeof x==='boolean'?(x?'Yes':'No'):choiceWords(f,String(x));
 }
 /** A rule's settings change, one row per setting: what it was and what it becomes (RU-22: never just "Settings changed"). */
-export function settingsChange(ctx:Context,names:Namer,before:Settings,after:Settings):HTMLElement|null{
+export function settingsChange(ctx:Context,names:Namer,before:Settings,after:Settings,e?:Pick<RuleCatalogueEntry,'setting_labels'>):HTMLElement|null{
   const rows=[...new Set([...Object.keys(before),...Object.keys(after)])].flatMap(kind=>[...new Set([...Object.keys(before[kind]||{}),...Object.keys(after[kind]||{})])]
     .filter(f=>JSON.stringify(before[kind]?.[f]??null)!==JSON.stringify(after[kind]?.[f]??null)).map(f=>({kind,f})));
   if(!rows.length)return null;
   return el('table',{class:'rc-settings-diff'},el('thead',{},el('tr',{},el('th',{},'Setting'),el('th',{},'Was'),el('th',{},'Now'))),
-    el('tbody',{},...rows.map(({kind,f})=>el('tr',{},el('td',{},settingWords(kind,f)),el('td',{class:'muted'},settingValue(ctx,names,f,before[kind]?.[f])),el('td',{},settingValue(ctx,names,f,after[kind]?.[f]))))));
+    el('tbody',{},...rows.map(({kind,f})=>el('tr',{},el('td',{},settingWords(kind,f,e)),el('td',{class:'muted'},settingValue(ctx,names,f,before[kind]?.[f])),el('td',{},settingValue(ctx,names,f,after[kind]?.[f]))))));
 }
 const shareWords=(d:{mode?:string;value?:number})=>(d.mode||'percent')==='percent'?`${d.value??100}% of a fair share`
   :`${Math.abs(d.value??0)} ${(d.value??0)<0?'less':'more'} than a fair share`;
@@ -2446,11 +2476,11 @@ const lineScopeChanged=(c:Change)=>!!c.was&&(lineJSON(c.was.who)!==lineJSON(c.li
 const applyLimitWords=(line:RuleLine)=>line.apply_max_deficit==null?'No Apply deficit limit':`Apply deficit limit ${line.apply_max_deficit}`;
 /** A change in words, [was, now]. A changed who or where reads in full on both sides, so a change past the shortened
  *  lists (the fifth person E → F) shows even when a number changed too. */
-export function changeWords(e:RuleCatalogueEntry,c:Change,names:Namer,rule:Settings={}):[string|undefined,string]{
+export function changeWords(e:RuleCatalogueEntry,c:Change,names:Namer,rule:Settings={},beforeRule:Settings=rule):[string|undefined,string]{
   const max=lineScopeChanged(c)?Infinity:4;
   const showLimit=c.line.apply_max_deficit!=null||c.was?.apply_max_deficit!=null;
-  const words=(line:RuleLine)=>lineWords(e,line,names,max,rule)+(showLimit?' · '+applyLimitWords(line):'');
-  return [c.was&&words(c.was),words(c.line)];
+  const words=(line:RuleLine,settings:Settings)=>lineWords(e,line,names,max,settings)+(showLimit?' · '+applyLimitWords(line):'');
+  return [c.was&&words(c.was,beforeRule),words(c.line,c.kind==='removed'?beforeRule:rule)];
 }
 /** A changed line read once, only its changed parts as was → now ("Everyone at … · Sun–Sat · ≤ 7 → ≤ 8 · Mandatory · …");
  *  the whole line on both sides when its parts do not line up. */
@@ -2459,15 +2489,32 @@ const delta=(was:string,now:string,sides?:[string,string])=>{const a=was.split('
   const pair=(x:string,y:string)=>sides?`${sides[0]} ${x} · ${sides[1]} ${y}`:`${x} → ${y}`;
   return a.length===b.length?b.map((part,i)=>part===a[i]?part:pair(a[i],part)).join(' · '):pair(was,now);};
 /** The changes as a list: + added, − removed, ~ changed (what it was → what it is). */
-export function changeList(e:RuleCatalogueEntry,before:RuleLine[],after:RuleLine[],names:Namer,rule:Settings={},sides?:[string,string]):HTMLElement{
+export function changeList(e:RuleCatalogueEntry,before:RuleLine[],after:RuleLine[],names:Namer,rule:Settings={},sides?:[string,string],beforeRule:Settings=rule):HTMLElement{
   const list=lineChanges(before,after);
-  return el('ul',{class:'rc-diff'},...(list.length?capped(list.map(c=>{const [was,now]=changeWords(e,c,names,rule);
+  return el('ul',{class:'rc-diff'},...(list.length?capped(list.map(c=>{const [was,now]=changeWords(e,c,names,rule,beforeRule);
     const equivalentLabels=c.was&&lineScopeChanged(c)&&lineScopeWords(c.was,names,Infinity)===lineScopeWords(c.line,names,Infinity);
     const combinations=combinationChangeList(c,names);
     const detail=was&&was!==now?delta(was,now,sides):now;
     const suffix=equivalentLabels?' (scope changed)':was===now&&!combinations?' (note or settings)':'';
     return el('li',{class:'rc-diff-'+c.kind},el('b',{},c.kind==='added'?'+ ':c.kind==='removed'?'− ':'~ '),detail+suffix,combinations);}),['change','changes']):
     [el('li',{class:'muted'},'No line changed')]));
+}
+/** Changes between two versions of a catalogue rule: switch, balance, rule settings (Was → Now), and changed lines
+ *  with old lines rendered under the old settings and new lines rendered under the new settings. */
+export function catalogueDiffNodes(ctx:Context,e:RuleCatalogueEntry,prior:Row,proposed:Row,names:Namer):HTMLElement[]{
+  const priorRule=prior.definition?.rule||{},rule=proposed.definition?.rule||{};
+  const beforeLines=(priorRule.lines||[]) as RuleLine[],afterLines=(rule.lines||[]) as RuleLine[];
+  const beforeSettings=ruleSettingsOf(e,prior),afterSettings=ruleSettingsOf(e,proposed);
+  const turned=(priorRule.on!==false)!==(rule.on!==false);
+  const balanceChanged=(prior.definition?.balance_between_people??true)!==(proposed.definition?.balance_between_people??true);
+  const settingsNode=settingsChange(ctx,names,beforeSettings,afterSettings,e);
+  const changes=lineChanges(beforeLines,afterLines);
+  const nodes:HTMLElement[]=[];
+  if(turned)nodes.push(el('p',{},el('b',{},'~ '),rule.on===false?'Turns the rule off':'Turns the rule on'));
+  if(balanceChanged)nodes.push(el('p',{},el('b',{},'~ '),'Balance between people: '+balanceWords(proposed.definition?.balance_between_people??true)));
+  if(settingsNode)nodes.push(settingsNode);
+  if(changes.length||!nodes.length)nodes.push(changeList(e,beforeLines,afterLines,names,afterSettings,undefined,beforeSettings));
+  return nodes;
 }
 const combinationChangeList=(c:Change,names:Namer)=>{
   const lines=staffingCombinationChanges(c.was||(c.kind==='removed'?c.line:undefined),c.kind==='removed'?undefined:c.line,
@@ -2856,21 +2903,23 @@ export function personFixMenu(ctx:Context,t:RelaxTarget&{policy?:Row},o:{findDut
  *  line's differing cells carry "was …" beneath. "Show N unchanged lines" adds the rest, muted, on demand. */
 export function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleLine[],names:Namer,openTag:(tag:Row)=>void,rule:Settings={},key?:RuleViewKey):HTMLElement{
   const proposed=(e.proposed?.check as Check|undefined)?.applied_strengths;
-  const unitFor=(l:RuleLine)=>e.measures&&l.numbers.apply||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,rule)||unitWords(e,l);
-  const unitCell=(l:RuleLine)=>{const u=unitFor(l);return u?el('small',{class:'muted'},' '+u):'';};
+  const beforeSettings=settingsOf(e);
+  const unitFor=(l:RuleLine,s:Settings=rule)=>e.measures&&l.numbers.apply||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,s)||unitWords(e,l);
+  const unitCell=(l:RuleLine,s:Settings=rule)=>{const u=unitFor(l,s);return u?el('small',{class:'muted'},' '+u):'';};
   const KIND={added:['Added','ok'],changed:['Changed','warn'],removed:['Removed','err']} as const;
   const wasText=(now:string,then:string|undefined)=>then!==undefined&&then!==now?el('small',{class:'rc-prop-was'},'was '+then):'';
   const row=(l:RuleLine,kind:Change['kind']|'same',was?:RuleLine)=>{
     const t=(f:(x:RuleLine)=>string)=>wasText(f(l),was&&f(was));
+    const rowSettings=kind==='removed'?beforeSettings:rule;
     const applied=(kind==='removed'?e.applied_strengths:proposed)?.[l.id];
-    const numberWords=(x:RuleLine,levels?:AppliedLine)=>numbersText(x,undefined,appliesWord(e),unitFor(x),levels);
+    const numberWords=(x:RuleLine,levels?:AppliedLine,s:Settings=rowSettings)=>numbersText(x,undefined,appliesWord(e),unitFor(x,s),levels);
     const same=was&&['who','where','numbers','apply_max_deficit','weekdays','start_time','end_time','starts_on','ends_on'].every(k=>JSON.stringify((l as Record<string,unknown>)[k]??null)===JSON.stringify((was as Record<string,unknown>)[k]??null));
     return el('tr',{class:'rc-prop-'+kind},
       el('td',{},kind==='same'?el('span',{class:'muted'},'Unchanged'):badge(KIND[kind][0],KIND[kind][1]),same&&!combinationSlot(e)?el('small',{class:'rc-prop-note'},'note or settings'):''),
       el('td',{},pills(ctx,l.who,names,'Everyone',openTag,'Who',2,key),t(x=>treeText(x.who,names,'Everyone'))),
       el('td',{},pills(ctx,l.where,names,'All clinics',openTag,'Where',2,key),t(x=>treeText(x.where,names,'All clinics'))),
-      el('td',{},numbersNode(l,undefined,()=>'a broader line',appliesWord(e),key,applied),unitCell(l),
-        wasText(numberWords(l,applied),was&&numberWords(was,e.applied_strengths?.[was.id])),
+      el('td',{},numbersNode(l,undefined,()=>'a broader line',appliesWord(e),key,applied),unitCell(l,rowSettings),
+        wasText(numberWords(l,applied,rowSettings),was&&numberWords(was,e.applied_strengths?.[was.id],beforeSettings)),
         l.apply_max_deficit!=null||was?.apply_max_deficit!=null?el('div',{},applyLimitWords(l),t(applyLimitWords)):'',
         kind==='same'?'':combinationChangeList({kind,line:l,was},names)),
       el('td',{class:'rc-col-narrow'},whenCell(daysText(l)),t(daysText)),
@@ -3223,7 +3272,7 @@ function historyDialog(ctx:Context,e:Entry,names:Namer){
       // The reason as given; a long one (an import's log, file references) opens on demand under its first line.
       source.length>brief.length?el('details',{class:'rc-source'},el('summary',{},brief+'…'),el('p',{class:'muted'},source)):source?el('p',{class:'muted'},source):'',
       older&&(older.definition.rule.on!==false)!==(rule.on!==false)?el('p',{},rule.on===false?'Turned off':'Turned on'):'',
-      older||!more?changeList(e,(older?.definition.rule.lines||[]) as RuleLine[],(rule.lines||[]) as RuleLine[],names,(rule.settings||{}) as Settings):'');})):empty('No versions yet','The first proposal starts its history.',null,'rules'),
+      older||!more?changeList(e,(older?.definition.rule.lines||[]) as RuleLine[],(rule.lines||[]) as RuleLine[],names,ruleSettingsOf(e,v),undefined,ruleSettingsOf(e,older)):'');})):empty('No versions yet','The first proposal starts its history.',null,'rules'),
     more?el('div',{class:'rc-history-more'},button('Show more',read,'secondary small')):'');
   };
   void read();

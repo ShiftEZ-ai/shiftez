@@ -234,7 +234,7 @@ def quota_shortfalls(data):
                 result['assignment_type_ids'] = sorted(set(result['assignment_type_ids']) | {
                     s['assignment_type_id'] for s in data.get('recurring_series', ()) if s['id'] in result['series_ids']})
             rows.append({**result, 'code': 'RECURRING_SESSIONS_ENDED' if result['series_ids']
-                         else 'PERSON_MINIMUM_SHORTFALL'})
+                         else 'PERSON_MINIMUM_SHORTFALL', 'failure_class': 'configuration'})
         elif any(pid in trainee_ids for sid in opportunities for trainee_ids, _ in supervision_bound(sid) or ()):
             # A person with two matching minima can meet both with the same work.
             key = a, b, rule['metric']
@@ -290,7 +290,8 @@ def quota_shortfalls(data):
                     min(chosen[sid][1], len(pids)) for sid, pids in waiting.items()))
         required = sum(f['required'] for f in findings)
         if possible + 1e-9 < required:
-            rows.append({**findings[0], 'code': 'SUPERVISED_MINIMUM_SHORTFALL', 'person_ids': sorted(group),
+            rows.append({**findings[0], 'code': 'SUPERVISED_MINIMUM_SHORTFALL', 'failure_class': 'configuration',
+                         'person_ids': sorted(group),
                          'rule_ids': sorted({rid for f in findings for rid in f['rule_ids']}),
                          'assignment_type_ids': sorted({typ for f in findings for typ in f['assignment_type_ids']}),
                          'required': required, 'possible': possible})
@@ -811,3 +812,40 @@ class FindingCauses:
         result['cause'].update(actual=detail.get('available', detail.get('qualified_supervisors', 0)),
                                eligible_people_basis='potential_cover_known_records')
         return result
+
+    def allocation_order(self, sid, a, b, detail, policy=None):
+        """Explain an ALLOCATION_ORDER breach by diagnosing why the higher-priority shift was skipped."""
+        from .fill_priority import explain_priority_shift_skip
+        from .generation import allocation_policy_matches
+        from .validation import effective_type_definition, person_active_for_interval
+
+        earlier_sid = detail.get('earlier_shift_id') or sid
+        earlier_shift = self.shifts.get(earlier_sid)
+        if not earlier_shift or not policy:
+            return None
+        start, end = aware(earlier_shift['start']), aware(earlier_shift['end'])
+        definition = effective_type_definition(self.data, earlier_shift)
+        desired = max((max(r.get('minimum', 0), r.get('target') or 0) for r in definition.get('requirements', ())), default=1)
+        members = {pid for pid in self.data.get('people', ())
+                   if person_active_for_interval(self.data, pid, start, end)
+                   and allocation_policy_matches(self.data, policy, earlier_shift, pid)}
+        skip = explain_priority_shift_skip(
+            self.data, earlier_shift, policy, members=members, desired=desired,
+            lower_filled_sids=[detail['later_shift_id']] if detail.get('later_shift_id') else ())
+        prefill = self.prefill(policy, a, b, shifts=[earlier_shift])
+        return {
+            'cause': {
+                'code': 'allocation_order_skipped',
+                'earlier_shift_id': earlier_sid,
+                'later_shift_id': detail.get('later_shift_id'),
+                'earlier_priority_tier': detail.get('earlier_priority_tier'),
+                'priority_tier': detail.get('priority_tier'),
+                'order_scope': detail.get('order_scope', 'location'),
+                'rule_id': skip['rule_id'],
+                'rule_version': skip['rule_version'],
+                'skip_reasons': skip['reasons'],
+                'candidates': skip['candidates'],
+                'basis': 'known_records_not_solver_proof',
+            },
+            'fix_hints': [{'action': 'review_assignments', 'prefill': prefill, 'matching_series': []}],
+        }

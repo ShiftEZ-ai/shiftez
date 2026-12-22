@@ -1,7 +1,11 @@
 import {grants,CAPABILITY,plural} from './dom.js';
 import {ABSENCE_REPORT_LABEL,type REQUEST_KINDS} from './generated.js';
+import type {Row} from './types.js';
 /** A long wait's words (DL-045): kept in loading.ts, which imports nothing (api.ts loads it before any page module). */
 export {WAIT_WORDS,timedOutWords} from './loading.js';
+
+export const ABSENCE_CODES=['UNAVAILABLE','EXTERNAL_ROTATION'];
+export const assignedOn=(s:Row)=>s.participants||s.colleagues?new Set([...((s.participants||[]) as Row[]),...((s.colleagues||[]) as Row[])].map(p=>String(p.person_id))):null;
 
 /** One name per concept. Navigation, page titles, the command menu and forms use these words, and so do the
  *  user guides. API and field names are unchanged (a rota is still a `workspace` there). */

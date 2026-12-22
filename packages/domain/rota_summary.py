@@ -459,6 +459,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     if reason:
                         reason = f"{cause.get('eligible_people', 0)} eligible: {reason[0].lower()}{reason[1:]}"
                 evidence.append({**{k: observation.get(k) for k in ('code', 'severity', 'person_id', 'shift_id', 'rule_id', 'start', 'end', 'outside_rota')},
+                    'rule_version': observation.get('rule_version') if observation.get('rule_version') is not None else source.get('policy_revision'),
+                    'remediation_type': observation.get('remediation_type'),
                     'shift_ids': sorted(evidence_ids),
                     'sessions': session_evidence, 'rule_name': source.get('name') or observation.get('message'),
                     'message': observation.get('message'), 'reason': reason,
@@ -499,7 +501,21 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                         f'{need} a different mix of duties and clinic time')
         sessions_subject = f'{len(sids)} session' + ('s' if len(sids) != 1 else '')
         extra_cover = all(row.get('code') == 'OPEN_EXTRA_COVER' for row in evidence)
-        companion = any(row.get('catalogue_id') == 'companion_cover' for row in evidence)
+        companion = any(row.get('catalogue_id') == 'companion_cover'
+                        or (row.get('detail') or {}).get('supervisor_shortfalls') for row in evidence)
+        shortfall_by_scope = {}
+        for row in evidence:
+            for sup_id, deficit in ((row.get('detail') or {}).get('supervisor_shortfalls') or {}).items():
+                key = (row.get('shift_id'), row.get('rule_id'), sup_id)
+                shortfall_by_scope[key] = max(shortfall_by_scope.get(key, 0), deficit)
+        supervisor_shortfalls = {}
+        for (_, _, sup_id), deficit in shortfall_by_scope.items():
+            supervisor_shortfalls[sup_id] = supervisor_shortfalls.get(sup_id, 0) + deficit
+        named_shortfalls = [
+            {'person_id': sup_id, 'display_name': names.get(sup_id, sup_id), 'shortfall': count}
+            for sup_id, count in sorted(supervisor_shortfalls.items(),
+                                        key=lambda item: (names.get(item[0], item[0]), item[0]))
+        ]
         impossible = next((row for row in evidence if row.get('rule_id') and
                            (row.get('cause') or {}).get('code') == 'capacity_short'), None)
         if impossible:
@@ -548,8 +564,13 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         scope['who'] = list(who.values())
         facts, fact_sentence = presentation(context, check, evidence, sids, pids, template, level=level, family=family)
         # An impossible rule needs configuration repair; it is not simply an unfilled place.
-        if impossible or extra_cover or companion:
+        if impossible or extra_cover or (companion and not named_shortfalls):
             fact_sentence = None
+        if named_shortfalls and not impossible:
+            shortfall_text = ', '.join(f"{row['display_name']} (short {row['shortfall']})" for row in named_shortfalls)
+            base_sentence = (fact_sentence or coverage_sentence).rstrip('.')
+            fact_sentence = f'{base_sentence} — {shortfall_text}.'
+            facts = {**facts, 'supervisor_shortfalls': named_shortfalls}
         fixes, eligible = ordered_fixes(action, scope, evidence, safety=identity[4], session_locks=session_locks,
                                         adjust_unavailable_reason=adjust_unavailable_reason)
         fallback_sentence = sentence if family == 'leave_conflict' else template['sentence'].format(
@@ -571,6 +592,19 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             for sid in row['shift_ids']:
                 if sid in sids:
                     session_findings.setdefault(sid, row['finding_key'])
+        from .validation import remediation_type_for
+        remediation_priority = {'code': 0, 'data': 1, 'configuration': 2, 'override': 3, 'schedule': 4}
+        cause_remediations = [
+            row.get('remediation_type') or remediation_type_for(row.get('code'), detail=row.get('detail'))
+            for row in evidence if row.get('code')
+        ]
+        cause_remediation_type = (min(cause_remediations, key=lambda item: remediation_priority.get(item, 5))
+                                  if cause_remediations else 'schedule')
+        ordered_lines = sorted(lines.values(), key=lambda row: (row['rule_id'], str(row['line']), str(row['slot'])))
+        versions = [v for v in (row.get('rule_version') for row in evidence) if isinstance(v, int) and v >= 1]
+        if not versions:
+            versions = [v for v in (row.get('policy_revision') for row in ordered_lines) if isinstance(v, int) and v >= 1]
+        cause_rule_version = versions[0] if versions else None
         causes.append({'id': cid, 'level': level, 'checks': checks,
             'who': list(who.values()), 'person_ids': sorted(pids), 'shift_ids': sorted(sids),
             'safety': identity[4], 'new': cid not in check['fix_list_state']['previous_ids'] if check.get('fix_list_state') else False,
@@ -580,7 +614,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             'action': fixes[0], 'fixes': fixes, 'eligible_people': eligible,
             'group': improvement_group(fixes[0]['kind']) if level == 'could' else None,
             'evidence': evidence, 'score_gain': None, 'score_gain_estimated': False,
-            'rule_lines': sorted(lines.values(), key=lambda row: (row['rule_id'], str(row['line']), str(row['slot']))),
+            'rule_lines': ordered_lines,
+            'rule_version': cause_rule_version,
+            'remediation_type': cause_remediation_type,
             'finding_keys': keys, 'evidence_hash': evidence_hash, 'acknowledgeable': bool(acknowledgeable and not identity[4]),
             'acknowledgement': matches[0] if acknowledged and not identity[4] else None})
     causes.sort(key=lambda cause: (cause['level'] != 'must', not cause['safety'], -cause['checks'], cause['id']))
@@ -947,18 +983,29 @@ def repair_counts(findings):
 
 def requirement_references(findings, accepted_issues):
     """Exact source/interval observations behind compatible issue keys and overlapping repair tasks."""
-    from .validation import finding_observations
+    from .validation import finding_observations, remediation_type_for
     accepted_issues = {a['key'] if isinstance(a, dict) else a for a in accepted_issues}
     issues, observations, tasks = [], [], {}
     for finding in findings:
         key = issue_key(finding)
-        issues.append({**{k: finding.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id')},
+        detail_top = finding.get('detail') or {}
+        f_remediation = finding.get('remediation_type') or remediation_type_for(
+            finding.get('code'), detail=detail_top)
+        issues.append({**{k: finding.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id', 'rule_version')},
+                       'remediation_type': f_remediation,
                        **{k: finding[k] for k in ('cause', 'fix_hints') if k in finding},
+                       **({'supervisor_shortfalls': detail_top['supervisor_shortfalls']}
+                          if detail_top.get('supervisor_shortfalls') else {}),
                        'key': key, 'accepted': key in accepted_issues})
         for observation in finding_observations({'findings': [finding]}):
             detail = observation.get('detail') or {}
-            ref = {**{k: observation.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id', 'start', 'end')},
-                   'finding_key': key, 'line': detail.get('line'), 'slot': detail.get('slot')}
+            obs_remediation = observation.get('remediation_type') or remediation_type_for(
+                observation.get('code'), detail=detail)
+            ref = {**{k: observation.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id', 'rule_version', 'start', 'end')},
+                   'remediation_type': obs_remediation,
+                   'finding_key': key, 'line': detail.get('line'), 'slot': detail.get('slot'),
+                   **({'supervisor_shortfalls': detail['supervisor_shortfalls']}
+                      if detail.get('supervisor_shortfalls') else {})}
             # Include every source dimension, so independent same-window requirements never share an ID.
             identity = json.dumps([ref, detail], sort_keys=True)
             ref['id'] = hashlib.sha256(identity.encode()).hexdigest()
@@ -1054,18 +1101,29 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
         return result
     check = normalized_check(validation) or {}
     from .validation import finding_observations
+    from .supervision_teams import session_supervision_summary
     sessions, deficits, legacy_open = {}, {}, {}
+    coverage_has_supervision = set()
     for row in check.get('coverage', []):
         if row['status'] in {'cancelled', 'closed'}:
             continue
         first_interval = row['shift_id'] not in sessions
         session = sessions.setdefault(row['shift_id'], {'shift_id': row['shift_id'],
-            'places_needed': 0, 'places_open': 0, 'extra_cover_places_open': 0, 'has_gap': False})
+            'places_needed': 0, 'places_open': 0, 'extra_cover_places_open': 0, 'has_gap': False,
+            'supervisor_count': 0, 'trainee_count': 0, 'pairing_credit': 0})
         # Historical checks may only retain a gap status: it still represents at least one required place.
         required = row['places_needed']
         session['places_needed'] = max(session['places_needed'], required)
         deficit = row['places_open']
         session['places_open'] = max(session['places_open'], deficit)
+        if 'supervisor_count' in row or 'trainee_count' in row or 'pairing_credit' in row:
+            coverage_has_supervision.add(row['shift_id'])
+            session['supervisor_count'] = max(session['supervisor_count'], row.get('supervisor_count', 0))
+            session['trainee_count'] = max(session['trainee_count'], row.get('trainee_count', 0))
+            row_credit = row.get('pairing_credit', 0)
+            if row.get('supervisors') and (not session.get('supervisors') or row_credit >= session['pairing_credit']):
+                session['supervisors'] = row['supervisors']
+            session['pairing_credit'] = max(session['pairing_credit'], row_credit)
         if row.get('start') and row.get('end') and row['status'] == 'gap':
             deficits[row['shift_id'], aware(row['start']), aware(row['end'])] = deficit
         if first_interval and not row.get('start') and not row.get('end'):
@@ -1095,9 +1153,16 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
         if inactive(shift):
             continue
         session = sessions.setdefault(shift['id'], {'shift_id': shift['id'], 'places_needed': 0,
-            'places_filled': 0, 'places_open': 0, 'extra_cover_places_open': 0, 'has_gap': False, 'other_gaps': False})
+            'places_filled': 0, 'places_open': 0, 'extra_cover_places_open': 0, 'has_gap': False, 'other_gaps': False,
+            'supervisor_count': 0, 'trainee_count': 0, 'pairing_credit': 0})
         session.update(start=shift['start'], end=shift['end'], locked=shift.get('locked', False),
                        person_ids=sorted({p['person_id'] for p in shift['participants']}))
+        if shift['id'] not in coverage_has_supervision:
+            sup = session_supervision_summary(shift['participants'])
+            session.update(supervisor_count=sup['supervisor_count'], trainee_count=sup['trainee_count'],
+                           pairing_credit=sup['pairing_credit'])
+            if sup['supervisors']:
+                session['supervisors'] = sup['supervisors']
     issues = {'blocking': check.get('error_count', 0), 'advisory': check.get('warning_count', 0)}
     issues['blocking_without_open_places'] = blocking_without_open_places(findings, deficits, legacy_open)
     score = check.get('score') if sessions else None

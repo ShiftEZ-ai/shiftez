@@ -20,6 +20,7 @@ NOT_USABLE = {'UNAVAILABLE': 'unavailable', 'EXTERNAL_ROTATION': 'away on rotati
               'MEMBERSHIP_MISSING': 'without current department membership',
               'RANK_NOT_ALLOWED': 'without an allowed rank for this duty',
               'ELIGIBILITY_MISSING': 'missing clinic eligibility',
+              'PROGRAMME_MISSING': 'missing required programme membership',
                'CAPABILITY_NOT_GRANTED': 'missing a required skill',
                'OVERTIME_NOT_ALLOWED': 'not allowed overtime on this duty'}
 FINDING_NAMES = {'TIME_OVERLAP': 'already working then', 'MIN_REST': 'minimum rest', 'MAX_HOURS': 'hours limit',
@@ -39,6 +40,7 @@ REASON_KIND = {'UNAVAILABLE': 'LEAVE', 'UNAVAILABLE_LEAVE': 'LEAVE', 'EXTERNAL_R
                'CONSECUTIVE_DUTY_DAYS': 'HOURS', 'REST_AFTER_DUTY_RUN': 'REST',
                'QUOTA_ABOVE_MAXIMUM': 'HOURS', 'NOT_ELIGIBLE': 'NOT ELIGIBLE', 'PERSON_INACTIVE': 'NOT ELIGIBLE',
                'MEMBERSHIP_MISSING': 'NOT ELIGIBLE', 'RANK_NOT_ALLOWED': 'NOT ELIGIBLE', 'ELIGIBILITY_MISSING': 'NOT ELIGIBLE',
+               'PROGRAMME_MISSING': 'NOT ELIGIBLE',
                 'OVERTIME_NOT_ALLOWED': 'NOT ELIGIBLE',
                'RESTRICTION': 'PROTECTED', 'SUPERVISOR_REQUIRED': 'SUPERVISOR', 'SUPERVISION_PAIRING': 'SUPERVISOR', 'SUPERVISION_LEVEL': 'SUPERVISOR'}
 # The planner's Why tab sorts every person into one group (assigned people are added by the caller). An absence is only
@@ -282,7 +284,16 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
               for key, (row, sessions) in reasons.items()]
     ranked.sort(key=lambda item: (-item[0], -item[1]['places_count'], -item[1]['session_count'],
                                  item[1]['kind'], item[1]['message'], item[1]['rule_id'] or '', item[1]['person_id'] or ''))
-    exclusion_labels = {'PERSON_INACTIVE': 'marked inactive', 'MEMBERSHIP_MISSING': 'no department membership'}
+    exclusion_labels = {'PERSON_INACTIVE': 'marked inactive', 'MEMBERSHIP_MISSING': 'no department membership',
+                        'PROGRAMME_MISSING': 'no active required programme membership'}
+    from . import leadership
+    from .fill_priority import skipped_priority_services
+    from .patterns import rotation_decision_rationale
+    skipped_priority = skipped_priority_services(
+        data, live, focus, evidence_by_shift=evidence_by_shift or None,
+        blocking=blocking if trial_limit > 0 else None)
+    lead_decisions = leadership.lead_decision_rationale(data, live, focus)
+    rotation_decisions = rotation_decision_rationale(data, live, focus)
     return {'required_places': required, 'filled_places': filled, 'rota_summary': summary,
             'coverage_percent': round(100 * filled / required, 1) if required else 100.0,
             'open_places': open_places, 'open_place_count': len(blocking_short),
@@ -292,6 +303,9 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
             'open_extra_cover_session_count': len(extra_cover_by_shift),
             'proven_open_places': sum(min(missing, proven_shortages[sid]) for _, sid, _, missing in blocking_short),
             'sessions_affected': len(blocking_short), 'top_reasons': [row for _, row in ranked[:5]],
+            'skipped_priority_services': skipped_priority,
+            'lead_decisions': lead_decisions,
+            'rotation_decisions': rotation_decisions,
             'excluded_people': [{'code': code, 'people_count': len(people),
                                  'message': f'{_people(len(people))} excluded: {exclusion_labels[code]}'}
                                 for code, people in sorted(excluded.items())],

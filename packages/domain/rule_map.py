@@ -22,7 +22,8 @@ NUMBERS = {'handover_overlap': ('minutes', 'minutes', None), 'min_rest': ('hours
            'max_consecutive_duty_days': ('maximum', 'days', None), 'rest_after_duty_run': ('hours', 'hours', None),
            'max_consecutive_weekends': ('maximum', 'weekends', 'lower'), 'minimum_cover': ('minimum', 'people', None),
            'maximum_participants': ('maximum', 'people', None), 'travel_buffer': ('minutes', 'minutes', 'higher'),
-           'block_quota': ('amount', None, None), 'spread_evenly': ('maximum_gap', 'gap', 'lower')}
+           'block_quota': ('amount', None, None), 'spread_evenly': ('maximum_gap', 'gap', 'lower'),
+           'supervision_continuity': ('minimum_pairings', 'pairings', 'higher')}
 NUMBERS = {kind: (field, unit, {'min': 'lower', 'max': 'higher'}.get(safety_direction(kind, field), direction))
            for kind, (field, unit, direction) in NUMBERS.items()}
 NUMERIC_LIMITS = {'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'}
@@ -388,7 +389,7 @@ def person_side(definition):
 
 def session_side(definition):
     scope, rule = definition['scope'], definition['rule']
-    return bool(rule['kind'] in COVERAGE | {'team_lead_requirement', 'handover_overlap'} or any(scope.get(k) for k in SESSION_KEYS) or has_session_lines(scope_tree(scope))
+    return bool(rule['kind'] in COVERAGE | {'team_lead_requirement', 'handover_overlap', 'absence_closure'} or any(scope.get(k) for k in SESSION_KEYS) or has_session_lines(scope_tree(scope))
                 or not every_day_all_day({k: scope[k] for k in CLOCK_KEYS if k in scope})
                 or rule['kind'] == 'restriction' and not every_day_all_day({k: rule[k] for k in CLOCK_KEYS if k in rule}))
 
@@ -902,7 +903,9 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         before = originals.get(p['id'], p)
         gone = {pid: m & ~masks.get(pid, 0) for pid, m in plain.get(p['id'], ({}, {}, 0))[1].items()}
         entry = entries[p['id']] = {
-            'id': p['id'], 'name': p['name'], 'kind': rule['kind'], 'severity': effective_severity(rule['kind'], definition.get('severity')),
+            'id': p['id'], 'name': p['name'], 'kind': rule['kind'],
+            'rule_version': p.get('revision') if isinstance(p.get('revision'), int) and p.get('revision') >= 1 else None,
+            'severity': effective_severity(rule['kind'], definition.get('severity')),
             'strength': definition.get('strength'), 'safety': safety_rule(definition),
             'exception_allowed': bool(definition.get('exception_allowed')) and not safety_rule(definition), 'adjustable': adjustable(definition['rule']),
             'overridable': overridable(definition), 'starts_on': p.get('starts_on'), 'ends_on': p.get('ends_on'),
@@ -1001,6 +1004,7 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
                      for copy in mine if copy.get('template_line')
                      for index, line in enumerate(lines) if line.get('id') == copy['template_line'].get('id') and index in shown}
     return {'id': p['id'], 'name': p['name'], 'kind': 'catalogue', 'catalogue_id': catalogue['id'],
+            'rule_version': p.get('revision') if isinstance(p.get('revision'), int) and p.get('revision') >= 1 else None,
             **({'_display_source_ids': p['_display_source_ids']} if p.get('_display_source_ids') else {}),
             'severity': 'mandatory' if any(c['definition']['severity'] == 'mandatory' for c in mine) else 'advisory', 'strength': None,
             'safety': any(safety_rule(c['definition']) for c in mine),
@@ -1406,6 +1410,8 @@ def _reach_unobserved(rule, a, b, *, status=None):
         bounds.append((rule['comparison'], rule['amount']))
     elif kind == 'spread_evenly':
         bounds.append(('maximum', rule.get('maximum_gap')))
+    elif kind == 'supervision_continuity':
+        bounds.append(('minimum', rule.get('minimum_pairings')))
     elif kind == 'balance_goal':
         bounds.append(('target', rule.get('amount')))
     return [{'starts_on': a.isoformat(), 'ends_on': b.isoformat(), 'actual': None,

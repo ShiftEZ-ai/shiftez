@@ -338,7 +338,12 @@ def test_grouping_through_governance_checks_the_same_and_undoes(h):
     assert all(active[record['id']]['active'] for record in made)
     assert not {record['id'] for record in result['records']} & active.keys()
     w = h.refresh_draft_baseline(h.detail(w)['workspace'])
-    assert evaluate(h.snapshot(w))['findings'] == checked['findings']
+    restored_findings = evaluate(h.snapshot(w))['findings']
+    assert [{k: v for k, v in f.items() if k != 'rule_version'} for f in restored_findings] == [
+        {k: v for k, v in f.items() if k != 'rule_version'} for f in checked['findings']
+    ]
+    assert all(f['rule_version'] == active[f['rule_id']]['revision']
+               for f in restored_findings if f.get('rule_id') in active)
 
 
 def test_grouping_refuses_a_stale_or_partial_selection(h):

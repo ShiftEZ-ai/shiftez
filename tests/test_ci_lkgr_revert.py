@@ -1079,11 +1079,13 @@ class GuardRun:
             "GITHUB_RUN_ID": "7", "GITHUB_STEP_SUMMARY": str(self.temp / "summary.md"),
             "OPEN_PRS": "[]", "OPEN_ISSUES": "[]", "PR_CREATE_FAILS": "",
             "DOWNLOAD_OUTCOME": "success", "PLAN_RESULT": "success", "STATIC_RESULT": "success",
+            "TESTS_RESULT": "failure", "BROWSER_RESULT": "success",
         }
 
     def shard(self, name: str, *nodeids: str) -> None:
-        (self.lists / name).mkdir()
-        (self.lists / name / "failed-nodeids.txt").write_text("".join(f"{item}\n" for item in nodeids), encoding="utf-8")
+        folder = self.lists / f"failed-nodeids-{name}"  # download-artifact names each folder after its artifact
+        folder.mkdir()
+        (folder / "failed-nodeids.txt").write_text("".join(f"{item}\n" for item in nodeids), encoding="utf-8")
 
     def step(self, name: str, **env: str) -> tuple[int, dict[str, str]]:
         output = self.temp / "output"
@@ -1123,15 +1125,22 @@ class GuardRun:
 @pytest.mark.parametrize(
     "shards,env,retry,browser",
     [
-        ({"a": ["tests/test_a.py::test_x", "tests/test_a.py::test_x"], "b": ["tests/test_b.py::test_y[a b]"]}, {}, "true", "false"),
-        ({"a": ["tests/test_browser_a.py::test_x"]}, {}, "true", "true"),
-        ({"a": [f"tests/test_a.py::test_{n}" for n in range(25)]}, {}, "true", "false"),
-        ({"a": [f"tests/test_a.py::test_{n}" for n in range(26)]}, {}, "false", "false"),
+        ({"tests-1": ["tests/test_a.py::test_x", "tests/test_a.py::test_x"], "tests-2": ["tests/test_b.py::test_y[a b]"]}, {}, "true", "false"),
+        ({"browser-1": ["tests/test_browser_a.py::test_x"]}, {"TESTS_RESULT": "success", "BROWSER_RESULT": "failure"}, "true", "true"),
+        ({"tests-1": [f"tests/test_a.py::test_{n}" for n in range(25)]}, {}, "true", "false"),
+        ({"tests-1": [f"tests/test_a.py::test_{n}" for n in range(26)]}, {}, "false", "false"),
         ({}, {}, "false", "false"),
         # A shard that failed outside a test, or a failed job without tests, cannot be cleared by a retry.
-        ({"a": ["tests/test_a.py::test_x"], "b": []}, {}, "false", "false"),
-        ({"a": ["tests/test_a.py::test_x"]}, {"STATIC_RESULT": "failure"}, "false", "false"),
-        ({"a": ["tests/test_a.py::test_x"]}, {"DOWNLOAD_OUTCOME": "failure"}, "false", "false"),
+        ({"tests-1": ["tests/test_a.py::test_x"], "tests-2": []}, {}, "false", "false"),
+        ({"tests-1": ["tests/test_a.py::test_x"]}, {"STATIC_RESULT": "failure"}, "false", "false"),
+        ({"tests-1": ["tests/test_a.py::test_x"]}, {"DOWNLOAD_OUTCOME": "failure"}, "false", "false"),
+        # Both jobs failed and both listed their tests.
+        ({"tests-1": ["tests/test_a.py::test_x"], "browser-1": ["tests/test_browser_a.py::test_x"]},
+         {"BROWSER_RESULT": "failure"}, "true", "true"),
+        # One job was lost without a list, so a flake in the other must not clear the run.
+        ({"tests-1": ["tests/test_a.py::test_x"]}, {"BROWSER_RESULT": "failure"}, "false", "false"),
+        ({"tests-1": ["tests/test_a.py::test_x"]}, {"BROWSER_RESULT": "skipped"}, "false", "false"),
+        ({"browser-1": ["tests/test_browser_a.py::test_x"]}, {"BROWSER_RESULT": "failure"}, "false", "false"),
     ],
 )
 def test_guard_retries_only_a_short_and_complete_list_of_failed_tests(tmp_path: Path, shards, env, retry, browser):
@@ -1144,9 +1153,20 @@ def test_guard_retries_only_a_short_and_complete_list_of_failed_tests(tmp_path: 
     assert sorted((guard.temp / "failed_nodeids.txt").read_text(encoding="utf-8").splitlines()) == unique
 
 
+def test_guard_retry_passes_failed_tests_only_as_arguments(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    python = tmp_path / "bin/python"
+    python.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/arguments"\nexit 1\n', encoding="utf-8")
+    python.chmod(0o755)
+    nodeids = ["--synthetic-option", "tests/test_b.py::test_y[a b]"]
+    (guard.temp / "failed_nodeids.txt").write_text("\n".join(nodeids) + "\n", encoding="utf-8")
+    assert guard.step("Retry the failed tests once") == (0, {"exit_code": "1"})
+    assert (guard.temp / "arguments").read_text(encoding="utf-8").splitlines()[-3:] == ["--", *nodeids]
+
+
 def test_guard_opens_a_revert_pull_request_without_touching_main(tmp_path: Path):
     guard = GuardRun(tmp_path, "apps/sample.py")
-    guard.shard("a", "tests/test_a.py::test_x")
+    guard.shard("tests-1", "tests/test_a.py::test_x")
     # Creating the pull request fails at first, so a second attempt finds the branch already pushed.
     code, action = guard.finish("1", PR_CREATE_FAILS="yes")
     assert (code, action) == (1, "open_revert_pr") and "compare/main...revert/auto-" in guard.summary
@@ -1174,7 +1194,7 @@ def test_guard_refuses_to_push_any_other_branch(tmp_path: Path, branch: str):
 @pytest.mark.parametrize("changed", ["migrations/versions/0001_synthetic.py", "migrations/safety_declarations.json"])
 def test_guard_only_ever_opens_an_issue_for_a_migration(tmp_path: Path, changed: str):
     guard = GuardRun(tmp_path, changed)
-    guard.shard("a", "tests/test_a.py::test_x")
+    guard.shard("tests-1", "tests/test_a.py::test_x")
     assert guard.finish("1") == (0, "open_rollforward_issue"), guard.log
     assert [line.split(" --")[0] for line in guard.created] == ["issue create"]
     assert guard.created[0].endswith("--label kind:bug") and set(guard.branches) == {"main"}
@@ -1183,7 +1203,7 @@ def test_guard_only_ever_opens_an_issue_for_a_migration(tmp_path: Path, changed:
 
 def test_guard_alerts_without_a_retry_and_shortens_a_long_list(tmp_path: Path):
     guard = GuardRun(tmp_path, "apps/sample.py")
-    guard.shard("a", *(f"tests/test_a.py::test_{number}" for number in range(150)))
+    guard.shard("tests-1", *(f"tests/test_a.py::test_{number}" for number in range(150)))
     assert guard.finish("") == (0, "open_rollforward_issue"), guard.log
     body = (guard.temp / "body.md").read_text(encoding="utf-8")
     assert body.count("- `tests/test_a.py::") == 100 and "first 100 of 150 failed tests" in body
@@ -1192,7 +1212,7 @@ def test_guard_alerts_without_a_retry_and_shortens_a_long_list(tmp_path: Path):
 
 def test_guard_opens_nothing_for_a_flake_or_an_existing_report(tmp_path: Path):
     guard = GuardRun(tmp_path, "apps/sample.py")
-    guard.shard("a", "tests/test_a.py::test_x")
+    guard.shard("tests-1", "tests/test_a.py::test_x")
     assert guard.finish("0") == (0, "flake_recovered") and "tests/test_a.py::test_x" in guard.summary
     prs = [{"number": 1, "title": "x", "headRefName": f"revert/auto-{guard.sha[:12]}", "url": "https://example.test/pull/9"}]
     assert guard.finish("1", OPEN_PRS=json.dumps(prs)) == (0, "noop_duplicate_pr")
@@ -1204,6 +1224,6 @@ def test_guard_opens_nothing_for_a_flake_or_an_existing_report(tmp_path: Path):
 
 def test_guard_fails_loudly_when_it_cannot_check_for_duplicates(tmp_path: Path):
     guard = GuardRun(tmp_path, "apps/sample.py")
-    guard.shard("a", "tests/test_a.py::test_x")
+    guard.shard("tests-1", "tests/test_a.py::test_x")
     assert guard.finish("1", OPEN_PRS="") == (1, "blocked_idempotency_check_failed")
     assert guard.created == [] and set(guard.branches) == {"main"}

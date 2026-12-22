@@ -67,7 +67,8 @@ self.addEventListener('push', event => {
       self.registration.showNotification(title, {body, icon: ICON, tag,
         data: {url: inApp(shown.navigate || data.url), actions: Object.fromEntries(actions.map(a => [a.action, inApp(a.url)]))},
         actions: actions.map(({action, title}) => ({action, title}))}),
-      badge(typeof shown.app_badge === 'number' ? shown.app_badge : data.unread && typeof data.unread === 'object' ? data.unread.count : data.unread)]);
+      badge(typeof shown.app_badge === 'number' ? shown.app_badge : typeof data.unread_current === 'number' ? data.unread_current
+        : data.unread && typeof data.unread === 'object' ? data.unread.count : data.unread)]);
   })());
 });
 // An alert opens its item. An open window is handed the address (its own unsaved-changes guard decides); otherwise a

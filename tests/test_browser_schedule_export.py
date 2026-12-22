@@ -746,18 +746,18 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
         expect(preview.locator(f'.pg-cell[data-day="{old}"].leave')).to_have_count(0)
         expect(preview.locator('.pg-chip').first).to_be_visible()
 
-        # pagePng mounts the paginated document it passes to the image renderer for each ZIP entry.
+        # pagePng mounts the page it passes to the image renderer, one for each ZIP entry: every one is collected.
         page.evaluate('''staffNumber => {
           window.groupPages = [];
           new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
             if (!(n instanceof HTMLElement) || !n.matches('.export-offscreen.export-png') || !n.querySelector('.export-doc')) continue;
-            window.groupPages = [...n.querySelectorAll('.export-body')].map(body => ({
+            window.groupPages.push(...[...n.querySelectorAll('.export-body')].map(body => ({
               names: [...body.querySelectorAll('.person-group .pg-name strong')].map(w => w.textContent.trim()),
               duties: [...body.querySelectorAll('.person-group .pg-chip')].map(c => [c.closest('.pg-cell').dataset.day, c.textContent.trim()]),
               away: [...body.querySelectorAll('.pg-cell.leave')].map(c => [c.dataset.day, c.getAttribute('aria-label')]),
               private: [staffNumber, 'Private absence note'].some(text => body.outerHTML.includes(text))
                 || !!body.querySelector('[data-session],[data-person],[data-row-person]')
-            }));
+            })));
           }}).observe(document.body, {childList:true});
         }''', staff_number)
         with page.expect_download() as download:

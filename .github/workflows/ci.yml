@@ -376,8 +376,7 @@ jobs:
 
   quality:
     name: Scheduled quality (${{ matrix.shard }}/8)
-    # Temporary PR coverage runs the full daily lane once. Remove the pull_request clause after that run.
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.quality_lane != 'none') || github.event_name == 'pull_request'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.quality_lane != 'none')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:

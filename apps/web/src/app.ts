@@ -11221,8 +11221,9 @@ async function appliedAnyway(jobId:string,e:unknown):Promise<typeof APPLY_CONFIR
 let lastJobs:{id:string;outcome:ReadOutcome<Row>;activity?:number|null;woke:number}|null=null;
 const jobsOf=(data?:Row):Row[]=>((data?.jobs||[]) as Row[]);
 const confirmedJobs=(id:string):Row|undefined=>lastJobs?.id===id&&lastJobs.outcome.status!=='unavailable'?lastJobs.outcome.data:undefined;
-/** The rota's check job still queued or running, as the job list this page holds says it (none while unread). */
-const heldCheckJob=(id:string):Row|undefined=>jobsOf(confirmedJobs(id)).find(j=>j.kind==='validation'&&['queued','running'].includes(j.status));
+/** The rota's check job still queued or running, as the job list this page holds says it (none while unread). Never the
+ *  one this page set aside (checkGone: Cancel): a list read before that still says it waits. */
+const heldCheckJob=(id:string):Row|undefined=>jobsOf(confirmedJobs(id)).find(j=>j.kind==='validation'&&['queued','running'].includes(j.status)&&String(j.id)!==checkGone);
 /** A check of the draft is already going, whoever asked: the automatic check joined, running or asked for this revision
  *  or a later one (autoCheckOwns), a check job the rota's held job list names (heldCheckJob: another tab's whole-rota
  *  check, a background check just created), or one this page follows by itself (checksFollowed). No other check of the

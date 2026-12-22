@@ -6,6 +6,7 @@ Rota health popover and the Fix list panel then say the same count. Real clicks 
 (The rota's own check after an edit is the server's background work; how its result arrives is LEAD-PERFORMANCE's
 frozen contract, asserted here once it lands.)"""
 import re
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 import pytest
@@ -118,10 +119,13 @@ def test_assign_undo_and_redo_draw_from_their_own_reply(browser, live_server, h)
         context.close()
 
 
-def test_another_persons_assign_reaches_the_watcher_from_its_pulse_with_no_rota_read(browser, live_server, h):
-    """PERF remote-watcher (1f08c8059): someone else's Assign carries its edit delta on the workspace pulse; the watcher,
-    holding the draft at that delta's base revision, draws it from memory (the same path as an edit's own reply), with
-    no GET /api/workspaces/{id}. A save from another tab: sent through the live server, not this page's own command()."""
+@pytest.mark.parametrize('seated', [False, True], ids=['unseated', 'assign'])
+def test_another_persons_edit_reaches_the_watcher_from_its_pulse(browser, live_server, h, seated):
+    """PERF remote-watcher (1f08c8059): someone else's edit of a session with nobody on it carries its delta on the
+    workspace pulse; the watcher, holding the draft at that delta's base revision, draws it from memory (the same path as
+    an edit's own reply), with no GET /api/workspaces/{id}. An Assign never does (#3906): its rows carry labels projected
+    for each reader, so its pulse is the bare invalidation and the watcher reads the rota under its own access.
+    A save from another tab: sent through the live server, not this page's own command()."""
     from .test_browser import PAGE_LOAD_MS, route_fetch, wait_held
     from .test_browser_draft_window import whole_read
     from .test_browser_live_scopes import RECORD_PULSES, command
@@ -172,31 +176,44 @@ def test_another_persons_assign_reaches_the_watcher_from_its_pulse_with_no_rota_
                 route.continue_()
 
         page.route('**/api/commands', hold_check)
+        end = s['end'] if seated else (datetime.fromisoformat(s['end']) - timedelta(hours=1)).isoformat()
+        expect(box).to_have_accessible_name(re.compile('08:00–12:00$'))
         pulses = page.evaluate('window.livePulses.length')
         at = sent.mark()
         with page.expect_response(command_response('shift.update')) as saved:
             command(page, 'shift.update', {
                 'workspace_id': w['id'], 'shift_id': s['id'], 'assignment_type_id': s['assignment_type_id'],
-                'location_id': s['location_id'], 'service_ids': s['service_ids'], 'start': s['start'], 'end': s['end'],
+                'location_id': s['location_id'], 'service_ids': s['service_ids'], 'start': s['start'], 'end': end,
                 'attributes': s.get('attributes') or {}, 'override_reason': 'Remote watcher test',
-                'participants': [{'person_id': person, 'start': s['start'], 'end': s['end']}]}, revision=base)
+                'participants': [{'person_id': person, 'start': s['start'], 'end': end}] if seated else []}, revision=base)
         request = saved.value.request
         assert request.post_data_json['expected_revision'] == base
         edited = saved.value.json()['workspace']
         assert edited['revision'] == base + 1
         change = page.wait_for_function("""([since, id, key]) => window.livePulses.slice(since)
-            .flatMap(p => p.changes || []).find(c => c.scope === 'workspace' && c.id === id && c.command === key && c.delta)""",
+            .flatMap(p => p.changes || []).find(c => c.scope === 'workspace' && c.id === id && c.command === key)""",
             arg=[pulses, w['id'], request.headers['idempotency-key']], timeout=15000).json_value()
+        if seated:
+            assert change == {'scope': 'workspace', 'id': w['id'], 'command': request.headers['idempotency-key']}
+            assigned, = next(row['participants'] for row in saved.value.json()['delta']['shifts'] if row['id'] == shift_id)
+            assert assigned['person_id'] == person
+            expect(chips).to_have_count(1)
+            expect(chips).to_have_attribute('data-person', person)
+            expect(chips).to_have_attribute('data-assignment', assigned['id'])
+            whole = whole_read(w)
+            assert [p for m, p in sent.since(at) if m == 'GET' and whole(p)] == [f"/api/workspaces/{w['id']}?view=schedule"]
+            once_after_check(sent, at, 'Remote Assign')
+            return
         delta = change['delta']
         assert change['workspace']['id'] == edited['id'] == w['id']
         assert delta['base_revision'] == base
         assert delta['revision'] == change['workspace']['revision'] == edited['revision']
-        assigned, = next(row['participants'] for row in delta['shifts'] if row['id'] == shift_id)
-        assert assigned['person_id'] == person
-        expect(chips).to_have_count(1)
-        expect(chips).to_have_attribute('data-person', person)
-        expect(chips).to_have_attribute('data-assignment', assigned['id'])
-        no_refetch(sent, at, 'Remote Assign')
+        moved, = delta['shifts']
+        assert moved['id'] == shift_id and not moved['participants']
+        assert datetime.fromisoformat(moved['end']) == datetime.fromisoformat(end)
+        # The new end is drawn on the session's own card.
+        expect(box).to_have_accessible_name(re.compile('08:00–11:00$'))
+        no_refetch(sent, at, 'Remote edit')
         assert not {'undo_edit', 'undo_change_id', 'last_edited_by'} & change['workspace'].keys()
         # The same account in another tab owns this edit. Its new Undo target comes with the jobs read.
         undo = page.locator('.planner-bar [data-undo-edit]')
@@ -204,13 +221,9 @@ def test_another_persons_assign_reaches_the_watcher_from_its_pulse_with_no_rota_
         expect(undo).to_have_accessible_name(re.compile(r'^Undo last edit, You ' + label + ' · '))
         expect(undo).to_be_enabled()
         expect(undo).to_have_attribute('aria-keyshortcuts', 'Control+Z Meta+Z')
-        no_refetch(sent, at, 'Remote Assign and Undo availability')
+        no_refetch(sent, at, 'Remote edit and Undo availability')
         assert [p for m, p in sent.since(at) if m == 'GET' and urlsplit(p).path == '/api/jobs'] == [
             f"/api/jobs?workspace_id={w['id']}&undo_revision={base + 1}"]
-        # Moving off the clicked checkbox onto the new chip really does need this revision's map.
-        with page.expect_response(lambda r: urlsplit(r.url).path == f"/api/workspaces/{w['id']}/rule-map") as mapped:
-            chips.hover()
-        assert mapped.value.ok, mapped.value.status
         if checking:
             wait_held(page, replies, count=len(checking))
             for route, reply in replies:

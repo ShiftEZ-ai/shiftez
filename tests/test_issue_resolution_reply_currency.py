@@ -19,7 +19,7 @@ import re
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import delete, event, select
 from sqlalchemy.engine import make_url
 
 from apps.api import live, models as m
@@ -1854,10 +1854,78 @@ def test_a_current_bulk_reply_offers_its_whole_undo_or_none(h):
         rows = [(location, []), (session, [resolved_child(w, people[1], SENTINELS[1])])]
         result = bulk_reply([*rows, *([(str(uuid4()), [])] if missing else [])], stamp_for(h, actor, w))
         result['undo']['payload']['items'][0].update(item_kind='catalogue.update', payload={'catalogue': 'locations'})
+        if missing:  # its inverse names another record than its row, as a create's does
+            result['undo']['payload']['items'][2]['target_id'] = str(uuid4())
         current = project(h, actor, result)
         for alias in ('items', 'rows'):
             assert [row.get('target_id') for row in current[alias]] == [location, session, *([None] if missing else [])]
         assert current['undo'] == (None if missing else result['undo']), missing
+
+
+def catalogue_proof(h, actor, catalogue, *ids):
+    """What a reply whose Undo names each of `ids` in `catalogue` proves for `actor`."""
+    undo = {'payload': {'items': ['not an item', *({'item_kind': 'catalogue.update', 'target_id': ident,
+                                                     'payload': {'catalogue': catalogue}} for ident in ids)]}}
+    with transaction(h.app.state.engine) as db:
+        return planning._proved_catalogue_targets(db, actor, undo, set(ids))
+
+
+def catalogue_reader(h, role, identity='approver', department=None):
+    return Actor(identity_id=h.seed['identities'][identity], department_id=department or h.seed['department_id'],
+                 organisation_id=h.seed['organisation_id'], display_name='Synthetic reader', roles=frozenset({role}),
+                 person_id=None, session_id='synthetic')
+
+
+@pytest.mark.parametrize('h', ['sqlite', POSTGRES], indirect=True)
+def test_a_catalogue_row_is_proved_only_where_its_own_list_shows_it(h):
+    """A catalogue row is proved exactly as its catalogue list shows it to this reader now: announcements and events to
+    their managers only (not to other catalogue readers), never another author's test record to a non-test reader
+    while only test people may receive it, a programme lead only their own programmes, and nothing in another
+    department. Each refusal sits beside a reader or record it does prove."""
+    from apps.api.services.test_classification import write_classification
+    from tests.governance_support import second_department
+    from tests.test_events import event
+    content = h.configure('department_content', {
+        'kind': 'announcement', 'name': 'Synthetic proved notice', 'description': 'Synthetic body',
+        'importance': 'normal', 'starts_on': '2020-01-01', 'active': True, 'audience': {'everyone': True},
+        'notify': False})['record']['id']
+    meeting = event(h)['id']
+    for role in ('admin', 'coordinator', 'approver', 'auditor', 'programme_lead'):
+        expected = {'department_content': {content}, 'events': {meeting}} if role in {'admin', 'coordinator'} else {}
+        found = {kind: proved for kind, ident in (('department_content', content), ('events', meeting))
+                 if (proved := catalogue_proof(h, catalogue_reader(h, role), kind, ident))}
+        assert found == expected, role
+
+    manager = catalogue_reader(h, 'coordinator')  # a non-test identity: its classification is cleared below
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.TestClassification).where(
+            m.TestClassification.identity_id.in_(list(h.seed['identities'].values()))))
+        for author in ('admin', 'coordinator'):  # the announcement's and the event's authors
+            write_classification(db, db.get(m.Identity, h.seed['identities'][author]), True)
+    settings, engine = h.settings, h.app.state.engine
+    try:
+        for only_test_people in (False, True):
+            object.__setattr__(settings, 'publish_test_people_only', only_test_people)
+            engine.update_execution_options(rota_write_settings=settings)
+            for kind, ident in (('department_content', content), ('events', meeting)):
+                shown = set() if only_test_people else {ident}
+                assert catalogue_proof(h, manager, kind, ident) == shown, (kind, only_test_people)
+    finally:
+        object.__setattr__(settings, 'publish_test_people_only', False)
+        engine.update_execution_options(rota_write_settings=settings)
+
+    led, other = (h.configure('programmes', {'name': name, 'starts_on': '2020-01-01'})['record']['id']
+                  for name in ('Synthetic led programme', 'Synthetic other programme'))
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Programme, led).owner_identity_id = h.seed['identities']['staff']
+    lead = catalogue_reader(h, 'programme_lead', identity='staff')
+    assert catalogue_proof(h, lead, 'programmes', led, other) == {led}
+    assert catalogue_proof(h, catalogue_reader(h, 'coordinator'), 'programmes', led, other) == {led, other}
+
+    location = h.seed['locations'][0]
+    elsewhere = catalogue_reader(h, 'coordinator', department=second_department(h))
+    assert catalogue_proof(h, elsewhere, 'locations', location) == set()
+    assert catalogue_proof(h, catalogue_reader(h, 'coordinator'), 'locations', location) == {location}
 
 
 @pytest.mark.parametrize('h', ['sqlite', POSTGRES], indirect=True)

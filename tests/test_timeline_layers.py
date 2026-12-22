@@ -147,3 +147,69 @@ def test_timeline_hidden_layers_do_not_change_people_filter_semantics(h):
     empty = read(h, collection_filter=filt, layers='')
     assert ids['person'] in {p['id'] for p in empty['people']}
     assert {p['id'] for p in full['people']} == {p['id'] for p in empty['people']}
+
+
+TIMELINE_READS = ('/api/timeline?', '/api/people/{person}/timeline?')
+
+
+@pytest.mark.parametrize('path', TIMELINE_READS)
+def test_timeline_staff_view_covers_every_stored_finding_kind(h, path):
+    from apps.api.services import schedule_view, swaps
+    from tests.test_person_score import COLLEAGUES, named_people
+    me, *colleagues = named_people(h)
+    fixed = {'UNAVAILABLE', 'TIME_OVERLAP', 'LEAD_NOT_QUALIFIED'}
+    useful = schedule_view._STAFF_SAFE_SHIFT_CODES - fixed
+    kinds = sorted({*swaps.AUDIENCE_WORDS, *useful, *fixed, 'BALANCE_PAIR', 'A_KIND_ADDED_LATER'})
+    quoted = f'Raw text about {COLLEAGUES[0]} {colleagues[0]}'
+    named = [{'person_id': pid, 'display_name': name} for pid, name in zip(colleagues, COLLEAGUES)]
+    stored = [{'code': code, 'message': f'Own {code}' if code in useful else quoted, 'severity': 'warning',
+               'person_id': me, 'shift_id': m.uid(), 'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00',
+               'detail': {'skipped_candidates': named, 'partners': named, 'derived_findings': [{'message': quoted}]}}
+              for code in kinds]
+    stored_publication(h, findings=stored)
+    path = path.format(person=me) + f'start=2026-10-01&end=2026-10-10&layers=conflict&person_ids={me}'
+
+    response = h.client('staff').get(path)
+    assert response.status_code == 200, response.text
+    assert not [value for value in (*COLLEAGUES, *colleagues) if value in response.text]
+    [person] = response.json()['people']
+    shown = {row['code']: row for row in person['conflicts']}
+    assert set(shown) == useful | fixed and len(person['conflicts']) == len(shown)
+    assert all(shown[code]['message'] == f'Own {code}' for code in useful)
+    assert all(row['detail'] == {} for row in shown.values())
+    assert next(row for row in response.json()['layers'] if row['kind'] == 'conflict')['count'] == len(shown)
+    for role in ('admin', 'coordinator', 'approver', 'auditor'):
+        assert h.get(role, path)['people'][0]['conflicts'] == stored
+
+
+def test_timeline_staff_view_of_an_issued_check(h):
+    from tests.test_person_score import COLLEAGUES, named_people, publish_named_check
+    me, *colleagues = named_people(h)
+    publish_named_check(h, me, colleagues)
+    for path in TIMELINE_READS:
+        path = path.format(person=me) + 'start=2026-10-04&end=2026-10-11'
+        planned = [row for person in h.get('coordinator', path)['people'] for row in person['conflicts']]
+        assert {'LEAD_TURNS_PREFERENCE', 'BALANCE_PAIR'} <= {row['code'] for row in planned}
+        [person] = h.get('staff', path)['people']
+        assert {row['code'] for row in person['conflicts']} == {'BALANCE_GOAL'}
+        text = str(person['conflicts'])
+        assert not [value for value in (*COLLEAGUES, *colleagues) if value in text]
+
+
+def test_staff_view_follows_every_role_the_reader_holds(h):
+    from tests.test_person_score import COLLEAGUES, named_people, publish_named_check
+    me, *colleagues = named_people(h)
+    publish_named_check(h, me, colleagues)
+    paths = [path.format(person=me) + 'start=2026-10-04&end=2026-10-11' for path in TIMELINE_READS]
+
+    def answers(role):
+        return [h.get(role, f'/api/people/{me}/score')['published'],
+                *([person['conflicts'] for person in h.get(role, path)['people'] if person['id'] == me] for path in paths)]
+    staff, team = answers('staff'), answers('coordinator')
+    assert staff != team and COLLEAGUES[0] in str(team)
+    for role, expected in (('credentialer', staff), ('operator', staff), ('coordinator', team)):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.add(m.RoleBinding(identity_id=h.seed['identities']['staff'], department_id=h.seed['department_id'],
+                                 role=role, starts_on=date(2020, 1, 1)))
+        assert answers('staff') == expected, role
+    assert not [value for value in (*COLLEAGUES, *colleagues) if value in str(staff)]

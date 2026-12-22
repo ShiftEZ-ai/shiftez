@@ -12,7 +12,7 @@ from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from . import catalogue, training
 from .common import expected, local_date_span, scoped
-from .leave_disclosure import staff_overlap_labels
+from .schedule_view import staff_safe_findings
 
 
 def _prepare(db, actor, value):
@@ -76,8 +76,10 @@ def _conflicts(db, actor, value, rotations, source):
         except Problem as exc:
             if exc.code != "ROTATION_LEAVE_NOT_ALLOWED":
                 raise
-    findings = [finding for rotation in rotations
-                for finding in rotation_leave_conflicts(db, actor, rotation=rotation)]
+    # These decide whether the change may be saved and hold only the person's own dates: every reader gets them.
+    leave = [finding for rotation in rotations
+             for finding in rotation_leave_conflicts(db, actor, rotation=rotation)]
+    findings = []
     affected = [*rotations, *([source] if replace else [])]
     start, end = min(r.starts_on for r in affected), max(r.ends_on for r in affected)
     data = _check_data(db, actor, start, end)
@@ -109,11 +111,11 @@ def _conflicts(db, actor, value, rotations, source):
                 and (not finding.get("start") or aware(finding["start"]) < hi and lo < aware(finding["end"]))):
             findings.append(finding)
     if not actor.permits(*s.TEAM_READER_ROLES):
-        findings = staff_overlap_labels(findings)
+        findings = staff_safe_findings(db, actor, findings)
     # Validator findings also carry comparison and leave fields this contract does not expose.
     fields = s.TimelineConflict.model_fields
     return [s.TimelineConflict.model_validate({**{key: val for key, val in finding.items() if key in fields},
-        "detail": finding.get("detail") or {}}).model_dump(mode="json") for finding in findings]
+        "detail": finding.get("detail") or {}}).model_dump(mode="json") for finding in [*leave, *findings]]
 
 
 def _apply(db, actor, value, rotations, source, requires_approval):

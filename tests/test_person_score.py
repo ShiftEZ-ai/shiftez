@@ -207,9 +207,9 @@ def own_answer(h, me, colleagues):
     return response.json()['published']
 
 
-def test_staff_view_of_an_issued_check(h):
+def publish_named_check(h, me, colleagues):
+    """A published rota whose own check has a lead turn and a pairing finding for `me`."""
     from tests.test_manual_supervision_staffing import propose
-    me, *colleagues = named_people(h)
     propose(h, 'fair_share', [{'where': None, 'who': None, 'numbers': {'apply': {'value': None, 'level': 'medium'}},
         'settings': {'balance_goal': {'metric': 'lead_turns', 'period': 'rota', 'aim': 'least_used_lead'}}}])
     h.policy({'kind': 'balance_goal', 'metric': 'pair_exposure', 'aim': 'min_per_pair', 'amount': 5, 'period': 'rota',
@@ -225,6 +225,11 @@ def test_staff_view_of_an_issued_check(h):
         workspace = h.shift(workspace, start, end, people=[
             {'person_id': pid, 'start': start, 'end': end, 'team_lead': pid == me} for pid in (me, *colleagues)])['workspace']
     h.publish(workspace)
+
+
+def test_staff_view_of_an_issued_check(h):
+    me, *colleagues = named_people(h)
+    publish_named_check(h, me, colleagues)
     with transaction(h.app.state.engine) as db:
         stored = db.scalars(select(m.Publication)).one().validation
     named = ('LEAD_TURNS_PREFERENCE', 'BALANCE_PAIR')
@@ -239,7 +244,8 @@ def test_staff_view_of_an_issued_check(h):
     assert [row['message'] for row in planner['findings'] if row['code'] in named] == issued
 
 
-def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypatch):
+@pytest.mark.parametrize('field', ['contributions', 'why'])  # `why`: checks issued before every line was kept
+def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypatch, field):
     from apps.api.services import person_score, schedule_view, swaps
     me, *colleagues = named_people(h)
     workspace = h.shift(h.workspace(), people=[me])['workspace']
@@ -262,7 +268,8 @@ def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypat
 
     def stored(value):
         check = read(value)
-        return {**check, 'findings': rows, 'score': {**check['score'], 'contributions': lines, 'people': {
+        score = {key: value for key, value in check['score'].items() if key != 'contributions'}
+        return {**check, 'findings': rows, 'score': {**score, field: lines, 'people': {
             me: {'score': 50.0, 'issues': [{'points': 1.0, 'text': row['text']} for row in lines[:2]]}}}}
     monkeypatch.setattr(person_score, 'normalized_check', stored)
 
@@ -274,7 +281,7 @@ def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypat
     own_lines = ['Own score line', schedule_view.STAFF_SHARED_LINE, schedule_view.STAFF_SHARED_LINE]
     assert [(row['text'], row['points']) for row in mine['contributions']] == [(text, 1.0) for text in own_lines]
     assert [row['text'] for row in mine['person_score']['issues']] == own_lines[:2]
-    assert mine['contributions_complete'] is True
+    assert mine['contributions_complete'] is (field == 'contributions')
 
     identity(h, 'programme_lead', ['programme_lead'])
     for role in ('admin', 'coordinator', 'approver', 'auditor', 'programme_lead'):
@@ -282,7 +289,7 @@ def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypat
         assert [row['message'] for row in team['findings']] == [
             row['message'] for row in rows if row['person_id'] in (me, None)]
         assert [row['text'] for row in team['contributions']] == [row['text'] for row in lines]
-        assert len(team['person_score']['issues']) == 2 and team['contributions_complete'] is True
+        assert len(team['person_score']['issues']) == 2 and team['contributions_complete'] is (field == 'contributions')
 
 
 def test_staff_view_of_an_open_place_leaves_the_supervision_plan_to_planners(h):

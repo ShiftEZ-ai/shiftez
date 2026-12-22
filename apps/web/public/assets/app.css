@@ -2698,7 +2698,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .inbox-panel .dt-card .note-item:hover{background:none}.inbox-panel .dt-card-props:empty{display:none}
 .inbox-panel .dt-card-group{margin-top:var(--space-3)}
 .dt-card .note-item{padding:0}
-@media(max-width:720px){.note-item{grid-template-columns:minmax(0,1fr) auto auto;gap:var(--space-1-5)}.note-icon{display:none}.note-item>.note-step{grid-column:2}.note-item>:is(.note-ack,.note-read,.note-acknowledge){grid-column:3}.note-item:not(.read)::before{left:calc(-1*var(--space-2))}.note-pop .note-step{display:none}}
+@media(max-width:720px){.note-item{grid-template-columns:minmax(0,1fr) auto auto;gap:var(--space-1-5)}.note-icon{display:none}.note-item>.note-step{grid-column:2}.note-item>:is(.note-ack,.note-read,.note-acknowledge){grid-column:3}.note-item:not(.read)::before{left:calc(-1*var(--space-2))}.note-pop .note-step{display:none}
+  .inbox-panel .dt-card-group{margin-top:0}.inbox-panel .dt-card-group>.dt-group-toggle{flex:0 1 auto}.inbox-panel .dt-card-group>.button{margin-left:auto}}  /* its one action ends the heading's own line */
 .rota-status svg{width:12px;height:12px;margin-left:var(--space-0-5)}
 .panel-title{font-size:var(--text-base);margin:var(--space-0-5) 0 var(--space-2-5)}
 .dt-none .empty-state{padding:var(--space-4-5) var(--space-4);min-height:0}.dt-none .empty-state .empty-icon{display:none}.dt-none .empty-state h2{font-size:var(--text-base);margin:0 0 var(--space-0-5)}.dt-none .empty-state>.button{margin-left:0;max-width:100%}

@@ -359,13 +359,14 @@ def test_opening_a_notification_keeps_it_unread_until_the_server_records_the_rea
 def test_the_inbox_groups_by_the_next_step_and_says_who_what_and_when(browser, live_server, h):
     """A request to decide says who asks for what and which days, and offers Review; an absence offers its cover; what
     only tells comes last. Once decided, the notice says so and offers nothing."""
-    from apps.worker.main import process_one
+    from .outbox_support import process_one_after_undo
     people = h.seed['people']
     asked = h.command('coordinator', 'request.create', {'person_id': people[0], 'start': '2026-10-05T00:00:00+02:00',
         'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Synthetic private reason', 'kind': 'leave'})['record']
     h.command('coordinator', 'availability.record', {'person_id': people[1], 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
         'start': '2026-10-08T00:00:00+02:00', 'end': '2026-10-09T00:00:00+02:00', 'private_reason': 'Synthetic private reason'})
-    process_one(h.app.state.engine)
+    while process_one_after_undo(h.app.state.engine):  # a save's own notice waits for its Undo
+        pass
     names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
     with transaction(h.app.state.engine, write=True) as db:
         for event in db.query(m.Outbox).filter(m.Outbox.kind.in_(('request', 'availability'))):

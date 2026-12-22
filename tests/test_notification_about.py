@@ -4,7 +4,13 @@ import pytest
 
 from apps.api.db import transaction
 from apps.api import models as m
-from apps.worker.main import process_one
+from tests.outbox_support import process_one_after_undo
+
+
+def deliver(h):
+    """Every notice now due, past the few seconds a save's own notice waits for its Undo."""
+    while process_one_after_undo(h.app.state.engine):
+        pass
 
 
 def notes(h, role, kind):
@@ -19,7 +25,7 @@ def leave(h, person=0):
 
 def test_a_request_notice_says_who_what_and_when_and_where_it_stands_now(h):
     request = leave(h)
-    process_one(h.app.state.engine)
+    deliver(h)
     note, = notes(h, 'approver', 'request')
     with transaction(h.app.state.engine) as db:
         name = db.get(m.Person, h.seed['people'][0]).display_name
@@ -29,7 +35,7 @@ def test_a_request_notice_says_who_what_and_when_and_where_it_stands_now(h):
     assert 'Synthetic private reason' not in str(note)
     # Decided since: the same notice now says so, so nobody opens it to find it done.
     h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Cover arranged'}, request['id'], request['revision'])
-    process_one(h.app.state.engine)
+    deliver(h)
     asked = next(n for n in notes(h, 'approver', 'request') if n['id'] == note['id'])
     assert asked['about']['stage'] == 'approved' and asked['about']['asked'] is True
     # Its requester's own decision notice is not one that asks for anything.
@@ -39,7 +45,7 @@ def test_a_request_notice_says_who_what_and_when_and_where_it_stands_now(h):
 
 def test_a_reader_who_can_no_longer_open_the_record_keeps_only_the_stored_words(h):
     leave(h)
-    process_one(h.app.state.engine)
+    deliver(h)
     note, = notes(h, 'approver', 'request')
     with transaction(h.app.state.engine, write=True) as db:
         # The same stored notice held by a colleague who may not read this person's requests.
@@ -54,7 +60,7 @@ def test_an_absence_notice_names_the_person_only_to_those_who_see_the_leave_list
     saved = h.command('coordinator', 'availability.record', {
         'person_id': h.seed['people'][1], 'kind': 'recorded_leave', 'leave_type': 'Annual leave', 'start': '2026-10-05T00:00:00+02:00',
         'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Synthetic private reason'})
-    process_one(h.app.state.engine)
+    deliver(h)
     with transaction(h.app.state.engine, write=True) as db:
         event = db.query(m.Outbox).filter_by(kind='availability').one()
         if not db.query(m.Notification).filter_by(outbox_id=event.id, identity_id=h.seed['identities'][role]).count():

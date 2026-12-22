@@ -435,7 +435,7 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
         group_version_id=group_version_id, validation=validation)
     # Beside the check, never a finding: what a rota may be submitted with, its score and its fingerprint stay as they were.
     from .duty_relative import rota_notices
-    summary["fix_list"]["rule_notices"] = rota_notices(db, workspace, validation)
+    summary["fix_list"]["rule_notices"] = rota_notices(db, workspace.department_id, [workspace])[workspace.id]
     liveness = worker_state(db, m.now())
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
             'as_of': m.now().isoformat(), 'checked_at': checked_at,

@@ -345,7 +345,7 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
     assert step["env"]["CI_ORG_CONCURRENCY"] == "${{ vars.CI_ORG_CONCURRENCY }}"
     assert step["env"]["CI_PR_BUFFER"] == "${{ vars.CI_PR_BUFFER }}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
-        "ci.yml", "dependency-review.yml", "release.yml"]
+        "ci.yml", "dependency-review.yml", "release.yml", "scheduled-quality.yml"]
 
 
 @pytest.mark.parametrize("cached,installs,expected", [

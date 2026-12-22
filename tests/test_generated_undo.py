@@ -48,10 +48,12 @@ def apply(h, workspace, rows, edit):
     if not rows:
         return workspace
     row = sorted(rows, key=lambda row: (row['start'], row['id']))[values[0] % len(rows)]
+    if row['locked']:
+        return workspace  # The server refuses every change to a locked duty until somebody unlocks it.
     if action in {'cancel', 'lock', 'remove'}:
         return command(h, workspace, 'shift.action', {'workspace_id': workspace['id'], 'shift_ids': [row['id']],
                                                       'action': action, 'reason': 'Synthetic generated edit'})
-    if row['locked'] or row['cancelled']:
+    if row['cancelled']:
         return workspace
     payload = {**{key: row[key] for key in SESSION}, 'workspace_id': workspace['id'], 'shift_id': row['id'],
                'participants': [{key: p[key] for key in ParticipantInput.model_fields if key in p} for p in row['participants']],

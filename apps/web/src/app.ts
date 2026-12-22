@@ -142,7 +142,7 @@ import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
-import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
+import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
@@ -9116,7 +9116,8 @@ function draftHealth(policy:Row):HTMLElement{
 }
 function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),review?:()=>unknown,position?:PanelPosition){
   const definition=policy.definition,rule=definition.rule,scope=definition.scope||{};
-  const canEdit=policy.status!=='retired'&&may('rule.propose');
+  const catalogueEntry=rule.kind==='catalogue'?catalogueEntryOf(rule):undefined;
+  const canEdit=policy.status!=='retired'&&may('rule.propose')&&!catalogueEntry;
   rulePanel([policy],title,labelOf(policy),position,({body,close})=>{
     const change=()=>ruleChangeForm(ctx(),policy);
     const edit=()=>canEdit?compact(button('Edit',change,'ghost small'),'edit'):'';
@@ -9152,15 +9153,30 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     const replacedBy=rows('policies').filter(p=>p.status!=='retired'&&(p.definition?.overrides||[]).includes(policy.id));
     if(replacedBy.length)notes.push(note(`For some people this rule is replaced by ${replacedBy.map(p=>labelOf(p)+(p.status==='active'?'':' (waiting for approval)')).join(', ')}.${canLookupRules()?' Use “Which rule applies?” to see who.':''}`));
     const details=ruleDetails(rule,zone());
-    panel.append(sheetSection('Who & when',edit(),whoWhen(scope,rule,name,!!definition.listed_only),...(details.length?[el('p',{class:'hint rl-details'},details.join(' '))]:[]),...notes));
-    const limits=allLimits(definition);
-    if(limits.length)panel.append(sheetSection('Numbers',edit(),numbersBlock(limits,perWords(rule))));
-    const lines:Row[]=definition.per_person||[];
-    if(LINE_KINDS.includes(rule.kind)&&(lines.length||canEdit)){
-      if(plainLines(definition))panel.append(sheetSection('Lines for specific people or programmes',canEdit?compact(button('New line',()=>ruleChangeForm(ctx(),policy,-1),'ghost small'),'plus'):'',
-        ...(lines.length?[exceptionList(rule,lines,name,zone(),canEdit?i=>ruleChangeForm(ctx(),policy,i):undefined)]:[]),
-        el('p',{class:'hint'},!lines.length?'None: everyone uses the numbers above.':definition.listed_only?'The rule applies only to these.':'Everyone else uses the numbers above.')));
-      else panel.append(linesSection(policy));
+    if(catalogueEntry){
+      const names=namer(ctx()),catLines=(rule.lines||[]) as Parameters<typeof changeList>[2],settings=ruleSettingsOf(catalogueEntry,policy);
+      const prior=definition.replaces_id?find('policies',definition.replaces_id)
+        :rows('policies').find(p=>p.status==='active'&&p.id!==policy.id&&p.definition?.rule?.kind==='catalogue'&&p.definition.rule.id===rule.id);
+      if(policy.status==='proposed'&&prior?.definition?.rule){
+        panel.append(sheetSection('Proposed changes','', ...catalogueDiffNodes(ctx(),catalogueEntry,prior,policy,names)));
+      }
+      if(policy.status==='proposed'&&policy.created_by===me?.identity_id&&!mayDecide(me!,'rule.activate',true)){
+        notes.push(note('You proposed this change; another approver decides.'));
+      }
+      panel.append(sheetSection('Lines','',catLines.length
+        ?el('ul',{class:'rc-diff'},...catLines.map(l=>el('li',{},lineWords(catalogueEntry,l,names,Infinity,settings))))
+        :el('p',{class:'hint'},'No lines.'),...notes));
+    }else{
+      panel.append(sheetSection('Who & when',edit(),whoWhen(scope,rule,name,!!definition.listed_only),...(details.length?[el('p',{class:'hint rl-details'},details.join(' '))]:[]),...notes));
+      const limits=allLimits(definition);
+      if(limits.length)panel.append(sheetSection('Numbers',edit(),numbersBlock(limits,perWords(rule))));
+      const lines:Row[]=definition.per_person||[];
+      if(LINE_KINDS.includes(rule.kind)&&(lines.length||canEdit)){
+        if(plainLines(definition))panel.append(sheetSection('Lines for specific people or programmes',canEdit?compact(button('New line',()=>ruleChangeForm(ctx(),policy,-1),'ghost small'),'plus'):'',
+          ...(lines.length?[exceptionList(rule,lines,name,zone(),canEdit?i=>ruleChangeForm(ctx(),policy,i):undefined)]:[]),
+          el('p',{class:'hint'},!lines.length?'None: everyone uses the numbers above.':definition.listed_only?'The rule applies only to these.':'Everyone else uses the numbers above.')));
+        else panel.append(linesSection(policy));
+      }
     }
     panel.append(draftHealth(policy));
     panel.append(ruleFacts([['Effective',ruleDatesNode(policy)],['Exception requests',allowsException(policy)?'Allowed with approval':'Not allowed'],

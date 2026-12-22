@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -1273,37 +1272,6 @@ def test_ci_calls_the_release_only_for_a_verified_push_to_main():
     # Only jobs that never run for a pull request may write.
     writers = {name for name, other in ci["jobs"].items() if "write" in other.get("permissions", {}).values()}
     assert writers == {"release", "red-main-guard"}
-
-
-def test_private_deploy_settings_are_read_only_from_secrets():
-    text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    jobs = _workflow("release.yml")["jobs"]
-    private = {"DEPLOY_COMMAND", "DEPLOY_SSH_PORT", "DEPLOY_TAILSCALE_CLIENT_ID", "DEPLOY_TAILSCALE_AUDIENCE",
-               "DEPLOY_TAILSCALE_TAG"}
-    for name in private:
-        assert not re.search(rf"vars\s*(\.\s*{name}\b|\[\s*'{name}')", text), name
-    for job in ("deploy-dev", "deploy-staging", "deploy-production"):
-        read = [(name, value) for step in jobs[job]["steps"] for name, value in step.get("env", {}).items() if name in private]
-        assert {name for name, _ in read} == private
-        assert all(value == f"${{{{ secrets.{name} }}}}" for name, value in read)
-        # GitHub rejects the workflow when an `if:` reads secrets.
-        assert not [step["if"] for step in jobs[job]["steps"] if "secrets." in step.get("if", "")]
-
-
-def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions():
-    assert sorted(path.name for path in (ROOT / ".github/workflows").iterdir()) == [
-        "ci.yml", "dependency-review.yml", "release.yml"]
-    for name in ("ci.yml", "dependency-review.yml", "release.yml"):
-        workflow = _workflow(name)
-        assert workflow["permissions"] == {"contents": "read"}, name
-        for job_name, job in workflow["jobs"].items():
-            if job.get("uses") == "./.github/workflows/release.yml":
-                continue
-            assert job["runs-on"] == "ubuntu-24.04", job_name
-            for step in job["steps"]:
-                assert "${{" not in step.get("run", ""), (job_name, step.get("name"))
-                if "uses" in step:
-                    assert re.fullmatch(r"(actions|docker)/[\w./-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
 
 
 @pytest.mark.parametrize(

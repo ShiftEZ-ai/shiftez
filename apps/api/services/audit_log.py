@@ -1,9 +1,13 @@
 """Bounded audit runs; raw history and export retain every immutable event."""
 import base64
+import binascii
+from dataclasses import dataclass
+import hmac
 import re
 from copy import deepcopy
 import json
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true, tuple_
@@ -12,11 +16,177 @@ from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_person
+from apps.api.data_crypto import data_key_from_secret
 from apps.api.errors import require
 from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record
 from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, SYSTEM_ROLE_GRANT_LABELS, audit_summary
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+
+AUDIT_CURSOR_OVERLAP_SECONDS = 60
+_AUDIT_EXPORT_CURSOR_VERSION = "v1"
+_AUDIT_EXPORT_CURSOR_PURPOSE = b"audit-export-cursor:v1"
+FORMER_STAFF_MEMBER = "Former staff member"
+_PERSON_ID_DETAIL_KEYS = (
+    'person_id', 'previous_person_id', 'recipient_person_id', 'proposer_person_id', 'invitee_person_id',
+)
+_IDENTITY_OR_PERSON_ID_DETAIL_KEYS = (
+    'identity_id', 'recipient_identity_id', 'invitee_id', 'recipient_id',
+    'delegator_id', 'delegate_id', 'target_id',
+)
+_PERSON_NAME_DETAIL_KEYS = (
+    'person_name', 'display_name', 'invitee_name', 'recipient_name',
+    'proposer_name', 'actor_display_name', 'recipient_display_name', 'identity_display_name',
+)
+
+
+@dataclass(frozen=True)
+class AuditExportCursor:
+    """Decoded state of an opaque audit export cursor."""
+    mode: Literal["tail", "drain"]
+    since_ts: datetime | None = None
+    after_ts: datetime | None = None
+    after_id: str | None = None
+    high_water: datetime | None = None
+    rescan_from: datetime | None = None
+
+
+def _export_cursor_key(settings) -> bytes:
+    key = data_key_from_secret(settings.fmuc_data_key)
+    if key is None:
+        require(settings.environment in {"development", "test"}, "AUDIT_CURSOR_UNCONFIGURED",
+                "Audit export cursor signing is unavailable; contact the administrator", 503)
+        key = b"audit-export-cursor:development:v1"
+    return hmac.digest(key, _AUDIT_EXPORT_CURSOR_PURPOSE, "sha256")
+
+
+def _export_cursor_mac(key: bytes, organisation_id: str, department_id: str, payload_bytes: bytes) -> bytes:
+    context = (_AUDIT_EXPORT_CURSOR_PURPOSE + b"\x00" + organisation_id.encode("utf-8")
+               + b"\x00" + department_id.encode("utf-8") + b"\x00" + payload_bytes)
+    return hmac.digest(key, context, "sha256")
+
+
+def _b64u_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def _b64u_decode(text: str) -> bytes:
+    if not text or "=" in text:
+        raise ValueError("Invalid base64url segment")
+    raw = base64.b64decode(text + "=" * (-len(text) % 4), altchars=b"-_", validate=True)
+    if _b64u_encode(raw) != text:
+        raise ValueError("Non-canonical base64url segment")
+    return raw
+
+
+def encode_export_cursor(state: AuditExportCursor, organisation_id: str, department_id: str, settings) -> str:
+    """Seal an audit export cursor bound to one organisation and department."""
+    if state.mode == "tail":
+        payload = {"m": "tail", "s": aware(state.since_ts).astimezone(timezone.utc).isoformat()}
+    else:
+        payload = {
+            "m": "drain",
+            "t": aware(state.after_ts).astimezone(timezone.utc).isoformat(),
+            "i": state.after_id,
+            "h": aware(state.high_water).astimezone(timezone.utc).isoformat(),
+            "r": aware(state.rescan_from).astimezone(timezone.utc).isoformat(),
+        }
+    payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    sig = _export_cursor_mac(_export_cursor_key(settings), organisation_id, department_id, payload_bytes)
+    return f"{_AUDIT_EXPORT_CURSOR_VERSION}.{_b64u_encode(payload_bytes)}.{_b64u_encode(sig)}"
+
+
+def decode_export_cursor(token: str, organisation_id: str, department_id: str, settings) -> AuditExportCursor:
+    """Verify and decode an opaque audit export cursor for the caller's department."""
+    try:
+        if not isinstance(token, str) or not token:
+            raise ValueError
+        parts = token.split(".")
+        if len(parts) != 3 or parts[0] != _AUDIT_EXPORT_CURSOR_VERSION:
+            raise ValueError
+        payload_bytes = _b64u_decode(parts[1])
+        sig = _b64u_decode(parts[2])
+        expected = _export_cursor_mac(_export_cursor_key(settings), organisation_id, department_id, payload_bytes)
+        if not hmac.compare_digest(sig, expected):
+            raise ValueError
+        payload = json.loads(payload_bytes.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError
+        mode = payload.get("m")
+        if mode == "tail":
+            if set(payload.keys()) != {"m", "s"} or not isinstance(payload["s"], str):
+                raise ValueError
+            return AuditExportCursor(mode="tail", since_ts=aware(datetime.fromisoformat(payload["s"])).astimezone(timezone.utc))
+        if mode == "drain":
+            if set(payload.keys()) != {"m", "t", "i", "h", "r"}:
+                raise ValueError
+            if not all(isinstance(payload[k], str) for k in ("t", "i", "h", "r")):
+                raise ValueError
+            after_ts = aware(datetime.fromisoformat(payload["t"])).astimezone(timezone.utc)
+            high_water = aware(datetime.fromisoformat(payload["h"])).astimezone(timezone.utc)
+            rescan_from = aware(datetime.fromisoformat(payload["r"])).astimezone(timezone.utc)
+            after_id = payload["i"]
+            if not 1 <= len(after_id) <= 36 or after_ts > high_water or rescan_from > high_water:
+                raise ValueError
+            return AuditExportCursor(mode="drain", after_ts=after_ts, after_id=after_id,
+                                     high_water=high_water, rescan_from=rescan_from)
+        raise ValueError
+    except (TypeError, ValueError, UnicodeError, binascii.Error):
+        require(False, "INVALID_CURSOR", "Invalid or expired audit export cursor")
+
+
+def apply_export_cursor(query, state: AuditExportCursor | None):
+    """Apply chronological ordering and cursor bounds to an audit export query."""
+    e = m.AuditEvent
+    ordered = query.order_by(None).order_by(e.created_at.asc(), e.id.asc())
+    if state is None:
+        return ordered
+    if state.mode == "tail":
+        return ordered.where(e.created_at >= state.since_ts)
+    return ordered.where(
+        or_(e.created_at > state.after_ts, and_(e.created_at == state.after_ts, e.id > state.after_id)),
+        e.created_at <= state.high_water,
+    )
+
+
+def next_export_cursor(state: AuditExportCursor | None, page_rows, peek_ts, poll_now: datetime, *, truncated: bool) -> AuditExportCursor:
+    """Compute the next export cursor preserving bounded tail overlap and deterministic burst draining."""
+    overlap = timedelta(seconds=AUDIT_CURSOR_OVERLAP_SECONDS)
+    now_utc = aware(poll_now).astimezone(timezone.utc)
+    tail_floor = now_utc - overlap
+
+    if state is not None and state.mode == "drain":
+        if truncated and page_rows:
+            last_id, last_raw_ts = page_rows[-1]
+            return AuditExportCursor(
+                mode="drain",
+                after_ts=aware(last_raw_ts).astimezone(timezone.utc),
+                after_id=last_id,
+                high_water=state.high_water,
+                rescan_from=state.rescan_from,
+            )
+        return AuditExportCursor(mode="tail", since_ts=state.rescan_from)
+
+    prev_since = state.since_ts if state is not None else None
+    next_since = max(prev_since, tail_floor) if prev_since is not None else tail_floor
+
+    if truncated and page_rows:
+        last_id, last_raw_ts = page_rows[-1]
+        last_ts = aware(last_raw_ts).astimezone(timezone.utc)
+        peek_utc = aware(peek_ts).astimezone(timezone.utc) if peek_ts is not None else last_ts
+        high_water = max(now_utc, last_ts, peek_utc, next_since)
+        return AuditExportCursor(
+            mode="drain",
+            after_ts=last_ts,
+            after_id=last_id,
+            high_water=high_water,
+            rescan_from=next_since,
+        )
+    return AuditExportCursor(mode="tail", since_ts=next_since)
+
+
+def former_staff_label(person_id: str | None = None) -> str:
+    return f"{FORMER_STAFF_MEMBER} {person_id[:8]}" if person_id else FORMER_STAFF_MEMBER
 
 
 def validate_dates(start: date | None, end: date | None):
@@ -694,7 +864,12 @@ def _subject(kind, value, names):
         return f"{name(value.get('delegator_id'))} to {name(value.get('delegate_id'))}" + span('starts_at', 'expires_at')
     if kind in RELATIONSHIP_ITEMS:
         item = value.get(RELATIONSHIP_ITEMS[kind])
-        return f"{names.get(value.get('person_id'), 'Former staff member')}: {names.get(item, 'removed item')}" + span()
+        return f"{names.get(value.get('person_id'), FORMER_STAFF_MEMBER)}: {names.get(item, 'removed item')}" + span()
+    ident = value.get('identity_id') or value.get('id')
+    if ident and ident in names:
+        return names[ident]
+    if value.get('person_id') and value['person_id'] in names:
+        return names[value['person_id']]
     return value.get('display_name') or names.get(value.get('identity_id'))
 
 
@@ -809,12 +984,234 @@ def _historical_rule_labels(db, department_id, events):
     return {**_rule_history_labels(db, department_id, unresolved), **labels}
 
 
+def _erased_person_for_id(ident, erased_ids, erased_identity_person):
+    if not isinstance(ident, str) or not ident:
+        return None
+    if ident in erased_ids:
+        return ident
+    return erased_identity_person.get(ident)
+
+
+def _erased_person_in_mapping(mapping, erased_ids, erased_identity_person, *, check_id=False):
+    if not isinstance(mapping, dict):
+        return None
+    for key in _PERSON_ID_DETAIL_KEYS:
+        val = mapping.get(key)
+        if isinstance(val, str) and val in erased_ids:
+            return val
+    for key in _IDENTITY_OR_PERSON_ID_DETAIL_KEYS:
+        pid = _erased_person_for_id(mapping.get(key), erased_ids, erased_identity_person)
+        if pid is not None:
+            return pid
+    if check_id:
+        pid = _erased_person_for_id(mapping.get('id'), erased_ids, erased_identity_person)
+        if pid is not None:
+            return pid
+    subject = mapping.get('subject')
+    if isinstance(subject, dict):
+        return _erased_person_in_mapping(subject, erased_ids, erased_identity_person, check_id=False)
+    return None
+
+
+def _mask_erased_detail(value, erased_ids, erased_identity_person, default_pid=None):
+    """Copy-on-write masking of name fields inside detail payloads for removed people."""
+    if isinstance(value, dict):
+        local_pid = _erased_person_in_mapping(value, erased_ids, erased_identity_person, check_id=False) or default_pid
+        replacement = former_staff_label(local_pid) if local_pid is not None else None
+        copied = None
+        for key, item in value.items():
+            if replacement is not None and key in _PERSON_NAME_DETAIL_KEYS and isinstance(item, str) and item:
+                if copied is None:
+                    copied = dict(value)
+                copied[key] = replacement
+            elif isinstance(item, (dict, list)):
+                nested = _mask_erased_detail(item, erased_ids, erased_identity_person,
+                                             default_pid=local_pid if isinstance(item, dict) else None)
+                if nested is not item:
+                    if copied is None:
+                        copied = dict(value)
+                    copied[key] = nested
+        return copied if copied is not None else value
+    if isinstance(value, list):
+        copied = None
+        for idx, item in enumerate(value):
+            if isinstance(item, (dict, list)):
+                nested = _mask_erased_detail(item, erased_ids, erased_identity_person, default_pid=None)
+                if nested is not item:
+                    if copied is None:
+                        copied = list(value)
+                    copied[idx] = nested
+        return copied if copied is not None else value
+    return value
+
+
+def _erased_event_context(db, department_id, events, receipts, erased_ids):
+    """Batch-resolve removed people and any target records in this page referencing them."""
+    if not events or not erased_ids:
+        return {}, {}, {}
+    erased_identity_person = dict(db.execute(
+        select(m.Identity.id, m.Identity.person_id).where(m.Identity.person_id.in_(erased_ids))
+    ).all())
+
+    role_ids, self_approval_ids, delegation_ids = set(), set(), set()
+    notification_ids, outbox_ids, agent_grant_ids = set(), set(), set()
+    for event in events:
+        target = event.get('target_id')
+        if not target:
+            continue
+        kind = event.get('kind')
+        detail = event.get('detail') or {}
+        target_kind = detail.get('target_kind') if event.get('action') == 'command.refused' else kind
+        if target_kind == 'role':
+            role_ids.add(target)
+        elif target_kind == 'self_approval':
+            self_approval_ids.add(target)
+        elif target_kind == 'review_delegation':
+            delegation_ids.add(target)
+        elif target_kind == 'notification':
+            notification_ids.add(target)
+        elif target_kind == 'outbox':
+            outbox_ids.add(target)
+        elif target_kind == 'agent_grant':
+            agent_grant_ids.add(target)
+
+    target_records = {}
+    target_erased_pid = {}
+    if role_ids:
+        for row_id, identity_id, role, starts_on, ends_on in db.execute(
+            select(m.RoleBinding.id, m.RoleBinding.identity_id, m.RoleBinding.role,
+                   m.RoleBinding.starts_on, m.RoleBinding.ends_on)
+            .where(m.RoleBinding.department_id == department_id, m.RoleBinding.id.in_(role_ids))
+        ):
+            target_records[('role', row_id)] = {
+                'id': row_id, 'identity_id': identity_id, 'role': role,
+                'starts_on': json_value(starts_on), 'ends_on': json_value(ends_on),
+            }
+            if identity_id in erased_identity_person:
+                target_erased_pid[('role', row_id)] = erased_identity_person[identity_id]
+    if self_approval_ids:
+        for row_id, identity_id, role, actions, starts_on, ends_on in db.execute(
+            select(m.SelfApprovalPermission.id, m.SelfApprovalPermission.identity_id,
+                   m.SelfApprovalPermission.role, m.SelfApprovalPermission.actions,
+                   m.SelfApprovalPermission.starts_on, m.SelfApprovalPermission.ends_on)
+            .where(m.SelfApprovalPermission.department_id == department_id,
+                   m.SelfApprovalPermission.id.in_(self_approval_ids))
+        ):
+            target_records[('self_approval', row_id)] = {
+                'id': row_id, 'identity_id': identity_id, 'role': role, 'actions': actions,
+                'starts_on': json_value(starts_on), 'ends_on': json_value(ends_on),
+            }
+            if identity_id in erased_identity_person:
+                target_erased_pid[('self_approval', row_id)] = erased_identity_person[identity_id]
+    if delegation_ids:
+        for row_id, delegator_id, delegate_id, starts_at, expires_at in db.execute(
+            select(m.ReviewDelegation.id, m.ReviewDelegation.delegator_id, m.ReviewDelegation.delegate_id,
+                   m.ReviewDelegation.starts_at, m.ReviewDelegation.expires_at)
+            .where(m.ReviewDelegation.department_id == department_id, m.ReviewDelegation.id.in_(delegation_ids))
+        ):
+            target_records[('review_delegation', row_id)] = {
+                'id': row_id, 'delegator_id': delegator_id, 'delegate_id': delegate_id,
+                'starts_at': json_value(starts_at), 'expires_at': json_value(expires_at),
+            }
+            pid = erased_identity_person.get(delegator_id) or erased_identity_person.get(delegate_id)
+            if pid is not None:
+                target_erased_pid[('review_delegation', row_id)] = pid
+    if notification_ids:
+        for row_id, identity_id in db.execute(
+            select(m.Notification.id, m.Notification.identity_id).where(m.Notification.id.in_(notification_ids))
+        ):
+            if identity_id in erased_identity_person:
+                target_erased_pid[('notification', row_id)] = erased_identity_person[identity_id]
+        for source_outbox_id, person_id, identity_id in db.execute(
+            select(m.EmailDelivery.source_outbox_id, m.EmailDelivery.person_id, m.EmailDelivery.identity_id)
+            .where(m.EmailDelivery.department_id == department_id,
+                   m.EmailDelivery.source_outbox_id.in_(notification_ids))
+        ):
+            pid = _erased_person_for_id(person_id, erased_ids, erased_identity_person) \
+                or _erased_person_for_id(identity_id, erased_ids, erased_identity_person)
+            if pid is not None:
+                target_erased_pid[('notification', source_outbox_id)] = pid
+    if outbox_ids:
+        for outbox_id, source_outbox_id, person_id, identity_id in db.execute(
+            select(m.EmailDelivery.outbox_id, m.EmailDelivery.source_outbox_id,
+                   m.EmailDelivery.person_id, m.EmailDelivery.identity_id)
+            .where(m.EmailDelivery.department_id == department_id,
+                   or_(m.EmailDelivery.outbox_id.in_(outbox_ids), m.EmailDelivery.source_outbox_id.in_(outbox_ids)))
+        ):
+            pid = _erased_person_for_id(person_id, erased_ids, erased_identity_person) \
+                or _erased_person_for_id(identity_id, erased_ids, erased_identity_person)
+            if pid is not None:
+                if outbox_id in outbox_ids:
+                    target_erased_pid[('outbox', outbox_id)] = pid
+                if source_outbox_id in outbox_ids:
+                    target_erased_pid[('outbox', source_outbox_id)] = pid
+        for row_id, payload in db.execute(
+            select(m.Outbox.id, m.Outbox.payload)
+            .where(m.Outbox.department_id == department_id, m.Outbox.id.in_(outbox_ids))
+        ):
+            pid = _erased_person_in_mapping(payload, erased_ids, erased_identity_person)
+            if pid is not None:
+                target_erased_pid[('outbox', row_id)] = pid
+    if agent_grant_ids:
+        for row_id, person_id, identity_id in db.execute(
+            select(m.AgentGrant.id, m.AgentGrant.person_id, m.AgentGrant.identity_id)
+            .where(m.AgentGrant.department_id == department_id, m.AgentGrant.id.in_(agent_grant_ids))
+        ):
+            pid = _erased_person_for_id(person_id, erased_ids, erased_identity_person) \
+                or _erased_person_for_id(identity_id, erased_ids, erased_identity_person)
+            if pid is not None:
+                target_erased_pid[('agent_grant', row_id)] = pid
+
+    event_erased_pid = {}
+    for event in events:
+        detail = event.get('detail') or {}
+        target = event.get('target_id')
+        target_kind = detail.get('target_kind') if event.get('action') == 'command.refused' else event.get('kind')
+        pid = (
+            _erased_person_for_id(target, erased_ids, erased_identity_person)
+            or _erased_person_in_mapping(detail, erased_ids, erased_identity_person)
+            or target_erased_pid.get((target_kind, target))
+            or _erased_person_in_mapping(receipts.get(detail.get('receipt_id')), erased_ids, erased_identity_person, check_id=True)
+        )
+        if pid is not None:
+            event_erased_pid[id(event)] = pid
+    return erased_identity_person, target_records, event_erased_pid
+
+
+def _erased_target_label(event, erased_pid, value, names):
+    """Project a consistent removed-person label without reading stored detail.target_label."""
+    detail = event.get('detail') or {}
+    label = former_staff_label(erased_pid)
+    if event['action'] == 'account.invite':
+        roles = [role for role in (detail.get('roles') or []) if isinstance(role, str)]
+        return f"{label} · {', '.join(s.ROLE_LABELS.get(role, role) for role in roles)}" if roles else label
+    if event['kind'] in {'role', 'self_approval', 'review_delegation'} and value:
+        return _subject(event['kind'], value, names) or label
+    if event['kind'] == 'role' and isinstance(detail.get('roles'), list) and detail['roles']:
+        roles = [s.ROLE_LABELS.get(role, role) for role in detail['roles'] if isinstance(role, str)]
+        if roles:
+            return f"{', '.join(roles)} to {label}"
+    if event['kind'] in RELATIONSHIP_ITEMS and value:
+        return _subject(event['kind'], value, names)
+    return label
+
+
 def subjects(db, department_id, events):
     """Resolve historical targets in bounded batches, preferring the event-time snapshot."""
+    if not events:
+        return events
     pending = [event for event in events if not (event.get('detail') or {}).get('target_label') and not _stored(event)]
     rule_labels = _historical_rule_labels(db, department_id, [event for event in pending
         if event['action'] in RULE_SUBJECT_ACTIONS])
     receipt_ids = {(event.get('detail') or {}).get('receipt_id') for event in pending if event['kind'] in SUBJECT_MODELS}
+    # Check for removed people once per batch; when present, also inspect receipts on events carrying stored labels.
+    org_id = db.scalar(select(m.Department.organisation_id).where(m.Department.id == department_id))
+    erased_ids = set(db.scalars(erased_people(org_id))) if org_id is not None else set()
+    if erased_ids:
+        for event in events:
+            detail = event.get('detail') or {}
+            if detail.get('receipt_id') and (detail.get('target_label') or any(k in detail for k in _PERSON_NAME_DETAIL_KEYS)):
+                receipt_ids.add(detail['receipt_id'])
     receipt_ids.discard(None)
     receipts = {ident: _result_value(result) for ident, result in db.execute(
         select(m.CommandReceipt.id, m.CommandReceipt.result).where(m.CommandReceipt.department_id == department_id,
@@ -832,13 +1229,45 @@ def subjects(db, department_id, events):
             query = query.where(model.department_id == department_id)
         for row in db.scalars(query):
             records[kind, row.id] = record(row, exclude=('password_hash',))
-    values = {id(event): _stored(event) or receipts.get((event.get('detail') or {}).get('receipt_id'))
+    erased_identity_person, erased_records, event_erased_pid = (
+        _erased_event_context(db, department_id, events, receipts, erased_ids) if erased_ids else ({}, {}, {})
+    )
+    values = {id(event): _stored(event) or erased_records.get((event['kind'], event.get('target_id')))
+              or receipts.get((event.get('detail') or {}).get('receipt_id'))
               or records.get((event['kind'], event.get('target_id'))) for event in events}
     names = _names(db, department_id, values.values())
+    for pid in erased_ids:
+        names[pid] = former_staff_label(pid)
+    for iid, pid in erased_identity_person.items():
+        names[iid] = former_staff_label(pid)
     for event in events:
+        detail = event.get('detail')
+        actor_erased_pid = erased_identity_person.get(event.get('actor_id'))
+        if actor_erased_pid is not None and 'actor_display_name' in event:
+            event['actor_display_name'] = former_staff_label(actor_erased_pid)
         value = values[id(event)]
-        event['target_label'] = ((event.get('detail') or {}).get('target_label') or rule_labels.get(event.get('id'))
-                                 or (_subject(event['kind'], value, names) if value else None))
+        erased_pid = event_erased_pid.get(id(event))
+        if erased_pid is not None:
+            had_label = isinstance(detail, dict) and 'target_label' in detail
+            projected_label = _erased_target_label(event, erased_pid, value, names) if (
+                had_label or event['kind'] in SUBJECT_MODELS or event['kind'] in RELATIONSHIP_ITEMS
+            ) else None
+            event['target_label'] = projected_label
+            if isinstance(detail, dict):
+                projected_detail = _mask_erased_detail(detail, erased_ids, erased_identity_person, default_pid=erased_pid)
+                if had_label:
+                    if projected_detail is detail:
+                        projected_detail = dict(detail)
+                    projected_detail['target_label'] = projected_label
+                if projected_detail is not detail:
+                    event['detail'] = projected_detail
+        else:
+            if erased_ids and isinstance(detail, dict):
+                projected_detail = _mask_erased_detail(detail, erased_ids, erased_identity_person, default_pid=None)
+                if projected_detail is not detail:
+                    event['detail'] = projected_detail
+            event['target_label'] = ((event.get('detail') or {}).get('target_label') or rule_labels.get(event.get('id'))
+                                     or (_subject(event['kind'], value, names) if value else None))
         event['summary'] = audit_summary(event['action'], event.get('count') or 1, event['target_label'])
     return events
 
@@ -921,41 +1350,60 @@ def summary_match(db, actor, q):
                                        m.Person.display_name.ilike(like, escape=escape))
     items = {key: select(model.id).where(model.department_id == actor.department_id, model.name.ilike(like, escape=escape))
              for key, model in (('category_id', m.Category), ('service_id', m.Service), ('capability_id', m.Capability))}
+    erased = erased_people(actor.organisation_id)
+    erased_identities = select(m.Identity.id).where(m.Identity.person_id.in_(erased))
+    erased_roles = select(m.RoleBinding.id).where(m.RoleBinding.department_id == actor.department_id,
+                                                  m.RoleBinding.identity_id.in_(erased_identities))
+    erased_self_approvals = select(m.SelfApprovalPermission.id).where(
+        m.SelfApprovalPermission.department_id == actor.department_id,
+        m.SelfApprovalPermission.identity_id.in_(erased_identities))
+    erased_delegations = select(m.ReviewDelegation.id).where(
+        m.ReviewDelegation.department_id == actor.department_id,
+        or_(m.ReviewDelegation.delegator_id.in_(erased_identities),
+            m.ReviewDelegation.delegate_id.in_(erased_identities)))
+    erased_target = or_(
+        e.target_id.in_(erased),
+        e.target_id.in_(erased_identities),
+        e.target_id.in_(erased_roles),
+        e.target_id.in_(erased_self_approvals),
+        e.target_id.in_(erased_delegations),
+        e.detail['person_id'].as_string().in_(erased),
+        e.detail['identity_id'].as_string().in_(erased_identities),
+    )
     return [e.action.in_(actions) if actions else false(),
             e.detail[('subject', 'person_id')].as_string().in_(people),
             *(e.detail[('subject', key)].as_string().in_(ids) for key, ids in items.items()),
-            e.detail['target_label'].as_string().ilike(like, escape=escape)]
+            and_(e.detail['target_label'].as_string().ilike(like, escape=escape), ~erased_target)]
 
 
-def siem_lines(db, actor, batch, seq_by_id):
-    """Serialize a scoped batch of audit rows as SIEM NDJSON lines matching /api/audit projections."""
-    from datetime import timezone
+def siem_lines(db, actor, batch):
+    """Serialize a scoped batch of audit rows as NDJSON lines matching /api/audit projections."""
     if not batch:
         return []
     events = [
         {
             'id': e.id,
             'actor_id': e.actor_id,
+            'actor_display_name': name,
             'kind': e.action.split('.', 1)[0],
             'action': e.action,
             'detail': dict(e.detail or {}),
             'target_id': e.target_id,
         }
-        for e, _, _, _ in batch
+        for e, name, _, _ in batch
     ]
     mask_balance_details(db, actor, events)
     subjects(db, actor.department_id, events)
     lines = []
-    for (e, name, _actor_pid, visible_reason), event in zip(batch, events):
+    for (e, _name, _actor_pid, visible_reason), event in zip(batch, events):
         detail = json_value(event['detail'] or {})
         payload = {
             'schema_version': '1',
-            'seq': seq_by_id[e.id],
             'id': e.id,
             'occurred_at': aware(e.created_at).astimezone(timezone.utc).isoformat(),
             'department_id': e.department_id,
             'actor_id': e.actor_id,
-            'actor_display_name': name,
+            'actor_display_name': event['actor_display_name'],
             'action': e.action,
             'kind': event['kind'],
             'target_id': e.target_id,

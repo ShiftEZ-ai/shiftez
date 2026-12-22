@@ -205,8 +205,9 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         private = access_record(db, workspace)["visibility"] == "private"
         first, last, window = _scope(workspace.starts_on, workspace.ends_on, value.range, zone)
         shifts = _draft_shifts(db, workspace, window, selected, include_coverage=include_coverage)
-        if include_coverage:
+        if include_coverage or value.include_findings:
             raw_validation = workspace.validation
+        if include_coverage:
             validation = _current_draft_validation(db, workspace, shifts, raw_validation)
         version = {"revision": source.revision}
     else:
@@ -235,7 +236,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         include_coverage=include_coverage), MAX_ROWS + 1))
     require(len(rows) <= MAX_ROWS, "EXPORT_LIMIT", TOO_LARGE)
     export_findings = None
-    if value.include_findings and value.grouping is not None:
+    if value.include_findings:
         from packages.domain.rota_summary import normalized_check
         check = normalized_check(raw_validation) or {}
         visible_shift_ids = {s["id"] for s in shifts}
@@ -249,7 +250,9 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
                 and (person_id is None or f.get("person_id") == person_id)
             ]
     if value.grouping is None:
-        body, media_type = files.schedule_xlsx(rows), files.XLSX_MEDIA
+        body = (files.schedule_xlsx(rows, findings=export_findings)
+                if export_findings is not None else files.schedule_xlsx(rows))
+        media_type = files.XLSX_MEDIA
     else:
         body = (files.schedule_csv(rows, value.grouping, findings=export_findings)
                 if export_findings is not None else files.schedule_csv(rows, value.grouping))

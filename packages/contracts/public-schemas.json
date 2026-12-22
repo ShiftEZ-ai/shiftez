@@ -4435,6 +4435,15 @@
             "title": "Target Share",
             "type": "number"
           },
+          "share_bound": {
+            "default": "target",
+            "enum": [
+              "target",
+              "maximum"
+            ],
+            "title": "Share Bound",
+            "type": "string"
+          },
           "distribution_period": {
             "default": "week",
             "enum": [
@@ -5037,6 +5046,11 @@
             ],
             "default": null,
             "title": "Proration Bounds"
+          },
+          "exclude_fixed_schedule": {
+            "default": false,
+            "title": "Exclude Fixed Schedule",
+            "type": "boolean"
           }
         },
         "required": [
@@ -19350,6 +19364,15 @@
             "title": "Target Share",
             "type": "number"
           },
+          "share_bound": {
+            "default": "target",
+            "enum": [
+              "target",
+              "maximum"
+            ],
+            "title": "Share Bound",
+            "type": "string"
+          },
           "distribution_period": {
             "default": "week",
             "enum": [
@@ -19952,6 +19975,11 @@
             ],
             "default": null,
             "title": "Proration Bounds"
+          },
+          "exclude_fixed_schedule": {
+            "default": false,
+            "title": "Exclude Fixed Schedule",
+            "type": "boolean"
           }
         },
         "required": [
@@ -83623,6 +83651,15 @@
             "title": "Classification",
             "type": "string"
           },
+          "severity": {
+            "default": "warning",
+            "enum": [
+              "error",
+              "warning"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
           "failure_class": {
             "default": "configuration",
             "enum": [
@@ -83734,6 +83771,42 @@
             ],
             "default": null,
             "title": "Rule Id"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
           }
         },
         "title": "AutoschedulePrecheckReference",
@@ -103669,6 +103742,18 @@
             "title": "Pairing Credit",
             "type": "integer"
           },
+          "session_units": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Units"
+          },
           "staffing": {
             "anyOf": [
               {
@@ -110072,6 +110157,177 @@
       "grants"
     ],
     "title": "AgentGrantList",
+    "type": "object"
+  },
+  "FeatureFlagUpdate": {
+    "additionalProperties": false,
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      },
+      "note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "minLength": 1,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Note"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "FeatureFlagUpdate",
+    "type": "object"
+  },
+  "FeatureFlagEntry": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "flag_key": {
+        "title": "Flag Key",
+        "type": "string"
+      },
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      },
+      "note": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Note"
+      },
+      "updated_by": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Updated By"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "updated_at": {
+        "format": "date-time",
+        "title": "Updated At",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "flag_key",
+      "enabled",
+      "note",
+      "updated_by",
+      "created_at",
+      "updated_at"
+    ],
+    "title": "FeatureFlagEntry",
+    "type": "object"
+  },
+  "FeatureFlagList": {
+    "$defs": {
+      "FeatureFlagEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "flag_key": {
+            "title": "Flag Key",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "updated_by": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated By"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "flag_key",
+          "enabled",
+          "note",
+          "updated_by",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "FeatureFlagEntry",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "flags": {
+        "items": {
+          "$ref": "#/$defs/FeatureFlagEntry"
+        },
+        "title": "Flags",
+        "type": "array"
+      }
+    },
+    "required": [
+      "flags"
+    ],
+    "title": "FeatureFlagList",
     "type": "object"
   },
   "NamedInput": {

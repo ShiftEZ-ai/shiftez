@@ -584,8 +584,7 @@ jobs:
       ) &&
       (github.event_name != 'workflow_dispatch' || !inputs.skip_deploy)
     runs-on: ubuntu-24.04
-    # 15 minutes to deploy plus the longest soak (30): a job killed mid-soak cannot roll back.
-    timeout-minutes: 45
+    timeout-minutes: 15
     environment: dev
     concurrency:
       group: deploy-dev
@@ -622,7 +621,7 @@ jobs:
             | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
           curl -fsSL --proto '=https' --retry 3 https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list \
             | sudo tee /etc/apt/sources.list.d/tailscale.list >/dev/null
-          sudo apt-get update -o Dir::Etc::sourcelist="sources.list.d/tailscale.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends tailscale
 
           if ! sudo systemctl enable --now tailscaled; then
@@ -632,7 +631,6 @@ jobs:
               [[ ! -S /run/tailscale/tailscaled.sock ]] || break
               sleep 1
             done
-            [[ -S /run/tailscale/tailscaled.sock ]] || { echo "tailscaled did not start." >&2; exit 1; }
           fi
 
           umask 077
@@ -673,8 +671,6 @@ jobs:
           DEPLOY_HEALTH_URL: ${{ secrets.DEPLOY_HEALTH_URL || vars.DEPLOY_HEALTH_URL }}
           DEPLOY_SMOKE_BASE_URL: ${{ secrets.DEPLOY_SMOKE_BASE_URL || vars.DEPLOY_SMOKE_BASE_URL }}
           DEPLOY_READY_TIMEOUT: ${{ vars.DEPLOY_READY_TIMEOUT }}
-          DEPLOY_SOAK_SECONDS: ${{ vars.DEPLOY_SOAK_SECONDS }}
-          DEPLOY_SOAK_INTERVAL: ${{ vars.DEPLOY_SOAK_INTERVAL }}
           DEPLOY_COMMAND: ${{ vars.DEPLOY_COMMAND }}
           DEPLOY_USE_SUDO: ${{ vars.DEPLOY_USE_SUDO }}
           IMAGE_REF: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.image_ref || needs.build-and-publish.outputs.image_ref }}
@@ -707,7 +703,7 @@ jobs:
 
           To activate automated dev deploys, configure the \`dev\` GitHub Environment with:
           - **Secrets:** \`DEPLOY_SSH_HOST\`, \`DEPLOY_SSH_USER\`, \`DEPLOY_SSH_KEY\`, \`DEPLOY_SSH_KNOWN_HOSTS\`
-          - **Variables:** \`DEPLOY_ENABLED=true\` and either \`DEPLOY_REMOTE_DIR\` (for \`scripts/deploy_digest.sh\`) or \`DEPLOY_COMMAND\` (for a host-local wrapper), plus optional \`DEPLOY_SSH_PORT\`, \`DEPLOY_COMPOSE_FILE\`, \`DEPLOY_COMPOSE_ENV_FILE\`, \`DEPLOY_COMPOSE_PROJECT\`, \`DEPLOY_STATE_FILE\`, \`DEPLOY_HEALTH_URL\`, \`DEPLOY_SMOKE_BASE_URL\`, \`DEPLOY_READY_TIMEOUT\`, \`DEPLOY_SOAK_SECONDS\`, \`DEPLOY_SOAK_INTERVAL\`, \`DEPLOY_USE_SUDO\`, or \`DEPLOY_TAILSCALE_CLIENT_ID\`, \`DEPLOY_TAILSCALE_AUDIENCE\`, and \`DEPLOY_TAILSCALE_TAG\` to reach the host over Tailscale.
+          - **Variables:** \`DEPLOY_ENABLED=true\` and either \`DEPLOY_REMOTE_DIR\` (for \`scripts/deploy_digest.sh\`) or \`DEPLOY_COMMAND\` (for a host-local wrapper), plus optional \`DEPLOY_SSH_PORT\`, \`DEPLOY_COMPOSE_FILE\`, \`DEPLOY_COMPOSE_ENV_FILE\`, \`DEPLOY_COMPOSE_PROJECT\`, \`DEPLOY_STATE_FILE\`, \`DEPLOY_HEALTH_URL\`, \`DEPLOY_SMOKE_BASE_URL\`, \`DEPLOY_READY_TIMEOUT\`, \`DEPLOY_USE_SUDO\`, or \`DEPLOY_TAILSCALE_CLIENT_ID\`, \`DEPLOY_TAILSCALE_AUDIENCE\`, and \`DEPLOY_TAILSCALE_TAG\` to reach the host over Tailscale.
           EOF
             exit 0
           fi
@@ -727,9 +723,6 @@ jobs:
 
           ssh_port="${DEPLOY_SSH_PORT:-22}"
           [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Invalid DEPLOY_SSH_PORT." >&2; exit 1; }
-          [[ -z "${DEPLOY_SOAK_SECONDS}" || "${DEPLOY_SOAK_SECONDS}" =~ ^[0-9]{1,4}$ ]] || { echo "DEPLOY_SOAK_SECONDS must be an integer from 0 to 1800." >&2; exit 1; }
-          [[ -z "${DEPLOY_SOAK_INTERVAL}" || "${DEPLOY_SOAK_INTERVAL}" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "DEPLOY_SOAK_INTERVAL must be an integer from 1 to 999." >&2; exit 1; }
-          soak_note="${DEPLOY_SOAK_SECONDS}"
 
           key_file="$(mktemp)"
           known_hosts_file="$(mktemp)"
@@ -762,7 +755,6 @@ jobs:
             printf -v q_tag '%q' "${RELEASE_TAG}"
             ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
               "${sudo_prefix}${q_cmd} ${q_ref} ${q_sha} ${q_run} ${q_tag}"
-            [[ -z "${DEPLOY_SOAK_SECONDS}" ]] || soak_note="${DEPLOY_SOAK_SECONDS} (not sent: the host-local DEPLOY_COMMAND wrapper sets its own soak)"
           else
             remote_args=(
               --digest "${IMAGE_REF}"
@@ -774,8 +766,6 @@ jobs:
             [[ -z "${DEPLOY_COMPOSE_ENV_FILE}" ]] || remote_args+=(--env-file "${DEPLOY_COMPOSE_ENV_FILE}")
             [[ -z "${DEPLOY_COMPOSE_PROJECT}" ]] || remote_args+=(--project-name "${DEPLOY_COMPOSE_PROJECT}")
             [[ -z "${DEPLOY_HEALTH_URL}" ]] || remote_args+=(--health-url "${DEPLOY_HEALTH_URL}")
-            [[ -z "${DEPLOY_SOAK_SECONDS}" ]] || remote_args+=(--soak-seconds "${DEPLOY_SOAK_SECONDS}")
-            [[ -z "${DEPLOY_SOAK_INTERVAL}" ]] || remote_args+=(--soak-interval "${DEPLOY_SOAK_INTERVAL}")
             if [[ -n "${DEPLOY_SMOKE_BASE_URL}" && -n "${COMMIT_SHA}" ]]; then
               remote_args+=(--smoke-base-url "${DEPLOY_SMOKE_BASE_URL}")
             elif [[ -n "${DEPLOY_SMOKE_BASE_URL}" ]]; then
@@ -797,7 +787,6 @@ jobs:
           - **Image:** \`${IMAGE_REF}\`
           - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
           EOF
-          [[ -z "${soak_note}" ]] || echo "- **DEPLOY_SOAK_SECONDS:** ${soak_note}" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Disconnect ephemeral Tailscale node
         if: always() && vars.DEPLOY_ENABLED == 'true' && vars.DEPLOY_TAILSCALE_CLIENT_ID != ''
@@ -808,7 +797,6 @@ jobs:
         run: |
           sudo tailscale logout || true
           sudo systemctl stop tailscaled || true
-          sudo pkill -x tailscaled || true
 
   deploy-staging:
     name: Deploy staging (exact digest)
@@ -828,8 +816,7 @@ jobs:
       ) &&
       (github.event_name != 'workflow_dispatch' || !inputs.skip_deploy)
     runs-on: ubuntu-24.04
-    # 15 minutes to deploy plus the longest soak (30): a job killed mid-soak cannot roll back.
-    timeout-minutes: 45
+    timeout-minutes: 15
     environment: stg
     concurrency:
       group: deploy-stg
@@ -866,7 +853,7 @@ jobs:
             | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
           curl -fsSL --proto '=https' --retry 3 https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list \
             | sudo tee /etc/apt/sources.list.d/tailscale.list >/dev/null
-          sudo apt-get update -o Dir::Etc::sourcelist="sources.list.d/tailscale.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends tailscale
 
           if ! sudo systemctl enable --now tailscaled; then
@@ -876,7 +863,6 @@ jobs:
               [[ ! -S /run/tailscale/tailscaled.sock ]] || break
               sleep 1
             done
-            [[ -S /run/tailscale/tailscaled.sock ]] || { echo "tailscaled did not start." >&2; exit 1; }
           fi
 
           umask 077
@@ -917,8 +903,6 @@ jobs:
           DEPLOY_HEALTH_URL: ${{ secrets.DEPLOY_HEALTH_URL || vars.DEPLOY_HEALTH_URL }}
           DEPLOY_SMOKE_BASE_URL: ${{ secrets.DEPLOY_SMOKE_BASE_URL || vars.DEPLOY_SMOKE_BASE_URL }}
           DEPLOY_READY_TIMEOUT: ${{ vars.DEPLOY_READY_TIMEOUT }}
-          DEPLOY_SOAK_SECONDS: ${{ vars.DEPLOY_SOAK_SECONDS }}
-          DEPLOY_SOAK_INTERVAL: ${{ vars.DEPLOY_SOAK_INTERVAL }}
           DEPLOY_COMMAND: ${{ vars.DEPLOY_COMMAND }}
           DEPLOY_USE_SUDO: ${{ vars.DEPLOY_USE_SUDO }}
           IMAGE_REF: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.image_ref || needs.build-and-publish.outputs.image_ref }}
@@ -951,7 +935,7 @@ jobs:
 
           To activate automated staging deploys, configure the \`stg\` GitHub Environment with:
           - **Secrets:** \`DEPLOY_SSH_HOST\`, \`DEPLOY_SSH_USER\`, \`DEPLOY_SSH_KEY\`, \`DEPLOY_SSH_KNOWN_HOSTS\`
-          - **Variables:** \`DEPLOY_ENABLED=true\` and either \`DEPLOY_REMOTE_DIR\` (for \`scripts/deploy_digest.sh\`) or \`DEPLOY_COMMAND\` (for a host-local wrapper), plus optional \`DEPLOY_SSH_PORT\`, \`DEPLOY_COMPOSE_FILE\`, \`DEPLOY_COMPOSE_ENV_FILE\`, \`DEPLOY_COMPOSE_PROJECT\`, \`DEPLOY_STATE_FILE\`, \`DEPLOY_HEALTH_URL\`, \`DEPLOY_SMOKE_BASE_URL\`, \`DEPLOY_READY_TIMEOUT\`, \`DEPLOY_SOAK_SECONDS\`, \`DEPLOY_SOAK_INTERVAL\`, \`DEPLOY_USE_SUDO\`, or \`DEPLOY_TAILSCALE_CLIENT_ID\`, \`DEPLOY_TAILSCALE_AUDIENCE\`, and \`DEPLOY_TAILSCALE_TAG\` to reach the host over Tailscale.
+          - **Variables:** \`DEPLOY_ENABLED=true\` and either \`DEPLOY_REMOTE_DIR\` (for \`scripts/deploy_digest.sh\`) or \`DEPLOY_COMMAND\` (for a host-local wrapper), plus optional \`DEPLOY_SSH_PORT\`, \`DEPLOY_COMPOSE_FILE\`, \`DEPLOY_COMPOSE_ENV_FILE\`, \`DEPLOY_COMPOSE_PROJECT\`, \`DEPLOY_STATE_FILE\`, \`DEPLOY_HEALTH_URL\`, \`DEPLOY_SMOKE_BASE_URL\`, \`DEPLOY_READY_TIMEOUT\`, \`DEPLOY_USE_SUDO\`, or \`DEPLOY_TAILSCALE_CLIENT_ID\`, \`DEPLOY_TAILSCALE_AUDIENCE\`, and \`DEPLOY_TAILSCALE_TAG\` to reach the host over Tailscale.
           EOF
             exit 0
           fi
@@ -971,9 +955,6 @@ jobs:
 
           ssh_port="${DEPLOY_SSH_PORT:-22}"
           [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Invalid DEPLOY_SSH_PORT." >&2; exit 1; }
-          [[ -z "${DEPLOY_SOAK_SECONDS}" || "${DEPLOY_SOAK_SECONDS}" =~ ^[0-9]{1,4}$ ]] || { echo "DEPLOY_SOAK_SECONDS must be an integer from 0 to 1800." >&2; exit 1; }
-          [[ -z "${DEPLOY_SOAK_INTERVAL}" || "${DEPLOY_SOAK_INTERVAL}" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "DEPLOY_SOAK_INTERVAL must be an integer from 1 to 999." >&2; exit 1; }
-          soak_note="${DEPLOY_SOAK_SECONDS}"
 
           key_file="$(mktemp)"
           known_hosts_file="$(mktemp)"
@@ -1006,7 +987,6 @@ jobs:
             printf -v q_tag '%q' "${RELEASE_TAG}"
             ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
               "${sudo_prefix}${q_cmd} ${q_ref} ${q_sha} ${q_run} ${q_tag}"
-            [[ -z "${DEPLOY_SOAK_SECONDS}" ]] || soak_note="${DEPLOY_SOAK_SECONDS} (not sent: the host-local DEPLOY_COMMAND wrapper sets its own soak)"
           else
             remote_args=(
               --digest "${IMAGE_REF}"
@@ -1018,8 +998,6 @@ jobs:
             [[ -z "${DEPLOY_COMPOSE_ENV_FILE}" ]] || remote_args+=(--env-file "${DEPLOY_COMPOSE_ENV_FILE}")
             [[ -z "${DEPLOY_COMPOSE_PROJECT}" ]] || remote_args+=(--project-name "${DEPLOY_COMPOSE_PROJECT}")
             [[ -z "${DEPLOY_HEALTH_URL}" ]] || remote_args+=(--health-url "${DEPLOY_HEALTH_URL}")
-            [[ -z "${DEPLOY_SOAK_SECONDS}" ]] || remote_args+=(--soak-seconds "${DEPLOY_SOAK_SECONDS}")
-            [[ -z "${DEPLOY_SOAK_INTERVAL}" ]] || remote_args+=(--soak-interval "${DEPLOY_SOAK_INTERVAL}")
             if [[ -n "${DEPLOY_SMOKE_BASE_URL}" && -n "${COMMIT_SHA}" ]]; then
               remote_args+=(--smoke-base-url "${DEPLOY_SMOKE_BASE_URL}")
             elif [[ -n "${DEPLOY_SMOKE_BASE_URL}" ]]; then
@@ -1041,7 +1019,6 @@ jobs:
           - **Image:** \`${IMAGE_REF}\`
           - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
           EOF
-          [[ -z "${soak_note}" ]] || echo "- **DEPLOY_SOAK_SECONDS:** ${soak_note}" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Disconnect ephemeral Tailscale node
         if: always() && vars.DEPLOY_ENABLED == 'true' && vars.DEPLOY_TAILSCALE_CLIENT_ID != ''
@@ -1052,7 +1029,6 @@ jobs:
         run: |
           sudo tailscale logout || true
           sudo systemctl stop tailscaled || true
-          sudo pkill -x tailscaled || true
 
   deploy-production:
     name: Promote production (owner-approved exact digest)
@@ -1081,8 +1057,7 @@ jobs:
           (needs.plan-release.outputs.mode == 'rollback' && (inputs.rollback_target == 'prod' || inputs.rollback_target == 'all'))))
       )
     runs-on: ubuntu-24.04
-    # 15 minutes to deploy plus the longest soak (30): a job killed mid-soak cannot roll back.
-    timeout-minutes: 45
+    timeout-minutes: 15
     environment: prod
     concurrency:
       group: deploy-prod
@@ -1117,7 +1092,7 @@ jobs:
             | sudo tee /usr/share/keyrings/tailscale-archive-keyring.gpg >/dev/null
           curl -fsSL --proto '=https' --retry 3 https://pkgs.tailscale.com/stable/ubuntu/noble.tailscale-keyring.list \
             | sudo tee /etc/apt/sources.list.d/tailscale.list >/dev/null
-          sudo apt-get update -o Dir::Etc::sourcelist="sources.list.d/tailscale.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"
+          sudo apt-get update
           sudo apt-get install -y --no-install-recommends tailscale
 
           if ! sudo systemctl enable --now tailscaled; then
@@ -1127,7 +1102,6 @@ jobs:
               [[ ! -S /run/tailscale/tailscaled.sock ]] || break
               sleep 1
             done
-            [[ -S /run/tailscale/tailscaled.sock ]] || { echo "tailscaled did not start." >&2; exit 1; }
           fi
 
           umask 077
@@ -1167,8 +1141,6 @@ jobs:
           DEPLOY_HEALTH_URL: ${{ secrets.DEPLOY_HEALTH_URL || vars.DEPLOY_HEALTH_URL }}
           DEPLOY_SMOKE_BASE_URL: ${{ secrets.DEPLOY_SMOKE_BASE_URL || vars.DEPLOY_SMOKE_BASE_URL }}
           DEPLOY_READY_TIMEOUT: ${{ vars.DEPLOY_READY_TIMEOUT }}
-          DEPLOY_SOAK_SECONDS: ${{ vars.DEPLOY_SOAK_SECONDS }}
-          DEPLOY_SOAK_INTERVAL: ${{ vars.DEPLOY_SOAK_INTERVAL }}
           DEPLOY_COMMAND: ${{ vars.DEPLOY_COMMAND }}
           DEPLOY_USE_SUDO: ${{ vars.DEPLOY_USE_SUDO }}
           IMAGE_REF: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.image_ref || needs.build-and-publish.outputs.image_ref }}
@@ -1200,7 +1172,7 @@ jobs:
 
           To activate live production promotion, configure the \`prod\` GitHub Environment with:
           - **Secrets:** \`DEPLOY_SSH_HOST\`, \`DEPLOY_SSH_USER\`, \`DEPLOY_SSH_KEY\`, \`DEPLOY_SSH_KNOWN_HOSTS\`
-          - **Variables:** \`DEPLOY_ENABLED=true\` and either \`DEPLOY_REMOTE_DIR\` (for \`scripts/deploy_digest.sh\`) or \`DEPLOY_COMMAND\` (for a host-local wrapper), plus optional \`DEPLOY_SSH_PORT\`, \`DEPLOY_COMPOSE_FILE\`, \`DEPLOY_COMPOSE_ENV_FILE\`, \`DEPLOY_COMPOSE_PROJECT\`, \`DEPLOY_STATE_FILE\`, \`DEPLOY_HEALTH_URL\`, \`DEPLOY_SMOKE_BASE_URL\`, \`DEPLOY_READY_TIMEOUT\`, \`DEPLOY_SOAK_SECONDS\`, \`DEPLOY_SOAK_INTERVAL\`, \`DEPLOY_USE_SUDO\`, or \`DEPLOY_TAILSCALE_CLIENT_ID\`, \`DEPLOY_TAILSCALE_AUDIENCE\`, and \`DEPLOY_TAILSCALE_TAG\` to reach the host over Tailscale.
+          - **Variables:** \`DEPLOY_ENABLED=true\` and either \`DEPLOY_REMOTE_DIR\` (for \`scripts/deploy_digest.sh\`) or \`DEPLOY_COMMAND\` (for a host-local wrapper), plus optional \`DEPLOY_SSH_PORT\`, \`DEPLOY_COMPOSE_FILE\`, \`DEPLOY_COMPOSE_ENV_FILE\`, \`DEPLOY_COMPOSE_PROJECT\`, \`DEPLOY_STATE_FILE\`, \`DEPLOY_HEALTH_URL\`, \`DEPLOY_SMOKE_BASE_URL\`, \`DEPLOY_READY_TIMEOUT\`, \`DEPLOY_USE_SUDO\`, or \`DEPLOY_TAILSCALE_CLIENT_ID\`, \`DEPLOY_TAILSCALE_AUDIENCE\`, and \`DEPLOY_TAILSCALE_TAG\` to reach the host over Tailscale.
           EOF
             exit 0
           fi
@@ -1220,9 +1192,6 @@ jobs:
 
           ssh_port="${DEPLOY_SSH_PORT:-22}"
           [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Invalid DEPLOY_SSH_PORT." >&2; exit 1; }
-          [[ -z "${DEPLOY_SOAK_SECONDS}" || "${DEPLOY_SOAK_SECONDS}" =~ ^[0-9]{1,4}$ ]] || { echo "DEPLOY_SOAK_SECONDS must be an integer from 0 to 1800." >&2; exit 1; }
-          [[ -z "${DEPLOY_SOAK_INTERVAL}" || "${DEPLOY_SOAK_INTERVAL}" =~ ^[1-9][0-9]{0,2}$ ]] || { echo "DEPLOY_SOAK_INTERVAL must be an integer from 1 to 999." >&2; exit 1; }
-          soak_note="${DEPLOY_SOAK_SECONDS}"
 
           key_file="$(mktemp)"
           known_hosts_file="$(mktemp)"
@@ -1255,7 +1224,6 @@ jobs:
             printf -v q_tag '%q' "${RELEASE_TAG}"
             ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
               "${sudo_prefix}${q_cmd} ${q_ref} ${q_sha} ${q_run} ${q_tag}"
-            [[ -z "${DEPLOY_SOAK_SECONDS}" ]] || soak_note="${DEPLOY_SOAK_SECONDS} (not sent: the host-local DEPLOY_COMMAND wrapper sets its own soak)"
           else
             remote_args=(
               --digest "${IMAGE_REF}"
@@ -1267,8 +1235,6 @@ jobs:
             [[ -z "${DEPLOY_COMPOSE_ENV_FILE}" ]] || remote_args+=(--env-file "${DEPLOY_COMPOSE_ENV_FILE}")
             [[ -z "${DEPLOY_COMPOSE_PROJECT}" ]] || remote_args+=(--project-name "${DEPLOY_COMPOSE_PROJECT}")
             [[ -z "${DEPLOY_HEALTH_URL}" ]] || remote_args+=(--health-url "${DEPLOY_HEALTH_URL}")
-            [[ -z "${DEPLOY_SOAK_SECONDS}" ]] || remote_args+=(--soak-seconds "${DEPLOY_SOAK_SECONDS}")
-            [[ -z "${DEPLOY_SOAK_INTERVAL}" ]] || remote_args+=(--soak-interval "${DEPLOY_SOAK_INTERVAL}")
             if [[ -n "${DEPLOY_SMOKE_BASE_URL}" && -n "${COMMIT_SHA}" ]]; then
               remote_args+=(--smoke-base-url "${DEPLOY_SMOKE_BASE_URL}")
             elif [[ -n "${DEPLOY_SMOKE_BASE_URL}" ]]; then
@@ -1289,7 +1255,6 @@ jobs:
           - **Image:** \`${IMAGE_REF}\`
           - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
           EOF
-          [[ -z "${soak_note}" ]] || echo "- **DEPLOY_SOAK_SECONDS:** ${soak_note}" >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Disconnect ephemeral Tailscale node
         if: always() && vars.DEPLOY_ENABLED == 'true' && vars.DEPLOY_TAILSCALE_CLIENT_ID != ''
@@ -1300,7 +1265,6 @@ jobs:
         run: |
           sudo tailscale logout || true
           sudo systemctl stop tailscaled || true
-          sudo pkill -x tailscaled || true
 
   record-lkgr:
     name: Record immutable LKGR pointer

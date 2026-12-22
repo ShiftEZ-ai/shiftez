@@ -2683,7 +2683,7 @@ async function drawPage(live=false,readsBefore?:number){
       // The jobs may have been read while this page was still being built (markProposal then saw the previous footer).
       const shownDraft=view==='schedule'&&!schedSubPage()?scheduleCache.drafts.get(workspaceId)||plannerMemo?.window:undefined;if(shownDraft)markProposal(shownDraft);
       if(!changedPage&&main.querySelector('.config-nav'))captureConfigNavScroll(main);
-      const rehover=keepHover();body.inert=false;if(homeNow)patchHome(homeNow,content);else if(view==='inbox'&&!waited)holdPlace(()=>body.replaceChildren(content),main);else body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();}
+      const rehover=keepHover();body.inert=false;if(homeNow)patchHome(homeNow,content);else if(view==='inbox'&&!waited)holdPlace(()=>body.replaceChildren(content),main);else body.replaceChildren(content);if(shown)reveal(content);if(keep){const scroll=plannerScroll(),panelScroll=autoPanelScroll();keepFocus(main,()=>main.replaceChildren(body));scroll();panelScroll();}
       const feedSlot=view==='insights'?content.querySelector('[data-calendar-subscription]'):null;
       if(view==='home'||feedSlot&&me.person_id){
         const visit=calendarVisit();
@@ -7526,6 +7526,15 @@ function legacyScrollTarget(node:HTMLElement,axes:PlannerScrollAxes,relative:boo
     left:target(axes.left,from.left,rtl?-width:0,rtl?0:width)};
 }
 
+/** The Auto-schedule panel's scroll, kept the same way: a redraw (a rota check landing, a live update) builds a new panel,
+ *  which stays where the person was reading while it shows the same rota's setup, or the same rota's run and result. */
+function autoPanelScroll(){
+  const at=()=>document.querySelector<HTMLElement>('#auto-panel:not([hidden]) .auto-body');
+  const shows=(body:HTMLElement|null)=>body&&`${body.closest<HTMLElement>('[data-rota]')?.dataset.rota}|${body.dataset.state}`;
+  const old=at(),shown=shows(old),top=old?.scrollTop||0;
+  return ()=>{const next=at();if(top&&next&&shows(next)===shown)next.scrollTop=top;};
+}
+
 function plannerScroll(){
   const at=()=>[...document.querySelectorAll<HTMLElement>('#main .planner-main,#main .planner-main .wk-scroller')];
   const key=()=>document.querySelector<HTMLElement>('#schedule-view')?.dataset.viewKey,view=key();
@@ -11725,7 +11734,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   let lastAnnounced='';
   const announceRun=(text:string)=>{const next=phoneQuery.matches?text:'';if(next===lastAnnounced)return;lastAnnounced=next;liveAnnouncer.textContent=next;};
   const closeButton=iconButton('Close auto-schedule','close',()=>closePanel?.(),{class:'bare'});
-  const panel=el('div',{class:'automatic-scheduling'},el('div',{class:'auto-head'},el('span',{class:'auto-icon','aria-hidden':'true'},icon('sparkle')),el('div',{},el('h2',{},'Auto-schedule'),sub),el('div',{class:'side-head-actions'},panelResizeButton(),closeButton)),body,foot,liveAnnouncer);
+  const panel=el('div',{class:'automatic-scheduling','data-rota':w.id},el('div',{class:'auto-head'},el('span',{class:'auto-icon','aria-hidden':'true'},icon('sparkle')),el('div',{},el('h2',{},'Auto-schedule'),sub),el('div',{class:'side-head-actions'},panelResizeButton(),closeButton)),body,foot,liveAnnouncer);
   // Early findings change rarely: the same list keeps its node (and what was opened in it) across the run's reads.
   let early={key:'',node:null as HTMLElement|null};
   const earlyIssues=(job:Row)=>{const reported=job.progress?.precheck_issues??job.result?.precheck_issues;
@@ -12201,8 +12210,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
             const btn=button(staleChanges.total>1?`Show all ${staleChanges.total} changes`:'See what changed',()=>openReconciliationPanel({jobId:String(latest.id),section:'changed_facts',source:'input_changes',job:latest,person:id=>name('people',id),session:id=>{const x=data.shifts.find(s=>s.id===id);return x?[dayName(x.start),x.type_snapshot?.name].filter(Boolean).join(' · '):'';}}),'link-button');
             shown.after(el('p',{class:'hint auto-drift-changes'},btn));}}},()=>{});
       // Back to What to fill only when a result you saw current goes out of date here (Undo, an edit); a result
-      // already stale when the panel opens keeps the step you choose.
-      if(stale&&st().fresh===latest.id){st().fresh='';st().step=1;}else if(!stale&&['succeeded','applied'].includes(latest.status))st().fresh=latest.id;
+      // already stale when the panel opens keeps the step you choose. A superseded one has a newer run (Continue just
+      // pressed, its list read before it): the next read shows that run, so the card never goes back to its setup.
+      if(stale&&fits!=='superseded'&&st().fresh===latest.id){st().fresh='';st().step=1;}else if(!stale&&['succeeded','applied'].includes(latest.status))st().fresh=latest.id;
       // What stopped the run (problems it must keep, or settings), each as an issue card: who, which session, what, fixes.
       const current=currentDraft&&latest.status==='succeeded'&&!stale&&!discarded;
       const blocking:Row[]=!current?[]:(result?.issues||[]).length?result.issues:result?.status==='invalid_inputs'?(result.validation?.findings||[]).filter((f:Row)=>f.severity==='error'):[];

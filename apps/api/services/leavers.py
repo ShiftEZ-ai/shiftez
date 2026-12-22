@@ -22,7 +22,8 @@ from apps.api.errors import require
 from apps.api.identity_store import store_for
 from apps.api.serialization import record
 from .accounts import lock_link_account, written
-from .audit_log import (AMBIGUOUS_DECISION_REASON, project_shared_decision, shared_decision_narratives,
+from .audit_log import (AMBIGUOUS_DECISION_REASON, FORMER_STAFF_MEMBER, former_staff_label,
+                        project_shared_decision, shared_decision_narratives,
                         shared_overtime_fact, withdrawal_wording)
 from .access import keep_developer, keep_installation_admin
 from .agent_grants import lock_agent_identity, revoke_grants
@@ -101,7 +102,7 @@ def anonymise(db, actor, command, settings):
     for identity in identities:
         lock_agent_identity(db, identity.id)
     affected = 1
-    name = f"Former staff member {person.id[:8]}"
+    name = former_staff_label(person.id)
     person.display_name, person.tags, person.rota_aliases = name, [], []
     for row in tags.members(db, kind="people", member_id=person.id):
         tags.remove_member(db, actor, row, "Former staff member: details removed")
@@ -219,4 +220,6 @@ def anonymise(db, actor, command, settings):
         for username in usernames:
             written(lambda: users.remove(username))
     bump_inputs(db, actor)
+    from .read_projections import forget_names
+    forget_names(db, actor.organisation_id)
     return {"record": record(person), "scrubbed": scrubbed, "affected_count": affected}

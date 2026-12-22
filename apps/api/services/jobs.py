@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 import secrets
 from packages.contracts import schemas as s
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from uuid import uuid4
@@ -933,6 +933,7 @@ def apply_generation(db, actor, command):
         select(m.Shift).where(m.Shift.workspace_id == workspace.id, m.Shift.id.in_(chunk)))}
     assignments = {row.id: row for chunk in chunks(sorted(removed)) for row in db.scalars(
         select(m.Assignment).where(m.Assignment.id.in_(chunk)))}
+    delete_ids = []
     for removal in removals:
         shift = shifts.get(removal['shift_id'])
         assignment = assignments.get(removal['assignment_id'])
@@ -946,7 +947,13 @@ def apply_generation(db, actor, command):
             assignment.team_lead = True
             assignment.revision += 1
         else:
-            db.delete(assignment)
+            delete_ids.append(assignment.id)
+    if delete_ids:
+        for chunk in chunks(delete_ids):
+            db.execute(delete(m.Assignment).where(m.Assignment.id.in_(chunk))
+                       .execution_options(synchronize_session=False))
+        for aid in delete_ids:
+            db.expunge(assignments[aid])
     db.flush()
     rows = []
     for index, addition in zip(addition_indexes, additions):
@@ -968,10 +975,16 @@ def apply_generation(db, actor, command):
         rows.append({'id': plan['assignment_ids'][index],
                      'shift_id': shift.id, **fields, **assignment_source(actor, 'auto_schedule', job.id)})
     # One reviewed edit per changed session, including additions without a removal.
+    plain_shift_ids = [shift.id for shift in shifts.values() if not shift.series_id]
+    series_shift_ids = [shift.id for shift in shifts.values() if shift.series_id]
+    for chunk in chunks(plain_shift_ids):
+        db.execute(update(m.Shift).where(m.Shift.id.in_(chunk)).values(revision=m.Shift.revision + 1)
+                   .execution_options(synchronize_session=False))
+    for chunk in chunks(series_shift_ids):
+        db.execute(update(m.Shift).where(m.Shift.id.in_(chunk)).values(
+            revision=m.Shift.revision + 1, series_modified=True).execution_options(synchronize_session=False))
     for shift in shifts.values():
-        shift.revision += 1
-        if shift.series_id:
-            shift.series_modified = True
+        db.expire(shift, ('revision', 'series_modified'))
     if rows:
         db.execute(insert(m.Assignment).execution_options(render_nulls=True), rows)
     job.status = 'applied'

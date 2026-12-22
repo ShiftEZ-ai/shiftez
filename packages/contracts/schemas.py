@@ -996,6 +996,10 @@ class PersonFairnessGoal(Schema):
     period: str
     strength: str
     distribution: Literal['people', 'share', 'period_spread', 'pair_limit'] = 'people'
+    share_bound: Literal['target', 'maximum'] = Field(
+        default='target', exclude_if=lambda value: value == 'target')
+    severity: Literal['advisory', 'mandatory'] = Field(
+        default='advisory', exclude_if=lambda value: value == 'advisory')
     distribution_period: Literal['week', 'rota'] = 'week'
     weight: float = 1
     balance_between_people: bool = True

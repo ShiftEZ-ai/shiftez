@@ -786,14 +786,19 @@ def test_stored_precheck_samples_strip_extra_keys_across_all_job_reads(h):
         row.progress = {'stage': 'checking', 'precheck_issues': [legacy_issue]}
         row.result = {'status': 'candidate_feasible', 'precheck_issues': [legacy_issue], 'additions': [], 'removals': []}
         row.result_summary = {'status': 'candidate_feasible', 'precheck_issues': [legacy_issue]}
-    for path in (f'/api/jobs/{created["id"]}', f'/api/jobs/{created["id"]}?full=true',
-                 f'/api/jobs/{created["id"]}/status?events=true'):
+    for path, expect_progress, expect_result in (
+        (f'/api/jobs/{created["id"]}', False, True),
+        (f'/api/jobs/{created["id"]}?full=true', False, True),
+        (f'/api/jobs/{created["id"]}/status?events=true', True, False),
+    ):
         payload = h.get('coordinator', path)
         assert 'PRIVATE_STORED_SAMPLE_MESSAGE' not in str(payload), (path, payload)
         job_data = payload.get('job', payload)
-        if isinstance(job_data.get('progress'), dict) and 'precheck_issues' in job_data['progress']:
+        if expect_progress:
+            assert isinstance(job_data.get('progress'), dict) and 'precheck_issues' in job_data['progress'], (path, payload)
             assert job_data['progress']['precheck_issues'][0]['samples'] == [expected_sample], path
-        if isinstance(job_data.get('result'), dict) and 'precheck_issues' in job_data['result']:
+        if expect_result:
+            assert isinstance(job_data.get('result'), dict) and 'precheck_issues' in job_data['result'], (path, payload)
             assert job_data['result']['precheck_issues'][0]['samples'] == [expected_sample], path
 
 
@@ -853,3 +858,21 @@ def test_mandatory_share_cap_with_strength_off_still_enforced_and_blocks_submiss
     w = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', typ=virtual, people=[p0])['workspace']
     refused = h.lifecycle(w, 'submit', status=422)
     assert refused.get('error', {}).get('code') == 'VALIDATION_FAILED', refused
+
+    # GET /api/people/{id}/fairness must validate share_bound and severity cleanly (no 500) for coordinator on draft
+    # and for staff on a published rota.
+    coord_resp = h.get('coordinator', f'/api/people/{p0}/fairness?workspace_id={w["id"]}')
+    matching = [g for g in coord_resp.get('goals', []) if g.get('policy_id') == proposed['id']]
+    assert len(matching) == 1, coord_resp
+    assert matching[0].get('share_bound') == 'maximum', matching[0]
+    assert matching[0].get('severity') == 'mandatory', matching[0]
+
+    w_pub = h.workspace('Synthetic Strength Off Cap Published')
+    w_pub = h.shift(w_pub, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', typ=virtual, people=[p0])['workspace']
+    w_pub = h.shift(w_pub, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', typ=h.seed['type'], people=[p0])['workspace']
+    h.publish(w_pub)
+    staff_resp = h.get('staff', f'/api/people/{p0}/fairness')
+    staff_matching = [g for g in staff_resp.get('goals', []) if g.get('policy_id') == proposed['id']]
+    assert len(staff_matching) == 1, staff_resp
+    assert staff_matching[0].get('share_bound') == 'maximum', staff_matching[0]
+    assert staff_matching[0].get('severity') == 'mandatory', staff_matching[0]

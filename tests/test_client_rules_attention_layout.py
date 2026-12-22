@@ -141,7 +141,7 @@ def test_needs_attention_table_emits_explicit_aria_roles_and_proposed_table_uses
           const rows = table.querySelectorAll('tr');
           const bodyCells = tbody.querySelectorAll('td');
           const wrappedCells = table.querySelectorAll('.dt-wrap');
-          const issuePills = table.querySelectorAll('.rt-iline .pill-list > .pill-item > .rp');
+          const issuePills = table.querySelectorAll('.rt-iline .rt-iline-say .rs-text');  // each line as its sentence
           return {
             tableRole: table.getAttribute('role'),
             theadRole: thead.getAttribute('role'),
@@ -195,7 +195,7 @@ def test_needs_attention_table_emits_explicit_aria_roles_and_proposed_table_uses
         assert len(state['rowRoles']) >= 3 and set(state['rowRoles']) == {'row'}, state
         assert len(state['cellRoles']) >= 7 and set(state['cellRoles']) == {'cell'}, state
         assert state['wrappedCount'] == 0, state
-        assert state['issuePillCount'] >= 2, state
+        assert state['issuePillCount'] >= 1, state  # one sentence per line
     assert got['propWrapped'] == 0
     assert got['propRpPills'] >= 1 and got['propTagPills'] >= 1
 
@@ -251,9 +251,9 @@ def test_mid_width_needs_attention_layout_rules_prevent_sideways_action_clipping
     ), 'rule link button in Needs attention must wrap instead of widening the column'
     # Issue lines allow minmax(0, 1fr) who/where tracks without forcing min-width: min-content.
     assert re.search(
-        r'\.rt-iline\s*\{[^}]*grid-template-columns\s*:\s*4ch\s+minmax\(0,1fr\)\s+minmax\(0,1fr\)\s+max-content[^}]*min-width\s*:\s*0',
+        r'\.rt-iline\s*\{[^}]*grid-template-columns\s*:\s*4ch\s+minmax\(0,1fr\);[^}]*min-width\s*:\s*0',
         screens,
-    ), '.rt-iline must allow minmax(0, 1fr) who/where tracks and min-width: 0'
+    ), '.rt-iline must let its sentence shrink: minmax(0, 1fr) and min-width: 0'
     assert not re.search(r'\.rt-ilines\s*\{[^}]*min-width\s*:\s*min-content', screens), (
         '.rt-ilines must not force min-width: min-content'
     )

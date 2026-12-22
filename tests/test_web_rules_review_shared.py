@@ -67,12 +67,11 @@ def test_no_button_is_built_disabled_without_its_reason():
 
 
 def test_a_rule_waiting_for_approval_says_why_and_offers_open_it():
-    # A waiting rule explains the disabled Propose action and offers Open it; DEV keeps the new-line control absent.
-    assert '`${e.name} already has a change waiting for approval`' in CATALOGUE
-    assert "button('Open it',()=>decideProposal()" in CATALOGUE
-    assert "const add:HTMLButtonElement|null=editable?button('+ New line'" in CATALOGUE
-    assert ":blocked?disabledWhy(button('+ New line'" not in CATALOGUE
-    # The Rules list: Propose says why; the rule page keeps the DEV omission for "+ New line" while waiting.
+    # A waiting rule's own page shows the change itself, so it offers neither Propose nor a second link to it (issue
+    # 1398), and no new-line control.
+    assert "...(editable?[discardBtn,proposeBtn]:[]),add||'')" in CATALOGUE
+    assert "const add:HTMLButtonElement|null=editable?button('Add a line'" in CATALOGUE
+    # The Rules list, where the change is not on screen, says why and offers Open it.
     assert 'disabledWhy(proposeBtn,n?\'\':TERMS.nothingToPropose)' in TREE
     assert "`${e.name} already has a change waiting for approval`" in TREE and "button('Open it',()=>proposalPanel(" in TREE
 
@@ -112,7 +111,7 @@ def test_the_legend_is_one_line_below_its_view_with_plus_n():
     assert '.view-legend li[hidden]{display:none}' in CSS
     assert '@media print{.view-legend{flex-wrap:wrap}.view-legend li[hidden]{display:flex}' in CSS
     # The Rules list's key sits after the table it explains.
-    assert 'holder.replaceChildren(t.root,body,keyRoot,bar.root);' in TREE
+    assert 'holder.replaceChildren(views,t.root,body,keyRoot,bar.root);' in TREE
 
 
 def test_a_rank_is_never_offered_a_problem_colour_and_its_key_swatch_is_rank_tints():

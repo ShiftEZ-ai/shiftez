@@ -1898,6 +1898,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div:has(>div>[data-table=rule-line-db]>.dt-body>.table-scroll),
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll){display:flex;flex-direction:column;flex:1;min-height:0}
   .page-contained .rt>.dt-toolbar{flex:none}
+  .rt>.dt-toolbar>.dt-tool:is([data-toolbar-slot=group],[data-toolbar-slot=sort]):not(.on) .dt-tool-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   /* Rules restores native coordinates after redraw; browser anchoring must not adjust them again. */
   .page-contained .rt-body>.rt-scroll{min-height:0;max-height:none;overflow-anchor:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
   /* Shrink a long line table around its summary, checks and actions; short lists keep their natural height.
@@ -3507,11 +3508,10 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-rules,.rk-marks{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:calc(var(--radius-md) + var(--radius-2xs) / 2);overflow:hidden;background:var(--surface)}
 .rk-row{border-top:1px solid var(--line-soft)}
 .rk-conflicts{margin-bottom:var(--space-2)}
-.rt-letter{display:inline-block;min-width:1.4em;color:var(--accent-text)}
 .rt-conflict-in{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1-5) var(--space-2);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);min-width:0}
 .rt-conflict-in>:not(.iss-mark,.button){flex:1 1 200px;min-width:0}
 .rt-conflict-in>.button{flex:none}
-@media print{.rt .dt-toolbar,.rt .dt-check,.rt .bulk-check,.rt-toggle,.rt .switch,.rt-ln-open,.rt-add,.rt-conflict .button{display:none!important}}
+@media print{.rs-views,.rs-needs-host,.rt-lhead,.rt .dt-toolbar,.rt .dt-check,.rt .bulk-check,.rt-toggle,.rt .switch,.rt-ln-open,.rt-add,.rt-conflict .button{display:none!important}}
 .rk-row:first-child{border-top:0}
 .rk-row-head{width:100%;display:flex;align-items:flex-start;gap:var(--space-2);padding:calc(var(--space-2) - var(--space-px)) var(--space-2-5);border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .rk-row-head:hover{background:var(--hover)}
@@ -4550,17 +4550,11 @@ b.tl-more{color:var(--accent-text)}
 .dt-card-compact .dt-card-line{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);padding:var(--space-0-5) 0 0 0}
 .rc-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-2)}.rc-crumb h2{margin:0;font-size:calc((var(--text-lg) + var(--text-xl)) / 2);min-width:0;overflow-wrap:anywhere}
 .rc-summary{display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap;margin:0 0 var(--space-3)}
-.rc-facts .rule-facts{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-6);padding-block:0;margin:calc(-1 * var(--space-1)) 0 var(--space-3)}
-.rc-facts .rule-facts>div{display:flex;gap:var(--space-1-5);align-items:baseline}
-.rc-facts .rule-facts dt{margin:0}
 .rc-now{font-size:var(--text-xs);font-weight:600;color:var(--muted)}
 .rc-kept{margin-top:var(--space-4)}
 .rc-kept-list{margin:var(--space-2) 0 0;padding-left:var(--space-4-5);display:grid;gap:var(--space-1)}
 .dt-group td>.link-button,.dt-card-group>.link-button{margin-left:var(--space-3)}
 .rc-add{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-2-5) var(--space-1);font-size:var(--text-sm)}
-.rc-new-line{border:1px dashed var(--line-2);border-radius:var(--r);background:none;color:var(--accent-text);font:inherit;font-weight:600;padding:var(--space-1-5) var(--space-3);cursor:pointer}
-.rc-new-line:hover{background:var(--subtle)}
-.rc-new-line:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .dt-cell-pop{display:grid;gap:var(--space-2);padding:var(--space-3);min-width:260px;max-width:min(560px,calc(100vw - 32px))}
 .dt-cell-pop .actions{justify-content:flex-end}
 .rc-number-edit{display:grid;gap:var(--space-2)}
@@ -4865,8 +4859,6 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rp.except{color:var(--muted);background:var(--sub);border-style:dashed;border-color:var(--control-line)}
 .rt-table{table-layout:auto}
 .rt-table td,.rt-table th{vertical-align:middle}
-.rt-toggle{width:24px;height:24px}  /* WCAG 2.5.8: a 24 px target */
-.rt-toggle .icon{width:14px;height:14px}
 .rt-item.is-off .rt-rule-link{color:var(--muted)}
 .rt-rule-link{font-weight:650;color:var(--ink)}
 .rt-picked{font-size:var(--text-xs);color:var(--accent-text);font-weight:550}
@@ -4880,45 +4872,136 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rt-att{border:0;cursor:pointer;font:inherit;font-size:var(--text-xs)}
 .rt-add{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted)}
 .rt-add:hover{color:var(--accent-text)}
-/* The Rules list: one row per rule (name + one count line), its lines only when it is opened. No table and no
-   columns, so no column can be empty and nothing scrolls sideways at any width (Nothing overflows). */
-.rt-lhead{display:flex;align-items:center;gap:var(--space-2-5);min-height:34px;padding:var(--space-0-5) var(--space-3) var(--space-0-5) var(--space-2);border-bottom:1px solid var(--line);font-size:var(--text-xs);font-weight:600;color:var(--muted)}
-.rt-qhead{display:flex;align-items:center;gap:var(--space-2-5);min-height:30px;padding:var(--space-0-5) var(--space-3) var(--space-0-5) var(--space-2);background:var(--sub);border-bottom:1px solid var(--line)}
-.rt-qhead h3{margin:0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:650;color:var(--ink)}
+/* The Rules page. What needs attention, then each rule as plain sentences: closed, its first ones; open, every line with
+   its tools. Text wraps and nothing scrolls sideways at any width; an exception is indented under the line it changes. */
+.rs-views{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-5);border-bottom:1px solid var(--line);flex:none}
+.rs-view{display:inline-flex;align-items:center;gap:var(--space-1-5);min-height:36px;padding:0;border:0;border-bottom:2px solid transparent;margin-bottom:-1px;background:none;color:var(--muted);font:inherit;font-size:var(--text-sm);font-weight:600;cursor:pointer}
+.rs-view:hover{color:var(--ink)}
+.rs-view[aria-pressed=true]{color:var(--ink);border-bottom-color:var(--accent)}
+.rs-view .icon{width:14px;height:14px}
+.rs-view[data-key="view:Needs attention"] .icon{color:var(--warn)}
+.rs-view-n{font-weight:500;font-variant-numeric:tabular-nums;color:var(--muted)}
+.rs-needs-host{flex:none}
+.rs-needs-host:empty{display:none}
+.rs-needs{border-bottom:1px solid var(--line);padding:var(--space-2) var(--space-4) var(--space-1) var(--space-3)}
+.rs-needs-head{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3);min-height:28px}
+.rs-needs h3{margin:0;font-size:var(--text-sm);font-weight:650}
+.rs-needs-more{display:inline-flex;flex-wrap:wrap;gap:var(--space-1) var(--space-4)}
+.rs-needs ul{list-style:none;margin:0;padding:0}
+.rs-need{display:grid;grid-template-columns:18px minmax(0,1fr) auto;align-items:center;gap:var(--space-2-5);padding:var(--space-2) 0;border-top:1px solid var(--line-soft);font-size:var(--text-sm)}
+.rs-need-mark{display:grid;place-items:center;color:var(--warn)}
+.rs-need[data-glyph=clock] .rs-need-mark{color:var(--info)}
+.rs-need-mark .icon{width:16px;height:16px}
+.rs-need-text{display:grid;gap:var(--space-px);min-width:0;overflow-wrap:anywhere}
+.rs-need-text small{font-size:var(--text-xs)}
+.rt-lhead{display:flex;align-items:center;gap:var(--space-2-5);min-height:34px;padding:var(--space-0-5) var(--space-4) var(--space-0-5) var(--space-2);border-bottom:1px solid var(--line);font-size:var(--text-xs);font-weight:550;color:var(--muted)}
+.rt-toggle-all{font-size:var(--text-xs)}
+.rt-qhead{display:flex;align-items:center;gap:var(--space-2-5);min-height:34px;padding:var(--space-0-5) var(--space-3) var(--space-0-5) var(--space-2);background:var(--sub);border-bottom:1px solid var(--line)}
+.rt-qhead h3{margin:0;font-size:var(--text-sm);font-weight:650;color:var(--ink)}
 .rt-lhead>:first-child,.rt-qhead>:first-child{width:24px;display:inline-flex;align-items:center;justify-content:center}
 .rt-list{list-style:none;margin:0;padding:0}
 .rt-item,.rt-conflict{border-bottom:1px solid var(--line)}
-.rt-conflict{padding:var(--space-1-5) var(--space-3) var(--space-1-5) calc(var(--space-12) + var(--space-0-5))}
+.rt-conflict{padding:var(--space-2) var(--space-4) var(--space-2) calc(var(--space-10) + var(--space-0-5))}
 .rt-q:last-of-type .rt-list>:last-child{border-bottom:0}
-.rt-row{display:grid;grid-template-columns:24px 24px 34px minmax(0,1fr);align-items:center;column-gap:var(--space-2-5);padding:var(--space-1-5) var(--space-3) var(--space-1-5) var(--space-2)}
+.rt-toggle{grid-column:2;justify-self:start;min-height:24px;margin-top:var(--space-1);font-size:var(--text-sm)}
+.rt-row{display:grid;grid-template-columns:24px minmax(0,1fr);align-items:start;column-gap:var(--space-2-5);padding:var(--space-2-5) var(--space-4) var(--space-3) var(--space-2)}
 .rt-row>.dt-check-hit{justify-self:center}
-.rt-main{min-width:0;display:grid;gap:var(--space-px)}
-.rt-title{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2);min-width:0}
-.rt-title .rt-rule-link{font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
+/* Ticks and edit buttons are tools: quiet until the row is pointed at, focused or something is picked. */
+@media (hover:hover){
+  .rt:not(:has(.bulk-check:checked,.bulk-check:indeterminate)) :is(.rt-row,.rt-ln,.rt-qhead):not(:hover,:focus-within)>.dt-check-hit>input:not(:disabled){border-color:var(--line-2)}
+}
+.rt-main{min-width:0;display:grid;gap:var(--space-1)}
+.rt-title{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2);min-width:0;min-height:24px}
+.rt-title .rt-rule-link{font-size:var(--text-md);text-align:left;overflow-wrap:anywhere}
 .rt-levels{display:inline-flex;gap:var(--space-1)}
-.rt-meta{font-size:var(--text-xs);line-height:1.4;color:var(--muted);font-variant-numeric:tabular-nums}
-/* An opened rule: its lines, grouped by where. One grid for the whole rule (subgrid), so the numbers line up across groups;
-   a track with nothing in it collapses to nothing. */
-.rt-lines{display:grid;grid-template-columns:24px 3ch fit-content(320px) auto auto minmax(7rem,1fr) max-content;column-gap:var(--space-2-5);
-  padding:var(--space-0-5) var(--space-3) var(--space-2) calc(var(--space-12) + var(--space-0-5));background:var(--subtle);border-top:1px solid var(--line-soft)}
-.rt-wh{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1-5) var(--space-2);min-width:0;min-height:30px;padding-top:var(--space-1-5);font-size:var(--text-xs);font-weight:600;color:var(--ink-2)}
-.rt-wh .pill-list{flex-wrap:wrap;min-width:0;max-width:100%}
-.rt-wh .pill-list>.pill-item>:is(.rp,.tag-chip){max-width:100%;height:auto;min-height:22px;white-space:normal;overflow-wrap:break-word;border-radius:var(--r-sm)}
-.rt-wh-label{color:var(--muted);font-weight:500}
-.rt-help{width:24px;height:24px}.rt-help .icon{width:14px;height:14px}
-.rt-lns{grid-column:1/-1;display:grid;grid-template-columns:subgrid;list-style:none;margin:0;padding:0}
-.rt-ln{grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:center;min-height:32px;border-top:1px solid var(--line-soft)}
+:is(.rt-title,.rc-crumb)>.rk-lockmark{gap:var(--space-1);color:var(--ok-text)}
+.rt-all-lines{margin:0;font-size:var(--text-xs)}
+.rs-preview{display:grid;justify-items:start;gap:var(--space-1)}
+.rs-says{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-1);max-width:110ch}
+.rs-say{font-size:var(--text-base);line-height:1.45;color:var(--ink-2);overflow-wrap:anywhere}
+.rs-say .badge{vertical-align:1px}
+.rs-lead{font-weight:600;color:var(--ink)}
+.rs-lead .pill-more,.rs-text .pill-more{vertical-align:1px}
+.rs-say[data-depth="1"]{padding-left:var(--space-5)}
+.rs-say[data-depth="2"]{padding-left:var(--space-10)}
+.rs-say[data-depth="3"]{padding-left:calc(var(--space-10) + var(--space-5))}
+.rt-main>.empty-line{margin:0;font-size:var(--text-sm)}
+.rs-more{font-size:var(--text-sm)}
+.rs-facts{display:flex;flex-wrap:wrap;gap:var(--space-px) var(--space-3);font-size:var(--text-xs);color:var(--muted);overflow-wrap:anywhere}
+.rt-all-lines .rs-facts{display:inline-flex}
+.rs-note{font-style:italic;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.rs-of{font-size:var(--text-xs);color:var(--muted)}
+.rs-how{margin:0;padding:var(--space-2) 0 var(--space-1-5);font-size:var(--text-xs)}
+/* An opened rule: check · line number · the sentence · its strength and state · people today · edit. */
+.rt-lines{padding:0 var(--space-4) var(--space-3) var(--space-10)}
+.rt-lns{list-style:none;margin:0;padding:0}
+.rt-ln{display:grid;grid-template-columns:24px 3ch minmax(0,1fr) auto minmax(72px,max-content) 28px;column-gap:var(--space-2-5);align-items:start;min-height:36px;padding:var(--space-2) 0;border-top:1px solid var(--line-soft)}
+.rt-ln:hover{background:var(--subtle)}
 .rt-ln>.dt-check-hit{justify-self:center}
-.rt-ln-who{min-width:0;display:inline-flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-1-5)}
-/* a long pill (a rank list) stays inside the Who cell: it ellipsizes, with its full text in its title. It shrinks with
-   its pill item, so the shared list's 220px pill cap (.pill-list>.pill-item>.rp) never lets it spill over "+N". */
-.rt-ln-who .rp,.rt-ln-who .pill-list>.pill-item>.rp{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rt-ln-what{display:contents}
-/* an anchor line's exceptions, nested and indented under it (no side bar). */
-.rt-sub,.rt-exc{grid-column:1/-1;display:grid;grid-template-columns:subgrid}
-.rt-exc{list-style:none;margin:0;padding:0}
-.rt-exc .rt-ln-who,.rt-exc-who{padding-left:var(--space-5)}
-.rt-exc-who{display:inline-flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-1-5);min-width:0;max-width:100%}
+.rt-ln>.rt-n{padding-top:5px}
+.rt-ln-say{display:grid;gap:var(--space-0-5);max-width:110ch;font-size:var(--text-base);line-height:1.45;color:var(--ink-2);overflow-wrap:anywhere;min-width:0}
+.rt-ln-say:has(>.rk-lockmark){grid-template-columns:auto minmax(0,1fr);column-gap:var(--space-1-5)}
+.rt-ln-say>.rk-lockmark{padding-top:4px}
+.rt-ln-say>.rs-facts{grid-column:-2/-1}
+.rt-exc .rt-ln-say{padding-left:var(--space-5)}
+.rt-exc .rt-exc .rt-ln-say{padding-left:var(--space-10)}
+.rt-exc .rt-exc .rt-exc .rt-ln-say{padding-left:calc(var(--space-10) + var(--space-5))}
+.rt-ln-reach{font-size:var(--text-xs);line-height:22px;text-align:right;font-variant-numeric:tabular-nums}
+/* A rule's page: the same sentences, each one the button that opens its line. */
+.rp-about{margin:0 0 var(--space-2);max-width:90ch}
+.rp-locked{display:inline-flex;align-items:center;gap:var(--space-1-5)}
+.rp-locked .icon{width:14px;height:14px;color:var(--ok)}
+.rp-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3);margin:var(--space-3) 0 var(--space-2);flex:none}
+.rp-search{width:min(100%,320px)}
+.rp-search[hidden]{display:none}
+.rp-words{border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface);padding:var(--space-1) var(--space-4) var(--space-2);overflow:hidden}
+.rp-words .rt-ln{grid-template-columns:3ch minmax(0,1fr) auto minmax(72px,max-content)}
+.rp-words>.rt-lns>.rt-ln:first-child{border-top:0}
+.rp-words>.rs-how+.rt-lns>.rt-ln:first-child{border-top:1px solid var(--line-soft)}
+.rp-words .rt-ln.is-pointed{background:var(--accent-soft);outline:0}
+.rc-lp-limit{grid-column:1/-1}
+.rc-lp-limit[hidden]{display:none}
+.rc-lp-limit>input{max-width:160px}
+.rt-ln-text{display:block;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+.rt-ln-text:hover .rs-lead{text-decoration:underline;text-decoration-color:var(--line-2);text-underline-offset:3px}
+.rt-ln-after{display:inline-flex;flex-wrap:wrap;align-items:center;gap:var(--space-1)}
+.rp-words>.empty-line{margin:var(--space-4) 0}
+.rp-words>.rs-more{margin:var(--space-2) 0}
+/* The line panel: its sentence, who it reaches and its effect stay above the questions. */
+.rc-live{position:sticky;top:0;z-index:2;background:var(--surface);padding-bottom:var(--space-2);max-height:42vh;overflow-y:auto;border-bottom:1px solid var(--line-soft)}
+.rc-live>.rc-lp-section{padding:var(--space-2) 0 0;border-bottom:0}
+.rc-says-reach{margin:var(--space-1) 0 0;font-size:var(--text-sm);color:var(--muted)}
+.rc-strict{display:flex;align-items:flex-start;gap:var(--space-1-5);margin:var(--space-2) 0 0;font-size:var(--text-xs)}
+.rc-strict .icon{width:14px;height:14px;flex:none;color:var(--ok)}
+/* A proposal in sentences: how each line reads now, and how it would. */
+.rs-side{display:grid;grid-template-columns:72px minmax(0,1fr);gap:var(--space-2);padding:var(--space-1) 0}
+.rs-side-label{font-size:var(--text-xs);line-height:22px;color:var(--muted)}
+.rs-side.is-old .rc-says-text,.rs-side.is-old .rs-lead{color:var(--muted)}
+.rc-says.rs-change{background:var(--surface);border-color:var(--line);color:var(--ink)}
+.rc-says.rs-change:has(.rc-relation-host.is-warn){background:var(--warn-soft);border-color:var(--warn-line)}
+.rc-prop-exact>summary{cursor:pointer;font-size:var(--text-sm);color:var(--accent-text);font-weight:550}
+.rc-history-steps{display:flex;flex-wrap:wrap;gap:var(--space-px) var(--space-4);margin:var(--space-0-5) 0;font-size:var(--text-xs)}
+/* No rules yet: the common ones, each as its first sentence. */
+.rs-first{padding:var(--space-6);display:grid;gap:var(--space-2);justify-items:start}
+.rs-first h3,.rs-first p{margin:0}
+.rs-first ul{list-style:none;margin:var(--space-3) 0 0;padding:0;width:min(100%,720px);border:1px solid var(--line);border-radius:var(--radius-lg);overflow:hidden}
+.rs-first li+li{border-top:1px solid var(--line-soft)}
+.rs-first-rule,.rs-choice{display:grid;gap:var(--space-0-5);width:100%;padding:var(--space-3) var(--space-4);border:0;background:var(--surface);color:var(--ink-2);font:inherit;font-size:var(--text-sm);text-align:left;cursor:pointer}
+.rs-first-rule:hover,.rs-choice:hover{background:var(--hover)}
+.rs-first-rule:focus-visible,.rs-choice:focus-visible{outline-offset:-2px}
+.rs-first-rule strong,.rs-choice strong{font-size:var(--text-base);font-weight:600;color:var(--ink)}
+/* Add rule: what do you want to control? */
+.dialog.rs-choose{width:min(760px,calc(100vw - var(--space-8)))}
+.rs-choose-search{width:100%}
+.rs-choices{display:grid;gap:var(--space-4);margin-top:var(--space-4)}
+.rs-choices h3{margin:0 0 var(--space-1);font-size:var(--text-xs);font-weight:600;color:var(--muted)}
+.rs-choices ul{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:var(--radius-md);overflow:hidden}
+.rs-choices li+li{border-top:1px solid var(--line-soft)}
+.rs-choice-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2)}
+.rs-choice small{font-size:var(--text-xs)}
+/* The rule page's table: an exception's who is indented under the line it changes. */
+.rt-exc-who{padding-left:var(--space-5);display:inline-flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-1-5);min-width:0;max-width:100%}
+.rt-instead{font-size:var(--text-xs)}
 /* A rule's lines fit at 1440 (and 1280) with nothing scrolling sideways and Check always visible: words, days lists,
    pills, tags and badges wrap inside their cells (atomic day/time ranges and .rule-num stay unbroken). */
 [data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where],[data-col=mode],[data-col=measure],[data-col=days],[data-col=valid],[data-col=reach],[data-col=note],[data-col=check]){white-space:normal}
@@ -4943,30 +5026,22 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 [data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:break-word}
 [data-table=rule-line-db] .dt-table .dt-group-toggle{max-width:100%;min-width:0;text-align:left}
 [data-table=rule-line-db] .dt-table .dt-group-toggle>strong{min-width:0;overflow-wrap:anywhere}
-.rt-always-word{grid-column:1/-1;padding:var(--space-1-5) 0 var(--space-0-5) calc(var(--space-12) + var(--space-0-5));font-size:var(--text-xs);font-weight:600;color:var(--muted)}
-.rt-always{grid-column:1/-1;display:grid;grid-template-columns:subgrid;list-style:none;margin:0;padding:0}
-td .rt-always-word{padding:0;font-weight:500}
-.rt-ln-when{font-size:var(--text-xs);color:var(--muted);white-space:nowrap}
-.rt-ln-num{font-size:var(--text-sm);min-width:0}
-.rt-ln-num>.rule-num{white-space:nowrap}
 .rt-ln-flags{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1);min-width:0}
 .rt-ln-flags>.muted{font-size:var(--text-xs);color:var(--muted)}
 .rt-ln-open{display:inline-flex;align-items:center;gap:var(--space-0-5)}
 .rt-ln-open .icon-button{width:24px;height:24px;font-size:var(--text-sm)}
-.rt-new{grid-column:1/-1;padding-top:var(--space-1-5)}
-/* Phone (and a docked panel narrowing the page column): a line wraps to two rows, who over when · numbers · flags. */
+.rt-new{padding:var(--space-2) 0 0 calc(24px + 3ch + var(--space-5))}
+/* A docked panel narrowing the page column: a line's strength, state and people go under its sentence. */
 @container work (max-width:720px){
   .rt-row{padding-inline:var(--space-2)}
-  .rt-lines{display:block;padding:var(--space-0-5) var(--space-2) var(--space-2)}
-  .rt-lns,.rt-sub,.rt-exc{display:block}
-  /* Its box stays (a line is picked on a phone too, as on the rule's page), then No. › who over what › open. */
-  .rt-ln{display:grid;grid-template-columns:var(--target,24px) 3ch minmax(0,1fr) max-content;column-gap:var(--space-2);row-gap:var(--space-0-5);padding:var(--space-1) 0}
-  .rt-ln-who{grid-column:3;flex-wrap:wrap}
+  .rt-lines{padding:0 var(--space-2) var(--space-2)}
+  .rt-ln{grid-template-columns:var(--target,24px) 3ch minmax(0,1fr) max-content;row-gap:var(--space-0-5)}
   .rt-ln-open{grid-column:4;grid-row:1}
-  .rt-ln-what{grid-column:3;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-2)}
-  .rt-ln-when:empty{display:none}
-  .rt-ln-num{white-space:normal}
-  .rt-wh{flex-wrap:wrap}
+  .rt-ln-flags{grid-column:3}
+  .rt-ln-reach{grid-column:3;text-align:left}
+  .rt-ln-reach:empty,.rt-ln-flags:empty{display:none}
+  .rs-need{grid-template-columns:18px minmax(0,1fr)}
+  .rs-need>.button{grid-column:2;justify-self:start}
   .rt-conflict{padding-left:var(--space-2)}
   .rt-conflict-in{align-items:flex-start}
   .rt-conflict-in>.iss-mark{margin-top:calc(var(--space-1) - var(--space-px))}
@@ -4990,15 +5065,12 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rt-ilines{display:grid;gap:var(--space-2);min-width:0}
 .rt-ilines-side{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
 /* Scan a line left to right: number, who, where, limits. Both issue views share the same columns. */
-.rt-iline{display:grid;grid-template-columns:4ch minmax(0,1fr) minmax(0,1fr) max-content;align-items:start;gap:var(--space-2);min-width:0}
+.rt-iline{display:grid;grid-template-columns:4ch minmax(0,1fr);align-items:start;gap:var(--space-2);min-width:0}
 .rt-iline-card{grid-template-columns:4ch minmax(0,1fr);row-gap:var(--space-1);padding:var(--space-2);border:1px solid var(--line-soft);border-radius:var(--radius-md);background:var(--sub)}
 .rt-iline-card>:not(.rt-n){grid-column:2}
-.rt-iline-card>.rule-num{white-space:normal}
-.dt-wrap .rt-iline{grid-template-columns:4ch minmax(0,220px) minmax(0,220px) max-content}
 .rt-iline>.rt-n{padding-top:calc(var(--space-1-5) - var(--space-px))}
 .rt-iline>:not(.rt-n){min-width:0;max-width:100%}
-.rt-iline .pill-list{align-items:flex-start}
-.rt-iline>.rule-num{white-space:nowrap}
+.rt-iline-say{display:grid;justify-items:start;gap:var(--space-1);white-space:normal;overflow-wrap:anywhere}
 .rt-rec{display:grid;gap:var(--space-1-5)}
 .rt-best{display:grid;justify-items:start;gap:var(--space-1)}
 .rt-recommended-action{height:auto;min-height:30px;max-width:100%;text-align:left;white-space:normal}
@@ -5026,7 +5098,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
   .rt-issues .rt-ilines-side{grid-template-columns:minmax(0,1fr)}
   .rt-issues .rt-iline{grid-template-columns:4ch minmax(0,1fr);row-gap:var(--space-1)}
   .rt-issues .rt-iline>:not(.rt-n){grid-column:2}
-  .rt-issues .rt-iline>.rule-num{white-space:normal}}}
+  }}
 .rt-propose h4{margin:var(--space-2-5) 0 var(--space-0-5);font-size:var(--text-sm)}
 .rc-numbers-pop{display:grid;gap:var(--space-2);min-width:280px}
 .rc-numbers-pop p{margin:0}
@@ -5034,8 +5106,8 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 /* A rule's page: its line editor in the docked item panel (side_panel.ts dockPanel). */
 .rc-lp-section{padding:var(--space-3) 0;border-bottom:1px solid var(--line-soft)}
 .rc-lp-section:last-child{border-bottom:0}
-.rc-lp-title{margin:0 0 var(--space-2);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:700;letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
-.rc-lp-title .muted{text-transform:none;letter-spacing:0;font-weight:550}
+.rc-lp-title{margin:0 0 var(--space-2);font-size:var(--text-base);font-weight:650;color:var(--ink)}
+.rc-lp-title .muted{font-weight:550}
 .rc-lp-tools{display:flex;justify-content:flex-end;align-items:center;gap:var(--space-2);margin:calc(-1 * var(--space-7)) 0 var(--space-2)}
 .rc-lp-tools:empty{display:none}  /* read-only: nothing pulled up over the section title */
 .rc-lp-list{list-style:none;margin:0;padding:0;display:grid}
@@ -5087,7 +5159,7 @@ span.rc-strength{cursor:default}
 .rc-overlap-kept{margin:0;font-size:var(--text-xs);color:var(--ink-2)}
 @media(max-width:720px){.rc-overlap-grid{grid-template-columns:minmax(0,1fr)}}
 @container work (max-width:520px){.rc-overlap-grid{grid-template-columns:minmax(0,1fr)}}
-.rc-lp-count{text-transform:none;letter-spacing:0}
+.rc-lp-count{font-size:var(--text-sm);font-weight:500}
 .rc-lp-none{margin:0}
 .rc-reach-link,.rc-line-link{display:inline;padding:0 var(--space-px);border:0;border-radius:var(--radius-xs);background:transparent;font:inherit;color:var(--accent-text);text-decoration:underline dotted;text-underline-offset:3px;cursor:pointer;text-transform:none;letter-spacing:0}
 .rc-reach-link:hover,.rc-reach-link.is-open,.rc-reach-link[aria-expanded=true],.rc-line-link:hover{background:var(--accent-soft)}
@@ -7042,9 +7114,8 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .dt-check-head{gap:var(--space-3)}
   :root .dt-table:has(.dt-check-head){--dt-check-w:calc(var(--target) * 2 + var(--space-3))}
   :root input.switch::before{inset:min(0px,calc(50% - var(--target)/2))}
-  /* The Rules list: selection, open and on/off each take a 44 px column, side by side. */
-  :root .rt-row{grid-template-columns:repeat(3,var(--target)) minmax(0,1fr);column-gap:0}
-  :root .rt-row>.switch{justify-self:center}
+  /* The Rules list: selection takes a 44 px column. */
+  :root .rt-row{grid-template-columns:var(--target) minmax(0,1fr);column-gap:0}
   :root :is(.rt-lhead,.rt-qhead){gap:0}
   :root :is(.rt-lhead,.rt-qhead)>:first-child{width:var(--target)}
   /* A person's name in a list cell or card is a target of its own, not running text (SC 2.5.8 Inline is for prose). */

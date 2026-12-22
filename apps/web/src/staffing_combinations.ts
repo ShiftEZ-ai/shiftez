@@ -12,6 +12,11 @@ function preference(line?:RuleLine):Preference|undefined{
   return line?.numbers.apply?line.settings?.[kind] as Preference|undefined:undefined;
 }
 
+/** A line's staffing combinations in words, most preferred first: "best first: 1 Resident + 2 Nurse, then 3 Nurse". */
+export function staffingCombinationWords(line:RuleLine,text:GroupText):string{
+  const p=preference(line);if(!p?.combinations?.length)return 'staffing combinations, none set yet';
+  return 'staffed, best first: '+p.combinations.map(row=>row.flatMap((n,i)=>n?[`${n} from ${text(p.groups[i])}`]:[]).join(' + ')||'no one').join(', then ');
+}
 /** Where each saved group sits now (undefined: removed). Add group appends a group with a 0 in every combination and
  *  Remove group drops a group with its column, so the others keep their order. Words alone cannot tell which group
  *  went when another was also edited: of every set of removals, take the one under which most saved combinations

@@ -272,6 +272,9 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string
     case 'max_consecutive_days':return isZero(rule.maximum)?'No working days.':`At most ${plural(rule.maximum,'day')} in a row.`;
     case 'max_consecutive_duty_days':{const on=rule.assignment_type_ids?.length?types(rule.assignment_type_ids):'';
       return isZero(rule.maximum)?`No ${on?`${on} duties`:'duties'}.`:`At most ${plural(rule.maximum,'day')} in a row${on?` on ${on}`:''}.`;}
+    case 'rest_after_duty_run':return `At least ${plural(rule.hours,'hour')} off after ${rule.run_days} or more days in a row of ${types(rule.assignment_type_ids)||'the selected duties'}.`;
+    case 'duty_alternation':return `Take turns ${rule.alternation_unit==='session'?'by session':'by whole day'}${at}.`;
+    case 'absence_closure':return rule.allow_closure===false?`Sessions${at} stay open when every usual assignee is away.`:`Sessions${at} may close when every usual assignee is away.`;
     case 'max_consecutive_weekends':return isZero(rule.maximum)?'No weekends worked.':`At most ${plural(rule.maximum,'weekend')} in a row.`;
     case 'minimum_cover':return `At least ${rule.minimum} ${who(rule.minimum)}${where?at+(rule.aggregation==='service_group'?' together':''):' per session'}.`;
     case 'maximum_participants':{const per=rule.aggregation==='service'?'per clinic at a time':'per session';

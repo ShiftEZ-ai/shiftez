@@ -65,12 +65,10 @@ RATCHET = {
     # footer-health-click); fairness.ts (names-c19b). Lanes: fix_list.ts FIXLIST; view_settings.ts LABEL.
     ('segmented', 'app.ts'): 2, ('segmented', 'drafts.ts'): 1, ('segmented', 'fairness.ts'): 1, ('segmented', 'fix_list.ts'): 1,
     ('segmented', 'view_settings.ts'): 1,
-    # Group headers still drawn with a chevron: planner_people.ts and rules_tree.ts
-
-    # (the per-rule toggle, kept with its column head "Show all lines" so the tree changes at once) wait for wave-1
-    # audit-words, footer-health-click, legend-gaps and names-c19b, which change those lines.
-    ('group toggle', 'planner_people.ts'): 1, ('group toggle', 'rules_tree.ts'): 2,
-    ('disclosure arrow', 'planner_people.ts'): 1, ('disclosure arrow', 'rules_tree.ts'): 2,
+    # A group header still drawn with a chevron: planner_people.ts. rules_tree.ts keeps its own per-rule toggle, worded
+    # ("Show 10 more lines" / "Show less"), with no arrow.
+    ('group toggle', 'planner_people.ts'): 1, ('group toggle', 'rules_tree.ts'): 1,
+    ('disclosure arrow', 'planner_people.ts'): 1,
     # Menus still built by hand. app.ts: Account (composite popover with avatar header + segmented Appearance radio group).
     # planner_week.ts (inline panel shortcuts) and score.ts (ul.menu-list). Rota/Schedule tools and schedule_export.ts
     # Presets now use dom.ts menu().

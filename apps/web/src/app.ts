@@ -142,7 +142,7 @@ import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
-import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
+import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies,catalogueSays,moreActions} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
@@ -9729,13 +9729,15 @@ async function rulesPage(target:HTMLElement){
   const pendingExceptions=rows('exceptions').filter(r=>r.status==='proposed').length;
   // Retired versions are history: never counted here. One primary action: Add rule.
   target.append(sectionHead('Rules',current.length?`${plural(current.length,'rule')}${attention.length?` · ${attention.length} ${attention.length===1?'needs':'need'} attention`:''}`:'Rules apply once an approver activates them.',
-    canPropose?button('Add rule',()=>policyForm(ctx()),'primary'):null,
-    (canPropose||permits(CAPABILITY.APPROVER))&&all.length?compact(button('Group similar rules',()=>groupRulesDialog(),'secondary'),'layers'):null,
+    // One primary action; the question everyone asks beside it; the rest in one ⋯ menu that says what waits.
     canLookupRules()&&all.length?compact(button('Which rule applies?',()=>whichRuleDialog(),'secondary'),'search'):null,
-    // Exceptions are one counted control (as in the catalogue), not a section under the list: the panel holds the
-    // collection, its approvals and Request exception.
-    compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',()=>exceptionsPanel(),'secondary'),'shield'),
-    permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?compact(button('Duty staffing approvals',()=>dutyStaffingReviews(ctx()),'secondary'),'clock'):null));
+    moreActions('More rule actions',[
+      // Exceptions are one counted control (as in the catalogue), not a section under the list: the panel holds the
+      // collection, its approvals and Request exception.
+      compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',()=>exceptionsPanel(),'secondary'),'shield'),
+      (canPropose||permits(CAPABILITY.APPROVER))&&all.length?compact(button('Group similar rules',()=>groupRulesDialog(),'secondary'),'layers'):null,
+      permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?compact(button('Duty staffing approvals',()=>dutyStaffingReviews(ctx()),'secondary'),'clock'):null],pendingExceptions),
+    canPropose?button('Add rule',()=>policyForm(ctx()),'primary'):null));
   if(none&&!canPropose)target.append(empty('No rules yet','Coordinators add rules; they appear here for you to approve before they apply.',null,'rules'));
   else if(none){
     // First rules: the common ones one click away (each still goes through approval).
@@ -9909,7 +9911,7 @@ async function rulesPage(target:HTMLElement){
     const merged=(policy.definition.merged_ids||[]).length,previousVersion=policy.definition.replaces_id?pool().find(p=>p.id===policy.definition.replaces_id):undefined;
     // Retired and declined rules say so (History); a rule simply in force or waiting says nothing more (its mark does).
     const states=[...new Set(family.map(ruleState))].filter(s=>s==='Retired'||s==='Declined');
-    const sub=[entry?plain.replace(/\.$/,''):'',sameScope?whereShort(scope,rule,name):'Scope varies',...(single?[lineOf?ruleDates(policy):'',policy.status==='proposed'&&merged?`Replaces ${plural(merged,'rule')}`:'',
+    const sub=[entry?catalogueSays(ctx(),policy)||plain.replace(/\.$/,''):'',sameScope?whereShort(scope,rule,name):'Scope varies',...(single?[lineOf?ruleDates(policy):'',policy.status==='proposed'&&merged?`Replaces ${plural(merged,'rule')}`:'',
         policy.status==='proposed'&&previousVersion?`New version of ${labelOf(previousVersion)}`:'']
       :[plural(family.length,'copy','copies'),`${formatDate(policy.starts_on)} – ${family.some(p=>!p.ends_on)?'no end':formatDate(lastIncludedDate(family.reduce((m,p)=>p.ends_on>m?p.ends_on:m,'')))}`]),
       policy.definition.workspace_id?'One rota only':'',policy.definition.calendar_entry_id?'Protected time':'',ruleName===title?'':ruleName].filter(Boolean).join(' · ');

@@ -1681,7 +1681,10 @@ def entry_history(db, actor, catalogue_id, version=1, page=1, limit=50):
     rows = list(db.scalars(select(P).where(P.department_id == actor.department_id, P.kind == "catalogue",
         entry_key == catalogue_id, version_key == version)
         .order_by(P.created_at.desc(), P.seq.desc()).offset((page - 1) * limit).limit(limit + 1)))
-    return {"policies": policy_versions(db, actor, seeded_rows(db, [record(row) for row in rows[:limit]])),
+    versions = policy_versions(db, actor, seeded_rows(db, [record(row) for row in rows[:limit]]))
+    proposers = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
+        m.Identity.id.in_({row['created_by'] for row in versions if row.get('created_by')} or {""}))).all())
+    return {"policies": [{**row, 'created_by_name': proposers.get(row.get('created_by'))} for row in versions],
             "page": page, "limit": limit, "has_more": len(rows) > limit}
 
 

@@ -345,6 +345,10 @@ def render():
     content += "export const QUOTA_AMOUNT_MAX = " + str(s.QUOTA_AMOUNT_MAX) + " as const;\n"
     content += ("export const RULE_NUMBERS: Readonly<Record<string, readonly [string, string | null, string | null]>> = "
                 + json.dumps(NUMBERS, sort_keys=True) + ";\n")
+    # What a setting means when a rule leaves it out: each kind's own defaults (a sentence never guesses one).
+    from packages.contracts.rule_catalogue import kind_defaults
+    content += ("export const RULE_KIND_DEFAULTS: Readonly<Record<string, Readonly<Record<string, string | number | boolean>>>> = "
+                + json.dumps(kind_defaults(), sort_keys=True) + ";\n")
     # The rule catalogue: one entry per idea, its numbers' slots and settings.
     from packages.contracts.rule_catalogue import (CATALOGUE_MAPPING, CATALOGUE_VERSION, FAMILIES,
                                                    QUESTION_GROUP_ORDER, RULE_CATALOGUE, RULE_CATALOGUE_V2)

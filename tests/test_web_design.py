@@ -64,7 +64,7 @@ def test_the_phone_touch_block_covers_checkboxes_radios_and_the_legend_more():
                  ':root .dt-check-hit{display:inline-grid;width:var(--target);height:var(--target);place-items:center;vertical-align:middle;cursor:pointer}',
                  ':root .view-legend{min-height:calc(var(--target) + 1px);padding-block:0}',
                  ':root input.switch::before{inset:min(0px,calc(50% - var(--target)/2))}',
-                 ':root .rt-row{grid-template-columns:repeat(3,var(--target)) minmax(0,1fr);column-gap:0}',
+                 ':root .rt-row{grid-template-columns:var(--target) minmax(0,1fr);column-gap:0}',
                  ':root :is(.dt-card,.dt-table td) .link-button.person-link:not(.pchip){min-height:var(--target)}',
                  ':root .wk-cell button.iss-mark::after{inset-inline:min(0px,calc(100% - var(--target))) 0}',
                  ':root .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) + var(--target) - 5px)}',
@@ -137,7 +137,7 @@ def test_rule_info_buttons_use_shared_help_button():
     targets reach 44 px through the shared touch-target block."""
     src = (SRC / 'rule_catalogue.ts').read_text(encoding='utf-8')
     assert not re.search(r"el\('button',[^)]*'rc-info'", src)
-    assert len(re.findall(r"helpButton\([^)]*'rc-info'", src)) == 2
+    assert len(re.findall(r"helpButton\([^)]*'rc-info'", src)) == 1  # the line panel says its kind in words, with no button
 
 
 def test_rules_header_duty_staffing_approvals_uses_compact_icon():

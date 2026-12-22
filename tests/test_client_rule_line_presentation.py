@@ -110,8 +110,10 @@ def test_replacement_words_have_one_server_driven_producer():
     assert not re.search(r'\b(?:sameBound|settingsKey)\b', catalogue)
     assert 'export function replacedWords(' in catalogue
     assert 'replacedWords(e,s.item,draft.lines,found?.line_replaces' in catalogue
-    assert 'replacedWords(e,x.item.line,linesOf(e),e.line_replaces' in tree
-    assert sorted(re.findall(r'`\(instead of \$\{([^}]+)\}\)`', catalogue + tree)) == ['instead', 's.instead']
+    # The Rules list nests an exception under the line it changes instead of repeating that line's numbers: also only
+    # from the server's line_replaces (placedLines).
+    assert 'export function placedLines(' in catalogue and 'x.e.line_replaces' in tree
+    assert re.findall(r'`\(instead of \$\{([^}]+)\}\)`', catalogue + tree) == ['s.instead']
 
 
 def test_restriction_words_cover_leave_window_and_unknown_settings(client_modules):

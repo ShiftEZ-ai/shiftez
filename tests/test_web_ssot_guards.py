@@ -374,7 +374,7 @@ def test_icon_only_disclosure_toggles_only_shrink():
     toggle = r"[^\n]*aria-expanded[^\n]*icon\([^)\n]*'chevron(?:Down|Right)'[^\n]*"
     found = {name: sum(1 for m in re.finditer(toggle, text) if 'aria-haspopup' not in m.group(0) and 'popup(' not in m.group(0)) for name, text in FILES.items()}
     allowed = {  # Group headers: groupToggle (dom.ts) everywhere else; these are the existing exceptions.
-               'planner_people.ts': 1, 'rules_tree.ts': 2}
+               'planner_people.ts': 1}
     assert {k: v for k, v in found.items() if v > allowed.get(k, 0)} == {}
     assert {k: v for k, v in allowed.items() if found.get(k, 0) < v} == {}, 'fixed: lower the allowance'
 

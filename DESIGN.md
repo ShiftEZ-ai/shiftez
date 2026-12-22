@@ -647,12 +647,10 @@ and a desktop window narrowed below it gets the same rule at once.
   command's reply and draws the page again (nothing else is read). Each Configuration section has its own address
   (`#configuration/department`).
 - A rule just proposed is brought into view (scrolled to, accent-tinted for a moment, focused).
-- Rules list (`rule_view.ts`): a row is select · one mark (attention triangle › waiting clock › mandatory shield ›
-  advisory dot) · a plain sentence over "where · name" · its numbers (≥ min, ≤ max, → target) · who · N people ·
-  actions on hover. Topic heads carry a duty-hue square. A rule opens in its docked side panel (`.dock-panel.rule-sheet`):
-  sections Who & when (sentence, names in bold), Numbers (range bar 0 … min … target … max / "no limit" and three
-  cards, "—" when unset), lines, "In <draft>" (a bar per day, green met / red short, plus the short days in words), facts;
-  actions in a sticky footer.
+- Rules list with the catalogue switched off (`rule_view.ts`): a row is select · one mark (attention › waiting › mandatory
+  shield › advisory dot) · a plain sentence over "where · name" · its numbers · who · N people · actions; it opens in its
+  docked side panel. A catalogue rule's row reads as its first line's sentence. The header is the catalogue page's: Add
+  rule, Which rule applies?, ⋯.
 - Rule numbers, one style everywhere (approved mockups; `numbersEl` / `rangeParts` in `rule_view.ts`, `.rule-num`):
   plain readable text in the UI font, tabular numerals, weight 500 — no pill, no monospace. min – max → target reads
   "≥ 1", "≤ 5", "1 – 2", "2 – 5 → 4"; the strength is a small labelled badge after them ("Mandatory" accent, "Advisory ·
@@ -661,25 +659,31 @@ and a desktop window narrowed below it gets the same rule at once.
   a "!" to decode; a number inherited from a broader line is muted with "↰" and its tooltip names
   that line. The Rules list and database, a rule's lines table, the line panel title, Needs
   attention, Which rule applies?, the rule sheet's cards and range bar and the planner's rule list all use it.
-- Rules as the rule catalogue (`rules_tree.ts`, `rule_catalogue.ts`), the default Rules page; the Rules list above shows
-  only while a department has the catalogue switched off. A list, not a table: families › rules › lines. A rule row is
-  select · switch · the catalogue name · its badges (strength, safety lock, "Off") over one count line,
-  "N lines · who: … · where: …". A rule's strength summary and its opened lines follow the same visibility condition:
-  lines that start later or have ended still show their known strength, while blank-strength lines matching no active
-  person today stay silent on both the line and the rule summary. There is no per-line sentence and no column, so nothing is empty and nothing scrolls
-  sideways at 1440 or 390. By default the catalogue hides rule types with no lines and lines that have ended; Filter
-  shows them.
-  Lines show when a rule is opened, grouped by where (lines with a different where all apply). In each group the broadest
-  line is the anchor, and the more specific lines sit indented under it as its exceptions, most specific first
-  (person › rank/programme/tag/skill › everyone, the order in which they win). An exception names what it replaces,
-  "≤ 3 (instead of ≤ 5)", only when exactly one broader line is replaced. No anchor: flat, most specific first; a chosen
-  line sort keeps its own flat order. Safety kinds (every line applies, the strictest binds) stay flat under
-  "Always applies" with the lock, never "instead of". A line reads who › when › numbers, and the rule's page lists its
-  lines the same way. View settings keeps one layout setting: Open all rules or Collapsed.
-  Who and where are pills by kind — everyone grey,
-  each rank its own rank tint (`rankColour`), groups violet, people blue, clinics teal, #tags their own colour (`.rp`, `tagRef`) — first N then "+N".
-  Tri-state boxes roll up to select-all; one selection bar. A rule's page opens a line in the docked item panel (`dockPanel`) and
-  outlines the line it edits. Needs attention: issues grouped by kind, each with a ★ recommended fix and Apply.
+- **Rules (`rules_tree.ts`, `rule_catalogue.ts`, `rule_start.ts`): sentences first.** The page answers, without opening
+  anything: what are our rules, which protect safety, who and where does each apply to, what needs attention.
+  - **One sentence per line, one builder** (`lineStatement`), on the list, a rule's page, the line panel and an approval:
+    subject in bold (who; where, for what a session needs), what it asks with its real numbers, where, when. It words the
+    line's own fields through the shared helpers, over the contract's defaults (`RULE_KIND_DEFAULTS`). A stored setting the
+    sentence does not say is listed beside it as its Settings label and value; nothing is paraphrased or left out
+    (`tests/test_client_rule_statements.py`). An entry added to the catalogue needs its sentence there.
+  - **Exceptions sit under the line they change**, "Except <who>: …", only as the server's `line_replaces` says; a line
+    that replaces nothing, or one changed in a draft and not checked yet, stands alone. More than three names end in "+N".
+  - **The list**: the four built-in views as tabs with counts (All rules · Safety · Needs attention · Waiting for
+    approval), the shared toolbar (Group and Sort as icons), then Needs attention (up to three rows, each one action; the
+    approver's decisions first), then the rules by question. A closed rule shows its first three sentences and "Show N more
+    lines"; an open one shows every line with its number, strength (only where the rule's lines differ), state, people today
+    and edit. Counts say what is not drawn; nothing is left out silently. Search also reads the sentences.
+  - **One primary action**: Add rule, or Propose N changes while there are any (then Discard is beside it). Which rule
+    applies? is next to it; Exceptions, Duty staffing approvals, Print or export and Simplify are in ⋯.
+  - **Safety is a lock, in words**: "Safety · always mandatory". A line of an always-mandatory kind offers no strength, and
+    a rule in force that holds one has no off switch here (the selection bar skips it); Retire, with its second approval,
+    is how it ends. A cover target alone is Advisory and says so.
+  - **A rule's page** opens In words: the same sentences, each the button that opens its line; Table (kept per device) is
+    the line database with in-place edits, groups, filters and bulk changes. Search from nine lines; 200 lines are drawn,
+    the rest counted behind one press. People on the list and the page are one figure, today's (`reach`).
+  - **Add rule** asks "What do you want to control?": every kind with its description and first sentence, found by typing.
+    It opens the rule on a new line. No rules yet: the common ones, as those sentences.
+  - Needs attention lists every issue by kind, each with its recommended fix; acknowledged ones keep who, when and why.
 - Filters (`conditionBuilder` in `conditions.ts`, the one builder; the approved rule line panel and reach popover mockups):
   Notion-style rows `[Where | And/Or menu] [icon field menu] [part menu] [operator menu] [value picker] … [⋯]`. The joiner column is a fixed
   76px (64px inside a group; 56px on a narrow condition box, so "And"/"Or" stay whole); "Where" is plain text. Every chip is bordered, 30px and sized to its content (native
@@ -731,42 +735,29 @@ and a desktop window narrowed below it gets the same rule at once.
   as [field][part][operator] then [value], never clipped. "Not …" pills in tables are muted, never struck through
   (strikethrough means an old value in the approval diff). The lines table marks a who or where counted per value with one small Each icon
   (`eachMark`); nothing marks the default.
-- The rule line panel (approved mockup; 560px by default, resizable): title "who at where · numbers" with a lone green ✓ ("No duplicate or overlap" on hover)
-  once checked clean; the family pill with an (i) (the rule's description); "This line says" in a tinted box; Who and
-  Where headings carry the reach as links ("WHO · 15 people", "WHERE · 9 clinics": accent, dotted underline), also in
-  the sentence. A link opens the reach popover (approved mockup; `rule_line_reach.ts`): title and period ("this week" with a rota,
-  else "today"), search, people grouped by the filter row that matched them (sentence-case headings on one line, cut
-  with "…", the whole filter in the tooltip; counts per group, first 5 then "+ N more"), each with initials, name, rank and a load bar "n/limit" (amber at the limit, red over, accent below; the
-  number is always written); a person opens Which rule applies? for them; the footer says "1 over · 1 at the limit"
-  and "Show on Schedule →". The clinics list shows each clinic with the Each icon where counted per clinic. The data is
-  only the server's reach details; roles without them see the plain count. Numbers are one row (Minimum | Maximum |
-  Target, or the rule's own numbers), each field with its strength in words beneath it ("Mandatory" solid,
-  "Advisory · medium" outline, dashed "↰ …" from the broader line; kept in place but hidden while the field is empty); it opens the shared menu (Mandatory, Advisory · low …
-  critical, Inherit where allowed; the current one ticked, the level in its tooltip and name) and an untouched level is
-  kept as it is; a new number takes the strength of the line it overrides (the broader line with the same where), else advisory (medium) unless the rule allows only Mandatory.
-  The duplicate check runs as soon as kind and where are chosen, before any number, and offers **Open the existing
-  rule** or **Add an exception**. An overlap shows the two lines side by side with **Make it an exception**, **Change the
-  existing rule** or **Keep both** (with a reason).
-- Line relation (`.rc-relation`, the approved line relation mockups): one row inside "This line says" while a line is edited, proposed or
-  approved, from the server's resolution (the same one the checks use): ✓ "Overrides line N for <who> · <its numbers>"
-  or, warning-toned (`.rc-says.is-warn`, icon + words), "Does not override line N: <why>. Both apply, …" with its one
-  fix as a button ("Make it Mandatory"). "line N" opens that line and tints its table row. Effect (`.rc-effect` rows
-  in `.rc-lp-list`): one row per open draft whose dates overlap the line's dates (never other drafts), name and a toned
-  badge "Clears N checks" / "Adds N checks" / "No change", or a spinner "Checking · m:ss" (elapsed, never an ETA); its
-  (?) says which drafts are checked. Reach counts over the line's own dates when it has them. Pickers of clinics,
-  places and duty types hide inactive ones behind a quiet "N inactive … not shown · Show". "Relax for <person>…" (a
-  Must-fix person row's ⋯, never for safety kinds) opens the line panel prefilled from the binding line; by default it
-  is a rota-scoped adjustment with a required justification, applied to the draft at once and reviewed with the rota; "Change the department rule…" is the secondary, propose → approve → activate path. An approver
-  decides a proposed line in the same panel: says + relation, the proposer's reason, Effect, then Decline… and one
-  "Approve and activate" that waits while the effect is checking, saying why in words just before it. + New line opens the new
-  line in the panel (through the unsaved-changes guard) with no numbers yet, so nothing is typed into the line that was
-  open; it is only a draft in the panel (never in the rule's check) until it has a number: Keep change says "Add a
-  minimum, maximum or target" until then, and closing drops it without a question. "This line says" follows every edit before Keep change: effective numbers (inherited ones too), their
-  strength, days, hours and dates. Settings a line sets for itself show in its panel ("Settings for this line", each
-  with the rule's value, Edit… and "Use the rule's"); the rule's Settings say when they are only defaults. The reach
-  popover names the rota and week it counts; a line whose numbers or settings changed shows a fresh preview, never the
-  old limits. An excluded #tag reads "not #tag"; a who of groups or exclusions groups as "Combined filters". "None" shows only where a number is set or inherited.
-  A condition setting the contract limits offers only those fields (Companion cover's Who triggers cover: rank, role, tag); named trigger people show only where a rule keeps them, and Keep with conditions replaces them.
+- **The line panel** (docked, 560px, resizable) is a short form under a fixed head: "This line says" (its sentence and
+  strength), who it reaches (links to the people and clinics, `rule_line_reach.ts`), how it stands against the broader line
+  and its effect on overlapping drafts stay in view while the questions scroll: What does it do? (rules with modes) · Who
+  does it apply to? · Where? · How much, and how strict? · What does it count, and over how long? · When? · More settings.
+  - Who and where are the shared condition builder, whole; empty reads "Everyone" / "All clinics". Each number has its
+    strength under it (Mandatory, Advisory · low … critical, Same as the broader line); an untouched level is kept, a new
+    number takes the strength of the line it overrides, else advisory (medium) unless only Mandatory is allowed.
+  - Opening, or keeping without a change, changes nothing. **Keep change** adds the line to the rule's draft; **Propose…**
+    keeps it and sends the draft with a reason. A new line is only in the panel until it has a number.
+  - The duplicate check runs as soon as kind and where are chosen and offers **Open the existing rule** or **Add an
+    exception**; an overlap shows both lines with **Make it an exception**, **Change the existing rule** or **Keep both**
+    (with a reason). The reach popover groups people by the filter row that matched them, with their load ("3 of 2, over
+    the limit") and names the rota and week it counts; a person opens Which rule applies? for them.
+- Line relation (`.rc-relation`, from the server's resolution): ✓ "Overrides line N for <who>" or, warning-toned, "Does
+  not override line N: <why>. Both apply, …" with its one fix. Effect: one row per open draft whose dates overlap the
+  line's (never other drafts), "Clears N checks" / "Adds N checks" / "No change", or a spinner with the elapsed time.
+  A check that could not be read says so with Retry, never "no change". Pickers hide inactive clinics, places and duty
+  types behind "N inactive … not shown · Show". "Relax for <person>…" (never for safety kinds) opens the panel from the
+  binding line: a rota-scoped adjustment with a required justification; "Change the department rule…" is the secondary path.
+- **An approval is before and after**: each changed line as "Now" and "Proposed" sentences (a change the sentence does not
+  show gives the exact fields), then the reason, the effect, and one decision, **Approve and activate** or Decline…, that
+  waits while the effect is checking and says why. "Every field, as a table" is one press away on the rule's page. History
+  says who proposed and who approved each version, with the times.
 - Collections share one toolbar (`collectionToolbar` in `table_view.ts`), always in this
   order: Saved view (a dropdown named after the view shown: views, New view, Update, Duplicate,
   Rename, Delete, Reset to default; a status strip that filters one list becomes built-in views here — each with its

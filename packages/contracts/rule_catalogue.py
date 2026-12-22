@@ -253,6 +253,13 @@ PRIMITIVE_CONDITION_FIELDS = {
     for kind, model in _MODELS.items()}
 
 
+def kind_defaults():
+    """Each kind's settings that have a plain default (a word, number or switch), read from its contract."""
+    return {kind: {name: field.default for name, field in model.model_fields.items()
+                   if name != 'kind' and isinstance(field.default, (str, int, float, bool))}
+            for kind, model in _MODELS.items() if kind != 'catalogue'}
+
+
 def entry_kinds(entry):
     """The old kinds an entry's numbers write, in slot order."""
     return list(dict.fromkeys(s['kind'] for slots in entry['numbers'].values() for s in slots))

@@ -7,7 +7,8 @@ from .test_client_reach_list_repaint import CLONE
 from .test_client_toast_save import FAKE_DOM
 
 PREAMBLE = FAKE_DOM + SELECTORS + CLONE + r"""
-globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};
+// The rule page's table (in words is the page's own default; the statement tests cover it).
+globalThis.localStorage={getItem:k=>k==='rota.rules.lines'?'table':null,setItem(){},removeItem(){}};
 globalThis.sessionStorage=globalThis.localStorage;
 globalThis.getComputedStyle=()=>({getPropertyValue:()=>''});
 globalThis.CSS={escape:s=>String(s)};

@@ -63,10 +63,8 @@ def test_rule_page_layout_wraps_pills_labels_and_uses_page_scroll_for_extra_sect
         r'\[data-table=rule-line-db\]\s+\.dt-table\s+td:is\(\[data-col=who\],\[data-col=where\]\)\s+\.pill-list>[^\{]*\{[^}]*border-radius\s*:\s*var\(--r-sm\)',
         css,
     ), 'rule page wrapped pills must use readable wrapped pill radius'
-    assert re.search(
-        r'\.rt-wh\s*\{[^}]*flex-wrap\s*:\s*wrap',
-        css,
-    ), 'Where group headers must wrap within available width on desktop too'
+    # The Rules list says where in each sentence (no Where header): the sentences wrap at any width.
+    assert re.search(r'\.rs-say\s*\{[^}]*overflow-wrap\s*:\s*anywhere', css) and re.search(r'\.rt-ln-say\s*\{[^}]*overflow-wrap\s*:\s*anywhere', css)
     assert '.rl-sec' in css.split('.page.page-contained:where(', 1)[1].split(')', 1)[0], (
         'rule pages with draft health sections must fall back to page scrolling'
     )

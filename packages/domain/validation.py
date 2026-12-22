@@ -19,7 +19,7 @@ from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
 from .input_manifest import digest
-from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, change_points, conditions_match, freeze_key,
+from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
                          scope_matches_throughout)
@@ -246,7 +246,7 @@ def within_dates(item: dict, a: datetime, b: datetime, zone: str) -> bool:
 
 
 def categories_for(data, person_id, a, b, *, for_duty=False):
-    cache = data.get('_categories_cache')
+    cache = bound_fact_cache(data.get('_categories_cache'), data)
     key = person_id, a, b, for_duty
     if cache is not None and key in cache:
         return cache[key]
@@ -270,7 +270,7 @@ def type_department(data, shift):
 
 
 def capabilities_for(data, person_id, shift, a, b, *, for_scope=False):
-    cache = data.get('_capabilities_cache')
+    cache = bound_fact_cache(data.get('_capabilities_cache'), data)
     department = type_department(data, shift)
     if department is None:
         return set()
@@ -1129,38 +1129,10 @@ def policy_applies(data, policy, person_id, shift, a, b):
     # session and time for everybody. The entry holds the policy itself, so its id cannot be reused meanwhile.
     entry = cache.get(id(policy))
     if entry is None or entry[0] is not policy:
-        scope = policy['definition']['scope']
-        universal = is_universal_scope(scope)
-        if universal:
-            zone = data['organisation']['timezone']
-            active_ok = policy['status'] == 'active' and policy.get('active', True)
-            starts_dt = _midnight(policy['starts_on'], zone) if policy.get('starts_on') else None
-            ends_dt = _midnight(policy['ends_on'], zone) if policy.get('ends_on') else None
-            entry = cache[id(policy)] = (policy, True, None, True, active_ok, policy['department_id'], starts_dt, ends_dt, zone)
-        else:
-            # Matching ignores names, strength and rule numbers. Equal immutable matching inputs share one answer
-            # while every policy retains its own identity entry and the canonical predicate below remains authoritative.
-            signature = ('policy_scope', *_policy_scope_key(policy))
-            entry = cache[id(policy)] = (policy, person_free(scope), cache.setdefault(signature, {}), False)
-    if entry[3]:
-        # Universal-scope fast path: no person, session, clock, or condition filters.
-        if not entry[4]:
-            return False
-        # Verify timezone hasn't changed on a shared cache (defensive).
-        if entry[8] != data['organisation']['timezone']:
-            return _policy_applies(data, policy, person_id, shift, a, b)
-        typ = data.get('types', {}).get(shift.get('assignment_type_id')) if shift is not None else None
-        dept = typ.get('department_id') if typ else None
-        if not (isinstance(dept, str) and dept.strip()) or dept != entry[5]:
-            return False
-        starts_dt, ends_dt = entry[6], entry[7]
-        if starts_dt is not None and not (starts_dt < b):
-            return False
-        if ends_dt is not None and not (a < ends_dt):
-            return False
-        lo = starts_dt if starts_dt is not None and starts_dt > a else a
-        hi = ends_dt if ends_dt is not None and ends_dt < b else b
-        return lo < hi
+        # Matching ignores names, strength and rule numbers. Equal immutable matching inputs share one answer
+        # while every policy retains its own identity entry and the canonical predicate below remains authoritative.
+        signature = ('policy_scope', *_policy_scope_key(policy))
+        entry = cache[id(policy)] = (policy, person_free(policy['definition']['scope']), cache.setdefault(signature, {}))
     # A scheduling run (generation.py) also keeps answers per person: it asks about the same people on the same sessions
     # at every trial. The solver asks about everyone everywhere once, where keeping them would only cost memory.
     if not entry[1] and not data.get('_policy_applies_people'):
@@ -1208,7 +1180,21 @@ def session_scope(scope):
     return {k: v for k, v in scope.items() if k not in PERSON_SCOPE_KEYS}
 
 
-_DYNAMIC_SESSION_FIELDS = frozenset({'date', 'date_set_ids', 'usual_assignee_ids'})
+_PURE_STATIC_SESSION_FIELDS = frozenset({'service_ids', 'location_ids', 'assignment_type_ids'})
+
+
+def _pure_static_session_tree(node) -> bool:
+    """True iff *node* uses only static session fields (service/location/type) with no dynamic or selector lines."""
+    if not node:
+        return True
+    if 'conditions' in node:
+        return all(_pure_static_session_tree(child) for child in node.get('conditions') or ())
+    if node.get('field') not in _PURE_STATIC_SESSION_FIELDS:
+        return False
+    val = node.get('value')
+    if isinstance(val, dict) and val.get('kind') == 'relative':
+        return False
+    return True
 
 
 def session_matches(data, scope, shift):
@@ -1222,26 +1208,28 @@ def session_matches(data, scope, shift):
         sm_meta = line_cache.get('_session_match_meta')
         if sm_meta is None:
             sm_meta = line_cache['_session_match_meta'] = {}
-        locs = data.get('locations')
-        mkey = (id(scope), id(locs))
+        mkey = id(scope)
         entry = sm_meta.get(mkey)
-        if entry is None or entry[0] is not scope or entry[1] is not locs:
+        if entry is None or entry[0] is not scope:
             tree = scope_tree(scope)
             has_sess = has_session_lines(tree)
-            dynamic = has_sess and has_session_lines(tree, _DYNAMIC_SESSION_FIELDS)
-            entry = (scope, locs, tree, has_sess, dynamic, {} if not dynamic else None)
+            pure_static = (not has_sess) or _pure_static_session_tree(tree)
+            entry = (scope, tree, has_sess, pure_static, {} if pure_static else None)
             if len(sm_meta) < 4096:
                 sm_meta[mkey] = entry
-        if not entry[4] and not shift.get('_date_projection'):
-            sig = (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'))
-            sig_cache = entry[5]
+        if entry[3] and not shift.get('_date_projection'):
+            # Compute live ancestor chain so in-place or copied location parent edits never return a stale match.
+            ancestors = (tuple(ancestor_ids(data, shift["location_id"]))
+                         if shift.get("location_id") and data.get("locations") else ())
+            sig = (shift['assignment_type_id'], tuple(shift['service_ids']), ancestors)
+            sig_cache = entry[4]
             hit = sig_cache.get(sig)
             if hit is not None:
                 return hit
             res = (service_scope_matches(scope, shift)
-                   and (not scope.get("location_id") or scope["location_id"] in ancestor_ids(data, shift["location_id"]))
+                   and (not scope.get("location_id") or scope["location_id"] in ancestors)
                    and (not scope.get("assignment_type_id") or scope["assignment_type_id"] == shift["assignment_type_id"])
-                   and (not entry[3] or conditions_match(data, entry[2], None, shift, None, None)))
+                   and (not entry[2] or conditions_match(data, entry[1], None, shift, None, None)))
             if len(sig_cache) < 4096:
                 sig_cache[sig] = res
             return res
@@ -1937,17 +1925,13 @@ def validate_session_setup(data, shift, shifts, definition, add):
         add("LOCATION_TYPE", "Location type is not permitted for this assignment type", sid)
     if not valid_dates(data["location_types"][loc["location_type_id"]], start, end, zone):
         add("LOCATION_TYPE_INACTIVE", "Location type is not active for the session interval", sid)
-    line_cache = data.get('_line_index_cache')
     loc_id_key = loc["id"]
-    chains = None
-    if line_cache is not None and not data.get('_captured_locations') and not data.get('_current_locations'):
-        la_cache = line_cache.get('_location_authorities')
-        if la_cache is None or la_cache[0] is not data['locations']:
-            la_cache = line_cache['_location_authorities'] = (data['locations'], {})
-        chains = la_cache[1].get(loc_id_key)
+    la_cache = data.get("_eval_location_authorities")
+    if la_cache is not None:
+        chains = la_cache.get(loc_id_key)
         if chains is None:
-            chains = la_cache[1][loc_id_key] = tuple(location_authorities(data, loc_id_key))
-    if chains is None:
+            chains = la_cache[loc_id_key] = tuple(location_authorities(data, loc_id_key))
+    else:
         chains = list(location_authorities(data, loc_id_key))
     if any(not valid_dates(row, start, end, zone) for chain in chains for row in chain):
         add("LOCATION_INACTIVE", "A location or parent resource is inactive", sid)
@@ -2848,7 +2832,12 @@ def incremental_edit_scope(data, before, previous, rule_sources):
 
     was = {row['id']: shift_input(row) for row in old['shifts'] if row['id'] in prior_ids}
     now = {row['id']: shift_input(row) for row in own}
-    touched = {sid for sid in was.keys() | now.keys() if was.get(sid) != now.get(sid)}
+    was_reasons = {row['id']: {p['id']: p.get('override_reason') for p in row.get('participants', ())}
+                   for row in old['shifts'] if row['id'] in prior_ids}
+    now_reasons = {row['id']: {p['id']: p.get('override_reason') for p in row.get('participants', ())}
+                   for row in own}
+    touched = {sid for sid in was.keys() | now.keys()
+               if was.get(sid) != now.get(sid) or was_reasons.get(sid) != now_reasons.get(sid)}
     changed_before = [row for row in old['shifts'] if row['id'] in touched]
     changed_after = [row for row in own if row['id'] in touched]
     scope = assignment_scope(data, changed_before, changed_after)
@@ -2866,7 +2855,8 @@ def incremental_edit_scope(data, before, previous, rule_sources):
             any_setup_changed = True
         for assignment_id in old_people.keys() | new_people.keys():
             before_row, after_row = old_people.get(assignment_id), new_people.get(assignment_id)
-            if setup_changed or before_row != after_row:
+            if (setup_changed or before_row != after_row
+                    or was_reasons.get(sid, {}).get(assignment_id) != now_reasons.get(sid, {}).get(assignment_id)):
                 people.update(row['person_id'] for row in (before_row, after_row) if row is not None)
     # Each edited person keeps their whole duty horizon for window and adjacent-duties rules.
     scope['people'] = people
@@ -2940,11 +2930,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                        else supervision_commitments(data) if quota_only
                        else {} if person_shifts is not None
                        else defaultdict(list))
+    _scope_matches = bound_fact_cache(data.get("_scope_matches_cache"), data) if "_active_policies" in data else None
+    _categories = bound_fact_cache(data.get("_categories_cache"), data) if "_active_policies" in data else None
+    _capabilities = bound_fact_cache(data.get("_capabilities_cache"), data) if "_active_policies" in data else None
     data = {**data, "policies": policies,
             "_person_rows": data["_person_rows"] if "_series_state_cache" in data or "_active_policies" in data else index_person_rows(data),
             "_policy_applies_cache": data.get("_policy_applies_cache", {}),
             "_policy_applies_people": True,
-            "_workload_matches_cache": data.get("_workload_matches_cache", {}),
             "_allocation_match_cache": data.get("_allocation_match_cache", {}),
             "_scope_interval_cache": data.get("_scope_interval_cache", {}),
             "_bucket_keys_cache": data.get("_bucket_keys_cache", {}), "_person_dates_cache": data.get("_person_dates_cache", {}),
@@ -2953,7 +2945,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_restriction_index_cache": data.get("_restriction_index_cache", {}),
             # Restriction intervals can include leave-buffer availability; own them per evaluation.
             "_restriction_interval_cache": {},
-            "_scope_matches_cache": data.get("_scope_matches_cache", {}),
+            "_scope_matches_cache": {} if _scope_matches is None else _scope_matches,
             "_line_index_cache": data.get("_line_index_cache", {}),
             # Dated qualification is assignment-independent; never carry it across evaluations or edits.
             "_qualification_cache": qualification_cache,
@@ -2966,8 +2958,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_coverage_availability_owned": True,
             # Absence answers read dated rotations and availability; own them per evaluation.
             "_candidate_absence_cache": {},
-            "_categories_cache": data.get("_categories_cache", {}),
-            "_capabilities_cache": data.get("_capabilities_cache", {}),
+            "_categories_cache": {} if _categories is None else _categories,
+            "_capabilities_cache": {} if _capabilities is None else _capabilities,
+            "_eval_location_authorities": {},
             "_supervision_commitments": sup_commitments}
     from .date_sets import prepare_date_sets
     data['_date_set_cache'] = prepare_date_sets(data)
@@ -3262,8 +3255,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 for pid in presence.load(shift):
                     add("PARTICIPATION_INVALID", "Planned presence segments are invalid; no qualified cover is inferred",
                         shift["id"], pid)
-            if definitions[shift['id']].get('supervision'):
-                supervisors.update(p['person_id'] for p in shift['participants'])
+            supervisors.update(p['person_id'] for p in shift['participants'])
         for pid in trial_people | supervisors:
             for shift in person_shifts(pid):
                 if shift['id'] not in shifts_by_id:
@@ -3285,10 +3277,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 for pid in presence.load(shift):
                     add("PARTICIPATION_INVALID", "Planned presence segments are invalid; no qualified cover is inferred",
                         shift["id"], pid)
+            supervisors.update(p['person_id'] for p in shift['participants'])
             if definitions[shift['id']].get('supervision'):
                 has_supervised_checked = True
-                supervisors.update(p['person_id'] for p in shift['participants'])
-        needs_full_sup = not reuse_sup and explain_findings and has_supervised_checked
+        has_sup_companion = any(p['definition']['rule'].get('companion_count') == 'supervisor' for p in counted_policies)
+        needs_full_sup = not reuse_sup and explain_findings and (has_supervised_checked or has_sup_companion)
         scoped_sup_only = not reuse_sup and not needs_full_sup
         partial_people = set(partial['people'])
         presence_cache = data.get('_assignment_presence_cache')
@@ -3323,9 +3316,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 bad = presence.load(shift)
                 if bad:
                     invalid_by_shift[sid] = bad
+            supervisors.update(p['person_id'] for p in shift['participants'])
             if definitions[sid].get('supervision'):
                 has_supervised_checked = True
-                supervisors.update(p['person_id'] for p in shift['participants'])
         if invalid_by_shift:
             for shift in shifts:
                 sid = shift['id']
@@ -3346,7 +3339,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 and p['definition']['rule']['kind'] == 'spread_evenly' for p in counted_policies)
             or any(p['definition']['rule']['kind'] == 'supervision_continuity' for p in counted_policies)
             or any(p['definition']['rule']['kind'] == 'allocation_order' for p in policies)))
-        needs_full_sup = not reuse_sup and ((explain_findings and has_supervised_checked) or has_sup_global)
+        has_sup_companion = any(p['definition']['rule'].get('companion_count') == 'supervisor' for p in counted_policies)
+        needs_full_sup = not reuse_sup and ((explain_findings and (has_supervised_checked or has_sup_companion)) or has_sup_global)
         scoped_sup_only = not reuse_sup and not needs_full_sup
         seen_pids = set()
         person_order = []
@@ -4051,12 +4045,6 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         only = data.get("person_rule_subjects") if partial is None or complete_partial else partial["people"]
         scope = policy["definition"]["scope"]
         named = named_people(scope)  # a rule naming people never applies to anyone else
-        p_dept = policy["department_id"]
-        p_types = data.get("types", {})
-        p_univ = (policy.get("active", True) and isinstance(p_dept, str) and bool(p_dept.strip())
-                  and is_universal_scope(scope))
-        p_starts_dt = _midnight(policy["starts_on"], zone) if p_univ and policy.get("starts_on") else None
-        p_ends_dt = _midnight(policy["ends_on"], zone) if p_univ and policy.get("ends_on") else None
         p_include_ot = rule.get("include_overtime", True)
         hours_by_person = None
         if kind == 'max_hours' and not defer_limit:
@@ -4076,18 +4064,6 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             observed = hours_by_person.get(pid) if hours_by_person is not None else None
             if observed is not None:
                 focal = observed[0]
-            elif p_univ:
-                focal = []
-                for s, p, a, b in entries:
-                    if s["id"] not in focus or (not p_include_ot and p["overtime"]):
-                        continue
-                    typ = p_types.get(s.get("assignment_type_id"))
-                    if not typ or typ.get("department_id") != p_dept:
-                        continue
-                    lo = p_starts_dt if p_starts_dt is not None and p_starts_dt > a else a
-                    hi = p_ends_dt if p_ends_dt is not None and p_ends_dt < b else b
-                    if lo < hi and (p_starts_dt is None or p_starts_dt < b) and (p_ends_dt is None or a < p_ends_dt):
-                        focal.append((s, p, a, b))
             else:
                 focal = [
                     (s, p, a, b) for s, p, a, b in entries if s["id"] in focus
@@ -4408,7 +4384,17 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 or (any(p['definition']['rule'].get('exclude_fixed_schedule') for p in catalogue)
                     and any(series_definition(s).get('usual_assignees_fixed', False) for s in shifts))):
             return False, None
-        inc_people = set(partial['people'])
+        policy_names = {p['id']: p.get('name') for p in catalogue}
+        if any(row.get('policy_name') is not None and row['policy_id'] in policy_names
+               and row['policy_name'] != policy_names[row['policy_id']]
+               for row in prev_qr.get('rows', [])):
+            return False, None
+        people_map = data.get('people') or {}
+        renamed_people = {
+            row['person_id'] for row in prev_qr.get('rows', [])
+            if (people_map.get(row['person_id']) or {}).get('display_name', row['display_name']) != row['display_name']
+        }
+        inc_people = set(partial['people']) | renamed_people
         sorted_catalogue = sorted(catalogue, key=lambda p: p['id'])
         policy_order_map = {}
         tz_name = prev_qr.get('timezone') or zone

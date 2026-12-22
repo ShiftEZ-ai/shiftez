@@ -381,6 +381,7 @@ CACHES = {
     "domain/conditions:_is_date_field": platform("Field metadata"),
     **_names("domain/conditions", "_bucket_descriptor _bucket_tree", scoped("departments")),
     "domain/date_sets:_resolved_entry": scoped("date_sets"),
+    "domain/fairness:_date_range": platform("Calendar arithmetic"),
     "domain/participation:_cached_presence_intervals": scoped("assignments"),
     **_names("domain/rule_lines", "_valid _sources _expanded", scoped("policies")),
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),

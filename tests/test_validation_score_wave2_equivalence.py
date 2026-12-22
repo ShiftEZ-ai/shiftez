@@ -940,3 +940,463 @@ def test_all_rule_catalogue_categories_and_allocation_order_equivalence():
         assert score.schedule_score(dept_data, inc) == score.schedule_score(dept_data, full)
         previous = inc
 
+
+def test_scope_matches_cache_invalidates_on_shallow_copy_and_fact_edits():
+    """Sharing _scope_matches_cache / _categories_cache / _capabilities_cache across modified copies never leaks."""
+    data = _rich_department(n_people=6, n_days=5, shifts_per_day=2, include_overlaps=False, include_rot_leave=False)
+    pid = next(iter(data['people']))
+    rank = next(iter(data['categories']))
+    shift = data['shifts'][0]
+    a, b = aware(shift['start']), aware(shift['end'])
+    scope = {'category_ids': [rank]}
+
+    cached = {**data, '_scope_matches_cache': {}, '_categories_cache': {}, '_capabilities_cache': {},
+              '_line_index_cache': {}, '_person_dates_cache': {}}
+    assert conditions.scope_matches_throughout(cached, scope, pid, shift, a, b, rotation_at=a) is True
+    assert conditions.scope_matches_throughout(cached, scope, pid, shift, a, b) is True
+    assert rank in validation.categories_for(cached, pid, a, b)
+
+    # Shallow copy changing memberships must immediately return False / empty set despite sharing cache dicts.
+    no_memberships = {**cached, 'memberships': []}
+    assert conditions.scope_matches_throughout(no_memberships, scope, pid, shift, a, b, rotation_at=a) is False
+    assert conditions.scope_matches_throughout(no_memberships, scope, pid, shift, a, b) is False
+    assert validation.categories_for(no_memberships, pid, a, b) == set()
+
+    # In-place list mutation (.clear()) must also invalidate via length check.
+    inplace = copy.deepcopy(data)
+    inplace['_scope_matches_cache'] = {}
+    inplace['_categories_cache'] = {}
+    assert conditions.scope_matches_throughout(inplace, scope, pid, shift, a, b, rotation_at=a) is True
+    inplace['memberships'].clear()
+    assert conditions.scope_matches_throughout(inplace, scope, pid, shift, a, b, rotation_at=a) is False
+    assert validation.categories_for(inplace, pid, a, b) == set()
+
+    # Shallow copy changing grants must invalidate capabilities_for.
+    cap = _id('cap-inval')
+    dept = data['workspace']['department_id']
+    with_grant = {
+        **data,
+        'capabilities': {cap: {'id': cap, 'active': True}},
+        'grants': [{'id': _id('g1'), 'person_id': pid, 'department_id': dept,
+                    'capability_id': cap, 'service_id': None, 'starts_on': '2020-01-01', 'revoked': False}],
+        '_capabilities_cache': {},
+    }
+    assert cap in validation.capabilities_for(with_grant, pid, shift, a, b)
+    assert validation.capabilities_for({**with_grant, 'grants': []}, pid, shift, a, b) == set()
+
+
+def test_location_ancestry_cache_invalidates_on_inplace_parent_edit():
+    """Mutating a location's parent_id in-place immediately updates session_matches, scope_matches_throughout, and setup."""
+    data = _rich_department(n_people=4, n_days=4, shifts_per_day=1, include_overlaps=False, include_rot_leave=False)
+    shift = data['shifts'][0]
+    room = shift['location_id']
+    loc_type = data['locations'][room]['location_type_id']
+    wing_a, wing_b = _id('loc-wing-a'), _id('loc-wing-b')
+    data['locations'][wing_a] = {'id': wing_a, 'name': 'Wing A', 'parent_id': None,
+                                 'location_type_id': loc_type, 'capacity': 50, 'active': True}
+    data['locations'][wing_b] = {'id': wing_b, 'name': 'Wing B', 'parent_id': None,
+                                 'location_type_id': loc_type, 'capacity': 50, 'active': False}
+    data['locations'][room]['parent_id'] = wing_a
+
+    view = {**data, '_line_index_cache': {}, '_scope_matches_cache': {}}
+    scope_a = {'location_id': wing_a}
+    scope_b = {'location_id': wing_b}
+    pid = next(iter(data['people']))
+    a, b = aware(shift['start']), aware(shift['end'])
+
+    assert validation.session_matches(view, scope_a, shift) is True
+    assert validation.session_matches(view, scope_b, shift) is False
+    assert conditions.scope_matches_throughout(view, scope_a, pid, shift, a, b) is True
+    assert conditions.scope_matches_throughout(view, scope_b, pid, shift, a, b) is False
+
+    # Mutate parent_id IN-PLACE (same dict object identity!) to inactive wing_b.
+    view['locations'][room]['parent_id'] = wing_b
+    assert validation.session_matches(view, scope_a, shift) is False
+    assert validation.session_matches(view, scope_b, shift) is True
+    assert conditions.scope_matches_throughout(view, scope_a, pid, shift, a, b) is False
+    assert conditions.scope_matches_throughout(view, scope_b, pid, shift, a, b) is True
+
+    # validate_session_setup must also reflect the in-place parent change on a subsequent call.
+    codes_before = []
+    view['locations'][room]['parent_id'] = wing_a
+    validation.validate_session_setup(view, shift, view['shifts'], shift['type_snapshot']['definition'],
+                                      lambda code, *args, **kwargs: codes_before.append(code))
+    assert 'LOCATION_INACTIVE' not in codes_before
+    codes_after = []
+    view['locations'][room]['parent_id'] = wing_b
+    validation.validate_session_setup(view, shift, view['shifts'], shift['type_snapshot']['definition'],
+                                      lambda code, *args, **kwargs: codes_after.append(code))
+    assert 'LOCATION_INACTIVE' in codes_after
+
+
+def test_is_universal_scope_rejects_unknown_falsy_keys():
+    """Any unknown scope key (even falsy) must force the slow path rather than matching universally."""
+    assert conditions.is_universal_scope({}) is True
+    assert conditions.is_universal_scope({'weekdays': [0, 1, 2, 3, 4, 5, 6], 'start_time': '00:00', 'end_time': '24:00'}) is True
+    assert conditions.is_universal_scope({'person_id': None, 'service_ids': [], 'conditions': None}) is True
+    for unknown in ({'unknown_flag': False}, {'future_filter': []}, {'extra_field': None},
+                    {'custom_text': ''}, {'_private_flag': False}):
+        assert conditions.is_universal_scope(unknown) is False, unknown
+
+
+def test_recorded_origin_main_02a3ce32b_baseline_parity():
+    """Prove exact bit-for-bit parity against pre-change origin/main (02a3ce32b) recorded outputs (full & incremental)."""
+    from collections import Counter
+    import hashlib
+
+    d0 = _rich_department(n_people=10, n_days=7, shifts_per_day=2)
+    d1 = copy.deepcopy(d0)
+    sh = d1['shifts'][0]
+    new_pid = next(pid for pid in sorted(d1['people']) if all(p['person_id'] != pid for p in sh['participants']))
+    sh['participants'][0] = {**sh['participants'][0], 'id': _id('main-ref-edit'), 'person_id': new_pid}
+    d1['input_manifest'] = input_manifest.manifest(d1)
+    d1['fingerprint'] = d1['input_manifest']['token']
+
+    # Recorded verbatim from unmodified origin/main commit 02a3ce32b4ab (PYTHONHASHSEED=0).
+    expected = [
+        {
+            'valid': False, 'errors': 5, 'warnings': 22, 'n_findings': 27,
+            'codes': [('BALANCE_GOAL', 8), ('QUOTA_ABOVE_TARGET', 2), ('QUOTA_BELOW_MINIMUM', 4),
+                      ('QUOTA_BELOW_TARGET', 4), ('ROTATION_LEAVE_NOT_ALLOWED', 1),
+                      ('RUN_TOO_SHORT', 4), ('WORK_TOGETHER', 4)],
+            'score': 59, 'publishable': False,
+            'components': {'coverage': 1.0, 'rules': 0.9231, 'fairness': 0.5929, 'preferences': 0.5549, 'stability': None},
+            'n_alloc_items': 37, 'alloc_sha': 'a7409669f6880e84',
+            'pub_sha': '438e219fba2d7525', 'score_sha': '50cf3cb2e589536a',
+        },
+        {
+            'valid': False, 'errors': 5, 'warnings': 25, 'n_findings': 30,
+            'codes': [('BALANCE_GOAL', 8), ('DAYS_OFF_SHORT', 1), ('QUOTA_ABOVE_TARGET', 2),
+                      ('QUOTA_BELOW_MINIMUM', 4), ('QUOTA_BELOW_TARGET', 4),
+                      ('ROTATION_LEAVE_NOT_ALLOWED', 1), ('RUN_TOO_SHORT', 4), ('WORK_TOGETHER', 6)],
+            'score': 59, 'publishable': False,
+            'components': {'coverage': 1.0, 'rules': 0.9231, 'fairness': 0.5929, 'preferences': 0.5429, 'stability': None},
+            'n_alloc_items': 37, 'alloc_sha': '668bfd0c7d9a18b9',
+            'pub_sha': 'dfd87ac503f54d7f', 'score_sha': '5c01accb0983740b',
+        },
+    ]
+
+    def check_against_baseline(data, ev, exp):
+        pub = _public(ev)
+        sc = score.schedule_score(data, ev)
+        rules = conditions.active_rules(data['policies'], context=data)
+        ai = allocation_score.allocation_score_items({**data, 'policies': rules})
+        ai_norm = [(it['person_id'], it['policy']['id'] if isinstance(it.get('policy'), dict) else None,
+                    it['label'], str(it['weight']), str(it['loss']), str(it['active'])) for it in ai]
+        assert pub['valid'] == exp['valid']
+        assert pub['error_count'] == exp['errors']
+        assert pub['warning_count'] == exp['warnings']
+        assert len(pub['findings']) == exp['n_findings']
+        assert sorted(Counter(f['code'] for f in pub['findings']).items()) == exp['codes']
+        assert sc['score'] == exp['score']
+        assert sc['publishable'] == exp['publishable']
+        assert {k: v['value'] for k, v in sc['components'].items()} == exp['components']
+        assert len(ai_norm) == exp['n_alloc_items']
+        assert hashlib.sha256(json.dumps(ai_norm, sort_keys=True).encode()).hexdigest()[:16] == exp['alloc_sha']
+        assert hashlib.sha256(json.dumps(pub, sort_keys=True, default=str).encode()).hexdigest()[:16] == exp['pub_sha']
+        assert hashlib.sha256(json.dumps(sc, sort_keys=True, default=str).encode()).hexdigest()[:16] == exp['score_sha']
+
+    ev0 = validation.evaluate(d0, session_parts=True)
+    check_against_baseline(d0, ev0, expected[0])
+
+    # Step 1: BOTH full evaluate() and incremental evaluate() must match recorded 02a3ce32b baseline verbatim!
+    ev1_full = validation.evaluate(d1, session_parts=True)
+    check_against_baseline(d1, ev1_full, expected[1])
+
+    prev0 = _stamp_previous(json.loads(json.dumps(ev0)), d0)
+    scope1 = validation.incremental_edit_scope(d1, {'workspace': d0['workspace'], 'shifts': d0['shifts']}, prev0, {})
+    assert scope1 is not None and scope1['assignment_only'] is True
+    ev1_inc = validation.evaluate({**d1, '_partial': scope1}, session_parts=True)
+    check_against_baseline(d1, ev1_inc, expected[1])
+
+
+def test_allocation_score_unsupervised_duty_with_supervisor_preferences_no_crash():
+    """Unsupervised duties with supervisor/mentor/supervisor-group allocation preferences must not raise TypeError."""
+    data = _rich_department(n_people=6, n_days=4, shifts_per_day=1, include_overlaps=False, include_rot_leave=False)
+    dept = data['workspace']['department_id']
+    people = sorted(data['people'])
+    trainee, supervisor = people[0], people[1]
+    data['mentorships'] = [{'id': _id('unsup:m1'), 'person_id': trainee, 'mentor_id': supervisor, 'starts_on': '2020-01-01', 'ends_on': None}]
+    for sh in data['shifts']:
+        sh['participants'] = [
+            {'id': _id(f'unsup:{sh["id"]}:{trainee}'), 'person_id': trainee,
+             'start': sh['start'], 'end': sh['end'], 'participation': 'staff', 'overtime': False}
+        ]
+    for name, body in (
+        ('named_sup', {'priority': 5, 'supervisor_ids': [supervisor]}),
+        ('mentor', {'priority': 5, 'supervisor_relationship': 'mentor'}),
+        ('bal_sup', {'priority': 5, 'balance_by': 'supervisor'}),
+        ('bal_sup_group', {'priority': 5, 'balance_by': 'supervisor_group', 'supervisor_ids': [supervisor]}),
+    ):
+        d = copy.deepcopy(data)
+        d['policies'] = [{
+            'id': _id(f'unsup-pol:{name}'), 'name': name, 'kind': 'allocation_preference',
+            'department_id': dept, 'status': 'active', 'active': True, 'revision': 1,
+            'starts_on': '2020-01-01', 'ends_on': None,
+            'definition': PolicyDefinition.model_validate({
+                'rule': {'kind': 'allocation_preference', **body},
+                'scope': {}, 'severity': 'advisory',
+            }).model_dump(mode='json'),
+        }]
+        d['input_manifest'] = input_manifest.manifest(d)
+        d['fingerprint'] = d['input_manifest']['token']
+        ev = validation.evaluate(d)
+        sc = score.schedule_score(d, ev)
+        assert isinstance(sc['score'], (int, float)), name
+
+
+def test_companion_supervisor_cover_on_unsupervised_duty_incremental_parity():
+    """companion_count='supervisor' on unsupervised duties must load supervisor commitments in partial & incremental paths."""
+    data = _rich_department(n_people=6, n_days=4, shifts_per_day=2, include_overlaps=False, include_rot_leave=False)
+    dept = data['workspace']['department_id']
+    rank = next(iter(data['categories']))
+    people = sorted(data['people'])
+    sup_pid, other_pid = people[0], people[1]
+    # Put sup_pid as 'supervisor' on two overlapping unsupervised shifts on day 0, plus other_pid on day 1.
+    s0, s1, s2 = data['shifts'][0], data['shifts'][1], data['shifts'][2]
+    s1['start'], s1['end'] = s0['start'], s0['end']
+    s0['participants'] = [{'id': _id('comp:s0'), 'person_id': sup_pid, 'start': s0['start'], 'end': s0['end'],
+                           'participation': 'supervisor', 'overtime': False}]
+    s1['participants'] = [{'id': _id('comp:s1'), 'person_id': sup_pid, 'start': s1['start'], 'end': s1['end'],
+                           'participation': 'supervisor', 'overtime': False}]
+    s2['participants'] = [{'id': _id('comp:s2'), 'person_id': other_pid, 'start': s2['start'], 'end': s2['end'],
+                           'participation': 'staff', 'overtime': False}]
+    data['shifts'] = [s0, s1, s2]
+    data['focus_ids'] = [s0['id'], s1['id'], s2['id']]
+    data['policies'] = [{
+        'id': _id('comp:pol'), 'name': 'Companion supervisor cover', 'kind': 'minimum_cover',
+        'department_id': dept, 'status': 'active', 'active': True, 'revision': 1,
+        'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': PolicyDefinition.model_validate({
+            'rule': {
+                'kind': 'minimum_cover', 'minimum': 1, 'companion_count': 'supervisor',
+                'when_conditions': {'conditions': [{'field': 'category_ids', 'values': [rank]}]},
+            },
+            'scope': {}, 'severity': 'mandatory',
+        }).model_dump(mode='json'),
+    }]
+    data['input_manifest'] = input_manifest.manifest(data)
+    data['fingerprint'] = data['input_manifest']['token']
+    prev = validation.evaluate(data, session_parts=True)
+    before_shifts = copy.deepcopy(data['shifts'])
+
+    mutated = copy.deepcopy(data)
+    mutated['shifts'][2]['participants'] = []
+    mutated['input_manifest'] = input_manifest.manifest(mutated)
+    mutated['fingerprint'] = mutated['input_manifest']['token']
+    full = validation.evaluate(mutated, session_parts=True)
+
+    scope = validation.incremental_edit_scope(
+        mutated, {'workspace': data['workspace'], 'shifts': before_shifts},
+        _stamp_previous(json.loads(json.dumps(prev)), data), {},
+    )
+    assert scope is not None
+    inc = validation.evaluate({**mutated, '_partial': scope}, session_parts=True)
+    assert _public(inc) == _public(full)
+
+    # Also verify non-complete partial (admission check) with both explain_findings=True and False.
+    bscope = validation_scope.bounded_assignment_scope(mutated, [before_shifts[0]], [mutated['shifts'][0]])
+    if bscope is not None:
+        for explain in (True, False):
+            part = validation_scope.evaluate_assignments(mutated, bscope, explain_findings=explain)
+            full_s0_codes = sorted(f['code'] for f in full['findings'] if f.get('shift_id') == s0['id'])
+            part_s0_codes = sorted(f['code'] for f in part['findings'] if f.get('shift_id') == s0['id'])
+            assert part_s0_codes == full_s0_codes
+
+
+@pytest.mark.parametrize('rule_kind', ['block_quota', 'max_duties'])
+def test_incremental_edit_scope_detects_override_reason_changes(rule_kind):
+    """Adding or removing override_reason on the same assignment ID must trigger incremental recomputation."""
+    data = _rich_department(n_people=4, n_days=5, shifts_per_day=1, include_overlaps=False, include_rot_leave=False)
+    dept = data['workspace']['department_id']
+    people = sorted(data['people'])
+    a_pid, b_pid = people[0], people[1]
+    data['shifts'] = data['shifts'][:3]
+    data['focus_ids'] = [s['id'] for s in data['shifts']]
+    for idx, (pid, reason) in enumerate(((a_pid, None), (a_pid, 'Approved exception reason'), (b_pid, None))):
+        sh = data['shifts'][idx]
+        sh['participants'] = [{
+            'id': _id(f'ovr:{idx}'), 'person_id': pid, 'start': sh['start'], 'end': sh['end'],
+            'participation': 'staff', 'overtime': False, 'override_reason': reason,
+        }]
+    rule = ({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+             'starts_on': data['workspace']['starts_on'], 'ends_on': data['workspace']['ends_on']}
+            if rule_kind == 'block_quota'
+            else {'kind': 'max_duties', 'maximum': 1, 'window': 'week'})
+    data['policies'] = [{
+        'id': _id(f'ovr-pol:{rule_kind}'), 'name': f'Limit {rule_kind}', 'kind': rule_kind,
+        'department_id': dept, 'status': 'active', 'active': True, 'revision': 1,
+        'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': PolicyDefinition.model_validate({
+            'rule': rule, 'scope': {}, 'severity': 'mandatory', 'exception_allowed': True,
+        }).model_dump(mode='json'),
+    }]
+    data['input_manifest'] = input_manifest.manifest(data)
+    data['fingerprint'] = data['input_manifest']['token']
+    prev = validation.evaluate(data, session_parts=True)
+    before_shifts = copy.deepcopy(data['shifts'])
+
+    # Remove override_reason on assignment 1 (same assignment ID, same person).
+    mutated = copy.deepcopy(data)
+    mutated['shifts'][1]['participants'][0]['override_reason'] = None
+    mutated['input_manifest'] = input_manifest.manifest(mutated)
+    mutated['fingerprint'] = mutated['input_manifest']['token']
+
+    scope = validation.incremental_edit_scope(
+        mutated, {'workspace': data['workspace'], 'shifts': before_shifts},
+        _stamp_previous(json.loads(json.dumps(prev)), data), {},
+    )
+    assert scope is not None and a_pid in scope['people']
+    inc = validation.evaluate({**mutated, '_partial': scope}, session_parts=True)
+    full = validation.evaluate(mutated, session_parts=True)
+    assert _public(inc) == _public(full)
+    assert score.schedule_score(mutated, inc) == score.schedule_score(mutated, full)
+    assert full['error_count'] >= 1 and inc['error_count'] == full['error_count']
+
+
+def test_incremental_quotas_refresh_renamed_person_and_rule_names():
+    """Renaming a person or a quota policy while editing another person's shift refreshes quota rows cleanly."""
+    data = _rich_department(n_people=4, n_days=5, shifts_per_day=1, include_overlaps=False, include_rot_leave=False)
+    dept = data['workspace']['department_id']
+    people = sorted(data['people'])
+    a_pid, b_pid = people[0], people[1]
+    data['shifts'] = data['shifts'][:3]
+    data['focus_ids'] = [s['id'] for s in data['shifts']]
+    for idx, pid in enumerate((a_pid, a_pid, b_pid)):
+        sh = data['shifts'][idx]
+        sh['participants'] = [{
+            'id': _id(f'ren:{idx}'), 'person_id': pid, 'start': sh['start'], 'end': sh['end'],
+            'participation': 'staff', 'overtime': False,
+        }]
+    data['policies'] = [{
+        'id': _id('ren:pol'), 'name': 'Original Quota', 'kind': 'block_quota',
+        'department_id': dept, 'status': 'active', 'active': True, 'revision': 1,
+        'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': PolicyDefinition.model_validate({
+            'rule': {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 1,
+                     'starts_on': data['workspace']['starts_on'], 'ends_on': data['workspace']['ends_on']},
+            'scope': {}, 'severity': 'mandatory',
+        }).model_dump(mode='json'),
+    }]
+    data['input_manifest'] = input_manifest.manifest(data)
+    data['fingerprint'] = data['input_manifest']['token']
+    prev = validation.evaluate(data, session_parts=True)
+    before_shifts = copy.deepcopy(data['shifts'])
+
+    for mode in ('rename_person', 'rename_rule'):
+        mutated = copy.deepcopy(data)
+        mutated['shifts'][2]['participants'] = []
+        if mode == 'rename_person':
+            mutated['people'][a_pid]['display_name'] = 'Renamed Synthetic Clinician'
+        else:
+            mutated['policies'][0]['name'] = 'Renamed Quota Policy'
+            mutated['policies'][0]['revision'] = 2
+        mutated['input_manifest'] = input_manifest.manifest(mutated)
+        mutated['fingerprint'] = mutated['input_manifest']['token']
+        scope = validation.incremental_edit_scope(
+            mutated, {'workspace': data['workspace'], 'shifts': before_shifts},
+            _stamp_previous(json.loads(json.dumps(prev)), data), {},
+        )
+        assert scope is not None
+        inc = validation.evaluate({**mutated, '_partial': scope}, session_parts=True)
+        full = validation.evaluate(mutated, session_parts=True)
+        assert _public(inc) == _public(full), mode
+
+
+def test_extended_features_programmes_cohorts_mentorships_date_sets_resources_series_equivalence():
+    """Programmes, cohorts, mentorships, date sets, resource pools, recurring-series hints, and trial ranking stay bit-identical."""
+    data = _rich_department(n_people=10, n_days=8, shifts_per_day=2)
+    dept = data['workspace']['department_id']
+    people = sorted(data['people'])
+    prog_id, cohort_id, pool_id, dset_id, series_id = (
+        _id('ext:prog'), _id('ext:cohort'), _id('ext:pool'), _id('ext:dset'), _id('ext:series')
+    )
+    data['programmes'] = {prog_id: {'id': prog_id, 'name': 'Fellowship', 'active': True}}
+    data['cohorts'] = {cohort_id: {'id': cohort_id, 'name': 'Cohort 2026', 'active': True}}
+    for rot in data['rotations']:
+        rot['cohort_id'] = cohort_id
+    data['programme_memberships'] = [
+        {'id': _id(f'ext:pm-{pid}'), 'person_id': pid, 'programme_id': prog_id,
+         'cohort_id': cohort_id, 'starts_on': '2020-01-01', 'ends_on': '2027-01-01'}
+        for pid in people[:5]
+    ]
+    data['mentorships'] = [
+        {'id': _id(f'ext:m-{i}'), 'person_id': people[i], 'mentor_id': people[5 + i],
+         'starts_on': '2020-01-01', 'ends_on': None, 'strength': 'preferred'}
+        for i in range(4)
+    ]
+    data['date_sets'] = {
+        dset_id: {
+            'id': dset_id, 'department_id': dept, 'name': 'Teaching Days', 'active': True, 'revision': 1,
+            'definition': {'entries': [{'name': 'Grand Rounds', 'starts_on': '2026-10-03', 'ends_on': '2026-10-05'}]},
+        }
+    }
+    data['resource_pools'] = {
+        pool_id: {'id': pool_id, 'department_id': dept, 'name': 'Scanner', 'capacity': 1, 'active': True}
+    }
+    data['series'] = {
+        series_id: {'id': series_id, 'department_id': dept, 'usual_assignees_fixed': False,
+                    'usual_assignee_ids': [people[0], people[1]]}
+    }
+    for idx, sh in enumerate(data['shifts']):
+        if idx < 4:
+            sh['type_snapshot']['definition']['resources'] = [
+                {'resource_pool_id': pool_id, 'units': 1, 'from_minute': 0}
+            ]
+        if idx % 3 == 0:
+            sh['series_id'] = series_id
+    data['policies'].extend([
+        {
+            'id': _id('ext:pol-prog'), 'name': 'Fellowship week cap', 'kind': 'max_duties',
+            'department_id': dept, 'status': 'active', 'active': True, 'revision': 1,
+            'starts_on': '2020-01-01', 'ends_on': None,
+            'definition': PolicyDefinition.model_validate({
+                'rule': {'kind': 'max_duties', 'maximum': 3, 'window': 'week'},
+                'scope': {'programme_id': prog_id, 'conditions': {'conditions': [
+                    {'field': 'cohort_ids', 'op': 'any', 'values': [cohort_id]},
+                ]}},
+                'severity': 'mandatory',
+            }).model_dump(mode='json'),
+        },
+        {
+            'id': _id('ext:pol-dset'), 'name': 'Teaching days preference', 'kind': 'allocation_preference',
+            'department_id': dept, 'status': 'active', 'active': True, 'revision': 1,
+            'starts_on': '2020-01-01', 'ends_on': None,
+            'definition': PolicyDefinition.model_validate({
+                'rule': {'kind': 'allocation_preference', 'priority': 4, 'supervisor_relationship': 'mentor'},
+                'scope': {'conditions': {'conditions': [
+                    {'field': 'date_set_ids', 'op': 'any', 'values': [dset_id]},
+                ]}},
+                'severity': 'advisory',
+            }).model_dump(mode='json'),
+        },
+    ])
+    data['input_manifest'] = input_manifest.manifest(data)
+    data['fingerprint'] = data['input_manifest']['token']
+
+    ev0 = validation.evaluate(data, session_parts=True)
+    # Check placement_effects (fill/swap option ranking) using shared prepared trials vs fresh full evaluations.
+    effects = score.placement_effects(data, ev0, data['shifts'][0]['id'], people[:4])
+    assert len(effects) == 4
+
+    # Multi-shift edit across series + resource-pool shifts: incremental must equal full bit-for-bit.
+    before_shifts = copy.deepcopy(data['shifts'])
+    mutated = copy.deepcopy(data)
+    for idx in (0, 3):
+        sh = mutated['shifts'][idx]
+        cand = people[7 + (idx % 2)]
+        if sh['participants'] and all(p['person_id'] != cand for p in sh['participants']):
+            sh['participants'][0] = {**sh['participants'][0], 'id': _id(f'ext:ed-{idx}'), 'person_id': cand}
+    mutated['input_manifest'] = input_manifest.manifest(mutated)
+    mutated['fingerprint'] = mutated['input_manifest']['token']
+
+    scope = validation.incremental_edit_scope(
+        mutated, {'workspace': data['workspace'], 'shifts': before_shifts},
+        _stamp_previous(json.loads(json.dumps(ev0)), data), {},
+    )
+    assert scope is not None
+    inc = validation.evaluate({**mutated, '_partial': scope}, session_parts=True)
+    full = validation.evaluate(mutated, session_parts=True)
+    assert _public(inc) == _public(full)
+    assert score.schedule_score(mutated, inc) == score.schedule_score(mutated, full)
+

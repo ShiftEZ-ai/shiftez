@@ -141,6 +141,13 @@ def supervisor_work():
     data, _ = supervisor_snapshot(days=24)
     data['people'].update({f'unselected-{n}': {'display_name': f'Synthetic {n}', 'active': True}
                            for n in range(140)})
+    # Also include unselected grant-holders to prove qualification work tracks assigned supervisors,
+    # not department size or total department grant-holders.
+    for n in range(10):
+        pid = f'unselected-sup-{n}'
+        data['people'][pid] = {'display_name': f'Synthetic Supervisor {n}', 'active': True}
+        data['grants'].append({'person_id': pid, 'capability_id': 'supervise', 'department_id': 'd',
+                               'service_id': None, 'starts_on': '2020-01-01', 'ends_on': None})
     calls = Counter()
     original = allocation_score.allocation_supervisor_present
 
@@ -159,8 +166,10 @@ def supervisor_work():
 def test_supervisor_qualification_work_tracks_assignments_instead_of_department_size(supervisor_work):
     items, calls, _ = supervisor_work
     assert any(row['active'] for row in items)
-    assert len(calls) == 48 and sum(calls.values()) == 48
-    assert {person for _, person in calls} == {'a', 'b'}
+    # Only the 24 assigned supervisor appearances holding the supervision grant ('b') are qualified;
+    # neither the 140 unselected staff, the 10 unselected grant-holders, nor trainee 'a' (no grant) are checked.
+    assert len(calls) == 24 and sum(calls.values()) == 24
+    assert {person for _, person in calls} == {'b'}
 
 
 @pytest.mark.cpu_budget

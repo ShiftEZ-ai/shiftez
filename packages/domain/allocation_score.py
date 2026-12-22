@@ -8,14 +8,14 @@ from itertools import groupby
 from math import floor, lcm
 
 from . import leadership
-from .conditions import eligible_supervisors, has_session_lines, scope_tree
+from .conditions import eligible_supervisors, scope_tree
 from .generation import (allocation_policy_matches, allocation_overtime_allowed, allocation_supervisor_present,
                          has_supervisor_preference, lead_preference_rules, lead_priority_weight, preference_window,
                          preferred_supervisors, assignment_fixed, can_promote_usual_assignee, least_used_lead_goals,
                          least_used_lead_groups)
 from .generation_scope import protects_existing
 from .time import aware, local_midnight, zone_info
-from .validation import (_effective_type_definition_view, attached_to, coverage_boundary_inputs, named_people,
+from .validation import (_effective_type_definition_view, _pure_static_session_tree, attached_to, coverage_boundary_inputs, named_people,
                          person_free, policy_applies, session_matches, supervision_commitments, type_department)
 
 from .score_normalization import SCORE_SCALE as SCALE
@@ -336,7 +336,10 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         sup_rule = definition.get('supervision')
         if not sup_rule:
             # Unsupervised duties only qualify participants explicitly marked as supervisor.
-            pool = supervisor_role_by_session.get(sid, ())
+            pool = supervisor_role_by_session.get(sid, set())
+            if not pool:
+                supervisors[sid] = set()
+                return supervisors[sid]
             candidates = pool if all_supervisors else (by_session[sid] & pool)
             candidates = sorted(candidates & known_people)
         else:
@@ -386,7 +389,6 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
     person_ceilings = defaultdict(Fraction)
     zone_name = data['organisation']['timezone']
     tz = zone_info(zone_name)
-    _dynamic_session_fields = frozenset({'date', 'date_set_ids', 'usual_assignee_ids'})
     shift_time_sigs = {}
     static_groups = defaultdict(list)
     for sid, shift in focused_shifts:
@@ -422,12 +424,15 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         if not policy_people:
             continue
         tree = scope_tree(scope)
-        can_static_session = not has_session_lines(tree, _dynamic_session_fields)
+        can_static_session = _pure_static_session_tree(tree)
         matching_shifts = {}
         if can_static_session:
             for group_rows in static_groups.values():
                 check()
-                if session_matches(data, scope, group_rows[0][1]):
+                matched = session_matches(data, scope, group_rows[0][1])
+                for _ in range(len(group_rows) - 1):
+                    check()
+                if matched:
                     for sid, shift in group_rows:
                         matching_shifts[sid] = shift
         else:

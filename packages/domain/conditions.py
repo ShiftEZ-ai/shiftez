@@ -20,6 +20,39 @@ from .time import aware, local_midnight, parse_date, zone_info
 
 
 _ALL_WEEKDAYS = frozenset(range(7))
+_KNOWN_SCOPE_KEYS = frozenset({
+    'rotation_type_id', 'person_id', 'person_ids', 'category_id', 'category_ids',
+    'service_id', 'service_ids', 'location_id', 'programme_id', 'assignment_type_id',
+    'tags', 'capability_ids', 'weekdays', 'start_time', 'end_time', 'conditions',
+})
+_SNAPSHOT_FACT_KEYS = (
+    'organisation', 'workspace', 'people', 'memberships', 'grants', 'rotations',
+    'programme_memberships', 'eligibilities', 'availability', 'categories', 'capabilities',
+    'locations', 'types', 'services', 'date_sets', 'tags', 'mentorships', 'policies',
+    '_duty_categories', '_duty_capabilities', '_current_safety_scope_inputs',
+)
+
+
+def _fact_token(data):
+    """Identity-and-size token of immutable snapshot facts; invalidates when any fact is replaced or resized."""
+    return tuple(
+        (id(v), len(v)) if isinstance(v, (list, dict, set, tuple)) else id(v)
+        for v in (data.get(k) for k in _SNAPSHOT_FACT_KEYS)
+    )
+
+
+def bound_fact_cache(cache, data):
+    """Return *cache* only when bound to *data*'s immutable facts; never reuse across modified copies."""
+    if cache is None:
+        return None
+    tok = _fact_token(data)
+    owner = cache.get('__fact_owner__')
+    if owner is None:
+        if not cache:
+            cache['__fact_owner__'] = tok
+            return cache
+        return None
+    return cache if owner == tok else None
 
 
 def is_universal_scope(scope) -> bool:
@@ -27,6 +60,8 @@ def is_universal_scope(scope) -> bool:
     if not scope:
         return True
     for k, v in scope.items():
+        if k not in _KNOWN_SCOPE_KEYS:
+            return False
         if k == 'weekdays':
             if v is not None and (len(v) != 7 or set(v) != _ALL_WEEKDAYS):
                 return False
@@ -42,8 +77,6 @@ def is_universal_scope(scope) -> bool:
                     return False
                 if v.get('match', 'all') != 'all':
                     return False
-        elif k.startswith('_'):
-            return False
         elif v:
             return False
     return True
@@ -1595,7 +1628,7 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
             u = uentry[1]
         if u:
             return a < b
-    cache = data.get('_scope_matches_cache')
+    cache = bound_fact_cache(data.get('_scope_matches_cache'), data)
     if (cache is not None and rotation_at is not None and person_id is not None
             and a is not None and b is not None and a < b and rotation_at == a):
         _, _, _, _, dated_scope, _, pure_person = _scope_meta(scope, True, line_cache)
@@ -1609,23 +1642,25 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
                 if len(cache) < _SCOPE_CACHE_LIMIT:
                     cache[pkey] = scope, result
                 return result
-            dates_cache = data.get('_person_dates_cache')
-            if dates_cache is not None:
-                dkey = ('points', person_id)
-                if dkey not in dates_cache:
-                    dates_cache[dkey] = _change_points(data, person_id)
-                points = dates_cache[dkey]
-                idx_a = bisect_right(points, a)
-                if idx_a == bisect_left(points, b):
-                    pkey = ('pure_interval', id(scope), person_id, idx_a)
-                    hit = cache.get(pkey)
-                    if hit is not None and hit[0] is scope:
-                        return hit[1]
-                    result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
-                    if len(cache) < _SCOPE_CACHE_LIMIT:
-                        cache[pkey] = scope, result
-                    return result
-    key = id(scope), person_id, id(shift), a, b, rotation_at
+            dkey = ('points', person_id)
+            points = cache.get(dkey)
+            if points is None:
+                points = _change_points(data, person_id)
+                if len(cache) < _SCOPE_CACHE_LIMIT:
+                    cache[dkey] = points
+            idx_a = bisect_right(points, a)
+            if idx_a == bisect_left(points, b):
+                pkey = ('pure_interval', id(scope), person_id, idx_a)
+                hit = cache.get(pkey)
+                if hit is not None and hit[0] is scope:
+                    return hit[1]
+                result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))
+                if len(cache) < _SCOPE_CACHE_LIMIT:
+                    cache[pkey] = scope, result
+                return result
+    ancestors = (tuple(_val().ancestor_ids(data, shift['location_id']))
+                 if shift is not None and shift.get('location_id') and data.get('locations') else ())
+    key = id(scope), person_id, id(shift), ancestors, a, b, rotation_at
     if cache is not None and key in cache:
         return cache[key][2]
     result = all(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b, rotation_at=rotation_at))

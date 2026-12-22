@@ -14,10 +14,10 @@ import json
 from fractions import Fraction
 from math import ceil, gcd
 import math
-from functools import reduce
+from functools import lru_cache, reduce
 
 from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
-                         freeze_key, is_universal_scope, scope_tree, selector_sources, scope_matches_throughout)
+                         freeze_key, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
 from .time import aware, duration_hours, local_midnight, local_stamp, parse_date, zone_info
 from .score_normalization import goal_cost, share_satisfaction
@@ -212,6 +212,11 @@ def member_days(data, pid, first, last):
     return _member_days(data, pid, first, last)
 
 
+@lru_cache(maxsize=1024)
+def _date_range(first: date, last: date) -> tuple[date, ...]:
+    return tuple(first + timedelta(days=i) for i in range((last - first).days))
+
+
 def _member_days(data, pid, first, last):
     from .validation import person_rows
 
@@ -258,16 +263,11 @@ def _member_days(data, pid, first, last):
                 return []
     leave = [(aware(r['start']), aware(r['end'])) for r in person_rows(data, 'availability', pid) if r.get('kind') in AWAY]
     if not leave:
-        if len(covered) == 1 and covered[0] == (first, last):
-            cache = data.get('_person_dates_cache')
-            if cache is not None:
-                full_key = ('full_date_range', first, last)
-                if full_key not in cache:
-                    cache[full_key] = [first + timedelta(days=i) for i in range((last - first).days)]
-                return cache[full_key]
+        if len(covered) == 1:
+            return list(_date_range(covered[0][0], covered[0][1]))
         days = []
         for lo, hi in covered:
-            days.extend(lo + timedelta(days=i) for i in range((hi - lo).days))
+            days.extend(_date_range(lo, hi))
         return days
     tz = zone_info(zone)
     leave_windows = [(a, b, a.astimezone(tz).date() - timedelta(days=1), b.astimezone(tz).date() + timedelta(days=1))
@@ -1076,28 +1076,24 @@ def workload_parameters(data, policy):
     who = [pid for pid in who if pid in audience] if demand is not None else who
     unit = 1 if measure == 'duties' else 3_600_000_000
     focus = set(data['focus_ids'])
-    mdata = measurement_context(data)
-    univ = _universal_goal_info(mdata, policy)
-    if univ is not None:
-        g_rule, g_start, g_end, g_dept, g_tz = univ
-        types = mdata.get('types', {})
+    from .validation import person_free
+    sources = policy.get('_balance_sources') or [policy]
+    independent = not policy.get('_balance_people') and all(
+        source['definition']['rule'].get('period') != 'block'
+        and person_free(source['definition']['scope']) for source in sources)
+    if independent:
+        probe = who[0] if who else None
         def matches(s):
-            if not who:
+            if probe is None:
                 return False
             a, b = aware(s['start']), aware(s['end'])
-            if not (a < b):
-                return False
-            typ = types.get(s.get('assignment_type_id'))
-            dept = typ.get('department_id') if typ else None
-            if not (isinstance(dept, str) and dept.strip()) or dept != g_dept:
-                return False
-            return g_start <= a.astimezone(g_tz).date() < g_end and counts(g_rule, s)
+            return goal_applies(data, policy, probe, s, a, b)
     else:
         def matches(s):
             if not who:
                 return False
             a, b = aware(s['start']), aware(s['end'])
-            return any(goal_applies(mdata, policy, pid, s, a, b) for pid in who)
+            return any(goal_applies(data, policy, pid, s, a, b) for pid in who)
 
     closure_policies = active_absence_closure_policies(data)
     all_focused_shifts = [s for s in data['shifts'] if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)]
@@ -1144,33 +1140,17 @@ def workload_report(data, policy, planned_values=None):
     who, demand, unit = parameters['people'], parameters['demand'], parameters['unit']
     loads = dict.fromkeys(who, 0)
     focus = set(data['focus_ids'])
-    mdata = measurement_context(data)
-    univ = _universal_goal_info(mdata, policy)
-    types = mdata.get('types', {})
     closure_policies = active_absence_closure_policies(data)
     is_duties = parameters['measure'] == 'duties'
     for shift in data['shifts']:
         if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
-        if univ is not None:
-            g_rule, g_start, g_end, g_dept, g_tz = univ
-            typ = types.get(shift.get('assignment_type_id'))
-            dept = typ.get('department_id') if typ else None
-            if not (isinstance(dept, str) and dept.strip()) or dept != g_dept or not counts(g_rule, shift):
-                continue
-            for p in shift['participants']:
-                pid = p['person_id']
-                if pid in loads:
-                    a, b = aware(p['start']), aware(p['end'])
-                    if a < b and g_start <= a.astimezone(g_tz).date() < g_end:
-                        loads[pid] += 1 if is_duties else (b - a) // timedelta(microseconds=1)
-        else:
-            for p in shift['participants']:
-                pid = p['person_id']
-                if pid in loads:
-                    a, b = aware(p['start']), aware(p['end'])
-                    if goal_applies(mdata, policy, pid, shift, a, b):
-                        loads[pid] += 1 if is_duties else (b - a) // timedelta(microseconds=1)
+        for p in shift['participants']:
+            pid = p['person_id']
+            if pid in loads:
+                a, b = aware(p['start']), aware(p['end'])
+                if goal_applies(data, policy, pid, shift, a, b):
+                    loads[pid] += 1 if is_duties else (b - a) // timedelta(microseconds=1)
     if planned_values is not None:
         loads = {pid: planned_values[0].get(pid, 0) * unit for pid in who}
     emphasis = scoring_settings(data)['fairness_worst_off_emphasis']
@@ -1228,20 +1208,11 @@ def planned(data, policy, who=None, partners=None):
         shared_leads = leadership.lead_turn_pairs(data)
     focus, partners = set(data['focus_ids']), set(partners or ())
     closure_policies = active_absence_closure_policies(data)
-    mdata = measurement_context(data)
-    univ = _universal_goal_info(mdata, policy)
-    types = mdata.get('types', {})
     metric = rule['metric']
     for shift in data['shifts']:
         data.get('_check_budget', lambda: None)()
         if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
             continue
-        if univ is not None:
-            g_rule, g_start, g_end, g_dept, g_tz = univ
-            typ = types.get(shift.get('assignment_type_id'))
-            dept = typ.get('department_id') if typ else None
-            if not (isinstance(dept, str) and dept.strip()) or dept != g_dept or not counts(g_rule, shift):
-                continue
         for p in metric_participants(metric, shift):
             pid = p.get('person_id')
             if metric == 'lead_turns' and (shift['id'], pid) not in shared_leads:
@@ -1252,10 +1223,7 @@ def planned(data, policy, who=None, partners=None):
             day = a.astimezone(tz).date()
             if not periods[pid][0] <= day < periods[pid][1]:
                 continue
-            if univ is not None:
-                if not (a < b and g_start <= day < g_end):
-                    continue
-            elif not goal_applies(mdata, policy, pid, shift, a, b):
+            if not goal_applies(data, policy, pid, shift, a, b):
                 continue
             if metric == 'weekends':
                 days[pid].update(participant_weekends(p, zone, rule))
@@ -1270,20 +1238,6 @@ def planned(data, policy, who=None, partners=None):
     for pid, weekends in days.items():
         values[pid] = len(weekends)
     return values, pairs
-
-
-def _universal_goal_info(mdata, policy):
-    """Fast-path descriptor for single-source non-block universal-scope balance goals."""
-    if (legacy_semantics(mdata) or policy.get('_balance_sources')
-            or policy.get('status') != 'active' or not policy.get('active', True)):
-        return None
-    rule = policy['definition']['rule']
-    if rule.get('period') == 'block' or policy['definition'].get('strength') == 'off':
-        return None
-    if not is_universal_scope(policy['definition']['scope']):
-        return None
-    start, end = goal_period(mdata, policy, None)
-    return rule, start, end, policy['department_id'], zone_info(mdata['organisation']['timezone'])
 
 
 def goal_applies(data, policy, pid, shift, a, b):
@@ -1301,19 +1255,7 @@ def goal_applies(data, policy, pid, shift, a, b):
         independent = not policy.get('_balance_people') and all(
             source['definition']['rule'].get('period') != 'block'
             and person_free(source['definition']['scope']) for source in sources)
-        mdata = measurement_context(data)
-        univ = _universal_goal_info(mdata, policy) if independent else None
-        entry = cache[gkey] = policy, independent, {}, univ
-    univ = entry[3]
-    if univ is not None:
-        if not (a < b):
-            return False
-        g_rule, g_start, g_end, g_dept, g_tz = univ
-        typ = data.get('types', {}).get(shift.get('assignment_type_id')) if shift is not None else None
-        dept = typ.get('department_id') if typ else None
-        if not (isinstance(dept, str) and dept.strip()) or dept != g_dept:
-            return False
-        return g_start <= a.astimezone(g_tz).date() < g_end and counts(g_rule, shift)
+        entry = cache[gkey] = policy, independent, {}
     if not entry[1] and not data.get('_policy_applies_people'):
         return _goal_applies(data, policy, pid, shift, a, b)
     key = shift['id'], a, b, None if entry[1] else pid

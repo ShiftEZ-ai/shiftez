@@ -14,7 +14,7 @@ from math import floor, fsum
 import time
 
 from .recurrence import inactive
-from .conditions import active_rules, counting_key, counting_views
+from .conditions import active_rules, bound_fact_cache, counting_key, counting_views
 from .fairness import goal_reports, quota_goal_reports, report_weights, share_value, unit_for_amount
 from .patterns import SHAPE_KINDS, wish_outcomes
 from .quotas import quota_identity, quota_row_deficit
@@ -282,6 +282,9 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
     people = data['people']
     # Templates and overrides read as the checks read them: one copy per per-person line, overridden people left out.
     rules = data['_active_policies'] if '_active_policies' in data else active_rules(data['policies'], context=data)
+    _categories = bound_fact_cache(data.get('_categories_cache'), data) if '_active_policies' in data else None
+    _capabilities = bound_fact_cache(data.get('_capabilities_cache'), data) if '_active_policies' in data else None
+    _scope_matches = bound_fact_cache(data.get('_scope_matches_cache'), data) if '_active_policies' in data else None
     data = {**data, 'policies': rules, '_person_rows': data.get('_person_rows') or index_person_rows(data),
             '_score_options': options or {},
             '_policy_applies_cache': data.get('_policy_applies_cache', {}),
@@ -289,9 +292,9 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
             '_allocation_match_cache': data.get('_allocation_match_cache', {}),
             '_scope_interval_cache': data.get('_scope_interval_cache', {}),
             '_restriction_index_cache': data.get('_restriction_index_cache', {}),
-            '_categories_cache': data.get('_categories_cache', {}),
-            '_capabilities_cache': data.get('_capabilities_cache', {}),
-            '_scope_matches_cache': data.get('_scope_matches_cache', {}),
+            '_categories_cache': {} if _categories is None else _categories,
+            '_capabilities_cache': {} if _capabilities is None else _capabilities,
+            '_scope_matches_cache': {} if _scope_matches is None else _scope_matches,
             '_restriction_interval_cache': data.get('_restriction_interval_cache', {}),
             '_line_index_cache': data.get('_line_index_cache', {}),
             '_person_dates_cache': data.get('_person_dates_cache', {})}

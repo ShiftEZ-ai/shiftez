@@ -2107,7 +2107,7 @@ const appliesMarked=(kind:string,props:Record<string,Row>):Record<string,Applies
   ...Object.entries((p['x-choice-metrics']||{}) as Record<string,string[]>).map(([v,metrics])=>[`${kind}.${f}=${v}`,{metric:metrics}])]));
 /** Engine kinds as plain section headings: shown only when a rule's Settings has more than one. */
 const KIND_WORDS:Record<string,string>={block_quota:'Counts over dates or months',max_duties:'Duties per day, week or run of days',max_hours:'Hours per day, week or run of days',
-  restriction:'No duties',minimum_cover:'Fewest people',maximum_participants:'Most people',supervision_limit:'Supervision',spread_evenly:'Spread evenly',max_consecutive_weekends:'Weekends in a row',weekend_shape:'Weekend shape',
+  restriction:'No duties',minimum_cover:'Fewest people',maximum_participants:'Most people',supervision_limit:'Supervision',spread_evenly:'Spread evenly',supervision_continuity:'Supervision continuity',max_consecutive_weekends:'Weekends in a row',weekend_shape:'Weekend shape',
   shift_succession:'Duty order',forbidden_transition:'A duty not allowed after another',travel_buffer:'Travel time',together_apart:'Together or apart',allocation_preference:'Who is chosen first',balance_goal:'Fair share',min_rest:'Rest'};
 /** A setting's choices in plain words (the stored values are engine names: "assignment", "service_group"). */
 const CHOICE_WORDS:Record<string,Record<string,string>>={continuity:{whole_duty:'The same lead for the whole duty',continuous:'A lead at every moment (may hand over)'},aggregation:{assignment:'Each session on its own',service:'Across the clinic',service_group:'Across the clinic group'},

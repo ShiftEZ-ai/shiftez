@@ -3495,6 +3495,14 @@ def _prefix_setting_error(error, prefix):
     _setting_errors([(e['loc'], e['type'], e['msg']) for e in error.errors(include_input=False)], prefix)
 
 
+def _line_number_error(error, line, key):
+    """A number outside its limits, as an error on that line's number: which one, and what it may be."""
+    name = {'min': 'minimum', 'max': 'maximum'}.get(key, key.replace('_', ' '))
+    _setting_errors([(('numbers', key), e['type'], f"Line {line}: change the {name}. " + (
+        'It must be a whole number' if e['type'] == 'int_from_float' else e['msg'].replace('Input should be', 'It must be', 1)))
+        for e in error.errors(include_input=False)], ('lines', line - 1))
+
+
 def _credit_pair_errors(conditions, others):
     if (conditions is not None) != bool(others):
         field = 'credit_conditions' if conditions is None else 'credit_minimum_others'
@@ -4134,14 +4142,19 @@ class RuleLine(Schema):
 
     @model_validator(mode='after')
     def coherent(self):
-        only_fields(self.who, LEAD_FIELDS, 'Who')
-        only_fields(self.where, SESSION_SCOPE_FIELDS, 'Where')
+        for side, tree, allowed, other, other_allowed in (('Who', self.who, LEAD_FIELDS, 'Where', SESSION_SCOPE_FIELDS),
+                                                          ('Where', self.where, SESSION_SCOPE_FIELDS, 'Who', LEAD_FIELDS)):
+            try:
+                only_fields(tree, allowed, side)
+            except ValueError as error:
+                belongs = tree.fields() - allowed <= other_allowed
+                raise ValueError(f"{error}. Remove it{f' or put it in {other}' if belongs else ''}") from None
         check_count_bucket_budget({'match': 'all', 'conditions': [t.model_dump() for t in (self.who, self.where) if t]},
                                   f'Line {self.id}')
         if len(set(self.weekdays)) != len(self.weekdays) or any(d not in range(7) for d in self.weekdays):
             raise ValueError('Use unique weekdays Monday=0 through Sunday=6')
         if self.starts_on and self.ends_on and self.ends_on <= self.starts_on:
-            raise ValueError('A line must end after it starts')
+            raise ValueError('A line must end after it starts. Choose a later end date or an earlier start date')
         if set(self.source_bindings) - set(self.numbers):
             raise ValueError('A source binding needs its destination number')
         if any(key != binding.number_key for key, binding in self.source_bindings.items()):
@@ -4339,7 +4352,10 @@ class CatalogueRule(Schema):
                     raise ValueError(f"Line {n}: the {key.replace('_', ' ')} here is a preference, not mandatory")
                 if self.catalogue_version == 2 and chosen['field'] and number.value is not None:
                     value = int(number.value) if float(number.value).is_integer() else number.value
-                    _validate_primitive_value(chosen['kind'], chosen['field'], value)
+                    try:
+                        _validate_primitive_value(chosen['kind'], chosen['field'], value)
+                    except ValidationError as error:
+                        _line_number_error(error, n, key)
                 if chosen['kind'] == 'block_quota' and chosen['fixed'].get('comparison') == 'target' and number.value is not None:
                     settings = {**entry['default_settings'].get('block_quota', {}), **self.settings.get('block_quota', {}),
                                 **line.settings.get('block_quota', {}), **chosen['fixed']}

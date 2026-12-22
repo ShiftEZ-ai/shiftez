@@ -1768,6 +1768,56 @@ def _check_issue(error):
     return {'field': '.'.join(map(str, error['loc'])), 'code': 'INVALID_RULE_DEFINITION', 'message': message}
 
 
+def _same_line_issues(lines, pairs):
+    """Each pair of lines that are the same line, and how to keep one or both."""
+    from packages.domain.rule_groups import _last_day
+    out = []
+    for k, n in pairs:
+        first, second = sorted((k, n), key=lambda i: str(lines[i].get('starts_on') or ''))
+        start = lines[second].get('starts_on')
+        both = (f", or end line {first + 1} before line {second + 1} starts on {_last_day(start, 0)}"
+                if start and str(start) > str(lines[first].get('starts_on') or '') else '')
+        out.append({'lines': [k, n], 'line_ids': [lines[k]['id'], lines[n]['id']],
+                    'message': f'Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap). '
+                               f'Remove one, or change who, where or the days of one{both}'})
+    return out
+
+
+def _read_only_lines(lines):
+    """Lines with weekly round or individual spread settings, which this version keeps but does not write."""
+    from apps.api.errors import incompatible_supervision
+    return [{'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY', 'lines': [n], 'line_ids': [line['id']],
+             'message': f'Line {n + 1}: weekly round and individual spread settings are read-only in this version. '
+                        'Remove them from this line, or keep the existing rule unchanged'}
+            for n, line in enumerate(lines) if incompatible_supervision(line)]
+
+
+_RECORD_WORDS = {m.Person: 'person', m.Category: 'rank', m.Capability: 'skill', m.Programme: 'programme', m.RotationType: 'rotation type',
+                 m.Cohort: 'cohort', m.Service: 'clinic', m.Location: 'place', m.AssignmentType: 'duty type', m.DateSet: 'date set'}
+
+
+def _line_reference_refusal(db, actor, refusal, n, line, reference_rows):
+    """A refused record of one line, saying which line and field name it. An unknown record and another department's
+    read the same."""
+    from .policies import condition_reference_rows, condition_references
+    details = {'lines': [n], 'line_ids': [line['id']]}
+    for side in ('who', 'where'):
+        tree = s.Conditions.model_validate(line[side]) if line.get(side) else None
+        for leaf, _, cls in condition_reference_rows(db, actor, tree, reference_rows=reference_rows)[0]:
+            try:
+                condition_references(db, actor, Line(conditions=[leaf]), reference_rows=reference_rows)
+            except Problem as found:
+                if (found.status, found.code) != (refusal.status, refusal.code):
+                    continue
+                message = (f'Line {n + 1}: {side.capitalize()} names a {_RECORD_WORDS[cls]} this department does not have. '
+                           'Choose another or remove it' if found.code == 'NOT_FOUND' else f'Line {n + 1}: {found.message}')
+                return Problem(refusal.status, refusal.code, message, [{**details, 'field': f'lines.{n}.{side}',
+                                                                       'code': refusal.code, 'message': message}])
+    message = (f'Line {n + 1}: its settings or dates name a record this department does not have. Choose another or remove it'
+               if refusal.code == 'NOT_FOUND' else f'Line {n + 1}: {refusal.message}')
+    return Problem(refusal.status, refusal.code, message, refusal.details or [{**details, 'field': f'lines.{n}', 'code': refusal.code, 'message': message}])
+
+
 def check(db, actor, catalogue_id, body, *, display_strengths=False):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
@@ -1786,6 +1836,7 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
                        strength_context=strength_context)
         return {**found, **preview}
     result = _check(db, actor, entry, body, reach_preview=True, strength_context=strength_context)
+    result['issues'] = [*result['issues'], *_read_only_lines(body.get('lines') or [])]
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
         current = catalogue_version(db, actor, catalogue_id, 'active')
@@ -1880,9 +1931,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     from packages.domain.rule_lines import duplicates as same_lines
     issues = definition_issues(value, stored_quota=stored)
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
-    duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
-                   "message": f"Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)"}
-                  for k, n in duplicate_pairs]
+    duplicates = _same_line_issues(lines, duplicate_pairs)
     overlaps, warnings, line_overlaps, inherited_now, line_replaces = [], [], {}, {}, {}
     details = {'lines': []}
     strengths = {}
@@ -1948,9 +1997,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                     issues.append({'field': 'rule.lines', 'code': 'INVALID_RULE_DEFINITION', 'message': str(error)})
             counting = counting_attention({'definition': definition, 'ends_on': policy_ends_on})
             duplicate_pairs = same_lines(definition['rule']) if not issues else []
-            duplicates = [{'lines': [k, n], 'line_ids': [lines[k]['id'], lines[n]['id']],
-                           'message': f'Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)'}
-                          for k, n in duplicate_pairs]
+            duplicates = _same_line_issues(lines, duplicate_pairs)
             if issues or duplicates:
                 return {'duplicates': duplicates, 'overlaps': [], 'line_overlaps': {}, 'line_replaces': {}, 'warnings': [],
                         'counting_attention': counting, 'dated': dated, 'inherited': {}, 'issues': issues,
@@ -2153,8 +2200,10 @@ def propose(db, actor, command):
         if line['id'] not in previous:
             line['numbers'] = checked_line['numbers']
             line['settings'] = checked_line['settings']
+    read_only = _read_only_lines(body['lines'])
+    require(not read_only, 'SUPERVISION_READ_ONLY', read_only[0]['message'] if read_only else '', 409, read_only)
     require(not found["issues"], "SOLVER_RULE_INCOMPATIBLE", "Adjust the highlighted lines before proposing", 422, found["issues"])
-    require(not found["duplicates"], "DUPLICATE_LINES", "Two lines are the same line; remove one or change its dates or days", 422, found["duplicates"])
+    require(not found["duplicates"], "DUPLICATE_LINES", found["duplicates"][0]["message"] if found["duplicates"] else "", 422, found["duplicates"])
     from apps.api.errors import require_compatible_overtime_lines, require_compatible_supervision
     require_compatible_supervision((current_definition, command.payload, body))
     require_compatible_overtime_lines((current_definition, command.payload, body))
@@ -2170,17 +2219,20 @@ def propose(db, actor, command):
         _proposal_line(line, was) for line, was in zip(validated.rule.lines, body["lines"])]
     _, reference_rows = condition_reference_rows(db, actor, Line(conditions=[s.Conditions.model_validate(line[side])
         for line in definition['rule']['lines'] for side in ('who', 'where') if line.get(side)]))
-    for line in definition["rule"]["lines"]:  # everything a line names belongs to this department
-        # None-only lines still replace broader numbers, so their scopes need the same reference admission checks.
-        for side in ('who', 'where'):
-            if line.get(side):
-                condition_references(db, actor, s.Conditions.model_validate(line[side]), reference_rows=reference_rows)
-        for c in expand({"id": "", "definition": {**definition, "rule": {**definition["rule"], "on": True, "lines": [line]}}}):
-            policy_references(db, actor, s.PolicyDefinition.model_validate(
-                {**c["definition"], "merged_ids": []}, context={'resolved_catalogue_line': True,
-                    'advisory_catalogue_slot': c.get('_advisory_catalogue_slot', False)}), reference_rows=reference_rows)
-        if line.get("calendar_entry_id"):
-            scoped(db, m.ProgrammeCalendarEntry, line["calendar_entry_id"], actor)
+    for n, line in enumerate(definition["rule"]["lines"]):  # everything a line names belongs to this department
+        try:
+            # None-only lines still replace broader numbers, so their scopes need the same reference admission checks.
+            for side in ('who', 'where'):
+                if line.get(side):
+                    condition_references(db, actor, s.Conditions.model_validate(line[side]), reference_rows=reference_rows)
+            for c in expand({"id": "", "definition": {**definition, "rule": {**definition["rule"], "on": True, "lines": [line]}}}):
+                policy_references(db, actor, s.PolicyDefinition.model_validate(
+                    {**c["definition"], "merged_ids": []}, context={'resolved_catalogue_line': True,
+                        'advisory_catalogue_slot': c.get('_advisory_catalogue_slot', False)}), reference_rows=reference_rows)
+            if line.get("calendar_entry_id"):
+                scoped(db, m.ProgrammeCalendarEntry, line["calendar_entry_id"], actor)
+        except Problem as refusal:
+            raise _line_reference_refusal(db, actor, refusal, n, line, reference_rows) from refusal
     row = m.Policy(department_id=actor.department_id, kind="catalogue", status="proposed", created_by=actor.identity_id,
                    name=entry["name"], owner=current.owner if current else "Department", source=value.reason,
                    starts_on=current.starts_on if current else date.fromisoformat(conversion['effective_on']) if conversion else independence.today(db, actor.department_id),

@@ -11,12 +11,19 @@
 Every pull request and every push to `main` or a `release/*` hotfix branch runs the GitHub Actions CI suite. Pushes are never cancelled part way:
 
 - **Static checks:** TypeScript typecheck (`npm run typecheck`), contract sync (`python scripts/generate_contracts.py --check`), frontend build (`npm run build`), Python lint (`ruff`), and tenancy/migration safety checks.
-- **Plan:** `scripts/ci_select_tests.py` chooses the tests and `scripts/ci_shard_tests.py` packs them into shards of equal duration, using the durations and file use recorded by the last `main` run (a committed seed in `scripts/ci_test_durations.json` until then).
+- **Plan:** `scripts/ci_select_tests.py` chooses the tests and `scripts/ci_shard_tests.py` packs them into shards of equal duration, using the durations and file use recorded by recent `main` runs (a committed seed in `scripts/ci_test_durations.json` until then). A runner's speed varies, so a new measurement of an unchanged test is averaged with its history. A long file is split into test functions, and a long parametrised function into slices of its cases; the pieces go to different shards, and each shard starts its longest files first.
 - **Python test suite:** Unit and integration tests via `pytest` (including PostgreSQL and migration/safety tests). Pushes to `main` and `release/*`, nightly and manual runs run every file. A pull request runs the tests marked `invariant`, the test files it changes, and the tests closest to its changed code.
 - **Browser tests:** End-to-end UI journeys via Playwright against a running API and database. A pull request runs those it changes, plus those specific to the web files it changes.
 - **`ci-gate`:** Single aggregate status check gating merges into `main`.
 
-Repository variables size the runs: `CI_MAIN_MAX_WORKERS` (120, for full runs), `CI_PR_MAX_WORKERS` (16) and `CI_TARGET_SHARD_SECONDS` (120 on full runs, 60 on pull requests).
+Each shard's matrix entry says which services it needs. Only shards with `needs_web: true` install Node and build the web client. A file that runs Node or reads the web client (`WEB_REQUIRED` in `scripts/ci_select_tests.py`) always needs it, whatever its history says.
+
+Repository or organisation variables size the runs:
+
+- `CI_MAIN_MAX_WORKERS` (120) and `CI_PR_MAX_WORKERS` (16): the most shards for a full run and for a pull request.
+- `CI_TARGET_SHARD_SECONDS` (90 on full runs, 60 on pull requests): the wall time of a shard's pytest step, start-up included. The worker limit comes first, so shards of a full run take longer than this until there are enough runners.
+- `CI_ORG_CONCURRENCY` (unset): the organisation's limit on concurrent jobs. When set, a full run takes `CI_ORG_CONCURRENCY - busy and queued jobs - CI_PR_BUFFER` workers, from 60 up to the smaller of `CI_ORG_CONCURRENCY` and 256. It counts this repository's jobs only. If the value is invalid or GitHub does not answer in time, the run uses `CI_MAIN_MAX_WORKERS`.
+- `CI_PR_BUFFER` (16): the runners such a run leaves free for pull requests.
 
 Mark a guard that every pull request must run with `pytest.mark.invariant`. With `guards=(...)`, its integration layer runs only when a path with one of those prefixes changes.
 

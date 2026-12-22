@@ -22,7 +22,7 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
   CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
-  CI_TARGET_SHARD_SECONDS: ${{ vars.CI_TARGET_SHARD_SECONDS || (github.event_name == 'pull_request' && '60' || '120') }}
+  CI_TARGET_SHARD_SECONDS: ${{ vars.CI_TARGET_SHARD_SECONDS || (github.event_name == 'pull_request' && '60' || '90') }}
 
 jobs:
   static:
@@ -95,6 +95,9 @@ jobs:
     name: Plan
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Count the jobs that are running now
     outputs:
       tests: ${{ steps.plan.outputs.tests }}
       browser: ${{ steps.plan.outputs.browser }}
@@ -115,6 +118,10 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          # With CI_ORG_CONCURRENCY set, a full run takes the runners that are free now instead of CI_MAIN_MAX_WORKERS.
+          CI_ORG_CONCURRENCY: ${{ vars.CI_ORG_CONCURRENCY }}
+          CI_PR_BUFFER: ${{ vars.CI_PR_BUFFER }}
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
         run: python3 -m scripts.ci_select_tests --history "$RUNNER_TEMP/ci-history/history.json" --plan "$RUNNER_TEMP/plan.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -190,13 +197,13 @@ jobs:
             -r requirements/policy.lock
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: matrix.web
+        if: matrix.needs_web
         with: &node_options
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
       - name: Build web assets for tests
-        if: matrix.web
+        if: matrix.needs_web
         run: &build_web |
           npm ci --ignore-scripts
           python scripts/build_web.py --skip-contracts
@@ -206,17 +213,33 @@ jobs:
       - name: Find the pinned Playwright version
         id: playwright
         if: github.job == 'browser'
-        run: echo "version=$(sed -nE 's/^playwright==([0-9.]+).*/\1/p' requirements/test.lock)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=$(sed -nE 's/^playwright==([0-9.]+).*/\1/p' requirements/test.lock)" >> "$GITHUB_OUTPUT"
+          echo "image=$ImageVersion" >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.job == 'browser'
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+          path: |
+            ~/.cache/ms-playwright
+            ~/.cache/playwright-debs
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
 
+      # The Ubuntu mirror sometimes stalls for minutes, so the system packages Chromium needs are cached for this exact
+      # runner image. Anything unexpected falls back to downloading them.
       - name: Install Chromium
         if: github.job == 'browser'
-        run: python -m playwright install --with-deps chromium
+        run: |
+          debs="$HOME/.cache/playwright-debs"
+          if compgen -G "$debs/*.deb" > /dev/null && sudo dpkg -i --refuse-downgrade --skip-same-version "$debs"/*.deb; then
+            python -m playwright install chromium
+          else
+            sudo apt-get clean
+            sudo dpkg --configure -a || true
+            python -m playwright install --with-deps chromium
+            mkdir -p "$debs"
+            cp /var/cache/apt/archives/*.deb "$debs/" || true
+          fi
 
       - name: Make the base branch available to the golden coverage ratchet
         env:

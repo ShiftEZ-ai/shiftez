@@ -10,7 +10,8 @@ import pytest
 
 from scripts import ci_test_history
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, NO_TESTS_COLLECTED, allocate, commands, is_browser, item_names, matrix, pack, plan_shards, run_shard,
+    MATRIX_LIMIT, NO_TESTS_COLLECTED, STARTUP_SECONDS, allocate, commands, is_browser, item_names, matrix, pack,
+    plan_shards, run_order, run_shard, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,7 +31,7 @@ def plan(selection, files, *, needs=lambda path: (False, False), sources=None, *
 def test_every_repository_test_runs_in_exactly_one_shard(max_workers):
     history = ci_test_history.load(ci_test_history.SEED)
     shards = plan_shards(dict.fromkeys(FILES, "full"), history, lambda path: (True, True),
-                         max_workers=max_workers, target=120, cores=4)
+                         max_workers=max_workers, target=90 - STARTUP_SECONDS, cores=4)
     assert len(shards["tests"]) + len(shards["browser"]) <= max(max_workers, 2)
     for bucket, browser in (("tests", False), ("browser", True)):
         arguments = Counter(argument for shard in shards[bucket] for argument in shard["full"])
@@ -97,6 +98,55 @@ def test_a_file_only_pytest_can_read_is_never_split(source):
     assert [shard["full"] for shard in shards["tests"]] == [["tests/test_x.py"]]
 
 
+@pytest.mark.parametrize("module", ["fastapi.testclient", "starlette.testclient"])
+def test_a_file_that_imports_the_test_client_is_still_split(module):
+    source = f"from {module} import TestClient\ndef test_a(): pass\ndef test_b(): pass\n"
+    assert item_names(source) == ["test_a", "test_b"]
+    assert item_names(source.replace(module, "tests.other")) is None
+    assert getattr(pytest.importorskip(module), "TestClient").__test__ is False
+
+
+def test_pieces_of_one_file_go_to_different_shards():
+    # Equal totals: by time alone, the last piece of the long file would join its first one.
+    units = [{"args": [f"tests/test_long.py::test_{number}"], "seconds": seconds} for number, seconds in enumerate([5, 4, 3])]
+    units += [{"args": ["tests/test_other.py"], "seconds": 6}, {"args": ["tests/test_more.py"], "seconds": 1}]
+    for shard in pack(units, 3):
+        assert sum(unit["args"][0].startswith("tests/test_long.py") for unit in shard) == 1
+    # With more pieces than shards, every piece still lands in exactly one.
+    packed = [unit["args"][0] for shard in pack(units, 2) for unit in shard]
+    assert sorted(packed) == sorted(unit["args"][0] for unit in units)
+
+
+def test_a_heavy_parametrised_test_is_spread_over_shards():
+    path = "tests/test_heavy.py"
+    record = {"seconds": 680, "items": {"test_cases": 520, "test_one": 150, "test_quick": 10}, "cases": {"test_cases": 4}}
+    source = "def test_cases(): pass\ndef test_one(): pass\ndef test_quick(): pass\n"
+    others = {f"tests/test_{number}.py": {"seconds": 100} for number in range(20)}
+    shards = plan(dict.fromkeys([path, *others], "full"), {path: record, **others}, sources={path: source},
+                  max_workers=10, target=65, cores=4)["tests"]
+    held = [[argument for argument in shard["full"] if argument.startswith(path)] for shard in shards]
+    assert max(map(len, held)) == 1 and sum(map(len, held)) == 6
+    assert sorted(argument for arguments in held for argument in arguments) == [
+        *(f"{path}::test_cases@{number}/4" for number in range(1, 5)), f"{path}::test_one", f"{path}::test_quick"]
+
+
+def test_long_tests_start_first_and_a_file_stays_together():
+    source = "def test_a(): pass\ndef test_b(): pass\ndef test_c(): pass\n"
+    pieces = split_file("tests/test_x.py", {"items": {"test_a": 1, "test_b": 9, "test_c": 8}, "cases": {"test_c": 4}}, 18, 9, source)
+    whole = {"args": ["tests/test_y.py"], "seconds": 30, "longest": 5}
+    assert run_order([whole, *pieces]) == [f"tests/test_x.py::{name}" for name in ("test_b", "test_c", "test_a")] + ["tests/test_y.py"]
+
+
+def test_a_group_over_the_target_takes_unused_workers():
+    needs = {f"tests/test_{number}.py": (False, number < 4) for number in range(6)}
+    files = {path: {"seconds": 10} for path in needs}
+    result = plan(dict.fromkeys(files, "full"), files, needs=needs.get, target=15, max_workers=8)["tests"]
+    # Four shards hold 60s in total, but no division of them holds 40s and 20s. A fifth does.
+    assert Counter(shard["web"] for shard in result) == {True: 3, False: 2}
+    limited = plan(dict.fromkeys(files, "full"), files, needs=needs.get, target=15, max_workers=3)["tests"]
+    assert len(limited) == 3
+
+
 def test_workers_are_shared_by_total_time_within_the_matrix_limit():
     assert allocate([300, 100], 8) == [6, 2]
     assert allocate([1000, 1], 4) == [3, 1]
@@ -118,7 +168,7 @@ def test_only_shards_that_need_postgres_or_the_web_build_ask_for_them():
     assert {(shard["full"][0], shard["postgres"], shard["web"]) for shard in result} == {
         (path, *flags) for path, flags in needs.items()}
     together = plan(dict.fromkeys(files, "full"), files, needs=needs.get, max_workers=1)["tests"]
-    assert matrix(together) == [{"shard": 1, "postgres": True, "web": True}]
+    assert matrix(together) == [{"shard": 1, "postgres": True, "needs_web": True}]
     assert not plan({"tests/test_pg.py": "unit"}, files, needs=needs.get)["tests"][0]["postgres"]
 
 
@@ -260,6 +310,16 @@ def test_recorded_run_updates_durations_and_file_use(tmp_path):
                             "signature": "new", "postgres": True, "web": False},
         "tests/test_b.py": {"seconds": 3}}
     assert merged["sources"] == {"apps/api/new.py": ["tests/test_a.py"], "apps/api/old.py": ["tests/test_b.py"]}
+
+
+def test_one_slow_run_moves_an_unchanged_test_only_half_way(tmp_path):
+    row = ["time", "tests/test_a.py", "test_x", 30, "", False, True]
+    (tmp_path / "1.jsonl").write_text(json.dumps(row), encoding="utf-8")
+    old = {"files": {"tests/test_a.py": {"seconds": 15, "items": {"test_x": 10, "test_y": 5}, "signature": "same"}}, "sources": {}}
+    merged = lambda signature: ci_test_history.merge(old, tmp_path, lambda path: signature, lambda path: True)["files"]["tests/test_a.py"]
+    assert merged("same")["items"] == {"test_x": 20, "test_y": 5} and merged("same")["seconds"] == 25
+    # An edited test is a different test.
+    assert merged("edited")["items"] == {"test_x": 30}
 
 
 def test_a_damaged_history_cache_falls_back_to_the_seed(tmp_path):

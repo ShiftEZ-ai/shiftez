@@ -21,10 +21,13 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MATRIX_LIMIT = 256  # GitHub rejects a matrix with more jobs.
+STARTUP_SECONDS = 25  # Wall time a parallel shard spends collecting tests and starting xdist workers.
 SERIAL_SECONDS = 15  # Below this, starting xdist workers costs more than it saves.
 MARKS = {"tests": "not (browser or cpu_budget or wall_benchmark)",
          "browser": "browser and not (cpu_budget or wall_benchmark)"}
 NO_TESTS_COLLECTED = 5
+# Starlette marks its TestClient __test__ = False, so importing it adds nothing to what a file collects.
+NOT_COLLECTED = {(module, "TestClient") for module in ("fastapi.testclient", "starlette.testclient")}
 MARKER_AUDIT_TEST = "tests/test_postgres_markers.py"
 
 
@@ -55,7 +58,8 @@ def item_names(source):
                 names.append(node.name)
         else:
             for child in ast.walk(node):
-                bound = ([alias.asname or alias.name for alias in child.names]
+                bound = ([alias.asname or alias.name for alias in child.names
+                          if (getattr(child, "module", None), alias.name) not in NOT_COLLECTED]
                          if isinstance(child, (ast.Import, ast.ImportFrom)) else
                          [child.id] if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store) else
                          [child.name] if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else [])
@@ -65,19 +69,42 @@ def item_names(source):
 
 
 def pack(units, count):
-    """Longest processing time first: each unit joins the lightest shard. Every unit lands in exactly one shard."""
-    shards = [[] for _ in range(count)]
+    """Longest processing time first: each unit joins the lightest shard. Every unit lands in exactly one shard.
+
+    Pieces of one file go to different shards while there are any, because they tend to be underestimated together."""
+    shards, files = [[] for _ in range(count)], [set() for _ in range(count)]
     heap = [(0.0, index) for index in range(count)]
     for unit in sorted(units, key=lambda unit: (-unit["seconds"], unit["args"])):
-        load, index = heapq.heappop(heap)
+        path, passed = file_of(unit), []
+        while heap and path in files[heap[0][1]]:
+            passed.append(heapq.heappop(heap))
+        load, index = heapq.heappop(heap) if heap else passed.pop(0)
         shards[index].append(unit)
-        heapq.heappush(heap, (load + unit["seconds"], index))
+        files[index].add(path)
+        for entry in (*passed, (load + unit["seconds"], index)):
+            heapq.heappush(heap, entry)
     return shards
+
+
+def file_of(unit):
+    return unit["args"][0].partition("::")[0]
+
+
+def run_order(units):
+    """The arguments of a shard's units, longest test first, so that no worker starts a long test as the others finish.
+    A file's tests stay together, because they share module fixtures."""
+    longest = defaultdict(float)
+    for unit in units:
+        longest[file_of(unit)] = max(longest[file_of(unit)], unit["longest"])
+    ordered = sorted(units, key=lambda unit: (-longest[file_of(unit)], file_of(unit), -unit["longest"], unit["args"]))
+    return [argument for unit in ordered for argument in unit["args"]]
 
 
 def split_file(path, record, seconds, limit, source):
     """The file as one unit, or as units of whole test functions no longer than limit where that is possible."""
-    whole = [{"args": [path], "seconds": seconds}]
+    cases = record.get("cases", {})
+    longest = max((value / cases.get(name, 1) for name, value in record.get("items", {}).items()), default=seconds)
+    whole = [{"args": [path], "seconds": seconds, "longest": longest}]
     if seconds <= limit:
         return whole
     names = item_names(source)
@@ -87,14 +114,14 @@ def split_file(path, record, seconds, limit, source):
     unknown = len(names) - len(known)
     rest = seconds - sum(known.values())
     default = percentile_75(known.values(), 0) if known and rest < seconds / 20 else max(rest, 0) / max(unknown, 1)
-    cases = record.get("cases", {})
     items = []
     for name in names:
         cost = known.get(name, default)
         slices = max(1, min(cases.get(name, 1), math.ceil(cost / limit)))
-        items += [{"args": [f"{path}::{name}" + (f"@{number}/{slices}" if slices > 1 else "")], "seconds": cost / slices}
-                  for number in range(1, slices + 1)]
-    return [{"args": [arg for item in chunk for arg in item["args"]], "seconds": sum(item["seconds"] for item in chunk)}
+        items += [{"args": [f"{path}::{name}" + (f"@{number}/{slices}" if slices > 1 else "")], "seconds": cost / slices,
+                   "longest": cost / cases.get(name, 1)} for number in range(1, slices + 1)]
+    return [{"args": run_order(chunk), "seconds": sum(item["seconds"] for item in chunk),
+             "longest": max(item["longest"] for item in chunk)}
             for chunk in pack(items, min(len(items), math.ceil(seconds / limit))) if chunk]
 
 
@@ -122,8 +149,9 @@ def worker_count(seconds, limit, target, cores):
     return max(1, min(limit, math.ceil(seconds / (target * cores)))) if seconds else 0
 
 
-def shard_bucket(units, count):
-    """Separate tests by the services they need, so shards that need none start none."""
+def shard_bucket(units, count, spare=0, capacity=math.inf):
+    """Separate tests by the services they need, so shards that need none start none. Whole shards rarely fit each
+    group's time, so a group still over capacity takes up to spare more."""
     if not units:
         return []
     count = min(count, MATRIX_LIMIT, len(units))
@@ -142,13 +170,19 @@ def shard_bucket(units, count):
         joined = groups.pop(host) + moved
         groups[merged] += joined
     keys = sorted(groups)
+    shares = allocate([max(load(key), 0.001) for key in keys], count)
+    for _ in range(min(spare, MATRIX_LIMIT - sum(shares))):
+        index = max(range(len(keys)), key=lambda i: (load(keys[i]) / shares[i], -i))
+        if load(keys[index]) / shares[index] <= capacity:
+            break
+        shares[index] += 1
     shards = []
-    for key, share in zip(keys, allocate([max(load(key), 0.001) for key in keys], count)):
+    for key, share in zip(keys, shares):
         for units_in_shard in pack(groups[key], share):
             if units_in_shard:
                 shards.append({
-                    "full": sorted(arg for unit in units_in_shard if unit["depth"] == "full" for arg in unit["args"]),
-                    "unit": sorted(arg for unit in units_in_shard if unit["depth"] == "unit" for arg in unit["args"]),
+                    "full": run_order([unit for unit in units_in_shard if unit["depth"] == "full"]),
+                    "unit": run_order([unit for unit in units_in_shard if unit["depth"] == "unit"]),
                     "full_seconds": round(sum(u["seconds"] for u in units_in_shard if u["depth"] == "full"), 1),
                     "unit_seconds": round(sum(u["seconds"] for u in units_in_shard if u["depth"] == "unit"), 1),
                     "postgres": any(unit["postgres"] for unit in units_in_shard),
@@ -172,18 +206,23 @@ def plan_shards(selection, history, needs, *, max_workers, target, cores, read=N
         flags = {"depth": depth, "postgres": postgres and depth == "full", "web": web or browser}
         seconds = record.get("seconds", defaults[browser])
         if depth == "unit":
-            pieces = [{"args": [path], "seconds": record.get("unit", seconds)}]
+            seconds = record.get("unit", seconds)
+            pieces = [{"args": [path], "seconds": seconds, "longest": seconds}]
         else:
             source = read(path) if seconds > limit else ""
             pieces = split_file(path, record, seconds, limit, source)
         units["browser" if browser else "tests"] += [{**piece, **flags} for piece in pieces]
     totals = [sum(max(unit["seconds"], 0.01) for unit in units[bucket]) for bucket in units]
     counts = allocate(totals, worker_count(sum(totals), max_workers, target, cores))
-    return {bucket: shard_bucket(units[bucket], count) for bucket, count in zip(units, counts)}
+    spare, plan = max_workers - sum(counts), {}
+    for bucket, count in zip(units, counts):
+        plan[bucket] = shard_bucket(units[bucket], count, spare, target * cores)
+        spare -= max(0, len(plan[bucket]) - count)
+    return plan
 
 
 def matrix(shards):
-    return [{"shard": number, "postgres": shard["postgres"], "web": shard["web"]}
+    return [{"shard": number, "postgres": shard["postgres"], "needs_web": shard["web"]}
             for number, shard in enumerate(shards, 1)]
 
 

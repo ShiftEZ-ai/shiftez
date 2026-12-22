@@ -1,4 +1,6 @@
 """A pull request runs the invariant guards, the tests it changes and the tests closest to its changed code."""
+import io
+import json
 import os
 from pathlib import Path
 import re
@@ -9,7 +11,8 @@ import pytest
 import yaml
 
 from scripts import ci_select_tests, ci_test_history
-from scripts.ci_select_tests import Repository, invariant_guards, select
+from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
+from scripts.ci_shard_tests import matrix, plan_shards
 
 ROOT = Path(__file__).resolve().parents[1]
 ALWAYS = {f"tests/test_{name}.py" for name in (
@@ -182,6 +185,132 @@ def test_every_client_module_test_keeps_the_web_build(repository):
     assert all(needs(path)[1] for path in users)
 
 
+@pytest.mark.parametrize("line", [
+    "SRC = ROOT / 'apps' / 'web' / 'src'", 'SRC = ROOT.joinpath("apps", "web")', "load('generated.js')", "NAME = 'generated.ts'",
+    "run(['node', script])", "run(['npm', 'test'])", "shutil.which('node')", "run('node --check x.js', shell=True)",
+    "def test_a(client_modules): pass", "PATH = 'apps/web/src/dom.ts'", "from playwright.sync_api import Page"])
+@pytest.mark.parametrize("where", ["tests/test_unrelated.py", "tests/support.py"])
+def test_anything_that_reads_the_web_client_keeps_needs_web_whatever_its_history_says(small, line, where):
+    path = "tests/test_unrelated.py"
+    small.text[where] = small.text.get(where, "") + f"\n{line}\n"
+    small.imports[path] = {where} - {path}
+    small.imports.setdefault(where, set())
+    record = {"seconds": 1, "signature": small.signature(path), "postgres": False, "web": False}
+    history = {"files": {path: record}, "sources": {}}
+    assert small.needs(history)(path) == (False, True)
+    planned = plan_shards({path: "full"}, history, small.needs(history), max_workers=1, target=60, cores=4)
+    assert matrix(planned["tests"]) == [{"shard": 1, "postgres": False, "needs_web": True}]
+
+
+def test_a_plain_test_and_every_browser_test_get_the_right_web_flag(small):
+    paths = ["tests/test_unrelated.py", "tests/test_browser_page.py"]
+    history = {"files": {path: {"seconds": 1, "signature": small.signature(path), "web": False} for path in paths}, "sources": {}}
+    planned = plan_shards(dict.fromkeys(paths, "full"), history, small.needs(history), max_workers=2, target=60, cores=4)
+    assert [matrix(planned[bucket])[0]["needs_web"] for bucket in ("tests", "browser")] == [False, True]
+
+
+@pytest.fixture
+def full_run(monkeypatch):
+    """A push to main on an idle organisation of 180 runners."""
+    for name, value in {"EVENT_NAME": "push", "CI_MAX_WORKERS": "120", "CI_ORG_CONCURRENCY": "180"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("CI_PR_BUFFER", raising=False)
+    monkeypatch.setattr(ci_select_tests, "busy_jobs", lambda: 0)
+    return monkeypatch
+
+
+@pytest.mark.parametrize("total,busy,buffer,expected", [
+    ("180", 0, None, 164), ("180", 2, "", 162), ("180", 60, "16", 104), ("180", 0, "0", 180),
+    ("180", 170, None, 60), ("180", 900, None, 60), ("500", 0, None, 256), ("500", 300, None, 184), ("40", 0, None, 40),
+])
+def test_a_full_run_takes_the_free_runners(full_run, total, busy, buffer, expected):
+    full_run.setenv("CI_ORG_CONCURRENCY", total)
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: busy)
+    if buffer is not None:
+        full_run.setenv("CI_PR_BUFFER", buffer)
+    for event in ("push", "schedule", "workflow_dispatch"):
+        full_run.setenv("EVENT_NAME", event)
+        assert worker_limit() == expected
+
+
+@pytest.mark.parametrize("name,value", [
+    ("CI_ORG_CONCURRENCY", ""), ("CI_ORG_CONCURRENCY", " "), ("CI_ORG_CONCURRENCY", "many"), ("CI_ORG_CONCURRENCY", "0"),
+    ("CI_ORG_CONCURRENCY", "-5"), ("CI_ORG_CONCURRENCY", "1.5"), ("CI_PR_BUFFER", "few"), ("CI_PR_BUFFER", "-1"),
+    ("EVENT_NAME", "pull_request")])
+def test_without_a_usable_capacity_the_fixed_limit_applies(full_run, name, value):
+    full_run.setenv(name, value)
+    assert worker_limit() == 120
+    full_run.setenv("CI_MAX_WORKERS", "900")
+    assert worker_limit() == 256
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), OSError("no route"), KeyError("total_count"), ValueError("not JSON")])
+def test_a_failed_capacity_request_never_fails_the_plan(full_run, capsys, error):
+    def fail():
+        raise error
+
+    full_run.setattr(ci_select_tests, "busy_jobs", fail)
+    assert worker_limit() == 120
+    assert "::warning::Using 120 workers" in capsys.readouterr().out
+
+
+def answer_with(monkeypatch, answer):
+    for name, value in {"GH_TOKEN": "synthetic", "GITHUB_REPOSITORY": "example/synthetic",
+                        "GITHUB_API_URL": "https://api.example.test"}.items():
+        monkeypatch.setenv(name, value)
+    requests = []
+
+    def urlopen(request, timeout):
+        assert 0 < timeout <= ci_select_tests.API_SECONDS and request.get_header("Authorization") == "Bearer synthetic"
+        requests.append(request.full_url.removeprefix("https://api.example.test/repos/example/synthetic/actions/runs"))
+        return io.BytesIO(json.dumps(answer(requests[-1])).encode())
+
+    monkeypatch.setattr(ci_select_tests, "urlopen", urlopen)
+    return requests
+
+
+def test_busy_jobs_are_counted_over_every_active_run_and_page(monkeypatch):
+
+    def answer(path):
+        if path.startswith("?status="):
+            # A run that starts between the two requests is listed by both, and counts once.
+            runs = [{"id": 1}, {"id": 2}] if "in_progress" in path else [{"id": 2}]
+            return {"total_count": len(runs), "workflow_runs": runs}
+        if path.startswith("/2/"):
+            return {"total_count": 3, "jobs": [{"status": status} for status in ("queued", "completed", "in_progress")]}
+        return {"total_count": 130, "jobs": [{"status": "in_progress"}] * (100 if path.endswith("&page=1") else 30)}
+
+    requests = answer_with(monkeypatch, answer)
+    assert ci_select_tests.busy_jobs() == 132
+    assert len(requests) == len(set(requests)) == 5
+
+
+def test_an_unreadable_or_slow_api_answer_is_an_error_not_a_count(monkeypatch):
+    answer_with(monkeypatch, lambda path: {"message": "Not Found"})
+    with pytest.raises(KeyError):
+        ci_select_tests.busy_jobs()
+    monkeypatch.setattr(ci_select_tests, "API_SECONDS", 0)
+    with pytest.raises(TimeoutError):
+        ci_select_tests.busy_jobs()
+
+
+def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in_the_plan():
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    jobs = workflow["jobs"]
+    for job in ("tests", "browser"):
+        steps = {step.get("name") or step["uses"].partition("@")[0]: step for step in jobs[job]["steps"]}
+        assert steps["Build web assets for tests"]["if"] == steps["actions/setup-node"]["if"] == "matrix.needs_web"
+    assert not any(step.get("if") for step in jobs["static"]["steps"])
+    assert jobs["plan"]["permissions"] == {"contents": "read", "actions": "read"}
+    step, = [step for step in jobs["plan"]["steps"] if step.get("id") == "plan"]
+    # A pull request's own code runs in this step, so it gets no token.
+    assert step["env"]["GH_TOKEN"] == "${{ github.event_name != 'pull_request' && github.token || '' }}"
+    assert step["env"]["CI_ORG_CONCURRENCY"] == "${{ vars.CI_ORG_CONCURRENCY }}"
+    assert step["env"]["CI_PR_BUFFER"] == "${{ vars.CI_PR_BUFFER }}"
+    assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
+        "ci.yml", "dependency-review.yml", "release.yml"]
+
+
 def git(root, *arguments):
     return subprocess.run(["git", "-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test", *arguments],
                           cwd=root, check=True, capture_output=True, text=True).stdout.strip()
@@ -286,7 +415,7 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
     assert set(guard["needs"]) == {"plan", "static", "tests", "browser", "ci-gate"}
     assert not [name for name, job in jobs.items() if "red-main-guard" in job.get("needs", [])]
     assert guard["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
-    assert not [name for name, job in jobs.items() if name != "red-main-guard" and "permissions" in job]
+    assert not [name for name, job in jobs.items() if name not in ("plan", "red-main-guard") and "permissions" in job]
     # The write token reaches only the steps that call GitHub, never the retried tests.
     assert guard["steps"][0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     assert [step["name"] for step in guard["steps"] if "GH_TOKEN" in step.get("env", {})] == [

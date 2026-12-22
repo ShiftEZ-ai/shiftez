@@ -12727,6 +12727,7 @@ class PublishedScheduleShift(ReadRecord):
     supervisor_count: int = Field(default=0, ge=0)
     trainee_count: int = Field(default=0, ge=0)
     pairing_credit: int = Field(default=0, ge=0)
+    session_units: float | None = None
     staffing: PublishedScheduleStaffing | None = None
 
 

@@ -50,6 +50,7 @@ export interface PrintParticipant{
   rank?:string;
   hue?:string;
   colour_key?:PrintColourKey;
+  segments?:{start:string;end:string}[];
   [key:string]:unknown;
 }
 
@@ -60,6 +61,8 @@ export interface PrintSession{
   end:string;
   time:string;
   hours:string;
+  session_units?:number;
+  session_unit_basis?:'fixed'|'proportional';
   type_id:string;
   type_name:string;
   type_code:string;
@@ -130,6 +133,27 @@ const dayDow=(day:string)=>new Date(day+'T12:00:00Z').getUTCDay();
 const ROW_FACTS=['time','location','service','hours'] as const;
 const EXTERNAL_MARK:LegendItem={kind:'mark',key:'ext',short:'E',label:'External',colour:'slate',on:true,order:4};
 const WORD_JOINER='\u2060';
+
+export function formatSessionUnits(value:number):string{
+  const rounded=Math.round(value*10000)/10000;
+  return String(Object.is(rounded,-0)?0:rounded);
+}
+
+function sessionUnitsOf(s:Pick<PrintSession,'session_units'>):number{
+  return typeof s.session_units==='number'&&Number.isFinite(s.session_units)?s.session_units:1;
+}
+
+function participantSessionUnits(s:PrintSession,p:PrintParticipant):number{
+  const base=sessionUnitsOf(s);
+  if(s.session_unit_basis==='proportional'){
+    const shiftMs=Date.parse(s.end)-Date.parse(s.start);
+    if(shiftMs<=0)return 0;
+    const segs=Array.isArray(p.segments)&&p.segments.length?p.segments:[{start:p.start||s.start,end:p.end||s.end}];
+    const presentMs=segs.reduce((m,g)=>m+Math.max(0,Date.parse(g.end)-Date.parse(g.start)),0);
+    return base*(presentMs/shiftMs);
+  }
+  return base;
+}
 
 function asRow(p:PrintPerson):Row{
   return {id:p.id,revision:0,display_name:p.display_name,short_code:p.short_code||'',pager:p.pager||'',staff_number:p.staff_number||''};
@@ -371,7 +395,24 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
 
   // Synchronously flush key items into DOM so pagesOf can clone/filter immediately.
   key.follow([grid]);
-  const root=el('div',{class:'sp-root'},grid);
+  const unitTotals=new Map<string,{duties:number;units:number}>();
+  for(const s of inView){
+    if(s.closed)continue;
+    for(const p of s.participants){
+      const cur=unitTotals.get(p.person_id)||{duties:0,units:0};
+      cur.duties+=1;
+      cur.units+=participantSessionUnits(s,p);
+      unitTotals.set(p.person_id,cur);
+    }
+  }
+  const unitsSection=unitTotals.size?el('section',{class:'sp-units-summary print-units','aria-label':'Session units summary'},
+    el('h3',{class:'sp-units-title'},'Session units summary'),
+    el('table',{class:'sp-units-table'},
+      el('thead',{},el('tr',{},el('th',{scope:'col'},'Person'),el('th',{scope:'col'},'Duties'),el('th',{scope:'col'},'Session units'))),
+      el('tbody',{},...[...unitTotals.entries()]
+        .sort((a,b)=>shownName(a[0]).localeCompare(shownName(b[0]))||a[0].localeCompare(b[0]))
+        .map(([pid,u])=>el('tr',{},el('td',{},shownName(pid)),el('td',{},String(u.duties)),el('td',{},formatSessionUnits(u.units))))))):null;
+  const root=el('div',{class:'sp-root'},grid,unitsSection||'');
   return {root,legend:key.root,sessionsInView,sessionsRendered,dropDutyTypes};
 
   // ---- Week paper grid ----
@@ -401,13 +442,13 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     }
 
     const thenBy=data.group_by!=='none'&&data.then_by!=='none'&&data.then_by!==data.group_by?data.then_by:null;
-    const groups=new Map<string,{name:string;rows:Map<string,{sub:string;type:string;place:string;time:string;service:string;hours:string;colour:string;shifts:PrintSession[]}>}>();
+    const groups=new Map<string,{name:string;rows:Map<string,{sub:string;type:string;place:string;time:string;service:string;hours:string;units:number;colour:string;shifts:PrintSession[]}>}>();
     for(const s of inView){
       const gn=dimValue(data.group_by,s),sub=thenBy?dimValue(thenBy,s):'';
       if(!groups.has(gn))groups.set(gn,{name:gn,rows:new Map()});
       const rk=`${sub}|${s.type_id}|${s.location_id}|${s.time}${prop('service').on||thenBy==='service'?'|'+s.service_name:''}`;
       const rows=groups.get(gn)!.rows;
-      if(!rows.has(rk))rows.set(rk,{sub,type:s.type_name,place:placeShort(s.location_name,gn),time:s.time,service:s.service_name,hours:s.hours,colour:s.colour,shifts:[]});
+      if(!rows.has(rk))rows.set(rk,{sub,type:s.type_name,place:placeShort(s.location_name,gn),time:s.time,service:s.service_name,hours:s.hours,units:sessionUnitsOf(s),colour:s.colour,shifts:[]});
       rows.get(rk)!.shifts.push(s);
     }
     const ordered=[...groups.values()].sort((a,b)=>byValue(a.name,b.name,groupWay(data.group_sort,data.group_by)));
@@ -418,12 +459,15 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
       return data.group_by==='service'?(data.service_hues?.[s0.service_ids[0]]||s0.colour):s0.colour;
     };
 
-    const rowFacts=(r:{time:string;place:string;service:string;hours:string})=>{
+    const rowFacts=(r:{time:string;place:string;service:string;hours:string;units:number})=>{
       const text={time:r.time,location:r.place,service:r.service,hours:r.hours};
       const headed=new Set<string>([data.group_by,thenBy||'']);
-      return ROW_FACTS.map(k=>({k,p:prop(k)})).filter(x=>x.p.on&&!headed.has(x.k))
+      const facts=ROW_FACTS.map(k=>({k,p:prop(k)})).filter(x=>x.p.on&&!headed.has(x.k))
         .sort((a,b)=>data.properties.indexOf(a.p)-data.properties.indexOf(b.p))
         .map(({k,p})=>el('span',{class:(p.form==='chip'?'wk-fact chip':'wk-fact')+' wk-fact-'+k},text[k]));
+      const uText=formatSessionUnits(r.units);
+      facts.push(el('span',{class:'wk-fact wk-fact-units'},`${uText} ${r.units===1?'unit':'units'}`));
+      return facts;
     };
 
     const groupRow=(name:string,all:PrintSession[],sub:boolean)=>{
@@ -444,7 +488,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
       return row;
     };
 
-    const appendRows=(list:{type:string;place:string;time:string;service:string;hours:string;colour:string;shifts:PrintSession[]}[])=>{
+    const appendRows=(list:{type:string;place:string;time:string;service:string;hours:string;units:number;colour:string;shifts:PrintSession[]}[])=>{
       const sorted=[...list].sort((a,b)=>data.sort_by==='type'?a.type.localeCompare(b.type)||a.time.localeCompare(b.time)
         :data.sort_by==='place'?a.place.localeCompare(b.place)||a.time.localeCompare(b.time)
         :a.time.localeCompare(b.time)||a.type.localeCompare(b.type)||a.place.localeCompare(b.place));
@@ -543,7 +587,8 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
             const sorted=[...b.sessions].sort((a,b2)=>a.start.localeCompare(b2.start));
             for(const s of sorted){
               const showTime=prop('time').on&&data.group_by!=='time'&&(sorted.length>1||s.time);
-              const meta=showTime?el('div',{class:'sp-session-meta'},el('span',{class:'sp-time'},s.time)):'';
+              const u=sessionUnitsOf(s),uText=formatSessionUnits(u);
+              const meta=el('div',{class:'sp-session-meta'},showTime?el('span',{class:'sp-time'},s.time):'',el('span',{class:'sp-units'},`${uText} ${u===1?'unit':'units'}`));
               blockEl.append(el('div',{class:'sp-session','data-sp-session':s.id,'data-shift':s.id},meta,el('div',{class:'sp-session-body'},...sessionNodes(s))));
             }
             cell.append(blockEl);
@@ -660,6 +705,10 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     const open=openProp?.on?Math.max(0,openBeside(c,boxShortfall)-adds.length+removed.size):0;
     const rg=openProp?.on&&!open&&!adds.length&&!boxTells?(roleGap(data,s.id,c)||null):null;
     const h=(Date.parse(s.end)-Date.parse(s.start))/36e5;
+    const def=(s.type_snapshot?.definition||{}) as Row;
+    const rawUnits=def.session_units??s.session_units;
+    const sessionUnits=typeof rawUnits==='number'&&Number.isFinite(rawUnits)?rawUnits:1;
+    const sessionUnitBasis=def.session_unit_basis==='proportional'?'proportional':'fixed';
     const sIds=(s.service_ids||[]) as string[];
     const sName=sIds.map(id=>labelOf(services.get(id))).sort().join(' + ')||'No service';
     return {
@@ -669,6 +718,8 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       end:String(s.end),
       time:dutyTime(s,zone),
       hours:`${Number.isInteger(h)?h:h.toFixed(1)} h`,
+      session_units:sessionUnits,
+      session_unit_basis:sessionUnitBasis,
       type_id:String(s.assignment_type_id),
       type_name:String(s.type_snapshot?.name||''),
       type_code:sessionCode(ctx,s),
@@ -695,6 +746,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
           rank:typeof p.rank==='string'?p.rank:undefined,
           hue:pc.hue,
           colour_key:pc.colour_key,
+          segments:Array.isArray(p.segments)?(p.segments as {start:string;end:string}[]):undefined,
         };
       }),
       hidden_count:drawn.hidden.length,

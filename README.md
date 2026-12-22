@@ -104,7 +104,7 @@ A hardened production Compose definition is provided in [infra/compose.yml](infr
 - `migration` — One-shot migration runner (`ops` profile)
 - `edge` — Reverse proxy and TLS termination
 
-Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/shiftez-ai/shiftez` and pinned by SHA-256 digest in deployment configuration.
+Container images are published on annotated release tags (`vX.Y.Z`) to `ghcr.io/shiftez-ai/shiftez-public` and pinned by SHA-256 digest in deployment configuration.
 
 All environment files, database URLs, encryption keys, TLS certificates, and backup schedules live outside this repository on the deployment host. Never commit secrets or real tenant data to git.
 

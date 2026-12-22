@@ -24,7 +24,7 @@ from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLA
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
 from .db import (DatabaseWriteTimeout, between_read_snapshots, current_request_parent, liveness_write,
-                 log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
+                 lock_limit_at_most, log_row_lock_diagnostic, request_database, sqlite_no_busy_wait)
 from . import session_activity
 # Bound concurrent 64 MiB verification/rehash work within the API's 1 GiB memory budget.
 PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
@@ -657,15 +657,20 @@ def _activity_values(row, moment, limits):
 
 
 def _fold_session_activity(session_id, arrived, policy_revision, settings, connection):
-    if connection.dialect.name == 'postgresql':
-        connection.exec_driver_sql("SET LOCAL lock_timeout = '1ms'")
+    if connection.dialect.name != 'postgresql':
+        with sqlite_no_busy_wait(connection):
+            connection.exec_driver_sql('BEGIN IMMEDIATE')
+        return _fold_locked_activity(session_id, arrived, policy_revision, settings, connection)
+    # A fold never waits for a lock, also when a request deadline sets its limits again before each statement.
+    with lock_limit_at_most(connection, 1):
         # Lock first so the policy read uses a fresh snapshot after any concurrent refresh or policy change.
         if connection.scalar(select(Session.id).where(Session.id == session_id)
                              .with_for_update(skip_locked=True)) is None:
             return
-    else:
-        with sqlite_no_busy_wait(connection):
-            connection.exec_driver_sql('BEGIN IMMEDIATE')
+        return _fold_locked_activity(session_id, arrived, policy_revision, settings, connection)
+
+
+def _fold_locked_activity(session_id, arrived, policy_revision, settings, connection):
     # Token rotation changes credentials and revision. Accepted activity belongs to the session.
     row = connection.execute(_session_activity_lookup().where(Session.id == session_id)).first()
     if row is None or session_activity.current_policy(connection, row.department_id) != policy_revision:

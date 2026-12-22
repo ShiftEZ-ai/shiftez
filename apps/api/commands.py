@@ -2,7 +2,6 @@
 from . import input_changes
 import json
 import logging
-import pickle
 import re
 import time
 from copy import deepcopy
@@ -941,7 +940,7 @@ def idempotency_hash_input(command):
 
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
-             assignment_reply=False, invite_guard=None, generation_step=None):
+             assignment_reply=False, invite_guard=None, generation_step=None, deadline=None):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -979,7 +978,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # Freeze a coherent read snapshot without taking the application writer lock.
         reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                   if engine.dialect.name == 'postgresql' else engine)
-        with transaction(reader) as db:
+        # A staged approval's revalidation is part of its one request deadline.
+        with transaction(reader, deadline=deadline) as db:
             if engine.dialect.name == 'sqlite':
                 db.execute(text('BEGIN'))
             require_current_schema(db)
@@ -1022,7 +1022,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     elif command.kind == 'generation.apply' or feasibility:
         reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                   if engine.dialect.name == 'postgresql' else engine)
-        with transaction(reader) as db:
+        with transaction(reader, deadline=deadline) as db:
             if engine.dialect.name == 'sqlite':
                 db.execute(text('BEGIN'))
             db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
@@ -1045,7 +1045,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # The writer verifies its stamp before making lifecycle changes.
         reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                   if engine.dialect.name == 'postgresql' else engine)
-        with transaction(reader) as db:
+        with transaction(reader, deadline=deadline) as db:
             if engine.dialect.name == 'sqlite':
                 db.execute(text('BEGIN'))
             require_current_schema(db)
@@ -1090,7 +1090,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     if command.kind in {"integration.github.connect", "integration.github.test"}:
         # Count rejected remote checks too, outside the command transaction. Receipt replays call no upstream.
         from .rate_limit import enforce
-        with transaction(engine) as db:
+        with transaction(engine, deadline=deadline) as db:
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_permission(actor, "integrations.github")
@@ -1100,7 +1100,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             enforce(engine, "integration-github-check", [department_id], 10, 3600,
                     "Too many GitHub connection checks for this department; try again later")
             from .services import github_integrations
-            with transaction(engine) as db:
+            with transaction(engine, deadline=deadline) as db:
                 require_current_schema(db)
                 current_actor = authenticate(db, token, csrf, write=True, settings=settings)
                 require((current_actor.identity_id, current_actor.department_id) == (actor.identity_id, department_id),
@@ -1123,7 +1123,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                   if engine.dialect.name == 'postgresql' else engine)
         try:
-            with transaction(reader) as db:
+            with transaction(reader, deadline=deadline) as db:
                 if engine.dialect.name == 'sqlite':
                     db.execute(text('BEGIN'))
                 require_current_schema(db)
@@ -1142,72 +1142,47 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     # Admission can depend on the saved run or the rota's group configuration.
     generation_admission = prepare_generation_admission() if generation_queue else {}
     planning_plan = None
-    background_merge = command.kind in {'workspace.merge.preview', 'workspace.merge.apply'} and command.payload.get('background', True)
     # Batch checks and overlap projections share one final preparation calculation.
     # Publication performs its fresh safety validation at the final writer boundary.
-    staged = ((not assignment_reply or command.kind == 'draft.move') and not background_merge
-              and command.kind != 'workspace.publish'
-              and (command.kind in planning_preparation.KINDS or command.kind == 'workspace.approve' and workspace_check is not None
-              and (command.payload.get('rejected_review_item_ids') or
-                   any(item.get('accept') is False for item in command.payload.get('decisions', []) if isinstance(item, dict)))))
+    staged = (planning_preparation.may_stage(command) and (not assignment_reply or command.kind == 'draft.move')
+              and (command.kind != 'workspace.approve' or workspace_check is not None))
     if staged:
         reader = engine.execution_options(isolation_level='REPEATABLE READ') if engine.dialect.name == 'postgresql' else engine
-        planning_plan = {'seed': m.uid(), 'at': m.now(), 'checks': [], 'kind': command.kind}
         from . import db as database
-        preparation_settings = reader.get_execution_options().get('rota_write_settings') or settings
-        preparation_deadline = database.time.monotonic() + preparation_settings.command_write_budget_ms / 1000
-        while True:
-            try:
-                with transaction(reader, deadline=preparation_deadline) as db:
-                    if engine.dialect.name == 'sqlite':
-                        # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
-                        # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the
-                        # command budget, as PostgreSQL's REPEATABLE READ preparation does.
-                        db.info.pop('_restart_auth_read', None)
-                        db.execute(text(f'PRAGMA busy_timeout={database._remaining(preparation_deadline)}'))
-                        try:
-                            db.execute(text('BEGIN IMMEDIATE'))
-                        finally:
-                            db.execute(text(f'PRAGMA busy_timeout={preparation_settings.command_lock_timeout_ms}'))
-                    db.info['_request_parents'] = {}  # one snapshot, as the writer: its own writes still clear them
-                    require_current_schema(db)
-                    actor = authenticate(db, token, csrf, write=True, settings=settings)
-                    require_role(actor, *command_roles(command))
-                    if not existing_receipt(db, actor):
-                        planning_preparation.bind(db, planning_plan)
-                        db.info['_assignment_reply'] = assignment_reply
-                        planner_tools.assert_precondition(db, actor, command)
-                        if command.kind == 'workspace.approve':
-                            planning.lifecycle(db, actor, command, validation=(workspace_check[1], workspace_check[2]))
-                        else:
-                            dispatch(db, actor, command, settings)
-                    # Never commit preparation writes, even when a handler returns without a check.
-                    raise planning_preparation.RollbackPreparation()
-            except planning_preparation.ComputePreparation as pending:
-                # Rollback released row locks too: a check of this same rota cannot convoy other writers.
-                for key, compute in [*pending.pending, (pending.key, pending.compute)]:
-                    database._remaining(preparation_deadline)
-                    computed = compute()
-                    if command.kind in planning_preparation.RESTORED_REPLAY_KINDS:
-                        computed = pickle.dumps(computed, protocol=pickle.HIGHEST_PROTOCOL)
-                    planning_plan['checks'].append((key, computed))
-                    database._remaining(preparation_deadline)
-                if pending.final:
-                    break
-            except planning_preparation.RollbackPreparation:
-                break
-            except OperationalError as error:
-                if getattr(error.orig, 'sqlstate', None) in {'40001', '40P01'}:
-                    # A stored background check also updates the workspace row. Reacquire all
-                    # evidence; the original command's revision and fingerprint still gate every pass.
-                    database._remaining(preparation_deadline)
-                    planning_plan = {key: planning_plan[key] for key in ('seed', 'at', 'kind')}
-                    planning_plan['checks'] = []
-                    continue
-                raise
+        # The request's deadline from admission; the final write shares it, so the whole command fits one budget.
+        if deadline is None:
+            deadline = planning_preparation.write_deadline(reader)
 
-    if planning_plan is not None and command.kind in planning_preparation.RESTORED_REPLAY_KINDS:
-        planning_preparation.restore_replay(planning_plan)
+        def prepare(plan, replay):
+            if replay:
+                return plan
+            with transaction(reader, deadline=deadline) as db:
+                if engine.dialect.name == 'sqlite':
+                    # Preparation flushes (then rolls back) writes. A deferred SQLite read cannot upgrade while another
+                    # writer holds the lock (instant "database is locked" → 503), so wait for that writer within the
+                    # command budget, as PostgreSQL's REPEATABLE READ preparation does.
+                    db.info.pop('_restart_auth_read', None)
+                    with database.waiting_for_writer(db):
+                        db.execute(text('BEGIN IMMEDIATE'))
+                db.info['_request_parents'] = {}  # one snapshot, as the writer: its own writes still clear them
+                require_current_schema(db)
+                actor = authenticate(db, token, csrf, write=True, settings=settings)
+                require_role(actor, *command_roles(command))
+                if not existing_receipt(db, actor):
+                    planning_preparation.bind(db, plan)
+                    db.info['_assignment_reply'] = assignment_reply
+                    planner_tools.assert_precondition(db, actor, command)
+                    if command.kind == 'workspace.approve':
+                        planning.lifecycle(db, actor, command, validation=(workspace_check[1], workspace_check[2]))
+                    else:
+                        dispatch(db, actor, command, settings)
+                # Never commit preparation writes, even when a handler returns without a check.
+                raise planning_preparation.RollbackPreparation()
+
+        # Rollback releases row locks before each check, so a check of this same rota cannot convoy other writers.
+        # A stored background check also updates the workspace row; a conflict restarts with fresh evidence,
+        # and the original command's revision and fingerprint still gate every pass.
+        planning_plan = planning_preparation.prepare_then_replay(command.kind, prepare, deadline=deadline)
 
     changed_department = []
 
@@ -1501,7 +1476,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             try:
                 result = retry_write(engine, operation, attempts=1 if external_export or command.kind.startswith("integration.github.") else 3,
                                      context={"correlation_id": correlation_id, "command_kind": logged_command_kind(command.kind)},
-                                     serialize=command.kind not in NON_SERIALIZED_COMMANDS)
+                                     deadline=deadline, serialize=command.kind not in NON_SERIALIZED_COMMANDS)
                 break
             except planning_groups.GenerationAdmissionChanged:
                 require(attempt < 2, 'STALE_INPUTS',
@@ -1510,7 +1485,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             except generation_reconciliation.GenerationInputsChanged:
                 if generation_step is not None:
                     raise Problem(409, 'STALE_INPUTS', 'The proposal changed during the sequence check') from None
-                with transaction(reader) as db:
+                with transaction(reader, deadline=deadline) as db:
                     if engine.dialect.name == 'sqlite':
                         db.execute(text('BEGIN'))
                     actor = authenticate(db, token, csrf, write=True, settings=settings)
@@ -1520,7 +1495,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             except CheckInputsChanged:
                 # An unrelated revision may leave the canonical fingerprint unchanged. Resolve
                 # that (or build the stale-input explanation) without holding up user writes.
-                with transaction(reader) as db:
+                with transaction(reader, deadline=deadline) as db:
                     if engine.dialect.name == 'sqlite':
                         db.execute(text('BEGIN'))
                     actor = authenticate(db, token, csrf, write=True, settings=settings)
@@ -1549,7 +1524,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # Two identical requests can both pass the pre-write receipt read.  The
         # unique (actor, key) constraint makes the loser roll back; recover the
         # winner's committed reply instead of surfacing a false save failure.
-        with transaction(engine) as db:
+        # Past the request's deadline this read times out instead: the outcome
+        # is then "could not confirm", and a retry with the same key replays it.
+        with transaction(engine, deadline=deadline) as db:
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
@@ -1570,11 +1547,17 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     return result
 
 
-def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None):
+def execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *, invite_guard=None,
+            deadline=None):
+    """Run ``command``. A command that prepares its checks has one deadline from its first checkout to its save:
+    ``deadline`` when the route started it earlier (before its session lookup and rate limit), or one from now."""
+    from .services import planning_preparation
     actor = None
+    if deadline is None and planning_preparation.may_stage(command):
+        deadline = planning_preparation.write_deadline(engine)
     try:
         # Refuse obvious forbidden roles before queuing for the department writer.
-        with transaction(engine) as db:
+        with transaction(engine, deadline=deadline) as db:
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
@@ -1607,7 +1590,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                     raise Problem(409, 'CHECK_IN_PROGRESS', 'This rota is already being checked; its result will refresh here') from error
                 raise
         return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
-                        assignment_reply=assignment_reply, invite_guard=invite_guard)
+                        assignment_reply=assignment_reply, invite_guard=invite_guard, deadline=deadline)
     except Problem as error:
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')
@@ -1624,5 +1607,7 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                 'SAFETY_RULE', 'SAFETY_EXCEPTION', 'ACCEPT_ADVISORY_ONLY', 'PUBLISH_TEST_PEOPLE_ONLY'}
                 or command.kind == 'workspace.publish' and error.code == 'VALIDATION_FAILED'):
             from .services.command_refusals import record_refusal
-            record_refusal(engine, actor, command, error, idempotency_key, correlation_id)
+            # Appended and settled by its event id within the request's deadline, never after it; the refusal stays
+            # the reply (services/command_refusals.py).
+            record_refusal(engine, actor, command, error, idempotency_key, correlation_id, deadline=deadline)
         raise

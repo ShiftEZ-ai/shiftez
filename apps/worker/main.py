@@ -29,8 +29,8 @@ from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services.common import may_name_swap
 from apps.api import live
-from apps.api.db import (DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle, is_transient_database_error,
-                         make_engine, retry_write, transaction)
+from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
+                         is_transient_database_error, make_engine, retry_write, transaction)
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
@@ -2467,8 +2467,26 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         search_controls = dict(claim.get('search_control') or {})
         checkpoint_lock = threading.Lock()
         checkpoint_write_lock = threading.Lock()
+        # Set once any of this attempt's job writes is unconfirmed (DatabaseCommitUnconfirmed): it may be saved.
+        unconfirmed = threading.Event()
         pending_checkpoint = None
         encoded_preparation = None
+
+        def attempt_write(write, *args, **kwargs):
+            """Run one of this attempt's job writes, never after an unconfirmed one.
+
+            A checkpoint, search close, staged candidate or receipt whose COMMIT reply was lost may be saved, so it is
+            never written again, and nothing written after it can replace it: the attempt stops and what is stored
+            decides, read by lease recovery (claim_job), as after a write timeout that outlasts the lease. While the
+            lease monitor runs, callers hold checkpoint_write_lock, so no write starts after an unconfirmed one."""
+            if unconfirmed.is_set():
+                raise DatabaseCommitUnconfirmed()
+            try:
+                return write(*args, **kwargs)
+            except DatabaseCommitUnconfirmed:
+                unconfirmed.set()
+                stopped.set()
+                raise
         # Start before the successful write: its database timestamp can precede commit.
         lease_settings = engine.get_execution_options().get("rota_write_settings") or settings
         heartbeat_seconds = GENERATION_HEARTBEAT_SECONDS if claim['kind'] == 'generation' else JOB_HEARTBEAT_SECONDS
@@ -2513,7 +2531,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 if snapshot is None:
                     return
                 state, write_options = snapshot
-                alive = retry_write(engine, lambda db: checkpoint_job(
+                alive = attempt_write(retry_write, engine, lambda db: checkpoint_job(
                     db, claim, state, **write_options), deadline=lease_deadline,
                     context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'checkpoint'})
                 if alive:
@@ -2542,6 +2560,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             if not state.get('result'):
                 try:
                     persist_checkpoint()
+                except DatabaseCommitUnconfirmed:
+                    pass  # attempt_write stopped the solve; the stored checkpoint decides.
                 except DatabaseWriteTimeout:
                     log.warning('job_checkpoint_write_timeout', extra={'job_id': claim['id'], 'kind': claim['kind']})
         def checkpoint_snapshot(current_progress=None):
@@ -2584,7 +2604,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         with progress_lock:
                             current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
                         renewed_at = time.monotonic()
-                        controls = retry_write(engine, lambda db: close_generation_search(
+                        controls = attempt_write(retry_write, engine, lambda db: close_generation_search(
                             db, claim, current_progress, extension_after), deadline=deadline, serialize=False,
                             context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'search_close'})
                         if controls is None:
@@ -2594,6 +2614,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             with control_lock:
                                 search_controls = controls
                         return
+                except DatabaseCommitUnconfirmed:
+                    raise  # never closed again; the attempt defers to the stored controls (attempt_write)
                 except (DatabaseWriteTimeout, OperationalError) as exc:
                     log.warning('job_search_close_deferred', extra={'job_id': claim['id'],
                                 'error_code': type(exc).__name__})
@@ -2603,6 +2625,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         delay = min(delay * 2, heartbeat_seconds)
             raise GenerationSearchCloseTimedOut()
         def renew(db, snapshot, current_progress):
+            if unconfirmed.is_set():
+                raise DatabaseCommitUnconfirmed()
             alive = heartbeat_job(db, claim, current_progress)
             if alive and snapshot is not None:
                 state, write_options = snapshot
@@ -2632,8 +2656,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         with progress_lock:
                             current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
                         snapshot = checkpoint_snapshot(current_progress)
-                        renewed_at, alive, controls = retry_write(
-                            engine.execution_options(rota_defer_busy_writer=True),
+                        renewed_at, alive, controls = attempt_write(
+                            retry_write, engine.execution_options(rota_defer_busy_writer=True),
                             lambda db: renew(db, snapshot, current_progress), deadline=lease_deadline,
                             context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'heartbeat'})
                         if alive and snapshot is not None:
@@ -2647,6 +2671,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             return
                 except DatabaseWriteDeferred:
                     continue  # Keep liveness independent of the writer without extending an unrenewed lease.
+                except DatabaseCommitUnconfirmed:
+                    return  # The lease is left to expire; recovery reads the stored renewal and checkpoint.
                 except DatabaseWriteTimeout:
                     log.warning("job_heartbeat_write_timeout", extra={"job_id": claim["id"], "kind": claim["kind"]})
                 except Exception as exc:
@@ -2708,14 +2734,19 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     try:
                         persist_checkpoint()
                         with checkpoint_write_lock:
-                            persist_generation_terminal(engine, claim, result, deadline=lease_deadline)
+                            attempt_write(persist_generation_terminal, engine, claim, result, deadline=lease_deadline)
+                    except DatabaseCommitUnconfirmed:
+                        raise  # The attempt defers below; the stored checkpoint or receipt decides.
                     except DatabaseWriteTimeout:
                         log.warning('generation_terminal_receipt_write_timeout',
                                     extra={'error_code': 'DatabaseWriteTimeout'})
                 if isinstance(result.get('validation'), dict) and {'findings', 'coverage'} <= result['validation'].keys():
                     presentation_error = result.pop('_fix_list_presentation_error', None)
                     if validated_proposal(result, claim.get('input_fingerprint')):
-                        persist_generation_candidate(engine, claim, result, deadline=lease_deadline)
+                        # Do not block behind an in-flight heartbeat's checkpoint_write_lock; DB writer locking and
+                        # monotonic checkpoint_job guards protect the canonical candidate while attempt_write +
+                        # renew's unconfirmed check stop any write after an unconfirmed commit.
+                        attempt_write(persist_generation_candidate, engine, claim, result, deadline=lease_deadline)
                     from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
                     try:
                         projection = generation_fix_lists(claim['input'], result,
@@ -2820,14 +2851,16 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                 with checkpoint_write_lock:
                                     with progress_lock:
                                         current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
-                                    renewed_at, alive, _ = retry_write(
-                                        engine.execution_options(rota_defer_busy_writer=True),
+                                    renewed_at, alive, _ = attempt_write(
+                                        retry_write, engine.execution_options(rota_defer_busy_writer=True),
                                         lambda writer: renew(writer, None, current_progress), deadline=lease_deadline,
                                         context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'heartbeat'})
                                     if not alive:
                                         stopped.set()
                                         check_cancelled()
                                     lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
+                            except DatabaseCommitUnconfirmed:
+                                raise  # The attempt stops and defers to the stored renewal (attempt_write).
                             except (DatabaseWriteDeferred, DatabaseWriteTimeout):
                                 return  # The lease writer can publish the buffered page after the lock clears.
                             first_choice_sent = True
@@ -2890,6 +2923,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         except GenerationSearchCloseTimedOut:
             # The next owner will read the durable allowance before attempting search again.
             defer_finish = True
+        except DatabaseCommitUnconfirmed:
+            # A write may be saved (a staged candidate among them): never reported as failed or written again here.
+            unconfirmed.set()
         except Exception as exc:
             coded_failure = (isinstance(exc, InteractiveWriteRefused)
                              or claim['kind'] in {'catalogue_proof', 'validation', 'planner_preview',
@@ -2947,7 +2983,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             return stored
 
         try:
-            if defer_finish:
+            if defer_finish or unconfirmed.is_set():
+                # An unconfirmed write was logged with its phase (write_commit_unconfirmed); lease recovery reads
+                # whatever it saved.
                 return True
             if claim['kind'] == 'feasibility' and result is not None and not error:
                 from apps.api.serialization import job_read_metadata, job_result_projection
@@ -2957,9 +2995,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             while time.monotonic() < lease_deadline:
                 try:
                     if feasibility_projection is not None and not staged_result:
-                        retry_write(engine, lambda db: stage_feasibility_result(db, claim, result),
-                                    deadline=lease_deadline, serialize=False,
-                                    context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "stage_result"})
+                        attempt_write(retry_write, engine, lambda db: stage_feasibility_result(db, claim, result),
+                                      deadline=lease_deadline, serialize=False,
+                                      context={"job_id": claim["id"], "kind": claim["kind"],
+                                               "job_phase": "stage_result"})
                         staged_result = True
                     if claim['kind'] == 'generation' and not interactive and '_generation_finish' not in claim:
                         persist_checkpoint()
@@ -2969,13 +3008,20 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             return True  # The lease was lost before preparation.
                         claim['_generation_finish'] = prepared
                         prepared = None
-                    if not retry_write(engine, finish, deadline=lease_deadline,
-                                       context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "finish",
-                                                "lane": lane}):
+                    if not attempt_write(retry_write, engine, finish, deadline=lease_deadline,
+                                         context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "finish",
+                                                  "lane": lane}):
                         return True  # Cancellation or a newer attempt owns the job now.
                     break
                 except GenerationFinishChanged:
                     claim.pop('_generation_finish')
+                except DatabaseCommitUnconfirmed:
+                    # The staged or final result may be saved, so it is never written again here and never reported
+                    # as finished. What is stored decides: a saved finish ended the lease; otherwise lease recovery
+                    # (claim_job) takes the job up again, as after a write timeout that outlasts the lease.
+                    log.warning("job_result_commit_unconfirmed", extra={"job_id": claim["id"], "kind": claim["kind"],
+                                                                        "lane": lane, "staged": staged_result})
+                    return True
                 except DatabaseWriteTimeout:
                     remaining = lease_deadline - time.monotonic()
                     if remaining > 0:

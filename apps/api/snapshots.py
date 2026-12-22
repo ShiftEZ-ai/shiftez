@@ -2551,9 +2551,16 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
             resolved = prepared_event_currency_matches(db, cached[2])
         if state['kind'] == 'job.create':
             state['generation_snapshot_key'] = key if resolved or not state['replay'] else 'unresolved'
+        # A graph is deserialized or serialized only while the request has time left (its transaction's deadline).
+        budget = db.info.get('_check_budget') or (lambda: None)
         if cached and cached[0] == key and resolved:
             restored = state.get('restored_snapshots') or {}
-            return restored.pop(index) if index in restored else pickle.loads(cached[1])
+            if index in restored:
+                return restored.pop(index)
+            budget()  # a retried replay finds this graph consumed by the attempt before it
+            value = pickle.loads(cached[1])
+            budget()
+            return value
         if state['replay'] and state['kind'] == 'job.create':
             return _domain_snapshot(db, workspace, *args, **kwargs)
         from .errors import require
@@ -2563,8 +2570,10 @@ def domain_snapshot(db, workspace, *args, edit_sources=None, **kwargs):
         event_currency = []
         sources = _edit_snapshot_sources(db, state, workspace, workspace_record, stamp, kwargs)
         value = _domain_snapshot(db, workspace, *args, _event_currency=event_currency, _edit_sources=sources, **kwargs)
-        state['prepared_snapshots'][index] = (key, pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL),
-                                              event_currency)
+        budget()
+        serialized = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
+        budget()  # a graph serialized past the deadline is not kept
+        state['prepared_snapshots'][index] = (key, serialized, event_currency)
         return value
     if not supported or not (writer or state and not state['replay']):
         return _domain_snapshot(db, workspace, *args, **kwargs)

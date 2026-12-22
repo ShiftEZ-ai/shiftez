@@ -112,6 +112,54 @@ def test_replayed_snapshots_are_detached_and_equal_to_canonical_inputs(harness):
             assert not plan['restored_snapshots']
 
 
+@pytest.mark.parametrize('step', ['restore_consumed', 'serialize'])
+def test_a_snapshot_graph_is_never_restored_or_serialized_after_the_deadline(harness, monkeypatch, step):
+    import pickle
+    from apps.api import db as database, models as m
+    from apps.api.db import transaction
+    from apps.api.services.planning_preparation import bind
+    from tests.test_bounded_checkout import _controlled_clock
+    from tests.test_planner_preview_writer import PICKLE_EVENTS, _Recorded
+    h = harness
+    workspace = h.shift(h.workspace())['workspace']
+    plan = {'seed': m.uid(), 'at': m.now(), 'kind': 'shift.update', 'checks': []}
+    clock = _controlled_clock(monkeypatch)
+    if step == 'restore_consumed':
+        with transaction(h.app.state.engine) as db:
+            bind(db, plan)
+            snapshots.domain_snapshot(db, db.get(m.Workspace, workspace['id']))
+        key, _, currency = plan['prepared_snapshots'][0]
+        plan['prepared_snapshots'][0] = (key, pickle.dumps(_Recorded('snapshot')), currency)
+        # A retried replay: the attempt before it consumed the restored graph, so this one would deserialize it.
+        plan['restored_snapshots'] = {}
+        matches = snapshots.prepared_event_currency_matches
+
+        def currency_check_uses_up_the_time(*args, **kwargs):
+            matched = matches(*args, **kwargs)
+            clock.offset += 60
+            return matched
+
+        monkeypatch.setattr(snapshots, 'prepared_event_currency_matches', currency_check_uses_up_the_time)
+    else:
+        acquire = snapshots._domain_snapshot
+
+        def acquisition_uses_up_the_time(*args, **kwargs):
+            acquire(*args, **kwargs)
+            clock.offset += 60
+            return _Recorded('snapshot')
+
+        monkeypatch.setattr(snapshots, '_domain_snapshot', acquisition_uses_up_the_time)
+    PICKLE_EVENTS.clear()
+    with pytest.raises(database.DatabaseWriteTimeout):
+        with transaction(h.app.state.engine, deadline=clock.monotonic() + 30) as db:
+            bind(db, plan, replay=step == 'restore_consumed')
+            snapshots.domain_snapshot(db, db.get(m.Workspace, workspace['id']))
+    # Nothing was deserialized or serialized once the time was gone, and no late graph was kept.
+    assert PICKLE_EVENTS == []
+    if step == 'serialize':
+        assert plan['prepared_snapshots'] == {}
+
+
 def test_writer_reuses_each_opening_basis_without_reusing_the_other(harness, monkeypatch):
     from apps.api import models as m
     from apps.api.db import transaction

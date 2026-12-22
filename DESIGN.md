@@ -668,6 +668,16 @@ and a desktop window narrowed below it gets the same rule at once.
     (`tests/test_client_rule_statements.py`). An entry added to the catalogue needs its sentence there.
   - **Exceptions sit under the line they change**, "Except <who>: …", only as the server's `line_replaces` says; a line
     that replaces nothing, or one changed in a draft and not checked yet, stands alone. More than three names end in "+N".
+  - **Three questions, answered here in seconds** (`rule_answers.ts`):
+    - *"What are our rules about nights?"* is a search: asked as a question or a word, it lists every line that says it, the
+      word marked, under one answer line ("37 lines in 18 rules match “nights”"). Lines that name no clinic or duty cover it
+      too and are one press away; the rest in force are counted. What only a note says comes last. A person's name offers
+      what applies to them.
+    - *"Why can't I put this person here?"* is Which rule applies?: at once what must hold for them that day, what their
+      sessions need, what is only preferred and what is replaced for them, as those lines' sentences; then **Check the day**
+      asks the Schedule's own check about every session of that day. A check that did not finish says nothing is known.
+    - *"What changes if I alter this number?"* is the line panel: "In force now" over "This line says", the changed words
+      marked, with its reach and its effect on the rotas being planned.
   - **The list**: the four built-in views as tabs with counts (All rules · Safety · Needs attention · Waiting for
     approval), the shared toolbar (Group and Sort as icons), then Needs attention (up to three rows, each one action; the
     approver's decisions first), then the rules by question. A closed rule shows its first three sentences and "Show N more
@@ -675,7 +685,8 @@ and a desktop window narrowed below it gets the same rule at once.
     and edit. Counts say what is not drawn; nothing is left out silently. Search also reads the sentences.
   - **One primary action**: Add rule, or Propose N changes while there are any (then Discard is beside it). Which rule
     applies? is next to it; Exceptions, Duty staffing approvals, Print or export and Simplify are in ⋯.
-  - **Safety is a lock, in words**: "Safety · always mandatory". A line of an always-mandatory kind offers no strength, and
+  - **Safety is a lock, in words**: "Safety · always mandatory", or exactly how much of the rule it covers ("Safety · 14 of 20
+    lines locked", the lock then on each locked line; "Safety · preferences only"). A line of an always-mandatory kind offers no strength, and
     a rule in force that holds one has no off switch here (the selection bar skips it); Retire, with its second approval,
     is how it ends. A cover target alone is Advisory and says so.
   - **A rule's page** opens In words: the same sentences, each the button that opens its line; Table (kept per device) is
@@ -683,7 +694,9 @@ and a desktop window narrowed below it gets the same rule at once.
     the rest counted behind one press. People on the list and the page are one figure, today's (`reach`).
   - **Add rule** asks "What do you want to control?": every kind with its description and first sentence, found by typing.
     It is a docked panel; the rule then opens there on a new line. No rules yet: the common ones, as those sentences.
-  - Needs attention lists every issue by kind, each with its recommended fix; acknowledged ones keep who, when and why.
+  - Needs attention lists every issue by kind, real problems first, each with its recommended fix; an issue naming two lines
+    shows beside both, in the server's own words when it sends them. Lines for other dates match no one today: they are one
+    quiet count under the list, never a fault. Acknowledged ones keep who, when and why.
 - Filters (`conditionBuilder` in `conditions.ts`, the one builder; the approved rule line panel and reach popover mockups):
   Notion-style rows `[Where | And/Or menu] [icon field menu] [part menu] [operator menu] [value picker] … [⋯]`. The joiner column is a fixed
   76px (64px inside a group; 56px on a narrow condition box, so "And"/"Or" stay whole); "Where" is plain text. Every chip is bordered, 30px and sized to its content (native

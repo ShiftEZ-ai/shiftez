@@ -2811,6 +2811,9 @@ function beforeAfter(ctx:Context,e:Entry,changes:Change[],names:Namer,rule:Setti
   const one=(c:Change)=>{
     const now=c.kind==='removed'?null:say(c.line,rule,applied?.[c.line.id]),was=c.kind==='added'?null:say(c.kind==='removed'?c.line:c.was!,before,e.applied_strengths?.[c.line.id]);
     const same=!!now&&!!was&&now.textContent===was.textContent,[old,next]=same?changeWords(e,c,names,rule,before):[undefined,''];
+    // The words that differ are set apart in both, so the number a decision is about is found at a glance.
+    const apart=now&&was&&!same?changedWords(was.textContent||'',now.textContent||''):null;
+    if(apart){markRange(was!,apart[0],'rc-was-word');markRange(now!,apart[1],'rc-now-word');}
     return el('div',{class:'rc-says rs-change','data-change':c.kind,'data-line':c.line.id},el('span',{class:'rc-says-label'},{added:'New line',changed:'Changed line',removed:'Line removed'}[c.kind]),
       ...(same?[now!,row('Exact change',el('p',{class:'rc-says-text'},[old,next].filter(Boolean).join(' → ')||'Its settings or note change.'))]
         :[was?row('Now',was,true):'',c.kind==='added'?now!:now?row('Proposed',now):row('Proposed',el('p',{class:'rc-says-text'},'This line no longer applies.'))]),extra?.(c)||'');};

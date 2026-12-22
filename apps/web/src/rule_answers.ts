@@ -143,14 +143,17 @@ export function sessionCheck(ctx:Context,o:{person:string;name:string;day:string
   const ask=()=>box.replaceChildren(el('div',{class:'ra-ask'},el('span',{},`Which sessions can ${o.name} work on ${on}?`),button('Check the day',()=>void start(),'secondary small')));
   const place=(x:Row)=>[...(x.service_ids||[]),x.location_id].map((id:string)=>[...(ctx.catalogues.services||[]),...(ctx.catalogues.locations||[])].find(s=>s.id===id)?.name).find(Boolean)||'';
   const called=(x:Row)=>[x.type_snapshot?.name,place(x)].filter(Boolean).join(' · ');
+  const withoutName=(text:string,name?:string)=>name&&text.startsWith(name+': ')?text.slice(name.length+2):text;  // the rule's name leads the row already
   function show(rota:Row,day:Row[],result:Row,left:number){
     const shift=new Map(day.map(x=>[String(x.id),x])),told=(result.sessions as Row[]).map(x=>({shift:shift.get(String(x.shift_id))!,closed:!!(x.cancelled||x.closed),row:(x.rows as Row[]).find(r=>r.person_id===o.person)})).filter(x=>x.shift);
     const live=told.filter(x=>!x.closed),free=live.filter(x=>x.row?.group==='free').length,unanswered=live.filter(x=>!x.row||!ANSWERS.some(([g])=>g===x.row!.group));
     const list=el('div',{class:'ra-sessions'}),find=el('input',{type:'search',class:'ra-find','aria-label':'Find a session',placeholder:'Find a session','data-lookup':''}) as HTMLInputElement;
-    const row=(x:typeof live[number])=>{const r=x.row!,findings=(r.findings as Row[]||[]).filter(f=>r.group==='free'||r.group==='assigned'||f.severity==='error');
+    const row=(x:typeof live[number])=>{// What the check says of this person; what it says of others on the session is counted, not listed as theirs.
+      const r=x.row!,said=(r.findings as Row[]||[]).filter(f=>r.group==='free'||r.group==='assigned'||f.severity==='error'),findings=said.filter(f=>!f.person_id||f.person_id===o.person),others=said.length-findings.length;
       return el('li',{class:'ra-session','data-group':r.group},el('span',{class:'ra-time'},`${formatTime(x.shift.start,zone)}–${formatTime(x.shift.end,zone)}`),el('div',{},el('strong',{},called(x.shift)),
         ...findings.map(f=>{const e=f.rule_id?byPolicy.get(String(f.rule_id)):undefined;
-          return el('div',{class:'ra-stop'},e&&o.open?button(e.name,()=>o.open!(e.id),'',{class:'link-button'}):e?el('span',{},e.name):'',e?': ':'',stoppedBy(f,e?.name));})));};
+          return el('div',{class:'ra-stop'},e&&o.open?button(e.name,()=>o.open!(e.id),'',{class:'link-button'}):e?el('span',{},e.name):'',e?': ':'',withoutName(stoppedBy(f,e?.name),e?.name));}),
+        others?el('small',{class:'muted'},`${plural(others,'more note')} about other people. See the Schedule.`):''));};
     const draw=()=>{const asked=askMatcher(find.value),loose=askMatcher(find.value,true),text=(x:typeof live[number])=>`${called(x.shift)} ${formatTime(x.shift.start,zone)}`,m=asked&&live.some(x=>asked.all(text(x)))?asked:loose;
       const kept=live.filter(x=>!m||m.all(text(x)));
       list.replaceChildren(...ANSWERS.flatMap(([g,words,tone])=>{const mine=kept.filter(x=>x.row?.group===g);if(!mine.length)return [];

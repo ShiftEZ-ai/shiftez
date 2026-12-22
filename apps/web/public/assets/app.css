@@ -4986,6 +4986,7 @@ mark.rs-hit{padding:0 1px;border-radius:2px;background:var(--warn-soft);color:in
 .rc-was .rs-lead{color:inherit;font-weight:inherit}
 mark.rc-was-word{background:none;color:var(--ink);text-decoration:line-through;text-decoration-thickness:1px}
 mark.rc-now-word{padding:0 2px;border-radius:2px;background:var(--warn-soft);color:var(--ink);font-weight:650}
+.rs-change mark.rc-now-word{background:var(--surface)}
 .rc-says-reach{margin:var(--space-1) 0 0;font-size:var(--text-sm);color:var(--muted)}
 .rc-strict{display:flex;align-items:flex-start;gap:var(--space-1-5);margin:var(--space-2) 0 0;font-size:var(--text-xs)}
 .rc-strict .icon{width:14px;height:14px;flex:none;color:var(--ok)}

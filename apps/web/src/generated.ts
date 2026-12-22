@@ -589,6 +589,37 @@ export type BalanceGoalPeriod = {
   "ends_on"?: string | null;
 };
 
+export type BaselineDependency = {
+  "id"?: string | null;
+  "source_family": string;
+  "source"?: string | null;
+  "row_id"?: string | null;
+  "row_revision"?: number | null;
+  "canonical_hash"?: string | null;
+  "mode": "captured" | "captured_safety" | "live" | "safety_overlay" | "derived";
+  "field_scope"?: Array<string>;
+  "definition_history_id"?: string | null;
+  "metadata"?: Record<string, unknown>;
+};
+
+export type BaselineRefreshPreview = {
+  "workspace_id": string;
+  "revision"?: number | null;
+  "baseline"?: WorkspaceBaselineProjection | null;
+  "current_hash"?: string | null;
+  "baseline_hash"?: string | null;
+  "comparison_hash": string;
+  "changes"?: Array<Record<string, unknown>>;
+  "unknown_sources"?: Array<string>;
+  "unknown_omitted_sources"?: Array<string>;
+  "conflicts"?: Array<string>;
+  "ready"?: boolean;
+  "captured_initial"?: boolean | null;
+  "local_adjustments"?: Array<Record<string, unknown>>;
+  "target_overrides"?: Array<Record<string, unknown>>;
+  "manifest"?: WorkspaceBaselineManifest | null;
+};
+
 export type Benchmark = {
   "period_start": string;
   "period_end": string;
@@ -7830,39 +7861,6 @@ export type WorkloadPeriod = {
   "repeat"?: boolean;
 };
 
-export type BaselineDependency = {
-  "id"?: string | null;
-  "source_family": string;
-  "source"?: string | null;
-  "row_id"?: string | null;
-  "row_revision"?: number | null;
-  "canonical_hash"?: string | null;
-  "mode": BaselineDependencyMode;
-  "field_scope"?: Array<string>;
-  "definition_history_id"?: string | null;
-  "metadata"?: Record<string, unknown>;
-};
-
-export type BaselineDependencyMode = "captured" | "captured_safety" | "live" | "safety_overlay" | "derived";
-
-export type BaselineRefreshPreview = {
-  "workspace_id": string;
-  "revision"?: number | null;
-  "baseline"?: WorkspaceBaselineProjection | null;
-  "current_hash"?: string | null;
-  "baseline_hash"?: string | null;
-  "comparison_hash": string;
-  "changes": Array<Record<string, unknown>>;
-  "unknown_sources"?: Array<string>;
-  "unknown_omitted_sources"?: Array<string>;
-  "conflicts"?: Array<string>;
-  "ready"?: boolean;
-  "captured_initial"?: boolean | null;
-  "local_adjustments"?: Array<Record<string, unknown>>;
-  "target_overrides"?: Array<Record<string, unknown>>;
-  "manifest"?: WorkspaceBaselineManifest | null;
-};
-
 export type WorkspaceBaselineDependenciesPage = {
   "items"?: Array<BaselineDependency>;
   "total": number;
@@ -7915,17 +7913,6 @@ export type WorkspaceBaselineScope = {
   "sources"?: Array<"people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display">;
 };
 
-export type WorkspaceInputPreview = {
-  "workspace_id": string;
-  "revision": number;
-  "read_only": boolean;
-  "baseline": WorkspaceBaselineProjection;
-  "baseline_hash": string;
-  "items"?: Array<Record<string, unknown>>;
-  "groups"?: Record<string, unknown>;
-  "comparison_hash": string;
-};
-
 export type WorkspaceCompactDetail = {
   "view"?: "compact";
   "workspace": Record<string, unknown>;
@@ -7968,6 +7955,17 @@ export type WorkspaceInput = {
   "copy_alignment"?: "date" | "weekday";
   "series_ids"?: Array<string>;
   "generate_assignments"?: boolean;
+};
+
+export type WorkspaceInputPreview = {
+  "workspace_id": string;
+  "revision": number;
+  "read_only": boolean;
+  "baseline": WorkspaceBaselineProjection;
+  "baseline_hash": string;
+  "items"?: Array<Record<string, unknown>>;
+  "groups"?: Record<string, unknown>;
+  "comparison_hash": string;
 };
 
 export type WorkspaceMergeApplyInput = {

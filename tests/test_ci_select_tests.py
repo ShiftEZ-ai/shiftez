@@ -20,7 +20,9 @@ ALWAYS = {f"tests/test_{name}.py" for name in (
     "web_design", "version")}
 SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
-HEAVY = SOLVER | {ISOLATION, DATA_SAFETY}
+ROTA_SAFETY = "tests/test_generated_rota_safety.py"
+GENERATED = {ROTA_SAFETY, "tests/test_generated_undo.py", "tests/test_generated_condition_parity.py"}
+HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY}
 BUDGET = 16 * 60 * 4
 
 
@@ -86,8 +88,8 @@ def test_an_unreadable_guard_list_always_runs_in_full(source, expected):
     ("apps/api/auth.py", {ISOLATION, DATA_SAFETY}),
     ("apps/api/services/test_classification.py", {ISOLATION, DATA_SAFETY}),
     ("apps/api/services/access.py", {ISOLATION}),
-    ("packages/domain/cp_sat.py", SOLVER),
-    ("packages/contracts/schemas.py", SOLVER),
+    ("packages/domain/cp_sat.py", SOLVER | {ROTA_SAFETY}),
+    ("packages/contracts/schemas.py", SOLVER | GENERATED),
     ("packages/contracts/tenancy.py", HEAVY),
     ("tests/conftest.py", HEAVY),
     ("requirements/test.lock", HEAVY),
@@ -106,7 +108,7 @@ def test_indirect_callers_are_selected_within_the_budget(repository, seed):
     for changed in ("apps/api/commands.py", "apps/api/services/notifications.py"):
         chosen = select([changed], repository, seed, BUDGET)
         assert chosen["tests/test_bulk_command_permissions.py"] == "full"
-        spent = sum(seed["files"][path].get("unit", 0) if depth == "unit" else seed["files"].get(path, {}).get("seconds", 60)
+        spent = sum(seed["files"].get(path, {}).get("unit", 0) if depth == "unit" else seed["files"].get(path, {}).get("seconds", 60)
                     for path, depth in chosen.items())
         assert spent < 1.1 * BUDGET
         assert not any(map(ci_select_tests.is_browser, chosen))

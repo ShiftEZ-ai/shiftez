@@ -482,11 +482,11 @@ let legendSeq=0;
 /** An entry a reader can use (Fairness's people): hovering or focusing it highlights its marks (`hover`), choosing it
  *  acts (`act`, with `aria` as its name); `note`: a short figure after its words (a total). */
 export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string};
-const legendFits=new WeakMap<Element,()=>void>();
-function fitLegends(scope:ParentNode){
+const legendFits=new WeakMap<Element,(force?:boolean)=>void>();
+function fitLegends(scope:ParentNode,force=false){
   for(const key of scope.querySelectorAll('.view-legend')){
     sizeMounted(key);
-    legendFits.get(key)?.();
+    legendFits.get(key)?.(force);
   }
 }
 // What a key lists is chosen in its collection's one View settings (Properties, Colour by, Layers): the key has no
@@ -502,11 +502,12 @@ export function legend(label='Legend'){
     if(u.hover)for(const [on,off] of [['mouseenter','mouseleave'],['focus','blur']] as const){b.addEventListener(on,()=>u.hover!(true));b.addEventListener(off,()=>u.hover!(false));}
     if(u.act)b.addEventListener('click',u.act);
     return [b];};
-  const paint=()=>{queued=false;root.hidden=!items.size;
-    root.replaceChildren(...[...items.entries()].sort(([ka,a],[kb,b])=>a.order-b.order||(a.order>1?ka.localeCompare(kb):0)).map(([k,i])=>el('li',{'data-lg-entry':`${id}:${k}`,'data-lg-k':k},...entry(i))));fit();};
+  const paint=(force=false)=>{queued=false;root.hidden=!items.size;
+    root.replaceChildren(...[...items.entries()].sort(([ka,a],[kb,b])=>a.order-b.order||(a.order>1?ka.localeCompare(kb):0)).map(([k,i])=>el('li',{'data-lg-entry':`${id}:${k}`,'data-lg-k':k},...entry(i))));fit(undefined,force);};
   // One line below its view reviewed: the entries that don't fit, the last first, go behind the one "+N",
   // which lists every entry. The first entry always stays; print shows them all (app.css).
-  let width=-1;
+  let width=-1,renderedSignature='',wasVisible=false;
+  const signature=()=>JSON.stringify([...items].map(([key,item])=>[key,item.label,item.order,item.mark.className,item.mark.textContent,item.use?.note||'']));
   // D-057: an open "+N" list stays open when its key is refitted or redrawn. It moves to the "+N" of the key now in its
   // place (this one, or the same key of an area redrawn under the same data-redraw-key: the Schedule's rota, view and
   // period) and lists that key's entries; it closes when nothing is hidden there any more.
@@ -518,8 +519,16 @@ export function legend(label='Legend'){
       if(!next)return null;
       if(!next.querySelector(':scope>.lg-more'))legendFits.get(next)?.();  // a key drawn but not painted or fitted yet
       return next.querySelector<HTMLElement>(':scope>.lg-more>button');};};
-  const fit=()=>plannerPutBack.fit(()=>{
-    width=root.hidden||!root.isConnected?0:root.clientWidth;
+  const fit=(measuredWidth?:number,force=false)=>{
+    const nextSignature=signature(),visible=root.isConnected&&!root.hidden;
+    if(!force&&!visible&&wasVisible)wasVisible=false;
+    const newlyVisible=visible&&!wasVisible;
+    if(!force&&!newlyVisible&&nextSignature===renderedSignature&&measuredWidth===undefined)return;
+    if(!force&&!newlyVisible&&nextSignature===renderedSignature&&measuredWidth===width)return;
+    plannerPutBack.fit(()=>{
+    const nextWidth=measuredWidth??(root.hidden||!root.isConnected?0:root.clientWidth);
+    if(!force&&!newlyVisible&&nextSignature===renderedSignature&&nextWidth===width)return;
+    width=nextWidth;renderedSignature=nextSignature;wasVisible=visible;
     // The width its entries were fitted to: a shown key whose clientWidth differs has a refit due (tests/legend_guard.py).
     root.dataset.lgWidth=String(width);
     if(!width)return;
@@ -527,12 +536,14 @@ export function legend(label='Legend'){
     const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
     const list=()=>lis.map(l=>{const i=items.get(l.dataset.lgK||'');return i?el('span',{class:'lg-pop'},...entry({...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
     let keep:(()=>HTMLElement|null)|undefined;
-    for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>root.clientWidth+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
+    for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>width+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
       const more=overflowMore(n,['legend item','legend items'],{all:items.size,title:label,list,keep:keep??=successor()});
       more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
-      root.append(el('li',{class:'lg-more'},more));}});
-  legendFits.set(root,()=>queued?paint():fit());
-  observeSize(root,()=>{if(root.clientWidth!==width)fit();});
+      root.append(el('li',{class:'lg-more'},more));}
+    });
+  };
+  legendFits.set(root,(force=false)=>queued?paint(force):fit(undefined,force));
+  observeSize(root,(_element,size)=>{if(size.width!==width)fit(size.width);});
   const add=(key:string,mark:string|HTMLElement,text:string,order:number=LEGEND_ORDER.mark,use?:LegendUse)=>{
     if(items.has(key))return;
     items.set(key,{mark:typeof mark==='string'?el('span',{class:'lg-swatch '+mark,'aria-hidden':'true'}):mark,label:text,order,use});
@@ -1867,7 +1878,7 @@ export function enhanceTooltips(){
   }},true);
   window.addEventListener('resize',()=>{dismiss();restackToasts();});
   window.addEventListener('scroll',e=>{
-    const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);
+    const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)scheduleStackToasts(tray);
     if(e.target instanceof Node&&hoverNode?.contains(e.target))return;
     // Focus or a hover can scroll its control into view before help opens (the scroll event comes a frame later). Keep
     // that pending help only while the control is still focused or under the pointer, and visible.
@@ -1923,7 +1934,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
   const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status'},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message));
   let timer = 0;
   // WCAG 2.4.3: a message closing (Undo, Dismiss, its timeout) with focus in it gives focus back to where it came from.
-  const done=(restack=true)=>{window.clearTimeout(timer);const had=item.contains(document.activeElement);item.remove();if(restack)stackToasts(tray);if(had)backFromTray();};
+  const done=(restack=true)=>{window.clearTimeout(timer);const had=item.contains(document.activeElement);item.remove();if(restack)scheduleStackToasts(tray);if(had)backFromTray();};
   toastDismiss.set(item,done);
   // Report this problem captures the page with this message still on it, then the message goes.
   // maintenance: an action that saves (`saves`; every Undo and Redo) keeps its message open, saying what the footer says
@@ -1959,7 +1970,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
   }
   // The same message again (a redraw, a repeated refusal) replaces the one showing instead of stacking a copy.
   if (!action) for (const t of tray.querySelectorAll<HTMLElement>(':scope>.toast:not(.with-action)')) if (t.className === item.className && t.textContent === item.textContent) t.remove();
-  tray.prepend(item); stackToasts(tray); followLayout(tray as HTMLElement);
+  tray.prepend(item); scheduleStackToasts(tray); followLayout(tray as HTMLElement);
   // WCAG 2.2.1 (timing adjustable): the time left pauses while the pointer is over the message or focus is in it.
   let left = tone === 'error' ? 14000 : action ? 10000 : 7000, since = Date.now(), paused = false;
   timer = window.setTimeout(done, left);
@@ -1990,7 +2001,7 @@ function placeTray(tray:HTMLElement){
   // cover the sheet's fields; it goes. Messages with an action (Undo) stay.
   if(host!==document.body&&phoneQuery.matches)for(const t of tray.querySelectorAll(':scope>.toast:not(.with-action)'))t.remove();
   // Moved into or out of a dialog: lift it above that host's own bottom bars (a dialog's form footer), not the last host's.
-  stackToasts(tray);
+  scheduleStackToasts(tray);
   if(host===document.body||!host.parentElement)return;
   trayWatch=new MutationObserver(()=>{if(!host.isConnected||!(host as HTMLDialogElement).open)placeTray(tray);});
   trayWatch.observe(host.parentElement,{childList:true});trayWatch.observe(host,{attributes:true,attributeFilter:['open']});
@@ -2069,16 +2080,32 @@ function stackToasts(tray:Element){
   }
 }
 /** Recalculates toast tray placement after a layout change (panel resize, uncover, window resize). */
-export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)stackToasts(tray);}
+let stackFrame=0,pendingStackTray:Element|null=null;
+const scheduleStackToasts=(tray:Element)=>{
+  pendingStackTray=tray;
+  if(stackFrame)return;
+  if(typeof requestAnimationFrame!=='function'){
+    pendingStackTray=null;stackToasts(tray);return;
+  }
+  stackFrame=requestAnimationFrame(()=>{
+    stackFrame=0;
+    const next=pendingStackTray;pendingStackTray=null;
+    if(next?.isConnected)stackToasts(next);
+  });
+};
+export function restackToasts(){const tray=document.querySelector('#toast-tray');if(tray?.childElementCount)scheduleStackToasts(tray);}
 /** While messages show, a panel docking or opening or a bar appearing (a redraw) moves them out of the way, once per frame. */
 let layoutWatch:MutationObserver|null=null;
 let layoutResize:(()=>void)|null=null;
 function followLayout(tray:HTMLElement){
-  if(layoutWatch)return;let queued=false;
-  const schedule=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;
+  if(layoutWatch)return;
+  const schedule=(records?:MutationRecord[]|Event)=>{
+    const changes=Array.isArray(records)?records:null;
+    if(changes?.length&&changes.every(r=>r.type==='attributes'&&r.target===tray&&r.attributeName==='style'))return;
     if(!tray.isConnected||!tray.childElementCount){layoutWatch?.disconnect();layoutWatch=null;if(layoutResize){window.removeEventListener('resize',layoutResize);layoutResize=null;}return;}
-    stackToasts(tray);});};
-  layoutWatch=new MutationObserver(schedule);
+    scheduleStackToasts(tray);
+  };
+  layoutWatch=new MutationObserver(records=>schedule(records));
   // A page's own panel opens by losing its hidden attribute or changing class/style, not only by being added.
   layoutWatch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden','class','style']});
   layoutResize=schedule;window.addEventListener('resize',schedule,{passive:true});
@@ -2389,7 +2416,7 @@ export function trackStatusFooter(footer:HTMLElement|null){
     document.documentElement.style.setProperty('--bottom-actions-height',`${Math.max(0,...bars.map(bar=>bar.getBoundingClientRect().height))}px`);
     document.documentElement.style.setProperty('--sticky-key-height',`${key?.isConnected?key.getBoundingClientRect().height:0}px`);
     document.documentElement.style.setProperty('--planner-toolbar-height',`${tools?.isConnected?tools.getBoundingClientRect().height:0}px`);
-    const tray=document.querySelector('#toast-tray');if(tray)stackToasts(tray);});
+    const tray=document.querySelector('#toast-tray');if(tray)scheduleStackToasts(tray);});
   // The observer's first report (after layout) places them; measuring now would force a layout of the whole new page.
   // Several boxes report in one frame: placed once, after them all.
   let owed=false;const placeOnce=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;place();});};
@@ -3001,7 +3028,7 @@ function watchPick(box:Element){
 // A web font can change the text widths without resizing their containers.
 if(typeof document!=='undefined')document.fonts?.addEventListener('loadingdone',()=>{
   document.querySelectorAll('.pick-values').forEach(b=>fits.get(b)?.());
-  fitLegends(document);
+  fitLegends(document,true);
   const slot=document.querySelector<HTMLElement>('.app-footer .page-status');if(slot)fitFooter(slot);});
 /** Plain data tables: numeric columns align right, and an empty table says so instead of showing bare headings. */
 export function table(headings: Child[], rows: Child[][], emptyText='Nothing to show yet.'): HTMLElement {

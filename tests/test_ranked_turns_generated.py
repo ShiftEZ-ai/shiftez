@@ -215,9 +215,11 @@ def test_the_order_keeps_enough_time_for_all_its_stages():
 
 # The first eight fail on the reviewed version; the rest are simply the next seeds.
 SEEDS = [10, 72, 75, 149, 154, 225, 1028, 1071, *range(28, 44)]
+SEEDS_4022 = [100029, 100067, 100072, 100082, 100099, 100100, 100106, 100119]
 
 
-@pytest.mark.parametrize('seeds', [SEEDS[:8], SEEDS[8:16], SEEDS[16:]], ids=['found by the review', 'first', 'second'])
+@pytest.mark.parametrize('seeds', [SEEDS[:8], SEEDS[8:16], SEEDS[16:], SEEDS_4022],
+                         ids=['found by the review', 'first', 'second', 'with the rules of 4022'])
 def test_generated_rotas_keep_their_numbers_agree_with_the_check_and_have_the_best_order(supervision, seeds):  # noqa: F811
     ran, covered = Counter(), Counter()
     for seed in seeds:

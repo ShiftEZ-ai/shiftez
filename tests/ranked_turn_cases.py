@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 from packages.contracts.schemas import PolicyDefinition
 from packages.domain.cp_sat import generate
+from packages.domain.generation import assignment_fixed
 from packages.domain.validation import evaluate
 from tests.golden_checks import place
 from tests.scheduler_departments import apply
@@ -263,7 +264,7 @@ def rosters(duty, about, want, kept, whole):
     supervisors, pool = about['supervisors'], about['pool']
     people, trainees = want[0], want[1]
     held = {pid: link for pid, link in links_of(duty).items()
-            if whole or next(p for p in duty['participants'] if p['person_id'] == pid)['fixed']}
+            if whole or next(assignment_fixed(duty, p) for p in duty['participants'] if p['person_id'] == pid)}
     for there in combinations(supervisors, people - trainees):
         for taught in combinations(pool, trainees):
             if not set(held) <= {*there, *taught}:
@@ -286,7 +287,7 @@ def better_order(data, others, ranked, about, settled, draft, *, most=60):
     closed = [links_of(s) for s in data['shifts'] if s.get('closed') and about['closed'] == 'counts']
     for duty in live:
         links = settled[duty['id']]
-        kept = {p['person_id']: links.get(p['person_id']) for p in duty['participants'] if whole or p['fixed']}
+        kept = {p['person_id']: links.get(p['person_id']) for p in duty['participants'] if whole or assignment_fixed(duty, p)}
         options.append(list(rosters(duty, about, sums(links, about), kept, whole)))
     if len(options) > 1 and len(options[0]) * len(options[1]) > 20000:
         raise OverflowError

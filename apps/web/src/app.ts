@@ -8682,15 +8682,15 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   const plainPeriod=(r:Row)=>page==='configuration'&&(!r.starts_on||r.starts_on<=today)&&!r.ends_on;
   const nameCell=(row:Row)=>{
     const swatch=(colour:string)=>colour?el('span',{class:`ct-swatch duty-${colour}`,'aria-hidden':'true'},el('span',{})):null;
+    const colour=CONFIG_KINDS[kind]?.colour==='type'?typeColour(row.id):kind==='categories'?rankColour(row.id):CONFIG_KINDS[kind]?.colour?colourOf(row):'';
     if(short){
       // One line: name, code, description; the state only where it is not the usual one.
       const state=statusOf(row),when=state==='Upcoming'?'From '+formatDate(row.starts_on):state==='Active'&&row.ends_on?'Until '+formatDate(lastIncludedDate(row.ends_on)):'';
-      return el('div',{class:'ct-main'},CONFIG_KINDS[kind]?.colour?swatch(CONFIG_KINDS[kind].colour==='type'?typeColour(row.id):colourOf(row)):null,
-        el('span',{class:'ct-name'},el('h3',{},titleFor(row)),row.short_code?el('span',{class:'rec-code'},String(row.short_code)):null,
+      return el('div',{class:'ct-main'},swatch(colour),
+        el('span',{class:'ct-name'},el('h3',{'data-ctip':titleFor(row)},titleFor(row)),row.short_code?el('span',{class:'rec-code'},String(row.short_code)):null,
           when||state!=='Active'?badge(when||state,'neutral','',state==='Archived'?{tip:'Stays on old leave; cannot be chosen'}:{}):null,
           row.description?el('small',{'data-ctip':row.description},row.description):null));
     }
-    const colour=CONFIG_KINDS[kind]?.colour==='type'?typeColour(row.id):kind==='categories'?rankColour(row.id):CONFIG_KINDS[kind]?.colour?colourOf(row):'';
     const heading=kind==='mentorships'?el('h3',{},personSource(row.person_id),' · with ',personSource(row.mentor_id),row.strength==='required'?' · required':'')
       :kind==='programme_memberships'?el('h3',{},personSource(row.person_id),' · '+name('programmes',row.programme_id))
       :kind==='rotations'?el('h3',{},personSource(row.person_id),' · '+name('cohorts',row.cohort_id)):el('h3',{},titleFor(row));

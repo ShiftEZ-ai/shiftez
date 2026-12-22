@@ -1,7 +1,7 @@
 import {holdAfterPress,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
-import {get,request,command,ownErrors,rotaMeta,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
+import {abortSlot,get,latestSignal,request,command,ownErrors,rotaMeta,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {supervisorReads,MatchesSeat} from './supervisor_options.js';
@@ -14,9 +14,11 @@ import {missingSetup} from './setup_guide.js';
 const CANCEL_STEP=/; cancel one occurrence$/;
 /** `exchange`: a refused exchange changed nothing, so an overlap's "cancel one occurrence" is no next step there. */
 export function previewFindings(ctx:Context,findings:Row[],shiftIds:string[],exchange=false){
-  const relevant=findings.filter(f=>shiftIds.includes(f.shift_id)),other=findings.filter(f=>!shiftIds.includes(f.shift_id));
+  const shiftSet=new Set(shiftIds);
+  const peopleById=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
+  const relevant=findings.filter(f=>shiftSet.has(f.shift_id)),other=findings.filter(f=>!shiftSet.has(f.shift_id));
   const rows=(items:Row[])=>table(['Person','When','Issue'],items.map(f=>[
-    f.person_id?fullNameOf(ctx.catalogues.people.find(p=>p.id===f.person_id)):'Rota',
+    f.person_id?fullNameOf(peopleById.get(f.person_id)):'Rota',
     f.start?dateUnits([formatDate(f.start,ctx.me.organisation.timezone)+' '+formatTime(f.start,ctx.me.organisation.timezone)]):'Period rule',
     (f.severity==='error'?LEVEL_WORDS.must:LEVEL_WORDS.could)+': '+[exchange&&f.code==='TIME_OVERLAP'?String(f.message).replace(CANCEL_STEP,''):f.message,findingNumbers(f)].filter(Boolean).join(' · ')]));
   // Both shown under their own heading: the checks on the sessions changed first, then the rest of the rota's.
@@ -126,6 +128,8 @@ export function stopDraftImpact(form:HTMLFormElement,calculate:HTMLButtonElement
   output.replaceChildren(note(message,'error'));
 }
 
+let previewSlotSequence=0;
+
 /** The server executes the same mutation inside a rolled-back savepoint.
  * Async local-time resolution and form changes must finish before a preview
  * becomes applicable. A failed mutation retains api.ts's exact retry receipt.
@@ -135,10 +139,16 @@ export function stopDraftImpact(form:HTMLFormElement,calculate:HTMLButtonElement
 export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live=false,focus:()=>string[]=()=>[],without?:(people:string[])=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
   supervisorProblem?:(seats:MatchesSeat)=>string|undefined){
   refreshAfterDraftSave(form,ctx);
+  const previewSlot=`planner-preview:${++previewSlotSequence}`;
+  const reconcileSlot=`${previewSlot}:reconcile`;
   const reopenTarget=session?.mode==='move'?'Move':session?.sessionTarget;
   const output=el('div',{class:'span-2','aria-live':'polite'});
   let captured='',fingerprint='',capturedPreview:PreviewSnapshot|null=null,epoch=0,running:Promise<void>|null=null,saving=false;
-  let stopPreview:AbortController|null=null,cancelLive=()=>{};
+  let activePreviewSignal:AbortSignal|null=null,cancelLive=()=>{};
+  let peopleRef:Row[]|null=null,peopleMap=new Map<string,Row>();
+  let locationsRef:Row[]|null=null,locationsMap=new Map<string,Row>();
+  const personById=(id:string)=>{const list=ctx.catalogues.people;if(list!==peopleRef){peopleRef=list;peopleMap=new Map(list.map(p=>[p.id,p]));}return peopleMap.get(id);};
+  const locationById=(id:string)=>{const list=ctx.catalogues.locations;if(list!==locationsRef){locationsRef=list;locationsMap=new Map(list.map(item=>[item.id,item]));}return locationsMap.get(id);};
   let inFlightSave:Promise<Row>|null=null,retryAttempt:{body:string;fingerprint:string|undefined}|null=null;
   let recovery:UnconfirmedSave|undefined,edits=0,reopen=false;
   // A revision invalidates eligibility, but only an edit supersedes the values awaiting confirmation.
@@ -167,7 +177,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     },'secondary small');
     output.replaceChildren(note('The rota changed. Check the earlier save without sending it again.','warning'),check);
   };
-  const abortPreview=()=>{cancelLive();if(stopPreview){stopPreview.abort();stopPreview=null;}};
+  const abortPreview=()=>{cancelLive();if(activePreviewSignal){const s=activePreviewSignal;activePreviewSignal=null;abortSlot(previewSlot,s);}};
   // H-03: the values the server refused (a swap that would double-book someone). Asking again gives the same answer, so
   // Save sends nothing and brings the refusal already shown back into view, said again to a screen reader (the same alert,
   // inserted anew), never a second copy (an empty message: the form adds none). Changed values clear it.
@@ -207,7 +217,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   const describe=(row:Row|null,showLinks:boolean):Child=>{
     if(!row)return 'None';
     const zone=ctx.me.organisation.timezone;
-    const name=(id:string)=>fullNameOf(ctx.catalogues.people.find(person=>person.id===id));
+    const name=(id:string)=>fullNameOf(personById(id));
     const names=row.participants.flatMap((p:Row,i:number):Child[]=>{
       const role=!showLinks?'':p.participation==='trainee'?' · Trainee':p.participation==='supervisor'?' · Supervisor':'';
       const supervisor=showLinks&&p.supervisor_person_id?[' · supervised by ',bidi(name(p.supervisor_person_id))]:[];
@@ -215,7 +225,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const person=name(p.person_id);
       return [i?', ':'',role||supervisor.length?bidi(person):person,role,...supervisor,presence];
     });
-    const location=labelOf(ctx.catalogues.locations.find(item=>item.id===row.location_id));
+    const location=labelOf(locationById(row.location_id));
     return el('span',{},`${formatDate(row.start,zone)} ${formatTime(row.start,zone)} → ${formatDate(row.end,zone)} ${formatTime(row.end,zone)} · ${location} · `,
       ...(names.length?names:['Unassigned']),`${row.cancelled?' · Closed':''}${row.locked?' · Locked':''}`);
   };
@@ -237,15 +247,15 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     if(saving||!form.isConnected)return;
     if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
     captured='';fingerprint='';capturedPreview=null;refused='';const started=epoch;let body='';
-    const stop=new AbortController();stopPreview=stop;
-    const obsolete=()=>stop.signal.aborted||saving||!form.isConnected||started!==epoch;
+    const stopSignal=latestSignal(previewSlot);activePreviewSignal=stopSignal;
+    const obsolete=()=>stopSignal.aborted||saving||!form.isConnected||started!==epoch;
     output.replaceChildren(note('Calculating from current server inputs. Nothing has been saved.'));
     try{
       const value=prepared?.value??await read();body=prepared?.body??JSON.stringify(value);
       if(obsolete())return;
       checkSupervisorRefusal(body);
       session?.pin(value.expected_revision??undefined);
-      const result=await request<Row>('/api/planner/preview',{method:'POST',question:true,body,signal:stop.signal})
+      const result=await request<Row>('/api/planner/preview',{method:'POST',question:true,body,signal:stopSignal})
         .catch(error=>{throw sessionRefusal(error,value.kind,value.payload,true,!!form.querySelector('.supervisor-options'));});
       if(obsolete())return;
       const current=JSON.stringify(await read());
@@ -287,16 +297,16 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       // The server's refusal as sent (it names the blocker first); who and when are in the checks under it.
       const missing=error instanceof ApiError&&error.code==='SERVICE_REQUIRED'&&!form.querySelector('.missing-setup')?missingSetup(ctx,'services'):null;
       output.replaceChildren(note((error as Error).message,'error',error),...(missing?[missing]:[]),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,touching.map(f=>f.shift_id),['draft.swap','draft.move'].includes(JSON.parse(body).kind))]:[]));
-    }finally{if(stopPreview===stop)stopPreview=null;}
+    }finally{if(activePreviewSignal===stopSignal)activePreviewSignal=null;}
   }
   // RUL-E04: PERSON_UNAVAILABLE names who only the fill panel's reason can admit (details.people, in the server's order);
   // this form has no reason, so it offers to save without them.
   const saveWithout=(error:unknown)=>{const ids=without&&error instanceof ApiError&&error.code==='PERSON_UNAVAILABLE'?((error.details as {people?:string[]}|undefined)?.people||[]):[];
-    return ids.length?[button(`Save without ${namesWords(ids.map(id=>fullNameOf(ctx.catalogues.people.find(p=>p.id===id))))}`,()=>without!(ids),'secondary small')]:[];};
+    return ids.length?[button(`Save without ${namesWords(ids.map(id=>fullNameOf(personById(id))))}`,()=>without!(ids),'secondary small')]:[];};
   const invalidate=()=>{
     if(reopen)return;
     epoch++;refused='';
-    const wasCalculating=!!stopPreview;abortPreview();
+    const wasCalculating=!!activePreviewSignal;abortPreview();
     if(session?.problem()){
       captured='';fingerprint='';capturedPreview=null;
       showProblem();
@@ -333,7 +343,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       calculate.click();
     },900);};
     form.addEventListener('input',soon);form.addEventListener('change',soon);
-    form.addEventListener('supervisors-ready',()=>{if(!running&&!saving)soon();});window.setTimeout(soon,50);}
+    form.addEventListener('supervisors-ready',()=>{if(!running&&!saving&&!captured)soon();});window.setTimeout(soon,50);}
   // participants-changed: a participant added or removed, or a people list that finished loading (a retry too). Only a
   // change to what would be sent counts: a list that loaded and changed nothing keeps the preview, refusal or validation
   // error shown or on its way (a run in flight reads the form again before it shows anything). Anything else checks again.
@@ -355,6 +365,10 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     invalidate();soon();});
   // Non-supervised draft edits: automatically reconcile once on 409 STALE_REVISION / STALE_PREVIEW / STALE_INPUTS.
   const reconcileStaleDraft=async(value:Command,workspaceId:string,seen:boolean,unchanged?:()=>boolean):Promise<Row>=>{
+    const reconcileSignal=latestSignal(reconcileSlot);
+    const hostDialog=typeof form.closest==='function'?form.closest('dialog'):null;
+    const onDialogClose=()=>abortSlot(reconcileSlot,reconcileSignal);
+    hostDialog?.addEventListener('close',onDialogClose,{once:true});
     try{
       const meta=await rotaMeta(workspaceId,path=>get<Row>(path,{fresh:true}) as never)
         .catch(error=>{throw sessionRefusal(error,value.kind,value.payload,true);});
@@ -364,7 +378,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         throw new Error('This rota is no longer a draft, so nothing was saved.');
       }
       const freshCmd:Command={...value,expected_revision:freshW.revision};
-      const preview=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify(freshCmd)})
+      const preview=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify(freshCmd),signal:reconcileSignal})
         .catch(error=>{throw sessionRefusal(error,freshCmd.kind,freshCmd.payload,true);});
       const freshSnap=snapshotPreview(preview);
       const changed=seen
@@ -397,6 +411,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         throw new Error('');
       }
       throw reconcileError;
+    }finally{
+      hostDialog?.removeEventListener('close',onDialogClose);
     }
   };
   form.append(el('section',{class:'span-2 form-section'},el('h3',{},'What this changes'),calculate,output));
@@ -406,7 +422,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     // sends its fingerprint (what you saw is what you save); otherwise none. Live recalculation does not start meanwhile.
     if(inFlightSave)return inFlightSave;
     saving=true;
-    if(stopPreview&&!captured)output.replaceChildren();
+    if(activePreviewSignal&&!captured)output.replaceChildren();
     abortPreview();
     const started=epoch;
     const held=recovery;

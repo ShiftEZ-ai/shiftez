@@ -62,7 +62,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),clock=(iso:string)=>toLocal(iso,zone).slice(11,16),inRange=new Set(days);
   const today=departmentToday(),counts=axes.cells==='counts';
-  const broken=new Set(((data.workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.severity==='error'&&f.shift_id).map(f=>f.shift_id));
+  let broken=new Set(((data.workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.severity==='error'&&f.shift_id).map(f=>f.shift_id));
   const short=(s:Row)=>{const c=cover.get(s.id);return !!c&&(c.open>0||c.available<c.required);};
   // A group or Then by naming the rows' or columns' dimension (an older view) is left out.
   const group=axes.group!=='none'&&axes.group!==axes.rows&&axes.group!==axes.columns?axes.group:null;
@@ -342,8 +342,19 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const root=el('div',{class:'tl'+(counts?' ct':'')},...leaves?[leaves.status]:[],body,key.root);
   const colByKey=new Map(columns.map(b=>[b.key,b]));
   const patchShifts:GridPatcher=(nextData,shiftIds)=>{
-    if(!shiftIds.length||String(nextData.workspace.id)!==String(data.workspace.id))return {patched:0,fallback:true};
+    if(String(nextData.workspace.id)!==String(data.workspace.id))return {patched:0,fallback:true};
     if(!!nextData.workspace.validation!==checked||weekView.onlyOpen||weekView.onlyIssues)return {patched:0,fallback:true};
+    const nextCover=coverOf(nextData);
+    const nextBroken=nextData.workspace.validation===data.workspace.validation?broken:new Set(((nextData.workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.severity==='error'&&f.shift_id).map(f=>f.shift_id));
+    const idSet=new Set(shiftIds.map(String));
+    if(nextData.workspace.validation!==data.workspace.validation){
+      for(const sid of sessions.keys()){
+        if(idSet.has(sid))continue;
+        const a=cover.get(sid),b=nextCover.get(sid);
+        if(a?.required!==b?.required||a?.available!==b?.available||a?.open!==b?.open||a?.gap!==b?.gap||a?.basic!==b?.basic||broken.has(sid)!==nextBroken.has(sid))return {patched:0,fallback:true};
+      }
+    }
+    if(!shiftIds.length){data=nextData;cover=nextCover;broken=nextBroken;return {patched:0,fallback:false,nodes:[]};}
     const nextById=new Map<string,Row>();
     for(const s of nextData.shifts)nextById.set(String(s.id),s);
     const affectedRecs=new Set<LineRec>(),affectedCols=new Map<LineRec,Set<string>>();
@@ -365,7 +376,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
         }
       }
     }
-    cover=coverOf(nextData);data=nextData;
+    cover=nextCover;broken=nextBroken;data=nextData;
     const addCol=(rec:LineRec,ck:string)=>{affectedRecs.add(rec);let cs=affectedCols.get(rec);if(!cs)affectedCols.set(rec,cs=new Set());cs.add(ck);};
     for(const rawId of shiftIds){
       const sid=String(rawId),nextS=nextById.get(sid)!;
@@ -395,6 +406,8 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
         for(const u of entry.units)if(String(u.s.id)===sid)u.s=nextS;
       }
     }
+    const activeEl=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    const patchedNodes:HTMLElement[]=[];
     let patched=0;
     for(const rec of affectedRecs){
       const by=new Map<string,Unit[]>();
@@ -402,8 +415,10 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       for(const ck of affectedCols.get(rec)||[]){
         const oldCell=rec.cells.get(ck),b=colByKey.get(ck);
         if(!oldCell||!b)continue;
+        const hadFocus=!!activeEl&&oldCell.contains(activeEl);
         const nextCell=cell(by.get(ck)||[],`${rec.line.name}, ${b.label}`,b,rec.line.pid);
-        oldCell.replaceWith(nextCell);rec.cells.set(ck,nextCell);patched++;
+        oldCell.replaceWith(nextCell);rec.cells.set(ck,nextCell);patchedNodes.push(nextCell);patched++;
+        if(hadFocus)nextCell.querySelector<HTMLElement>('button,[tabindex]')?.focus({preventScroll:true});
       }
       const own=lastHead!=='Hours'&&!byPerson&&checked?sessionsOf(rec.line.units):null;
       const sum=own?fill(own):null;
@@ -411,17 +426,17 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       if(lastHead==='Hours')nextLast.dataset.hours=String(rec.line.units.reduce((a,u)=>a+hoursOf(u),0));
       else if(byPerson)nextLast.dataset.duties=String(rec.line.units.length);
       else if(own)tally(nextLast,own);
-      rec.last.replaceWith(nextLast);rec.last=nextLast;
+      rec.last.replaceWith(nextLast);rec.last=nextLast;patchedNodes.push(nextLast);
     }
     if(coverRow){
       for(const [g,entry] of coverByGroup){
         const wasHidden=entry.row.hidden;
         const nextCover=coverLine(entry.units);nextCover.hidden=wasHidden;
-        entry.row.replaceWith(nextCover);coverByGroup.set(g,{row:nextCover,units:entry.units});
+        entry.row.replaceWith(nextCover);coverByGroup.set(g,{row:nextCover,units:entry.units});patchedNodes.push(nextCover);
       }
     }
     key.syncFrom(grid);
-    return {patched,fallback:false};
+    return {patched,fallback:false,nodes:patchedNodes};
   };
   scheduleGridPatchers.set(grid,patchShifts);scheduleGridPatchers.set(root,patchShifts);
   return root;

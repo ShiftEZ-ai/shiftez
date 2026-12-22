@@ -1047,7 +1047,6 @@ button.cov-cell:hover{filter:brightness(.97)}
 .people-grid{--days:31;--pg-head:var(--sched-head,200px);--pg-col:var(--sched-date,30px);display:grid;grid-template-columns:var(--pg-head) repeat(var(--days),minmax(var(--pg-col),1fr)) repeat(var(--totals,1),96px);min-width:calc(var(--pg-head) + 2px + var(--days)*var(--pg-col) + var(--totals,1)*96px);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:clip}  /* clip, not hidden: hidden would trap the sticky day header and names */
 .pg-row{display:contents}
 .pg-row>*{border-bottom:1px solid var(--line-soft);min-width:0}
-.pg-vspacer{grid-column:1/-1;height:var(--pg-spacer,0px);padding:0;border:0;pointer-events:none}
 .pg-head>*{position:sticky;top:0;z-index:2;background:var(--subtle);border-bottom:1px solid var(--line);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted);font-weight:600}
 .pg-name{display:flex;flex-direction:column;justify-content:center;padding:var(--space-1-5) var(--space-3);position:sticky;left:0;z-index:1;background:var(--surface);border-right:1px solid var(--line)}
 .pg-head .pg-name{z-index:3;background:var(--subtle)}

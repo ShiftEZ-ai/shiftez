@@ -167,7 +167,7 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
     let searchTimer=0;
     search.addEventListener('input',()=>{state.q=search.value;window.clearTimeout(searchTimer);searchTimer=window.setTimeout(render,120);});
     requestAnimationFrame(render);
-  }).catch(error=>{if(sessionChanged(error))return;list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{cache.delete(key);hooks.redraw();},'secondary small'));});
+  }).catch(error=>{if(sessionChanged(error)||!list.isConnected)return;list.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>{cache.delete(key);hooks.redraw();},'secondary small'));});
 
   function row(r:Row,s:Row):HTMLElement{
     const f=(r.findings as Row[]).find(x=>x.severity==='error'&&x.rule_id);

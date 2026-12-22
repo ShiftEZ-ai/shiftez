@@ -1,4 +1,4 @@
-import {request,awaitJob,command,probeWorkers} from './api.js';
+import {abortSlot,awaitJob,command,latestSignal,probeWorkers,request} from './api.js';
 import type {Row as Reply} from './types.js';
 
 type Row=Record<string,any>;
@@ -17,7 +17,9 @@ export function mergePage(held:Row|null,page:Row):Row{
 /** Queue or await one consumer. Late answers are ignored after the consumer is inactive. */
 export async function askCandidates(body:Row,deps:AskDeps,o:{onPage:(rows:Row)=>void;stopped:()=>boolean;
   held?:(release:()=>void)=>void}):Promise<Row>{
-  const queued=await deps.post(body);
+  let queued:Row;
+  try{queued=await deps.post(body);}
+  catch(error){if(o.stopped())throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});throw error;}
   if(o.stopped()){
     const job=queued.job as Row|undefined,token=String(queued.consumer_token||'');
     if(job&&token)void deps.release(job,token);
@@ -44,9 +46,13 @@ export async function askCandidates(body:Row,deps:AskDeps,o:{onPage:(rows:Row)=>
 export const assignFingerprint=(candidate:Row,result:Row)=>String(candidate.assignment_stamp||candidate.source_fingerprint||
   result.assignment_stamp||result.source_fingerprint||'');
 
-export function fillOptions(body:Row,o:{onPage?:(rows:Row)=>void;stopped?:()=>boolean;held?:(release:()=>void)=>void}={}):Promise<Reply>{
-  return <Promise<Reply>>askCandidates(body,{post:b=>probeWorkers().then(up=>request<Row>('/api/planner/fill-options'+(up?'?async_options=true':''),{method:'POST',body:JSON.stringify(b)})),
-    wait:(job,x)=>awaitJob(job as {id:string},x) as Promise<Row|null>,
+export function fillOptions(body:Row,o:{onPage?:(rows:Row)=>void;stopped?:()=>boolean;held?:(release:()=>void)=>void;slot?:string}={}):Promise<Reply>{
+  const signal=o.slot?latestSignal(o.slot):undefined;
+  return <Promise<Reply>>askCandidates(body,{post:b=>probeWorkers().then(up=>{
+      if(signal?.aborted||o.stopped?.())throw Object.assign(new Error('Another session was chosen.'),{code:'STOPPED'});
+      return request<Row>('/api/planner/fill-options'+(up?'?async_options=true':''),{method:'POST',body:JSON.stringify(b),...(signal?{signal}:{})});
+    }),
+    wait:(job,x)=>awaitJob(job as {id:string},{...x,...(signal?{signal}:{})}) as Promise<Row|null>,
     release:(job,token)=>command('job.release',{token},String(job.id)).catch(()=>undefined)},
     {onPage:o.onPage||(()=>{}),stopped:o.stopped||(()=>false),held:o.held});
 }
@@ -59,14 +65,17 @@ type Entry={key:string;active:boolean;started:number;page:Reply|null;on:Set<(row
  * Keep one logical key shared between surfaces while each surface owns a separate server consumer token.
  * Replacements get a new entry, so old POSTs, pages and ISSUE_GONE fallbacks cannot revive them.
  */
-export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=>boolean;held:(release:()=>void)=>void})=>Promise<Reply>){
+export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=>boolean;held:(release:()=>void)=>void;slot?:string})=>Promise<Reply>){
   const surfaces=new Map<string,Consumer>(),entries=new Map<string,Entry>();
   const current=(entry:Entry)=>entry.active&&entries.get(entry.key)===entry;
   const stopConsumer=(consumer:Consumer)=>{
     if(!consumer.active)return;
     consumer.active=false;
     consumer.entry.consumers.delete(consumer);
-    if(surfaces.get(consumer.surface)===consumer)surfaces.delete(consumer.surface);
+    if(surfaces.get(consumer.surface)===consumer){
+      surfaces.delete(consumer.surface);
+      abortSlot(`fill-options:${consumer.surface}`);
+    }
     consumer.releaseFromServer?.();
     if(!consumer.entry.consumers.size){
       consumer.entry.active=false;
@@ -77,6 +86,7 @@ export function askRegistry(ask:(body:Row,o:{onPage:(rows:Row)=>void;stopped:()=
     const consumer={active:true,done:false,entry,surface} as Consumer;
     consumer.view={started:entry.started,page:entry.page,on:entry.on,final:Promise.resolve(null as unknown as Reply)};
     const run=(nextFinding:string):Promise<Reply>=>ask(body(nextFinding),{
+      slot:`fill-options:${surface}`,
       stopped:()=>!consumer.active||!current(entry),
       onPage:rows=>{if(!consumer.active||!current(entry))return;entry.page=mergePage(entry.page,rows) as Reply;entry.on.forEach(fn=>fn(entry.page!));},
       held:release=>{consumer.releaseFromServer=release;if(!consumer.active)release();},

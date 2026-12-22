@@ -230,13 +230,21 @@ def test_week_busy_cell_keeps_its_first_chips_as_people_move(browser, cp_server,
         context.close()
 
 
-# Before the page sees the run end, the Timeline is drawn again (collapse and expand a group, synchronously): Done must
-# still put the result on the new grid, not on the one it replaced.
+# Before the page sees the run end, the Timeline is drawn again (change Sort so `.tl-grid` is replaced with a fresh DOM
+# node; group collapse now toggles rows in place without replacing `.tl-grid`): Done must still put the result on the
+# new grid, not on the one it replaced.
 REDRAW_BEFORE_DONE = """(() => {const f0=window.fetch;window.fetch=async(...a)=>{const r=await f0(...a);
   try{const url=String(a[0]?.url||a[0]);
     if(window.__redrawBeforeDone&&/\\/api\\/jobs\\/[^/?]+$/.test(url)&&(await r.clone().json())?.job?.status==='succeeded'){
-      window.__redrawBeforeDone=false;const t=()=>document.querySelector('#schedule-view .tl-grid .wk-toggle');
-      const old=document.querySelector('#schedule-view .tl-grid');t().click();t().click();
+      window.__redrawBeforeDone=false;
+      const old=document.querySelector('#schedule-view .tl-grid');
+      const sortBtn=document.querySelector('.planner-options button[aria-label^="Sort"]');
+      if(sortBtn){
+        sortBtn.click();
+        const opt=[...document.querySelectorAll('.popover button')].find(b=>/Hours, most first/i.test(b.textContent||''));
+        if(opt)opt.click();
+        for(let i=0;i<30&&old===document.querySelector('#schedule-view .tl-grid');i++)await new Promise(k=>setTimeout(k,15));
+      }
       window.__redrawn=old!==document.querySelector('#schedule-view .tl-grid');}}catch(e){}
   return r;};})()"""
 

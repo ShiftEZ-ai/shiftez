@@ -5,10 +5,10 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
-import {select,plural,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,rotaWhole,ApiError,serverChecking,sessionChanged,sessionRefusal} from './api.js';
 import type {Context} from './forms.js';
-import {isWeekend,addDays,isClosed,closureText,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
+import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -30,7 +30,7 @@ import {leaveText,issueKey,findingNumbers,FINDING_WORDS,publishedAbsenceLabel} f
 import {clashMark,clashNote,clashTag,clashesOf} from './double_booking.js';
 import {scheduleEmpty,SCHED_VIEWS} from './schedule.js';
 import {wishWords} from './wishes.js';
-import {menu as openMenu,menuSource,alive,whenPageMounts} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu as openMenu,menuSource,alive,whenPageMounts,keepFocus} from './dom.js';  // the shared menu (UX › controls S2b)
 import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -232,7 +232,10 @@ export function scheduleWidths(grid:HTMLElement,heads:{row?:HTMLElement|null;col
     const colW=colEl.offsetWidth;
     if(!colW)return;
     if(grid.classList.contains('wk-grid')){
-      const cell=grid.querySelector<HTMLElement>('.wk-cell');
+      const cells=grid.querySelectorAll<HTMLElement>('.wk-cell:not(.mo-none-cell)');
+      let cell:HTMLElement|null=null;
+      for(const c of cells){if(c.clientWidth>0){cell=c;break;}}
+      if(!cell)cell=cells[0]||null;
       const cellCs=cell?getComputedStyle(cell):null;
       const cellPad=cellCs?(parseFloat(cellCs.paddingLeft)||0)+(parseFloat(cellCs.paddingRight)||0):10;
       const cellW=(cell?.clientWidth||Math.max(0,colW-1))-cellPad;
@@ -250,7 +253,7 @@ export function scheduleWidths(grid:HTMLElement,heads:{row?:HTMLElement|null;col
       grid.classList.toggle('pg-col-wide',cellW>=59);
     }
   };
-  if(colEl){observeSize(colEl,syncCols);syncCols();}
+  if(colEl){observeSize(colEl,syncCols);whenPageMounts(grid,syncCols);syncCols();}
   if(!weekView.onWidth)return;
   // A gripped heading is a grid item (roving): arrows reach it, then Tab its grip (maintenance).
   const grip=(k:string,label:string,at:HTMLElement)=>{gripHeadingName(at);if(!at.hasAttribute('tabindex'))at.tabIndex=-1;at.append(columnGrip({label,width:()=>weekView.widths[k],size:w=>{put(k,w);syncCols();},
@@ -296,12 +299,51 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   if(marks.length)box.append(el('div',{class:'tag-row'},...marks));
   for(const f of shift.type_snapshot.definition.fields||[])if(shift.attributes?.[f.key]!==undefined&&shift.attributes[f.key]!=='')
     box.append(el('p',{class:'wk-fact'},el('span',{class:'muted'},f.label+' '),Array.isArray(shift.attributes[f.key])?shift.attributes[f.key].join(', '):String(shift.attributes[f.key])));
-  if(shift.cancelled)box.append(note('Closed · '+(shift.cancellation_reason||'Reason not recorded on this older session.')));
-  else if(shift.closed)box.append(note(closureText(shift,o.name)));
+  if(shift.cancelled){
+    const prov=closureProvenance(shift);
+    box.append(note('Closed · '+[shift.cancellation_reason||'Reason not recorded on this older session.',prov].filter(Boolean).join(' · ')));
+  }else if(shift.closed)box.append(note(closureText(shift,o.name)));
   const absence=usualAbsenceWords(shift);if(absence)box.append(note(absence,'info'));
+  const covRows=o.checks!==false&&o.validation?((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id):[];
+  const sessionFindings=o.checks!==false&&o.validation?((o.validation.findings||[]) as Row[]).filter(f=>findingAppliesTo(f,shift.id)):[];
   if(o.checks!==false&&o.validation){
-    const rows=((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id),findings=((o.validation.findings||[]) as Row[]).filter(f=>findingAppliesTo(f,shift.id));
-    box.append(note(coverageText(coverageProjection(rows,findings,o.fresh!==false)),'info'));
+    box.append(note(coverageText(coverageProjection(covRows,sessionFindings,o.fresh!==false)),'info'));
+  }
+  const supCount=Math.max(Number(shift.supervisor_count)||0,...covRows.map(r=>Number(r.supervisor_count)||0));
+  const trnCount=Math.max(Number(shift.trainee_count)||0,...covRows.map(r=>Number(r.trainee_count)||0));
+  const pairCredit=Math.max(Number(shift.pairing_credit)||0,...covRows.map(r=>Number(r.pairing_credit)||0));
+  const shortfalls=new Map<string,{label:string;count:number}>();
+  const addShortfalls=(raw:unknown)=>{
+    if(!raw)return;
+    if(Array.isArray(raw)){
+      for(const item of raw as Row[]){
+        if(!item||typeof item!=='object')continue;
+        const pid=String(item.person_id||item.supervisor_person_id||''),cnt=Number(item.shortfall??item.count??item.missing??0);
+        if(!pid||!(cnt>0))continue;
+        const prev=shortfalls.get(pid);
+        shortfalls.set(pid,{label:String(item.display_name||prev?.label||o.name(pid)||pid),count:Math.max(prev?.count||0,cnt)});
+      }
+    }else if(typeof raw==='object'){
+      for(const [pid,val] of Object.entries(raw as Record<string,unknown>)){
+        const cnt=Number(val);
+        if(!pid||!(cnt>0))continue;
+        const prev=shortfalls.get(pid);
+        shortfalls.set(pid,{label:prev?.label||o.name(pid)||pid,count:Math.max(prev?.count||0,cnt)});
+      }
+    }
+  };
+  addShortfalls(shift.supervisor_shortfalls);
+  for(const f of sessionFindings)addShortfalls(f.detail?.supervisor_shortfalls);
+  if(supCount>0||trnCount>0||pairCredit>0||shortfalls.size>0){
+    const shortfallNodes:(Node|string)[]=[];
+    let idx=0;
+    for(const {label,count} of shortfalls.values()){
+      if(idx++>0)shortfallNodes.push(', ');
+      shortfallNodes.push(bidi(label),` (${count} short)`);
+    }
+    box.append(el('p',{class:'wk-fact wk-supervision-summary'},
+      `Supervisors: ${supCount} · Trainees: ${trnCount} · Paired: ${pairCredit}`,
+      ...(shortfallNodes.length?[' · Shortfalls: ',...shortfallNodes]:[])));
   }
   const clash=o.clash===false?null:clashNote(shift,o.refresh);if(clash)box.append(clash);
   const people=[...shift.participants,...(shift.colleagues||[])] as Row[];
@@ -845,7 +887,21 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   }
   drawPanels();
   redrawCurrent=redraw;
+  panelRefreshers.set(root,(nextData,opts)=>{
+    data=nextData;
+    if(opts?.fresh!==undefined)hooks.fresh=opts.fresh;
+    if(opts?.checking!==undefined)hooks.checking=opts.checking;
+    if(panel||resolve.active)keepFocus(layout,drawPanels);
+  });
   return {root,redraw,openPanel,rulesFor};
+}
+const panelRefreshers=new WeakMap<HTMLElement,(nextData:WorkspaceData,opts?:{fresh?:boolean;checking?:boolean})=>void>();
+/** Refreshes any open planner side panel in place after an in-place grid patch without rebuilding the page. */
+export function refreshPlannerPanels(host:HTMLElement|null|undefined,nextData:WorkspaceData,opts?:{fresh?:boolean;checking?:boolean}):boolean{
+  if(!host)return false;
+  const fn=panelRefreshers.get(host)??((wk=>wk?panelRefreshers.get(wk):undefined)(host.closest<HTMLElement>('.wk')??host.querySelector<HTMLElement>('.wk')));
+  if(!fn)return false;
+  fn(nextData,opts);return true;
 }
 /** Sessions by their local day, in the list's order: built once per draw, so a day's header or cell reads its bucket
  *  instead of scanning every session again (a Month asked ~35 days × every session, per header and per cell). */
@@ -880,15 +936,16 @@ const heldIndexes=new WeakMap<WorkspaceData,{cover:Map<string,Cover>;byKey:Map<s
 let rulesController:AbortController|null=null;
 const wkWeekdayFmt=new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:'UTC'});
 const wkMonthFmt=new Intl.DateTimeFormat('en-GB',{month:'short',timeZone:'UTC'});
-export type ShiftPatchResult={patched:number;fallback:boolean};
-type ShiftPatcher=(nextData:WorkspaceData,shiftIds:readonly string[])=>ShiftPatchResult;
+export type ShiftPatchOptions={fresh?:boolean;checking?:boolean;rota?:Row[];unfiltered?:Row[]};
+export type ShiftPatchResult={patched:number;fallback:boolean;nodes?:HTMLElement[]};
+type ShiftPatcher=(nextData:WorkspaceData,shiftIds:readonly string[],opts?:ShiftPatchOptions)=>ShiftPatchResult;
 const weekPatchers=new WeakMap<HTMLElement,ShiftPatcher>();
 /** Patches only the changed shift cell(s), row roll-ups, day header tallies, and group summaries in place on an
  *  existing Week grid (no full-grid teardown). Returns `{patched: 0, fallback: true}` when structural changes require
  *  a full redraw. */
-export function patchWeekShifts(host:HTMLElement,nextData:WorkspaceData,shiftIds:readonly string[]):ShiftPatchResult{
+export function patchWeekShifts(host:HTMLElement,nextData:WorkspaceData,shiftIds:readonly string[],opts?:ShiftPatchOptions):ShiftPatchResult{
   const fn=weekPatchers.get(host)??((grid=>grid?weekPatchers.get(grid):undefined)(host.querySelector<HTMLElement>('.wk-grid')));
-  return fn?fn(nextData,shiftIds):{patched:0,fallback:true};
+  return fn?fn(nextData,shiftIds,opts):{patched:0,fallback:true};
 }
 /** Colour by (PlannerViewSettings.colour_by), one rule for every Schedule grid (Week/Month cards, People × Days and the
  *  codes/counts grid): a session's hue, a person's chip hue, and each colour added to the key as it is drawn, so nothing
@@ -925,6 +982,7 @@ export function colourRule(ctx:Context,days:readonly string[],key:Legend){
 }
 export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks){
   const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation,checks=hooks.checks!==false;
+  let isFresh=hooks.fresh!==false;
   let stale=hooks.checkEnded?.()?new Set<string>():new Set(w.validation?.stale_shift_ids||[]);
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
@@ -1169,7 +1227,6 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const dayHeadByDay=new Map<string,HTMLElement>();
   if(!bands)for(const d of days){const dh=dayHead(d);dayHeadByDay.set(d,dh);head.append(dh);}
   grid.append(head);
-  scheduleWidths(grid,{row:head.querySelector<HTMLElement>(':scope>.wk-corner'),col:head.querySelector<HTMLElement>(':scope>.wk-day'),colKey:'date'});
   // Where the sticky day header and group head end (their real heights), so a tall row's duty sticks just below them.
   // The tallest group head: a narrower grid (a side panel open) wraps some names to two lines, and whichever group is
   // stuck, a row's duty must stick below it.
@@ -1221,7 +1278,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   if(!ordered.length&&!bands)grid.append(el('div',{class:'wk-empty'},scheduleEmpty(unit,{filtered:hidden,hooks,create:!!create,published})));
   type RowModel={type:string;place:string;time:string;service:string;hours:string;colour:string;shifts:Row[]};
   type GroupSummaryRec={id:string;sub:boolean;all:Row[];byDay:Map<string,Row[]>;cells:Map<string,HTMLElement>;updateDay:(day:string)=>void};
-  type CellRec={cell:HTMLElement;day:string;rowObj:RowModel;shifts:Row[];rowHead:HTMLElement;group:GroupSummaryRec;subGroup?:GroupSummaryRec};
+  type CellRec={cell:HTMLElement;day:string;rowObj:RowModel;shifts:Row[];rowHead:HTMLElement;rowMenuTarget:{shift:Row;shifts:Row[]};group:GroupSummaryRec;subGroup?:GroupSummaryRec};
   const cellsByShift=new Map<string,CellRec[]>();
   const registerCell=(rec:CellRec)=>{
     for(const s of rec.shifts){let list=cellsByShift.get(s.id);if(!list)cellsByShift.set(s.id,list=[]);list.push(rec);}
@@ -1372,7 +1429,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
           ...[...byRule.entries()].slice(0,2).map(([m,n])=>line('err',m,`${n} time${n>1?'s':''} this ${unit}`))),
           ...ruleSummary(rt)];
       },400);
-      withMenu(rh,{shift:r.shifts[0],shifts:r.shifts.filter(s=>!isClosed(s))},`Actions for ${r.type} ${r.time}`);
+      const rowMenuTarget:{shift:Row;shifts:Row[]}={shift:r.shifts[0],shifts:r.shifts.filter(s=>!isClosed(s))};
+      withMenu(rh,rowMenuTarget,`Actions for ${r.type} ${r.time}`);
       const row=el('div',{class:'wk-row',role:'row'},rh);
       for(const day of days){
         const cell=el('div',{class:'wk-cell'+dayCls(day),role:'gridcell'});
@@ -1382,7 +1440,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         if(!hooks.open&&!outside(day))tag(cell,{kind:'row',type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:`${r.type} · ${dayTitle(day)}`,
           sub:`${r.time} · ${r.place}`,day,days:[day],shifts:here.map(x=>x.id)},{own:true,quiet:true,pin:here.length?'mouse':true});
         renderCellBody(cell,r,day,here,here.some(s=>changed.has(s.id)));
-        if(here.length)registerCell({cell,day,rowObj:r,shifts:here,rowHead:rh,group:gSum,subGroup:subSum});
+        if(here.length)registerCell({cell,day,rowObj:r,shifts:here,rowHead:rh,rowMenuTarget,group:gSum,subGroup:subSum});
         row.append(cell);
       }
       markRowCols(row);
@@ -1585,7 +1643,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const absent=absentFrom(s,cur.workspace.status,byKey.get(s.id)||[]);
     const notice=ownDutyNotice(s,ctx.me.person_id,cur.workspace.status==='published');
     const usual=usualAbsenceWords(s),coverageState=checks&&cur.workspace.validation?coverageProjection(
-      coverageByShift.get(s.id)||[],byKey.get('a|'+s.id)||[],hooks.fresh!==false):null;
+      coverageByShift.get(s.id)||[],byKey.get('a|'+s.id)||[],isFresh):null;
     if(hooks.editable&&!isClosed(s)){
       const box=el('input',{type:'checkbox',class:'wk-check','data-shift':s.id,'aria-label':`Select ${sessionWords(s)}`}) as HTMLInputElement;
       box.checked=hooks.selected.has(s.id);
@@ -1666,9 +1724,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,...(canDropMove?{'data-move-target':'1'}:{}),'aria-label':`${open} place${open>1?'s':''} open on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
       out.push(g);
-    }else if(prop('open').on&&!adds.length&&roleGap(data,s.id,c)&&!(!pending&&boxTells(s))){
+    }else if(prop('open').on&&!adds.length&&roleGap(cur,s.id,c)&&!(!pending&&boxTells(s))){
       // Every place filled, but a named role is missing (TL-02): said as such, never as an extra open place.
-      const role=roleGap(data,s.id,c) as 'lead'|'role',words=ROLE_GAP_WORDS[role];
+      const role=roleGap(cur,s.id,c) as 'lead'|'role',words=ROLE_GAP_WORDS[role];
       const g=tag(el('button',{type:'button',class:'pchip gap role-gap','data-open':'fill','data-shift':s.id,'aria-label':`${words} on ${sessionWords(s)}; every place is filled. ${hooks.editable?role==='lead'?'Click to choose a team lead':'Click to see who can fill it':'View staffing details'}.`},
         el('span',{class:'pchip-text'},role==='lead'?(prop('open').form==='count'?legendMark('lead').short+'?':'Choose team lead'):words)),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
@@ -1699,10 +1757,12 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     return out;
   }
 
+  // Measure column widths after Month/Week header and cells are populated so Month gets narrow/tight pill classes too.
+  scheduleWidths(grid,{row:head.querySelector<HTMLElement>(':scope>.wk-corner'),col:head.querySelector<HTMLElement>(':scope>.wk-day'),colKey:'date'});
   // In-place single-shift DOM patcher: updates ONLY the affected shift cell(s), row roll-ups, day header tallies,
   // and group summaries in < 5 ms instead of tearing down and rebuilding the whole grid.
-  const patchShifts:ShiftPatcher=(nextData,shiftIds)=>{
-    if(bands||!shiftIds.length||String(nextData.workspace.id)!==String(w.id))return {patched:0,fallback:true};
+  const patchShifts:ShiftPatcher=(nextData,shiftIds,opts)=>{
+    if(bands||String(nextData.workspace.id)!==String(w.id))return {patched:0,fallback:true};
     if(!!nextData.workspace.validation!==checked)return {patched:0,fallback:true};
     if(weekView.onlyOpen||weekView.onlyIssues)return {patched:0,fallback:true};
     const nextMap=new Map<string,PlannerSession>();
@@ -1716,80 +1776,152 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       }
       return fallbackIndex.get(id);
     };
-    const touchedCells=new Set<CellRec>(),touchedDays=new Set<string>(),touchedGroups=new Map<string,{rec:GroupSummaryRec;days:Set<string>}>(),touchedRowHeads=new Map<HTMLElement,RowModel>();
+    const touchedCells=new Set<CellRec>(),touchedDays=new Set<string>(),touchedGroups=new Map<string,{rec:GroupSummaryRec;days:Set<string>}>(),touchedRowHeads=new Map<HTMLElement,{r:RowModel;menuTarget:{shift:Row;shifts:Row[]}}>();
     const replaceIn=(arr:Row[],id:string,next:Row)=>{for(let i=0;i<arr.length;i++)if(String(arr[i].id)===id)arr[i]=next;};
     for(const rawId of shiftIds){
       const id=String(rawId),recs=cellsByShift.get(id),next=findNext(id);
-      if(!recs?.length||!next)return {patched:0,fallback:true};
+      if(!next)return {patched:0,fallback:true};
       const old=shiftOf.get(id);
-      if(!old||dayOf(old)!==toLocal(next.start,zone).slice(0,10)||String(old.assignment_type_id)!==String(next.assignment_type_id)
+      const nextDay=toLocal(next.start,zone).slice(0,10);
+      if(!old){
+        if(daysSet.has(nextDay))return {patched:0,fallback:true};
+        continue;
+      }
+      if(!recs?.length)return {patched:0,fallback:true};
+      if(dayOf(old)!==nextDay||String(old.assignment_type_id)!==String(next.assignment_type_id)
         ||String(old.location_id)!==String(next.location_id)||time(old)!==time(next)
         ||(old.service_ids||[]).join(',')!==(next.service_ids||[]).join(','))return {patched:0,fallback:true};
       nextMap.set(id,next);
     }
-    // Commit new draft snapshot & indexes once all structural guards pass; skip rebuilding unchanged validation maps.
+    // If adding a new participant would change disambiguated display names elsewhere in the week, fall back cleanly.
+    if(hooks.name===displayName&&nextMap.size){
+      const nextWeekShifts=inWeek.map(s=>nextMap.get(String(s.id))||s);
+      const nextPeopleList=nextWeekShifts.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
+        people.get(String(p.person_id)),
+        p.supervisor_person_id?people.get(String(p.supervisor_person_id)):undefined,
+      ]));
+      const nextViewName=(weekView.forPrint?paperLabels:distinctNames)([...nextPeopleList,...(hooks.proposal?.additions||[]).map(a=>people.get(String(a.participant?.person_id||'')))]);
+      for(const p of nextPeopleList)if(p&&nextViewName(p)!==viewName(p))return {patched:0,fallback:true};
+    }
+    // Commit new draft snapshot & indexes once all structural guards pass; detect validation/coverage diffs across all visible cells.
     const prevV=cur.workspace.validation,nextV=nextData.workspace.validation;
+    const prevFresh=isFresh;
+    const prevCoverageByShift=coverageByShift,prevByKey=byKey,prevStale=stale;
+    if(opts?.fresh!==undefined){isFresh=opts.fresh;hooks.fresh=opts.fresh;}
+    if(opts?.checking!==undefined)hooks.checking=opts.checking;
+    if(opts?.rota!==undefined)hooks.rota=opts.rota;
+    if(opts?.unfiltered!==undefined)hooks.unfiltered=opts.unfiltered;
     cur=nextData;data=nextData;
+    const validationDirty=new Set<string>();
+    const findingSig=(xs:Row[]|undefined)=>xs?.length?xs.map(f=>`${f.code||''}|${f.rule_id||''}|${f.person_id||''}|${f.severity||''}|${f.message||''}`).join('\0'):'';
+    const covSig=(xs:Row[]|undefined)=>xs?.length?xs.map(c=>`${c.required||0}|${c.assigned||0}|${c.places_open||0}|${c.status||''}|${c.gap||0}`).join('\0'):'';
     if(nextV!==prevV){
       if(nextV?.coverage!==prevV?.coverage){
         cover=coverOf(nextData);
         coverageByShift=coverageIndex(nextV?.coverage as Row[]|undefined);
+        for(const id of cellsByShift.keys())if(covSig(prevCoverageByShift.get(id))!==covSig(coverageByShift.get(id)))validationDirty.add(id);
       }
       if(nextV?.findings!==prevV?.findings){
         findings=(nextV?.findings||[]) as unknown as Row[];
         byKey=findingIndex(findings);
+        for(const id of cellsByShift.keys())if(findingSig(prevByKey.get(id))!==findingSig(byKey.get(id))||findingSig(prevByKey.get('a|'+id))!==findingSig(byKey.get('a|'+id)))validationDirty.add(id);
       }
       if(nextV?.stale_shift_ids!==prevV?.stale_shift_ids){
         stale=hooks.checkEnded?.()?new Set<string>():new Set(nextV?.stale_shift_ids||[]);
+        for(const id of cellsByShift.keys())if(prevStale.has(id)!==stale.has(id))validationDirty.add(id);
       }
     }
-    rota=hooks.rota||hooks.unfiltered||nextData.shifts;facts=new Map();
+    rota=opts?.rota||opts?.unfiltered||nextData.shifts;facts=new Map();
+    const touchShift=(id:string,d:string)=>{
+      const recs=cellsByShift.get(id);if(!recs)return;
+      touchedDays.add(d);
+      for(const rec of recs){
+        let gEntry=touchedGroups.get(rec.group.id);if(!gEntry)touchedGroups.set(rec.group.id,gEntry={rec:rec.group,days:new Set()});gEntry.days.add(d);
+        if(rec.subGroup){
+          let sEntry=touchedGroups.get(rec.subGroup.id);if(!sEntry)touchedGroups.set(rec.subGroup.id,sEntry={rec:rec.subGroup,days:new Set()});sEntry.days.add(d);
+        }
+        touchedCells.add(rec);
+        touchedRowHeads.set(rec.rowHead,{r:rec.rowObj,menuTarget:rec.rowMenuTarget});
+      }
+    };
     for(const [id,next] of nextMap){
       shiftOf.set(id,next);
+      replaceIn(inWeek,id,next);
       const recs=cellsByShift.get(id)!;
       const d=toLocal(next.start,zone).slice(0,10);dayCache.set(id,d);
       const dayBucket=inDay.get(d);if(dayBucket)replaceIn(dayBucket,id,next);
-      touchedDays.add(d);
       for(const rec of recs){
         replaceIn(rec.shifts,id,next);
         replaceIn(rec.rowObj.shifts,id,next);
         replaceIn(rec.group.all,id,next);
         const gd=rec.group.byDay.get(d);if(gd)replaceIn(gd,id,next);
-        let gEntry=touchedGroups.get(rec.group.id);if(!gEntry)touchedGroups.set(rec.group.id,gEntry={rec:rec.group,days:new Set()});gEntry.days.add(d);
         if(rec.subGroup){
           replaceIn(rec.subGroup.all,id,next);
           const sd=rec.subGroup.byDay.get(d);if(sd)replaceIn(sd,id,next);
-          let sEntry=touchedGroups.get(rec.subGroup.id);if(!sEntry)touchedGroups.set(rec.subGroup.id,sEntry={rec:rec.subGroup,days:new Set()});sEntry.days.add(d);
         }
-        touchedCells.add(rec);
-        touchedRowHeads.set(rec.rowHead,rec.rowObj);
+      }
+      touchShift(id,d);
+    }
+    for(const id of validationDirty){
+      if(nextMap.has(id))continue;
+      const s=shiftOf.get(id);if(s)touchShift(id,dayOf(s));
+    }
+    const activeEl=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    const patchedNodes:HTMLElement[]=[];
+    for(const rec of touchedCells){
+      const hadFocus=!!activeEl&&rec.cell.contains(activeEl);
+      const savedKey=hadFocus?focusKey(activeEl!):'',savedAssign=hadFocus?activeEl!.dataset.assignment:'',savedShift=hadFocus?activeEl!.dataset.shift:'',savedOpen=hadFocus?activeEl!.dataset.open:'';
+      const here=rec.shifts.length>1&&matchPeopleSet.size?[...rec.shifts].sort((a,b)=>Number(searchedHere(b))-Number(searchedHere(a))):rec.shifts;
+      renderCellBody(rec.cell,rec.rowObj,rec.day,here,rec.shifts.some(s=>nextMap.has(String(s.id))));
+      patchedNodes.push(rec.cell);
+      if(hadFocus){
+        const match=(savedAssign&&rec.cell.querySelector<HTMLElement>(`button.pchip[data-assignment="${CSS.escape(savedAssign)}"]`))
+          ||(savedOpen&&savedShift&&rec.cell.querySelector<HTMLElement>(`button[data-open="${CSS.escape(savedOpen)}"][data-shift="${CSS.escape(savedShift)}"]`))
+          ||[...rec.cell.querySelectorAll<HTMLElement>('button,[tabindex]')].find(n=>focusKey(n)===savedKey)
+          ||rec.cell.querySelector<HTMLElement>('button,[tabindex]');
+        match?.focus({preventScroll:true});
       }
     }
-    for(const rec of touchedCells){
-      const here=rec.shifts.length>1&&matchPeopleSet.size?[...rec.shifts].sort((a,b)=>Number(searchedHere(b))-Number(searchedHere(a))):rec.shifts;
-      renderCellBody(rec.cell,rec.rowObj,rec.day,here,true);
+    // When validation freshness flips (save queued async check -> check settled), sync untouched cells' coverage labels in place.
+    if(isFresh!==prevFresh&&checks&&cur.workspace.validation){
+      const seenCells=new Set<CellRec>(touchedCells);
+      for(const recs of cellsByShift.values())for(const rec of recs){
+        if(seenCells.has(rec))continue;seenCells.add(rec);
+        const labels=rec.cell.querySelectorAll<HTMLElement>(':scope>.wk-coverage-state[aria-label]');
+        if(labels.length!==rec.shifts.length)continue;
+        rec.shifts.forEach((s,i)=>{
+          const txt=coverageText(coverageProjection(coverageByShift.get(s.id)||[],byKey.get('a|'+s.id)||[],isFresh));
+          if(labels[i].textContent!==txt){labels[i].textContent=txt;labels[i].setAttribute('aria-label',txt);}
+        });
+      }
     }
-    for(const [rh,r] of touchedRowHeads){
+    for(const [rh,{r,menuTarget}] of touchedRowHeads){
+      menuTarget.shift=r.shifts[0];
+      menuTarget.shifts=r.shifts.filter(s=>!isClosed(s));
       const inner=rh.querySelector(':scope>.wk-rowhead-in');
       if(inner){
         inner.querySelector(':scope>.iss-mark')?.remove();
         const m=rollUp(r.shifts.filter(x=>daysSet.has(dayOf(x))),`${r.type} ${r.time}`,x=>dayLabel(dayOf(x)));
         if(m)inner.append(m);
       }
+      patchedNodes.push(rh);
     }
     for(const d of touchedDays){
       const oldHead=dayHeadByDay.get(d);
       if(oldHead){
+        const hadFocus=!!activeEl&&oldHead.contains(activeEl);
         const nextHead=dayHead(d),idxDay=days.indexOf(d);
         if(idxDay>=0&&colClass[idxDay].length)nextHead.classList.add(...colClass[idxDay]);
         if(isWeekend(d))weekendMark(nextHead);if(d===today)markToday(key,nextHead);
         oldHead.replaceWith(nextHead);dayHeadByDay.set(d,nextHead);
+        patchedNodes.push(nextHead);
+        if(hadFocus)nextHead.focus({preventScroll:true});
       }
     }
-    for(const {rec,days:ds} of touchedGroups.values())for(const d of ds)rec.updateDay(d);
+    for(const {rec,days:ds} of touchedGroups.values())for(const d of ds){rec.updateDay(d);const c=rec.cells.get(d);if(c)patchedNodes.push(c);}
     if(drawn&&drawn.workspace===w.id)for(const [id,s] of nextMap)drawn.shifts.set(id,sig(s));
     grid_key.syncFrom(grid);
-    return {patched:touchedCells.size,fallback:false};
+    return {patched:touchedCells.size,fallback:false,nodes:patchedNodes};
   };
   weekPatchers.set(grid,patchShifts);weekPatchers.set(root,patchShifts);
   // Keyboard (S-17, the APG grid pattern): the grid is one tab stop. Arrows move to the nearest day header, row head,
@@ -1878,7 +2010,7 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
         ||pool[0]||null;
       current=pick(every);
     }
-    for(const n of all){const want=(grip(n)?n.parentElement===current:n===current)?0:-1;if(n.tabIndex!==want)n.tabIndex=want;}
+    for(const n of all){const want=(grip(n)?n.parentElement===current:n===current)?0:-1;if(n.getAttribute('tabindex')!==String(want))n.tabIndex=want;}
     if(current)scroller.removeAttribute('tabindex');else scroller.tabIndex=0;
     if(lost)current?.focus({preventScroll:true});
   };
@@ -2604,6 +2736,16 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
     const resolves=(c:Row)=>resolvesText(c)?el('li',{class:c.resolves===true?'':'warn'},resolvesText(c)):null;
     const facts=(c:Row)=>[c.rest_before_hours!=null?(c.rest_before_hours>=48?`Off ${Math.round(c.rest_before_hours/24)} days before`:`Rested ${Math.round(c.rest_before_hours)} h`):'No earlier duty',`${c.week_hours} h this week`,`${c.rota_hours} h this rota`,...(c.can_lead?['Can lead']:[])];
     const shortRest=(c:Row)=>c.rest_before_hours!=null&&c.rest_before_hours<11;
+    const REMEDIATION_LABELS:Record<string,string>={data:'Data',configuration:'Configuration',override:'Override',schedule:'Schedule'};
+    const findingMetaTags=(f:Row):(Node|string)[]=>{
+      const out:(Node|string)[]=[];
+      if(f.rule_version!=null&&f.rule_version!=='')out.push(' ',el('span',{class:'tag wk-finding-meta'},`v${f.rule_version}`));
+      if(f.remediation_type){
+        const k=String(f.remediation_type).toLowerCase();
+        out.push(' ',el('span',{class:'tag wk-finding-meta'},REMEDIATION_LABELS[k]||String(f.remediation_type)));
+      }
+      return out;
+    };
     const card=(c:Row,tone:'ok'|'warn',primary=false)=>{
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c);
@@ -2613,7 +2755,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
-        el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...c.findings.slice(0,2).map((f:Row)=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?say(f):f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+say(f)))),
+        el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...c.findings.slice(0,2).map((f:Row)=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?say(f):f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+say(f),...findingMetaTags(f)))),
         choose?supervisorPick(c,plan!):'');
     };
     const limit=search.value?50:o.limit||8;
@@ -2638,11 +2780,12 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         ...(()=>{const by=new Map<string,Row[]>();for(const c of blocked.slice(0,q?100:60)){const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},k=say(f);let arr=by.get(k);if(!arr)by.set(k,arr=[]);arr.push(c);}return [...by];})().map(([why,list],g)=>{
           const id=`wk-blocked-${++blockedSerial}-${g}`;
           return el('div',{class:'wk-blocked-group'},el('p',{class:'wk-blocked-why',id},`${why} · ${list.length}`),el('ul',{'aria-labelledby':id},...list.map((c:Row)=>{
-            const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'};
+            const f=c.findings[0]||{kind:'RULE',message:'Would break a rule'},meta=findingMetaTags(f);
             const anyway=el('button',{type:'button',class:'link-button small','aria-expanded':'false','aria-label':`Break rule and assign ${nameOf(c)}`},'Break rule and assign');anyway.addEventListener('click',()=>breakRule(c,anyway));
             return el('li',{},avatar(nameOf(c),'muted'),el('span',{class:'wk-blocked-text'},el('span',{},el('strong',{},nameOf(c))),
-              // Keep the safety reason on the candidate itself as well as in the grouping heading.
+              // Keep the safety reason exact on .wk-blocked-cause; render finding metadata tags beside it.
               el('small',{class:'wk-blocked-cause'},say(f)),
+              meta.length?el('span',{class:'wk-blocked-meta'},...meta):'',
               // SW3-A-21: the group heading says why; no uppercase kind badge that reads like a job title. Other reasons
               // are said, not "+2 more".
               c.findings.length>1?el('small',{'data-tip':c.findings.slice(1).map((x:Row)=>say(x)).join(' · ')},plural(c.findings.length-1,'more reason')):''),

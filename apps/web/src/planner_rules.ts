@@ -437,8 +437,8 @@ function wire(n:HTMLElement){
 }
 // Reverse index of decorated [data-rk] nodes on `main`, so rule hover highlights only candidate matches (O(matches))
 // instead of scanning all 16,000+ [data-rk] nodes on every mouseover/mouseout.
-let rkByShift=new Map<string,HTMLElement[]>(),rkByPerson=new Map<string,HTMLElement[]>(),rkByDay=new Map<string,HTMLElement[]>(),rkOther=new Set<HTMLElement>(),rkIndexed=new WeakSet<HTMLElement>(),litNodes=new Set<HTMLElement>();
-function resetRkIndex(){rkByShift=new Map();rkByPerson=new Map();rkByDay=new Map();rkOther=new Set();rkIndexed=new WeakSet();litNodes=new Set();}
+let rkByShift=new Map<string,HTMLElement[]>(),rkByPerson=new Map<string,HTMLElement[]>(),rkByDay=new Map<string,HTMLElement[]>(),rkOther=new Set<HTMLElement>(),rkIndexed=new WeakSet<HTMLElement>(),litNodes=new Set<HTMLElement>(),fullDecorated=false;
+function resetRkIndex(){rkByShift=new Map();rkByPerson=new Map();rkByDay=new Map();rkOther=new Set();rkIndexed=new WeakSet();litNodes=new Set();fullDecorated=false;}
 onSessionReset(resetRkIndex);
 function indexRkNode(n:HTMLElement){
   if(n.dataset.rkQuiet||rkIndexed.has(n))return;
@@ -456,7 +456,7 @@ function decorate(added?:HTMLElement[]){
   const started=performance.now();
   try{
     let nodes:HTMLElement[];
-    if(added){
+    if(added&&fullDecorated){
       const found=new Set<HTMLElement>();
       for(const root of added){
         if(!root.isConnected||!main.contains(root))continue;
@@ -468,6 +468,7 @@ function decorate(added?:HTMLElement[]){
     }else{
       resetRkIndex();
       nodes=[...main.querySelectorAll<HTMLElement>('[data-rk]')];
+      fullDecorated=true;
     }
     const ok=ready();
     const active=activeRule();
@@ -1216,7 +1217,7 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   const keep=!pending&&(ready()&&dataNow===data||typing)&&same?old:null;
   const focused=keep&&document.activeElement instanceof HTMLElement&&keep.contains(document.activeElement)?document.activeElement:null;
   if(dataNow!==data)onSentences=null;
-  ctxNow=ctx;dataNow=data;hooksNow=hooks;host=bodyWrap;main=mainCol;
+  ctxNow=ctx;dataNow=data;hooksNow=hooks;host=bodyWrap;main=mainCol;fullDecorated=false;
   if(pinned?.ticked)applyTicked();
   if(lock&&lock.workspace!==data.workspace.id)lock=null;
   observer?.disconnect();
@@ -1231,6 +1232,9 @@ export function mountRules(ctx:Context,data:WorkspaceData,bodyWrap:HTMLElement,m
   });
   observer.observe(mainCol,{childList:true,subtree:true});
   for(const type of ['pointerover','focusin','click','keydown'])mainCol.addEventListener(type,wireAt,true);
+  // Pages are built off-screen before mounting; run full decoration as soon as mainCol mounts so every name and day
+  // heading gets its keyboard tab stop on first load (not skipped by an early off-screen rAF).
+  whenPageMounts(mainCol,()=>decorate());
   requestAnimationFrame(()=>decorate());
   // A rota whose check changed (a check landing) shows its panel's rows only once its rule map is read again: an open
   // row menu waits for its row's new button (awaitAdoption) instead of closing when the page swaps in.
@@ -1314,6 +1318,15 @@ export function openRotaRules(tab:RotaTab='rules',rule=''){pin({kind:'rota',labe
 /** A rota's Rules tab (at a rule when given) from anywhere: now when the planner shows that rota, else once it does.
  *  True when it opened now. */
 let pendingPanel:{rota:string;rule:string}|null=null;
+/** Updates the active draft snapshot for rules-in-context after an in-place grid patch, decorating only the patched
+ *  DOM nodes and refreshing the pinned Rules panel if open. */
+export function updateRulesData(nextData:WorkspaceData,patchedNodes?:readonly HTMLElement[]){
+  if(!dataNow||String(dataNow.workspace.id)!==String(nextData.workspace.id))return;
+  if(dataNow!==nextData)onSentences=null;
+  dataNow=nextData;
+  if(patchedNodes?.length)decorate([...patchedNodes]);
+  if(pinned&&host?.isConnected)drawPanel();
+}
 /** A link to the Rules panel already counts as a request for the whole rota. */
 export const hasPendingRulePanel=(rotaId:string)=>!!pending||pendingPanel?.rota===rotaId;
 export function openRotaRulesFor(rotaId:string,rule=''){

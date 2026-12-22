@@ -250,7 +250,8 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
         current, record = signature(path), files.get(path, {})
         # An edited file may have lost tests; an unchanged one may be missing a shard that never reported.
         items = dict(record.get("items", {})) if record.get("signature") == current else {}
-        items.update((name, round(value, 2)) for name, value in times[path].items())
+        # The same test takes up to twice as long on a slow runner, so one run moves an unchanged test only half way.
+        items.update((name, round((value + items.get(name, value)) / 2, 2)) for name, value in times[path].items())
         files[path] = {
             "seconds": round(sum(items.values()), 2), "unit": round(layers[path]["unit"], 2), "items": items,
             "cases": {name: count for name, count in cases[path].items() if count > 1},

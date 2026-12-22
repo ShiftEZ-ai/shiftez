@@ -25,6 +25,11 @@ SERIAL_SECONDS = 15  # Below this, starting xdist workers costs more than it sav
 MARKS = {"tests": "not (browser or cpu_budget or wall_benchmark)",
          "browser": "browser and not (cpu_budget or wall_benchmark)"}
 NO_TESTS_COLLECTED = 5
+MARKER_AUDIT_TEST = "tests/test_postgres_markers.py"
+
+
+def _includes_marker_audit(arguments):
+    return any(arg == MARKER_AUDIT_TEST or arg.startswith(f"{MARKER_AUDIT_TEST}::") for arg in arguments)
 
 
 def is_browser(path):
@@ -237,6 +242,7 @@ def run_shard(plan, bucket, number, call=subprocess.call):
         print(f"{bucket} shard {number} is empty", flush=True)
         return 0
     shard = shards[number - 1]
+    changed = plan.get("changed")
     status = 0
     failures = os.environ.get("CI_FAILED_NODEIDS")
     for arguments, slices, postgres in commands(shard, bucket, bool(os.environ.get("CI_HISTORY_DIR")), bool(failures)):
@@ -244,6 +250,10 @@ def run_shard(plan, bucket, number, call=subprocess.call):
         if not postgres:
             # Without the service, setting the URL would only make xdist seed a database template.
             environment.pop("TEST_POSTGRES_URL", None)
+        if changed and _includes_marker_audit(arguments):
+            environment["ROTA_POSTGRES_MARKER_CHANGED_FILES"] = "\n".join(changed)
+        else:
+            environment.pop("ROTA_POSTGRES_MARKER_CHANGED_FILES", None)
         print(f"{bucket} shard {number}/{len(shards)}: python {' '.join(arguments)}", slices or "", flush=True)
         code = call([sys.executable, *arguments], env=environment, cwd=ROOT)
         # A file whose tests are all benchmarks collects nothing here. A missing test name is a different code.

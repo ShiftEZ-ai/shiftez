@@ -11,7 +11,7 @@ from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
 from .audit import AUDIT_ACTION_CATALOGUE, AUDIT_GROUPS
-from .notification_audiences import COVER_ALERT_EVENT_ID, audience_definition
+from .notification_audiences import COVER_ALERT_EVENT_ID, DUTY_REMINDER_EVENT_ID, NOTICE_KINDS_HEADER, audience_definition
 from packages.domain.time import DEFAULT_TIME_ZONE
 from packages.domain.worker_contract import OUTBOX_STATES
 
@@ -9453,6 +9453,7 @@ PwaDetail = Annotated[Literal['generic', 'event', 'event_date'], BeforeValidator
 CalendarFeedSettingsInput.model_rebuild()
 PWA_ICON_PROFILE = {'version': 1, 'variants': [('any', 192), ('any', 512), ('maskable', 192), ('maskable', 512), ('apple', 180)]}
 PWA_NOTIFICATION_EVENTS = [
+    {'id': DUTY_REMINDER_EVENT_ID, 'label': 'Duty reminder', 'audience': audience_definition(DUTY_REMINDER_EVENT_ID).description, 'roles': ['staff'], 'required': False},
     {'id': 'duty_changed', 'label': 'A duty of mine changed', 'audience': audience_definition('duty_changed').description, 'roles': ['staff'], 'required': True},
     {'id': 'absence_reported', 'label': ABSENCE_REPORT_LABEL + " reported", 'audience': audience_definition('absence_reported').description, 'roles': ['coordinator'], 'required': True},
     {'id': 'publication', 'label': 'Rota published', 'audience': audience_definition('publication').description, 'roles': list(ROLE_NAMES), 'required': False},
@@ -9570,7 +9571,23 @@ class PwaDeliverySettings(Schema):
     concurrency: int = Field(default=4, ge=1, le=16)
 
 
+DUTY_REMINDER_LIMITS = {'minimum': 1, 'maximum': 7 * 24 * 60}
+ReminderMinutes = Annotated[int, Field(strict=True, ge=DUTY_REMINDER_LIMITS['minimum'], le=DUTY_REMINDER_LIMITS['maximum'])]
+
+
+class DutyReminderRange(Schema):
+    minimum: ReminderMinutes
+    maximum: ReminderMinutes
+
+    @model_validator(mode='after')
+    def ordered(self):
+        if self.minimum > self.maximum:
+            raise ValueError('Minimum reminder time must not exceed the maximum')
+        return self
+
+
 class NotificationPolicy(Schema):
+    duty_reminder_range: DutyReminderRange = Field(default_factory=lambda: DutyReminderRange(minimum=1, maximum=24 * 60))
     push_enabled: bool = False
     lock_screen_detail: PwaDetail = 'generic'
     event_defaults: dict[str, PwaEventChannels] = Field(default_factory=dict, max_length=len(PWA_EVENT_IDS), validate_default=True)
@@ -9601,6 +9618,7 @@ class NotificationPolicyInput(NotificationPolicy):
 
 
 class NotificationPreferences(Schema):
+    duty_reminder_minutes: ReminderMinutes | None = None
     event_overrides: dict[str, PwaEventChannels] = Field(default_factory=dict, max_length=len(PWA_EVENT_IDS))
     detail: PwaDetail | None = None
 

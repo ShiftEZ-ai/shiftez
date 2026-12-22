@@ -11,6 +11,13 @@ from tests.golden_cache import compiled_golden_harness, fresh_golden_harness
 from tests.golden_checks import check_scenario, scenario_checks, scenario_coverage
 from .test_autoschedule_budget_api import budget_h  # noqa: F401
 
+pytestmark = pytest.mark.invariant(guards=(
+    "tests/conftest.py", "requirements/", "pyproject.toml",
+    "packages/domain/", "packages/contracts/", "apps/worker/",
+    "apps/api/services/generation", "apps/api/services/rule_", "apps/api/services/scheduling_facts.py",
+    "scripts/golden_", "tests/golden", "tests/scenarios/", "tests/scheduler_departments.py",
+))
+
 
 SCENARIOS = {spec['id']: spec for spec in load_pack()}
 # Keep the existing test IDs on one scenario and let xdist schedule the other scenarios independently.

@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
       promote_production:
-        description: 'After staging succeeds, queue owner-approved production promotion'
+        description: 'After dev and staging succeed (non-rollback dispatch), queue owner-approved production promotion'
         required: false
         type: boolean
         default: false
@@ -25,6 +25,16 @@ on:
         required: false
         type: string
         default: ''
+      rollback_target:
+        description: 'Tier 0 rollback target environment (used only when rollback_digest is set)'
+        required: false
+        type: choice
+        default: 'stg'
+        options:
+          - stg
+          - prod
+          - dev
+          - all
 
 permissions:
   contents: read
@@ -47,6 +57,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      attestations: read
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
       deployable_changed: ${{ steps.plan.outputs.deployable_changed }}
@@ -55,27 +66,39 @@ jobs:
       digest: ${{ steps.plan.outputs.digest }}
       image_ref: ${{ steps.plan.outputs.image_ref }}
       target_commit_sha: ${{ steps.plan.outputs.target_commit_sha }}
+      run_dev: ${{ steps.plan.outputs.run_dev }}
+      run_stg: ${{ steps.plan.outputs.run_stg }}
+      run_prod: ${{ steps.plan.outputs.run_prod }}
       lkgr_prior_valid: ${{ steps.plan.outputs.lkgr_prior_valid }}
       lkgr_prior_sha: ${{ steps.plan.outputs.lkgr_prior_sha }}
       lkgr_prior_digest: ${{ steps.plan.outputs.lkgr_prior_digest }}
       lkgr_prior_image_ref: ${{ steps.plan.outputs.lkgr_prior_image_ref }}
+      prior_lkgr_json: ${{ steps.plan.outputs.prior_lkgr_json }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: ${{ github.event_name == 'workflow_run' && 0 || 1 }}
+          fetch-depth: 0
           persist-credentials: false
 
-      - name: Validate rollback digest input
+      - name: Validate rollback inputs
         if: github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''
         env:
           ROLLBACK_DIGEST: ${{ inputs.rollback_digest }}
+          ROLLBACK_TARGET: ${{ inputs.rollback_target }}
         run: |
           set -euo pipefail
           if [[ ! "${ROLLBACK_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "Invalid rollback_digest: must match ^sha256:[0-9a-f]{64}$." >&2
             exit 1
           fi
+          case "${ROLLBACK_TARGET}" in
+            dev|stg|prod|all) ;;
+            *)
+              echo "Invalid rollback_target: '${ROLLBACK_TARGET}' (must be dev, stg, prod, or all)." >&2
+              exit 1
+              ;;
+          esac
 
       - name: Set up Docker Buildx for rollback digest verification
         if: github.event_name == 'workflow_dispatch' && inputs.rollback_digest != ''
@@ -94,8 +117,12 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           EXPECTED_WORKFLOW_RUN_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || '' }}
+          SKIP_DEPLOY: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_deploy && 'true' || 'false' }}
+          PROMOTE_PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_production && 'true' || 'false' }}
           ROLLBACK_DIGEST: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_digest || '' }}
+          ROLLBACK_TARGET: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_target || 'stg' }}
           PRIOR_LKGR_JSON: ${{ vars.SHIFTEZ_LKGR_STATE }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -114,6 +141,7 @@ jobs:
           lkgr_prior_sha=""
           lkgr_prior_digest=""
           lkgr_prior_image_ref=""
+          prior_lkgr_json=""
           if [[ -n "${PRIOR_LKGR_JSON}" ]]; then
             if python3 scripts/ci_lkgr_revert.py lkgr-check \
               --record-json "${PRIOR_LKGR_JSON}" \
@@ -125,6 +153,7 @@ jobs:
                     "${lkgr_prior_digest}" =~ ^sha256:[0-9a-f]{64}$ && \
                     "${lkgr_prior_image_ref}" == "${IMAGE_NAME}@${lkgr_prior_digest}" ]]; then
                 lkgr_prior_valid="true"
+                prior_lkgr_json="$(PRIOR_LKGR_JSON="${PRIOR_LKGR_JSON}" python3 -c 'import json, os; print(json.dumps(json.loads(os.environ["PRIOR_LKGR_JSON"]), sort_keys=True, separators=(",", ":")))')"
               else
                 lkgr_prior_sha=""
                 lkgr_prior_digest=""
@@ -139,51 +168,95 @@ jobs:
           digest=""
           image_ref=""
           target_commit_sha="${commit_sha}"
+          run_dev="false"
+          run_stg="false"
+          run_prod="false"
 
           if [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${ROLLBACK_DIGEST}" ]]; then
             [[ "${ROLLBACK_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || {
               echo "Invalid rollback_digest: must match ^sha256:[0-9a-f]{64}$." >&2
               exit 1
             }
+            [[ -n "${GITHUB_REPOSITORY:-}" ]] || {
+              echo "Missing GITHUB_REPOSITORY for provenance verification." >&2
+              exit 1
+            }
+            case "${ROLLBACK_TARGET}" in
+              dev)
+                run_dev="true"
+                run_stg="false"
+                run_prod="false"
+                ;;
+              stg)
+                run_dev="false"
+                run_stg="true"
+                run_prod="false"
+                ;;
+              prod)
+                run_dev="false"
+                run_stg="false"
+                run_prod="true"
+                ;;
+              all)
+                run_dev="true"
+                run_stg="true"
+                run_prod="true"
+                ;;
+              *)
+                echo "Invalid rollback_target: '${ROLLBACK_TARGET}' (must be dev, stg, prod, or all)." >&2
+                exit 1
+                ;;
+            esac
+            if [[ "${SKIP_DEPLOY}" == "true" ]]; then
+              run_dev="false"
+              run_stg="false"
+              run_prod="false"
+            fi
+
             target_ref="${IMAGE_NAME}@${ROLLBACK_DIGEST}"
             actual_digest="$(docker buildx imagetools inspect "${target_ref}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
             if [[ "${actual_digest}" != "${ROLLBACK_DIGEST}" ]]; then
               echo "Registry manifest digest ('${actual_digest}') does not match requested rollback_digest ('${ROLLBACK_DIGEST}')." >&2
               exit 1
             fi
-            image_json="$(docker buildx imagetools inspect "${target_ref}" --format '{{json .Image}}' 2>/dev/null || true)"
+            gh attestation verify "oci://${IMAGE_NAME}@${ROLLBACK_DIGEST}" --repo "${GITHUB_REPOSITORY}"
+            if ! image_json="$(docker buildx imagetools inspect "${target_ref}" --format '{{json .Image}}')"; then
+              echo "Failed to inspect OCI image metadata for ${target_ref}." >&2
+              exit 1
+            fi
             rollback_commit_sha="$(IMAGE_JSON="${image_json}" python3 - <<'PY'
-          import json, os, re
+          import json, os, re, sys
 
           raw = os.environ.get("IMAGE_JSON", "").strip()
-          rev = ""
-          if raw:
-              try:
-                  doc = json.loads(raw)
-              except json.JSONDecodeError:
-                  doc = None
+          if not raw:
+              print("")
+              sys.exit(0)
+          try:
+              doc = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              print(f"Failed to parse OCI image metadata JSON: {exc}", file=sys.stderr)
+              sys.exit(1)
 
-              def find_rev(obj):
-                  if not isinstance(obj, dict):
-                      return ""
-                  for cfg_key in ("config", "Config"):
-                      cfg = obj.get(cfg_key)
-                      if isinstance(cfg, dict):
-                          for lbl_key in ("Labels", "labels"):
-                              labels = cfg.get(lbl_key)
-                              if isinstance(labels, dict):
-                                  val = labels.get("org.opencontainers.image.revision")
-                                  if isinstance(val, str) and re.fullmatch(r"[0-9a-f]{40}", val):
-                                      return val
-                  for val in obj.values():
-                      if isinstance(val, dict):
-                          hit = find_rev(val)
-                          if hit:
-                              return hit
+          def find_rev(obj):
+              if not isinstance(obj, dict):
                   return ""
+              for cfg_key in ("config", "Config"):
+                  cfg = obj.get(cfg_key)
+                  if isinstance(cfg, dict):
+                      for lbl_key in ("Labels", "labels"):
+                          labels = cfg.get(lbl_key)
+                          if isinstance(labels, dict):
+                              val = labels.get("org.opencontainers.image.revision")
+                              if isinstance(val, str) and re.fullmatch(r"[0-9a-f]{40}", val):
+                                  return val
+              for val in obj.values():
+                  if isinstance(val, dict):
+                      hit = find_rev(val)
+                      if hit:
+                          return hit
+              return ""
 
-              rev = find_rev(doc)
-          print(rev)
+          print(find_rev(doc))
           PY
           )"
             if [[ -z "${rollback_commit_sha}" && "${lkgr_prior_valid}" == "true" && "${lkgr_prior_digest}" == "${ROLLBACK_DIGEST}" ]]; then
@@ -191,7 +264,7 @@ jobs:
             fi
             mode="rollback"
             deployable_changed="false"
-            change_reason="tier0_rollback_dispatch"
+            change_reason="tier0_rollback_dispatch:${ROLLBACK_TARGET}"
             digest="${ROLLBACK_DIGEST}"
             image_ref="${target_ref}"
             target_commit_sha="${rollback_commit_sha}"
@@ -199,7 +272,9 @@ jobs:
           ### Tier 0 Instant Rollback Planned
 
           - **Mode:** \`rollback\` (zero-rebuild exact digest routing)
+          - **Rollback Target:** \`${ROLLBACK_TARGET}\` (\`run_dev=${run_dev}\`, \`run_stg=${run_stg}\`, \`run_prod=${run_prod}\`)
           - **Verified Registry Image:** \`${image_ref}\`
+          - **Build Provenance Attestation:** Verified against \`${GITHUB_REPOSITORY}\`
           - **Image Commit Revision:** \`${target_commit_sha:-<not-labeled>}\`
           EOF
           elif [[ "${EVENT_NAME}" == "workflow_run" ]]; then
@@ -219,10 +294,13 @@ jobs:
                 digest="${lkgr_prior_digest}"
                 image_ref="${lkgr_prior_image_ref}"
                 target_commit_sha="${commit_sha}"
+                run_dev="false"
+                run_stg="false"
+                run_prod="false"
                 cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
           ### Change-Aware Release Skip (LKGR Digest Reused)
 
-          - **Mode:** \`skip_build\` (skipped image build and staging redeploy)
+          - **Mode:** \`skip_build\` (skipped image build, dev deploy, and staging redeploy)
           - **Commit:** \`${commit_sha}\` (previous LKGR commit: \`${lkgr_prior_sha}\`)
           - **Scope:** \`${change_reason}\`
           - **Reused Verified Image:** \`${image_ref}\`
@@ -230,20 +308,52 @@ jobs:
               else
                 mode="build"
                 deployable_changed="true"
+                run_dev="true"
+                run_stg="true"
+                run_prod="false"
               fi
             else
               mode="build"
               deployable_changed="true"
               change_reason="fail_closed: prior_lkgr_missing_or_invalid"
+              run_dev="true"
+              run_stg="true"
+              run_prod="false"
             fi
           elif [[ "${EVENT_NAME}" == "push" ]]; then
+            # Protect dev >= stg >= prod monotonicity: version & Tier 2 backport tags
+            # (vX.Y.Z / vX.Y.(Z+1)) skip deploy-dev and promote stg -> owner-approved prod.
             mode="build"
             deployable_changed="true"
             change_reason="version_tag_release"
+            run_dev="false"
+            run_stg="true"
+            if [[ "${GITHUB_REF:-}" == refs/tags/v* && "${GITHUB_REF_NAME:-}" != *-rc.* ]]; then
+              run_prod="true"
+            else
+              run_prod="false"
+            fi
           else
             mode="build"
             deployable_changed="true"
             change_reason="manual_workflow_dispatch"
+            if [[ "${SKIP_DEPLOY}" == "true" ]]; then
+              run_dev="false"
+              run_stg="false"
+              run_prod="false"
+            else
+              if [[ "${GITHUB_REF:-}" == "refs/heads/main" ]]; then
+                run_dev="true"
+              else
+                run_dev="false"
+              fi
+              run_stg="true"
+              if [[ "${PROMOTE_PRODUCTION}" == "true" ]]; then
+                run_prod="true"
+              else
+                run_prod="false"
+              fi
+            fi
           fi
 
           change_reason="${change_reason//$'\r'/ }"
@@ -257,10 +367,14 @@ jobs:
             echo "digest=${digest}"
             echo "image_ref=${image_ref}"
             echo "target_commit_sha=${target_commit_sha}"
+            echo "run_dev=${run_dev}"
+            echo "run_stg=${run_stg}"
+            echo "run_prod=${run_prod}"
             echo "lkgr_prior_valid=${lkgr_prior_valid}"
             echo "lkgr_prior_sha=${lkgr_prior_sha}"
             echo "lkgr_prior_digest=${lkgr_prior_digest}"
             echo "lkgr_prior_image_ref=${lkgr_prior_image_ref}"
+            echo "prior_lkgr_json=${prior_lkgr_json}"
           } >> "${GITHUB_OUTPUT}"
 
   build-and-publish:
@@ -449,15 +563,188 @@ jobs:
           sbom-path: sbom.spdx.json
           push-to-registry: true
 
-  deploy-staging:
-    name: Deploy staging (exact digest)
+  deploy-dev:
+    name: Deploy dev (exact digest)
     needs: [plan-release, build-and-publish]
     if: >-
+      always() &&
       !cancelled() &&
       needs.plan-release.result == 'success' &&
+      needs.plan-release.outputs.run_dev == 'true' &&
       (
         (needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success') ||
         (needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped')
+      ) &&
+      (github.event_name != 'workflow_dispatch' || !inputs.skip_deploy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: dev
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      dev_deployed: ${{ steps.deploy.outputs.dev_deployed }}
+    steps:
+      - name: Checkout verified commit for deploy helper
+        if: vars.DEPLOY_ENABLED == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan-release.outputs.checkout_sha }}
+          persist-credentials: false
+
+      - name: Deploy verified digest to dev
+        id: deploy
+        env:
+          DEPLOY_ENV_NAME: dev
+          DEPLOY_MODE: ${{ needs.plan-release.outputs.mode }}
+          DEPLOY_ENABLED: ${{ vars.DEPLOY_ENABLED }}
+          DEPLOY_SSH_HOST: ${{ secrets.DEPLOY_SSH_HOST }}
+          DEPLOY_SSH_USER: ${{ secrets.DEPLOY_SSH_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+          DEPLOY_SSH_PORT: ${{ vars.DEPLOY_SSH_PORT }}
+          DEPLOY_REMOTE_DIR: ${{ vars.DEPLOY_REMOTE_DIR }}
+          DEPLOY_COMPOSE_FILE: ${{ vars.DEPLOY_COMPOSE_FILE }}
+          DEPLOY_COMPOSE_ENV_FILE: ${{ vars.DEPLOY_COMPOSE_ENV_FILE }}
+          DEPLOY_COMPOSE_PROJECT: ${{ vars.DEPLOY_COMPOSE_PROJECT }}
+          DEPLOY_STATE_FILE: ${{ vars.DEPLOY_STATE_FILE }}
+          DEPLOY_HEALTH_URL: ${{ secrets.DEPLOY_HEALTH_URL || vars.DEPLOY_HEALTH_URL }}
+          DEPLOY_SMOKE_BASE_URL: ${{ secrets.DEPLOY_SMOKE_BASE_URL || vars.DEPLOY_SMOKE_BASE_URL }}
+          DEPLOY_READY_TIMEOUT: ${{ vars.DEPLOY_READY_TIMEOUT }}
+          DEPLOY_COMMAND: ${{ vars.DEPLOY_COMMAND }}
+          DEPLOY_USE_SUDO: ${{ vars.DEPLOY_USE_SUDO }}
+          IMAGE_REF: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.image_ref || needs.build-and-publish.outputs.image_ref }}
+          DIGEST: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.digest || needs.build-and-publish.outputs.digest }}
+          COMMIT_SHA: ${{ needs.plan-release.outputs.mode == 'rollback' && needs.plan-release.outputs.target_commit_sha || needs.build-and-publish.outputs.commit_sha }}
+          RELEASE_TAG: ${{ needs.plan-release.outputs.mode == 'rollback' && '' || needs.build-and-publish.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          [[ "${DEPLOY_MODE}" == "build" || "${DEPLOY_MODE}" == "rollback" ]] || { echo "Unexpected deploy mode: ${DEPLOY_MODE}" >&2; exit 1; }
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Invalid digest output." >&2; exit 1; }
+          [[ "${IMAGE_REF}" == "${IMAGE_NAME}@${DIGEST}" ]] || { echo "Image reference mismatch." >&2; exit 1; }
+          if [[ "${DEPLOY_MODE}" == "build" ]]; then
+            [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid commit SHA output." >&2; exit 1; }
+          elif [[ -n "${COMMIT_SHA}" ]]; then
+            [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid rollback commit SHA output." >&2; exit 1; }
+          fi
+
+          if [[ "${DEPLOY_ENABLED}" != "true" ]]; then
+            echo "dev_deployed=false" >> "${GITHUB_OUTPUT}"
+            cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
+          ### Dev Deployment Summary (Awaiting Environment Wiring)
+
+          - **Environment:** \`${DEPLOY_ENV_NAME}\`
+          - **Mode:** \`${DEPLOY_MODE}\`
+          - **Status:** Verified immutable image ready; live SSH deploy is disabled (\`vars.DEPLOY_ENABLED != 'true'\`).
+          - **Image:** \`${IMAGE_REF}\`
+          - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
+
+          To activate automated dev deploys, configure the \`dev\` GitHub Environment with:
+          - **Secrets:** \`DEPLOY_SSH_HOST\`, \`DEPLOY_SSH_USER\`, \`DEPLOY_SSH_KEY\`, \`DEPLOY_SSH_KNOWN_HOSTS\`
+          - **Variables:** \`DEPLOY_ENABLED=true\` and either \`DEPLOY_REMOTE_DIR\` (for \`scripts/deploy_digest.sh\`) or \`DEPLOY_COMMAND\` (for a host-local wrapper), plus optional \`DEPLOY_SSH_PORT\`, \`DEPLOY_COMPOSE_FILE\`, \`DEPLOY_COMPOSE_ENV_FILE\`, \`DEPLOY_COMPOSE_PROJECT\`, \`DEPLOY_STATE_FILE\`, \`DEPLOY_HEALTH_URL\`, \`DEPLOY_SMOKE_BASE_URL\`, \`DEPLOY_READY_TIMEOUT\`, \`DEPLOY_USE_SUDO\`.
+          EOF
+            exit 0
+          fi
+
+          missing=()
+          [[ -n "${DEPLOY_SSH_HOST}" ]] || missing+=("secret:DEPLOY_SSH_HOST")
+          [[ -n "${DEPLOY_SSH_USER}" ]] || missing+=("secret:DEPLOY_SSH_USER")
+          [[ -n "${DEPLOY_SSH_KEY}" ]] || missing+=("secret:DEPLOY_SSH_KEY")
+          [[ -n "${DEPLOY_SSH_KNOWN_HOSTS}" ]] || missing+=("secret:DEPLOY_SSH_KNOWN_HOSTS")
+          if [[ -z "${DEPLOY_COMMAND}" && -z "${DEPLOY_REMOTE_DIR}" ]]; then
+            missing+=("var:DEPLOY_REMOTE_DIR or var:DEPLOY_COMMAND")
+          fi
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Missing required %s Environment configuration: %s\n' "${DEPLOY_ENV_NAME}" "${missing[*]}" >&2
+            exit 1
+          fi
+
+          ssh_port="${DEPLOY_SSH_PORT:-22}"
+          [[ "${ssh_port}" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Invalid DEPLOY_SSH_PORT." >&2; exit 1; }
+
+          key_file="$(mktemp)"
+          known_hosts_file="$(mktemp)"
+          trap 'rm -f -- "${key_file}" "${known_hosts_file}"' EXIT
+          printf '%s\n' "${DEPLOY_SSH_KEY}" > "${key_file}"
+          printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS}" > "${known_hosts_file}"
+          chmod 600 "${key_file}" "${known_hosts_file}"
+
+          ssh_opts=(
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=${known_hosts_file}"
+            -o IdentitiesOnly=yes
+            -o ConnectTimeout=15
+            -i "${key_file}"
+            -p "${ssh_port}"
+          )
+          sudo_prefix=""
+          if [[ "${DEPLOY_USE_SUDO}" == "true" ]]; then
+            sudo_prefix="sudo -n "
+          fi
+
+          if [[ -n "${DEPLOY_COMMAND}" ]]; then
+            [[ "${DEPLOY_COMMAND}" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "DEPLOY_COMMAND must be an absolute executable path." >&2; exit 1; }
+            [[ -z "${RELEASE_TAG}" || "${RELEASE_TAG}" =~ ^v[0-9A-Za-z._-]+$ ]] || { echo "Invalid release tag." >&2; exit 1; }
+            printf -v q_cmd '%q' "${DEPLOY_COMMAND}"
+            printf -v q_ref '%q' "${IMAGE_REF}"
+            printf -v q_sha '%q' "${COMMIT_SHA}"
+            printf -v q_run '%q' "${GITHUB_RUN_ID}"
+            printf -v q_tag '%q' "${RELEASE_TAG}"
+            ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
+              "${sudo_prefix}${q_cmd} ${q_ref} ${q_sha} ${q_run} ${q_tag}"
+          else
+            remote_args=(
+              --digest "${IMAGE_REF}"
+              --compose-file "${DEPLOY_COMPOSE_FILE:-infra/compose.yml}"
+              --state-file "${DEPLOY_STATE_FILE:-.deploy-active-digest}"
+              --ready-timeout "${DEPLOY_READY_TIMEOUT:-120}"
+            )
+            [[ -z "${COMMIT_SHA}" ]] || remote_args+=(--expected-commit "${COMMIT_SHA}")
+            [[ -z "${DEPLOY_COMPOSE_ENV_FILE}" ]] || remote_args+=(--env-file "${DEPLOY_COMPOSE_ENV_FILE}")
+            [[ -z "${DEPLOY_COMPOSE_PROJECT}" ]] || remote_args+=(--project-name "${DEPLOY_COMPOSE_PROJECT}")
+            [[ -z "${DEPLOY_HEALTH_URL}" ]] || remote_args+=(--health-url "${DEPLOY_HEALTH_URL}")
+            if [[ -n "${DEPLOY_SMOKE_BASE_URL}" && -n "${COMMIT_SHA}" ]]; then
+              remote_args+=(--smoke-base-url "${DEPLOY_SMOKE_BASE_URL}")
+            elif [[ -n "${DEPLOY_SMOKE_BASE_URL}" ]]; then
+              echo "Skipping commit-pinned smoke probe during rollback because target image lacks org.opencontainers.image.revision; /health/ready and container health checks remain enforced."
+            fi
+            printf -v q_dir '%q' "${DEPLOY_REMOTE_DIR}"
+            printf -v q_args '%q ' "${remote_args[@]}"
+            ssh "${ssh_opts[@]}" "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" \
+              "cd ${q_dir} && ${sudo_prefix}bash -s -- ${q_args}" < scripts/deploy_digest.sh
+          fi
+
+          echo "dev_deployed=true" >> "${GITHUB_OUTPUT}"
+          cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
+          ### Dev Deployment Summary
+
+          - **Environment:** \`${DEPLOY_ENV_NAME}\`
+          - **Mode:** \`${DEPLOY_MODE}\`
+          - **Status:** Deployed and verified (zero-rebuild exact digest)
+          - **Image:** \`${IMAGE_REF}\`
+          - **Commit:** \`${COMMIT_SHA:-<not-labeled>}\`
+          EOF
+
+  deploy-staging:
+    name: Deploy staging (exact digest)
+    needs: [plan-release, build-and-publish, deploy-dev]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.plan-release.result == 'success' &&
+      needs.plan-release.outputs.run_stg == 'true' &&
+      (
+        (needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success') ||
+        (needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped')
+      ) &&
+      (
+        needs.deploy-dev.result == 'success' ||
+        (needs.plan-release.outputs.run_dev != 'true' && needs.deploy-dev.result == 'skipped')
       ) &&
       (github.event_name != 'workflow_dispatch' || !inputs.skip_deploy)
     runs-on: ubuntu-24.04
@@ -468,6 +755,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+    outputs:
+      staging_deployed: ${{ steps.deploy.outputs.staging_deployed }}
     steps:
       - name: Checkout verified commit for deploy helper
         if: vars.DEPLOY_ENABLED == 'true'
@@ -477,6 +766,7 @@ jobs:
           persist-credentials: false
 
       - name: Deploy verified digest to staging
+        id: deploy
         env:
           DEPLOY_ENV_NAME: stg
           DEPLOY_MODE: ${{ needs.plan-release.outputs.mode }}
@@ -514,6 +804,7 @@ jobs:
           fi
 
           if [[ "${DEPLOY_ENABLED}" != "true" ]]; then
+            echo "staging_deployed=false" >> "${GITHUB_OUTPUT}"
             cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
           ### Staging Deployment Summary (Awaiting Environment Wiring)
 
@@ -599,6 +890,7 @@ jobs:
               "cd ${q_dir} && ${sudo_prefix}bash -s -- ${q_args}" < scripts/deploy_digest.sh
           fi
 
+          echo "staging_deployed=true" >> "${GITHUB_OUTPUT}"
           cat >> "${GITHUB_STEP_SUMMARY}" <<EOF
           ### Staging Deployment Summary
 
@@ -611,18 +903,29 @@ jobs:
 
   deploy-production:
     name: Promote production (owner-approved exact digest)
-    needs: [plan-release, build-and-publish, deploy-staging]
+    needs: [plan-release, build-and-publish, deploy-dev, deploy-staging]
     if: >-
+      always() &&
       !cancelled() &&
       needs.plan-release.result == 'success' &&
-      needs.deploy-staging.result == 'success' &&
+      needs.plan-release.outputs.run_prod == 'true' &&
       (
         (needs.plan-release.outputs.mode == 'build' && needs.build-and-publish.result == 'success') ||
         (needs.plan-release.outputs.mode == 'rollback' && needs.build-and-publish.result == 'skipped')
       ) &&
       (
+        needs.deploy-dev.result == 'success' ||
+        (needs.plan-release.outputs.run_dev != 'true' && needs.deploy-dev.result == 'skipped')
+      ) &&
+      (
+        needs.deploy-staging.result == 'success' ||
+        (needs.plan-release.outputs.run_stg != 'true' && needs.deploy-staging.result == 'skipped')
+      ) &&
+      (
         (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-rc.')) ||
-        (github.event_name == 'workflow_dispatch' && !inputs.skip_deploy && inputs.promote_production)
+        (github.event_name == 'workflow_dispatch' && !inputs.skip_deploy &&
+         ((needs.plan-release.outputs.mode == 'build' && inputs.promote_production) ||
+          (needs.plan-release.outputs.mode == 'rollback' && (inputs.rollback_target == 'prod' || inputs.rollback_target == 'all'))))
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -775,10 +1078,11 @@ jobs:
 
   record-lkgr:
     name: Record immutable LKGR pointer
-    needs: [plan-release, build-and-publish, deploy-staging]
+    needs: [plan-release, build-and-publish, deploy-dev, deploy-staging]
     # Fail closed: advance LKGR only on verified green main CI workflow_run
-    # after build+staging succeed or change-aware skip_build cleanly skips both.
+    # after build+dev+staging succeed or change-aware skip_build cleanly skips all three.
     if: >-
+      always() &&
       !cancelled() &&
       github.event_name == 'workflow_run' &&
       github.event.workflow_run.conclusion == 'success' &&
@@ -789,9 +1093,11 @@ jobs:
       (
         (needs.plan-release.outputs.mode == 'build' &&
          needs.build-and-publish.result == 'success' &&
+         needs.deploy-dev.result == 'success' &&
          needs.deploy-staging.result == 'success') ||
         (needs.plan-release.outputs.mode == 'skip_build' &&
          needs.build-and-publish.result == 'skipped' &&
+         needs.deploy-dev.result == 'skipped' &&
          needs.deploy-staging.result == 'skipped')
       )
     runs-on: ubuntu-24.04
@@ -801,10 +1107,15 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+    outputs:
+      advanced: ${{ steps.lkgr.outputs.advanced }}
+      dev_deployed: ${{ steps.lkgr.outputs.dev_deployed }}
+      staging_deployed: ${{ steps.lkgr.outputs.staging_deployed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.plan-release.outputs.checkout_sha }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Compute verified LKGR record
@@ -817,13 +1128,47 @@ jobs:
           MODE: ${{ needs.plan-release.outputs.mode }}
           DEPLOYABLE_CHANGED: ${{ needs.plan-release.outputs.deployable_changed }}
           LKGR_PRIOR_VALID: ${{ needs.plan-release.outputs.lkgr_prior_valid }}
-          PRIOR_LKGR_JSON: ${{ vars.SHIFTEZ_LKGR_STATE }}
+          PRIOR_SHA: ${{ needs.plan-release.outputs.lkgr_prior_sha }}
+          PRIOR_LKGR_JSON: ${{ needs.plan-release.outputs.prior_lkgr_json }}
           BUILT_IMAGE_REF: ${{ needs.build-and-publish.outputs.image_ref }}
           BUILT_DIGEST: ${{ needs.build-and-publish.outputs.digest }}
           REUSED_IMAGE_REF: ${{ needs.plan-release.outputs.image_ref }}
           REUSED_DIGEST: ${{ needs.plan-release.outputs.digest }}
+          DEV_DEPLOYED: ${{ needs.deploy-dev.outputs.dev_deployed == 'true' && 'true' || 'false' }}
+          STAGING_DEPLOYED: ${{ needs.deploy-staging.outputs.staging_deployed == 'true' && 'true' || 'false' }}
         run: |
           set -euo pipefail
+
+          [[ "${COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid COMMIT_SHA: ${COMMIT_SHA}" >&2; exit 1; }
+          [[ -n "${GITHUB_SHA:-}" && "${COMMIT_SHA}" == "${GITHUB_SHA}" ]] || {
+            echo "COMMIT_SHA (${COMMIT_SHA}) does not match GITHUB_SHA (${GITHUB_SHA:-<unset>})." >&2
+            exit 1
+          }
+
+          if [[ "${LKGR_PRIOR_VALID}" == "true" && -n "${PRIOR_SHA}" ]]; then
+            [[ "${PRIOR_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid PRIOR_SHA: ${PRIOR_SHA}" >&2; exit 1; }
+            if ! git merge-base --is-ancestor "${PRIOR_SHA}" "${GITHUB_SHA}"; then
+              echo "Refusing to move LKGR backwards: prior LKGR commit (${PRIOR_SHA}) is not an ancestor of ${GITHUB_SHA}." >&2
+              {
+                echo "status=frozen"
+                echo "advanced=false"
+                echo "reused_image=false"
+                echo "reason=prior_lkgr_not_ancestor"
+                echo "dev_deployed=${DEV_DEPLOYED}"
+                echo "staging_deployed=${STAGING_DEPLOYED}"
+              } >> "${GITHUB_OUTPUT}"
+              {
+                echo "### LKGR Pointer Preserved (No Backwards Movement)"
+                echo ""
+                echo "- **Status:** Frozen — prior LKGR commit \`${PRIOR_SHA}\` is not an ancestor of \`${GITHUB_SHA}\`"
+                echo "- **Mode:** \`${MODE}\`"
+                echo "- **Target Commit:** \`${GITHUB_SHA}\`"
+                echo "- **Dev Live Deploy:** \`${DEV_DEPLOYED}\`"
+                echo "- **Staging Live Deploy:** \`${STAGING_DEPLOYED}\`"
+              } >> "${GITHUB_STEP_SUMMARY}"
+              exit 0
+            fi
+          fi
 
           args=(
             lkgr-advance
@@ -848,35 +1193,98 @@ jobs:
           test -s lkgr-state.json
           python3 scripts/ci_lkgr_revert.py lkgr-check --record-file lkgr-state.json >/dev/null
 
+          DEV_DEPLOYED="${DEV_DEPLOYED}" STAGING_DEPLOYED="${STAGING_DEPLOYED}" MODE="${MODE}" python3 - <<'PY'
+          import json, os, pathlib
+
+          record = json.loads(pathlib.Path("lkgr-state.json").read_text(encoding="utf-8"))
+          metadata = {
+              "commit_sha": record["commit_sha"],
+              "digest": record["digest"],
+              "image_ref": record["image_ref"],
+              "workflow_run_id": record["workflow_run_id"],
+              "updated_at": record["updated_at"],
+              "mode": os.environ["MODE"],
+              "dev_deployed": os.environ["DEV_DEPLOYED"] == "true",
+              "staging_deployed": os.environ["STAGING_DEPLOYED"] == "true",
+          }
+          pathlib.Path("lkgr-metadata.json").write_text(
+              json.dumps(metadata, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+          {
+            echo "dev_deployed=${DEV_DEPLOYED}"
+            echo "staging_deployed=${STAGING_DEPLOYED}"
+          } >> "${GITHUB_OUTPUT}"
+
           {
             echo "### Immutable LKGR Pointer Recorded"
             echo ""
             echo "- **Mode:** \`${MODE}\`"
             echo "- **Commit:** \`${COMMIT_SHA}\`"
             echo "- **CI Workflow Run ID:** \`${WORKFLOW_RUN_ID}\`"
+            echo "- **Dev Live Deploy:** \`${DEV_DEPLOYED}\`"
+            echo "- **Staging Live Deploy:** \`${STAGING_DEPLOYED}\`"
             echo ""
             echo '```json'
             cat lkgr-state.json
             echo '```'
+            echo ""
+            echo "#### LKGR Deploy Metadata"
+            echo ""
+            echo '```json'
+            cat lkgr-metadata.json
+            echo '```'
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload LKGR state artifact
+        if: steps.lkgr.outputs.advanced == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: lkgr-state
-          path: lkgr-state.json
+          path: |
+            lkgr-state.json
+            lkgr-metadata.json
           retention-days: 90
           if-no-files-found: error
 
       - name: Optionally update SHIFTEZ_LKGR_STATE repository variable
+        if: steps.lkgr.outputs.advanced == 'true'
         env:
           LKGR_VAR_TOKEN: ${{ secrets.SHIFTEZ_LKGR_VAR_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ needs.plan-release.outputs.checkout_sha }}
         run: |
           set -euo pipefail
           if [[ -z "${LKGR_VAR_TOKEN}" ]]; then
             echo "Skipping SHIFTEZ_LKGR_STATE repository variable update (optional secret SHIFTEZ_LKGR_VAR_TOKEN is not configured); LKGR record is preserved in the lkgr-state artifact and Step Summary."
             exit 0
+          fi
+
+          live_resp="$(mktemp)"
+          trap 'rm -f -- "${live_resp}"' EXIT
+          live_status="$(curl -sS -o "${live_resp}" -w '%{http_code}' \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${LKGR_VAR_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${GH_REPO}/actions/variables/SHIFTEZ_LKGR_STATE" || true)"
+          if [[ "${live_status}" == "200" ]]; then
+            live_sha="$(LIVE_RESP="${live_resp}" python3 - <<'PY'
+          import json, os, pathlib, re
+          try:
+              outer = json.loads(pathlib.Path(os.environ["LIVE_RESP"]).read_text(encoding="utf-8"))
+              inner = json.loads(outer.get("value", ""))
+              sha = inner.get("commit_sha", "")
+              print(sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else "")
+          except Exception:
+              print("")
+          PY
+          )"
+            if [[ -n "${live_sha}" ]] && ! git merge-base --is-ancestor "${live_sha}" "${COMMIT_SHA}"; then
+              echo "Skipping SHIFTEZ_LKGR_STATE update: live LKGR commit (${live_sha}) is not an ancestor of ${COMMIT_SHA}."
+              exit 0
+            fi
           fi
 
           payload="$(python3 -c 'import json, pathlib; print(json.dumps({"name": "SHIFTEZ_LKGR_STATE", "value": pathlib.Path("lkgr-state.json").read_text(encoding="utf-8").strip()}))')"

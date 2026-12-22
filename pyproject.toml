@@ -33,6 +33,7 @@ include = ["apps*", "packages*"]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 markers = [
+  "invariant(guards): safety, tenancy, migration, version or design guard that every pull request runs; with guards, its integration layer runs only when a path with one of those prefixes changes",
   "unit: pure in-memory unit tests (no database, HTTP server, browser, or sleep)",
   "integration: tests exercising database, API, worker, or local-service boundaries",
   "cpu_budget: isolated CPU-time or wall-clock budgets; quiet cpu-budget lane only, never retry; core checks stay unmarked",

@@ -83,10 +83,10 @@ def compare(db, workspace, *, checked=None):
 
 
 def recorded(found):
-    """The comparison as the audit log keeps it: which version of which rule. No names, as not every reader of the log may
-    read rules, and a rule can carry a person's name."""
+    """The comparison as a publication's reply, its receipt and the audit log keep it: which version of which rule. No names,
+    as not every reader of the log may read rules, and a rule can carry a person's name."""
     return {key: [{field: value for field, value in row.items() if field != 'name'} for row in rows]
-            for key, rows in (found or {}).items() if rows}
+            for key, rows in found.items() if rows}
 
 
 def for_reader(db, actor, workspace, *, outdated):

@@ -1,4 +1,6 @@
 """Whoever can publish a rota is told which rules changed since its review, and which rules in force its check does not use."""
+import json
+
 import pytest
 from sqlalchemy import select
 
@@ -61,6 +63,16 @@ def audited(h, rota):
         return entry.detail.get('rule_changes')
 
 
+def published(h, rota):
+    """Publish. (what the audit log keeps of the rules, the reply and its stored receipt as text): one form without names in all."""
+    reply = step(h, rota, 'publish', status=200)
+    with transaction(h.app.state.engine) as db:
+        [receipt] = db.scalars(select(m.CommandReceipt.result).where(m.CommandReceipt.command_kind == 'workspace.publish')).all()
+    entry = audited(h, rota)
+    assert reply['rule_changes'] == receipt['rule_changes'] == entry
+    return entry, json.dumps([reply, receipt])
+
+
 def names(found, key):
     return [(row['name'], row['change']) if key == 'changed' else row['name'] for row in (found or {}).get(key, [])]
 
@@ -72,7 +84,7 @@ def test_rules_changed_since_the_approval_are_named_and_recorded(h, monkeypatch)
     rota = approved(h)
     # Nothing changed: nothing is said, and no second look at the rota's inputs is needed.
     with monkeypatch.context() as patch:
-        patch.setattr(approved_rules, 'domain_snapshot', lambda *_: pytest.fail('read the inputs again'))
+        patch.setattr(approved_rules, 'domain_snapshot', lambda *_, **__: pytest.fail('read the inputs again'))
         assert told(h, rota) is None
     weekly_limit(h, 1, weekly)
     fair_share(h, h.seed['people'][:2])
@@ -81,9 +93,7 @@ def test_rules_changed_since_the_approval_are_named_and_recorded(h, monkeypatch)
     assert names(found, 'changed') == [('Duties per week', 'changed'), ('Fair share', 'changed'), (gone['name'], 'removed')]
     assert names(found, 'not_checked') == [] and kept['name'] not in str(found)
     assert told(h, rota, 'approver') == found
-    published = step(h, rota, 'publish', status=200)
-    assert published['rule_changes'] == found
-    entry = audited(h, rota)
+    entry, _ = published(h, rota)
     assert entry == {'changed': [{key: row[key] for key in ('id', 'revision', 'change')} for row in found['changed']]}
 
 
@@ -151,9 +161,9 @@ def test_the_audit_log_holds_a_rule_added_while_the_dialog_was_open(h):
     weekly_limit(h)
     opened = told(h, rota)
     late = h.policy({**LIMIT, 'maximum': 2}, {'person_id': h.seed['people'][0]}, severity='advisory')
-    step(h, rota, 'publish', status=200)
-    entry = audited(h, rota)
+    entry, kept = published(h, rota)
     assert opened['not_checked'] == [] and [row['id'] for row in entry['not_checked']] == [late['id']]
+    assert late['id'] in kept and late['name'] not in kept  # it can name a person, and the rota's own check never used it
     # An operator reads the log and not the rules: they get the rule's version, never its name, which can name a person.
     if 'operator' not in h.seed['identities']:
         identity(h, 'operator', ['operator'])

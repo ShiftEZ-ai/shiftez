@@ -17,7 +17,7 @@ from .schema import require_current_schema
 from .errors import Problem, require
 from .serialization import bulk_result_rows, compact_reply, json_value, without_round_evidence
 from .snapshots import snapshot_hash, fingerprint
-from .services import approved_rules, table_views, availability_patterns, request_batches
+from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, staff_import
 from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
@@ -1445,9 +1445,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}
                                                           if override_blockers else {}),
-                                                       **({'rule_changes': rule_changes}
-                                                          if command.kind == 'workspace.publish' and
-                                                          (rule_changes := approved_rules.recorded(result.get('rule_changes'))) else {}),
+                                                       **({'rule_changes': result['rule_changes']}
+                                                          if result.get('rule_changes') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
                                                           if result.get('closure_provenance') else {}),
                                                        **({'closed_shift_ids': result['closed_shift_ids'],

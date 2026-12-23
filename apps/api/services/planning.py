@@ -4264,8 +4264,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             raise
         if approval_error is not None:
             raise approval_error
-        from .approved_rules import compare
-        rule_changes = compare(db, workspace, checked={row['id'] for row in acquired['policies']})
+        from .approved_rules import compare, recorded
+        rule_changes = recorded(compare(db, workspace, checked={row['id'] for row in acquired['policies']}))
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
         from .published_changes import change_list, draft_changes, materialize_absences, on_published

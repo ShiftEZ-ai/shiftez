@@ -480,7 +480,11 @@ def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(
     context = new_context(browser)
     page = context.new_page()
     hold_frames(page)
-    # The first look, before any timer: the page's own reading as its body is parsed.
+    # The start screen's 300 ms end only after the first look, however long a busy machine takes to get there.
+    page.add_init_script("""const later = setTimeout; window.setTimeout = (run, ms, ...rest) => {
+      if (ms !== 300 || window.__first) return later(run, ms, ...rest);
+      window.__waits = true; return later(function due() {window.__first ? run() : later(due, 10);}, ms);};""")
+    # The first look: the page's own reading as its body is parsed.
     page.add_init_script("new MutationObserver((_, o) => {const m=document.querySelector('#main.boot h1');if(m){window.__first=(" + START + ")();o.disconnect();}}).observe(document, {childList: true, subtree: true})")
     for name in lost:
         page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?' + re.escape(name) + '$'), lambda route: route.abort())
@@ -491,6 +495,7 @@ def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(
         page.wait_for_function('() => window.__first')
         first = page.evaluate('() => window.__first')
         assert first['opacity'] == ('1' if 'startup.js' in lost else '0') and first['moving'] == 0, first
+        assert bool(page.evaluate('() => window.__waits')) == ('startup.js' not in lost)  # the wait is 300 ms, by a timer
         wait_until(page, lambda: page.evaluate(START)['opacity'] == '1', 'the start screen stayed blank', 10)
     finally:
         context.close()

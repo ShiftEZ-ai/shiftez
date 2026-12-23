@@ -90,10 +90,11 @@ def test_an_undo_of_the_draft_under_way_never_holds_a_lost_role(browser, live_se
     expect(page.locator('.toast').filter(has_text='The change you were saving was not saved.')).to_have_count(1)
 
 
-@pytest.mark.parametrize('heard', ['waiting', 'being read'])
+@pytest.mark.parametrize('heard', ['waiting', 'being read', 'refused'])
 def test_a_lost_role_beside_a_colleagues_change(browser, live_server, h, heard):
     """`waiting`: the change is kept while someone types; the draw for the roles left shows it. `being read`: the account
-    was answered before the role went, and lands after the draw: it never comes back."""
+    was answered before the role went, and lands after the draw: it never comes back. `refused`: the lists are refused after
+    it: a refusal for the old account is not shown on the new page."""
     reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver')
     page = reader.page
     draft(h, page)
@@ -109,17 +110,24 @@ def test_a_lost_role_beside_a_colleagues_change(browser, live_server, h, heard):
         expect(page.locator('.app-footer')).to_contain_text('1 other draft')
         return
     late = []
-    page.route('**/api/me', lambda route: route.continue_() if late else late.append((route, route_fetch(route))))
+    page.route('**/api/me' if heard == 'being read' else '**/api/catalogues?*',
+               lambda route: route.continue_() if late else late.append((route, route_fetch(route))))
     reader.admin.command('catalogue.create', {'catalogue': 'tags', 'value': {'name': 'Synthetic team', 'labels': ['people']}, 'reason': 'Synthetic configuration'})
     wait_held(page, late)
     route, old = late[0]
-    assert 'approver' in old.json()['roles']
+    assert heard == 'refused' or 'approver' in old.json()['roles']
     reader.lose('approver')
     without(page, 'Approver')
-    with page.expect_response('**/api/me'):
-        route.fulfill(response=old)
+    with page.expect_response(route.request.url):
+        if heard == 'refused':
+            route.fulfill(status=403, json={'error': {'code': 'FORBIDDEN', 'message': 'Refused for the old account'}})
+        else:
+            route.fulfill(response=old)
     reads_settled(page)
     without(page, 'Approver')
+    expect(page.get_by_text('Refused for the old account')).to_have_count(0)
+    expect(page.locator('.stale-banner')).to_have_count(0)
+    expect(page.locator('#connection')).to_have_attribute('aria-label', 'Connected')
 
 
 @pytest.mark.parametrize('role', ['approver', 'coordinator'])

@@ -157,13 +157,22 @@ setTimeout(()=>{if(!again&&tray.slice(1).some(t=>t.actions.length))log.push('an 
   console.log(JSON.stringify(log.filter(l=>again||l!=='drawn')));process.exit(0);},150);""") == said
 
 
-def test_a_refresh_overtaken_by_a_start_keeps_its_account_to_itself(client_modules):
-    """The account was asked for before the role went and is answered after the page started for the roles left."""
+@pytest.mark.parametrize('read, answer', [('account', "done({roles:['auditor','coordinator']})"), ('account', 'fail(403)'), ('account', 'fail(0)'),
+                                         ('lists', 'done()'), ('lists', 'fail(403)'), ('lists', 'fail(0)')])
+def test_a_refresh_overtaken_by_a_start_draws_nothing(client_modules, read, answer):
+    """The account or the lists were asked for before the role went. They are answered, refused or lost after the page
+    started for the roles left: nothing of the old account is drawn, adopted or said, not even its refusal."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    assert node(client_modules, r"""
-let me={roles:['auditor']},bootAttempt=1,accessRead,refreshForeground=null,refreshScopes,refreshSteady='',refreshChanges=[],inPlace=false,drops=0,refreshSkipped,refreshFailed,redrawOwed,foregroundRender,answer;
-const savedKinds=new Set(),routeParts=[],view='home',log=[],ME_SCOPES=[],LIST_SCOPES=[],forgetReads=()=>{},readAfresh=()=>{},sessionKey=()=>1;
-const background=()=>new Promise(done=>{answer=done;}),followAccess=()=>false,manualAccessRead=()=>log.push('adopted'),applyDisplay=()=>{},loadCatalogues=async()=>log.push('lists'),sessionChanged=()=>false;
+    got = node(client_modules, r"""
+const auditor={roles:['auditor']};let me={roles:['auditor','coordinator']},bootAttempt=1,accessRead,refreshForeground=null,refreshScopes,refreshSteady='',refreshChanges=[],inPlace=false,drops=0,
+  refreshSkipped,refreshFailed=false,redrawOwed,foregroundRender,pageFailed=false,drawFailure=null,done,fail;
+const savedKinds=new Set(),routeParts=[],view='people',log=[],read=""" + json.dumps(read) + r""",ME_SCOPES=[],LIST_SCOPES=[],forgetReads=()=>{},readAfresh=()=>{},sessionKey=()=>1;
+const wait=()=>new Promise((yes,no)=>{done=yes;fail=status=>no(Object.assign(new Error('late'),{status}));});
+const background=()=>read==='account'?wait():Promise.resolve(me),loadCatalogues=()=>wait(),followAccess=()=>false,manualAccessRead=()=>{},applyDisplay=()=>{},sessionChanged=()=>false;
+const refused=e=>e.status===403,pageStep=()=>'people/',failedPageName=()=>'People',readerBusy=()=>false,refreshRelated=()=>{},refreshRequests=()=>{},showStale=()=>{};
+const renderPage=async()=>log.push('drawn'),showConnection=ok=>log.push('connection '+ok),loadNavBadges=()=>log.push('badges'),notify=words=>log.push(words),document={querySelector:()=>null};
 """ + live_state(source) + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n') + r"""
-const run=refreshOnce();bootAttempt++;answer({roles:['auditor','coordinator']});await run;
-console.log(JSON.stringify([me.roles,log]));process.exit(0);""") == [['auditor'], []]
+const run=refreshOnce();await new Promise(r=>setImmediate(r));
+me=auditor;bootAttempt++;""" + answer + r""";await run;
+console.log(JSON.stringify([me.roles,log,refreshFailed,drawFailure]));process.exit(0);""")
+    assert got == [['auditor'], [], False, None]

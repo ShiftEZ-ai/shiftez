@@ -283,7 +283,7 @@ def test_composable_hold_reasons_visible_way_out_and_cross_page_reconcile(client
                               ('rule_check_api.js', 'createSaveCheckClock,CHECK_WAIT')) + r"""
 const calls=[];
 let view='schedule',workspaceId='w1',saveState=null,autoChecking=false,autoCheckKey='',checkAccessEpoch=1,session=1;
-let unconfirmedIds=[],wholeReads=[],wholeFails=false,refreshFailed=false,pageFailed=false,readsCount=0;
+let unconfirmedIds=[],wholeReads=[],wholeFails=false,refreshFailed=false,pageFailed=false,readsCount=0,bootAttempt=0;
 let saveError='',saveUnconfirmed=false,inPlace=true;
 const WHOLE_LOADING='Loading the whole rota…';
 const schedSubPage=()=>false,onSessionReset=()=>{},routeQuery=new URLSearchParams();
@@ -843,11 +843,21 @@ mark([]);console.log(JSON.stringify({first,read,again:[kind('X'),kind('W')]}));
 CHECK_FRAGMENT = r'\n(let unconfirmedSaid = .*?\nasync function checkRotaAfterUnconfirmed\(.*?\n\})\n'
 CHECK_STUBS = r"""
 const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,sessionChanged,ApiError}=api;
-let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,workspaceId='X',during=()=>{},reads=0,unreadable=false;
+let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,bootAttempt=0,workspaceId='X',during=()=>{},reads=0,unreadable=false;
 const checkViewDraft=()=>workspaceId,forgetSchedule=()=>{},paintSave=()=>{},settleRefusal=()=>{},releaseSteps=()=>{},holdSteps=()=>{};
 const notify=()=>{},couldntLoad=x=>x,readsDone=()=>reads,refresh=async()=>{await null;if(!workspaceId)during();reads++;};
 const wholeRota=async()=>{during();if(unreadable)throw new ApiError('NOT_FOUND','gone',404);};
 """
+
+
+def test_a_check_overtaken_by_a_new_start_clears_nothing(client_modules):
+    """On a page without a rota the refresh is the reading. One that a start for other roles overtook read nothing: the
+    unconfirmed save stands until the next check."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    assert run_api(client_modules, HELD_REPLIES + CHECK_STUBS + "let saveErrorIn=null;\n" + cut(source, CHECK_FRAGMENT) + r"""
+workspaceId='';mark([]);during=()=>{bootAttempt++;during=()=>{};};
+await checkRotaAfterUnconfirmed();const overtaken=kind('X');await checkRotaAfterUnconfirmed();
+console.log(JSON.stringify([overtaken,kind('X')]));process.exit(0);""") == ['unconfirmed', None]
 
 
 def test_read_answered_before_a_mark_never_clears_it(client_modules):

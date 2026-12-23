@@ -1306,8 +1306,8 @@ def test_private_deploy_target_and_token_are_read_only_from_secrets():
 
 def test_release_jobs_use_free_runners_pinned_actions_and_no_inline_expressions():
     assert sorted(path.name for path in (ROOT / ".github/workflows").iterdir()) == [
-        "ci.yml", "dependency-review.yml", "release.yml"]
-    for name in ("ci.yml", "dependency-review.yml", "release.yml"):
+        "ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
+    for name in ("ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"):
         workflow = _workflow(name)
         assert workflow["permissions"] == {"contents": "read"}, name
         for job_name, job in workflow["jobs"].items():

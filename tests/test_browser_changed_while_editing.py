@@ -9,8 +9,10 @@ from playwright.sync_api import expect
 
 from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
 
-from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, open_config, save_dialog, sign_in  # noqa: F401
+from .api_command_cases import CASES
+from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, open_config, reads_settled, route_fetch, save_dialog, sign_in, wait_held  # noqa: F401
 from .test_browser_live_scopes import RECORD_PULSES
+from .test_browser_others_changes import SEND
 
 pytestmark = pytest.mark.browser
 
@@ -77,6 +79,53 @@ def test_department_settings_shows_immediate_changed_notice_and_preserves_overwr
         expect(notice).to_have_count(0)
         expect(pane.get_by_label('Department name', exact=True)).to_have_value('Saved Elsewhere Department')
         assert errors == []
+    finally:
+        context.close()
+        other_ctx.close()
+
+
+@pytest.mark.parametrize('changed_by', ['oneself', 'a_colleague'])
+def test_an_update_that_overtakes_the_reply_to_ones_own_save(browser, live_server, h, changed_by):
+    """It may be that very save, so nobody is told "someone else" before the reply says whose it was. A colleague's
+    change is told once the save is through."""
+    other_ctx, other_page = sign_in(browser, live_server, 'admin')
+    context, page = sign_in(browser, live_server, 'admin')
+    tag, held = CASES['tag.members'](h, 'tag.members'), []
+    try:
+        context.add_init_script(RECORD_PULSES)
+        page.reload()
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(1, timeout=PAGE_LOAD_MS)
+        open_config(page, 'Department settings')
+        page.wait_for_function('() => window.livePulses.length > 0', timeout=15000)
+        pane = page.locator('.config-pane')
+        pane.get_by_label('Department name', exact=True).fill('Synthetic new name')
+        page.route('**/api/commands', lambda route: held.append((route, route_fetch(route).json())))
+        if changed_by == 'oneself':
+            page.get_by_role('region', name='Unsaved changes').get_by_role('button', name='Save settings', exact=True).click()
+            dialog = page.get_by_role('dialog', name='Save department settings')
+            dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
+            dialog.get_by_role('button', name='Save settings', exact=True).click()
+        else:
+            page.evaluate(f'args => {{void ({SEND})(args);}}', ['tag.members', tag.payload, tag.target, tag.revision])
+        wait_held(page, held)
+        if changed_by == 'a_colleague':
+            me = h.get('admin', '/api/me')
+            dept, org = me['department'], me['organisation']
+            send_command(other_page, 'department.settings', {
+                'department_name': 'Saved elsewhere', 'department_revision': dept['revision'], 'organisation_name': org['name'],
+                'timezone': org['timezone'], 'week_start': org['week_start'], 'reason': 'Synthetic reason'}, dept['id'], org['revision'])
+        page.wait_for_function("() => window.livePulses.some(p => p.changes?.some(c => c.scope === 'settings'))", timeout=15000)
+        page.clock.run_for(500)  # past the time in which updates are merged
+        reads_settled(page, [held[0][0]])
+        notice = pane.locator('.notice.warning', has_text='Someone else changed the department settings')
+        expect(notice).to_have_count(0)
+        [(route, reply)] = held
+        route.fulfill(json=reply)
+        page.unroute('**/api/commands')
+        reads_settled(page)
+        page.clock.run_for(11_000)  # the kept update is looked at again
+        reads_settled(page)
+        expect(notice).to_have_count(1 if changed_by == 'a_colleague' else 0)
     finally:
         context.close()
         other_ctx.close()

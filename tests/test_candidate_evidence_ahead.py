@@ -1,5 +1,7 @@
 """The candidate rows of a finished run are stored once, in short writes ahead of the result that refers to them."""
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import threading
 from threading import Event, get_ident
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -83,7 +85,7 @@ def test_the_rows_are_written_once_ahead_of_the_result(budget_h, monkeypatch):  
 
 
 @BOTH
-def test_a_worker_killed_between_two_portions_leaves_nothing_to_read(budget_h, monkeypatch):  # noqa: F811
+def test_a_worker_killed_between_two_portions_leaves_nothing_to_read(budget_h, monkeypatch, caplog):  # noqa: F811
     h, engine = budget_h, budget_h.app.state.engine  # noqa: F811
     job_id, _, results = _finishing_run(h, monkeypatch)
 
@@ -103,6 +105,7 @@ def test_a_worker_killed_between_two_portions_leaves_nothing_to_read(budget_h, m
     retry_write(engine, lambda db: expire(db, job_id))
     results.clear()
     assert worker.process_one(engine)
+    assert dropped_advances(caplog) == []  # the next attempt removes the leftovers before it writes its own rows
     assert_delivered(h, job_id, results[0]['candidate_evidence'], attempts=2)
 
 
@@ -148,37 +151,25 @@ def test_a_run_cancelled_between_two_portions_keeps_no_rows(budget_h, monkeypatc
 @BOTH
 @pytest.mark.parametrize('portion', [1, 2])
 def test_a_row_busy_for_the_whole_advance_takes_no_time_from_the_result(budget_h, monkeypatch, caplog, portion):  # noqa: F811
-    """A renewal keeps the run's row until one portion has hit its limit. No portion is tried again; the result is."""
-    h, engine, owner = budget_h, budget_h.app.state.engine, get_ident()  # noqa: F811
+    """Another session keeps the run's row until one portion has hit its limit. No portion is tried again; the result is."""
+    h, engine = budget_h, budget_h.app.state.engine  # noqa: F811
     job_id, _, results = _finishing_run(h, monkeypatch)
-    renew, persist, store = worker.heartbeat_job, worker.persist_evidence_portion, worker.persist_generation_candidate
-    wanted, held, gave_up = Event(), Event(), Event()
+    persist, store = worker.persist_evidence_portion, worker.persist_generation_candidate
     portions, stored = [], []
-
-    def renewal(*args, **kwargs):
-        alive = renew(*args, **kwargs)  # holds the row, and on SQLite the one writer, until this transaction ends
-        if get_ident() != owner and wanted.is_set() and not gave_up.is_set():
-            held.set()
-            assert gave_up.wait(60)
-        return alive
 
     def busy(*args, deadline, **kwargs):
         portions.append(deadline - monotonic())
         if len(portions) != portion:
             return persist(*args, deadline=deadline, **kwargs)
-        wanted.set()
-        assert held.wait(30)
-        try:
+        with transaction(engine, write=True, serialize=False) as db:  # on SQLite it holds the one writer
+            db.execute(select(m.Job.id).where(m.Job.id == job_id).with_for_update())
             return persist(*args, deadline=deadline, **kwargs)
-        finally:
-            gave_up.set()
 
     def result_stored(*args, **kwargs):
         stored.append(kwargs['deadline'] - monotonic())
         return store(*args, **kwargs)
 
     monkeypatch.setattr(generation_evidence, 'PORTION', 1)
-    monkeypatch.setattr(worker, 'heartbeat_job', renewal)
     monkeypatch.setattr(worker, 'persist_evidence_portion', busy)
     monkeypatch.setattr(worker, 'persist_generation_candidate', result_stored)
     assert worker.process_one(engine)
@@ -233,6 +224,105 @@ def test_a_result_whose_rows_are_stored_but_not_its_early_save_keeps_their_count
     job_id, _, results = _finishing_run(h, monkeypatch)
     monkeypatch.setattr(worker, 'persist_generation_candidate', lambda *args, **kwargs: False)
     assert worker.process_one(engine)
+    assert_delivered(h, job_id, results[0]['candidate_evidence'])
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_renewal_that_meets_a_slow_portion_lets_every_save_through(budget_h, monkeypatch, caplog):  # noqa: F811
+    """The portion holds the run's row. A renewal that waited for it in the database would already hold the lock of all saves."""
+    h, engine, owner = budget_h, budget_h.app.state.engine, get_ident()  # noqa: F811
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    store, renew = generation_evidence.store_evidence_portion, worker.heartbeat_job
+    writing, waits, saved = Event(), Event(), []
+    at_once = engine.execution_options(rota_defer_busy_writer=True)  # refused if anyone holds the lock of all saves
+
+    class WaitingLock:
+        """Tells while the renewal has to wait for it."""
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.acquire, self.release = self.lock.acquire, self.lock.release
+
+        def __enter__(self):
+            if self.acquire(blocking=False):
+                return
+            if get_ident() != owner:
+                waits.set()
+            self.acquire()
+            if get_ident() != owner:
+                waits.clear()
+
+        def __exit__(self, *_):
+            self.release()
+
+    def renewal(*args, **kwargs):
+        if writing.is_set() and get_ident() != owner:
+            waits.set()  # in the database, with the shared lock
+        return renew(*args, **kwargs)
+
+    def slow(*args, first, **kwargs):
+        store(*args, first=first, **kwargs)
+        if first:
+            writing.set()
+            assert waits.wait(30)
+            with ThreadPoolExecutor(1) as pool:
+                saved.append(pool.submit(retry_write, at_once, lambda db: db.scalar(select(m.Job.status).where(
+                    m.Job.id == job_id))).result())
+
+    monkeypatch.setattr(worker, 'threading', SimpleNamespace(Lock=WaitingLock, Event=Event, Thread=threading.Thread))
+    monkeypatch.setattr(worker, 'heartbeat_job', renewal)
+    monkeypatch.setattr(generation_evidence, 'store_evidence_portion', slow)
+    assert worker.process_one(engine)
+    assert dropped_advances(caplog) == [] and saved == ['running']  # not refused by a lock that is held
+    assert_delivered(h, job_id, results[0]['candidate_evidence'])
+
+
+@BOTH
+def test_a_run_keeps_its_lease_if_no_renewal_gets_in_during_the_whole_advance(budget_h, monkeypatch, caplog):  # noqa: F811
+    """Whoever waits for a lock has no right to be next. Even so, the advance ends far within the lease."""
+    h, engine, owner = budget_h, budget_h.app.state.engine, get_ident()  # noqa: F811
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    persist, store, renew = worker.persist_evidence_portion, worker.persist_generation_candidate, worker.heartbeat_job
+    batches, alive_sign = generation_evidence.evidence_batches, worker.heartbeat
+    writing, waits, over, renewed, offset = Event(), Event(), Event(), Event(), [0]
+    clock = SimpleNamespace(monotonic=lambda: monotonic() + offset[0], sleep=sleep)
+
+    def passed_over(*args, **kwargs):
+        if writing.is_set() and not over.is_set() and get_ident() != owner:
+            waits.set()
+            assert over.wait(60)
+        return alive_sign(*args, **kwargs)
+
+    def begin(*args):
+        writing.set()
+        assert waits.wait(30)  # the renewal under way has ended, and from here on none gets to the lock
+        return batches(*args)
+
+    def longest(*args, **kwargs):
+        stored = persist(*args, **kwargs)
+        offset[0] += worker.EVIDENCE_SECONDS + worker.EVIDENCE_PORTION_SECONDS
+        return stored
+
+    def renewal(*args, **kwargs):
+        alive = renew(*args, **kwargs)
+        if over.is_set() and alive:
+            renewed.set()
+        return alive
+
+    def result_stored(*args, **kwargs):
+        over.set()
+        assert renewed.wait(30)
+        return store(*args, **kwargs)
+
+    monkeypatch.setattr(generation_evidence, 'PORTION', 1)
+    monkeypatch.setattr(generation_evidence, 'evidence_batches', begin)
+    monkeypatch.setattr(worker, 'heartbeat', passed_over)  # what the renewal does first
+    monkeypatch.setattr(worker, 'time', clock)
+    monkeypatch.setattr(database, 'time', clock)
+    monkeypatch.setattr(worker, 'heartbeat_job', renewal)
+    monkeypatch.setattr(worker, 'persist_evidence_portion', longest)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', result_stored)
+    assert worker.process_one(engine)
+    assert dropped_advances(caplog) == [(job_id, 1, 'DatabaseWriteTimeout')]
     assert_delivered(h, job_id, results[0]['candidate_evidence'])
 
 

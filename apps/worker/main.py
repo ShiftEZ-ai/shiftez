@@ -2788,8 +2788,15 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             try:
                 for batch in evidence_batches(engine.dialect, claim['id'], result['candidate_evidence']):
                     until = min(lease_deadline, end, time.monotonic() + EVIDENCE_PORTION_SECONDS)
-                    if not attempt_write(persist_evidence_portion, engine, claim, batch, first=not written, deadline=until):
-                        return result
+                    # A renewal waits here for the portion's end: in the database it would wait for the job's row, and
+                    # by then it holds the lock every save needs.
+                    if not checkpoint_write_lock.acquire(timeout=max(0, until - time.monotonic())):
+                        raise DatabaseWriteTimeout()
+                    try:
+                        if not attempt_write(persist_evidence_portion, engine, claim, batch, first=not written, deadline=until):
+                            return result
+                    finally:
+                        checkpoint_write_lock.release()
                     written += 1
             except DatabaseCommitUnconfirmed:
                 raise  # it may be saved, so nothing is written after it

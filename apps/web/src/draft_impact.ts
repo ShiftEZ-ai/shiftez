@@ -285,8 +285,13 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       if(obsolete()||(error instanceof ApiError&&error.code==='PAGE_LEFT'))return;
       if(error instanceof UnavailableChange){
         const say=await changeable(error,body,ended);
-        if(obsolete())return;
-        if(say){refused=body;unchecked=true;holdSubmit('');output.replaceChildren(note(say(),'error'));return;}
+        // A save started meanwhile gets its own answer. An edit does not undo a loss, and waits for a check of its own.
+        if(saving||!form.isConnected)return;
+        if(say){
+          unchecked=true;holdSubmit('');
+          if(obsolete()){soon();return;}
+          refused=body;output.replaceChildren(note(say(),'error'));return;
+        }
         if(session)session.requireReopen(error.message);else stopForReopen(error.message);
         return;
       }
@@ -479,8 +484,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         }
         const say=await changeable(error,now,ended);
         if(say){
-          if(started!==epoch)throw new Error('The earlier changes were not saved.');
-          unchecked=true;holdSubmit('');output.replaceChildren(note(say(),'error'));refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');
+          unchecked=true;holdSubmit('');
+          if(started!==epoch){soon();throw new Error('The earlier changes were not saved.');}
+          output.replaceChildren(note(say(),'error'));refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');
         }
         if(!session&&error instanceof UnavailableChange){stopForReopen(error.message);throw new Error('');}
         // A fingerprint can fail before the revision check. It describes only the proposal sent.

@@ -584,7 +584,8 @@ and a desktop window narrowed below it gets the same rule at once.
   do; only a page left, a sign-out or a withdrawn role ends it quietly.
 - **On a phone a message never keeps a control out of reach.** What it lies over (the page, a sheet) gets room at its end
   while it shows (`dom.ts` `makeRoom`), so the last control scrolls clear of it. Nothing on the screen moves when a message
-  arrives or leaves: a sheet keeps its height, and the room goes only once the person has scrolled up.
+  arrives or leaves: a sheet keeps its height, and the room goes only once the person has scrolled up. In a form the room
+  lies above its buttons, which stay at the bottom edge. Inbox messages share one place: the newest says "· 2 more".
   `tests/test_browser_message_room.py` opens every phone page.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
   shown a state stays at least 400 ms; content fades in as one block, never pops.

@@ -264,7 +264,10 @@ def test_rules_conflict_action_wraps_and_page_tabs_share_scroll_fade_cues():
     assert '\n.page-tabs.fade-end{' in css
     assert '\n.page-tabs.fade-start{' in css
     assert '\n.page-tabs.fade-start.fade-end{' in css
-    assert '.person-panel .page-tabs.fade-' not in css
+    # The panel's row is the only one that stays while text scrolls behind it: the same classes, but its tabs fade into its
+    # own ground, because a mask would let that text show through (issue 4269).
+    assert '.person-panel .page-tabs{position:sticky' in css
+    assert '.person-panel .page-tabs:is(.fade-start,.fade-end){--fade:56px;-webkit-mask-image:none;mask-image:none}' in css
     assert 'export function syncTabStripFade(' in dom
     assert "classList.toggle('fade-start'" not in person_profile
     assert "classList.toggle('fade-end'" not in person_profile

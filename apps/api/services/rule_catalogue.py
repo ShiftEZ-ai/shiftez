@@ -53,8 +53,9 @@ class RulesCapture(NamedTuple):
     inputs: dict
 
 
-def migration_inputs(db, actor):
-    """The department's active and proposed rules, the rules that must stay as they are, and the first weekday."""
+def migration_inputs(db, actor, *, rota_only=True):
+    """The department's active and proposed rules, the rules that must stay as they are (`rota_only`: a rule of one rota
+    too), and the first weekday."""
     department = db.get(m.Department, actor.department_id)
     week_start = db.get(m.Organisation, department.organisation_id).week_start
     rows = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id,
@@ -68,7 +69,7 @@ def migration_inputs(db, actor):
     rotas = list(db.scalars(select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None))))
     adjusted = {r["policy_id"] for w in rotas for r in w.rule_adjustments or []}
     targets = {r["policy_id"] for w in rotas for r in w.target_overrides or []}
-    return rows, migration.held_reasons(rows, exceptions, adjusted, targets), week_start
+    return rows, migration.held_reasons(rows, exceptions, adjusted, targets, rota_only=rota_only), week_start
 
 
 def migration_plan(db, actor):
@@ -2109,6 +2110,7 @@ def propose(db, actor, command):
             inherited.pop('catalogue_version')
     if inherited:
         value = s.RuleProposalInput.model_validate({**inherited, **command.payload})
+    lines_given = 'lines' in command.payload
     require(waiting_proposal(db, actor, value.catalogue_id) is None, "PROPOSAL_WAITING",
             "A change to this rule is already waiting for approval; approve or decline it first", 409)
     from .leadership import proposal_conversion
@@ -2119,6 +2121,13 @@ def propose(db, actor, command):
     require(((current.id, current.revision) if current else (None, None))
             == (value.expected_policy_id, value.expected_revision), "STALE_REVISION",
             "This rule changed since you opened it; reload and try again", 409)
+    superseded = []
+    if value.consolidates:
+        from .rule_family import consolidation
+        superseded, suggested = consolidation(db, actor, value, suggest=not lines_given)
+        if not lines_given:
+            value = s.RuleProposalInput.model_validate({**inherited, **command.payload, 'lines': suggested})
+    merged_ids = [*([current.id] if current else []), *(row['id'] for row in superseded)]
     seeds = seed_line_ids(db, [current.id] if current else [])
     baseline = value.expected_line_ids if value.expected_line_ids is not None else [line.id for line in value.lines]
     require(seeds <= set(baseline), 'STALE_REVISION',
@@ -2146,7 +2155,8 @@ def propose(db, actor, command):
     require(all(not default or ident in edited for ident, default in defaults.items()),
             'SOURCE_BINDING_IMMUTABLE', 'Keep the line carrying an approved source default', 409)
     # A quota line without a block gets one (a year from the rule's start), shown on the line, not hidden in the rule.
-    start = current.starts_on if current else conversion['effective_on'] if conversion else independence.today(db, actor.department_id)
+    start = (current.starts_on if current else date.fromisoformat(conversion['effective_on']) if conversion
+             else min([independence.today(db, actor.department_id), *(date.fromisoformat(str(row['starts_on'])) for row in superseded)]))
     body = {"on": value.on, "settings": value.settings, "catalogue_version": value.catalogue_version,
             "lines": with_blocks(value.catalogue_id, value.settings, authored, start, value.catalogue_version)}
     entry = catalogue_entry(value.catalogue_id, value.catalogue_version)
@@ -2175,8 +2185,8 @@ def propose(db, actor, command):
     require_compatible_overtime_lines((current_definition, command.payload, body))
     validated = s.PolicyDefinition.model_validate({"legacy_lead_conversion": conversion, "rule": {"kind": "catalogue", "id": value.catalogue_id, **body},
                                                     'balance_between_people': balance,
-                                                    "merged_ids": [current.id] if current else [],
-                                                    "seeded_line_ids": sorted(seeds),
+                                                    "merged_ids": merged_ids,
+                                                    "seeded_line_ids": sorted(seed_line_ids(db, merged_ids)),
                                                     "exception_allowed": bool(current and current.definition.get("exception_allowed")
                                                                               and not s.safety_rule(current.definition))},
                                                    context={'authoring': True})
@@ -2198,11 +2208,14 @@ def propose(db, actor, command):
             scoped(db, m.ProgrammeCalendarEntry, line["calendar_entry_id"], actor)
     row = m.Policy(department_id=actor.department_id, kind="catalogue", status="proposed", created_by=actor.identity_id,
                    name=entry["name"], owner=current.owner if current else "Department", source=value.reason,
-                   starts_on=current.starts_on if current else date.fromisoformat(conversion['effective_on']) if conversion else independence.today(db, actor.department_id),
-                   ends_on=current.ends_on if current else None, active=True,
+                   starts_on=start, ends_on=current.ends_on if current else None, active=True,
                    definition=stored_definition(definition))
+    if superseded:
+        from .rule_family import require_safety_kept
+        require_safety_kept(db, actor, current, superseded, row)
     db.add(row)
     db.flush()
     history(db, actor, "policy", row, value.reason)
-    return {"record": record(row), "check": found,
+    from .rule_family import remaining
+    return {"record": record(row), "check": found, "family_conflicts": remaining(db, actor, row, merged_ids),
             "message": "Proposed; it applies once another authorised person approves it (retiring it later brings back the version before)."}

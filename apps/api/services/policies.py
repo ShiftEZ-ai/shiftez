@@ -988,6 +988,7 @@ def _require_catalogue_predecessors(db, actor, pending, decisions):
     """Check the entire batch against one active set, again inside the serialized writer."""
     from .catalogue_version import catalogue_state
     from .rule_catalogue import NATIVE_LINE_ENTRIES
+    from packages.domain.rule_family import family_of
     from apps.api.errors import require_compatible_supervision
 
     proposals = [(policy, decision) for (policy, _), decision in zip(pending, decisions, strict=True)
@@ -1019,9 +1020,13 @@ def _require_catalogue_predecessors(db, actor, pending, decisions):
             require(department != 1 or native and (entry in native or entry in NATIVE_LINE_ENTRIES),
                     'STALE_REVISION', message, 409)
             require(not decision.replaces_ids, 'REPLACEMENT_KIND', 'Review other rule retirements separately', 409)
-            require(merged == current.keys() and len(current) <= 1 and all(
-                row.definition['rule'].get('catalogue_version') == 2 for row in current.values()),
-                'STALE_REVISION', message, 409)
+            # Rota-only and older rules of the same family may retire with the version before (rule.propose
+            # `consolidates`), each still in force; another catalogue rule never does.
+            sources = [scoped(db, m.Policy, ident, actor) for ident in sorted(merged - current.keys())]
+            require(current.keys() <= merged and len(current) <= 1 and all(
+                row.definition['rule'].get('catalogue_version') == 2 for row in current.values())
+                and all(row.status == 'active' and row.kind != 'catalogue' and family_of(record(row), version) == entry
+                        for row in sources), 'STALE_REVISION', message, 409)
         else:
             # A legacy grouping can also retire primitives. Only authenticated
             # seeded defaults can cross versions during an ordinary legacy edit.

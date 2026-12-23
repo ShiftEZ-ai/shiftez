@@ -1801,6 +1801,35 @@ def only_fields(tree: 'Conditions | None', allowed: frozenset, where: str):
                                  'today-relative and viewer-relative tokens are not allowed')
 
 
+DUTY_RELATIVE_REASON = ('A date relative to the duty cannot limit a rule. Every duty is in its own week and month, so the rule '
+                        'would apply to every session or to none. Choose dates, a date set or days of the week instead.')
+# What a stored one does now (packages/domain/duty_relative_dates.py), the strongest first.
+DUTY_RELATIVE_EFFECTS = {
+    'never': 'It never applies: its date is compared with the duty itself, and no duty comes before or after its own day, week or month.',
+    'never_met': ('It can never be met: its date is compared with the duty itself, so no duty counts towards it, and the people it '
+                  'covers always fall short.'),
+    'every_date': ('It applies on every date, not only the ones it seems to name: its date is compared with the duty itself, so every '
+                   'duty matches. It can ask for people, or keep them away, on days it was not meant for.'),
+    'no_effect': 'Its date does nothing, because it is compared with the duty itself. Only its other conditions count.',
+}
+DUTY_RELATIVE_UNPROTECTED = 'This rule is not protecting anyone.'
+DUTY_RELATIVE_BLOCKED = 'It is waiting for approval and cannot be approved like this.'
+DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the week, or retire it.'
+
+
+def duty_relative_dates(node):
+    """Whether a condition tree compares the duty date with a range counted from that same duty (dicts or models).
+
+    Stored rules keep reading: each such line holds for every duty or for none. New ones are refused where rules are
+    written, because saving one would look like a limit and select nothing."""
+    if hasattr(node, 'model_dump'):
+        node = node.model_dump(mode='json')
+    if isinstance(node, dict):
+        return node.get('kind') == 'relative' and node.get('token') in DUTY_RELATIVE_TOKENS or any(
+            duty_relative_dates(value) for value in node.values())
+    return isinstance(node, (list, tuple)) and any(duty_relative_dates(value) for value in node)
+
+
 WORKLOAD_COUNT_KINDS = frozenset({'max_hours', 'max_duties', 'block_quota', 'max_consecutive_days',
                                  'max_consecutive_weekends', 'run_length', 'days_off_run', 'weekend_shape',
                                  'shift_succession', 'balance_goal', 'min_rest', 'travel_buffer'})
@@ -4286,6 +4315,12 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
             if kind == 'minimum_cover' and entry['id'] == 'companion_cover' and line and authoring:
                 found = found or _companion_trigger_errors({**base, **own})
             errors.extend(((*prefix, *location), code, message) for location, code, message in found)
+    if authoring:
+        if duty_relative_dates(rule.settings):
+            errors.append((('settings',), 'duty_relative_date', DUTY_RELATIVE_REASON))
+        errors.extend((('lines', n, name), 'duty_relative_date', f'Line {n + 1}: {DUTY_RELATIVE_REASON}')
+                      for n, line in enumerate(rule.lines) for name in ('who', 'where', 'settings')
+                      if duty_relative_dates(getattr(line, name)))
     _setting_errors(errors)
 
 
@@ -5580,6 +5615,25 @@ class RotaReviewItem(Schema):
     source: dict[str, Any]
 
 
+class DutyRelativeDateNotice(Schema):
+    """What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself."""
+    rule_id: str
+    name: str | None = None
+    status: str | None = None
+    source_kind: Literal['policy', 'fact']
+    person_id: str | None = None
+    workspace_id: str | None = None  # a rule of one rota only
+    catalogue_id: str | None = None
+    line: int | None = Field(default=None, ge=0)
+    line_id: str | None = None
+    effect: Literal[tuple(DUTY_RELATIVE_EFFECTS)]
+    mandatory: bool
+    starts_on: date | None = None
+    ends_on: date | None = None
+    message: str
+    correction: str
+
+
 class FixListLean(Schema):
     workspace_id: str | None = None
     revision: int | None = None
@@ -5588,6 +5642,7 @@ class FixListLean(Schema):
     causes: list[FixListLeanCause]
     review_items: list[RotaReviewItem] = Field(default_factory=list)
     planning_context: dict[str, Any] | None = None
+    rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)
 
 
 class FixListDetail(Schema):
@@ -5630,6 +5685,7 @@ class FixList(Schema):
     causes: list[FixListCause]
     review_items: list[RotaReviewItem] = Field(default_factory=list)
     planning_context: dict[str, Any] | None = None
+    rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)
 
 
 class FixListDelta(Schema):
@@ -6319,6 +6375,7 @@ class FillOptionsInput(Schema):
     replace_assignment_id: ID | None = None
     finding_key: 'IssueKey | None' = None
     supervisor_person_id: ID | None = None
+    person_id: ID | None = None
 
 
 ASSIGNMENT_STAMP_PREFIX = 'assign:'

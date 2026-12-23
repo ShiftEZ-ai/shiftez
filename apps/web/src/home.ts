@@ -31,6 +31,7 @@ import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './of
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
+import {about,ruleProblemWords,rulesOf,type RuleNotice} from './rule_notices.js';
 
 /** What Home needs from the app shell (state that lives in app.ts). */
 export interface HomeHooks {
@@ -48,6 +49,8 @@ export interface HomeHooks {
   /** Drawn for a phone: the employee Home, whatever else the account does; Needs you keeps
    *  what is answered or decided in Requests, a person's own duty and a draft's health (its Fix list opens on a phone too, D10). */
   phone:boolean;
+  /** Opens a rule that does not do what it says (rule_notices.ts). */
+  openNotice?:(n:RuleNotice,all?:RuleNotice[])=>void;
   /** A draft's Fix list: the Planner's panel on a desktop, the page on a phone (FIXLIST-UX). */
   fixList?:(rota:string)=>void;
   reviewCount:(count:number)=>void;
@@ -469,6 +472,10 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         row={tone:'duty-violet',title:s(n,'Rule exception','Rule exceptions'),action:'Review',go:linked(i,'rules'),
           context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval',
           renderContext:e?()=>joinNodes([e.person_id?personRef(e.person_id,label('people',e.person_id),ctx.navigate):null,label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:'']):undefined};break;}
+      // Beside "Ready to submit", and in place of "All clear": a rule in force that does not do what it says.
+      case 'rule_problems':{const all=(i.sample||[]) as unknown as RuleNotice[],list=rulesOf(all);
+        row={tone:'warn',title:ruleProblemWords(list),action:'Open rule',go:()=>hooks.openNotice?.(list[0],about(all,list[0])),context:list.length>1?'':list[0]?.name||''};
+        if(list.length>1)row.items=list.map(x=>({action:'Open rule',context:x.name||'Personal limit',go:()=>hooks.openNotice?.(x,about(all,x))}));break;}
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;

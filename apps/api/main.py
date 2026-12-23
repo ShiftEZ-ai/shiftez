@@ -2576,7 +2576,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.Workspace.ends_on.desc(), m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1)) if copy_starts_on else None
             from .services.common import rota_names
             names = rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
+            from .services.duty_relative import rota_notices
+            rule_notices = rota_notices(db, actor.department_id, rows)
             return {"workspaces": [{**record(r, exclude=("validation", "review_snapshot")), "name": names[r.id],
+                                    **({'rule_notices': rule_notices[r.id]} if rule_notices[r.id] else {}),
                                     "has_baseline": draft_flags.get(r.id, (False, False))[1],
                                     "allowed_actions": allowed_actions(db, actor, r, historical=r.id in historical_ids,
                                                                         published=r.id in publications,
@@ -2653,7 +2656,7 @@ def create_app(settings: Settings | None = None, engine=None):
                           include_evidence, cause_id, evidence_hash)
             if view != 'full':
                 tag_values += (view, revision, fingerprint)
-            tag = revision_etag("workspace-fix-list", *tag_values)
+            tag = revision_etag("workspace-fix-list-2", *tag_values)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached

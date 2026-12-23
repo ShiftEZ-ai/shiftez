@@ -1,15 +1,20 @@
 """Regression tests for multi-worker CP-SAT portfolio (#2975), presolve settings,
 retired priority bounds, and multi-seed deterministic schedule quality."""
+from collections import Counter
 import copy
 from pathlib import Path
 
 import pytest
 from ortools.sat.python import cp_model
 
-from packages.domain import cp_sat
+from packages.domain import cp_sat, ranked_turns
 from packages.domain.solver_control import SolverControl
 from packages.domain.validation import evaluate
+from tests.golden_checks import feasible
 from tests.scheduler_departments import apply, department
+from tests.test_ranked_turns_solver import (assert_apply_parity, links, ranked_rows, ranked_rule,  # noqa: F401
+                                            supervision, three_duties)
+from tests.test_ranked_turns_volume import policy
 
 
 FALSE_INFEASIBLE_FIXTURE = Path(__file__).parent / 'fixtures/cpsat_false_infeasible_16.pbtxt'
@@ -146,6 +151,87 @@ def test_retired_priority_bounds_are_cleared_with_valid_hints(h, monkeypatch):
     assert result['status'] == 'candidate_feasible', result
     assert cleared_seen[0] > 0, 'Expected at least one retired priority bound to be cleared across passes'
     assert evaluate(apply(data, result))['valid']
+
+
+def _live_bounds(proto, terms):
+    """Indices of the unconditional linear constraints that still limit exactly these objective terms."""
+    return [index for index, row in enumerate(proto.constraints)
+            if row.has_linear() and not row.enforcement_literal
+            and dict(zip(row.linear.vars, row.linear.coeffs)) == terms]
+
+
+def _hint_is_feasible(model):
+    """The hint gives every variable one value, and those values together meet every live constraint."""
+    hint = model.proto.solution_hint
+    if sorted(hint.vars) != list(range(len(model.proto.variables))) or len(hint.values) != len(hint.vars):
+        return False
+    fixed = model.clone()
+    for index, value in zip(hint.vars, hint.values):
+        fixed.add(fixed.get_int_var_from_proto_index(index) == value)
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers = 1
+    return solver.solve(fixed) in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+
+
+def test_ranked_order_releases_volume_bounds_and_extends_the_hint(supervision, monkeypatch):  # noqa: F811
+    """#3944: before the ranked order starts, the bounds of the stages that settled the places are retired and the
+    hint takes on the variables the order adds.
+
+    Whole-day alternation settles the three places on three people at a best of 0. The strict order needs two people
+    (alternation 10), so an alternation bound left behind would make the exact ranked result unreachable.
+    """
+    data, supervisor, (a, b, c, d) = three_duties(supervision)
+    alternation = policy(data, {'kind': 'duty_alternation', 'alternation_unit': 'day', 'sequence_starts_on': None,
+                                'tolerance_percent': 0, 'tolerance_units': None, 'lead_only': False,
+                                'priority_groups': []},
+                         conditions={'match': 'all', 'conditions': [
+                             {'field': 'person_ids', 'op': 'any', 'values': [a, b, c, d]}]})
+    data['policies'] = [alternation, ranked_rule(data, supervisor, [[a, b], [c], [d]])]
+    original_solve, original_start = SolverControl.solve, ranked_turns.start_order
+    terms, order_stages, added = {}, [], []
+
+    def solve(self, solver, model, tier):
+        if isinstance(tier, int):
+            name, proto = self.context['objective_names'][tier], model.proto
+            terms[name] = dict(zip(proto.objective.vars, proto.objective.coeffs))
+            volume = [stage for stage in terms if stage.startswith(ranked_turns.VOLUME_PREFIX)]
+            assert model.validate() == ''
+            assert not any(var.name.startswith('priority_bound:') for var in proto.variables)
+            if name in volume:
+                assert len(_live_bounds(proto, terms[name])) == 1, name
+            elif name.startswith('ranked_'):
+                order_stages.append(name)
+                assert len(added) == 1, 'The places are held once, before the first stage of the order'
+                assert {stage: _live_bounds(proto, terms[stage]) for stage in volume} == {stage: [] for stage in volume}
+                # Only the volume stages are released: the stages that outrank the order, and its own, keep one bound.
+                assert len(_live_bounds(proto, terms['coverage'])) == len(_live_bounds(proto, terms[name])) == 1
+                assert _hint_is_feasible(model), name
+        return original_solve(self, solver, model, tier)
+
+    def start(model, *args, **kwargs):
+        before = len(model.proto.variables)
+        order_terms, variables = original_start(model, *args, **kwargs)
+        assert [variable.index for variable, _ in variables] == list(range(before, len(model.proto.variables)))
+        added.append(len(variables))
+        return order_terms, variables
+
+    monkeypatch.setattr(SolverControl, 'solve', solve)
+    monkeypatch.setattr(ranked_turns, 'start_order', start)
+    result = cp_sat.generate(data, 10, workers=1, deterministic=True)
+
+    assert added and added[0] > 0
+    assert {'turn_volume:duty_alternation', 'turn_volume:weighted'} <= set(terms)
+    assert order_stages[0] == 'ranked_tier:1' and len(order_stages) > 1
+    stages = {row['name']: row for row in result['objectives']}
+    assert all(row['proven_optimal'] for row in stages.values())
+    assert stages['turn_volume:duty_alternation']['value'] == 0 and stages['duty_alternation']['value'] == 10
+    draft = feasible(data, result)
+    turns = Counter(links(draft, supervisor))
+    assert set(turns) == {a, b} and sorted(turns.values()) == [1, 2]
+    rows = ranked_rows(result['validation']['ranked_turns'])
+    assert {(person, tier): count for person, tier, count, _ in rows} == {
+        (a, 1): turns[a], (b, 1): turns[b], (c, 2): 0, (d, 3): 0}
+    assert_apply_parity(result, draft)
 
 
 @pytest.mark.parametrize('seed', [7, 13, 41, 77])

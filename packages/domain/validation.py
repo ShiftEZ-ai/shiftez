@@ -127,11 +127,7 @@ def policy_group_tiers(policies):
 
 
 def grouped_rule_findings(findings, policies, *, tiers=None):
-    """One visible rule/person/window issue, retaining every independently checked line.
-
-    Whole, partial and quota checks all return their findings through here, so this is where the published
-    `finding_key` is attached.
-    """
+    """One visible rule/person/window issue, retaining every independently checked line."""
     from .rota_summary import issue_key
 
     codes = {'HANDOVER_OVERLAP', 'HANDOVER_AMBIGUOUS',
@@ -172,7 +168,17 @@ def grouped_rule_findings(findings, policies, *, tiers=None):
         secondary = [finding for finding in group if finding is not primary]
         result[n] = {**primary, 'detail': {**(primary.get('detail') or {}),
             'derived_findings': [*(primary.get('detail') or {}).get('derived_findings', []), *secondary]}} if secondary else primary
-    return materialize_finding_keys(result)
+    return result
+
+
+def checked_findings(findings, data):
+    """The findings a check returns, grouped and with their published `finding_key`.
+
+    Whole, partial and quota checks all return through here. Grouping alone also reads stored checks, which it must
+    not rewrite.
+    """
+    return materialize_finding_keys(
+        grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')))
 
 
 def index_person_rows(data):
@@ -3239,7 +3245,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if quota_goals and (quota_report is not None or include_goals):
             from .fairness import evaluate_goals
             evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
-        return {'scope': 'quotas', 'findings': grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
+        return {'scope': 'quotas', 'findings': checked_findings(findings, data),
                 'quota_report': quota_report}
 
     if complete_partial and isinstance(partial['previous'].get('findings'), list):
@@ -4376,8 +4382,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             evaluate_goals({**data, 'focus_ids': goal_focus, '_distribution_people': set(subjects)},
                            add, quota_report={}, mandatory_share_caps_only=True)
         # Which check each finding came from: the sessions' own checks, or the people's (overlaps, limits, quotas).
-        return {"session_findings": grouped_rule_findings([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"], data['policies'], tiers=data.get('_policy_group_tiers')),
-                "person_findings": grouped_rule_findings([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:], data['policies'], tiers=data.get('_policy_group_tiers')),
+        return {"session_findings": checked_findings([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"], data),
+                "person_findings": checked_findings([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:], data),
                 'coverage': coverage,
                 "quota_report": quota_report}
 
@@ -4607,7 +4613,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     ranked = ranked_goals(data) if not quota_only else []
     ranked_turns = None if trial or skip_rounds else ranked_report(
         data, data['shifts'], ranked, raw_policies, add, check, proof=_ranked_proof)
-    findings = grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'))
+    findings = checked_findings(findings, data)
     check()
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']

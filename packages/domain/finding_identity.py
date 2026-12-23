@@ -56,6 +56,15 @@ def public_finding_key(finding):
     return digest(issue_key(finding))
 
 
+def without_finding_keys(value):
+    """A copy to compare with a check stored before findings carried their key, which only repeats other fields."""
+    if isinstance(value, dict):
+        return {k: without_finding_keys(v) for k, v in value.items() if k != 'finding_key'}
+    if isinstance(value, list):
+        return [without_finding_keys(v) for v in value]
+    return value
+
+
 def names_finding(key, finding):
     """Whether a request's `finding_key` means this finding: the published key, or the issue key a cause list holds."""
     from .rota_summary import issue_key

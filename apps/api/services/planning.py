@@ -1600,6 +1600,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     the patch in the command reply so the grid can update from it.
     """
     from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, coverage_rows, replace_session_coverage
+    from packages.domain.finding_identity import without_finding_keys
     from .issues import issue_key
 
     revision_from = int(before['workspace']['revision'])
@@ -1627,9 +1628,10 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     # stable issue key or evidence changed, so the client replaces the complete
     # finding scope and can remove resolved rows as well as add new ones.
     for key in set(old_findings) | set(new_findings):
-        if old_findings.get(key) == new_findings.get(key):
+        old, new = old_findings.get(key), new_findings.get(key)
+        if old == new or without_finding_keys(old) == without_finding_keys(new):
             continue
-        for finding in (old_findings.get(key), new_findings.get(key)):
+        for finding in (old, new):
             if not finding:
                 continue
             if finding.get('shift_id'):

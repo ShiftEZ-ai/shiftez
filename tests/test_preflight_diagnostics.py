@@ -642,6 +642,53 @@ def test_shared_finding_key_holds_nothing_the_staff_row_hides(h):
     assert turns == {public_finding_key({**base, 'code': 'DUTY_ALTERNATION_SPLIT'})}
 
 
+def _stored_before_keys(finding):
+    """The finding as an earlier version stored it, at every depth."""
+    if isinstance(finding, dict):
+        return {k: _stored_before_keys(v) for k, v in finding.items() if k not in {'finding_key', 'evidence_state'}}
+    return [_stored_before_keys(v) for v in finding] if isinstance(finding, list) else finding
+
+
+def _keyed(shift, person, **values):
+    from packages.domain.validation import materialize_finding_keys
+    child = {'code': 'RANK_NOT_ALLOWED', 'severity': 'error', 'rule_id': None, 'shift_id': shift, 'person_id': person,
+             'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'detail': {'required': 1}, **values}
+    [finding] = materialize_finding_keys([{**child, 'code': 'UNAVAILABLE', 'detail': {'derived_findings': [child]}}])
+    return finding
+
+
+def test_issues_from_a_check_stored_before_keys_can_still_be_resolved(monkeypatch):
+    from types import SimpleNamespace
+    from apps.api.errors import Problem
+    from apps.api.services import issues
+    fresh = _keyed('one', 'a', evidence_state='confirmed_ineligible')
+    stored = _stored_before_keys(fresh)
+    workspace = SimpleNamespace(validation={'fingerprint': 'old', 'findings': [stored]})
+    monkeypatch.setattr(issues, 'fingerprint', lambda db, w: 'current')
+    monkeypatch.setattr(issues, 'domain_snapshot', lambda db, w: {})
+    monkeypatch.setattr(issues, 'evaluate', lambda source: {'findings': [fresh]})
+    assert issues.chosen(None, workspace, [issues.issue_key(stored)]) == [stored]
+    fresh['severity'] = 'warning'
+    with pytest.raises(Problem) as error:
+        issues.chosen(None, workspace, [issues.issue_key(stored)])
+    assert error.value.code == 'STALE_CHECK'
+
+
+def test_first_edit_after_a_check_stored_before_keys_sends_only_what_changed():
+    from types import SimpleNamespace
+    from apps.api.services.planning import edit_delta
+    findings = [_keyed('one', 'a'), _keyed('two', 'b')]
+
+    def sent(after):
+        delta = edit_delta({'workspace': {'revision': 1}, 'shifts': []}, SimpleNamespace(revision=2, validation={}),
+                           [{'id': 'one', 'participants': [{'person_id': 'a'}]}], [],
+                           {'findings': _stored_before_keys(findings)}, {'findings': after}, current_fingerprint='current')
+        return {row['shift_id'] for row in delta['findings']['items']}
+
+    assert sent(findings) == {'one'}
+    assert sent([findings[0], {**findings[1], 'severity': 'warning'}]) == {'one', 'two'}
+
+
 def test_receipt_from_before_finding_keys_is_checked_again(h):
     from apps.api.services import planning
     from apps.api.services.rota_summary import reusable_check

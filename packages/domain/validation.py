@@ -52,7 +52,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 68: bind weekly checks to the requested-work contract.
 # 71: bind trial handover findings to their session and recheck changed transfer qualifications.
 # 73: invalidate checks made without per-line overtime limits and dated service combinations (72 is retired).
-# 75: add the published finding_key and evidence_state to every finding (74 is taken by the #4211 version bump).
+# 74: count prior turns from fairness_history in DutyAlternation (#4211).
+# 75: add the published finding_key and evidence_state to every finding.
 ENGINE_VERSION = "manual-core-75"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
@@ -949,7 +950,9 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     groups = {}
     unknown = set()
     people = data.get('people') or {}
+    check = data.get('_check_budget', lambda: None)
     for pid, person in sorted(people.items()):
+        check()
         is_active = person.get('active', True)
         active_end = person_active_end(person, ws_end, zone) if ws_end is not None else None
         has_period_membership = bool(dept and ws_start is not None and ws_end is not None and any(

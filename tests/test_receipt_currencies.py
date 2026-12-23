@@ -100,7 +100,8 @@ def test_current_receipt_proves_currency_without_a_rebuild(currencies, kind):
 @pytest.mark.parametrize('kind', ['feasibility', 'generation'])
 @pytest.mark.parametrize('component,version', [('score', 'score-v13'), ('score', 'score-v14'),
     ('fairness', 'fairness-v12'), ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'),
-    ('validator', 'manual-core-72'), ('validator', 'manual-core-73'), ('validator', 'manual-core-74'), ('compiler', 'cp-sat-62')])
+    ('validator', 'manual-core-72'), ('validator', 'manual-core-73'), ('validator', 'manual-core-74'),
+    ('compiler', 'cp-sat-62'), ('compiler', 'cp-sat-69')])
 def test_earlier_engine_receipt_needs_the_authoritative_fingerprint(currencies, kind, component, version):
     result, builds = currencies(receipt('j1', 'recorded', earlier_toolchain(component, version), kind=kind,
                                        compiler=version if component == 'compiler' else COMPILER_VERSION))

@@ -62,6 +62,8 @@ def test_result_stale_classifies_obsolete_version_without_current_fingerprint():
     ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-63'}, {}, False),
     ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-64'}, {}, False),
     ({}, {'algorithm_version': 'bounded-greedy-52'}, False),
+    ({'generation_engine': 'cp_sat', 'compiler_version': 'cp-sat-69'}, {}, False),
+    ({}, {'algorithm_version': 'bounded-greedy-53'}, False),
 ])
 def test_history_recheckability_uses_retained_scheduler_evidence(snapshot, result, recheckable):
     from apps.api.services.jobs import application_recheckable
@@ -244,7 +246,7 @@ def test_current_toolchain_keeps_retained_job_recheckable():
 
 @pytest.mark.parametrize("component,version", [
     ("score", "score-v13"), ("score", "score-v14"), ("fairness", "fairness-v12"), ("fairness", "fairness-v13"),
-    ("fairness", "fairness-v14"), ("validator", "manual-core-72"), (None, None),
+    ("fairness", "fairness-v14"), ("validator", "manual-core-72"), ("validator", "manual-core-73"), (None, None),
 ])
 def test_apply_refuses_a_proposal_frozen_by_an_earlier_engine_with_the_current_compiler(component, version):
     from apps.api.services.jobs import application_toolchain_current, application_toolchain_error

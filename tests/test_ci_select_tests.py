@@ -1,4 +1,5 @@
 """A pull request runs the invariant guards, the tests it changes and the tests closest to its changed code."""
+from collections import defaultdict
 import io
 import json
 import os
@@ -562,12 +563,14 @@ def test_an_unreadable_or_slow_api_answer_is_an_error_not_a_count(monkeypatch):
 
 @pytest.fixture(scope="module")
 def planned(repository, seed):
-    """Run main() for a change to these paths. Gives the workers, the arguments of select() and the plan."""
-    def run(tmp_path, changed, checkout=repository, root=ROOT, **variables):
+    """Run main() for a change to these paths. Gives the workers, the arguments of select() and the plan.
+
+    With given=False, main() finds the paths itself, as it does in CI."""
+    def run(tmp_path, changed, checkout=repository, root=ROOT, given=True, **variables):
         seen, plan = {}, tmp_path / "plan.json"
         with pytest.MonkeyPatch.context() as patch:
             for name in ("CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR", "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS",
-                         "CI_ORG_CONCURRENCY", "CI_PR_BUFFER", "GH_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "EVENT_NAME"):
+                         "CI_ORG_CONCURRENCY", "CI_PR_BUFFER", "GH_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "EVENT_NAME", "FULL_CI"):
                 patch.delenv(name, raising=False)
             for name, value in {"CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", **variables}.items():
                 patch.setenv(name, value)
@@ -576,9 +579,14 @@ def planned(repository, seed):
             patch.setattr(ci_select_tests, "Repository", lambda removed=(): checkout)
             patch.setattr(ci_select_tests, "select", lambda *args, **options: seen.update(options) or select(*args, **options))
             patch.setattr(sys, "argv", ["ci_select_tests", "--history", str(tmp_path / "history.json"), "--plan", str(plan),
-                                        "--changed", *changed])
+                                        *(["--changed", *changed] if given else [])])
+            if not given:
+                patch.setenv("BASE_REF", "main")
+                patch.setattr(ci_select_tests, "prepare_base", lambda branch: "base")
+                patch.setattr(ci_select_tests, "git", lambda *arguments: "\0".join(changed))
+                patch.setattr(ci_select_tests, "changed_lines", lambda base: "")
             ci_select_tests.main()
-        return seen["budget"] / 240, seen, json.loads(plan.read_text(encoding="utf-8"))
+        return seen.get("budget", 0) / 240, seen, json.loads(plan.read_text(encoding="utf-8"))
     return run
 
 
@@ -818,6 +826,66 @@ def test_an_escalated_plan_survives_a_failed_request_and_an_unusable_capacity(mo
         assert "::warning::CI_ORG_CONCURRENCY must be" in capsys.readouterr().out
 
 
+# What ci.yml gives the plan of a pull request with the full-ci label.
+FULL_CI = {"EVENT_NAME": "pull_request", "FULL_CI": "true", "GH_TOKEN": "", "CI_ORG_CONCURRENCY": "180",
+           "CI_MAX_WORKERS": "120", "CI_TARGET_SHARD_SECONDS": "90"}
+
+
+@pytest.mark.parametrize("source", ["README.md", "apps/api/commands.py", *web("src/week.ts", "src/app.ts")])
+def test_the_full_ci_label_runs_every_test_like_a_full_run(planned, repository, tmp_path, capsys, api_calls, source):
+    _, seen, plan = planned(tmp_path, [source], given=False, **FULL_CI)
+    output = capsys.readouterr().out
+    assert not seen and "changed" not in plan and "web_blast_radius" not in plan
+    everything = {(path, "full") for path in repository.tests}
+    assert files_of(plan["tests"]) | files_of(plan["browser"]) == everything
+    assert files_of(plan["browser"]) == {(path, "full") for path in browser_tests(repository.tests)}
+    # More than any web change gets, so neither CI_PR_WEB_MAX_WORKERS nor CI_PR_FULL_WEB_WORKERS applies.
+    assert 60 < len(plan["tests"]) + len(plan["browser"]) <= 120
+    assert api_calls == [] and "::warning::" not in output
+
+    _, _, pushed = planned(tmp_path, [], given=False, **{**FULL_CI, "EVENT_NAME": "push", "FULL_CI": "false",
+                                                          "CI_ORG_CONCURRENCY": ""})
+    assert pushed == plan
+
+
+@pytest.mark.parametrize("variables", [{"FULL_CI": "false"}, {"FULL_CI": ""}, {}])
+@pytest.mark.parametrize("source", ["apps/api/commands.py", *web("src/week.ts")])
+def test_without_the_label_a_pull_request_still_gets_its_selection(planned, repository, tmp_path, api_calls, source, variables):
+    workers, _, plan = planned(tmp_path, [source], given=False, EVENT_NAME="pull_request", GH_TOKEN="",
+                               CI_ORG_CONCURRENCY="180", **variables)
+    limit = 32 if source.startswith("apps/web/") else 16
+    assert workers == limit and len(plan["tests"]) + len(plan["browser"]) <= limit
+    assert plan["changed"] == [source] and api_calls == []
+    assert len(files_of(plan["tests"]) | files_of(plan["browser"])) < len(repository.tests)
+
+
+def test_paths_given_by_hand_are_planned_whatever_the_label_says(planned, tmp_path):
+    _, _, labelled = planned(tmp_path, ["apps/api/commands.py"], **{**FULL_CI, "CI_MAX_WORKERS": "16"})
+    _, _, plain = planned(tmp_path, ["apps/api/commands.py"], CI_TARGET_SHARD_SECONDS="90")
+    assert labelled == plain and labelled["changed"] == ["apps/api/commands.py"]
+
+
+@pytest.mark.parametrize("total,buffer,most,expected", [
+    ("180", "", "120", 120), ("180", "80", "120", 100), ("100", "", "120", 84), ("100", "0", "120", 100),
+    ("70", "", "120", 60), ("180", "170", "120", 60), ("40", "", "120", 40),  # Never below a full run's floor.
+    ("180", "", "50", 50), ("500", "", "900", 256), ("", "", "120", 120),
+])
+def test_a_labelled_pull_request_is_sized_without_asking_github(monkeypatch, capsys, api_calls, total, buffer, most, expected):
+    for name, value in {**FULL_CI, "CI_ORG_CONCURRENCY": total, "CI_PR_BUFFER": buffer, "CI_MAX_WORKERS": most}.items():
+        monkeypatch.setenv(name, value)
+    assert worker_limit(ci_select_tests.full_ci()) == expected
+    output = capsys.readouterr().out
+    assert api_calls == [] and "::warning::" not in output and "busy" not in output
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
+def test_the_label_flag_means_nothing_outside_a_pull_request(full_run, event):
+    full_run.setenv("EVENT_NAME", event)
+    full_run.setenv("FULL_CI", "true")
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: 60)
+    assert not ci_select_tests.full_ci() and worker_limit(ci_select_tests.full_ci()) == 104
+
+
 @pytest.mark.parametrize("name,value,expected", [
     ("CI_PR_WEB_BLAST_THRESHOLD", "0.5", 0.5), ("CI_PR_WEB_BLAST_THRESHOLD", "1", 1), ("CI_PR_WEB_BLAST_THRESHOLD", " ", 0.25),
     *(("CI_PR_WEB_BLAST_THRESHOLD", value, None) for value in ("0", "-0.1", "1.01", "nan", "nope")),
@@ -849,7 +917,8 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
         assert steps["Build web assets for tests"]["if"] == steps["actions/setup-node"]["if"] == "matrix.needs_web"
     assert not any(step.get("if") for step in jobs["static"]["steps"])
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
-        "${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60')"
+        "${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci')"
+        " && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60')"
         " || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}")
     # The gate reads this run's job times and checks out no code.
     assert jobs["plan"]["permissions"] == jobs["ci-gate"]["permissions"] == {"contents": "read", "actions": "read"}
@@ -970,22 +1039,32 @@ def test_workflow_gates_every_job_with_pinned_actions():
     assert len(installs) == 2 and all(uv in run for run in installs)
 
 
-def concurrency(event, ref_name, quality=None):
-    """Evaluate ci.yml's concurrency block for one run. && and || return an operand, as Python's and/or do."""
-    block = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["concurrency"]
+def evaluate(expression, event, ref_name="main", quality=None, labels=(), **variables):
+    """Evaluate one of ci.yml's expressions for a run. && and || return an operand, as Python's and/or do."""
+    ref = f"refs/pull/{ref_name}" if event == "pull_request" else f"refs/heads/{ref_name}"
+    results = SimpleNamespace(result="success", outputs=SimpleNamespace(lane="", tests="[1]", browser="[1]"))
     context = {
-        "github": SimpleNamespace(event_name=event, ref_name=ref_name, run_id=987,
-                                  event=SimpleNamespace(pull_request=SimpleNamespace(number=42))),
+        "github": SimpleNamespace(event_name=event, ref_name=ref_name, ref=ref, run_id=987, token="synthetic",
+                                  event=SimpleNamespace(pull_request=SimpleNamespace(number=42, label_names=labels))),
         "inputs": SimpleNamespace(quality=quality),
+        "vars": defaultdict(str, variables),
+        "needs": defaultdict(lambda: results),
         "format": lambda text, *values: text.format(*values),
         "startsWith": lambda text, prefix: text.lower().startswith(prefix.lower()),
+        "contains": lambda items, item: item.lower() in [name.lower() for name in items],
+        "cancelled": lambda: False,
+        "always": lambda: True,
     }
+    body = re.sub(r"^\$\{\{ | \}\}$", "", expression.strip()).replace("&&", " and ").replace("||", " or ")
+    body = body.replace("labels.*.name", "label_names")
+    body = re.sub(r"\b(vars|needs)\.([\w-]+)", r"\1['\2']", body)
+    return eval(re.sub(r"!(?!=)", " not ", body), {"__builtins__": {}}, context)
 
-    def evaluate(expression):
-        body = re.fullmatch(r"\$\{\{ (.+) \}\}", expression)[1].replace("&&", " and ").replace("||", " or ")
-        return eval(re.sub(r"!(?!=)", " not ", body), {"__builtins__": {}}, context)
 
-    return evaluate(block["group"]), evaluate(block["cancel-in-progress"])
+def concurrency(event, ref_name, quality=None):
+    """Evaluate ci.yml's concurrency block for one run."""
+    block = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["concurrency"]
+    return tuple(evaluate(block[key], event, ref_name, quality) for key in ("group", "cancel-in-progress"))
 
 
 @pytest.mark.parametrize("event,ref_name,quality,group,cancels", [
@@ -1004,6 +1083,52 @@ def concurrency(event, ref_name, quality=None):
 def test_a_new_run_cancels_only_a_stale_run_of_the_same_pull_request_or_feature_branch(
         event, ref_name, quality, group, cancels):
     assert concurrency(event, ref_name, quality) == (group, cancels)
+
+
+def test_no_label_starts_or_cancels_a_run():
+    """A labeled event would cancel the running checks, and skipping ci-gate for an unrelated label would pass it."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    assert set(workflow[True]) == {"pull_request", "push", "schedule", "workflow_dispatch"}
+    assert workflow[True]["pull_request"] is None  # The default types: opened, synchronize and reopened.
+    assert workflow["jobs"]["ci-gate"]["if"] == "always()"
+
+
+@pytest.mark.parametrize("event,labels,full,workers,seconds", [
+    ("pull_request", (), False, "16", "60"),
+    ("pull_request", ("needs-review", "not-full-ci", "full-ci-later"), False, "16", "60"),
+    ("pull_request", ("needs-review", "full-ci"), True, "120", "90"),
+    *((event, (), False, "120", "90") for event in ("push", "schedule", "workflow_dispatch")),
+])
+def test_the_full_ci_label_sizes_the_plan_like_a_full_run_and_gives_it_no_token(event, labels, full, workers, seconds):
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    step, = [step for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "plan"]
+    assert evaluate(step["env"]["FULL_CI"], event, labels=labels) is full
+    assert evaluate(step["env"]["GH_TOKEN"], event, labels=labels) == ("" if event == "pull_request" else "synthetic")
+    limits = [workflow["env"][name] for name in ("CI_MAX_WORKERS", "CI_TARGET_SHARD_SECONDS")]
+    assert [evaluate(limit, event, labels=labels) for limit in limits] == [workers, seconds]
+    tuned = {"CI_PR_MAX_WORKERS": "8", "CI_MAIN_MAX_WORKERS": "99", "CI_PR_TARGET_SHARD_SECONDS": "50",
+             "CI_MAIN_TARGET_SHARD_SECONDS": "70"}
+    assert [evaluate(limit, event, labels=labels, **tuned) for limit in limits] == (
+        ["8", "50"] if workers == "16" else ["99", "70"])
+
+
+@pytest.mark.parametrize("gate", ["success", "failure"])
+def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+
+    def started(labels):
+        found = set()
+        for name, job in jobs.items():
+            condition = job.get("if", "always()").replace("needs.ci-gate.result", f"'{gate}'")
+            # GitHub skips a job whose needs were skipped, unless its condition says otherwise.
+            needs = job.get("needs", [])
+            needs = [needs] if isinstance(needs, str) else needs
+            runs_anyway = "always()" in job.get("if", "") or "cancelled()" in condition
+            if (runs_anyway or found.issuperset(needs)) and evaluate(condition, "pull_request", "42/merge", labels=labels):
+                found.add(name)
+        return found
+
+    assert started(("full-ci",)) == started(()) == {"static", "plan", "tests", "browser", "ci-gate"}
 
 
 def gate_passes(event, *results):

@@ -433,6 +433,8 @@ function textDigest(text:string){let h=0x811c9dc5;for(let i=0;i<text.length;i++)
 /** Bumped by every save as it starts, every write as it answers (command, changesPages) and every live change
  *  (forgetReads): a reply kept from before it is never shown as current, only read again (with its ETag: a conditional read). */
 let keptEpoch=0;
+/** The server's word that this is not the person's to read, or gone: no kept reply may stand in for it. */
+export const notReadable=(e:unknown)=>e instanceof ApiError&&(e.status===403||e.status===404);
 type KeptBatch={changed:boolean;error:unknown;checks:Promise<unknown>[];paths:Set<string>};
 let keptBatch:KeptBatch|null=null;
 /** Stale-while-revalidate for opening a page (navigation, Back): while `open` runs, each page read this tab has a reply
@@ -450,7 +452,7 @@ function keptReply<T>(path:string):Promise<T>|null{
   if(!batch||!k||k.epoch!==keptEpoch)return null;
   if(Date.now()-k.at>=WEB_KEPT_READS.fresh_ms&&!batch.paths.has(path)){batch.paths.add(path);
     // An app read: leaving the page does not abort it, so the kept reply is brought up to date either way.
-    batch.checks.push(read<T>(path,'app').then(r=>{if(r!==k.payload)batch.changed=true;},e=>{if(!sessionChanged(e))batch.error=e;}));}
+    batch.checks.push(read<T>(path,'app').then(r=>{if(r!==k.payload)batch.changed=true;},e=>{if(!sessionChanged(e)&&!notReadable(batch.error))batch.error=e;}));}  // a refusal is said whatever else fails
   return Promise.resolve(k.payload as T);
 }
 /** The newest revision of each rota this page has read or changed (a rota's detail, a command's reply). A command the

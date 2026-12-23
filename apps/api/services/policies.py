@@ -990,7 +990,6 @@ def _activation_commands(command):
 def _require_catalogue_predecessors(db, actor, pending, decisions):
     """Check the entire batch against one active set, again inside the serialized writer."""
     from .catalogue_version import catalogue_state
-    from .rule_catalogue import NATIVE_LINE_ENTRIES
     from apps.api.errors import require_compatible_supervision
 
     proposals = [(policy, decision) for (policy, _), decision in zip(pending, decisions, strict=True)
@@ -998,7 +997,7 @@ def _require_catalogue_predecessors(db, actor, pending, decisions):
     if not proposals:
         return
     active = policies_with_status(db, actor, 'active')
-    department, native = catalogue_state(db, actor.department_id, active)
+    native = catalogue_state(db, actor.department_id, active).native
     by_entry = {}
     for policy in active:
         if policy.kind == 'catalogue':
@@ -1019,8 +1018,8 @@ def _require_catalogue_predecessors(db, actor, pending, decisions):
         if predecessor := definition.get('replaces_id'):
             merged.add(predecessor)
         if version == 2:
-            require(department != 1 or native and (entry in native or entry in NATIVE_LINE_ENTRIES),
-                    'STALE_REVISION', message, 409)
+            # Older rules approved meanwhile change nothing for this rule: each rule is checked and solved by its own
+            # version, and the other order of approvals gives the same rules. Only this entry's own original can go stale.
             require(not decision.replaces_ids, 'REPLACEMENT_KIND', 'Review other rule retirements separately', 409)
             require(merged == current.keys() and len(current) <= 1 and all(
                 row.definition['rule'].get('catalogue_version') == 2 for row in current.values()),

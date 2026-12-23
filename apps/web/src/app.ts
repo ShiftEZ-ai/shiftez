@@ -62,7 +62,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {notReadable,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -400,6 +400,8 @@ let scheduleEpoch=0,windowOnScreen=false;
 const wholeSeen=new Set<string>(),wholeReads=new Map<string,{epoch:number;read:Promise<WorkspaceData>;seen:boolean;stale:boolean;since:number}>();
 const forgetSchedule=()=>{plannerMemo=null;scheduleCache.drafts.clear();scheduleCache.windows.clear();checkRefresh.clear();publishedCache=null;
   for(const entry of wholeReads.values())entry.stale=true;wholeReads.clear();scheduleEpoch++;};
+/** A rota that is no longer the person's to read: no copy or kept reply shows it again (Back, a link). */
+const forgetRota=(id:string)=>{forgetReads(null);forgetSchedule();forgetDraftFixes(id);};
 /** Invalidates any in-flight whole-rota read for `id` so a later reader never reuses a request begun before an edit
  *  or completed check landed, and its delayed reply never replaces the newer copy held. */
 function forgetWholeRead(id:string){
@@ -1761,10 +1763,10 @@ function showStale(on:boolean,error?:unknown){
     if(said)banner.querySelector(':scope>span')?.append(' · '+said);
     banner.prepend(icon('alert'));banner.append(button('Retry',retryRefresh,'secondary small'));staleBanner={text:key,node:banner};}
   main.prepend(staleBanner.node);
-  if(refreshFailed&&view==='schedule'&&!schedSubPage())rotaMayBeOld();
+  if(refreshFailed&&view==='schedule')rotaMayBeOld();
 }
-/** A rota kept on screen after its refresh failed: the footer says so too, and no step (Submit, Approve, Publish) acts on
- *  it as current. The next draw that reads builds new ones. */
+/** A rota or its Fix list kept on screen after its refresh failed: the footer says so too, and no step (Submit, Approve,
+ *  Publish) acts on it as current. The next draw that reads builds new ones. */
 function rotaMayBeOld(){
   for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS))addStepHold(b,'stale',{why:'Couldn’t refresh this rota. Retry first.',shown:true});
   const pills=document.querySelector<HTMLElement>('.app-footer .fix-pills:not(.fix-stale)');
@@ -2294,7 +2296,11 @@ function openPage():Promise<void>{
   if(feedVisit&&view!=='home')feedVisit.shown=null;
   forgetLastBatch();
   const serial=renderSerial+1;
-  return keptReads(renderPage,error=>{if(renderSerial!==serial||!me)return;
+  return keptReads(renderPage,error=>{if(!me)return;
+    // Something kept is no longer theirs to read, or gone: nothing kept answers any more, and the page is drawn from the
+    // server, where a refusal decides what may stay (drawPage). Also when it was drawn again from memory meanwhile.
+    if(notReadable(error)){forgetReads(null);forgetSchedule();if(renderSerial===serial||view==='schedule')void renderPage(true);return;}
+    if(renderSerial!==serial)return;
     if(error){pageReadsFrom=-1;refreshFailed=true;showStale(true,error);return;}  // the kept replies are the page's data
     if(shiftLink?.serial===serial&&!routeShift)routeShift=shiftLink.id;  // re-resolved against the fresh replies
     if(readerBusy()){redrawOwed=true;return;}
@@ -2907,7 +2913,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
           :`rules/${encodeURIComponent(entry.id)}`);
       }
       if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
-        staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},
+        staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},openSheet:p=>{void openRuleSource(p.id,{sheet:true}).catch(reportError);},
         resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
         openLine:openRuleRow,openNotice,inDraft:draftHealth,ahead:rulesRead,
         source:rulesSource,frame:()=>{if(t.isConnected){liftHeader(t);liftFooterStatus(t);closeOrphanPopover();}}});else{if(routeQuery.get('status')==='waiting'){rulesView.status='proposed';rulesSavedId='';rulesPreset='';}await rulesPage(t);}
@@ -2942,6 +2948,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   // must not be wiped by a background check or pulse that started reading earlier. Explicit navigation and resize still win.
   const savedMeanwhile=ownSaveCount!==savesAtStart;
   const holdPlanner=keep&&quiet&&(!!document.querySelector('dialog[open]')||plannerEditingNow()||savedMeanwhile);
+  // The rota was refused and a window opened, or typing began, before this draw ended: it goes all the same (below).
+  if(serial===renderSerial&&holdPlanner&&sameRota&&!workspaceId&&lostRota)throw lostRota;
   if(serial===renderSerial&&(holdPlanner||(frameShown||homeNow)&&(readerBusy()||savedMeanwhile))){
     if(homeNow)homeStays(homeNow);
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
@@ -3040,7 +3048,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     }
     // Its name, steps, counts, panels and windows go with the grid; the words someone typed are given back alone.
     const typed=lost?typedWords([document]):[];
-    if(lost){dropHoverCard();closePopover();closeDialogs();closeDock();scheduleCache.drafts.delete(workspaceId);if(frame)bareFrame(frame);}
+    if(lost){dropHoverCard();closePopover();closeDialogs();closeDock();forgetRota(workspaceId);if(frame)bareFrame(frame);}
     keptBanner?.remove();keptFailed?.remove();
     pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=failedNotice(retryRefresh);
     body.replaceChildren(failed,
@@ -4689,7 +4697,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A rota that fails to load is this page's failure (This page didn't load, Retry, Show the schedule without this rota),
   // never "Couldn't refresh" over the page still on screen, which is another rota or view (S-28).
   // A rota read still behind its newest known revision after a fresh read (wholeRota, ROTA_CHANGED) fails the same way.
-  const rotaFailed=(e:unknown)=>{if(e instanceof ApiError&&[403,404].includes(e.status))lostRota=e;return e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;};
+  lostRota=null;
+  const rotaFailed=(e:unknown)=>{if(notReadable(e))lostRota=e;return e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;};
   const readDraft=(id:string,seen=true)=>wholeRota(id,false,seen).catch(e=>{throw rotaFailed(e);});
   // Week, Day and Month on a rota not yet read whole this visit (no link to one session, no comparison, proposal or
   // selection, no panel requested, not on a phone): the window first. A linked review or rule panel needs the
@@ -4749,7 +4758,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // A rota past the list's first page is read through the draft cache (readDraft), as every other draft is: a plain read
     // here was never kept, so each filter, search or layout redraw read the whole draft again (maintenance, seconds at scale).
     const first=await earlyData;
-    selectedData=first||await (earlyError&&earlyId===workspaceId?Promise.reject(earlyError):readDraft(workspaceId)).catch(e=>{if(e===lostRota&&plannerRota?.id===workspaceId&&readerBusy())throw e;if(e instanceof ApiError&&[403,404,422].includes(e.status)){notify('That rota is not available. Showing the schedule without it.','warning');return undefined;}throw e;});
+    selectedData=first||await (earlyError&&earlyId===workspaceId?Promise.reject(earlyError):readDraft(workspaceId)).catch(e=>{if(e===lostRota&&plannerRota?.id===workspaceId&&readerBusy())throw e;if(e===lostRota)forgetRota(workspaceId);if(e instanceof ApiError&&[403,404,422].includes(e.status)){notify('That rota is not available. Showing the schedule without it.','warning');return undefined;}throw e;});
     if(selectedData)work.unshift(selectedData.workspace);else{workspaceId='';draftNone=true;}
   }
   // A published rota is the published layer, not a draft: an old link to one opens the schedule on its days.
@@ -9435,8 +9444,8 @@ function openFactSheet(fact:Row,opts:{requestedRevision?:number|null;revisionMis
     }});
 }
 /** Findings keep their approved source identity; its reviewed destination is navigation metadata only. */
-async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[]})):Promise<boolean>{
-  const opts:RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[]}=typeof target==='string'?{personId:target}:(target||{});
+async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[];sheet?:boolean})):Promise<boolean>{
+  const opts:RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[];/** The detail sheet, also for a catalogue rule. */sheet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
   type FactOpenOutcome='opened'|'not_found'|'handled';
   const openFact=async():Promise<FactOpenOutcome>=>{
     const handleFact=(fact:Row,personId?:string):FactOpenOutcome=>{
@@ -9506,7 +9515,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
   if(!policy?.definition){if(!opts.quiet)notify('This rule is no longer available. Refresh to see its source.','warning');return false;}
   // A catalogue rule in force opens as its catalogue rule page (rules/<entry>[/<lineId>]), where its lines, checks and history are;
   // the finding, fix panel and Resolve issues name it by policy id, which is not a catalogue address.
-  const entry=policy.status!=='retired'&&ruleCatalogueOn()?catalogueEntryOf(policy.definition.rule):undefined;
+  const entry=!opts.sheet&&policy.status!=='retired'&&ruleCatalogueOn()?catalogueEntryOf(policy.definition.rule):undefined;
   if(entry){
     const lines=(policy.definition.rule.lines||[]) as Row[];
     const revisionMismatch=opts.revision!=null&&policy.revision!=null&&policy.revision!==opts.revision;
@@ -11797,9 +11806,11 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
 // Proposals the coordinator discarded in this browser session (the job itself stays in history).
 const dismissedJobs=new Set<string>();
 /** The run whose buttons the open Auto-schedule panel shows (`data-run`, set by each draw). */
-const shownRun=()=>document.querySelector<HTMLElement>('#auto-panel:not([hidden]) .automatic-scheduling')?.dataset.run;
-/** Right before Apply, Stop, Add time, Continue or Cancel is sent: its run is still the one shown. */
-const stillShown=(id:string)=>{const now=shownRun();if(now&&now!==id)throw new Error('The panel now shows another run · nothing was done.');};
+const shownPanel=()=>document.querySelector<HTMLElement>('#auto-panel:not([hidden]) .automatic-scheduling')?.dataset;
+const shownRun=()=>shownPanel()?.run;
+/** Right before a button of a run sends anything: its run is still the one shown. A panel that has read no run yet, or
+ *  whose rota has none, names no run: with `rota` it must at least be that rota's. */
+const stillShown=(id:string,rota?:string)=>{const now=shownPanel();if(now?.run&&now.run!==id||rota&&now&&now.rota!==rota)throw new Error('The panel now shows another run · nothing was done.');};
 /** A press in the Auto-schedule panel is for the run it began on. The panel draws its buttons again when a job changes,
  *  and the browser then gives the click to whatever is drawn in that place. It acts only on the button pressed, or on the
  *  same button of the same run drawn again (`key`). A click without a press (a screen reader, element.click()) acts. */
@@ -12259,7 +12270,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     await renderPage();
   };
   const continueJob=async(id:string,options:{reason:string;minutes?:number})=>{
-    stillShown(id);
+    stillShown(id,w.id);
     const continued=await command<Row>('job.continue',options,id).catch(e=>supersededRun(e,w.id));
     if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');
     await loadQueuedJob(continued.job);
@@ -12386,6 +12397,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(step===3&&review&&editable&&n){
       const job=review;
       const discard=armed(button('Discard',async()=>{
+        stillShown(job.id,w.id);
         // Saved with the job (job.dismiss, audited: maintenance), so a reload or another browser shows it discarded too. A server
         // without that command keeps the discard in this browser session, as before.
         await command('job.dismiss',{reason:'Discard this proposal'},job.id,job.revision).catch(e=>{if(!(e instanceof ApiError&&(e.code==='UNKNOWN_COMMAND'||e.status===422)))throw e;});
@@ -12396,9 +12408,10 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const apply=holdOnRefusal(button(kept?`Apply ${plural(kept.kept,'change')}`:rechecked(job)?'Check again and apply':`Apply ${plural(n,'change')}`,async()=>{
         await applyJob(job,kept?{addition_indexes:kept.additions,removal_indexes:kept.removals}:undefined);await refresh();},worse?'secondary':'primary'));
       if(worse)discard.className='button primary';
-      foot.replaceChildren(discard,el('span',{class:'grow'}),...(kept?[button('Run again with the changes',()=>queue('generation'),'link-button')]:[]),apply);
+      foot.replaceChildren(discard,el('span',{class:'grow'}),...(kept?[button('Run again with the changes',()=>{stillShown(job.id,w.id);return queue('generation');},'link-button')]:[]),apply);
     }else if(step===3&&continuation)foot.replaceChildren(validate,el('span',{class:'grow'}),continuation);
-    else if(step===3&&shortfall&&editable&&cpSat)foot.replaceChildren(validate,el('span',{class:'grow'}),button('Fill everything else',()=>fillRest(shortfall!),'primary',{disabled:!runnable(),why:runReason(),'data-tip':'Fills every place that can be filled; the rest stays open for you.'}));
+    else if(step===3&&shortfall&&editable&&cpSat){const conflicted=shortfall;  // the run this button is drawn for, not a later one
+      foot.replaceChildren(validate,el('span',{class:'grow'}),button('Fill everything else',()=>fillRest(conflicted),'primary',{disabled:!runnable(),why:runReason(),'data-tip':'Fills every place that can be filled; the rest stays open for you.'}));}
     // A run going: the earlier steps lead back to it (its progress and Stop), never to a second run.
     // ME-03: on Review & apply its progress holds Stop and Cancel, so the footer offers no second Run or check.
     else if(active||st().starting)foot.replaceChildren();
@@ -12511,7 +12524,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // an older run), a new run with the same options does the same. No confirm: the press is the choice, its cost is on the
   // card, and nothing is applied before Review; the run's history records the choice as its reason.
   const fillRest=async(conflicted:Row)=>{
-    if(!conflicted.result?.resume_available)return queue('generation',true,{on_conflict:'continue_flagged'});
+    if(!conflicted.result?.resume_available){stillShown(conflicted.id,w.id);return queue('generation',true,{on_conflict:'continue_flagged'});}
     await continueJob(conflicted.id,{reason:'Chosen: Fill everything else (broken rules flagged Must fix)'});};
   // Continue a run from its saved checkpoint (job.continue) for the minutes chosen; nothing is applied until reviewed.
   const resumeControls=(latest:Row,tone:string)=>{const saved=st().resume;
@@ -12750,7 +12763,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           const more=timeField('search_minutes',Math.min(maxMinutes,before*2),{max:maxMinutes});
           const said=()=>{const n=more.value();return Number.isFinite(n)?duration(n*60):'…';};
           const again=button(`Run again for ${said()}`,()=>{if(!more.input.reportValidity())return;
-            minutes.set(more.value());st().minutes=more.value();return queue('generation');},'primary');
+            stillShown(latest.id,w.id);minutes.set(more.value());st().minutes=more.value();return queue('generation');},'primary');
           more.input.addEventListener('input',()=>{again.textContent=`Run again for ${said()}`;});
           continuation=again;feedback.append(more.wrap);
         }

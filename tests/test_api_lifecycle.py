@@ -70,6 +70,13 @@ def test_stale_edit_does_not_overwrite_saved_content(h):
     assert len(h.detail(w)["shifts"])==1
 
 
+def test_submit_from_an_old_revision_is_refused(h):
+    seen = h.shift(h.workspace())['workspace']
+    h.shift(seen, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
+    assert h.lifecycle(seen, 'submit', status=409)['error']['code'] == 'STALE_REVISION'
+    assert h.detail(seen)['workspace']['status'] == 'draft'
+
+
 def test_alternative_drafts_are_not_official_conflicts(h):
     a=h.shift(h.workspace("Alternative A"))
     b=h.shift(h.workspace("Alternative B"))

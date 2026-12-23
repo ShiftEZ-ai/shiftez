@@ -52,6 +52,14 @@ def test_successful_pass_pings_once_a_minute_after_database_heartbeat(h, monkeyp
     assert all(option == {'timeout': 3, 'follow_redirects': False, 'trust_env': False} for option in options)
 
 
+def test_each_engine_reports_for_itself_when_an_address_comes_back(monkeypatch, monitor):
+    monkeypatch.setattr(worker, 'id', lambda value: 1, raising=False)
+    first, second = type('Engine', (), {})(), type('Engine', (), {})()
+    for engine in (first, second, first):
+        worker.ping_app_heartbeat(engine)
+    assert len(monitor[0]) == 2
+
+
 def test_unset_monitor_does_not_ping(h, monkeypatch, monitor):
     monkeypatch.delenv('FMUC_HEARTBEAT_APP_URL')
     assert not worker.process_one(h.app.state.engine)

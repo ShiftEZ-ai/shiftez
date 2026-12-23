@@ -1,14 +1,14 @@
 """Inbox, audit log, Names & codes and access history use the one collection toolbar: filter, clear, count."""
 import re
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import pytest
 from playwright.sync_api import expect
 
 from apps.api.db import transaction
 from apps.api import models as m
-from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, planner_filter, pick_view, close_popover, toolbar, save_dialog, wait_held  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, planner_filter, pick_view, close_popover, toolbar, save_dialog, wait_held, pause_clock  # noqa: F401
 from .test_browser_uiux_polling import notification
 from .governance_support import developer
 from .collection_fixture import mount
@@ -366,7 +366,7 @@ def test_long_list_search_draws_once_per_pause_and_server_search_draws_once(brow
         # Hold the clock so the saved-view reply arrives during a pending search, before the typing pause can elapse.
         start = datetime(2026, 10, 5, 9, 0)
         page.clock.install(time=start)
-        page.clock.pause_at(start + timedelta(seconds=5))  # an installed clock still runs with real time until paused
+        pause_clock(page, 5000)  # an installed clock still runs with real time until paused
         list_id = 'fixture-search-draws'
         held = []
         page.route(f'**/api/table-views?table={list_id}', lambda route: held.append(route))

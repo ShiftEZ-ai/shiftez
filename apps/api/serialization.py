@@ -1294,14 +1294,22 @@ def progress_mapping(progress, *, live=False):
     return progress
 
 
+VALIDATION_PRIORITY_KEY = 'validation_priority'
+INTERNAL_PROGRESS_KEYS = frozenset({VALIDATION_PRIORITY_KEY})
+
+
 def job_progress_record(progress, *, include_events=False, focus_ids=()):
     progress = progress_mapping(progress)
-    if progress is None or not include_events:
-        return (progress if progress is None else
-                {key: value for key, value in progress.items() if key not in {'events', 'solution', 'precheck_issues'}})
+    if progress is None:
+        return None
+    public = {key: value for key, value in progress.items() if key not in INTERNAL_PROGRESS_KEYS}
+    if not public and any(key in INTERNAL_PROGRESS_KEYS for key in progress):
+        return None
+    if not include_events:
+        return {key: value for key, value in public.items() if key not in {'events', 'solution', 'precheck_issues'}}
     # Older running jobs may still hold organisation-wide published context.
     focus = set(focus_ids) if job_ids(focus_ids) else set()
-    value = dict(progress)
+    value = dict(public)
     if 'precheck_issues' in value:
         value['precheck_issues'] = _public_precheck_issues(value['precheck_issues'], focus=focus)
     if 'events' in value:

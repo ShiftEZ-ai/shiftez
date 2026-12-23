@@ -3,15 +3,15 @@ from collections.abc import Mapping
 from copy import deepcopy
 import secrets
 from packages.contracts import schemas as s
-from sqlalchemy import insert, select, update
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from uuid import uuid4
 from apps.api import live, models as m
 from apps.api.auth import digest, require_role
 from apps.api.errors import require, unique_violation
-from apps.api.serialization import (record, job_record, job_progress_record, json_value, generation_defaults_record,
-                                    progress_stage)
+from apps.api.serialization import (VALIDATION_PRIORITY_KEY, record, job_record, job_progress_record, json_value,
+                                    generation_defaults_record, progress_stage)
 from apps.api.serialization import (damaged_generation_context, job_result_with_reconciliation,
                                     retain_job_reconciliation, valid_proposal_edits, valid_run_selection)
 from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, fingerprint,
@@ -410,7 +410,7 @@ def prepare_feasibility(db, actor, command, settings):
             'event_currencies': (baseline_events, proposed_events), 'snapshot': snapshot}
 
 
-def queue_validation(db, actor, workspace, data, automatic=False):
+def queue_validation(db, actor, workspace, data, automatic=False, *, priority=None):
     """Join matching live checks. A reload observes a missed start until an explicit retry."""
     from .read_projections import input_stamp
     request_key = input_stamp(db, workspace)
@@ -432,12 +432,15 @@ def queue_validation(db, actor, workspace, data, automatic=False):
         if queued_key == request_key or (not data.get('validation_basis') and job.input_fingerprint == data['fingerprint']):
             return job
         job.status, job.error_code, job.completed_at = 'failed', 'STALE_INPUTS', m.now()
+        job.progress = job_progress_record(job.progress)
         job.revision += 1
     if pending:
         db.flush()
+    snapshot = {**data, 'validation_request_key': request_key}
     values = dict(department_id=actor.department_id, workspace_id=workspace.id, requested_by=actor.identity_id,
                   kind='validation', input_fingerprint=data['fingerprint'],
-                  input_snapshot={**data, 'validation_request_key': request_key})
+                  input_snapshot=snapshot,
+                  progress={VALIDATION_PRIORITY_KEY: priority} if priority is not None else None)
     matching = validation_jobs.where(key_column == request_key).execution_options(populate_existing=True).limit(1)
     for attempt in range(2):
         job = m.Job(**values)
@@ -455,14 +458,20 @@ def queue_validation(db, actor, workspace, data, automatic=False):
             if attempt == 1:
                 raise
         else:
+            # Draft saves enqueue their validation inside the workspace command.  That command's
+            # live change is intentionally a workspace delta, so it does not wake the worker's
+            # job lanes.  Publish the durable job topic here, after the insert has succeeded.
+            # PostgreSQL delivers NOTIFY only on commit, and the worker still has its bounded
+            # polling fallback for SQLite, out-of-band inserts, and missed notifications.
+            live.signal(db, job.department_id, scope='jobs', id=job.id)
             return job
 
 
-def queue_current_validation(db, actor, workspace, automatic=False):
+def queue_current_validation(db, actor, workspace, automatic=False, *, priority=None):
     """Durable intent to check current inputs, bound to this edit; no speculative complete snapshot."""
     value = record(workspace, exclude=('validation',))
     return queue_validation(db, actor, workspace, {'workspace': value, 'validation_basis': 'current',
-        'fingerprint': snapshot_hash([workspace.id, workspace.content_revision])}, automatic)
+        'fingerprint': snapshot_hash([workspace.id, workspace.content_revision])}, automatic, priority=priority)
 
 
 def queue_planner_preview(db, actor, command):
@@ -933,6 +942,7 @@ def apply_generation(db, actor, command):
         select(m.Shift).where(m.Shift.workspace_id == workspace.id, m.Shift.id.in_(chunk)))}
     assignments = {row.id: row for chunk in chunks(sorted(removed)) for row in db.scalars(
         select(m.Assignment).where(m.Assignment.id.in_(chunk)))}
+    delete_ids = []
     for removal in removals:
         shift = shifts.get(removal['shift_id'])
         assignment = assignments.get(removal['assignment_id'])
@@ -946,7 +956,17 @@ def apply_generation(db, actor, command):
             assignment.team_lead = True
             assignment.revision += 1
         else:
-            db.delete(assignment)
+            delete_ids.append(assignment.id)
+    if delete_ids:
+        if db.info.get('_track_input_changes'):
+            refs = db.info.setdefault('_input_changes', {})
+            for aid in delete_ids:
+                refs['assignments', aid] = {'kind': 'assignments', 'id': aid, 'revision': assignments[aid].revision}
+        for chunk in chunks(delete_ids):
+            db.execute(delete(m.Assignment).where(m.Assignment.id.in_(chunk))
+                       .execution_options(synchronize_session=False))
+        for aid in delete_ids:
+            db.expunge(assignments[aid])
     db.flush()
     rows = []
     for index, addition in zip(addition_indexes, additions):
@@ -968,10 +988,25 @@ def apply_generation(db, actor, command):
         rows.append({'id': plan['assignment_ids'][index],
                      'shift_id': shift.id, **fields, **assignment_source(actor, 'auto_schedule', job.id)})
     # One reviewed edit per changed session, including additions without a removal.
+    plain_shift_ids = [shift.id for shift in shifts.values() if not shift.series_id]
+    series_shift_ids = [shift.id for shift in shifts.values() if shift.series_id]
+    if db.info.get('_track_input_changes'):
+        refs = db.info.setdefault('_input_changes', {})
+        metadata_only = db.info.setdefault('_input_metadata_only', set())
+        for shift in shifts.values():
+            if shift.series_id and not shift.series_modified:
+                metadata_only.discard(('shifts', shift.id))
+                refs['shifts', shift.id] = {'kind': 'shifts', 'id': shift.id, 'revision': shift.revision + 1}
+            else:
+                metadata_only.add(('shifts', shift.id))
+    for chunk in chunks(plain_shift_ids):
+        db.execute(update(m.Shift).where(m.Shift.id.in_(chunk)).values(revision=m.Shift.revision + 1)
+                   .execution_options(synchronize_session=False))
+    for chunk in chunks(series_shift_ids):
+        db.execute(update(m.Shift).where(m.Shift.id.in_(chunk)).values(
+            revision=m.Shift.revision + 1, series_modified=True).execution_options(synchronize_session=False))
     for shift in shifts.values():
-        shift.revision += 1
-        if shift.series_id:
-            shift.series_modified = True
+        db.expire(shift, ('revision', 'series_modified'))
     if rows:
         db.execute(insert(m.Assignment).execution_options(render_nulls=True), rows)
     job.status = 'applied'

@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, holding  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, holding, pause_clock  # noqa: F401
 from .test_browser import whole_list
 from .test_browser_bulk_changes import DESKTOP, bar, caret, change_row, errors_of, panel, submit
 from .test_browser_bulk_sheet import no_light_path
@@ -103,7 +103,7 @@ def test_settings_arriving_during_a_preview_never_turn_it_into_apply(browser, li
             expect(button).to_have_text('Preview →')
             held.hold('**/api/commands/preview')
             # Time stands still: the settings land before the 300 ms busy spinner, whatever the runner's speed.
-            page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
+            pause_clock(page)
             with page.expect_request('**/api/commands/preview'):
                 submit(page)
             expect(button).to_have_text('Preview →')

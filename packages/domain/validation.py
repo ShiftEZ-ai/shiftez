@@ -913,7 +913,9 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
 
     groups = {}
     people = data.get('people') or {}
+    check = data.get('_check_budget', lambda: None)
     for pid, person in sorted(people.items()):
+        check()
         is_active = person.get('active', True)
         active_end = person_active_end(person, ws_end, zone) if ws_end is not None else None
         has_period_membership = bool(dept and ws_start is not None and ws_end is not None and any(

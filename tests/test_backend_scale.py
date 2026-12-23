@@ -20,6 +20,7 @@ from apps.api.db import transaction
 from apps.api.snapshots import fingerprint
 from packages.contracts.schemas import SeriesDefinition
 from packages.domain.recurrence import expand
+from tests import once_a_minute
 from tests.scheduler_departments import START, department
 from tests.test_performance_budget import check_budgets, python_budget
 
@@ -109,13 +110,13 @@ def measure(h, name, operation, monkeypatch=None, target=None):
     # Exclude collection of earlier fixtures in a reused pytest worker, as in scheduler performance tests.
     # GC remains enabled during the request, so its own allocation/collection costs are measured.
     gc.collect()
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     began, cpu = time.perf_counter(), time.process_time()
     try:
         result = operation()
     finally:
         elapsed, cpu_elapsed = time.perf_counter() - began, time.process_time() - cpu
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
         if target:
             for module, attribute, real in originals:
                 monkeypatch.setattr(module, attribute, real)

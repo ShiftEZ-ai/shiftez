@@ -156,7 +156,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   form.addEventListener('input',edited);form.addEventListener('change',edited);
   // After a refusal whose values can be changed, Save waits until other values have been checked.
   let unchecked=false;
-  const holdSubmit=(reason:string)=>holdDraftSubmit(form,reason||(unchecked?'Change the supervisor or the day. Save opens once that is checked.':''));
+  const holdSubmit=(reason:string)=>holdDraftSubmit(form,reason||(!unchecked?'':live?'Change the supervisor or the day. Save opens once that is checked.':'Choose another day and calculate the draft impact. Save opens once that is checked.'));
   if(session){
     form.addEventListener('supervisors-stale',()=>{
       if(!session.valid()&&!session.problem())holdSubmit('Check your access to this rota.');
@@ -237,7 +237,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     if(!ended||!(error instanceof UnavailableChange)||error.code!=='NOT_FOUND')return undefined;
     const {payload,expected_revision}=JSON.parse(body) as Command;
     const rota=await rotaMeta(String(payload?.workspace_id),path=>get(path,{fresh:true})).then(meta=>meta.workspace as Row,()=>null);
-    return rota?.status==='draft'&&rota.revision===expected_revision&&session?.valid()?ended:undefined;
+    return rota?.status==='draft'&&rota.revision===expected_revision&&(!session||session.valid())?ended:undefined;
   };
   // One calculation at a time: asking again while one runs queues one more run after it (overlapping runs could
   // leave the form with no usable result).
@@ -477,12 +477,12 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
           }
           throw error;
         }
-        if(!session&&error instanceof UnavailableChange){stopForReopen(error.message);throw new Error('');}
         const say=await changeable(error,now,ended);
         if(say){
           if(started!==epoch)throw new Error('The earlier changes were not saved.');
           unchecked=true;holdSubmit('');output.replaceChildren(note(say(),'error'));refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');
         }
+        if(!session&&error instanceof UnavailableChange){stopForReopen(error.message);throw new Error('');}
         // A fingerprint can fail before the revision check. It describes only the proposal sent.
         if(session&&staleSessionInputs(error,saveFingerprint)&&!unchanged?.())
           throw new Error(session.problem()||'The earlier changes were not saved.');

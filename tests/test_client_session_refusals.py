@@ -626,6 +626,50 @@ submit(form);await settle();assert.equal(writes.length,1);
 """)
 
 
+@pytest.mark.parametrize('phase', ['preview', 'command'])
+@pytest.mark.parametrize('gone', [False, True])
+def test_copying_past_a_supervisors_last_day_asks_for_another_day_while_the_rota_is_there(client_modules, phase, gone):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
+    run(client_modules, f"const phase='{phase}',gone={str(gone).lower()};" + REFUSE + r"""
+const {draftImpact}=await mod('draft_impact.js'),{isClosed}=await mod('planner_logic.js');
+const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
+const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
+const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id,sent=()=>previews.length+writes.length;
+const open=(ctx)=>{
+""" + dialogs + r"""
+  copySelected({workspace,shifts});
+};
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/workspaces/w1'))return gone?refused():json({workspace});
+  const q=JSON.parse(opts.body);(path==='/api/commands'?writes:previews).push(q);
+  if(q.payload.offset_days===7)return refused();
+  return json(path==='/api/commands'?{workspace:{...workspace,revision:5},shifts:[],validation:{error_count:0}}:preview);
+};
+open(()=>ctx);await settle();
+const form=document.querySelector('form'),reason=form.querySelector('textarea'),day=form.querySelector('input');
+const save=buttonText(form,'Copy into draft'),calcBtn=buttonText(form,'Calculate draft impact');
+change(reason,'Keep the note');
+if(phase==='command')submit(form);else calcBtn.click();
+await until(()=>form.querySelector('[role=alert]')&&!save.hasAttribute('aria-busy')&&!calcBtn.hasAttribute('aria-busy'));
+const said=form.querySelectorAll('[role=alert]').map(n=>n.textContent);
+assert.doesNotMatch(form.textContent,/Private|73|Synthetic/);assert.ok(save.disabled);assert.equal(sent(),1);
+submit(form);await settle();assert.equal(sent(),1);
+picker.setDateValue(day,'2026-10-06');day.dispatchEvent(new Event('change',{bubbles:true}));await settle();
+assert.ok(save.disabled);submit(form);await settle();assert.equal(sent(),1,'nothing is sent before the new day is checked');
+if(gone){
+  assert.deepEqual(said,[words('Copy',phase==='preview')]);
+  assert.ok(calcBtn.disabled);calcBtn.click();await settle();assert.equal(sent(),1);
+}else{
+  assert.equal(said.length,1);assert.match(said[0],/^A named supervisor in these sessions can’t be kept on the new day/);
+  assert.equal(form.querySelector('[role=alert]'),null);
+  calcBtn.click();await until(()=>!save.disabled);
+  submit(form);await until(()=>!form.isConnected);
+  assert.equal(writes.at(-1).payload.offset_days,2);assert.equal(writes.at(-1).payload.reason,'Keep the note');
+}
+""")
+
+
 def test_grid_conflict_keeps_only_a_numeric_revision(client_modules):
     run(client_modules, r"""
 for(const revision of [0,5,'5',null,undefined]){

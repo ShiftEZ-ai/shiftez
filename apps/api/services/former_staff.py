@@ -71,10 +71,16 @@ def with_current_labels(db, value, people, *, gone=None):
             return gone[pid]
         return {**row, 'display_name': gone[pid], **{key: '' for key in DETAILS if row.get(key)}}
 
+    def entry(item, key, owner=()):
+        return shown(item, words_of({*owner, *_mentioned(item, names.keys())}), key)
+
     def shown(item, words=None, key='', owner=()):
-        """`words` is None outside every entry. A list there holds entries, such as findings, rows or sessions: the names in
-        the words of one belong to the people it mentions by id, and to the `owner` under whose id the list is kept."""
+        """`words` is None outside every entry. A list there holds entries, such as findings, rows or sessions, and so do the
+        `sources` of a Fix list, one for each rule: the names in the words of one belong to the people it mentions by id, and
+        to the `owner` under whose id the list is kept."""
         if isinstance(item, dict):
+            if words is None and key == 'sources':
+                return {name: entry(child, name) for name, child in item.items()}
             result = {name: person(name, child) if name in gone and names[name] and _name(child) == names[name]
                       else shown(child, words, name, (name,) if name in names else owner) for name, child in item.items()}
             pid = next((item[name] for name in ('person_id', 'id') if isinstance(item.get(name), str) and item[name] in gone), None)
@@ -83,7 +89,7 @@ def with_current_labels(db, value, people, *, gone=None):
                     result[name] = gone[pid]
             return result
         if isinstance(item, list):
-            return [shown(child, words_of({*owner, *_mentioned(child, names.keys())}) if words is None else words, key) for child in item]
+            return [entry(child, key, owner) if words is None else shown(child, words, key) for child in item]
         if words and isinstance(item, str) and key.rpartition('_')[2] not in NOT_WORDS:
             for pattern, text in words:
                 item = pattern.sub(lambda _match, text=text: text, item)

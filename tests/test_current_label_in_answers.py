@@ -19,6 +19,8 @@ from packages.domain.candidate_evidence import candidate_evidence
 from .api_command_cases import at
 from .outbox_support import process_one_after_undo
 from .test_former_staff_label import FIRST, STAYS, leave, person
+from .test_leave_disclosure import setting
+from .test_leave_wording_everywhere import kinds_named, table, world  # noqa: F401
 from .test_published_changes import change
 from .test_staff_swaps import _build_source_pair, fixed_clock  # noqa: F401
 from .test_swap_name_privacy import SUFFIX, published_swap
@@ -66,6 +68,37 @@ def test_changes_that_are_no_longer_open(h, state):
         assert FIRST not in text and label in text, role
         assert SECOND in text, role
     assert FIRST in before and saved(h, m.Workspace, changed['workspace']['id'], 'validation') == before
+
+
+@BACKENDS
+def test_the_current_label_and_the_general_leave_words(h, request):
+    """Somebody has left who was on leave in a published rota, with a rule for them alone. A reader outside planning gets the
+    label and, where the department hides the kind of leave, the general words for it."""
+    ident = h.seed['people'][0]
+    person(h, ident, display_name=FIRST)
+    made = request.getfixturevalue('world')
+    answers = {name: table(made)[name] for name in ('published rota', 'coverage', 'waiting changes', 'schedule', 'timeline', 'person timeline')}
+    setting(h, 'none')
+
+    def read(role):
+        found = {}
+        for name, (path, params) in answers.items():
+            reply = h.client(role).get(path, params=params)
+            assert reply.status_code == 200, (role, name)
+            found[name] = reply.json()
+        return found
+    before = {role: read(role) for role in ('auditor', 'coordinator')}
+    assert all(any(FIRST in json.dumps(answer) for answer in found.values()) for found in before.values())
+    alone = [row for row in before['auditor']['published rota']['original_validation']['fix_list_context']['sources'].values() if row['who_label'] == FIRST]
+    assert alone and 'on leave or away' in json.dumps(before['auditor']['waiting changes'])
+    label = leave(h, ident)
+    for role, was in before.items():
+        for name, answer in read(role).items():
+            text = json.dumps(answer, ensure_ascii=False)
+            assert FIRST not in text and label in text, (role, name)
+            kinds = set(kinds_named(answer))
+            assert 'on leave or away' in text or (role, name) != ('auditor', 'waiting changes')
+            assert bool(kinds) == bool(set(kinds_named(was[name]))) and not (kinds and role == 'auditor'), (role, name)
 
 
 @BACKENDS

@@ -9,14 +9,14 @@ def test_every_open_own_save_counts_and_nothing_else(client_modules):
     automatic check, not a merge's worker job, and nothing once each has ended."""
     got = run_api(client_modules, HELD_REPLIES + r"""
 const got={},open=()=>api.openSaveNow(),edit=n=>api.command('shift.update',{workspace_id:'A',n},'s1',1).then(()=>'ok',e=>e.code);
-const next=async()=>{await until(()=>held.length);return held.shift();};
+const next=async()=>{await until('write sent',()=>held.length);return held.shift();};
 let allow;api.guardDraftEdits(()=>new Promise(r=>{allow=r;}));
-let save=edit(1);await until(()=>allow);got.guard=[open(),held.length];allow(true);api.guardDraftEdits(null);
+let save=edit(1);await until('edit check asked',()=>allow);got.guard=[open(),held.length];allow(true);api.guardDraftEdits(null);
 let reply=await next();got.sent=open();
 const second=edit(2);let between=[];window.addEventListener('rota-saved',()=>between.push(open()),{once:true});
 reply.ok();await save;got.queued=[...between,open()];(await next()).ok();await second;got.done=open();
-save=edit(3);(await next()).lose();await until(()=>api.confirmingNow());got.confirming=open();
-virtualClock=true;setTimeout(()=>{},0);await until(()=>held.length);virtualClock=false;held.shift().ok();await save;got.confirmed=open();
+save=edit(3);(await next()).lose();await until('checking',()=>api.confirmingNow());got.confirming=open();
+virtualClock=true;setTimeout(()=>{},0);await until('write sent',()=>held.length);virtualClock=false;held.shift().ok();await save;got.confirmed=open();
 save=closure();reply=await next();got.closure=open();reply.ok();await save;
 save=api.command('table_view.create',{table_key:'people',name:'v',definition:{}});reply=await next();got.view=open();reply.ok();await save;
 save=api.command('job.create',{workspace_id:'A',kind:'validation'});reply=await next();got.check=open();reply.ok();await save;
@@ -48,11 +48,11 @@ def test_the_own_reload_waits_for_every_save_then_decides_again(client_modules):
 const got={};
 for(const typed of [false,true]){
   const build='new-'+typed;stale.noticeServerBuild(build);reloads=0;said.length=0;asked.length=0;unsaved=false;
-  const saves=[edit(1),edit(2)];await until(()=>held.length);
+  const saves=[edit(1),edit(2)];await until('write sent',()=>held.length);
   const answers=[stale.updateAfter(true),stale.updateAfter(true)];
-  let later=false;setTimeout(()=>{later=true;},4000);virtualClock=true;setTimeout(()=>{},0);await until(()=>later);virtualClock=false;
-  const waiting=[reloads,...said];held.shift().ok();await saves[0];await until(()=>held.length);const between=reloads;
-  unsaved=typed;held.shift().ok();await saves[1];await until(()=>said.length===2);await new Promise(r=>realSetTimeout(r,1));
+  let later=false;setTimeout(()=>{later=true;},4000);virtualClock=true;setTimeout(()=>{},0);await until('4 s passed',()=>later);virtualClock=false;
+  const waiting=[reloads,...said];held.shift().ok();await saves[0];await until('write sent',()=>held.length);const between=reloads;
+  unsaved=typed;held.shift().ok();await saves[1];await until('wait over',()=>said.length===2);await new Promise(r=>setImmediate(r));
   got[typed]={answers,waiting,between,end:reloads,said:[...said]};
 }
 unsaved=false;reloads=0;stale.noticeServerBuild('new-idle');got.idle=[stale.updateAfter(true),reloads];
@@ -65,7 +65,7 @@ console.log(JSON.stringify(got));
 def test_a_waiting_save_dropped_by_a_new_sign_in_ends_the_wait(client_modules):
     """The queue never sends a save as another session: it ends then, and a reload that waits for it hears that."""
     got = stale(client_modules, r"""
-const saves=[edit(1),edit(2)];await until(()=>held.length);
+const saves=[edit(1),edit(2)];await until('write sent',()=>held.length);
 let gone=false;const wait=stale.afterSaves().then(()=>{gone=true;});
 await signInAgain();const during=[gone,api.openSaveNow()];held.shift().lose();
 const codes=await Promise.all(saves);await wait;

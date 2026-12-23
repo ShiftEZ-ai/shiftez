@@ -10,7 +10,6 @@ from .test_browser import browser, live_server, route_fetch, sign_in, wait_held,
 from .test_browser_about import open_about
 from .test_browser_audit_schedule_resize import DESKTOP, _rules_rota, _wait_planner_ready
 from .test_browser_planner import _two_strengths_rota
-from .test_browser_render_serial_pages import CATALOGUES
 
 pytestmark = pytest.mark.browser
 
@@ -19,6 +18,7 @@ LOCK = """([rota, shifts, revision]) => {for (const id of shifts) window.importB
 SAVE = """() => {window.importBundle('api.js').then(m =>
   m.command('table_view.create', {table_key: 'people', name: 'Synthetic view', definition: {}})).catch(() => 0);}"""
 IDLE = "() => window.importBundle('api.js').then(m => !m.openSaveNow())"  # a promise: evaluated, never a page predicate
+DRAWN_WITH = '**/api/policies/capabilities'  # the Auto-schedule & scoring page cannot be drawn without it
 WAITS = 'The page reloads once your last change is saved.'
 # Every listener that can ask on leaving, as the page has them now.
 GUARDS = """(() => {const add = window.addEventListener, drop = window.removeEventListener, on = window.leaveGuards = new Set();
@@ -208,38 +208,42 @@ def test_a_pressed_reload_asks_first_when_something_is_typed(browser, live_serve
     """Typed after the update was offered: the update bar's Reload, and Reload to update in About and on a page that failed,
     ask with the page's own question. Keep editing keeps the text, Discard changes reloads (the browser does not ask
     again), and with nothing typed the press reloads at once."""
-    context, page = open_page(browser, live_server, 'admin', 'configuration/department')
+    context, page = open_page(browser, live_server, 'admin', 'configuration/' + ('auto_schedule' if button == 'failed' else 'department'))
     asked, held = [], []
     page.on('dialog', lambda dialog: (asked.append(dialog.type), dialog.accept()))
     page.route('**/api/about', h.route_json('admin', '/api/about', lambda body: {**body, 'release': '9.9.9+synthetic'}))
     typed, field = 'Fictional unsaved department', page.get_by_label('Department name', exact=True)
-    saved = h.get('admin', '/api/me')['department']['name']
+    if button == 'failed':
+        typed, field = '12', page.locator('.score-weights input').first
     question = page.get_by_role('dialog', name='Leave this page?', exact=True)
+
+    def refuse(route):
+        route.fulfill(status=422, json={'error': {'code': 'SCHEMA_INVALID', 'message': 'Synthetic refusal'}})
 
     def offered(typing):
         """The button, on a page drawn anew. A page that failed has it only with something unsaved, or a window open."""
         page.reload()
-        expect(field).to_have_value(saved, timeout=20000)
+        expect(field).to_be_visible(timeout=20000)
         page.evaluate('() => {window.sameDocument = true;}')
         deploy(page)
         if button == 'bar':
             return page.locator('.update-bar').get_by_role('button', name='Reload', exact=True)
-        if button == 'failed':  # a live update draws the page again, and its read is refused meanwhile
-            field.focus()
-            someone_changes(page, 'people')
-            field.blur()
-            page.route(CATALOGUES, lambda route: held.append(route))
+        if button == 'failed':  # a live update draws the page again, and what that draw reads is refused
+            page.route(DRAWN_WITH, lambda route: held.append(route))
             someone_changes(page, 'settings')
+            expect(page.locator('#main:not([data-loaded-view])')).to_have_count(1, timeout=15000)  # the draw has begun
             wait_held(page, held)
-            page.unroute(CATALOGUES)
             if typing:
                 field.fill(typed)
             else:
                 about = open_about(page)
+            page.unroute(DRAWN_WITH)
+            page.route(DRAWN_WITH, refuse)
             while held:
-                held.pop().fulfill(status=422, json={'error': {'code': 'SCHEMA_INVALID', 'message': 'Synthetic refusal'}})
+                refuse(held.pop())
             again = page.locator('#main > .redraw-failed').get_by_role('button', name='Reload to update', exact=True)
             expect(again).to_be_visible(timeout=15000)
+            page.unroute(DRAWN_WITH)
             if not typing:
                 page.keyboard.press('Escape')
                 expect(about).to_have_count(0)

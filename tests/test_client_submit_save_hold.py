@@ -951,7 +951,7 @@ def test_an_undo_or_redo_under_way_holds_every_step(client_modules):
 const steps=['workspace.submit','workspace.approve','workspace.publish','workspace.merge.apply'],got={},slow=fetch;
 globalThis.fetch=(p,o)=>steps.includes(JSON.parse(o?.body||'{}').kind)?Promise.resolve(J({})):slow(p,o);  // a step sent is answered at once
 const press=async()=>{const all=new Set();for(const k of steps)all.add(await api.command(k,{reason:'x'},'A',1).then(()=>'SENT',e=>e.code));return [...all];};
-const next=()=>until(()=>held.length),went=send=>send().then(()=>'ok',()=>0);
+const next=()=>until('write sent',()=>held.length),went=send=>send().then(()=>'ok',()=>0);
 const ways={bar:()=>api.undoLatestDraft('A',{id:'e1',revision:1,own:false}),message:()=>api.command('workspace.undo',{reason:'Undo',undo_of:'e1'},'A',1),
   redo:()=>api.redoDraft({id:'A',revision:1})};
 for(const [name,send] of Object.entries(ways)){
@@ -960,8 +960,8 @@ for(const [name,send] of Object.entries(ways)){
   const first=api.command('shift.action',{workspace_id:'A'},undefined,1);save=went(send);await next();
   window.addEventListener('rota-saved',()=>{row.queued=kind('A');},{once:true});held.shift().ok();await first;await next();held.shift().ok();await save;
   save=went(send);await next();await signInAgain();row.signedInAgain=[kind('A')];held.shift().ok();await save;row.signedInAgain.push(kind('A'));api.clearUnconfirmedSave();
-  save=went(send);await next();held.shift().lose();await until(()=>api.confirmingNow());
-  virtualClock=true;setTimeout(()=>{},0);const drop=async()=>{while(virtualClock){held.splice(0).forEach(h=>h.lose());await new Promise(r=>realSetTimeout(r,1));}};void drop();
+  save=went(send);await next();held.shift().lose();await until('checking',()=>api.confirmingNow());
+  virtualClock=true;setTimeout(()=>{},0);const drop=async()=>{while(virtualClock){held.splice(0).forEach(h=>h.lose());await new Promise(r=>setImmediate(r));}};void drop();
   await save;virtualClock=false;row.lost=kind('A');api.clearUnconfirmedSave();
 }
 console.log(JSON.stringify(got));process.exit(0);

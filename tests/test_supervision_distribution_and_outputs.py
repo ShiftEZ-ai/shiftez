@@ -283,6 +283,20 @@ def test_supervisor_pairing_covers_each_supervisor_before_repeating(h):
     assert any(row['name'] == 'supervision_first_trainee' for row in result['objectives'])
 
 
+def test_weekly_supervision_spread_balances_one_trainee_sessions(h):
+    data, supervisors, trainees, _ = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=1, sessions=4, trainees_per_supervisor=4,
+    )
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    draft = apply(data, result)
+    check = evaluate(draft)
+    assert check['valid']
+    loads = Counter(p['supervisor_person_id'] for shift in draft['shifts']
+                    for p in shift['participants'] if p['person_id'] in trainees)
+    assert [loads.get(sid, 0) for sid in supervisors] == [2, 2]
+
+
 def test_per_session_supervision_output_across_all_surfaces(h):
     trainee, supervisor, colleague = h.seed['people']
     h.command('coordinator', 'membership.create', {

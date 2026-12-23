@@ -7099,7 +7099,7 @@ export type SupervisionSpreadExplanation = {
   "severity"?: string | null;
   "code"?: "SUPERVISION_SPREAD_EXPLANATION";
   "finding_code"?: "SUPERVISION_LEVEL";
-  "status": "unavailable" | "search_ended_early";
+  "status": "unavailable" | "search_ended_early" | "not_configured";
   "proven": boolean;
   "actual": Record<string, number>;
   "maximum"?: number | null;

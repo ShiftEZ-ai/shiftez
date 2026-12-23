@@ -11978,7 +11978,6 @@
         "type": "object"
       },
       "SupervisionSpreadBlocker": {
-        "additionalProperties": false,
         "properties": {
           "code": {
             "title": "Code",
@@ -12102,7 +12101,8 @@
           "status": {
             "enum": [
               "unavailable",
-              "search_ended_early"
+              "search_ended_early",
+              "not_configured"
             ],
             "title": "Status",
             "type": "string"

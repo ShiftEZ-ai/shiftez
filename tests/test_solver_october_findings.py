@@ -131,4 +131,32 @@ def test_uneven_supervision_diagnostic_is_honest_about_optimality(proven, status
     [row] = rows
     assert row['status'] == status_text and row['proven'] is proven
     assert ('unavailable' in row['message']) is proven
-    assert row['blockers'][0]['code'] == 'CAPACITY'
+    assert row['blockers'] == []
+
+
+def test_uneven_supervision_diagnostic_marks_tiebreak_not_configured():
+    validation = {'findings': [{
+        'code': 'SUPERVISION_LEVEL', 'shift_id': 'shift', 'severity': 'warning',
+        'detail': {'actual': {'supervisor-a': 2, 'supervisor-b': 0}},
+    }]}
+    [row] = explain_unmet_requirements({'policies': []}, validation, [])
+    assert row['status'] == 'not_configured'
+    assert row['proven'] is False
+    assert row['blockers'] == []
+
+
+def test_uneven_supervision_diagnostic_keeps_only_pairing_blockers():
+    shift = 'shift'
+    validation = {'findings': [
+        {'code': 'SUPERVISION_LEVEL', 'shift_id': shift, 'severity': 'warning',
+         'detail': {'actual': {'supervisor-a': 2, 'supervisor-b': 0}}},
+        {'code': 'SUPERVISOR_CAPACITY', 'shift_id': shift, 'person_id': 'supervisor-a',
+         'message': 'Supervisor capacity is full', 'detail': {}},
+        {'code': 'SUPERVISOR_CAPACITY', 'shift_id': 'other-shift', 'person_id': 'supervisor-a',
+         'message': 'Unrelated capacity finding', 'detail': {}},
+    ]}
+    [row] = explain_unmet_requirements({'policies': []}, validation, [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    ])
+    assert [blocker['message'] for blocker in row['blockers']] == ['Supervisor capacity is full']

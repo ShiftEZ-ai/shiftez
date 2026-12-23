@@ -800,9 +800,16 @@ export function solverRationale(job:Row,o:{zone?:string;name?:(kind:string,id:st
       el('h4',{},'Supervision pairing explanations'),
       el('ul',{class:'why-list'},...spread.map(item=>{
         const status=item.status==='unavailable'?'A more even pairing was unavailable under the proven priorities.':
+          item.status==='not_configured'?'The supervision spread tie-break was not run.':
           'Search ended early before proving whether a more even pairing was available.';
-        const blockers=Array.isArray(item.blockers)?(item.blockers as Row[]).map(x=>String(x.message||x.code||'')).filter(Boolean):[];
-        return el('li',{},status,blockers.length?el('div',{class:'muted'},'Blockers: '+blockers.join('; ')):'');
+        const session=item.shift_id?String(o.name?.('shifts',String(item.shift_id))||item.shift_id):'';
+        const head=session?el('strong',{},session):'';
+        const blockers=Array.isArray(item.blockers)?(item.blockers as Row[]).map(x=>{
+          const person=x.person_id?String(o.name?.('people',String(x.person_id))||x.person_id):'';
+          const message=String(x.message||x.code||'');
+          return person?`${person}: ${message}`:message;
+        }).filter(Boolean):[];
+        return el('li',{},head,head?' — ':'',status,blockers.length?el('div',{class:'muted'},'Blockers: '+blockers.join('; ')):'');
       }))));
   }
   return el('details',{class:'auto-rationale'},el('summary',{},'Placement & rotation decisions'),...sections);

@@ -1339,7 +1339,8 @@ def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministi
         outcome['status'] = 'candidate_feasible'
     if 'objectives' in result:
         # The original objective proof describes a different incumbent.
-        for key in ('objectives', 'compiled_component_values', 'allocation_diagnostics', 'fair_share_search'):
+        for key in ('objectives', 'compiled_component_values', 'allocation_diagnostics',
+                    'supervision_spread_explanations', 'fair_share_search'):
             outcome.pop(key, None)
         outcome.update(weighted_status='FEASIBLE', score_completed=repaired['score_completed'],
                        objective_components=repaired['objective_components'], breaks=repaired['breaks'])

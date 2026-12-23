@@ -9355,6 +9355,8 @@ class GenerationOutcome(Schema):
 
 
 class SupervisionSpreadBlocker(Schema):
+    model_config = ConfigDict(extra='ignore')
+
     code: str
     message: str
     person_id: ID | None = None
@@ -9369,7 +9371,7 @@ class SupervisionSpreadExplanation(Schema):
     severity: str | None = None
     code: Literal['SUPERVISION_SPREAD_EXPLANATION'] = 'SUPERVISION_SPREAD_EXPLANATION'
     finding_code: Literal['SUPERVISION_LEVEL'] = 'SUPERVISION_LEVEL'
-    status: Literal['unavailable', 'search_ended_early']
+    status: Literal['unavailable', 'search_ended_early', 'not_configured']
     proven: bool
     actual: dict[ID, int]
     maximum: int | None = None

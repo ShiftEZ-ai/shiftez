@@ -42,8 +42,11 @@ def explain_unmet_requirements(data, validation, objectives):
     spread_rows = []
     spread_index = next((i for i, row in enumerate(objectives)
                          if row.get('name') == 'supervision_spread_tiebreak'), None)
-    spread_proven = spread_index is not None and all(row.get('proven_optimal') is True
-                                                     for row in objectives[:spread_index + 1])
+    spread_configured = spread_index is not None
+    spread_proven = spread_configured and all(
+        row.get('proven_optimal') is True and row.get('search_status', 'OPTIMAL') == 'OPTIMAL'
+        for row in objectives[:spread_index + 1]
+    )
     for finding in observations:
         if finding['code'] not in {'QUOTA_BELOW_MINIMUM', 'SCOPED_COVERAGE_GAP', 'BALANCE_GOAL', 'BALANCE_PAIR',
                                    'ALLOCATION_ORDER', 'SUPERVISION_LEVEL'}:
@@ -57,27 +60,30 @@ def explain_unmet_requirements(data, validation, objectives):
             if not uneven:
                 continue
             blockers = []
-            related = [row for row in observations if row.get('shift_id') == finding.get('shift_id')
-                       and row.get('code') in {'SUPERVISOR_SCOPED_CAPACITY', 'SUPERVISOR_CAPACITY',
-                                               'SUPERVISION_RANK', 'SUPERVISION_GAP', 'UNAVAILABLE',
-                                               'CAPABILITY_GAP', 'MIN_REST', 'TIME_OVERLAP'}]
-            for row in related:
-                blockers.append({'code': row['code'], 'message': row.get('message', ''),
-                                 'person_id': row.get('person_id'), 'rule_id': row.get('rule_id')})
-            if not blockers:
-                reason = detail.get('reason')
-                reason_codes = {'capacity': ('CAPACITY', 'Supervisor capacity limited the more even distribution.'),
-                                'eligibility': ('ELIGIBILITY_LIMIT', 'Rank, skill, or supervisor eligibility limited the more even distribution.'),
-                                'unpaired': ('FIXED_OR_UNAVAILABLE_PAIR', 'A fixed pairing or unavailable trainee prevented a more even distribution.'),
-                                'unavoidable_gap': ('HIGHER_PRIORITY_CONSTRAINT', 'A higher-priority constraint limited the more even distribution.'),
-                                'imbalance': ('HIGHER_PRIORITY_CONSTRAINT', 'A higher-priority constraint limited the more even distribution.')}
-                code, blocker_message = reason_codes.get(reason, ('HIGHER_PRIORITY_CONSTRAINT',
-                    'A higher-priority constraint or fixed pairing limited the more even distribution.'))
-                blockers.append({'code': code, 'message': blocker_message})
-            status = 'unavailable' if spread_proven else 'search_ended_early'
+            pairing_people = set(actual)
+            pairing_people.update((detail.get('assignment') or {}).keys())
+            pairing_people.update((detail.get('assignment') or {}).values())
+            related_codes = {'SUPERVISOR_SCOPED_CAPACITY', 'SUPERVISOR_CAPACITY', 'SUPERVISION_RANK',
+                             'SUPERVISION_GAP', 'UNAVAILABLE', 'CAPABILITY_GAP', 'MIN_REST', 'TIME_OVERLAP'}
+            if spread_proven:
+                for row in observations:
+                    if row.get('shift_id') != finding.get('shift_id') or row.get('code') not in related_codes:
+                        continue
+                    row_detail = row.get('detail') or {}
+                    row_people = {row.get('person_id'), row_detail.get('supervisor_person_id')}
+                    row_people.update(row_detail.get('person_ids') or ())
+                    row_people.discard(None)
+                    if not row_people.intersection(pairing_people):
+                        continue
+                    blockers.append({'code': row['code'], 'message': row.get('message', ''),
+                                     'person_id': row.get('person_id'), 'rule_id': row.get('rule_id')})
+            status = ('unavailable' if spread_proven else 'search_ended_early'
+                      if spread_configured else 'not_configured')
             message = ('A more even supervision pairing was unavailable under the proven priorities.'
                        if spread_proven else
-                       'Search ended early before proving whether a more even supervision pairing was available.')
+                       'Search ended early before proving whether a more even supervision pairing was available.'
+                       if spread_configured else
+                       'The supervision spread tie-break was not run.')
             spread_rows.append({**{k: finding.get(k) for k in ('rule_id', 'shift_id', 'start', 'end', 'severity')},
                                 'code': 'SUPERVISION_SPREAD_EXPLANATION', 'finding_code': 'SUPERVISION_LEVEL',
                                 'status': status, 'proven': spread_proven, 'actual': actual,

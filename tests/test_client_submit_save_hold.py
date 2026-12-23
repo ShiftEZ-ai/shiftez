@@ -280,7 +280,7 @@ def test_composable_hold_reasons_visible_way_out_and_cross_page_reconcile(client
                               ('rule_check_api.js', 'createSaveCheckClock,CHECK_WAIT')) + r"""
 const calls=[];
 let view='schedule',workspaceId='w1',saveState=null,autoChecking=false,autoCheckKey='',checkAccessEpoch=1,session=1;
-let unconfirmedIds=[],wholeReads=[],wholeFails=false,refreshFailed=false,pageFailed=false,readsCount=0;
+let unconfirmedIds=[],wholeReads=[],wholeFails=false,refreshFailed=false,pageFailed=false,readsCount=0,bootAttempt=0;
 let saveError='',saveUnconfirmed=false,inPlace=true;
 const WHOLE_LOADING='Loading the whole rota…';
 const schedSubPage=()=>false,onSessionReset=()=>{},routeQuery=new URLSearchParams();
@@ -759,7 +759,8 @@ HELD_REPLIES = r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
 const held=[];
 globalThis.fetch=(p,o)=>o?.method==='POST'?new Promise((ok,no)=>{
-  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),lose:()=>no(new TypeError('connection lost'))});
+  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),lose:()=>no(new TypeError('connection lost')),
+    refuse:(status=422)=>ok(J({error:{code:'SYNTHETIC',message:'Refused'}},status))});
   o.signal?.addEventListener('abort',()=>no(new DOMException('aborted','AbortError')));}):Promise.resolve(J({identity_id:'me'}));
 const signInAgain=async()=>(await api.probeSession()).adopt();await signInAgain();
 const events=[];for(const t of ['rota-save-pending','rota-saving','rota-saved','rota-save-settled','rota-save-failed'])
@@ -835,11 +836,25 @@ mark([]);console.log(JSON.stringify({first,read,again:[kind('X'),kind('W')]}));
 CHECK_FRAGMENT = r'\n(let unconfirmedSaid = .*?\nasync function checkRotaAfterUnconfirmed\(.*?\n\})\n'
 CHECK_STUBS = r"""
 const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,sessionChanged,ApiError}=api;
-let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,workspaceId='X',during=()=>{},reads=0,unreadable=false;
+let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,bootAttempt=0,workspaceId='X',during=()=>{},reads=0,unreadable=false;
 const checkViewDraft=()=>workspaceId,forgetSchedule=()=>{},paintSave=()=>{},settleRefusal=()=>{},releaseSteps=()=>{},holdSteps=()=>{};
 const notify=()=>{},couldntLoad=x=>x,readsDone=()=>reads,refresh=async()=>{await null;if(!workspaceId)during();reads++;};
 const wholeRota=async()=>{during();if(unreadable)throw new ApiError('NOT_FOUND','gone',404);};
 """
+
+
+@pytest.mark.parametrize('where', ['rota', 'unreadable', 'home'])
+def test_a_check_overtaken_by_a_new_start_clears_nothing(client_modules, where):
+    """The rota answered, was no longer readable, or (on a page without one) the refresh was the reading, after the page
+    started again for other roles: the save stays unconfirmed, with its words and the hold, until the next check."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS.replace('releaseSteps=()=>{}', 'releaseSteps=()=>{released++;}') + "let saveErrorIn=null,released=0;\n" + cut(source, CHECK_FRAGMENT)
+                  + f"const where={json.dumps(where)};" + r"""
+workspaceId=where==='home'?'':'X';unreadable=where==='unreadable';mark(where==='home'?[]:['X']);saveError='Couldn’t confirm';saveUnconfirmed=true;
+during=()=>{bootAttempt++;during=()=>{};};const now=()=>[kind('X'),saveError,saveUnconfirmed,released];
+await checkRotaAfterUnconfirmed(workspaceId||undefined);const overtaken=now();await checkRotaAfterUnconfirmed(workspaceId||undefined);
+console.log(JSON.stringify([overtaken,now()]));process.exit(0);""")
+    assert got == [['unconfirmed', 'Couldn’t confirm', True, 0], [None, '', False, 1]]
 
 
 def test_read_answered_before_a_mark_never_clears_it(client_modules):
@@ -941,3 +956,31 @@ const during=[api.savingNow(),api.ownChange({command:sent})];answer();await save
 console.log(JSON.stringify({length:sent?.length,during,seen,after:api.savingNow()}));
 """)
     assert got == {'length': 36, 'during': [True, False], 'seen': [[True, 7, True, ['A'], False, True]], 'after': False}
+
+
+def test_an_undo_or_redo_under_way_holds_every_step(client_modules):
+    """The top bar's Undo (undoLatestDraft), a message's Undo and a Redo hold Submit, Approve, Publish and Merge like any
+    other save: from the press, while it waits behind another save, until its reply. A lost reply, or one that comes after
+    signing in again, leaves the rota unconfirmed."""
+    got = run_api(client_modules, HELD_REPLIES + r"""
+const steps=['workspace.submit','workspace.approve','workspace.publish','workspace.merge.apply'],got={},slow=fetch;
+globalThis.fetch=(p,o)=>steps.includes(JSON.parse(o?.body||'{}').kind)?Promise.resolve(J({})):slow(p,o);  // a step sent is answered at once
+const press=async()=>{const all=new Set();for(const k of steps)all.add(await api.command(k,{reason:'x'},'A',1).then(()=>'SENT',e=>e.code));return [...all];};
+const next=()=>until('write sent',()=>held.length),went=send=>send().then(()=>'ok',()=>0);
+const ways={bar:()=>api.undoLatestDraft('A',{id:'e1',revision:1,own:false}),message:()=>api.command('workspace.undo',{reason:'Undo',undo_of:'e1'},'A',1),
+  redo:()=>api.redoDraft({id:'A',revision:1})};
+for(const [name,send] of Object.entries(ways)){
+  const row=got[name]={};
+  let save=went(send);row.pressed=kind('A');await next();row.steps=await press();held.shift().ok();await save;row.done=[kind('A'),...await press()];
+  const first=api.command('shift.action',{workspace_id:'A'},undefined,1);save=went(send);await next();
+  window.addEventListener('rota-saved',()=>{row.queued=kind('A');},{once:true});held.shift().ok();await first;await next();held.shift().ok();await save;
+  save=went(send);await next();await signInAgain();row.signedInAgain=[kind('A')];held.shift().ok();await save;row.signedInAgain.push(kind('A'));api.clearUnconfirmedSave();
+  save=went(send);await next();held.shift().lose();await until('checking',()=>api.confirmingNow());
+  virtualClock=true;setTimeout(()=>{},0);const drop=async()=>{while(virtualClock){held.splice(0).forEach(h=>h.lose());await new Promise(r=>setImmediate(r));}};void drop();
+  await save;virtualClock=false;row.lost=kind('A');api.clearUnconfirmedSave();
+}
+console.log(JSON.stringify(got));process.exit(0);
+""")
+    row = {'pressed': 'saving', 'steps': ['SAVE_IN_PROGRESS'], 'done': [None, 'SENT'], 'queued': 'saving',
+           'signedInAgain': ['saving', 'unconfirmed'], 'lost': 'unconfirmed'}
+    assert got == {'bar': row, 'message': row, 'redo': row}

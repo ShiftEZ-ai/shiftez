@@ -4,11 +4,11 @@ import json
 import subprocess
 
 
-def words(client_modules, code, issues=None, total=None):
+def words(client_modules, code, issues=None, total=None, kind='generation'):
     script = (f"globalThis.document={{cookie:''}};globalThis.matchMedia=()=>({{matches:false,addEventListener(){{}}}});"
               f"const f=await import({json.dumps((client_modules/'findings.js').as_uri())});const i=JSON.parse(process.argv[1]);"
-              f"console.log(JSON.stringify(f.runError(i.code,i.issues,i.total??undefined)));")
-    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps({'code': code, 'issues': issues, 'total': total})],
+              f"console.log(JSON.stringify(f.runError(i.code,i.issues,i.total??undefined,i.kind)));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps({'code': code, 'issues': issues, 'total': total, 'kind': kind})],
                          capture_output=True, text=True, check=True, timeout=15)
     return json.loads(out.stdout)
 
@@ -36,6 +36,13 @@ def test_incompatible_rules_without_a_list_open_rules(client_modules):
         assert words(client_modules, 'SOLVER_RULE_INCOMPATIBLE', issues) == {
             'head': 'A rule can’t be scheduled automatically',
             'body': 'Change the lines marked on Rules, then run auto-schedule again.', 'action': 'rules', 'lines': []}
+
+
+def test_a_check_that_met_incompatible_rules_asks_to_check_again(client_modules):
+    said = words(client_modules, 'SOLVER_RULE_INCOMPATIBLE', [issue('r1', 0)], kind='validation')
+    assert said['body'] == 'Change these lines, then check again:'
+    assert words(client_modules, 'SOLVER_RULE_INCOMPATIBLE', kind='validation')['body'] == (
+        'Change the lines marked on Rules, then check again.')
 
 
 def test_access_revoked_says_who_can_give_access(client_modules):

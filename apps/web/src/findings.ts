@@ -30,7 +30,7 @@ export const FINDING_NEXT:Readonly<Record<string,string>>={SUPERVISION_PAIRING:'
 /** Why an auto-schedule run stopped or did not start, by its error code (DL-049): the one place these words live. */
 export const RUN_ERROR_WORDS={
   SOLVER_RULE_INCOMPATIBLE:{head:(n:number)=>n?`${plural(n,'rule line')} can’t be scheduled automatically`:'A rule can’t be scheduled automatically',
-    body:(n:number)=>n?'Change these lines, then run auto-schedule again:':'Change the lines marked on Rules, then run auto-schedule again.',action:'Open Rules'},
+    body:(n:number,kind:StopKind)=>n?`Change these lines, then ${kind==='validation'?'check again':'run auto-schedule again'}:`:jobStop(kind,'SOLVER_RULE_INCOMPATIBLE').next,action:'Open Rules'},
 } as const;
 /** One rule line a run can't schedule: its rule, its line number (when the issue names one) and the server's reason. */
 export type RunLine={rule_id:string;line:number|null;reason:string};
@@ -47,7 +47,7 @@ export function runError(code:string,issues?:unknown,total?:number,kind:StopKind
     // A capped list (total beyond what came) still names what came, and Open Rules shows the rest: total counts issues, not
     // lines, so it never inflates the head.
     const capped=Array.isArray(issues)&&(total??0)>issues.length;
-    return {head:w.head(lines.length),body:w.body(lines.length),action:!lines.length||capped?'rules':null,lines};
+    return {head:w.head(lines.length),body:w.body(lines.length,kind),action:!lines.length||capped?'rules':null,lines};
   }
   const stop=jobStop(kind,code);
   return {head:kind==='validation'?'The check stopped':'This run could not finish',body:jobStopWords(stop),action:stop.advice==='do_first'?null:'feedback',lines:[]};

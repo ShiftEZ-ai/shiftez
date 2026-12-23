@@ -4062,6 +4062,13 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return rule_catalogue.entry_history(db, actor_for(request, db), catalogue_id, version, page, limit)
 
+    @app.get('/api/rules/catalogue/{catalogue_id}/conflicts', response_model=s.RuleFamilyConflicts)
+    def rule_family_conflicts(catalogue_id: str, request: Request, version: int = Query(1, ge=1, le=2), day: s.date | None = None):
+        """The rules of this policy family in force on the same dates, whatever they come from, and how to make them one."""
+        from .services import rule_family
+        with transaction(engine) as db:
+            return rule_family.conflicts(db, actor_for(request, db), catalogue_id, version, day)
+
     @app.get('/api/rules/catalogue/{catalogue_id}/detail')
     def rule_catalogue_detail(catalogue_id: str, request: Request, version: int = Query(1, ge=1, le=2),
                               day: s.date | None = None, policy_id: str | None = None, line_id: str | None = None,

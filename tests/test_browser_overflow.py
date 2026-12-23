@@ -35,7 +35,7 @@ GUARD_SETTLED = (
     "  const refitDue = () => [...document.querySelectorAll('.view-legend')].some(k => k.clientWidth && !fitted(k));\n"
     "  for (let n = 0; n < 300 && refitDue(); n++) await frame();\n"
     "  const run = (\n" + GUARD + "\n  );\n"
-    "  const found = run(args);\n"
+    "  const found = await run(args);\n"
     "  if (args.focus) document.querySelector('.sidebar')?.dispatchEvent(new MouseEvent('mouseleave'));\n"
     "  return found;\n"
     "}"

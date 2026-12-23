@@ -7,6 +7,7 @@ from datetime import date, timedelta
 import hashlib
 from itertools import chain
 import json
+from uuid import uuid4
 
 from .conditions import (COUNT_BUCKET, _bucket_descriptor, absolute_values, active_rules, multiple_versions,
                          obligation_slot, selector_dependencies, selector_scopes)
@@ -72,6 +73,29 @@ def digest(value):
 
 def project(row, fields):
     return {key: row[key] for key in fields if key in row}
+
+
+_FRAGMENT = 'fragment:' + uuid4().hex  # no stored text can hold it
+
+
+def shift_digest(value, row, fragments):
+    """`digest(value)` for the `shift_input` of `row`. Its type and template copies are most of it, and a prepared rota's
+    sessions share a few of them, so `fragments` keeps the canonical text of each beside the object it came from."""
+    def text(part):
+        return json.dumps(part, sort_keys=True, separators=(',', ':'), default=json_default)
+
+    small, large = dict(value), []
+    for key in ('series_snapshot', 'type_snapshot'):  # in the order of the canonical text
+        source = row.get(key)
+        if not source or key not in value:
+            continue
+        known = fragments.get((key, id(source)))
+        if known is None or known[0] is not source:
+            known = fragments[key, id(source)] = source, text(value[key])
+        small[key] = _FRAGMENT
+        large.append(known[1])
+    pieces = text(small).split(f'"{_FRAGMENT}"')
+    return hashlib.sha256(''.join(chain.from_iterable(zip(pieces, [*large, '']))).encode()).hexdigest()
 
 
 # Snapshot fields no check reads: catalogue descriptions and revisions (a duty type's revision is read, so types keep
@@ -393,6 +417,18 @@ def generation_input(value):
     return GenerationOptions.model_validate(value or {}).model_dump(mode='json', exclude=GENERATION_RUNTIME_OPTIONS)
 
 
+def distinct_definitions(data, shifts):
+    """Each different effective definition of these duties once: a month repeats a few types hundreds of times."""
+    from .validation import _effective_type_definition_view
+    seen = {}
+    for shift in shifts:
+        definition = _effective_type_definition_view(data, shift)
+        known = seen.setdefault(shift['assignment_type_id'], [])
+        if definition not in known:
+            known.append(definition)
+            yield definition
+
+
 def skill_dependencies(inputs, granted):
     """Skills used by duty requirements or condition selectors, including presence checks."""
     if not granted:
@@ -422,7 +458,7 @@ def skill_dependencies(inputs, granted):
 def duty_authority_changes(data):
     """Private duty validity that differs from the public definitions already in a checkpoint key."""
     from .conditions import resolved_rule_context
-    from .validation import effective_type_definition, inactive
+    from .validation import inactive
 
     def changes(kind, ids):
         key = '_duty_' + kind
@@ -441,7 +477,7 @@ def duty_authority_changes(data):
         shifts = [s for s in data.get('shifts', ()) if not inactive(s)]
         if all(isinstance((s.get('type_snapshot') or {}).get('definition'), dict) for s in shifts):
             used = skill_dependencies(chain(
-                (effective_type_definition(data, s) for s in shifts),
+                distinct_definitions(data, shifts),
                 resolved_rule_context(data)['policies'],
                 (data.get('applied_planning_population'), data.get('generation_options')),
             ), skills.keys())
@@ -468,8 +504,9 @@ def selected_population(data):
     return lo, hi, departments, people
 
 
-def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
-    from .validation import effective_type_definition, inactive, location_authorities, place_capacity_inputs
+def manifest(data, *, content_revision=None, include_sources=True, include_review=False, shift_tokens=None):
+    """`shift_tokens` ({id(row): (row, token)}) lets two manifests of one snapshot's assembly share the sessions both hold."""
+    from .validation import inactive, location_authorities, place_capacity_inputs
 
     period = data['workspace']
     focus = set(data['focus_ids'])
@@ -507,7 +544,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     if granted and all(isinstance(snapshot, dict) and isinstance(snapshot.get('definition'), dict)
                        for snapshot in issued_snapshots):
         mandatory_skill_ids = skill_dependencies(chain(
-            (effective_type_definition(data, row) for row in active_shifts),
+            distinct_definitions(data, active_shifts),
             policy_skill_inputs(mandatory=True),
             (data.get('applied_planning_population'),),
         ), granted)
@@ -523,9 +560,9 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         '_duty_capabilities': skill_ids,
     }
     sources, components = {}, {'content': {}, 'mandatory_inputs': {}, 'objective_inputs': {}, 'toolchain': {}}
-    def add(group, kind, key, value, source=None):
+    def add(group, kind, key, value, source=None, token=None):
         source_key = kind + ':' + str(key)
-        token = digest(value)
+        token = token or digest(value)
         components[group][source_key] = token
         if not include_sources:
             return
@@ -551,8 +588,14 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
         add('mandatory_inputs', kind, data[kind]['id'], facts)
     add('content', 'workspace', period['id'], {**project(period, FIELDS['workspace']),
         'content_revision': period['content_revision'] if content_revision is None else content_revision})
+    fragments = {}
     for row in data['shifts']:
-        add('content' if row['id'] in focus else 'mandatory_inputs', 'shifts', row['id'], shift_input(row), row)
+        value = shift_input(row)
+        known = shift_tokens.get(id(row)) if shift_tokens else None
+        token = known[1] if known is not None and known[0] is row else shift_digest(value, row, fragments)
+        if shift_tokens is not None:
+            shift_tokens[id(row)] = row, token
+        add('content' if row['id'] in focus else 'mandatory_inputs', 'shifts', row['id'], value, row, token=token)
     if 'staffing_role_bindings' in data:
         # Currency needs the role facts; a user-facing change explanation only needs their source.
         roles = {pid: rows for pid, rows in data['staffing_role_bindings'].items() if pid in people}

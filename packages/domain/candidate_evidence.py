@@ -143,7 +143,7 @@ def potential_candidate_people(data, shifts):
     people = set()
     for shift in shifts:
         definition = series_definition(shift)
-        if not definition.get('usual_assignees_fixed') or effective_type_definition(data, shift).get('supervision'):
+        if not definition.get('usual_assignees_fixed') or _effective_type_definition_view(data, shift).get('supervision'):
             return None
         people.update(definition.get('default_person_ids', []))
         people.update(p['person_id'] for p in shift.get('participants', []))

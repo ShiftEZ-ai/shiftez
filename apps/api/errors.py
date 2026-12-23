@@ -1,6 +1,8 @@
 import re
 from sqlite3 import SQLITE_CONSTRAINT_UNIQUE
 
+from packages.domain.serialization import PLAIN
+
 INTEGRITY_CONFLICT_MESSAGE = "The write conflicts with a related or duplicate record; no partial change was committed"
 VALUE_INVALID_MESSAGE = "A value is not valid for this request"
 
@@ -175,6 +177,43 @@ def incompatible_overtime_lines(value):
         elif isinstance(item, (list, tuple)):
             stack.extend(item)
     return False
+
+
+_NEWER_FORMAT_KEYS = frozenset({'strict_weekly_group', 'strict_weekly_rounds', 'weekly_rounds', 'rejected_rounds',
+                                '_rounds_pending', 'proven_optimal', '_ranked_pending'})
+_NEWER_FORMAT_HOLDERS = _NEWER_FORMAT_KEYS | {'settings', 'overtime_pins', 'per_person', 'aim', 'ranked_turns', 'rejected_turns'}
+
+
+def _may_be_newer_format(value):
+    """One quick walk that is False only where none of `incompatible_supervision`, `ranked_turn_format` and
+    `incompatible_overtime_lines` can be True: a key those start to read belongs in the sets above. A rota's check, edit
+    history and receipt hold megabytes that almost never name these settings."""
+    from packages.contracts.schemas import RANKED_TURNS
+    stack, seen = [value], set()  # one reply holds the same session or finding many times
+    for item in stack:  # grows while it is read
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, dict):
+            if not _NEWER_FORMAT_HOLDERS.isdisjoint(item):
+                settings, rows = item.get('settings'), item.get('per_person')
+                if (not _NEWER_FORMAT_KEYS.isdisjoint(item) or item.get('overtime_pins') or item.get('aim') == RANKED_TURNS
+                        or isinstance(item.get('ranked_turns'), dict) or isinstance(item.get('rejected_turns'), dict)
+                        or isinstance(settings, dict) and ('holder' in settings or 'within' in settings or 'mode' in settings)
+                        or isinstance(rows, list) and any(isinstance(row, dict) and row.get('settings') for row in rows)):
+                    return True
+            item = item.values()
+        elif not isinstance(item, (list, tuple)):
+            continue
+        stack += [child for child in item if type(child) not in PLAIN]
+    return False
+
+
+def require_compatible_formats(value):
+    """Every format guard for a value about to be stored."""
+    if _may_be_newer_format(value):
+        require_compatible_supervision(value)
+        require_compatible_overtime_lines(value)
 
 
 def require_compatible_overtime_lines(value):

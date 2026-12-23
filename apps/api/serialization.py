@@ -332,6 +332,7 @@ def shift_link_rows(db, ids, *, include_participants, execution_options=None):
     # Keep the assignment columns first in the UNION so results use their SQLAlchemy types.
     services = select(*service_cols, ShiftService.service_id).where(links)
     rows = db.execute(union_all(assignments, services).execution_options(**(execution_options or {}))).all()
+    instants = {}  # a month's assignments repeat the same starts, ends and saving times
     for row in rows:
         shift_id, service_id = row[shift_index], row[-1]
         if service_id is not None:
@@ -341,7 +342,9 @@ def shift_link_rows(db, ids, *, include_participants, execution_options=None):
         for idx, key in dt_pairs:
             if (item := row[idx]) is not None:
                 if type(item) is datetime:
-                    value[key] = aware(item).isoformat()
+                    if item not in instants:
+                        instants[item] = aware(item).isoformat()
+                    value[key] = instants[item]
                 else:
                     value[key] = json_value(item)
         for idx, key in date_pairs:

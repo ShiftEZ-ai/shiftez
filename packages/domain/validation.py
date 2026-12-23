@@ -2822,7 +2822,7 @@ def incremental_edit_scope(data, before, previous, rule_sources):
                              'workspace': prior, 'focus_ids': prior_ids})
     if any(shift['assignment_type_id'] not in data['types'] for shift in old['shifts']):
         return None
-    old_stamp = manifest(old)
+    old_stamp = manifest(old, include_sources=False)
     if any(stamp.get(key) != old_stamp[key] for key in ('token', 'components', 'dirty_hint')):
         return None
 

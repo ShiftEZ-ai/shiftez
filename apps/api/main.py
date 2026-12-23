@@ -268,7 +268,9 @@ def create_app(settings: Settings | None = None, engine=None):
     app = FastAPI(title="Rota", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.engine, app.state.settings = engine, settings
     app.state.process_warmed = None
+    from apps.process_memory import tune_collection
     from .memory import MemoryReclamationMiddleware
+    tune_collection()
     app.add_middleware(MemoryReclamationMiddleware, threshold_mb=settings.memory_reclaim_threshold_mb)
     app.add_middleware(BodyLimitMiddleware, maximum=settings.max_body_bytes)
     # Large rotas are megabytes of repetitive JSON; compressed they are a small fraction. CSRF tokens travel in cookies, not bodies.

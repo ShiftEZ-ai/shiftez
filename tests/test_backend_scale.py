@@ -381,8 +381,9 @@ def test_department_interactive_paths_time(interactive_paths_measurement, record
 @pytest.mark.wall_benchmark
 def test_department_interactive_paths_wall_benchmark(interactive_paths_measurement):
     _, metrics, _, wall_budgets = interactive_paths_measurement
-    for name, measured in metrics.items():
-        assert measured['wall_seconds'] < python_budget(wall_budgets[name]), (name, measured)
+    over = {name: (measured['wall_seconds'], python_budget(wall_budgets[name])) for name, measured in metrics.items()
+            if not measured['wall_seconds'] < python_budget(wall_budgets[name])}
+    assert not over, f'Wall seconds over the limit: {over}'
 
 
 @pytest.fixture(scope='module')

@@ -16,6 +16,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import current_request_parent
 from packages.contracts.schemas import ABSENCE_CATEGORIES, ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL, TEAM_READER_ROLES
+from packages.domain.serialization import PLAIN
 from packages.domain.time import aware
 from . import leave_types
 from .leave_types import KIND_LABELS
@@ -49,14 +50,16 @@ def with_leave(item, value):
     return item
 
 
-def sanitize_leave_details(body, mode, can_disclose, *, opaque_fields=()):
-    """Apply the leave disclosure shape to leave-bearing nodes and their details."""
+def sanitize_leave_details(body, mode, can_disclose, *, opaque_fields=(), clear=frozenset()):
+    """Apply the leave disclosure shape to leave-bearing nodes and their details. `clear`: ids of the parts of `body`
+    already known to hold none."""
     fields = {'type', 'starts_on', 'ends_on'} | ({'note'} if mode == 'details' else set())
 
     def walk(node, detail=False):
         if isinstance(node, list):
             for child in node:
-                walk(child, detail)
+                if type(child) not in PLAIN and isinstance(child, (dict, list)) and id(child) not in clear:
+                    walk(child, detail)
         elif isinstance(node, dict):
             leave_node = detail or node.get('code') in LEAVE_CODES or 'availability_id' in node
             if leave_node and 'leave' in node:
@@ -66,7 +69,7 @@ def sanitize_leave_details(body, mode, can_disclose, *, opaque_fields=()):
                 else:
                     with_leave(node, {key: shown[key] for key in fields if key in shown} or None)
             for key, child in node.items():
-                if key not in opaque_fields:
+                if type(child) not in PLAIN and isinstance(child, (dict, list)) and id(child) not in clear and key not in opaque_fields:
                     walk(child, leave_node and key == 'detail')
 
     walk(body)
@@ -92,7 +95,8 @@ def disclose_leave(db, actor, body, *, category_only=False, own_only=False, opaq
     def walk(node, person, start, end):
         if isinstance(node, list):
             for child in node:
-                walk(child, person, start, end)
+                if type(child) not in PLAIN and isinstance(child, (dict, list)):
+                    walk(child, person, start, end)
             return
         if not isinstance(node, dict):
             return
@@ -104,7 +108,7 @@ def disclose_leave(db, actor, body, *, category_only=False, own_only=False, opaq
             if 'other_shift_id' in node:
                 return  # Clash metadata and cancel commands contain no nested findings.
         for key, child in node.items():
-            if key not in opaque_fields and isinstance(child, (dict, list)):
+            if type(child) not in PLAIN and isinstance(child, (dict, list)) and key not in opaque_fields:
                 walk(child, person, start, end)
     walk(body, None, None, None)
     if not items or category_only and (mode == 'none' or not team):
@@ -187,31 +191,40 @@ def staff_overlap_labels(body):
 
 
 def overlap_labels(db, actor, body, *, disclose=True, own_only=False, opaque_fields=()):
-    """Label every time-away clash without mutating stored evidence or a narrower reader's source."""
+    """Label every time-away clash without mutating stored evidence or a narrower reader's source: every part that can
+    carry leave is copied. The rest of a reply (megabytes at department scale) is returned as it is, read-only."""
     department = current_request_parent(db, m.Department, actor.department_id)
     mode = department.leave_reason_display if department else 'none'
     can_disclose = bool(not own_only and actor.permits(*PLANNING_ROLES) and mode != 'none')
-    flags = []
+    flags, clear = [], set()  # `clear`: ids of the parts without leave, which one reply can hold many times
 
     def project(node):
         if isinstance(node, list):
-            return [project(child) for child in node]
-        if not isinstance(node, dict):
+            result, bears = None, False
+            for index, child in enumerate(node):
+                if (type(child) not in PLAIN and isinstance(child, (dict, list)) and id(child) not in clear
+                        and (part := project(child)) is not child):
+                    result = node.copy() if result is None else result
+                    result[index] = part
+        else:
+            bears = 'leave' in node or node.get('code') in LEAVE_CODES
+            result = node.copy() if bears else None
+            for key, value in node.items():
+                if (type(value) not in PLAIN and isinstance(value, (dict, list)) and id(value) not in clear and key not in opaque_fields
+                        and (part := project(value)) is not value):
+                    result = node.copy() if result is None else result
+                    result[key] = part
+        if result is None:
+            clear.add(id(node))
             return node
-        if 'availability_id' in node and node.get('code') in {'TIME_OVERLAP', 'UNAVAILABLE', 'EXTERNAL_ROTATION'}:
-            if node['code'] == 'TIME_OVERLAP':
-                return {key: project(value) if key not in opaque_fields and isinstance(value, (dict, list)) else value
-                        for key, value in node.items()}
-            result = {key: project(value) if key not in opaque_fields and isinstance(value, (dict, list)) else value
-                      for key, value in node.items() if key != 'leave'}
+        if bears and 'availability_id' in node and node.get('code') in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}:
+            result.pop('leave', None)
             result['label'] = 'Unavailable'
             flags.append(result)
-            return result
-        return {key: project(value) if key not in opaque_fields and isinstance(value, (dict, list)) else value
-                for key, value in node.items()}
+        return result
 
-    result = project(body)
-    sanitize_leave_details(result, mode, can_disclose, opaque_fields=opaque_fields)
+    result = project(body) if isinstance(body, (dict, list)) else body
+    sanitize_leave_details(result, mode, can_disclose, opaque_fields=opaque_fields, clear=clear)
     if flags and disclose:
         disclose_leave(db, actor, flags, own_only=own_only, opaque_fields=opaque_fields)
     for flag in flags:

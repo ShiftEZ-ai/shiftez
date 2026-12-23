@@ -421,8 +421,15 @@ def store_check(_mapper, connection, workspace):
                              ('validation', 'accepted_issues', 'rule_adjustments', 'target_overrides'))
     if 'validation' not in workspace.__dict__ and not projection_changed:
         return  # Unrelated metadata edits need no deferred validation read.
+    if not projection_changed and not any(state.attrs[key].history.has_changes() for key in
+                                          ('revision', 'content_revision', 'base_publication_id')):
+        return  # The stored value and its stamp are already those of this row.
     db = object_session(workspace)
     preparation = db.info.get('_planning_preparation') if db is not None else None
+    if db is not None and (db.info.get('_planner_preview') or preparation and not preparation['replay']):
+        return  # A preview or a preparation always rolls back: nobody can read what it would store.
+    if db is not None and not projection_changed and db.info.get('_check_follows') == workspace.id:
+        return  # This edit stores its own complete check next, under the same revision.
     assignment_reply = db is not None and db.info.get('_assignment_reply')
     if assignment_reply or (preparation and preparation.get('kind') == 'shift.update'):
         if not projection_changed or (preparation and not preparation['replay']):
@@ -445,7 +452,8 @@ def store_check(_mapper, connection, workspace):
                  stamp=check_stamp(db, workspace, validation=check),
                  # The command that stored this check has usually summarised it already.
                  value=check_projection(workspace, check, retained=retained, summary_cache=(
-                     preparation or db.info.get('_generation_plan') or {}).get('summary_cache') if db is not None else None))
+                     (preparation or db.info.get('_generation_plan') or {}).get('summary_cache', db.info.get('_summary_cache'))
+                     if db is not None else None)))
     connection.execute(insert(C).values(**value).on_conflict_do_update(
         index_elements=['workspace_id', 'audience', 'kind'], set_={key: value[key] for key in ('stamp', 'value')}))
     if projection_changed:

@@ -33,6 +33,17 @@ def memory_probe(stage, claim=None):
         log.debug('memory_probe_unavailable', exc_info=True)
 
 
+# New objects before Python looks for unreachable cycles (its default is 2,000). A whole-rota request builds hundreds of
+# thousands that all stay in use until it answers, so the default rescans them dozens of times and the whole process
+# about twice: a fifth of the CPU of adding a month of recurring sessions. Peak memory was the same at both values.
+COLLECT_AFTER_OBJECTS = 10_000
+
+
+def tune_collection():
+    """Collect less often while a request runs. `release_memory` still reclaims a grown process after its response."""
+    gc.set_threshold(COLLECT_AFTER_OBJECTS, *gc.get_threshold()[1:])
+
+
 def release_memory():
     # Request-local closures and CP-SAT callbacks form cycles. On glibc, collection
     # frees their objects but malloc_trim is also needed to return native arenas.

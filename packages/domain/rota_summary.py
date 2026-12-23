@@ -1,9 +1,11 @@
 """Rota counts in explicit units, shared by every projection of a stored check."""
 
 from .recurrence import inactive
+from collections import OrderedDict
 from datetime import date, timedelta
 import hashlib
 import json
+from threading import Lock
 from .quotas import QUOTA_DEVIATION_CODES, rounding_words
 from .time import DEFAULT_TIME_ZONE, aware
 
@@ -146,6 +148,26 @@ def refresh_fix_list_context(context, data, scope):
         'workspace': {k: data.get('workspace', {}).get(k) for k in ('id', 'starts_on', 'ends_on')}}
 
 
+def _evidence_hash(evidence):
+    """The hash of the evidence in canonical order: the JSON list of its rows sorted by their own JSON, each written once."""
+    rows = sorted(json.dumps(row, sort_keys=True) for row in evidence)
+    return hashlib.sha256(f"[{', '.join(rows)}]".encode()).hexdigest()
+
+
+def with_overlap_actions(summary, overlaps):
+    """The summary of a check whose double bookings gained their actions, from that of the same check without them:
+    `overlaps` pairs each overlap with the one to show. Only a cause's evidence and its hash can differ."""
+    import marshal  # exact and far cheaper than JSON for a key that never leaves this call
+    shown = {marshal.dumps(before, 2): after for before, after in overlaps}
+    for cause in summary['fix_list']['causes']:
+        rows = [row for row in cause['evidence'] if row['detail'].get('overlap')]
+        for row in rows:
+            row['detail']['overlap'] = shown[marshal.dumps(row['detail']['overlap'], 2)]
+        if rows:
+            cause['evidence_hash'] = _evidence_hash(cause['evidence'])
+    return summary
+
+
 def fix_list(check, places, accepted_issues=(), *, context=None):
     """The single cause-counting projection. Findings and strict validation remain immutable evidence.
 
@@ -172,9 +194,14 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             parents[i] = parents[parents[i]]
             i = parents[i]
         return i
+    source_keys = {}
     def source_for(row):
         detail = row.get('detail') or {}
-        return sources.get(json.dumps([row.get('rule_id'), detail.get('line'), detail.get('slot')]), {})
+        rule, line, slot = row.get('rule_id'), detail.get('line'), detail.get('slot')
+        key = rule, line, type(line), slot, type(slot)
+        if key not in source_keys:
+            source_keys[key] = sources.get(json.dumps([rule, line, slot]), {})
+        return source_keys[key]
     def catalogue_for(row):
         return source_for(row).get('catalogue_id')
     def leave_classification(row):
@@ -333,7 +360,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     causes = []
     for identity, (indices, adjust_unavailable_reason) in groups.items():
         family, level = identity[:2]
-        keys = sorted({issue_key(findings[i]) for i in indices})
+        key_of = {i: issue_key(findings[i]) for i in indices}
+        keys = sorted(set(key_of.values()))
         evidence, lines, who, pids, sids, starts, ends, rule_names, templates = [], {}, {}, set(), set(), [], [], set(), []
         closure_messages = []
         prefills = {}
@@ -468,7 +496,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     'shift_ids': sorted(evidence_ids),
                     'sessions': session_evidence, 'rule_name': source.get('name') or observation.get('message'),
                     'message': observation.get('message'), 'reason': reason,
-                    'finding_key': issue_key(findings[i]), 'person_name': names.get(observation.get('person_id')),
+                    'finding_key': key_of[i], 'person_name': names.get(observation.get('person_id')),
                     'rule_kind': source.get('kind'), 'catalogue_id': source.get('catalogue_id'),
                     'detail': detail, 'cause': observation.get('cause'),
                     'explanation': explanation})
@@ -548,7 +576,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         if not pids and family != 'coverage':
             need, have = 'need', 'have'
         cid = hashlib.sha256(json.dumps([context.get('workspace', {}).get('id'), identity], sort_keys=True).encode()).hexdigest()[:24]
-        evidence_hash = hashlib.sha256(json.dumps(sorted(evidence, key=lambda row: json.dumps(row, sort_keys=True)), sort_keys=True).encode()).hexdigest()
+        evidence_hash = _evidence_hash(evidence)
         matches = [accepted.get(key, {}) for key in keys]
         # Quota and overlapping absence evidence can describe the same leave duty.
         checks = len(leave_duties) or len(indices)
@@ -717,19 +745,20 @@ def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(),
     """Persist only derived ID receipts in the existing check JSON; edits retain their normal Undo."""
     from zoneinfo import ZoneInfo
     from .draft_assignment_rules import settled_assignment_limits
-    before = rota_summary(previous, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list'] if previous else None
+    read = dict(accepted_issues=accepted_issues, compact=True, cache=summary_cache, read_only=True)
+    before = rota_summary(previous, **read)['fix_list'] if previous else None
     at = current['evaluated_at']
     day = aware(at).astimezone(ZoneInfo((current.get('fix_list_context') or {}).get('timezone', DEFAULT_TIME_ZONE))).date().isoformat()
     state = (previous or {}).get('fix_list_state') or {}
     since = state.get('since')
     reset_since = submitted or not since or since.get('day') != day
     if reset_since:
-        ids_after = rota_summary(current, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list']['causes']
+        ids_after = rota_summary(current, **read)['fix_list']['causes']
         since = {'at': at, 'day': day, 'ids': [c['id'] for c in ids_after]}
     current['fix_list_state'] = {'previous_ids': [c['id'] for c in (before or {'causes': []})['causes']], 'since': since,
                                  **settled_assignment_limits(previous or {}, current)}
     # Reset needs a second pass so the stored delta carries the state-aware `since` receipt.
-    after = rota_summary(current, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list']
+    after = rota_summary(current, **read)['fix_list']
     current['fix_list_delta'] = fix_list_delta(before, after)
     return current
 
@@ -1070,19 +1099,73 @@ def blocking_without_open_places(findings, deficits, legacy_open):
         finding_observations({'findings': [f]}) if o['severity'] == 'error') for f in findings)
 
 
-def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, cache=None):
+# The parts of a check that hold nearly all of it. No reader changes them in place, so one command hashes each once.
+_LARGE_CHECK_PARTS = frozenset({'findings', 'coverage', 'goals', 'quota_report', 'score', 'fix_list_context'})
+
+
+# The check an edit replaces is the one the edit before it stored: its summary is kept here by its whole content (the key
+# is a hash of everything the summary reads), so a planner's next edit or Undo on this process does not repeat it.
+_RECENT_SUMMARIES, _RECENT_LIMIT, _RECENT_LOCK = OrderedDict(), 8, Lock()
+
+
+def _recent_summary(key, compute):
+    with _RECENT_LOCK:
+        if key in _RECENT_SUMMARIES:
+            _RECENT_SUMMARIES.move_to_end(key)
+            return _RECENT_SUMMARIES[key]
+    kept = compute()
+    with _RECENT_LOCK:
+        _RECENT_SUMMARIES[key] = kept
+        while len(_RECENT_SUMMARIES) > _RECENT_LIMIT:
+            _RECENT_SUMMARIES.popitem(last=False)
+    return kept
+
+
+class SummaryCache(dict):
+    """One command's summaries by content, with the hash of each large part they were read from."""
+    def __init__(self):
+        super().__init__()
+        self._parts, self._views = {}, {}
+
+    def view(self, key):
+        """This summary for a reader that changes nothing below its own copies of the Fix list, its summary and causes."""
+        import pickle
+        if key not in self._views:
+            self._views[key] = pickle.loads(self[key])
+        kept = self._views[key]
+        fix = kept['fix_list']
+        return {**kept, 'fix_list': {**fix, 'summary': dict(fix['summary']), 'causes': [dict(c) for c in fix['causes']]}}
+
+    def key_part(self, name, item):
+        """What stands for this part of a check in a summary's key. The part is kept beside its hash, so that its
+        identity cannot be reused."""
+        from .input_manifest import digest
+        if name not in _LARGE_CHECK_PARTS or not isinstance(item, (dict, list)):
+            return item
+        known = self._parts.get(id(item))
+        if known is None or known[0] is not item:
+            known = self._parts[id(item)] = item, digest(item)
+        return known[1]
+
+    def __reduce__(self):
+        return SummaryCache, (), None, None, iter(self.items())  # identities mean nothing in another process
+
+
+def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, cache=None, read_only=False):
     """A place is one required person on a session, filled throughout its required intervals.
 
     Count a session once: peak required cover and greatest coverage deficit across
     its intervals, including scoped/skill requirements. Non-staffing safety issues remain separate.
     Issues count findings, rather than affected sessions or people.
+    `read_only`: the caller changes nothing in the result, so it may share it with the cache.
     """
     if cache is not None:
         import pickle
         from .input_manifest import digest
         from .validation import INTERNAL_CHECK_KEYS
-        value = {key: item for key, item in (validation or {}).items()
-                 if key not in INTERNAL_CHECK_KEYS | {'fix_list_delta', '_command_scope', 'evaluated_at', 'input_manifest'}}
+        unread = INTERNAL_CHECK_KEYS | {'fix_list_delta', '_command_scope', 'evaluated_at', 'input_manifest'}
+        part = getattr(cache, 'key_part', lambda _name, item: item)
+        value = {key: part(key, item) for key, item in (validation or {}).items() if key not in unread}
         state = value.get('fix_list_state')
         if isinstance(state, dict):
             # Check times and delta receipts only label the summary; reuse the Fix list across restamps and resets.
@@ -1094,9 +1177,11 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
         accepted = sorted(accepted_issues) if isinstance(accepted_issues, (set, frozenset)) else accepted_issues
         key = digest([bool(validation), value, shifts, accepted, compact])
         if key not in cache:
-            cache[key] = pickle.dumps(rota_summary(validation, shifts, accepted_issues, compact=compact),
-                                      protocol=pickle.HIGHEST_PROTOCOL)
-        result = pickle.loads(cache[key])
+            def compute():
+                return pickle.dumps(rota_summary(validation, shifts, accepted_issues, compact=compact),
+                                    protocol=pickle.HIGHEST_PROTOCOL)
+            cache[key] = _recent_summary(key, compute) if isinstance(cache, SummaryCache) else compute()
+        result = cache.view(key) if read_only and isinstance(cache, SummaryCache) else pickle.loads(cache[key])
         fix = result['fix_list']
         previous_ids = set(state['previous_ids']) if isinstance(state, dict) and 'previous_ids' in state else None
         for cause in fix['causes']:

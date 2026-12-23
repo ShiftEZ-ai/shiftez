@@ -328,6 +328,7 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 
 # Shared and transaction-local namespaces. A function-local memo dies with the call.
 CACHES = {
+    "session:_shared_definitions": platform("Decoded copies of session definitions this transaction already read"),
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
     **_names("projection", """
@@ -366,6 +367,7 @@ CACHES = {
              "_department_data_building _eligibility_building", scoped("departments")),
     "api/services/home:_HOME_CACHE": scoped("departments"),
     "api/services/issues:PLANS": scoped("workspaces"),
+    "domain/rota_summary:_RECENT_SUMMARIES": scoped("workspaces"),
     **_names("api/services/rule_catalogue", "_catalogue_cache _catalogue_building _baseline_catalogue_cache",
              scoped("departments")),
     "api/services/rule_masks:_MASKS": scoped("workspaces"),

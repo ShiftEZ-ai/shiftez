@@ -97,7 +97,7 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
     """Eligible focused audience and fixed cover budget; None means legacy snapshots lack those facts."""
     from .candidate_evidence import candidate_eligible, potential_candidate_people
     from .time import aware
-    from .validation import effective_type_definition, index_person_rows, person_rows
+    from .validation import _effective_type_definition_view, index_person_rows, person_rows
     from .recurrence import fixed_schedule_people, series_definition
 
     check = data.get('_check_budget', lambda: None)
@@ -139,7 +139,7 @@ def workload_normalization(data, measure, *, exclude_fixed_schedule=False):
     for s in active_shifts:
         check()
         duration = (aware(s['end']) - aware(s['start'])) // timedelta(microseconds=1)
-        requirements = effective_type_definition(data, s)['requirements']
+        requirements = _effective_type_definition_view(data, s)['requirements']
         rows = [(r.get('from_minute', 0) * 60_000_000,
                  min(duration, r['to_minute'] * 60_000_000) if r.get('to_minute') is not None else duration,
                  max(r['minimum'], r.get('target') or 0)) for r in requirements]

@@ -32,9 +32,11 @@ def stored_findings(workspace):
     return {issue_key(f): f for f in check.get('findings', [])}
 
 
-def chosen(db, workspace, keys):
+def chosen(db, workspace, keys, current=None):
+    """The findings of `keys`, once the stored check is current. `current`: the fingerprint of a snapshot this
+    transaction has just built, so the rota is not built again to compare it."""
     found = stored_findings(workspace)
-    if workspace.validation.get('fingerprint') != fingerprint(db, workspace):
+    if workspace.validation.get('fingerprint') != (current or fingerprint(db, workspace)):
         # Organisation revisions include unrelated edits; only a changed full check invalidates these issues.
         fresh = evaluate({**domain_snapshot(db, workspace), '_skip_rounds': True})['findings']
         stored = normalized_check(workspace.validation)['findings']
@@ -68,16 +70,18 @@ def seats(findings):
 PLANS = {}
 
 
-def plan_replacements(db, actor, workspace, keys, findings=None):
-    """Who would take each selected person's place (see `best_replacements`) and the plan's hash."""
+def plan_replacements(db, actor, workspace, keys, findings=None, source=None):
+    """Who would take each selected person's place (see `best_replacements`) and the plan's hash. `source`: the
+    snapshot `findings` were checked against, when the caller has just built it."""
     before = workspace_content(db, workspace)
     stored = stored_findings(workspace)
     selected = seats([stored[k] for k in keys if k in stored] if findings is None else findings)
     require_change_authority(db, actor, workspace, before, after={**before, 'shifts': [
         {**row, 'participants': [p for p in row['participants'] if (row['id'], p['person_id']) not in selected]}
         for row in before['shifts']]})
-    targets = seats(chosen(db, workspace, keys) if findings is None else findings)
-    source = domain_snapshot(db, workspace)
+    if source is None:
+        source = domain_snapshot(db, workspace)
+    targets = seats(chosen(db, workspace, keys, source['fingerprint']) if findings is None else findings)
     require(len(source['shifts']) <= MAX_SCOPE_SHIFTS * 2, 'STAFFING_SCOPE_LIMIT', 'Narrow the planning period to replace people.', 409)
     people = {row['person_id'] for row in source['memberships'] if row['department_id'] == actor.department_id}
     inputs = snapshot_hash({'source': source, 'people': sorted(people), 'targets': sorted([*k, v] for k, v in targets.items())})
@@ -160,7 +164,8 @@ def batch(db, actor, command):
                              session_definitions=value.action == 'remove')
     before_keys = set(stored_findings(workspace))
     baseline = normalized_check(workspace.validation)
-    findings = chosen(db, workspace, value.keys)
+    source = domain_snapshot(db, workspace) if value.action == 'replace' else None
+    findings = chosen(db, workspace, value.keys, source['fingerprint'] if source else None)
     touched, removed, plan, rows = set(), [], None, {}
 
     def sessions(ids):
@@ -170,7 +175,7 @@ def batch(db, actor, command):
         return rows
 
     if value.action == 'replace':
-        plan, plan_hash = plan_replacements(db, actor, workspace, value.keys, findings=findings)
+        plan, plan_hash = plan_replacements(db, actor, workspace, value.keys, findings=findings, source=source)
         require(plan_hash == value.plan_hash, 'PLAN_CHANGED', 'The rota changed since the preview; preview the replacements again', 409)
         chosen_rows = [r for r in plan if r['replacement_id']]
         require(chosen_rows, 'NOTHING_TO_REPLACE', 'No one free who no rule stops for the selected issues', 409)

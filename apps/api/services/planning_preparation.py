@@ -8,6 +8,7 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.snapshots import snapshot_hash
 from packages.domain.input_manifest import manifest
+from packages.domain.rota_summary import SummaryCache
 
 # These handlers have no external side effects; their database preparation always rolls back.
 KINDS = {'workspace.create', 'workspace.context', 'workspace.rule_adjust', 'workspace.target_override', 'workspace.undo', 'workspace.redo',
@@ -16,7 +17,7 @@ KINDS = {'workspace.create', 'workspace.context', 'workspace.rule_adjust', 'work
          'workspace.merge.preview', 'workspace.merge.apply',
          'publication.change', 'publication.change.undo', 'publication.changes.submit'}
 # Prepared checks for these commands are restored outside the writer so replay avoids deep-copying under the lock.
-RESTORED_REPLAY_KINDS = frozenset({'shift.update', 'workspace.create'})
+RESTORED_REPLAY_KINDS = frozenset({'shift.update', 'workspace.create', 'workspace.undo', 'workspace.redo', 'series.expand'})
 
 
 def command_id(db):
@@ -38,7 +39,7 @@ def bind(db, plan, *, replay=False):
                                        'input_tokens': plan.setdefault('input_tokens', {}),
                                        'validation_baselines': plan.setdefault('validation_baselines', {}),
                                        'prepared_snapshots': plan.setdefault('prepared_snapshots', {}),
-                                       'summary_cache': plan.setdefault('summary_cache', {}),
+                                       'summary_cache': plan.setdefault('summary_cache', SummaryCache()),
                                        'next_snapshot': 0,
                                        'pending_checks': [], 'next_id': 0, 'next_check': 0, 'replay': replay}
     def assign_id(_db, row):

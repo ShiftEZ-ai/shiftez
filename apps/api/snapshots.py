@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from operator import itemgetter
 from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from sqlalchemy import Date, DateTime, and_, false, func, or_, select, true, tuple_
+from sqlalchemy import Date, DateTime, Text, and_, cast, false, func, or_, select, true, tuple_
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
@@ -325,7 +325,10 @@ def publication_score_baseline(db, workspace, rows=None, own_publication=None):
         for (sid, pid), (lead, overtime) in sorted(baseline.items())]}
 
 
-_SHIFT_COLUMNS = tuple(getattr(m.Shift, key) for key in m.Shift.__mapper__.column_attrs.keys())
+# A month repeats a few type and template snapshots hundreds of times: these two arrive as their stored text.
+_DEFINITION_KEYS = ('type_snapshot', 'series_snapshot')
+_SHIFT_COLUMNS = tuple(cast(getattr(m.Shift, key), Text).label(key) if key in _DEFINITION_KEYS else getattr(m.Shift, key)
+                       for key in m.Shift.__mapper__.column_attrs.keys())
 _SHIFT_DATE_KEYS = tuple(attr.key for attr in m.Shift.__mapper__.column_attrs
                          if isinstance(attr.columns[0].type, (Date, DateTime)))
 
@@ -357,6 +360,21 @@ def full_shifts(db, workspace_id):
     return shift_records(db, rows)
 
 
+def _decode_definitions(shift, held):
+    """Decode a session's type and template snapshots. `held` shares one value between identical texts, so the reads of
+    one prepared command neither decode nor keep thousands of copies: readers never change them in place (AGENTS.md).
+    A caller that selected the JSON columns themselves already holds the values."""
+    for key in _DEFINITION_KEYS:
+        if not isinstance(stored := shift.get(key), str):
+            continue
+        if held is None:
+            shift[key] = json.loads(stored)
+        elif stored in held:
+            shift[key] = held[stored]
+        else:
+            shift[key] = held[stored] = json.loads(stored)
+
+
 def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     """Attach clinics and optionally people in batches to ORM sessions or selected session fields."""
     rows = list(rows)
@@ -376,10 +394,13 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     for assignments in people.values():
         assignments.sort(key=by_person)
     result = []
+    held = (db.info.setdefault('_shared_definitions', {})
+            if rows and db.info.get('_planning_preparation') is not None else None)
     for row, sid in zip(rows, ids):
         if isinstance(row, (Row, RowMapping)):
             # Selected columns already own their decoded JSON. Format only the typed dates.
             shift = dict(row._mapping if isinstance(row, Row) else row)
+            _decode_definitions(shift, held)
             for key in _SHIFT_DATE_KEYS:
                 if (value := shift.get(key)) is not None and isinstance(value, date):
                     shift[key] = json_default(value)
@@ -1180,7 +1201,7 @@ def _offer_history(db, facts, when=None):
     return facts
 
 
-def _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit):
+def _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit, shift_tokens=None):
     """Reuse unchanged neighbouring duties within a write; own rows and derived checks stay fresh."""
     if previous is None or current['workspace']['status'] != 'draft':
         return None
@@ -1189,7 +1210,7 @@ def _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit):
     zone = current['organisation']['timezone']
     # An own-session edit advances its content revision, but cannot change the published context under the write lock.
     from packages.domain.input_manifest import manifest
-    expected = manifest(previous)['token']
+    expected = manifest(previous, include_sources=False, shift_tokens=shift_tokens)['token']
     dirty = ('input_revision', 'availability_revision')
     if (previous.get('fingerprint') != expected
             or any(previous['organisation'].get(k) != current['organisation'].get(k) for k in dirty)
@@ -1610,7 +1631,8 @@ def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_dr
     return publications, query.where(m.Shift.id.not_in(replaced)) if replaced else query
 
 
-def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources):
+def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, limit, previous, current, edit_sources,
+                                shift_tokens=None):
     # A shift update writes only its own draft; external duties can be reused inside the same transaction.
     preparation = db.info.get('_planning_preparation') or {}
     context = current.get('context_draft')
@@ -1627,9 +1649,12 @@ def _snapshot_external_schedule(db, workspace, department_ids, lo, hi, zone, lim
             publications, rows = memo[key]
             return publications, [dict(row) for row in rows]
     publications, query = external_schedule(db, workspace, department_ids, lo, hi, zone, context_draft=context)
-    external = _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit)
+    external = _unchanged_external_shifts(db, workspace, previous, current, lo, hi, limit, shift_tokens)
     if external is None:
-        external = shift_records(db, db.scalars(query if limit is None else query.limit(limit)))
+        query = query if limit is None else query.limit(limit)
+        # Plain columns, as the rota's own sessions are read, unless an edit still waits to be flushed.
+        external = shift_records(db, db.execute(query.with_only_columns(*_SHIFT_COLUMNS))
+                                 if db.autoflush or not _has_pending_shift_edits(db) else db.scalars(query))
     if memo is not None:
         memo[key] = publications, [dict(row) for row in external]
     return publications, external
@@ -2435,10 +2460,11 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
             score_context["wishes"] = wishes
     result["focus_ids"] = [s["id"] for s in own]
     result.update(context_draft_hint(db, workspace))
+    shift_tokens = {}  # by row object, only while this snapshot is assembled
     if include_external:
         publications, external = _snapshot_external_schedule(
             db, workspace, department_ids, lo, hi, org.timezone, MAX_SHIFTS + 1 if quota_policies else None,
-            external_snapshot, result, _edit_sources)
+            external_snapshot, result, _edit_sources, shift_tokens)
     else:
         publications, external = [], []
     if context_shifts is not None:
@@ -2538,7 +2564,7 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
         result["score_context"] = score_context
     if include_manifest:
         from packages.domain.input_manifest import manifest
-        result['input_manifest'] = manifest(result, include_sources=include_manifest_sources,
+        result['input_manifest'] = manifest(result, include_sources=include_manifest_sources, shift_tokens=shift_tokens,
             include_review=include_objectives and (current_mandatory or workspace.status in ('submitted', 'approved')))
         result['fingerprint'] = result['input_manifest']['token']
     return result

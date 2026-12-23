@@ -527,19 +527,15 @@ def guard_supervision_formats(session, _flush_context, _instances):
     if s.SUPERVISION_WRITES and s.CANDIDATE_TIER_WRITES and s.OVERTIME_LINE_LIMIT_WRITES:
         return
     from . import models as m
-    from .errors import require_compatible_overtime_lines, require_compatible_supervision
+    from .errors import require_compatible_formats
     from sqlalchemy import JSON
-
-    def require_compatible(value):
-        require_compatible_supervision(value)
-        require_compatible_overtime_lines(value)
 
     for row in (*session.new, *session.dirty):
         if isinstance(row, m.Policy):
             changed = tuple(inspect(row).attrs.definition.history.deleted)
             # A stored rule retired with its definition unchanged leaves a format this version only reads.
             retained = row in session.dirty and not changed
-            require_compatible(({'status': row.status if retained else None, 'definition': row.definition}, changed))
+            require_compatible_formats(({'status': row.status if retained else None, 'definition': row.definition}, changed))
         if not isinstance(row, (m.WorkspaceBaseline, m.Workspace, m.WorkspaceForkBase, m.WorkspaceMergeProposal,
                                 m.Publication, m.Job, m.JobFeasibilityResult, m.CatalogueConversion,
                                 m.CommandReceipt, m.AuditEvent, m.DefinitionHistory, m.BulkStaged, m.ChangeSet, m.PolicySeedLine)):
@@ -548,7 +544,7 @@ def guard_supervision_formats(session, _flush_context, _instances):
         for column in state.mapper.column_attrs:
             if isinstance(column.columns[0].type, JSON):
                 for value in state.attrs[column.key].history.added:
-                    require_compatible(value)
+                    require_compatible_formats(value)
 
 
 OBSERVATION_NEUTRAL = '_observation_neutral_content'

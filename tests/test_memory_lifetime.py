@@ -98,6 +98,18 @@ def test_reclamation_threshold_is_environment_backed_and_can_be_disabled(monkeyp
         replace(Settings(environment='test'), memory_reclaim_threshold_mb=-1).check()
 
 
+def test_collection_runs_less_often_but_never_stops():
+    import gc
+    before = gc.get_threshold()
+    try:
+        gc.set_threshold(2000, 10, 10)
+        process_memory.tune_collection()
+        assert gc.isenabled() and gc.get_threshold() == (process_memory.COLLECT_AFTER_OBJECTS, 10, 10)
+        assert 2000 < process_memory.COLLECT_AFTER_OBJECTS <= 50_000
+    finally:
+        gc.set_threshold(*before)
+
+
 def test_completed_solver_callback_cycles_are_released():
     import weakref
     class SolverGraph:

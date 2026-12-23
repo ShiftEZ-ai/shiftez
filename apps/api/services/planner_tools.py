@@ -1,5 +1,4 @@
 """Planner-owned views and read-only, revision-bound comparison/impact tools."""
-import copy
 from collections import defaultdict
 from sqlalchemy import func, select
 from apps.api import models as m
@@ -109,16 +108,17 @@ def list_views(db, actor):
 
 
 def normalise_shift(shift):
-    result = {key: copy.deepcopy(shift[key]) for key in ("assignment_type_id", "type_revision", "type_snapshot",
+    """The comparable content of one session. Its nested records stay shared with `shift`: read-only."""
+    result = {key: shift[key] for key in ("assignment_type_id", "type_revision", "type_snapshot",
         "location_id", "cancelled", "locked", "attributes", "series_id")}
     result.update({"series_revision": shift.get("series_revision"), "occurrence_on": shift.get("occurrence_on"),
-                   "series_snapshot": copy.deepcopy(shift.get('series_snapshot')),
+                   "series_snapshot": shift.get('series_snapshot'),
                    "series_modified": shift.get("series_modified", False),
                    "cancellation_reason": shift.get("cancellation_reason")})
     result["service_ids"] = sorted(shift["service_ids"])
     result.update({key: aware(shift[key]).isoformat() for key in ("start", "end")})
     result["participants"] = sorted([{
-        **{key: copy.deepcopy(person[key]) if key in person else field.get_default(call_default_factory=True)
+        **{key: person[key] if key in person else field.get_default(call_default_factory=True)
            for key, field in s.ParticipantInput.model_fields.items()},
         "start": aware(person["start"]).isoformat(), "end": aware(person["end"]).isoformat(), "segments": [
             {key: aware(part[key]).isoformat() for key in ("start", "end")}

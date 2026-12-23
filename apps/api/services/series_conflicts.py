@@ -63,10 +63,9 @@ def cancel_actions(db, actor, conflicts):
         actions = []
         # A published-change draft has its own approval path; ordinary draft
         # duties still need the direct, audited cancellation action.
-        published_change = any(workspaces[shift.workspace_id].base_publication_id
-                               for prefix in ('', 'other_')
-                               if (shift := shifts.get(conflict.get(prefix + 'shift_id'))) is not None)
-        if conflict.get("code") in {"UNAVAILABLE", "EXTERNAL_ROTATION"} and published_change:
+        if conflict.get("code") in {"UNAVAILABLE", "EXTERNAL_ROTATION"} and any(
+                workspaces[shift.workspace_id].base_publication_id for prefix in ('', 'other_')
+                if (shift := shifts.get(conflict.get(prefix + 'shift_id'))) is not None):
             result.append({**conflict, "cancel_actions": []})
             continue
         for prefix, side, label in (('', 'this', 'Cancel this occurrence'), ('other_', 'other', 'Cancel the other occurrence')):
@@ -92,7 +91,8 @@ def cancel_actions(db, actor, conflicts):
     return result
 
 
-def finding_actions(db, actor, validation):
+def finding_actions(db, actor, validation, *, overlaps=None):
+    """The check with the cancel actions of its double bookings. `overlaps` receives each overlap with its actions."""
     if not validation:
         return validation
     findings = validation.get('findings', [])
@@ -107,7 +107,12 @@ def finding_actions(db, actor, validation):
 
     for row in findings:
         collect(row)
-    decorated = iter(cancel_actions(db, actor, conflicts))
+    if not conflicts:
+        return validation
+    acted = cancel_actions(db, actor, conflicts)
+    if overlaps is not None:
+        overlaps.extend(zip(conflicts, acted))
+    decorated = iter(acted)
 
     def project(row):
         detail = row.get('detail') or {}

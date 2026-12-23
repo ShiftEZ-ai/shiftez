@@ -17,7 +17,7 @@ from apps.worker.main import process_one
 from packages.contracts.schemas import Command
 from packages.domain.cp_sat import generate
 from .browser_seed import seeded
-from .test_browser import auto_result, wait_run_created, row_action, route_fetch, browser, live_server, navigate, open_rota, open_rule, open_scheduling, planner_tool, sign_in  # noqa: F401
+from .test_browser import auto_result, wait_run_created, row_action, route_fetch, browser, live_server, navigate, open_rota, open_rule, open_scheduling, planner_tool, sign_in, pause_clock  # noqa: F401
 from .test_browser_cp_sat import cp_server, _joins, _check_after_apply  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, set_numbers, shot
 from .rules_support import rule_action, rule_row
@@ -310,7 +310,7 @@ def test_old_catalogue_response_cannot_attach_to_values_changed_before_debounce(
                 return response;
             };
         }''', outcome == 'delivered_late')
-        page.clock.pause_at(page.evaluate('new Date(Date.now()+1000).toISOString()'))
+        pause_clock(page)
         def hold(route):
             # The page's opening check of the saved rule (max 5) can still be in flight on a loaded runner: not an edit's.
             if route.request.post_data_json['lines'][0]['numbers']['max']['value'] == 5:

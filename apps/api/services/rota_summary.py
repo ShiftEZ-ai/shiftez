@@ -468,6 +468,9 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     from .planning_groups import fix_list_context
     summary['fix_list'] = fix_list_context(db, actor, workspace, summary['fix_list'],
         group_version_id=group_version_id, validation=validation)
+    # Beside the check, never a finding: what a rota may be submitted with, its score and its fingerprint stay as they were.
+    from .duty_relative import rota_notices
+    summary["fix_list"]["rule_notices"] = rota_notices(db, workspace.department_id, [workspace])[workspace.id]
     liveness = worker_state(db, m.now())
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
             'as_of': m.now().isoformat(), 'checked_at': checked_at,
@@ -559,7 +562,8 @@ def lean_fix_list(value):
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},
             'summary': {key: summary.get(key) for key in summary_keys},
             'causes': [cause_row(cause) for cause in value['causes']],
-            'review_items': value.get('review_items', []), 'planning_context': value.get('planning_context')}
+            'review_items': value.get('review_items', []), 'planning_context': value.get('planning_context'),
+            **({'rule_notices': value['rule_notices']} if 'rule_notices' in value else {})}
 
 
 def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):

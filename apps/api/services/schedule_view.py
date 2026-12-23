@@ -3,6 +3,7 @@ published sessions of a window. Built from Shift/Assignment rows and stored chec
 force comes from services/schedule.py."""
 import hashlib
 import json
+import re
 from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta
 from threading import Lock
@@ -804,7 +805,19 @@ _STAFF_SAFE_PERIOD_CODES = frozenset({
     'QUOTA_ABOVE_TARGET',
     'BALANCE_GOAL',
     'WISH_UNMET',
+    'RUN_TOO_SHORT',
+    'RUN_TOO_LONG',
+    'DAYS_OFF_SHORT',
+    'WEEKENDS_TOO_LONG',
+    'WEEKEND_SPLIT',
+    'WEEKEND_TYPES_DIFFER',
+    'SHIFT_SUCCESSION',
+    'SUPERVISION_CONTINUITY',
+    'DUTY_TURNS',
 })
+# One staff kind stands for every finding about the order of turns: same words, the whole day, no session.
+STAFF_DUTY_TURNS = 'DUTY_TURNS'
+_STAFF_DUTY_TURN_CODES = frozenset({'DUTY_ALTERNATION_PRIORITY', 'DUTY_ALTERNATION_SPLIT', 'DUTY_ALTERNATION_ORDER'})
 _STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
     'UNAVAILABLE',
     'TIME_OVERLAP',
@@ -812,6 +825,9 @@ _STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
     'MIN_REST',
     'RESTRICTION',
     'MAX_DUTIES',
+    'MAX_HOURS',
+    'CONSECUTIVE_DAYS',
+    'TRAVEL_BUFFER',
     'CONSECUTIVE_DUTY_DAYS',
     'REST_AFTER_DUTY_RUN',
     'CONSECUTIVE_WEEKENDS',
@@ -839,6 +855,33 @@ _STAFF_UNAVAILABLE_MESSAGE = 'Known unavailability overlaps the scheduled partic
 _STAFF_OVERLAP_MESSAGE = 'Overlapping duties are scheduled at this time'
 _STAFF_LEAD_MESSAGE = 'Lead qualification requirement is not met for this duty'
 STAFF_SHARED_LINE = 'Shared rota check'
+# Fixed words per kind, and the person's own numbers where the check stored them: (words, fields, how they read).
+_STAFF_WORDS = {
+    'MAX_HOURS': ('Your hours are above the limit', ('actual', 'maximum'), '{} h, limit {} h'),
+    'CONSECUTIVE_DAYS': ('You work too many days in a row', ('days', 'maximum'), '{} days, limit {}'),
+    'TRAVEL_BUFFER': ('There is too little travel time between your duties', ('actual_hours', 'required_hours'), '{} h, needs {} h'),
+    'RUN_TOO_SHORT': ('You work fewer days in a row than preferred', (), ''),
+    'RUN_TOO_LONG': ('You work more days in a row than preferred', (), ''),
+    'DAYS_OFF_SHORT': ('You have fewer days off together than preferred', (), ''),
+    'WEEKENDS_TOO_LONG': ('You work more weekends in a row than preferred', (), ''),
+    'WEEKEND_SPLIT': ('You work only part of a weekend', (), ''),
+    'WEEKEND_TYPES_DIFFER': ('Your duties differ across a weekend', (), ''),
+    'SHIFT_SUCCESSION': ('One of your duties follows another sooner than preferred', (), ''),
+    'SUPERVISION_CONTINUITY': ('Your supervision in this rotation is less regular than the rule asks for',
+                               ('minimum_pairings', 'period_days'), 'at least {} every {} days'),
+    STAFF_DUTY_TURNS: ('Your duty on this day is outside its planned order of turns', (), ''),
+}
+
+
+def _staff_words(code, detail, said):
+    words, fields, form = _STAFF_WORDS[code]
+    numbers = [detail.get(key) for key in fields] if isinstance(detail, dict) else []
+    if numbers and all(type(n) in (int, float) and 0 <= n < 1e6 for n in numbers):
+        return f"{words} ({form.format(*(f'{n:g}' for n in numbers))})"
+    if fields and not detail and isinstance(said, str) and re.fullmatch(
+            re.escape(f'{words} ({form})').replace(r'\{\}', r'[0-9]+(\.[0-9]+)?'), said):
+        return said  # a saved reply already in these words: it keeps no detail
+    return words
 
 
 def staff_finding_message(finding, person_id, own_shift_ids=None):
@@ -848,14 +891,45 @@ def staff_finding_message(finding, person_id, own_shift_ids=None):
     code, sid = finding.get('code'), finding.get('shift_id')
     if not isinstance(code, str) or not isinstance(sid, str | None):
         return None
+    if code in _STAFF_DUTY_TURN_CODES:
+        code = STAFF_DUTY_TURNS
     if code not in (_STAFF_SAFE_PERIOD_CODES if sid is None else _STAFF_SAFE_SHIFT_CODES):
         return None
     if sid is not None and own_shift_ids is not None and sid not in own_shift_ids:
         return None
+    if code in _STAFF_WORDS:
+        return _staff_words(code, finding.get('detail'), finding.get('message'))
     return (_STAFF_UNAVAILABLE_MESSAGE if code == 'UNAVAILABLE'
             else _STAFF_OVERLAP_MESSAGE if code == 'TIME_OVERLAP'
             else _STAFF_LEAD_MESSAGE if code == 'LEAD_NOT_QUALIFIED'
             else finding.get('message') or '')
+
+
+def _whole_day(moment, zone):
+    try:
+        day = aware(moment).astimezone(ZoneInfo(zone)).date()
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None, None
+    return tuple(local_midnight(day + timedelta(days=n), zone).isoformat() for n in (0, 1))
+
+
+def staff_rows(db, actor, raw_findings, person_id, own_shift_ids=None):
+    """The stored findings a person reads about themselves, each with what staff outputs say in its place."""
+    rows, turns, zone = [], set(), None
+    for finding in raw_findings or ():
+        message = staff_finding_message(finding, person_id, own_shift_ids)
+        if message is None:
+            continue
+        shown = {'message': message, **{key: finding.get(key) for key in ('code', 'shift_id', 'start', 'end')}}
+        if shown['code'] in _STAFF_DUTY_TURN_CODES:
+            zone = zone or db.get(m.Organisation, actor.organisation_id).timezone
+            start, end = _whole_day(finding.get('start'), zone)
+            shown.update(code=STAFF_DUTY_TURNS, severity='warning', shift_id=None, start=start, end=end)
+            if (turn := (finding.get('rule_id'), start)) in turns:
+                continue
+            turns.add(turn)
+        rows.append((finding, shown))
+    return rows
 
 
 def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_id=None):
@@ -872,25 +946,23 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
         return []
     allowed_shifts = set(own_shift_ids) if own_shift_ids is not None else None
     projected = []
-    for finding in raw_findings or ():
-        message = staff_finding_message(finding, target_person, allowed_shifts)
-        if message is None:
-            continue
-        code, sid = finding.get('code'), finding.get('shift_id')
+    for finding, shown in staff_rows(db, actor, raw_findings, target_person, allowed_shifts):
+        code = shown['code']
         raw_detail = finding.get('detail') if isinstance(finding.get('detail'), dict) else None
         safe_detail = ({k: raw_detail[k] for k in _STAFF_SAFE_DETAIL_KEYS if k in raw_detail}
                        if raw_detail else None) or None
         projected.append({
             'code': code,
-            'severity': finding.get('severity'),
-            'message': message,
-            'shift_id': sid,
+            'severity': shown.get('severity', finding.get('severity')),
+            'message': shown['message'],
+            'shift_id': shown['shift_id'],
             'person_id': target_person,
-            'start': finding.get('start'),
-            'end': finding.get('end'),
+            'start': shown['start'],
+            'end': shown['end'],
             'rule_id': finding.get('rule_id'),
             'rule_version': finding.get('rule_version'),
-            'remediation_type': finding.get('remediation_type') or remediation_type_for(code, detail=raw_detail),
+            'remediation_type': ('schedule' if code == STAFF_DUTY_TURNS else
+                                 finding.get('remediation_type') or remediation_type_for(code, detail=raw_detail)),
             'detail': safe_detail,
         })
     if projected:

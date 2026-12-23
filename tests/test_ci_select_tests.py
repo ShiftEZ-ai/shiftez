@@ -380,6 +380,24 @@ def test_a_slow_direct_test_is_not_crowded_out_by_cheap_users_of_a_hub(small, tm
     assert sum(path.startswith("tests/test_hub_") for path in chosen) == 4
 
 
+def test_a_large_distant_test_never_crowds_out_direct_tests(small):
+    rare = [f"rare_word_{number}" for number in range(12)]
+    add(small, {f"tests/test_filler_{number}.py": "" for number in range(40)} | {
+        "tests/test_service.py": "import apps.api.service\n",
+        "tests/test_near.py": f"import apps.api.service\n{rare[0]}\n",
+        "tests/test_wide.py": "import apps.api.app\n" + "\n".join(rare)})
+    known = history({"apps/api/service.py": ["tests/test_client.py"]}, files=small.tests, seconds=10)
+    known["files"]["tests/test_wide.py"]["seconds"] = 20
+    assert small.distances(["apps/api/service.py"])["tests/test_wide.py"] == 2
+    # The test named after the file is first, and uses the room of the others. Then come the tests that import or use
+    # the file, those that share most with the change first. The distant test shares more than any, but comes last.
+    order = ["service", "near", "client", "direct", "wide"]
+    for budget, count in ((30, 1), (40, 2), (50, 3), (60, 4), (80, 5)):  # The two guards take 20 seconds.
+        chosen = select(["apps/api/service.py"], small, known, budget, edited=" ".join(rare))
+        assert chosen.keys() - {"tests/test_guard.py", "tests/test_heavy.py"} == {
+            f"tests/test_{name}.py" for name in order[:count]}, budget
+
+
 def test_a_change_whose_guards_use_the_whole_budget_still_runs_related_tests(pages):
     repository, known = pages
     known["files"]["tests/test_heavy.py"]["seconds"] = 1000
@@ -448,7 +466,8 @@ def test_a_plain_test_and_every_browser_test_get_the_right_web_flag(small):
 @pytest.fixture
 def full_run(monkeypatch):
     """A push to main on an idle organisation of 180 runners."""
-    for name, value in {"EVENT_NAME": "push", "CI_MAX_WORKERS": "120", "CI_ORG_CONCURRENCY": "180"}.items():
+    for name, value in {"EVENT_NAME": "push", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+                        "CI_MAX_WORKERS": "120", "CI_ORG_CONCURRENCY": "180"}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("CI_PR_BUFFER", raising=False)
     monkeypatch.setattr(ci_select_tests, "busy_jobs", lambda: 0)
@@ -467,6 +486,17 @@ def test_a_full_run_takes_the_free_runners(full_run, total, busy, buffer, expect
     for event in ("push", "schedule", "workflow_dispatch"):
         full_run.setenv("EVENT_NAME", event)
         assert worker_limit() == expected
+
+
+@pytest.mark.parametrize("event,ref,expected", [
+    ("push", "refs/heads/release/v0.1", 120), ("push", "refs/heads/main", 70), ("push", "refs/heads/releases", 70),
+    ("push", "refs/tags/release/v0.1", 70), ("workflow_dispatch", "refs/heads/release/v0.1", 70)])
+def test_only_a_hotfix_push_takes_the_runners_kept_for_pull_requests(full_run, capsys, event, ref, expected):
+    for name, value in {"EVENT_NAME": event, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_PR_BUFFER": "50"}.items():
+        full_run.setenv(name, value)
+    full_run.setattr(ci_select_tests, "busy_jobs", lambda: 60)
+    assert worker_limit() == expected
+    assert f"{0 if expected == 120 else 50} kept for pull requests" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name,value", [
@@ -1026,7 +1056,7 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
     assert not [name for name, job in jobs.items() if "red-main-guard" in job.get("needs", [])]
     assert guard["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
     assert not [name for name, job in jobs.items() if "permissions" in job and name not in (
-        "plan", "ci-gate", "red-main-guard", "release", "quality-plan", "quality-report")]
+        "plan", "ci-gate", "review-gate", "red-main-guard", "release", "quality-plan", "quality-report")]
     # The write token reaches only the steps that call GitHub, never the retried tests.
     assert guard["steps"][0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     assert [step["name"] for step in guard["steps"] if "GH_TOKEN" in step.get("env", {})] == [

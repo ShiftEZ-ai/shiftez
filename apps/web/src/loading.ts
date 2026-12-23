@@ -245,7 +245,7 @@ export function settle(sk:Element|null):Promise<boolean>{
 }
 /** Content that replaced a shown skeleton fades in as one block (P-07: staggered rows left the table half blank). */
 export function reveal(content:Element){
-  for(const p of content.children){p.classList.add('fade-in');(p as HTMLElement).style.setProperty('--i','0');}
+  for(const p of content.children)p.classList.add('fade-in');
 }
 /** Put `content` where a skeleton is, once settle() allows, fading in if the skeleton showed. A host that changed
  *  meanwhile (its skeleton gone) is left alone. */

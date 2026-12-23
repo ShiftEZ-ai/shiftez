@@ -1,6 +1,6 @@
 """Synchronous impact previews roll back and leave the instance writer available."""
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 import logging
 import sqlite3
@@ -613,6 +613,27 @@ def _remember_deadlines(monkeypatch, *modules):
     return requested, used
 
 
+@contextmanager
+def _budget_spent_behind_the_held_rota(monkeypatch, engine):
+    """After ``clock.hold()``, the request's budget stands still until it is about to wait for the held rota, so
+    nothing before that wait (admission on a slow or stalled machine) can spend it. The wait itself is real time."""
+    from tests.test_bounded_checkout import _controlled_clock
+    clock, reached = _controlled_clock(monkeypatch), []
+
+    def about_to_wait(_connection, _cursor, statement, *_):
+        # SQLite waits for its one writer; on PostgreSQL the trial's first row that refers to the rota waits for its lock.
+        if statement == 'BEGIN IMMEDIATE' or statement.startswith('INSERT INTO change_sets '):
+            reached.append(statement)
+            clock.run()
+
+    event.listen(engine, 'before_cursor_execute', about_to_wait)
+    try:
+        yield clock
+        assert reached, 'The request ended before it waited for the held rota'
+    finally:
+        event.remove(engine, 'before_cursor_execute', about_to_wait)
+
+
 # How far before its deadline a request that ran out of time may end: PostgreSQL arms each limit in whole
 # milliseconds, cut down from the time left, so it can fire a little early. Never used to widen a limit.
 EXHAUSTION_TOLERANCE = 0.02
@@ -918,14 +939,16 @@ def test_preview_lock_refusals_repeat_until_the_request_deadline(h, monkeypatch)
     _short_limits(h, monkeypatch, command_lock_timeout_ms=lock_limit_ms, command_write_budget_ms=budget_ms)
 
     def preview():
+        clock.hold()
         try:
             return preview_client.post('/api/planner/preview', json=command)
         finally:
-            trace['finished'] = monotonic()
+            trace['finished'] = clock.monotonic()
 
     # The collector runs as it normally does; the budget holds a few passes of real work regardless.
     with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
-                    headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool:
+                    headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool, \
+            _budget_spent_behind_the_held_rota(monkeypatch, engine) as clock:
         # Tracked from here, after the client's start-up (process warm-up), which is not this request's work.
         trace, stop_tracking = _track_preview_passes(monkeypatch, engine, main)
         try:
@@ -1157,11 +1180,15 @@ def test_preview_lock_wait_ends_at_the_request_deadline_first(h, monkeypatch):
     event.listen(engine, 'before_cursor_execute', remember_lock_limit)
     try:
         with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
-                        headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool:
+                        headers=client.headers) as preview_client, ThreadPoolExecutor(1) as pool, \
+                _budget_spent_behind_the_held_rota(monkeypatch, engine) as clock:
+            def start():
+                clock.hold()
+                return pool.submit(preview_client.post, '/api/planner/preview', json=command)
+
             # A wait bounded only by the lock limit would still be waiting when the hold ends.
-            pending, held = _hold_the_rota(
-                h, workspace['id'], 'lock', lambda: pool.submit(preview_client.post, '/api/planner/preview', json=command),
-                until_done=True, seconds=lock_limit_ms / 2000)
+            pending, held = _hold_the_rota(h, workspace['id'], 'lock', start, until_done=True,
+                                           seconds=lock_limit_ms / 2000)
             response = pending.result(timeout=60)
     finally:
         event.remove(engine, 'before_cursor_execute', remember_lock_limit)
@@ -1410,8 +1437,9 @@ def test_a_lost_receipt_race_recovers_the_saved_reply_within_the_request_deadlin
 def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_rate_limit(h, monkeypatch, contended):
     from concurrent.futures import TimeoutError as StillWaiting
     from contextlib import ExitStack
-    from apps.api import rate_limit
+    from apps.api import main, rate_limit
     from apps.api.main import create_app
+    from tests.test_bounded_checkout import _controlled_clock
 
     workspace, command = _cancel_the_trial_shift(h)
     signed_in = h.client('coordinator')
@@ -1420,13 +1448,28 @@ def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_r
     # Test-local: every lock wait could outlast the request's whole 700 ms budget, so only its deadline can end it.
     settings = replace(h.settings, command_lock_timeout_ms=10_000, command_write_budget_ms=700,
                        rate_commands_per_minute=1000)
-    liveness_write, limits = rate_limit.liveness_write, []
+    liveness_write, session_identity, limits, lookups = rate_limit.liveness_write, main.session_identity, [], []
+    # The budget is spent behind the held table only: the request's clock stands still until it gets there.
+    clock, waiting = _controlled_clock(monkeypatch), Event()
+
+    def behind_the_hold():
+        clock.run()
+        waiting.set()
 
     def remember_limit(*args, **kwargs):
         limits.append(kwargs.get('deadline'))
+        if contended == 'rate_limit':
+            behind_the_hold()
         return liveness_write(*args, **kwargs)
 
+    def remember_lookup(*args, **kwargs):
+        lookups.append(kwargs.get('deadline'))
+        if contended == 'session_lookup':
+            behind_the_hold()
+        return session_identity(*args, **kwargs)
+
     monkeypatch.setattr(rate_limit, 'liveness_write', remember_limit)
+    monkeypatch.setattr(main, 'session_identity', remember_lookup)
     requested, _ = _remember_deadlines(monkeypatch)
     key = str(uuid4())
     with ExitStack() as resources:
@@ -1443,7 +1486,10 @@ def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_r
                 holder.execute(text('LOCK TABLE rate_limits IN EXCLUSIVE MODE'))
             else:
                 holder.exec_driver_sql('BEGIN IMMEDIATE')
+            clock.hold()
             pending = pool.submit(client.post, '/api/commands', json=command, headers={'idempotency-key': key})
+            pending.add_done_callback(lambda _: waiting.set())  # a reply before the held table ends the test too
+            assert waiting.wait(60), 'The request never reached the held table'
             try:
                 # Held until the reply: a wait under the 10 s lock limit would still be pending here.
                 response = pending.result(timeout=5)
@@ -1456,9 +1502,9 @@ def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_r
         assert response.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
         # One deadline for the whole request, fixed before authentication.
         deadline, = requested
-        if contended == 'rate_limit':
-            # The rate limit waited under that same deadline.
-            assert limits == [deadline], (limits, deadline)
+        # The session lookup, and the rate limit once the lookup is through, waited under that same deadline.
+        assert lookups == [deadline], (lookups, deadline)
+        assert limits == ([deadline] if contended == 'rate_limit' else []), (limits, deadline)
         assert h.detail(workspace) == before
         assert engine.pool.checkedout() == 0
         # Released, and with the configured limits again on the same pool: the same client that timed out sends the
@@ -1641,12 +1687,16 @@ def test_command_preparation_ends_at_the_request_deadline_first(h, monkeypatch):
     event.listen(engine, 'before_cursor_execute', remember_read_limit)
     try:
         with TestClient(h.app, base_url=h.settings.public_origin, cookies=client.cookies,
-                        headers=client.headers) as command_client, ThreadPoolExecutor(1) as pool:
+                        headers=client.headers) as command_client, ThreadPoolExecutor(1) as pool, \
+                _budget_spent_behind_the_held_rota(monkeypatch, engine) as clock:
+            def start():
+                clock.hold()
+                return pool.submit(command_client.post, '/api/commands', json=command,
+                                   headers={'idempotency-key': str(uuid4())})
+
             # A preparation bounded only by the lock limit would still be waiting when the hold ends.
-            pending, held = _hold_the_rota(
-                h, workspace['id'], 'lock', lambda: pool.submit(
-                    command_client.post, '/api/commands', json=command, headers={'idempotency-key': str(uuid4())}),
-                until_done=True, seconds=lock_limit_ms / 2000)
+            pending, held = _hold_the_rota(h, workspace['id'], 'lock', start, until_done=True,
+                                           seconds=lock_limit_ms / 2000)
             response = pending.result(timeout=60)
     finally:
         event.remove(engine, 'before_cursor_execute', remember_read_limit)

@@ -391,7 +391,8 @@ const cmdsAfterEscape = sentCommands.length;
 currentGrants = [currentGrants[1]];
 revokeBtn.click();
 revokeBtn.click();
-await new Promise(r => setTimeout(r, 30));
+// Until the answer is said, however slow the machine is: a fixed wait read the command before it was sent.
+for (let i = 0; i < 500 && !document.body.querySelector('#toast-tray')?.textContent.includes('no longer has access'); i++) await new Promise(r => setTimeout(r, 10));
 const revokeCmd = sentCommands.at(-1);
 const toastTray = document.body.querySelector('#toast-tray');
 const toastText = toastTray?.textContent || '';

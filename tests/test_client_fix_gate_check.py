@@ -843,7 +843,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     from pathlib import Path
 
     app = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
-    assert 'function renderPage(live=false,readsBefore?:number){retireManualPress();' in app
+    assert 'function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();' in app
     assert "press.surface.startsWith('planner:')&&manualAccess(press,w))" in app
     assert "press.footer=rotaHealth&&(kind==='counts'||kind==='checked')&&fresh&&w.validation_current===true" in app
     assert "press.mounted=data&&!closureReadError&&pageGate.kind==='idle'?{serial:mySerial,root:column," in app
@@ -875,7 +875,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     fix_list = (Path(__file__).resolve().parents[1] / 'apps/web/src/fix_list.ts').read_text(encoding='utf-8')
     assert "},'secondary small warn fix-check-again'):null;" in fix_list
     # Every address read and every draw notes the visit: a draft chosen in place (no address read) is another visit.
-    assert 'function renderPage(live=false,readsBefore?:number){retireManualPress();noteVisit();' in app
+    assert 'function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();' in app
     assert "retireManualPress();  // a press made on another page never speaks here, even when no draw comes in between\n  noteVisit();" in app
     # Every check request of a draft goes through one arbitration (v5 findings 2 and 3): the two automatic requests,
     # the press, Submit, the direct check (readiness, a duty's evidence) and a clash's recheck; no other caller.

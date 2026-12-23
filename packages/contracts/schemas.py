@@ -506,6 +506,8 @@ class TimeResolveBatchInput(Schema):
     locals: list[Annotated[str, StringConstraints(min_length=16, max_length=16)]] = Field(min_length=1, max_length=TIME_RESOLVE_BATCH_MAX)
     choices: list[AwareDatetime | None] | None = Field(default=None, max_length=TIME_RESOLVE_BATCH_MAX)
     include_unresolved: bool = False
+    # Each local is the 00:00 of a whole day: its first moment, also where a clock change skips or repeats midnight.
+    whole_day: bool = False
 
     @model_validator(mode='after')
     def aligned_choices(self):
@@ -9340,10 +9342,94 @@ class GenerationApplied(Schema):
     removed_count: int = Field(ge=0)
 
 
+# Why an auto-schedule run or a rota check stopped and what to do about it, by its stored code (jobs.error_code, or the
+# result status of a run that ended without an answer). The one source of the advice and its words: the panel, the run's
+# details, the line above the grid, Operations, the API and the notification.
+# `advice`: run_again (the cause goes away by itself), do_first (`next` says what) or report (a fault that repeats).
+# `what` says what happened and whether anything changed; `next` what to do. A code that is not here is a fault: the
+# worker stores an unexpected exception under its class name. tests/test_job_stops.py finds every code these jobs can
+# store and fails for one without an entry.
+StopAdviceKind = Literal['run_again', 'do_first', 'report']
+_AGAIN_THEN_REPORT = '{Again}. If it happens again, report the problem.'
+_JOB_STOPS = (
+    (('WORKER_LEASE_EXPIRED',), 'run_again', '{It} was interrupted and nothing was changed.', _AGAIN_THEN_REPORT,
+     'Interrupted before it finished — run again'),
+    # The answer lost may be the one to a save of the run's own record, so this speaks of the rota, which no run writes.
+    (('DATABASE_UNAVAILABLE', COMMAND_WRITE_TIMEOUT), 'run_again',
+     '{It} got no answer from the database in time, and the rota was not changed.', _AGAIN_THEN_REPORT,
+     'Temporarily unavailable — run again'),
+    (('CHECK_NOT_STARTED',), 'run_again', '{It} did not start in time and nothing was changed.', _AGAIN_THEN_REPORT,
+     'Did not start in time — run again'),
+    (('STALE_SCHEDULER',), 'run_again', 'The scheduler was updated before {it} finished, and nothing was changed.',
+     _AGAIN_THEN_REPORT, 'Updated while it ran — run again'),
+    (('STALE_INPUTS', 'STALE_REVISION'), 'run_again',
+     'The rota or its inputs changed before {it} finished, so its result was not used.', '{Again}.',
+     'Inputs changed while it ran — run again'),
+    (('ACCESS_REVOKED', 'FORBIDDEN'), 'do_first',
+     'The account that started {it} no longer has access, and nothing was changed.',
+     'Ask an administrator for access, then {again}.', 'Access changed while it ran'),
+    (('DRAFT_OWNER_ONLY',), 'do_first', 'Only the person who made this draft can change it, and nothing was changed.',
+     'Make your own copy of the draft, then {again}.', 'Only the draft’s creator can change it'),
+    (('NOT_FOUND',), 'do_first', 'The rota or a record it uses is no longer available, and nothing was changed.',
+     'Open the rota again, then {again}. If it does not open, ask an administrator for access.',
+     'Record is no longer available'),
+    (('WORKFLOW_STATE',), 'do_first', 'The rota is no longer an open draft, and nothing was changed.',
+     'Reopen or restore the draft, then {again}.', 'Rota is no longer an open draft'),
+    (('SOLVER_RULE_INCOMPATIBLE', 'unsupported_rules'), 'do_first',
+     'Some rules can’t be used as they are, and nothing was changed.',
+     'Change the lines marked on Rules, then {again}.', 'A rule can’t be scheduled automatically'),
+    (('RANKED_TURNS_READ_ONLY',), 'do_first',
+     'Ranked fair turns are switched off but a rule still uses them, and nothing was changed.',
+     'Retire it in Rules, then use Refresh draft baseline on this draft, then {again}.',
+     'Ranked fair turns are switched off — retire the rule first'),
+    (('BASELINE_INVALID', 'BASELINE_MISSING', 'INVALID_INPUT_ITEM'), 'do_first',
+     'The draft baseline is missing or damaged, and nothing was changed.',
+     'Refresh the draft baseline or make a new draft, then {again}.', 'Draft baseline is missing or damaged'),
+    (('BOUND_PREVIEW_CONTEXT',), 'do_first',
+     'A rule change made for this rota uses a version that is no longer available, and nothing was changed.',
+     'Remove or redo that change, then {again}.', 'A rule change for this rota is out of date'),
+    (('INVALID_CONTEXT_DRAFT',), 'do_first',
+     'The earlier draft this rota follows is no longer available, and nothing was changed.',
+     'Choose the earlier draft again, then {again}.', 'The earlier draft is no longer available'),
+    (('INVALID_SCOPE', 'GROUP_GENERATION_SCOPE', 'GROUP_VERSION_SCOPE'), 'do_first',
+     'The people or sessions chosen for {it} no longer match this rota, and nothing was changed.',
+     'Choose them again, then {again}.', 'Chosen people or sessions no longer match'),
+    (('implementation_error', 'translation_error', 'model_invalid', 'BUILD_IDENTITY_REQUIRED', 'DIAGNOSTIC_ENGINE_REQUIRED',
+      'SUPERVISION_READ_ONLY', 'WORKSPACE_ACCESS_INVALID', 'REVISION_REQUIRED', 'TARGET_REQUIRED', 'EVENT_RANGE',
+      'SCHEMA_INVALID', 'VALUE_INVALID', 'INTERACTIVE_WRITE_REFUSED', ''), 'report',
+     '{It} hit a fault and nothing was changed.',
+     'Report the problem. {Repeating} gives the same result until it is fixed.', 'Stopped on a fault — report it'),
+)
+_STOP_WORDS = {
+    'generation': {'It': 'The run', 'it': 'the run', 'Again': 'Run it again', 'again': 'run auto-schedule again',
+                   'Repeating': 'Running it again'},
+    # A check's words follow "The check stopped.", so they do not name it again.
+    'validation': {'It': 'It', 'it': 'it', 'Again': 'Check again', 'again': 'check again', 'Repeating': 'Checking again'},
+}
+# {job kind: {code: {advice, what, next, label}}}; the code '' is the advice for any code not listed.
+JOB_STOPS = {kind: {code: {'advice': advice, 'what': what.format(**words), 'next': then.format(**words), 'label': label}
+                    for codes, advice, what, then, label in _JOB_STOPS for code in codes}
+             for kind, words in _STOP_WORDS.items()}
+# A run's own result names these causes more exactly than the code stored beside it.
+_RESULT_STOPS = frozenset({'unsupported_rules', 'implementation_error', 'translation_error', 'model_invalid'})
+
+
+def job_stop_code(error_code: str | None, result_status: str | None = None) -> str:
+    return result_status if result_status in _RESULT_STOPS else error_code or ''
+
+
+def job_stop(kind: str, code: str) -> dict:
+    """The advice for a stopped run or rota check, with its whole message."""
+    stop = JOB_STOPS[kind].get(code) or JOB_STOPS[kind]['']
+    lead = 'The check stopped. ' if kind == 'validation' else ''
+    return {**stop, 'message': f"{lead}{stop['what']} {stop['next']}"}
+
+
 class JobRecovery(Schema):
     """Ephemeral next action projected using the viewer's current permissions."""
     cause_code: str
-    action: Literal['review_rules', 'report_problem']
+    action: Literal['review_rules', 'do_first', 'run_again', 'report_problem']
+    message: str
     owner_roles: list[RoleName]
     link_target: str | None = None
 

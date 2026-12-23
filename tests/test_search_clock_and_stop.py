@@ -362,6 +362,8 @@ def test_stop_is_noticed_while_records_are_checked(h):
     ({'stage': 'improving', 'elapsed_seconds': 100, 'search_elapsed_seconds': 20, 'search_waited_seconds': 40}, 'used · up to'),
     ({'stage': 'validating', 'elapsed_seconds': 100, 'search_elapsed_seconds': 60, 'checks_started_seconds': 88},
      'used · final checks 12 s'),
+    ({'stage': 'validating', 'elapsed_seconds': 100, 'search_elapsed_seconds': 60, 'checks_started_seconds': 84},
+     'used · final checks 16 s, can take a few minutes'),
     ({'stage': 'finding', 'elapsed_seconds': 100, 'search_elapsed_seconds': 30, 'search_waited_seconds': 75},
      'used · still looking for a first schedule'),
 ])
@@ -373,3 +375,4 @@ const go = await import({json.dumps((client_modules / 'generation_options.js').a
 console.log(JSON.stringify(go.generationProgress({json.dumps(job)}, 100).querySelector('.auto-time').textContent));
 """)
     assert said in words
+    assert ('can take a few minutes' in words) == ('can take a few minutes' in said)  # only once the wait is long

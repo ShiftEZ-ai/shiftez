@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
+from packages.contracts.schemas import JOB_STOPS
 from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until, pause_clock
 from .test_be18_command_latency import edit, worker_up
 from .browser_acceptance_support import shot
@@ -170,13 +171,15 @@ def test_a_check_refused_for_the_persons_own_access_only_says_so(h, browser, liv
             with page.expect_response(lambda response: response.url == status_url) as status:
                 held.release(status_url)
             assert status.value.ok
-            expect(line).to_have_text('The check stopped · your role cannot run it')  # one verb; the reason from the one map
+            stop = JOB_STOPS['validation']['ACCESS_REVOKED']
+            said = r'^The check stopped( after \d+:\d\d)?\. ' + re.escape(f"{stop['what']} {stop['next']}") + '$'
+            expect(line).to_have_text(re.compile(said))  # what happened, whether anything changed and what to do
             expect(line.get_by_role('button')).to_have_count(0)  # the line offers no check
             pill = footer.get_by_role('button', name='Check stopped', exact=True)
             expect(pill).to_be_disabled()
             assert pill.evaluate('b => b.tagName') == 'BUTTON'
             expect(pill).to_have_attribute('aria-describedby', line.get_attribute('id'))  # DL-007: disabled, and says why
-            expect(pill).to_have_accessible_description('The check stopped · your role cannot run it')
+            expect(pill).to_have_accessible_description(re.compile(said))
             expect(page.get_by_role('button', name=re.compile('Check again'))).to_have_count(0)
             expect(progress).to_have_count(0)
             asked = list(checks)

@@ -1695,7 +1695,9 @@ export function logout():Promise<SignOutResult>{
   const late=new Promise<SignOutResult>(done=>stop.signal.addEventListener('abort',()=>done({ended:false})));
   return signOutRun=Promise.race([run,late]).finally(()=>{clearTimeout(timer);signOutRun=null;signingOut=false;});
 }
-export async function instant(local:string):Promise<string>{return (await get<{instant:string}>(`/api/time/resolve?local=${encodeURIComponent(local)}`)).instant;}
+/** A department local time as its instant. `wholeDay`: the T00:00 of a whole day, its first moment even where a clock change
+ *  skips or repeats midnight; an exact time that does not exist or happens twice is refused. */
+export async function instant(local:string,wholeDay=false):Promise<string>{return (await get<{instant:string}>(`/api/time/resolve?local=${encodeURIComponent(local)}${wholeDay?'&whole_day=true':''}`)).instant;}
 /** Extract a safe filename from Content-Disposition, preferring RFC 5987 UTF-8 `filename*=`. */
 export function contentDispositionFilename(header:string|null):string{
   if(!header)return '';

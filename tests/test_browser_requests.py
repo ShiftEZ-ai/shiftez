@@ -2141,6 +2141,51 @@ def test_edit_leave_record_without_reason_shows_visible_error_and_focuses_reason
         context.close()
 
 
+def test_all_day_leave_from_a_skipped_midnight_records_reads_and_edits_as_whole_days(browser, live_server, h):
+    """Cairo's 30 April 2027 has no 00:00: Record leave takes the day from its first moment, and the record still reads as
+    whole days and can be changed without touching its times."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = 'Africa/Cairo'
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        page.locator('td .bulk-check').first.check()
+        page.get_by_role('toolbar', name='Bulk actions').get_by_role('button', name='More actions').click()
+        page.get_by_role('menuitem', name='Record leave', exact=True).click()
+        form = page.get_by_role('dialog', name=re.compile('^Record leave'))
+        expect(form.get_by_label('All day', exact=True)).to_be_checked()
+        form.get_by_label('First day', exact=True).fill('2027-04-30')
+        form.get_by_label('Last day', exact=True).fill('2027-04-30')
+        form.get_by_label('Type', exact=True).select_option(index=1)
+        form.get_by_label('Reason', exact=True).fill('Synthetic leave')
+        form.get_by_role('button', name='Record leave', exact=True).click()
+        expect(form).to_have_count(0)
+        rows = h.client('coordinator').post('/api/bulk/rows', json={'selection': {'collection': 'availability'}, 'limit': 50}).json()['rows']
+        record, = rows
+        assert (record['start'][:16], record['end'][:16]) == ('2027-04-29T22:00', '2027-04-30T21:00')
+        navigate(page, f"requests?open={record['id']}")
+        panel = page.locator('.request-panel')
+        expect(panel).to_contain_text(re.compile(r'30 Apr 2027\s*· all day'))
+        panel.get_by_role('button', name='Change leave record', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Change leave record', exact=True)
+        # A typed time that does not exist is refused by name; the day's own start is kept.
+        start = dialog.get_by_label('Unavailable from', exact=True)
+        dialog.get_by_label('Reason', exact=True).fill('Synthetic correction')
+        start.fill('2027-04-30T00:30')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog.get_by_role('alert')).to_contain_text('Clocks go forward on Fri 30 Apr 2027, so 00:30 doesn’t exist.')
+        start.fill('2027-04-30T01:00')
+        dialog.get_by_label('Record as', exact=True).select_option('off_duty')
+        dialog.get_by_role('button', name='Save', exact=True).click()
+        expect(dialog).to_have_count(0)
+        changed = h.get('coordinator', '/api/requests/all?id=' + record['id'])['item']
+        assert (changed['revision'], changed['start'][:16], changed['end'][:16]) == (2, '2027-04-29T22:00', '2027-04-30T21:00')
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('opened', ['requests', 'profile'])
 @pytest.mark.parametrize('elsewhere', [False, True], ids=['own-change', 'other-session'])
 def test_leave_record_panel_retracts_after_its_own_change(browser, live_server, h, elsewhere, opened):

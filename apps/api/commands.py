@@ -18,7 +18,7 @@ from .errors import Problem, require
 from .serialization import bulk_result_rows, compact_reply, json_value, without_round_evidence
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
-from .services import duty_staffing, staff_import
+from .services import duty_staffing, former_staff, staff_import
 from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
 
@@ -909,6 +909,7 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
+        result = former_staff.of_job_reply(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind == 'timeline.rotation':
@@ -1269,7 +1270,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             require(db.info['_planning_preparation']['next_check'] == len(planning_plan['checks']), 'STALE_INPUTS',
                     'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
         # The reply is no longer mutated below its root; retain ready branches instead of copying them again.
-        result = {**json_value(compact_reply(reply), copy_containers=False)}
+        result = {**former_staff.of_job_reply(db, actor, json_value(compact_reply(reply), copy_containers=False))}
         edited_ids = planning.seat_workspaces(result) if planning.has_seats(result) else None
         if edited_ids:
             loaded = {row.id: row for row in db.identity_map.values()

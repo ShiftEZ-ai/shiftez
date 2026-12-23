@@ -111,7 +111,7 @@ def checked(db, validation, people=None):
     return with_current_labels(db, validation, people or ((validation or {}).get('fix_list_context') or {}).get('people'))
 
 
-def of_run(db, actor, job, answer):
+def of_run(db, actor, job_id, answer):
     """A job's answer for a reader. The people it recorded are read only where the answer is about one who left."""
     P, H, organisation = m.Person, m.DefinitionHistory, actor.organisation_id
     erased = set(db.scalars(erased_people(organisation)))
@@ -121,7 +121,7 @@ def of_run(db, actor, job, answer):
     gone = left(db, _mentioned(answer, erased))
     if not gone:
         return answer
-    people = db.scalar(select(m.Job.input_snapshot['people']).where(m.Job.id == job.id))
+    people = db.scalar(select(m.Job.input_snapshot['people']).where(m.Job.id == job_id))
     if people:
         answer = with_current_labels(db, answer, people, gone=gone)
     else:
@@ -142,6 +142,14 @@ def of_run(db, actor, job, answer):
         answer = {**answer, 'result': {**result, 'changes_by_cause': [
             {**row, 'sentence': said.get(row.get('cause_id'), row.get('sentence'))} for row in result['changes_by_cause']]}}
     return answer
+
+
+def of_job_reply(db, actor, reply):
+    """A command's reply, new or kept in its receipt: the job in it and what changed since a run, as on the job's page."""
+    job, since = reply.get('job'), reply.get('reconciliation')
+    ident = job.get('id') if isinstance(job, dict) else None
+    return {**reply, **({'job': of_run(db, actor, ident, job)} if ident else {}),
+            **({'reconciliation': of_run(db, actor, ident, since)} if since else {})} if ident or since else reply
 
 
 def of_publications(db, publication_ids):

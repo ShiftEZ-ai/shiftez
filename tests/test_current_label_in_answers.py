@@ -6,8 +6,10 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
+import inspect
 import sys
 from types import SimpleNamespace
+import uuid
 
 import pytest
 from sqlalchemy import event, select
@@ -111,11 +113,12 @@ def test_the_current_label_and_the_general_leave_words(h, request):
             assert bool(kinds) == bool(set(kinds_named(was[name]))) and not (kinds and role == 'auditor'), (role, name)
 
 
-HELPERS = {'with_current_labels', 'checked', 'published_check', 'publication_checks', 'of_run'}
+HELPERS = {'with_current_labels', 'checked', 'published_check', 'publication_checks', 'of_run', 'of_job_reply'}
 # Who else makes an answer with the helper, and the test that reads it.
 READ_ELSEWHERE = {
     'job_detail': 'test_a_finished_run_and_its_parts', 'job_status': 'test_each_kind_of_job_about_a_rule_for_one_person',
-    'job_reconciliation': 'test_what_changed_since_a_run',
+    'job_reconciliation': 'test_what_changed_since_a_run', 'job_evidence': 'test_a_finished_run_and_its_parts',
+    'operation': 'test_a_job_in_the_reply_to_a_command', 'receipt_result': 'test_a_job_in_the_reply_to_a_command',
     'pending': 'test_changes_that_are_no_longer_open',
     'download': 'test_former_staff_label.test_published_answers_and_downloads_show_the_current_label',
 }
@@ -216,6 +219,8 @@ def test_a_finished_run_and_its_parts(h):
                 'prior': 0, 'earlier': 0, 'turns': 1, 'links': []}
         # A run keeps its evidence only where a place stays open: make it for this one, as the solver does.
         evidence = [candidate_evidence(job.input_snapshot, ident, job.input_snapshot['shifts'][0]) for ident in people]
+        assert FIRST not in json.dumps(evidence)  # codes and ids only; a row with words is read all the same
+        evidence.append({**evidence[0], 'exclusions': [{'code': 'SYNTHETIC', 'detail': {'message': f'{FIRST} and {SECOND} are away'}}]})
         job.result = {**{key: value for key, value in job.result.items() if key != CANDIDATE_EVIDENCE_REF}, 'candidate_evidence': evidence, 'validation': {
             **job.result['validation'], 'fix_list_delta': {**job.result['validation'].get('fix_list_delta', {}), 'lean_patch': PATCH}, 'ranked_turns': {'decision': 'proven', 'reason': 'OPTIMAL', 'rows': [turn]}}}
     path = '/api/jobs/' + run
@@ -223,7 +228,7 @@ def test_a_finished_run_and_its_parts(h):
     evidence, turns = (h.get('coordinator', part) for part in parts[1:3])
     assert people[0] in {row['person_id'] for row in evidence['candidates']} and turns['rows'][0]['person_id'] == people[0]
     kept = {part: h.client('coordinator').get(part).text for part in details}
-    assert all(FIRST in text and SECOND in text for text in kept.values())
+    assert all(FIRST in text and SECOND in text for text in kept.values()) and FIRST in json.dumps(evidence)
     assert 'lean_patch' in kept[details[1]]
     before = saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot')
     label = leave(h, people[0])
@@ -235,7 +240,76 @@ def test_a_finished_run_and_its_parts(h):
         for part in parts:
             reply = h.client(role).get(part)
             assert reply.status_code == 200 and FIRST not in reply.text, (role, part)
+            assert not part.endswith('/evidence') or f'{label} and {SECOND} are away' in reply.text
     assert saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot') == before
+
+
+@BACKENDS
+@pytest.mark.parametrize('left_first', [True, False])
+def test_a_job_in_the_reply_to_a_command(h, left_first):
+    """Discarding a finished run, and cancelling a check that was faster, hand back the job with its result. So do the same
+    request sent again and its receipt, also one from before the person left."""
+    people = named_people(h)
+    runs = {kind: start_job(h, kind, *people[:2])['id'] for kind in ('generation', 'validation')}
+    assert h.process_jobs()
+    label = leave(h, people[0]) if left_first else FIRST
+    before = {kind: saved(h, m.Job, run, 'result') for kind, run in runs.items()}
+    assert all(FIRST in text for text in before.values())
+    with transaction(h.app.state.engine) as db:
+        revision = db.get(m.Job, runs['generation']).revision
+    bodies = [{'kind': 'job.dismiss', 'target_id': runs['generation'], 'expected_revision': revision, 'payload': {'reason': 'Synthetic'}},
+              {'kind': 'job.cancel', 'target_id': runs['validation'], 'payload': {'reason': 'Synthetic', 'only_if_queued': True}}]
+    keys = [str(uuid.uuid4()) for _ in bodies]
+
+    def send():
+        return [h.client('coordinator').post('/api/commands', headers={'idempotency-key': key}, json=body) for key, body in zip(keys, bodies)]
+
+    def named(replies, name):
+        for reply in replies:
+            assert reply.status_code == 200, reply.text
+            assert name in reply.text and (name == FIRST or FIRST not in reply.text)
+    named(send(), label)
+    label = label if left_first else leave(h, people[0])
+    named(send(), label)
+    named([h.client('coordinator').get('/api/commands/' + key) for key in keys], label)
+    assert {kind: saved(h, m.Job, run, 'result') for kind, run in runs.items()} == before
+
+
+def test_the_first_options_of_a_job_that_still_runs(h):
+    people = named_people(h)
+    first = {'options': [{'person_id': people[0], 'person_name': FIRST, 'reason': FIRST + ' is free'}]}
+    run = start_job(h, 'fill_options', people[0], people[1])['id']
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.get(m.Job, run)
+        job.status, job.progress = 'running', {'stage': 'checking', 'result': first}
+    path = f'/api/jobs/{run}/status'
+    assert FIRST in h.client('coordinator').get(path).text
+    label = leave(h, people[0])
+    text = h.client('coordinator').get(path).text
+    assert FIRST not in text and label + ' is free' in text
+
+
+@BACKENDS
+def test_a_reason_that_somebody_typed_for_a_duty(h):
+    """A record about the person has their label in the typed words too. Names of colleagues and other words there stay, and the
+    record itself does not change."""
+    people = named_people(h)
+    first, last = FIRST.split()
+    typed = f'{FIRST} asked for it, {SECOND} agreed; {last}s and {first.lower()} are other words'
+    workspace = h.shift(h.workspace(), people=people[:2])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        for row in db.scalars(select(m.Assignment).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(m.Shift.workspace_id == workspace['id'])):
+            row.override_reason = typed
+    publication = h.publish(workspace)['publication_id']
+
+    def reasons():
+        return {row['person_id']: row['override_reason'] for shift in h.get('coordinator', f'/api/publications/{publication}')['snapshot']['shifts']
+                for row in shift['participants']}
+    assert reasons() == dict.fromkeys(people[:2], typed)
+    before = saved(h, m.Publication, publication, 'snapshot')
+    label = leave(h, people[0])
+    assert reasons()[people[0]] == typed.replace(FIRST, label)
+    assert saved(h, m.Publication, publication, 'snapshot') == before
 
 
 def test_a_patch_is_the_only_place_with_the_name(h):
@@ -247,7 +321,7 @@ def test_a_patch_is_the_only_place_with_the_name(h):
     def shown():
         with transaction(h.app.state.engine) as db:
             organisation = db.get(m.Person, ident).organisation_id
-            return former_staff.of_run(db, SimpleNamespace(organisation_id=organisation), SimpleNamespace(id='no-such-run'), answer)
+            return former_staff.of_run(db, SimpleNamespace(organisation_id=organisation), "no-such-run", answer)
     assert shown() is answer
     leave(h, ident)
     assert shown() == {'result': {'validation': {'findings': [], 'fix_list_delta': {'changed': ['cause']}}}}
@@ -538,6 +612,14 @@ def test_a_sentence_about_one_person_stays_readable(field, text):
     kind = 'credential_impact' if 'affected' in text else ''
     for payload in ({'sessions': [{'type': 'Clinic'}]}, {'sessions': []}, {}):  # a message without its duties is still read
         assert names._one_name(note, kind, payload, 'Label') == {field: text.format(a='Label')}
+
+
+def test_a_new_sentence_about_a_person_is_listed_above():
+    """Every place where the worker puts a name into its words, the two of a swap included."""
+    places = [ast.unparse(node) for node in ast.walk(ast.parse(inspect.getsource(worker.describe)))
+              if isinstance(node, ast.Call) and getattr(node.func, 'id', '') == '_name'
+              or isinstance(node, ast.Attribute) and node.attr == 'display_name' or isinstance(node, ast.Constant) and node.value == 'by_name']
+    assert len(places) == 14, 'Add the new sentence to ABOUT_ONE and names.NAMED, then count it here'
 
 
 def test_a_sentence_that_can_be_read_in_two_ways():

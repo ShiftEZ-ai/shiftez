@@ -1102,8 +1102,8 @@ def test_a_withdrawal_read_by_any_refresh_expires_the_press_before_a_regrant_is_
     # in the app. Start-up itself is short: it reads the account and draws.
     start_again = cut(source, r'\n(function startAgain\(said\) \{.*?\n\})\n')
     got = node(access_rule(client_modules) + harness + start_again + r"""
-let sourcePublication = '', showsDraft = true;
-const closeOpened = () => {}, typedWords = () => [], dropHoverCard = () => {}, closePopover = () => {}, closeDialogs = () => {}, closeDock = () => {};
+let sourcePublication = '', showsDraft = true, bootAttempt = 0;
+const drawForRoles = () => {}, tellSave = () => {}, clearOfflineDuties = () => {}, typedWords = () => [], dropHoverCard = () => {}, closePopover = () => {}, closeDialogs = () => {}, closeDock = () => {};
 const forgetSession = () => {me = null;}, clearSessionState = () => {session++;}, el = () => null, note = () => null, root = {replaceChildren() {}};
 const allowed = () => true, boot = async () => {me = coordinator;await renderPage();};
 let inPlace = false, refreshScopes, refreshSteady = '', refreshChanges = [], accessRead = null, refreshForeground = null, drops = 0;

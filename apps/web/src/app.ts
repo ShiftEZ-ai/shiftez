@@ -60,7 +60,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
+import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,SAVE_OUTCOME,SESSION_CHANGED_MESSAGE,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -1759,7 +1759,7 @@ window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as Cus
 window.addEventListener('rota-recheck',()=>void refresh());
 // A save refused inside a dialog is said there; once that dialog closes (discarded) nothing is left unsaved (SW3-C-05).
 let saveErrorIn:Element|null=null;
-window.addEventListener('rota-save-failed',e=>{if(!ownSave(e))return;saveError=String((e as CustomEvent).detail?.message||'the last change failed');
+window.addEventListener('rota-save-failed',e=>{if(!ownSave(e)||(e as CustomEvent).detail?.code==='SESSION_CHANGED')return;saveError=String((e as CustomEvent).detail?.message||'the last change failed');
   // Not confirmed is not "nothing left unsaved": closing the dialog does not clear it, only a save or a page change.
   saveUnconfirmed=(e as CustomEvent).detail?.code==='SAVE_UNCONFIRMED';
   const within=saveErrorIn=saveUnconfirmed?null:[...document.querySelectorAll('dialog[open]')].at(-1)||null;paintSave();
@@ -2299,7 +2299,7 @@ window.addEventListener('rota-saved',e=>{const {kind,payload}=(e as CustomEvent)
 const ME_SCOPES:LiveScope[]=['settings','access','catalogue','people'],LIST_SCOPES:LiveScope[]=['catalogue','people','rules','access'];
 async function refreshOnce(stale=()=>false,readsBefore?:number){
   forgetReads(refreshScopes??null,refreshChanges,false,refreshSteady);refreshChanges=[];refreshSteady='';  // maintenance/118: kept answers (api.ts keptRead) last across redraws until a change can alter them
-  if(!me)return;accessRead=null;readAfresh();const saved=[...savedKinds];savedKinds.clear();const local=inPlace&&saved.length>0;inPlace=true;
+  if(!me)return;const start=bootAttempt,over=()=>stale()||start!==bootAttempt;accessRead=null;readAfresh();const saved=[...savedKinds];savedKinds.clear();const local=inPlace&&saved.length>0;inPlace=true;
   const from=refreshForeground,quiet=from===null,drop=drops;refreshForeground=null;refreshSkipped=false;
   const scopes=refreshScopes??null;refreshScopes=undefined;const touches=(of:LiveScope[])=>!scopes||of.some(s=>scopes.has(s));
   // Only draft edits since the last refresh, patched in place, on the Schedule: it redraws reading just the draft (the
@@ -2307,11 +2307,11 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
   if(local&&view==='schedule'&&plannerMemo)return redraw();
   // Read the account first: changed roles or an inactive staff binding must gate the catalogue requests too.
   try{const session=sessionKey(),account=touches(ME_SCOPES)?await background<Me>('/api/me'):me;
-    if(session!==sessionKey()||stale())return;
+    if(session!==sessionKey()||over())return;
     if(account!==me&&followAccess(account))return;
     me=account;manualAccessRead();applyDisplay();
     if(touches(LIST_SCOPES))await loadCatalogues();
-    if(session!==sessionKey()||stale())return;
+    if(session!==sessionKey()||over())return;
     if(drop===drops)showConnection(true);void loadNavBadges(true,saved.length?saved:scopes?[]:undefined,scopes);
     // A save can close its dialog before the follow-up reads finish. The page opened since then owns its draw.
     if(!quiet&&pageStep()!==from)return;
@@ -2323,7 +2323,7 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
     const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):view==='requests'?await refreshRequests():undefined;
     if(inPlace!==undefined){if(inPlace){refreshFailed=false;showStale(false);}return;}
     foregroundRender=!quiet;await renderPage(quiet,readsBefore);}
-  catch(e){if(sessionChanged(e)||stale())return;refreshFailed=true;showConnection(false,e);
+  catch(e){if(sessionChanged(e)||over())return;refreshFailed=true;showConnection(false,e);
     // A page showing data carries the stale banner, a page that did not load its own Retry; with nothing on screen, a
     // message says the refresh failed.
     if(!pageFailed&&!document.querySelector('#main>.stale-banner'))notify('The latest server state could not be retrieved. Previously confirmed saves remain saved. '+(e as Error).message,'error',undefined,e);}
@@ -2348,6 +2348,7 @@ window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail;if(St
  *  let go when that start ends, drawn or not. Until it is replaced a redraw never takes it for its own (drawPage). */
 let earlierPage:HTMLElement[]=[];
 function letEarlierGo(){for(const n of earlierPage)n.inert=false;earlierPage=[];}
+function setEarlier(nodes:HTMLElement[]){letEarlierGo();earlierPage=nodes;for(const n of nodes){n.inert=true;n.dataset.earlier='';}}
 /** Starts the app for the account signed in. `shown`: the page's own `main` when they may still read it (a role changed): it
  *  stays on screen until the page drawn for the new roles is ready. */
 async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
@@ -2373,7 +2374,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     if(stepOf()===null)writeAddress(undefined,{state:{step:0}});shownStep=stepOf()!;
     shell();framed=true;const main=document.querySelector('#main')!;if(card)fadeOut(card);
     letEarlierGo();
-    if(shown?.childElementCount){main.className=shown.className;earlierPage=[...shown.children] as HTMLElement[];for(const n of earlierPage){n.inert=true;n.dataset.earlier='';}main.append(...shown.childNodes);}
+    if(shown?.childElementCount){main.className=shown.className;setEarlier([...shown.children] as HTMLElement[]);main.append(...shown.childNodes);}
     else main.append(el('div',{},pageSkeleton()));
     // A page cached from an earlier release talks to a newer server: say so (About Rota shows the same).
     if(me.release&&me.release!==WEB_RELEASE)newVersion();
@@ -13508,7 +13509,8 @@ function selfApprovedPanel(){
     void load();}});
 }
 
-// drops counts lost connections: an answer to a read started before the last one does not say Connected (onPulse).
+// drops counts lost connections and lost roles: an answer to a read started before the last one says neither Connected
+// nor what the roles are (onPulse).
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false;
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
@@ -13691,10 +13693,12 @@ window.addEventListener('rota-saved',e=>{const {activity:a,kind,result}=(e as Cu
 // check stays as a fallback: every minute while the stream is alive, every 10 seconds when it is not.
 let liveActivity:number|undefined;
 /** What a pulse changed, for a dialog holding a result about those records (the later draft check, event `live-changes`):
- *  the stream's list, or null (anything) when activity moved without one (a poll, a reconnect); otherwise nothing. */
-function sayLiveChanges(pulse:Row){const moved=liveActivity!==undefined&&pulse.activity!==liveActivity;liveActivity=pulse.activity;
-  if(followAccess(pulse))return;
-  if(Array.isArray(pulse.changes)?pulse.changes.length:moved)window.dispatchEvent(new CustomEvent('live-changes',{detail:Array.isArray(pulse.changes)?pulse.changes:null}));}
+ *  the stream's list, or null (anything) when activity moved without one (a poll, a reconnect); otherwise nothing.
+ *  True when the page starts again for other access: that start reads everything, so nothing else follows the pulse. */
+function sayLiveChanges(pulse:Row):boolean{const moved=liveActivity!==undefined&&pulse.activity!==liveActivity;liveActivity=pulse.activity;
+  const again=followAccess(pulse);
+  if(me&&(Array.isArray(pulse.changes)?pulse.changes.length:moved))window.dispatchEvent(new CustomEvent('live-changes',{detail:Array.isArray(pulse.changes)?pulse.changes:null}));
+  return again;}
 // ---- A rota on screen follows its reader's access and the version in force ----
 const PUBLISHED_PANELS=['session-details','published-changes','published-versions','publication-changes'];
 const NEWER_VERSION='A newer version was published.',SHOW_CURRENT='Show the current version';
@@ -13722,30 +13726,56 @@ function followAccess(now:Row|Me):boolean{
     startAgain(view==='schedule'&&lost([['schedule.read_team']])?NO_ROTA_ACCESS:ACCESS_CHANGED);
     return true;
   }
+  if(had.every(r=>has.includes(r)))return false;  // a new role waits for whoever is typing or has a window open (onPulse)
   // Home's groups are its cards (one set per role): losing one of two roles that read the same closes no window.
-  if(lost([['planning.draft'],...Object.values(paths).flatMap(p=>p===paths.home?[]:[...p.holds()])]))closeOpened(key=>!!PANEL_HOLDS[key]&&hasAccess(has,PANEL_HOLDS[key]));
-  return false;
+  drawForRoles(has,lost([['planning.draft'],...Object.values(paths).flatMap(p=>p===paths.home?[]:[...p.holds()])])?key=>!!PANEL_HOLDS[key]&&hasAccess(has,PANEL_HOLDS[key]):undefined);
+  return true;
 }
-/** Closes what is open over a page that stays: menus, messages with an action, panels (unless `keeps`) and windows, but not
- *  the export of a published rota. A Submit or Publish still opening ends too. What the person typed is given back. */
-function closeOpened(keeps:(panel:string)=>boolean){
-  const windows=[...document.querySelectorAll<HTMLDialogElement>('dialog[open]:not([data-typed])')].filter(d=>exportServerState.rota?.draft||!d.querySelector('.export-dialog'));
-  const editing=dockDirty()||!!document.querySelector('.dock-panel :is(form,.pc-step,.side-step)'),dock=!!dockKey()&&(editing||!keeps(dockKey()));
-  const typed=typedWords([...windows,...(dock?document.querySelectorAll('.dock-panel'):[])]);
+/** The page stays but a role is gone: it is drawn again at once, whatever is under way (a save, a press, an open menu,
+ *  someone typing), and the old one cannot be used meanwhile. With `keeps`, what is open closes too: messages with an
+ *  action, panels (unless `keeps`, or a save may come from it)
+ *  and windows, but not the export of a published rota. A Submit or Publish still opening
+ *  ends. What the person typed is given back. */
+function drawForRoles(roles:string[],keeps?:(panel:string)=>boolean){
+  const main=document.querySelector<HTMLElement>('#main'),windows=!keeps?[]:[...document.querySelectorAll<HTMLDialogElement>('dialog[open]:not([data-typed])')].filter(d=>exportServerState.rota?.draft||!d.querySelector('.export-dialog'));
+  const editing=dockDirty()||!!document.querySelector('.dock-panel :is(form,.pc-step,.side-step)'),dock=!!keeps&&!!dockKey()&&(editing||ownSavingNow()||!keeps(dockKey()));
+  const typed=typedWords([...windows,...(dock?document.querySelectorAll('.dock-panel'):[]),...(main?[main]:[])]);
   dropSteps();dropHoverCard();closePopover();for(const d of windows)closeDialog(d);if(dock)closeDock();
-  for(const t of document.querySelectorAll('#toast-tray>.toast.with-action'))t.remove();
+  if(keeps)for(const t of document.querySelectorAll('#toast-tray>.toast.with-action'))t.remove();
+  tellSave();clearOfflineDuties();
+  me={...me!,roles};renderSerial++;drops++;  // a draw or a live check begun for the old roles is no answer now
+  setEarlier([...main?.children||[],...document.querySelectorAll('.topbar :is(.planner-bar,.page-actions)')] as HTMLElement[]);
+  void startForRoles();
   if(typed.length)showTyped(ACCESS_CHANGED,typed);
+}
+/** The app starts again on the page shown, for the roles the account has now. */
+async function startForRoles(){
+  deferredPulse=burst=null;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();
+  const was=me;await boot(null,document.querySelector<HTMLElement>('#main'));if(me&&me!==was)notify('Your access changed.','info');
+}
+/** A save on its way as access goes is still answered in one sentence, even if what waited for the answer has closed: the
+ *  answer nobody else said, or (`started`: the app started again, which drops the reply) how the save ended. */
+function tellSave(started?:Promise<unknown>){
+  if(!ownSavingNow())return;
+  const who=me?.identity_id,end=new AbortController(),{signal}=end,answered=(e:Event)=>{const d=(e as CustomEvent).detail||{};
+    if(!ownSave(e)||(d.code==='SESSION_CHANGED')!==!!started)return;end.abort();
+    const said=e.type==='rota-saved'?SAVE_OUTCOME.saved:!d.message||d.message===SESSION_CHANGED_MESSAGE?SAVE_OUTCOME.unknown:String(d.message);
+    const toasts=()=>[...document.querySelectorAll('#toast-tray .toast')],before=toasts();
+    window.setTimeout(async()=>{
+      if(toasts().some(t=>!before.includes(t))||[...document.querySelectorAll('dialog[open] form')].some(f=>f.textContent?.includes(said)))return;
+      await started;if(me?.identity_id===who)notify(said,said===SAVE_OUTCOME.saved?'info':'warning');});};
+  for(const type of ['rota-saved','rota-save-failed'])window.addEventListener(type,answered,{signal});
 }
 /** The page is no longer the person's to see: everything it read, drew or had under way ends as it does at a sign-out, and
  *  the app starts again at the same address with the access they have now. */
 function startAgain(said:string){
-  const typed=typedWords([document]);
-  dropHoverCard();closePopover();closeDialogs();closeDock();
+  const typed=typedWords([document]);let started=()=>{};
+  dropHoverCard();closePopover();closeDialogs();closeDock();tellSave(new Promise<void>(done=>{started=done;}));clearOfflineDuties();
   forgetSession();clearSessionState();manualAccessRead();
   root.replaceChildren(el('main',{id:'main',class:'page',tabindex:-1},note(said,'warning')));
   void boot().then(()=>{if(!me)return;
     if(said===NO_ROTA_ACCESS&&me.person_id&&allowed('schedule'))said+=' Your own schedule is still here.';
-    notify(said,'info');if(typed.length)showTyped(said,typed);});
+    notify(said,'info');if(typed.length)showTyped(said,typed);}).finally(started);
 }
 /** The published schedule of these days: always the version in force, whatever replaced the one on screen. */
 const publishedHash=(day:string)=>routeHash('schedule',[VERSION_LAYOUTS.includes(schedView)?schedView:'week',day],{edit:'none'});
@@ -13803,7 +13833,7 @@ function listen(){
     // A running auto-schedule reported progress (planners only): its panel reads the job at once (polling is the fallback).
     if(pulse.generation_progress!==undefined)seenGeneration=pulse.generation_progress;
     noteDriftInputs(pulse.changes,pulse.input_revision);
-    sayLiveChanges(pulse);if(!me)return;  // started again (followAccess)
+    const again=sayLiveChanges(pulse);if(!me)return;
     // A job changed (or anything may have): a wait on a job (api.ts awaitJob) reads its status now.
     const jobs=(pulse.changes as LiveChange[]|null)?.filter(c=>c.scope==='jobs');
     const resumed=streamLost&&pulse.changes===null;
@@ -13813,6 +13843,7 @@ function listen(){
     if(resumed&&staleAfterOutage())redrawOwed=true;
     // The rule catalogue changed (its projection may be ready): a read waiting on it (api.ts projectionReady) reads again.
     if(pulse.changes===null||(pulse.changes as LiveChange[]).some(c=>c.scope==='catalogue'))window.dispatchEvent(new Event('catalogue-changed'));
+    if(again)return;
     // Mark held catalogues stale at once (before the 300 ms burst debounce) so in-app navigation refreshes them.
     if(seenActivity!==null&&!savingNow()&&hasListChange(pulse.changes as LiveChange[]|null,ownChange,LIST_SCOPES,pulse.activity>seenActivity))catalogueDirty++;
     if(pulse.changes?.length)queuePulse(pulse);else void onPulse(pulse);});
@@ -13950,7 +13981,7 @@ async function onPulse(given?:Row){
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
   try{const pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
     if(session!==sessionKey()||drop!==drops)return;
-    if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);if(session!==sessionKey()||!me)return;}
+    if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);if(sayLiveChanges(pulse))return;}
     if(seenActivity!==null&&pulse.activity<seenActivity)return;
     // A confirmed reconnect owes a fresh draw. Without a drop, an online event still clears a failed refresh
     // or a check left behind (issue 3287), but periodic checks must not keep redrawing the page.
@@ -14031,7 +14062,7 @@ async function onPulse(given?:Row){
     // Forget the copy even if unsaved work delays the access refresh.
     if(rolesChanged)clearOfflineDuties();
     if(rolesChanged&&(readerBusy()||document.querySelector('dialog')))hold(pulse);
-    else if(rolesChanged){deferredPulse=null;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();const was=me;await boot(null,document.querySelector<HTMLElement>('#main'));if(me&&me!==was)notify('Your access changed.','info');}
+    else if(rolesChanged)await startForRoles();
     // Swaps and review routes redraw only when something moved (the activity counter covers swaps): an unconditional
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.

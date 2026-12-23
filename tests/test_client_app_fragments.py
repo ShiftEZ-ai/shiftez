@@ -697,7 +697,7 @@ def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_m
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshSteady='', refreshChanges=[],
+let me={}, bootAttempt=0, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshSteady='', refreshChanges=[],
   accessRead, inPlace=true, refreshSkipped, refreshFailed, redrawOwed=false, foregroundRender=false;
 const savedKinds=new Set(['workspace.publish']), routeParts=[], draws=[];
 const pageStep=()=>page, sessionKey=()=>1, view='insights', manualAccessRead=()=>{};
@@ -775,7 +775,7 @@ def test_a_failed_refresh_toasts_only_when_the_page_shows_nothing_of_its_own(cli
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
+let me={}, bootAttempt=0, drops=0, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
   refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, banner=null;
 const savedKinds=new Set(), routeParts=[], toasts=[];
 const pageStep=()=>'people/', sessionKey=()=>1, view='people';

@@ -1,12 +1,18 @@
 """Every page follows its reader's access: what a role or a department showed goes with it, and only that."""
 import re
+from datetime import date
 
 import pytest
 from playwright.sync_api import expect
 
+from apps.api import models as m
+from apps.api.db import transaction
+
 from .governance_support import identity, second_department
 from .test_browser import TEST_PASSWORD, browser, draft_chip, holding, live_server, navigate, planner_tool, reads_settled, sign_in, wait_held  # noqa: F401
 from .test_browser_requests import new_request
+from .test_browser_published_changes import published
+from .test_browser_schedule import show
 from .test_browser_published_currency import RELOADED, WIDE, Other, at, duty, open_export, rota, week  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -90,16 +96,104 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
     if open_ == 'export':
         expect(page.locator('#offer')).to_have_count(0)
         expect(dialog).to_be_visible()
-        page.keyboard.press('Escape')
     else:
         expect(page.locator('dialog[open]')).to_have_count(0)
-    expect(page.get_by_role('button', name='New rota', exact=True)).to_have_count(0, timeout=RELOADED)
+    expect(page.locator('.topbar').get_by_text('New rota', exact=True)).to_have_count(0, timeout=RELOADED)
+    if open_ == 'export':  # the page was drawn again under it, and it still gives its file
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Image (PNG)', exact=True).click()
+        with page.expect_download(timeout=RELOADED) as download:
+            dialog.get_by_role('button', name='Save PNG', exact=True).click()
+        assert download.value.suggested_filename.endswith('.png')
+        page.keyboard.press('Escape')
+        expect(page.locator('dialog[open]')).to_have_count(0)
     expect(duty(page, h, 0)).to_have_count(1)
     expect(page.locator('#main [inert]')).to_have_count(0)
     if open_ == 'duty':
         expect(page.locator('.dock-panel')).to_contain_text('Staff 01')
         expect(page.locator('.dock-panel').get_by_role('button', name='Add a person', exact=True)).to_have_count(0)
     assert page.evaluate('window.emptied') == 0
+
+
+SAVES = '**/api/commands'
+REFUSED = 'Your current role does not permit this action'
+
+
+def answer(route, then):
+    """Sends a held save on: `then` runs once the server has decided it, before the page has the reply."""
+    reply = route.fetch()
+    then()
+    route.fulfill(response=reply)
+    return reply.status
+
+
+@pytest.mark.parametrize('busy', ['save refused', 'save accepted', 'form saving', 'typing'])
+def test_a_lost_role_is_drawn_before_anything_under_way_ends(browser, live_server, h, busy):
+    """Nothing holds the draw for the roles left: not the person's own save (unanswered here until the page is drawn), nor
+    someone typing. The save's answer is said once, afterwards."""
+    day = at(6)[:10]
+    if busy == 'save accepted':
+        day = published(h)[0].isoformat()  # only a duty still to come can change
+    else:
+        rota(h)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
+    page = reader.page
+    show(page, f'schedule/week/{day}?edit=none')
+    expect(duty(page, h, 0)).to_have_count(1)
+    reads_settled(page)
+    new_rota = page.get_by_role('button', name='New rota', exact=True)
+    with holding(page) as held:
+        if busy == 'typing':
+            page.evaluate("document.querySelector('#main').prepend(Object.assign(document.createElement('input'), {id: 'typing'}))")
+            page.locator('#typing').press_sequentially('My own words')
+        elif busy == 'form saving':
+            new_rota.click()
+            form = page.locator('dialog[open] form')
+            form.get_by_role('textbox', name=re.compile('name', re.I)).first.fill('Winter rota')
+            held.hold(SAVES)
+            form.locator('button[type=submit]').click()
+            wait_held(page, held[SAVES])
+        else:
+            duty(page, h, 0).click()
+            page.locator('.dock-panel').get_by_role('button', name=re.compile('^Change .* on this session$')).first.click()
+            held.hold(SAVES)
+            page.get_by_role('menuitem', name=re.compile('^Mark absent')).first.click()
+            wait_held(page, held[SAVES])
+        if busy == 'save accepted':
+            route, = held.routes.pop(SAVES)
+            assert answer(route, lambda: (reader.lose('coordinator'), expect(new_rota).to_have_count(0, timeout=RELOADED))) == 200
+        else:
+            reader.lose('coordinator')
+            # Drawn for the roles left, and usable, while the save is still unanswered.
+            expect(page.locator('.topbar').get_by_text('New rota', exact=True)).to_have_count(0, timeout=RELOADED)
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=RELOADED)
+        expect(page.locator('#main [inert], .topbar [inert]')).to_have_count(0)
+        expect(duty(page, h, 0)).to_have_count(1)
+        if busy == 'typing':
+            given = page.get_by_role('dialog', name='What you typed', exact=True)
+            expect(given.get_by_role('textbox')).to_have_value('My own words')
+            return
+        if busy != 'save accepted':
+            assert len(held[SAVES]) == 1
+            held.release(SAVES)
+    said = page.locator('.toast').filter(has_text='marked absent' if busy == 'save accepted' else REFUSED)
+    expect(said).to_have_count(1)
+    expect(new_rota).to_have_count(0)
+    expect(page.locator('.dock-panel, dialog[open]')).to_have_count(0)
+
+
+def test_a_lost_role_is_drawn_under_an_open_menu(browser, live_server, h):
+    """A coordinator who also approved: no page or window needs the approver role alone, and still nothing waits."""
+    rota(h)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver')
+    page = reader.page
+    week(page, h)
+    reads_settled(page)
+    hold(page)
+    reader.lose('approver')
+    expect(page.get_by_role('button', name=re.compile('^Account menu, .*Approver'))).to_have_count(0, timeout=RELOADED)
+    expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=RELOADED)
+    expect(page.locator('[data-before], .popover, #main [inert]')).to_have_count(0)
+    expect(page.get_by_role('button', name='New rota', exact=True)).to_be_visible()
 
 
 SESSIONS = '**/api/schedule/sessions?*'  # what every draw of the week waits for
@@ -165,6 +259,26 @@ def test_a_draft_closes_with_the_role_that_edits_it(browser, live_server, h, kep
     assert (w['id'] in page.url) == (kept == 'auditor')
 
 
+def add_role(h, who, department):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=who, department_id=department, role='coordinator', starts_on=date(2020, 1, 1)))
+
+
+def sign_in_elsewhere(reader, origin, department):
+    reply = reader.context.request.post(origin + '/auth/login', headers={'origin': origin},
+                                        data={'username': 'changing-reader', 'password': TEST_PASSWORD, 'department_id': department})
+    assert reply.ok, reply.text()
+
+
+def started_elsewhere(page, h):
+    expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=RELOADED)
+    expect(page.locator('dialog[open], .dock-panel')).to_have_count(0)
+    expect(page.get_by_role('status').filter(has_text='a different account or department')).to_be_visible()
+    assert h.seed['people'][0] not in page.content()
+    navigate(page, 'schedule/week/2026-10-06?edit=none')
+    expect(duty(page, h, 0)).to_have_count(0)
+
+
 @pytest.mark.parametrize('open_', ['nothing', 'duty', 'export', 'form'])
 def test_another_department_starts_the_page_again(browser, live_server, h, open_):
     """The same browser signs in to another department in a second tab: the first tab's live stream then answers for that
@@ -172,11 +286,7 @@ def test_another_department_starts_the_page_again(browser, live_server, h, open_
     rota(h)
     other = second_department(h)
     reader = Reader(browser, live_server, h, 'staff', 'coordinator')
-    from apps.api import models as m
-    from apps.api.db import transaction
-    from datetime import date
-    with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.RoleBinding(identity_id=reader.who, department_id=other, role='coordinator', starts_on=date(2020, 1, 1)))
+    add_role(h, reader.who, other)
     page = reader.page
     week(page, h)
     if open_ == 'duty':
@@ -185,17 +295,10 @@ def test_another_department_starts_the_page_again(browser, live_server, h, open_
         open_export(page)
     elif open_ == 'form':
         page.get_by_role('button', name='New rota', exact=True).click()
-    page.evaluate("sessionStorage.setItem('seen', '')")
-    reply = reader.context.request.post(live_server + '/auth/login', headers={'origin': live_server},
-                                        data={'username': 'changing-reader', 'password': TEST_PASSWORD, 'department_id': other})
-    assert reply.ok, reply.text()
+    reads_settled(page)  # a read sent with the last sign-in would be refused first (the next test)
+    sign_in_elsewhere(reader, live_server, other)
     page.evaluate("window.dispatchEvent(new Event('job-subscriptions-changed'))")  # the stream connects again
-    expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=RELOADED)
-    expect(page.locator('dialog[open], .dock-panel')).to_have_count(0)
-    expect(page.get_by_role('status').filter(has_text='a different account or department')).to_be_visible()
-    assert h.seed['people'][0] not in page.content()
-    navigate(page, 'schedule/week/2026-10-06?edit=none')
-    expect(duty(page, h, 0)).to_have_count(0)
+    started_elsewhere(page, h)
 
 
 def test_a_form_of_other_people_gives_back_only_the_typed_words(browser, live_server, h):
@@ -211,3 +314,22 @@ def test_a_form_of_other_people_gives_back_only_the_typed_words(browser, live_se
     expect(given.get_by_role('textbox')).to_have_value('Agreed by phone', timeout=RELOADED)
     expect(page.locator('dialog form')).to_have_count(0)
     assert 'Staff 01' not in page.content()
+
+
+def test_a_page_signed_out_by_another_department_starts_again_when_it_is_used(browser, live_server, h):
+    """The other order: a read of the page's own is refused before its stream learns of the other department. The page is
+    covered by the sign-in at once, over an open form too; coming back to the tab starts it again for that department."""
+    rota(h)
+    other = second_department(h)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator')
+    add_role(h, reader.who, other)
+    page = reader.page
+    week(page, h)
+    page.get_by_role('button', name='New rota', exact=True).click()
+    expect(page.locator('dialog[open] form')).to_be_visible()
+    reads_settled(page)
+    sign_in_elsewhere(reader, live_server, other)
+    page.evaluate("dispatchEvent(new CustomEvent('rota-saved', {detail: {replayed: true}}))")  # the page reads again
+    expect(page.locator('dialog.login-resume')).to_be_visible(timeout=RELOADED)
+    page.evaluate("dispatchEvent(new Event('focus'))")
+    started_elsewhere(page, h)

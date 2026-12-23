@@ -18,7 +18,7 @@ def node(client_modules, body):
 def access_rule(client_modules):
     """The compiled access rule over the compiled page list. The caller gives `me`, `view`, `routeParts`, what is on
     screen (`sourcePublication`, `showsDraft`, `routeQuery`, `schedSubPage`), where the published rota is (`publishedHash`,
-    `writeAddress`) and what a loss does (`startAgain`, `closeOpened`, `startAsAnother`)."""
+    `writeAddress`) and what a loss does (`startAgain`, `drawForRoles`, `startAsAnother`)."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     url = client_modules.as_uri()
     return (f"const {{CAPABILITY,hasAccess,PUBLICATION_READERS}}=await import('{url}/dom.js'),{{PAGE_TABS,withoutPrototype}}=await import('{url}/routes.js'),"
@@ -37,20 +37,20 @@ def test_every_page_says_what_lets_a_reader_see_other_people(client_modules):
     assert re.findall(r"^    (\w+): \{ title: [^,]*, holds: \(\) => \[\],", pages, re.M) == ['inbox', 'feedback']
 
 
-AGAIN, CLOSE, STAY = 'again', 'close', 'stay'
+AGAIN, CLOSE, DRAW, STAY = 'again', 'close', 'draw', 'stay'  # DRAW: drawn for the roles left, what is open stays
 C, A, L, U, D, K, S = 'coordinator', 'approver', 'programme_lead', 'auditor', 'admin', 'credentialer', 'staff'
 CASES = [
     # The published rota stays for every role that reads the team's; a draft needs its own.
     ('schedule/week', [S, C], [S], AGAIN), ('schedule/week', [C], [U], CLOSE), ('schedule/week', [C], [D], CLOSE),
-    ('schedule/week', [C, A], [C], STAY), ('schedule/week', [C, A], [A], CLOSE), ('schedule/draft', [C], [U], AGAIN),
-    ('schedule/draft', [C, A], [A], AGAIN), ('schedule/draft', [S, C], [S], AGAIN), ('schedule/issues', [S, C], [S], AGAIN), ('schedule/draft', [C, A], [C], STAY), ('schedule/old', [C], [D], AGAIN),
+    ('schedule/week', [C, A], [C], DRAW), ('schedule/week', [C, A], [A], CLOSE), ('schedule/draft', [C], [U], AGAIN),
+    ('schedule/draft', [C, A], [A], AGAIN), ('schedule/draft', [S, C], [S], AGAIN), ('schedule/issues', [S, C], [S], AGAIN), ('schedule/draft', [C, A], [C], DRAW), ('schedule/old', [C], [D], AGAIN),
     # An auditor never reads other people's requests; a programme lead alone reads fewer.
     ('requests', [C], [U], AGAIN), ('requests', [C, L], [L], AGAIN), ('requests', [C, A], [A], CLOSE), ('requests', [S, C], [S], AGAIN),
-    ('home', [S, C], [S], AGAIN), ('home', [C, U], [U], AGAIN), ('home', [S, C], [C], STAY),
+    ('home', [S, C], [S], AGAIN), ('home', [C, U], [U], AGAIN), ('home', [S, C], [C], DRAW),
     ('people', [S, C], [S], AGAIN), ('people', [C], [U], CLOSE), ('people', [C], [K], AGAIN),
     ('programmes', [C, L], [L], AGAIN), ('programmes', [D, L], [D], AGAIN), ('programmes', [D, C], [D], CLOSE),
     ('insights/fairness', [S, C], [S], AGAIN), ('insights/fairness', [C], [U], CLOSE), ('insights/exports', [S, C], [S], AGAIN),
-    ('rules', [C], [S], AGAIN), ('configuration', [D], [S], AGAIN), ('configuration', [D, C], [C], STAY),
+    ('rules', [C], [S], AGAIN), ('configuration', [D], [S], AGAIN), ('configuration', [D, C], [C], DRAW),
     ('access/people', [D, U], [U], AGAIN), ('access/routes', [C], [U], CLOSE), ('access/routes', [S, C], [S], AGAIN),
     ('system/audit', [S, U], [S], AGAIN), ('system/imports', [C, U], [U], AGAIN), ('system/audit', [C, U], [U], CLOSE),
     ('inbox', [S, C], [S], CLOSE), ('feedback', [S, C], [S], CLOSE), ('people', [S], [S, C], STAY), ('people', [C], [C], STAY),
@@ -61,12 +61,12 @@ def test_a_page_goes_only_with_the_last_role_that_showed_it(client_modules):
     got = node(client_modules, access_rule(client_modules) + r"""
 let me,view,routeParts,routeQuery,sourcePublication,showsDraft,did;const planDay='2026-10-06',moved=[];
 const schedSubPage=()=>routeParts[0]==='issues',publishedHash=day=>'published '+day,writeAddress=to=>moved.push([view,...routeParts,...me.roles,to].join(' '));
-const startAgain=()=>{did='again';},closeOpened=()=>{did='close';},startAsAnother=()=>{did='another';};
+const startAgain=()=>{did='again';},drawForRoles=(roles,keeps)=>{if(roles.join()!==me.now)throw new Error('not the roles left');did=keeps?'close':'draw';},startAsAnother=()=>{did='another';};
 const out=[];
 for(const [address,had,has] of """ + json.dumps([c[:3] for c in CASES]) + r"""){
   [view,...routeParts]=address.split('/');showsDraft=['draft','issues'].includes(routeParts[0]);routeQuery=new URLSearchParams(routeParts[0]==='draft'?{edit:'w1'}:{edit:'none'});sourcePublication=routeParts[0]==='old'?'v1':'';
-  me={roles:had,department:{id:'a'}};did='stay';const started=followAccess({roles:has,department_id:'a'});
-  out.push(started===(did==='again')?did:'wrong answer: '+did);}
+  me={roles:had,now:has.join(),department:{id:'a'}};did='stay';const started=followAccess({roles:has,department_id:'a'});
+  out.push(started===(did!=='stay')?did:'wrong answer: '+did);}
 me={roles:['coordinator'],department:{id:'a'}};view='inbox';did='stay';
 out.push([followAccess({roles:['coordinator'],department_id:'b'}),did],[followAccess({roles:['coordinator'],department:{id:'b'}}),did]);
 me=null;out.push(followAccess({roles:[],department_id:'b'}),moved);
@@ -110,12 +110,46 @@ def test_an_opening_submit_or_publish_ends_when_what_is_open_closes(client_modul
     pressed next never joins its read. An export of the published rota stays open."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = node(client_modules, cut(source, r'\n(const dropSteps = \(\) => \{.*?\n?\};)') + '\n'
-               + cut(source, r'\n(function closeOpened\(keeps\) \{.*?\n\})\n') + r"""
+               + cut(source, r'\n(function drawForRoles\(roles, keeps\) \{.*?\n\})\n') + r"""
 const log=[],reviewRuns=new Map([['schedule|w1','submit']]),stepReads=new Map([['w1',Promise.resolve()]]);
 const dropRun=(runs,key)=>{runs.delete(key);log.push('dropped '+key);},forgetWholeRead=id=>log.push('forgot '+id);
 const exported={querySelector:()=>({})},form={querySelector:()=>null},exportServerState={rota:{draft:false}};
 const document={querySelector:()=>null,querySelectorAll:q=>q.startsWith('dialog')?[exported,form]:[]};
-const dockDirty=()=>false,dockKey=()=>'',typedWords=()=>[],dropHoverCard=()=>{},closePopover=()=>{},closeDock=()=>{};
+const dockDirty=()=>false,dockKey=()=>'',ownSavingNow=()=>false,typedWords=()=>[],dropHoverCard=()=>{},closePopover=()=>{},closeDock=()=>{};
 const closeDialog=d=>log.push(d===form?'form closed':'export closed'),showTyped=()=>{},ACCESS_CHANGED='';
-closeOpened(()=>true);console.log(JSON.stringify([log,reviewRuns.size,stepReads.size]));process.exit(0);""")
-    assert got == [['dropped schedule|w1', 'forgot w1', 'form closed'], 0, 0]
+let me={roles:['coordinator','auditor']},renderSerial=0,drops=0;const tellSave=()=>{},setEarlier=()=>{},startForRoles=()=>log.push('drawn for '+me.roles),clearOfflineDuties=()=>{};
+drawForRoles(['auditor'],()=>true);console.log(JSON.stringify([log,reviewRuns.size,stepReads.size]));process.exit(0);""")
+    assert got == [['dropped schedule|w1', 'forgot w1', 'form closed', 'drawn for auditor'], 0, 0]
+
+
+@pytest.mark.parametrize('ends, said', [
+    # The page stays: only an answer nobody else has said. The app started again: how the save ended, once it is drawn.
+    ("fail('No permission');", ['No permission']), ("fail('No permission');tray.push('No permission. Report');", []),
+    ("saved();fail('A later one');", ['The change you were saving was saved.']), ("saved();tray.push('Session saved. Undo');", []), ("again=true;fail(SAVE_OUTCOME.refused);", ['drawn', 'The change you were saving was not saved.']),
+    ("again=true;fail(SAVE_OUTCOME.saved);", ['drawn', 'The change you were saving was saved.']),
+    ("again=true;fail(SESSION_CHANGED_MESSAGE);", ['drawn', 'It is not known whether the change you were saving was saved. Check the page.']),
+    ("again=true;me={identity_id:'other'};fail(SAVE_OUTCOME.saved);", ['drawn'])])
+def test_a_save_on_its_way_is_answered_once(client_modules, ends, said):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    assert node(client_modules, "const {SAVE_OUTCOME,SESSION_CHANGED_MESSAGE}=await at('api.js');"
+                + cut(source, r'\n(function tellSave\(started\) \{.*?\n\})\n') + r"""
+globalThis.window=new EventTarget();window.setTimeout=setTimeout;
+let me={identity_id:'me'},again=false;const log=[],tray=['An older message'],ownSavingNow=()=>true,ownSave=()=>true,notify=words=>log.push(words);
+const document={querySelectorAll:q=>q.startsWith('#')?tray:[]};
+const say=(type,message)=>window.dispatchEvent(Object.assign(new Event(type),{detail:{message,code:again?'SESSION_CHANGED':'FORBIDDEN'}})),fail=m=>say('rota-save-failed',m),saved=()=>say('rota-saved');
+""" + ('again=true;' if 'again' in ends else '') + r"""
+const started=new Promise(done=>setTimeout(()=>{log.push('drawn');done();},50));
+tellSave(again?started:undefined);""" + ends.replace('again=true;', '') + r"""
+setTimeout(()=>{console.log(JSON.stringify(log.filter(l=>again||l!=='drawn')));process.exit(0);},150);""") == said
+
+
+def test_a_refresh_overtaken_by_a_start_keeps_its_account_to_itself(client_modules):
+    """The account was asked for before the role went and is answered after the page started for the roles left."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    assert node(client_modules, r"""
+let me={roles:['auditor']},bootAttempt=1,accessRead,refreshForeground=null,refreshScopes,refreshSteady='',refreshChanges=[],inPlace=false,drops=0,refreshSkipped,refreshFailed,redrawOwed,foregroundRender,answer;
+const savedKinds=new Set(),routeParts=[],view='home',log=[],ME_SCOPES=[],LIST_SCOPES=[],forgetReads=()=>{},readAfresh=()=>{},sessionKey=()=>1;
+const background=()=>new Promise(done=>{answer=done;}),followAccess=()=>false,manualAccessRead=()=>log.push('adopted'),applyDisplay=()=>{},loadCatalogues=async()=>log.push('lists'),sessionChanged=()=>false;
+""" + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n') + r"""
+const run=refreshOnce();bootAttempt++;answer({roles:['auditor','coordinator']});await run;
+console.log(JSON.stringify([me.roles,log]));process.exit(0);""") == [['auditor'], []]

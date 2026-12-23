@@ -169,6 +169,7 @@ def test_a_change_under_way_ends_with_the_access(reading, h):
         expect(duty(page, h, 0)).to_have_count(0)
     only_their_own(page, h)
     expect(page.locator('.toast .toast-action')).to_have_count(0)
+    expect(page.locator('.toast').filter(has_text='The change you were saving was not saved.')).to_have_count(1)
 
 
 def test_words_typed_in_a_form_are_given_back_without_the_form(reading, h):

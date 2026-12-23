@@ -5316,11 +5316,12 @@ PublicFixHints = Annotated[list[FindingFixHint], _fitting_rows('fix_hints')]
 
 FailureClass = Literal['data', 'configuration', 'code']
 RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code']
+EvidenceState = Literal['unknown', 'confirmed_ineligible']  # No record at all, or a record that rules the person out.
 
 
 class FindingSummary(Schema):
     key: str
-    finding_key: str | None = None
+    finding_key: str | None = None  # Canonical identity of the finding, as on validation and exports.
     code: str
     severity: str
     shift_id: str | None
@@ -5404,8 +5405,8 @@ class ScoreReview(Schema):
 
 class FindingObservationSummary(Schema):
     id: str
-    finding_key: str
-    evidence_state: Literal['unknown', 'confirmed_ineligible'] | None = None
+    finding_key: str  # The issue key (FindingSummary.key) this observation belongs to.
+    evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
     code: str
     severity: str
     shift_id: str | None = None
@@ -9467,10 +9468,9 @@ class AutoschedulePrecheckIssue(Schema):
     classification: Literal['blocking', 'protected', 'outside_scope', 'unresolved']
     severity: Literal['error', 'warning'] = 'warning'
     failure_class: FailureClass = 'configuration'
-    finding_key: str | None = None
-    evidence_state: Literal['unknown', 'confirmed_ineligible'] | None = None
-    owner_roles: list[RoleName] = Field(default_factory=list)
-    remediation_path: str | None = None
+    evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
+    owner_roles: list[RoleName] = Field(default_factory=list, exclude_if=lambda value: not value)
+    remediation_path: str | None = Field(default=None, exclude_if=lambda value: value is None)
     remediation_type: RemediationType | None = None
     rule_version: int | None = Field(default=None, ge=1)
     code: str = Field(min_length=1, max_length=160)
@@ -9589,6 +9589,7 @@ class PlanningRecordReference(Schema):
 
 class PlanningExclusion(Schema):
     code: PlanningExclusionCode
+    evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
     failure_class: FailureClass = 'data'
     service_id: str | None = None
     rule_id: str | None = None
@@ -9610,6 +9611,7 @@ class PlanningCandidate(Schema):
 
 
 class ReadinessGroup(SolverExclusionCount):
+    evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
     assignment_type_id: str
     start: datetime
     end: datetime
@@ -9622,7 +9624,7 @@ class ReadinessGroup(SolverExclusionCount):
 class ReadinessRecordIssue(Schema):
     code: PlanningExclusionCode
     finding_key: str | None = None
-    evidence_state: Literal['unknown', 'confirmed_ineligible'] | None = None
+    evidence_state: EvidenceState | None = None
     failure_class: FailureClass = 'data'
     remediation_type: RemediationType = 'data'
     service_id: str | None = None

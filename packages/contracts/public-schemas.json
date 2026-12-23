@@ -27775,6 +27775,22 @@
             "title": "Finding Key",
             "type": "string"
           },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -27993,6 +28009,18 @@
           "key": {
             "title": "Key",
             "type": "string"
+          },
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
           },
           "code": {
             "title": "Code",
@@ -30311,6 +30339,22 @@
           "finding_key": {
             "title": "Finding Key",
             "type": "string"
+          },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
           },
           "code": {
             "title": "Code",
@@ -85675,6 +85719,52 @@
             "title": "Failure Class",
             "type": "string"
           },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
+          "owner_roles": {
+            "items": {
+              "enum": [
+                "staff",
+                "coordinator",
+                "approver",
+                "credentialer",
+                "admin",
+                "auditor",
+                "programme_lead",
+                "operator",
+                "installation_admin"
+              ],
+              "type": "string"
+            },
+            "title": "Owner Roles",
+            "type": "array"
+          },
+          "remediation_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remediation Path"
+          },
           "remediation_type": {
             "anyOf": [
               {
@@ -91390,6 +91480,22 @@
             "title": "People",
             "type": "integer"
           },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "assignment_type_id": {
             "title": "Assignment Type Id",
             "type": "string"
@@ -91486,6 +91592,34 @@
             ],
             "title": "Code",
             "type": "string"
+          },
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
           },
           "failure_class": {
             "default": "data",
@@ -92385,6 +92519,22 @@
             "title": "Finding Key",
             "type": "string"
           },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -92705,6 +92855,22 @@
             "title": "Code",
             "type": "string"
           },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "failure_class": {
             "default": "data",
             "enum": [
@@ -92996,6 +93162,22 @@
             "title": "People",
             "type": "integer"
           },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
+          },
           "assignment_type_id": {
             "title": "Assignment Type Id",
             "type": "string"
@@ -93092,6 +93274,34 @@
             ],
             "title": "Code",
             "type": "string"
+          },
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
+          "evidence_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unknown",
+                  "confirmed_ineligible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence State"
           },
           "failure_class": {
             "default": "data",

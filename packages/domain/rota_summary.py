@@ -1006,20 +1006,21 @@ def requirement_references(findings, accepted_issues):
                        **{k: finding[k] for k in ('cause', 'fix_hints') if k in finding},
                        **({'supervisor_shortfalls': detail_top['supervisor_shortfalls']}
                           if detail_top.get('supervisor_shortfalls') else {}),
-                       'key': key, 'accepted': key in accepted_issues})
-        issues[-1]['finding_key'] = canonical_key
+                       'key': key, 'finding_key': canonical_key, 'accepted': key in accepted_issues})
         for observation in finding_observations({'findings': [finding]}):
             detail = observation.get('detail') or {}
             obs_remediation = observation.get('remediation_type') or remediation_type_for(
                 observation.get('code'), detail=detail)
             ref = {**{k: observation.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id', 'rule_version', 'start', 'end')},
                    'remediation_type': obs_remediation,
-                   'finding_key': canonical_key, 'line': detail.get('line'), 'slot': detail.get('slot'),
+                   'finding_key': key, 'line': detail.get('line'), 'slot': detail.get('slot'),
                    **({'supervisor_shortfalls': detail['supervisor_shortfalls']}
                       if detail.get('supervisor_shortfalls') else {})}
             # Include every source dimension, so independent same-window requirements never share an ID.
             identity = json.dumps([ref, detail], sort_keys=True)
             ref['id'] = hashlib.sha256(identity.encode()).hexdigest()
+            if observation.get('evidence_state'):
+                ref['evidence_state'] = observation['evidence_state']
             observations.append(ref)
             if observation['severity'] not in {'error', 'warning'}:
                 continue

@@ -418,6 +418,13 @@ def test_staff_view_and_exports_project_redacted_canonical_findings(h):
     assert 'SCOPED_COVERAGE_GAP' not in staff_print.text
     assert 'COVERAGE_TARGET' not in staff_print.text
     assert 'style=' not in staff_print.text
+    # One identity per audience: planners read the canonical key, staff the one made from their own redacted row.
+    with transaction(h.app.state.engine) as db:
+        canonical = next(f for f in db.get(m.Publication, pub_id).validation['findings']
+                         if f['code'] == 'MAX_DUTIES' and f['person_id'] == p0)['finding_key']
+    assert f'data-finding-key="{canonical}"' in team_print.text
+    assert f'data-finding-key="{own_finding["finding_key"]}"' in staff_print.text
+    assert canonical not in staff_print.text and canonical != own_finding['finding_key']
 
     # Surface 6b: Schedule CSV export appends Validation findings section when include_findings=True without breaking default CSV.
     pub_meta = h.get('coordinator', f'/api/publications/{pub_id}')['publication']
@@ -438,6 +445,7 @@ def test_staff_view_and_exports_project_redacted_canonical_findings(h):
     rows = list(csv.reader(StringIO(with_findings_csv.content.decode('utf-8-sig'), newline='')))
     assert ['Validation findings'] in rows
     idx = rows.index(['Validation findings'])
+    assert canonical in {row[export_files.FINDING_COLUMNS.index('Finding key')] for row in rows[idx + 2:] if row}
     assert tuple(rows[idx + 1]) == export_files.FINDING_COLUMNS
     finding_rows = rows[idx + 2:]
     assert any(r[0] == 'MAX_DUTIES' and r[3] == str(r_p0['revision']) and r[4] == 'override' for r in finding_rows)
@@ -450,3 +458,136 @@ def test_staff_view_and_exports_project_redacted_canonical_findings(h):
     sidx = srows.index(['Validation findings'])
     sfindings = srows[sidx + 2:]
     assert len(sfindings) == 1 and sfindings[0][0] == 'MAX_DUTIES' and sfindings[0][6] == p0
+
+
+def test_evidence_state_separates_missing_records_from_records_that_rule_a_person_out(h):
+    from packages.domain.validation import qualification_evidence_state, record_completeness_issues
+    person = h.seed['people'][0]
+    snapshot = h.snapshot(h.shift(h.workspace(), people=[person])['workspace'])
+    snapshot['policies'] = []
+    snapshot.pop('_person_rows', None)  # Rows are edited in place below; read them, not the index.
+    [shift] = snapshot['shifts']
+    definition = shift['type_snapshot']['definition']
+    a, b = aware(shift['start']), aware(shift['end'])
+
+    def states():
+        return {f['code']: qualification_evidence_state(snapshot, person, shift, f)
+                for f in qualification_failures(snapshot, person, shift, definition, a, b)}
+
+    def finding():
+        return next(f for f in evaluate(snapshot, explain_findings=False)['findings'] if f['code'] == 'NOT_ELIGIBLE')
+
+    def pool():
+        return {row['code']: row for row in record_completeness_issues(snapshot, [shift])}
+
+    eligibilities, memberships = snapshot['eligibilities'], snapshot['memberships']
+    snapshot['eligibilities'] = [row for row in eligibilities if row['person_id'] != person]
+    assert states() == {'ELIGIBILITY_MISSING': 'unknown'}
+    assert finding()['evidence_state'] == 'unknown' and 'evidence_state' not in finding()['detail']
+    missing = pool()['ELIGIBILITY_MISSING']
+    assert missing['evidence_state'] == 'unknown'
+
+    # The same clinic with an ended record is confirmed, not missing.
+    snapshot['eligibilities'] = [{**row, 'ends_on': '2026-10-01'} for row in eligibilities]
+    assert states() == {'ELIGIBILITY_MISSING': 'confirmed_ineligible'}
+    assert finding()['evidence_state'] == 'confirmed_ineligible'
+    assert pool()['ELIGIBILITY_ENDED']['evidence_state'] == 'confirmed_ineligible'
+    snapshot['eligibilities'] = eligibilities
+
+    # No rank on file cannot confirm that the rank is refused; a recorded other rank does.
+    definition['allowed_category_ids'] = ['another-rank']
+    assert states() == {'RANK_NOT_ALLOWED': 'confirmed_ineligible'}
+    snapshot['memberships'] = [row for row in memberships if row['person_id'] != person]
+    assert states() == {'MEMBERSHIP_MISSING': 'unknown', 'RANK_NOT_ALLOWED': 'unknown'}
+    assert finding()['evidence_state'] == 'unknown'
+    snapshot['people'][person]['active'] = False
+    assert states() == {'PERSON_INACTIVE': 'confirmed_ineligible'}
+
+    # The pool issue keeps its identity as people's records are filled in.
+    snapshot['people'][person]['active'] = True
+    snapshot['memberships'], definition['allowed_category_ids'] = memberships, []
+    snapshot['eligibilities'] = []
+    everyone = pool()['ELIGIBILITY_MISSING']
+    assert everyone['sample_person_ids'] != missing['sample_person_ids']
+    assert everyone['finding_key'] == missing['finding_key']
+
+
+def test_precheck_groups_carry_evidence_state_and_owner_only_when_known():
+    from packages.domain.solver_progress import precheck_issues
+    known = {'code': 'PROGRAMME_MISSING', 'evidence_state': 'confirmed_ineligible',
+             'owner_roles': ['programme_lead'], 'remediation_path': 'People'}
+    [group] = precheck_issues([known, {**known, 'evidence_state': 'unknown'}, known], 'unresolved')
+    assert (group['evidence_state'], group['owner_roles'], group['remediation_path']) == (
+        'unknown', ['programme_lead'], 'People')
+    assert 'finding_key' not in group
+    s.AutoschedulePrecheckIssue.model_validate(group)
+    [plain] = precheck_issues([{'code': 'TIME_OVERLAP'}], 'protected')
+    assert not {'evidence_state', 'owner_roles', 'remediation_path'} & (
+        plain.keys() | s.AutoschedulePrecheckIssue.model_validate(plain).model_dump().keys())
+
+
+def test_materialized_keys_match_every_observation_without_changing_the_input():
+    import copy
+    from packages.domain.validation import finding_observations, materialize_finding_keys
+    child = {'code': 'SCOPED_COVERAGE_GAP', 'severity': 'error', 'start': 'a', 'end': 'b',
+             'detail': {'required': 2, 'available': 1}}
+    parent = {**child, 'shift_id': 's', 'person_id': None, 'rule_id': 'r', 'detail': {'derived_findings': [child]}}
+    source = [parent, {**parent, 'detail': None}]
+    before = copy.deepcopy(source)
+    keyed = materialize_finding_keys(source)
+    assert source == before
+    observations = list(finding_observations({'findings': keyed}))
+    assert len(observations) == 3
+    assert all(f['finding_key'] == finding_key(f) for f in observations)
+    assert len({f['finding_key'] for f in observations}) == 2
+
+
+def test_partial_improvement_is_the_same_constraint_although_its_finding_key_differs():
+    from packages.domain.feasibility import _comparison_parts, compare_findings
+    from packages.domain.validation import materialize_finding_keys
+    gap = {'code': 'SCOPED_COVERAGE_GAP', 'severity': 'error', 'shift_id': 's', 'person_id': None, 'rule_id': 'r',
+           'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
+    two, one = materialize_finding_keys([{**gap, 'detail': {'required': 2, 'available': n}} for n in (0, 1)])
+    assert two['finding_key'] != one['finding_key']
+    assert _comparison_parts(two)[0] == _comparison_parts(one)[0]
+    assert compare_findings({'findings': [two]}, {'findings': [one]})['new_or_worse_findings'] == []
+    assert len(compare_findings({'findings': [one]}, {'findings': [two]})['new_or_worse_findings']) == 1
+
+
+def test_one_companion_does_not_resolve_a_gap_that_needs_two(h):
+    from packages.domain.rota_summary import issue_key
+    from .test_browser_rule_catalogue import catalogue_rule, line
+    trigger, companion, _ = h.seed['people']
+    rule = catalogue_rule(h, 'companion_cover', [line({'min': {'value': 2, 'level': 'mandatory'}},
+        who={'conditions': [{'field': 'person_ids', 'values': [companion]}]},
+        settings={'minimum_cover': {'when_person_ids': [trigger]}})])
+    saved = h.shift(h.workspace(), people=[trigger])
+    w = saved['workspace']
+    finding = next(f for f in w['validation']['findings'] if f['rule_id'] == rule['id'])
+    reply = h.client('coordinator').post('/api/planner/fill-options', json={
+        'workspace_id': w['id'], 'shift_id': saved['shift_id'], 'expected_revision': w['revision'],
+        'finding_key': issue_key(finding)})
+    assert reply.status_code == 200, reply.text
+    eligible = [c for c in reply.json()['candidates'] if c['status'] in ('ok', 'warn')]
+    assert eligible and all(c['resolves'] is False for c in eligible)
+
+
+def test_staff_finding_key_cannot_confirm_a_guess_about_redacted_detail(h):
+    from types import SimpleNamespace
+    from apps.api.services.schedule_view import staff_safe_findings
+    person, colleague, other = h.seed['people'][:3]
+    base = {'code': 'MAX_DUTIES', 'severity': 'warning', 'message': 'Too many duties', 'shift_id': 'own',
+            'person_id': person, 'rule_id': 'rule', 'rule_version': 1,
+            'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
+    raw = [{**base, 'detail': {'partner_id': pid}} for pid in (colleague, other)]
+    raw = [{**f, 'finding_key': finding_key(f)} for f in raw]
+    assert raw[0]['finding_key'] != raw[1]['finding_key']
+    actor = SimpleNamespace(identity_id=h.seed['identities']['staff'], organisation_id=h.seed['organisation_id'],
+                            department_id=h.seed['department_id'], person_id=person, roles=frozenset({'staff'}),
+                            permits=lambda *roles: 'staff' in roles)
+    with transaction(h.app.state.engine) as db:
+        [first], [second], [moved] = (staff_safe_findings(db, actor, [f], own_shift_ids={'own'})
+                                      for f in (*raw, {**raw[0], 'start': '2026-10-04T09:00:00+02:00'}))
+    assert first == second and first['finding_key'] not in {f['finding_key'] for f in raw}
+    assert len(first['finding_key']) == 64 and first['finding_key'] != moved['finding_key']
+    assert colleague not in json.dumps(first)

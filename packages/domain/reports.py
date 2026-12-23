@@ -301,15 +301,16 @@ def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone,
         else:
             dates_text = '—'
         remediation = str(finding.get('remediation_type') or remediation_type_for(code, detail=finding.get('detail')))
+        key = str(finding.get('finding_key') or finding_key(finding))
         rows.append(
-            '<tr>'
-            '<td>' + escape(str(finding.get('finding_key') or finding_key(finding))) + '</td>'
+            '<tr data-finding-key="' + escape(key) + '">'
             '<td>' + escape(severity) + '</td>'
             '<td>' + escape(code + (f': {reason}' if reason and reason != code else '')) + '</td>'
             '<td>' + escape(version_text) + '</td>'
             '<td>' + escape(scope_text) + '</td>'
             '<td>' + escape(dates_text) + '</td>'
             '<td>' + escape(remediation) + '</td>'
+            '<td>' + escape(key[:12]) + '</td>'
             '</tr>'
         )
     if not rows:
@@ -319,8 +320,8 @@ def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone,
         '<h2>Validation findings</h2>'
         '<div class="print-table" role="region" aria-label="Validation findings summary" tabindex="0">'
         '<table><thead><tr>'
-        '<th scope="col">Finding key</th><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Rule version</th>'
-        '<th scope="col">Scope</th><th scope="col">Dates</th><th scope="col">Remediation</th>'
+        '<th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Rule version</th>'
+        '<th scope="col">Scope</th><th scope="col">Dates</th><th scope="col">Remediation</th><th scope="col">Reference</th>'
         '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div></section>'
     )
 

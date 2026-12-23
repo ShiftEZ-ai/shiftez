@@ -491,7 +491,6 @@ export type AutoschedulePrecheckIssue = {
   "classification": "blocking" | "protected" | "outside_scope" | "unresolved";
   "severity"?: "error" | "warning";
   "failure_class"?: "data" | "configuration" | "code";
-  "finding_key"?: string | null;
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
   "owner_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
   "remediation_path"?: string | null;
@@ -4471,6 +4470,7 @@ export type PlanningContextInput = {
 
 export type PlanningExclusion = {
   "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
+  "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
   "failure_class"?: "data" | "configuration" | "code";
   "service_id"?: string | null;
   "rule_id"?: string | null;
@@ -5061,6 +5061,7 @@ export type ReadinessGroup = {
   "service_id"?: string | null;
   "rule_id"?: string | null;
   "people": number;
+  "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
   "assignment_type_id": string;
   "start": string;
   "end": string;

@@ -733,7 +733,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             result['record_completeness_issues'] = completeness
             publish_issues([
                 {'code': row['code'], 'person_id': pid, 'failure_class': row['failure_class'],
-                 'remediation_type': row['remediation_type']}
+                 **{key: row[key] for key in ('remediation_type', 'evidence_state', 'owner_roles', 'remediation_path')}}
                 for row in completeness for pid in (row['sample_person_ids'] or [None])
             ], 'unresolved')
             result['precheck_issues'] = control.context['precheck_issues']

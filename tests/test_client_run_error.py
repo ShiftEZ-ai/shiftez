@@ -60,6 +60,21 @@ def test_an_unknown_code_offers_feedback_and_never_asks_to_quote_it(client_modul
     assert 'RuntimeError' not in said['body'] and 'quote' not in said['body'].lower()
 
 
+def test_a_run_given_up_after_its_last_attempt_says_what_makes_it_smaller_and_offers_a_report(client_modules):
+    """The advice comes first, and someone may also have to look at the scheduler (issue 4259). The panel draws its Report
+    this problem by the same rule (offersReport)."""
+    from packages.contracts.schemas import job_stop
+    stop = job_stop('generation', 'WORKER_ATTEMPTS_USED')
+    assert stop['advice'] == 'do_first'
+    assert words(client_modules, 'WORKER_ATTEMPTS_USED') == {'head': 'This run could not finish', 'body': stop['message'],
+                                                            'action': 'feedback', 'lines': []}
+    script = (f"const j=await import({json.dumps((client_modules/'job_stops.js').as_uri())});"
+              "console.log(JSON.stringify([['do_first','WORKER_ATTEMPTS_USED'],['do_first','ACCESS_REVOKED'],"
+              "['run_again','WORKER_LEASE_EXPIRED'],['report_problem','RuntimeError']].map(x=>j.offersReport(...x))));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    assert json.loads(out.stdout) == [True, False, True, True]
+
+
 def test_every_other_code_reads_as_the_contracts_advice(client_modules):
     """A fault or an interrupted run offers Send feedback; one that needs something first does not."""
     from packages.contracts.schemas import JOB_STOPS, job_stop

@@ -72,7 +72,7 @@ import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
 import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
-import {jobStop,jobStopWords,checkStopWords,stopCode} from './job_stops.js';
+import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
 import {selectionBar} from './selection_bar.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
@@ -11190,9 +11190,9 @@ function recoveryNote(r:JobRecovery,said:boolean,what:string):HTMLElement|string
   // `said`: the outcome above already says the server's message, so only the next move is added here.
   if(r.action==='review_rules')return el('div',{class:'run-recovery'},note([said?'':r.message,who].filter(Boolean).join(' '),'warning'),
     go&&allowed(page)?el('div',{class:'actions'},withIcon(button('Open Rules',()=>navigate(go),'secondary small'),'rules')):'');
-  if(r.action==='do_first')return said?'':el('p',{class:'run-recovery'},r.message);
+  if(!offersReport(r.action,r.cause_code))return said?'':el('p',{class:'run-recovery'},r.message);
   // Its code goes only to the page's recent errors and the report (OWASP error handling).
-  const fault=`${what} ${r.action==='run_again'?'was interrupted':'stopped on an internal fault'} (${r.cause_code}).`;recordError(fault,'auto-schedule');
+  const fault=`${what} ${r.action==='report_problem'?'stopped on an internal fault':'was interrupted'} (${r.cause_code}).`;recordError(fault,'auto-schedule');
   const report=reportButton(fault,new ApiError(r.cause_code,'',500));
   return said&&!report?'':el('p',{class:'run-recovery'},said?'':r.message+' ',report);
 }

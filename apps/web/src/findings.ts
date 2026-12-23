@@ -11,7 +11,7 @@ import type {Row} from './types.js';
 import type {Issue} from './issue_marker.js';
 import {clashText,type Clash} from './double_booking.js';
 import {JOB_STOPS,FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask} from './generated.js';
-import {jobStop,jobStopWords,type StopKind} from './job_stops.js';
+import {jobStop,jobStopWords,offersReport,type StopKind} from './job_stops.js';
 /** Plain wording for rule-check findings, by code: what is wrong and, where useful, what to do.
  *  Applied once to every server response (api.ts), so every screen says the same thing.
  *  The engine's own text stays on the finding as `technical`. */
@@ -51,8 +51,7 @@ export function runError(code:string,issues?:unknown,total?:number,kind:StopKind
   }
   const stop=jobStop(kind,code);
   return {head:kind==='validation'?'The check stopped':'This run could not finish',body:jobStopWords(stop),
-    // A run given up again and again also asks for someone who can look at the scheduler.
-    action:code==='RANKED_TURNS_READ_ONLY'?'rules':stop.advice==='do_first'&&code!=='WORKER_ATTEMPTS_USED'?null:'feedback',lines:[]};
+    action:code==='RANKED_TURNS_READ_ONLY'?'rules':offersReport(stop.advice,code)?'feedback':null,lines:[]};
 }
 /** Short plain-word explanation for a failed background job's error code (Operations › Scheduling jobs popover).
  *  Never exposes a raw SCREAMING_SNAKE_CASE code. A run's and a rota check's codes are in the contract's table (job_stops.ts). */

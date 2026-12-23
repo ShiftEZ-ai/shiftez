@@ -10,6 +10,7 @@ from .test_browser import browser, live_server, navigate, open_rota, sign_in  # 
 from .test_browser_rule_catalogue import flag, shot
 from .test_mandatory_number import NONE, NUMBER, RULE, SEEN, before, number, offer  # noqa: F401
 from .test_rule_catalogue_api import approve, line, person
+from .test_rule_changes_before_publishing import approved
 
 pytestmark = pytest.mark.browser
 
@@ -145,6 +146,31 @@ def test_several_are_one_short_notice_that_leaves_submit_in_view(browser, live_s
         expect(submit).to_be_enabled()
         expect(submit).to_be_in_viewport(ratio=1)
         shot(page, 'stored-submit-several', full_page=False)
+    finally:
+        context.close()
+
+
+def test_the_publisher_reads_the_notice_first_then_the_rule_changes(browser, live_server, h, before):  # noqa: F811
+    flag(h, legacy=False)
+    before(lambda: approve(h, offer(h, [line(numbers=NONE)])))
+    rota = approved(h)
+    approve(h, offer(h, [line(numbers={'max': {'value': 6, 'level': 'medium'}})], catalogue_id='days_in_a_row'))
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        open_rota(page, rota['id'])
+        page.get_by_role('button', name='Publish…', exact=True).click()
+        dialog = page.get_by_role('dialog', name=re.compile('^Publish'))
+        notice = dialog.locator('.rule-problem')
+        changes = dialog.get_by_text('Rules changed since this rota was approved: Days in a row. A change may not affect this rota.')
+        expect(notice).to_have_count(1)
+        expect(notice).to_contain_text(WORDS)
+        expect(changes).to_have_count(1)
+        assert notice.bounding_box()['y'] < changes.bounding_box()['y']
+        expect(dialog.get_by_text('Weekends in a row')).to_have_count(0)  # not named a second time as a change
+        publish = dialog.get_by_role('button', name='Publish', exact=True)
+        expect(publish).to_be_enabled()
+        expect(publish).to_be_in_viewport(ratio=1)
+        shot(page, 'publish-both', full_page=False)
     finally:
         context.close()
 

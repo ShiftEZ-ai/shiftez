@@ -1445,6 +1445,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}
                                                           if override_blockers else {}),
+                                                       **({'rule_changes': result['rule_changes']}
+                                                          if result.get('rule_changes') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
                                                           if result.get('closure_provenance') else {}),
                                                        **({'closed_shift_ids': result['closed_shift_ids'],

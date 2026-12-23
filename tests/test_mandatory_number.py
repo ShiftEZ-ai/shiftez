@@ -13,6 +13,7 @@ from packages.domain.rule_numbers import lines_limit_nothing, missing_from, noti
 from .test_bulk import preview
 from .test_home import identity
 from .test_rule_catalogue_api import approve, entry, line, person, propose
+from .test_rule_changes_before_publishing import approved, told
 from .test_rule_family_consolidation import conflicts, consolidate, policy_row
 
 REFUSED = f'{NO_NUMBER} {NO_NUMBER_FIX}'
@@ -600,3 +601,22 @@ def test_a_rule_without_a_number_is_combined_away_and_does_not_come_back(h, befo
         {'id': item['id'], 'revision': item['revision']} for item in plan['brings_back']]}, row['id'], row['revision'])
     assert set(done['restored_ids']) == {everyone['id'], rota_only['id']}
     assert policy_row(h, old['id'])['status'] == 'retired'
+
+
+# Beside the rule changes named before a rota is published (#4352) ------
+
+def test_a_stored_one_is_no_rule_change_and_a_lost_exception_is(h, stored):
+    """The notice says that it limits nothing. The other list is about changes: this rule did not change, and the check knew it."""
+    everyone, exception = (line(numbers={'max': {'value': value, 'level': 'medium'}}, **more)
+                           for value, more in ((6, {}), (3, {'who': person(h.seed['people'][0])})))
+    rule = approve(h, offer(h, [everyone, exception], catalogue_id='days_in_a_row'))
+    rota = approved(h)
+    path = f"/api/workspaces/{rota['id']}/fix-list"
+    assert told(h, rota) == {'state': 'same', 'changed': [], 'not_checked': []}
+    assert [n['rule_id'] for n in h.get('coordinator', path)['rule_notices']] == [stored['id']]
+    # One person's limit goes: a change of a rule in force, named like any other, and no rule without a number.
+    lost = {**exception, 'numbers': {'max': {'value': None, 'level': 'medium'}}}
+    new = approve(h, offer(h, [everyone, lost], rule, catalogue_id='days_in_a_row'))
+    found = told(h, rota)
+    assert (found['state'], [(row['id'], row['change']) for row in found['changed']], found['not_checked']) == ('changed', [(new['id'], 'changed')], [])
+    assert [n['rule_id'] for n in h.get('coordinator', path)['rule_notices']] == [stored['id']]

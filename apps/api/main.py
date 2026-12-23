@@ -74,7 +74,7 @@ from .services import schedule
 from .services import notifications as notification_service
 from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
-from .services import reviews, swaps, planner_tools, availability, operations as service_operations
+from .services import approved_rules, reviews, swaps, planner_tools, availability, operations as service_operations
 from .services import table_views, availability_patterns, independence, monitors
 from .services import collection_filters
 from .services import auth_configuration
@@ -502,7 +502,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return await problem_handler(request, DatabaseWriteTimeout())
         connection_unavailable = (isinstance(code, str) and (code.startswith("08") or code in {"57P01", "57P02", "57P03"})) or any(
             marker in detail for marker in ("connection lost", "connection failed", "connection failure", "connection refused",
-                                            "connection reset", "connection timed out", "could not connect", "cannot connect",
+                                            "connection reset", "connection timed out", "connection timeout", "could not connect", "cannot connect",
                                             "server closed the connection", "connection is closed",
                                             "connection aborted", "network is unreachable", "unable to open database file", "disk i/o error"))
         if connection_unavailable or sqlite_code in {sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR,
@@ -3314,6 +3314,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "current_input_revision": org.input_revision, "current_availability_revision": org.availability_revision,
                     "current_fingerprint": current_fingerprint,
                     "review_progress": review_progress,
+                    "rule_changes": approved_rules.for_reader(db, actor, workspace, outdated=review_progress.get('stale_inputs')),
                     # The viewer is a contributor (any edit, swap party or alias): approving would be self-approval.
                     "reviewer_involved": reviews.contributed(db, workspace, actor.identity_id),
                     # SW3-A-10: on the period's integrated rota only its Rota Coordinator adds or removes a fixed assignment.

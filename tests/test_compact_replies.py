@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.serialization import CHECK_SUMMARY
+from apps.api.serialization import CHECK_SUMMARY, score_summary
 from tests.test_series_reconciliation import template
 
 
@@ -39,7 +39,7 @@ def test_an_edit_reply_carries_the_check_once_as_a_summary(h):
     stored = h.get('coordinator', '/api/workspaces/' + w['id'])['workspace']['validation']
     assert stored['evaluated_at'] == reply['validation']['evaluated_at'] and stored['findings']
     # With the score the page draws: the reply is all it reads of its own save.
-    assert reply['validation'] == {k: stored[k] for k in (*CHECK_SUMMARY, 'score') if k in stored}
+    assert reply['validation'] == {**{k: stored[k] for k in CHECK_SUMMARY if k in stored}, 'score': score_summary(stored['score'])}
     assert stored['score'] is not None
     # The receipt keeps the summary, and a retry with the same key gets exactly the reply.
     with transaction(h.app.state.engine) as db:
@@ -55,8 +55,8 @@ def test_an_edit_reply_carries_the_check_once_as_a_summary(h):
                    w['id'], reply['workspace']['revision'])
     detail = h.detail(w)
     assert detail['shifts'] == before and 'validation' not in undone['workspace']
-    assert undone['validation'] == {k: detail['workspace']['validation'][k]
-                                    for k in (*CHECK_SUMMARY, 'score') if k in detail['workspace']['validation']}
+    restored = detail['workspace']['validation']
+    assert undone['validation'] == {**{k: restored[k] for k in CHECK_SUMMARY if k in restored}, 'score': score_summary(restored['score'])}
     again = _post(h, 'workspace.undo', {'reason': 'A repeated Undo must not redo the edit'},
                  w['id'], undone['workspace']['revision'], status=409)
     assert again['error']['code'] == 'NO_UNDO' and h.detail(w)['shifts'] == before

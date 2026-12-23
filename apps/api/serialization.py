@@ -24,6 +24,10 @@ from packages.domain.input_manifest import digest
 
 CHECK_SUMMARY = ('valid', 'error_count', 'warning_count', 'evaluated_at', 'fingerprint', 'engine_version', 'scope',
                  'stale_since', 'stale_shift_ids')
+# What the page draws of a score (score.ts: the pill and "Why this score"). The rest, every lost point and rule weight,
+# grows with the rota; it stays on the rota's own check.
+SCORE_SUMMARY = ('score', 'uncapped_score', 'blocking_count', 'publishable', 'gate', 'components', 'why')
+SCORE_SUMMARY_PEOPLE = 5  # "People most affected", as many as the page lists
 JOB_SUMMARY_FIELDS = ('required_places', 'filled_places', 'open_places_count',
                       'open_extra_cover_places_count', 'open_extra_cover_session_count')
 CATALOGUE_CONVERSION_DETAIL_FIELDS = ('plan', 'proof', 'manifest')
@@ -115,14 +119,24 @@ def generation_defaults_record(options):
     return value
 
 
+def score_summary(score):
+    if not isinstance(score, dict):
+        return score
+    affected = sorted((row for row in (score.get('people') or {}).items() if row[1].get('issues')), key=lambda row: row[1]['score'])
+    return {**{k: score[k] for k in SCORE_SUMMARY if k in score}, 'people': dict(affected[:SCORE_SUMMARY_PEOPLE])}
+
+
 def compact_reply(result):
     """A command reply (and its stored receipt) carries the rota check once, as a summary: at department scale the
     full findings are about 0.5 MB and were sent twice per edit. The full check stays on the rota (GET the workspace)."""
     # An edit's delta replaces the findings and coverage the page holds; the score they lead to must come with them.
-    fields = (*CHECK_SUMMARY, 'score') if isinstance(result.get('delta'), dict) else CHECK_SUMMARY
+    scored = isinstance(result.get('delta'), dict)
 
     def summary(check):
-        return {k: check[k] for k in fields if k in check} if isinstance(check, dict) else check
+        if not isinstance(check, dict):
+            return check
+        kept = {k: check[k] for k in CHECK_SUMMARY if k in check}
+        return {**kept, 'score': score_summary(check['score'])} if scored and 'score' in check else kept
     workspace = result.get('workspace')
     if isinstance(workspace, dict) and 'validation' in workspace:
         workspace = {k: v for k, v in workspace.items() if k != 'validation'} if 'validation' in result else {

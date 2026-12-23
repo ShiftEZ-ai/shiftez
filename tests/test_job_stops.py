@@ -148,7 +148,10 @@ def test_a_new_refusal_on_the_way_to_a_run_or_a_check_is_found():
 def test_each_advice_says_what_happened_whether_anything_changed_and_what_to_do(kind, at_once, after):
     for code, stop in s.JOB_STOPS[kind].items():
         what, then = stop['what'], stop['next']
-        assert what.endswith(('nothing was changed.', 'its result was not used.')) and what.count('.') == 1, code
+        # A lost answer may be the one to a save of the job's own record: only the rota is known to be as it was.
+        unsure = s.UNAVAILABLE_OUTCOME.get(code) == 'unknown'
+        assert what.endswith('the rota was not changed.' if unsure else ('nothing was changed.', 'its result was not used.')), code
+        assert what.count('.') == 1, code
         assert not re.search(r'[{}]|error|code|worker|lease|baseline_|solver', what + then), code  # words for people
         if stop['advice'] == 'report':
             assert then.startswith('Report the problem.') and 'the same result' in then, code

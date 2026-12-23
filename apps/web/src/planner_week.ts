@@ -1136,7 +1136,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   /** How full a day or a group's day is, as a mark: a tick when every place is filled, and words only for what is not
    *  ("2 open", "1 over"); the count of places is its name and tip (`staffingWords`). Not checked: how many sessions. */
   const fullness=(t:ReturnType<typeof tally>,tip='')=>{const said=t.need?staffingWords(t)+(t.short&&!t.over?` · ${plural(t.open,'open place')}`:''):plural(t.sessions,'session');
-    const n=!t.need?el('span',{class:'wk-none'},String(t.sessions)):t.short?el('span',{class:'short'},t.open?`${t.open} open`:'Short'):t.over?el('span',{class:'over'},`${t.have-t.need} over`):el('span',{class:'ok'},icon('check'));
+    const n=!t.need?el('span',{class:'wk-none'},plural(t.sessions,'session')):t.short?el('span',{class:'short'},t.open?`${t.open} open`:'Short'):t.over?el('span',{class:'over'},`${t.have-t.need} over`):el('span',{class:'ok'},icon('check'));
     n.setAttribute('role','img');n.setAttribute('aria-label',said);n.dataset.tip=tip||said;return n;};
   /** A day's column header: how full it is, the bar, wishes, its hover card and menu. */
   function dayHead(day:string){

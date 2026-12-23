@@ -241,12 +241,8 @@ def test_an_archived_rota_takes_its_own_rules_out_of_the_family(h, rota, family)
 
 
 def test_a_private_rotas_rule_stays_out_of_a_department_proposal(h, rota, family):
-    from apps.api.auth import authenticate
-    from apps.api.services.workspace_access import append_access
     current, only = family
-    with transaction(h.app.state.engine, write=True) as db:
-        actor = authenticate(db, h.client('coordinator').cookies.get('rota_session'), settings=h.settings)
-        append_access(db, actor, db.get(m.Workspace, rota['id']), 'private', 'sandbox', 'Synthetic private draft')
+    make_private(h, rota)
     found = conflicts(h, WEEK)  # its own planner still sees the conflict, and why it stays
     assert found['versions'][1]['reason_code'] == 'private_rota' and not found['resolution']['supported']
     refused = consolidate(h, WEEK, found, 409, consolidates=[{'id': only['id'], 'revision': only['revision']}])
@@ -262,6 +258,151 @@ def test_a_source_the_catalogue_rules_dates_do_not_cover_stays(h, family):
         db.get(m.Policy, current['id']).ends_on = date(2026, 10, 8)
     found = conflicts(h, WEEK)
     assert found['versions'][1]['reason_code'] == 'outside_catalogue_dates' and not found['resolution']['supported']
+
+
+# ---- what an approval may retire, and what it is approved against ----
+
+def statuses(h, *rows):
+    return [policy_row(h, row['id'])['status'] for row in rows]
+
+
+def make_private(h, rota):
+    from apps.api.auth import authenticate
+    from apps.api.services.workspace_access import append_access
+    with transaction(h.app.state.engine, write=True) as db:
+        actor = authenticate(db, h.client('coordinator').cookies.get('rota_session'), settings=h.settings)
+        append_access(db, actor, db.get(m.Workspace, rota['id']), 'private', 'sandbox', 'Synthetic private draft')
+
+
+@pytest.mark.parametrize('kind', ['policy.activate', 'policy.activate_many', 'bulk.apply'])
+@pytest.mark.parametrize('named', ['unrelated', 'grouped', 'both'])
+def test_an_approval_retires_nothing_the_proposal_does_not_and_rollback_stays_exact(h, family, kind, named):
+    current, only = family
+    rest = catalogue_rule(h, REST, [line(11, 'min')])
+    before = [policy_row(h, row['id']) for row in (current, only)]
+    proposal = consolidate(h, WEEK, conflicts(h, WEEK))['record']
+    decision = {'reason': 'Independent review', 'replaces_ids': [
+        *([rest['id']] if named != 'grouped' else []), *([current['id']] if named != 'unrelated' else [])]}
+    item = {'policy_id': proposal['id'], 'expected_revision': proposal['revision']}
+    if kind == 'policy.activate':
+        refused = h.command('approver', kind, decision, proposal['id'], proposal['revision'], status=409)
+    elif kind == 'policy.activate_many':
+        refused = h.command('approver', kind, {**decision, 'items': [item]}, status=409)
+    else:
+        refused = h.command('approver', kind, {'reason': 'Independent review', 'item_kind': 'policy.activate', 'items': [
+            {'target_id': proposal['id'], 'expected_revision': proposal['revision'], 'payload': decision}]}, status=409)
+    assert 'REPLACEMENT_KIND' in str(refused['error'])
+    assert statuses(h, current, only, rest, proposal) == ['active', 'active', 'active', 'proposed']
+    applied = activate(h, proposal)
+    assert statuses(h, current, only, rest) == ['retired', 'retired', 'active']
+    retired = h.command('approver', 'policy.retire', {'reason': 'Back to separate rules'}, applied['id'], applied['revision'])
+    assert set(retired['restored_ids']) == {current['id'], only['id']}
+    assert [policy_row(h, row['id'])['definition'] for row in before] == [row['definition'] for row in before]
+    assert statuses(h, current, only, rest) == ['active', 'active', 'active']
+
+
+def change_source(db, rota, current, only):
+    row = db.get(m.Policy, only['id'])
+    row.definition = {**row.definition, 'rule': {**row.definition['rule'], **({'hours': 14} if row.kind == 'min_rest' else {'maximum': 1})}}
+    row.revision += 1
+
+
+def change_catalogue_rule(db, rota, current, only):
+    row = db.get(m.Policy, current['id'])
+    row.ends_on = date(2026, 12, 1)
+    row.revision += 1
+
+
+def extend_rota(db, rota, current, only):
+    row = db.get(m.Workspace, rota['id'])
+    row.ends_on = date(2026, 10, 18)
+    row.revision += 1
+
+
+def archive_rota(db, rota, current, only):
+    from datetime import datetime, timezone
+    db.get(m.Workspace, rota['id']).archived_at = datetime(2026, 9, 1, tzinfo=timezone.utc)
+
+
+def adjust_rota(db, rota, current, only):
+    db.get(m.Workspace, rota['id']).rule_adjustments = [{'policy_id': only['id'], 'enabled': False}]
+
+
+@pytest.mark.parametrize('entry_id, rule, numbers', [
+    (WEEK, {'kind': 'max_duties', 'maximum': 3, 'window': 'week'}, (5, 'max')), (REST, {'kind': 'min_rest', 'hours': 12}, (11, 'min'))])
+@pytest.mark.parametrize('change', [change_source, change_catalogue_rule, extend_rota, archive_rota, adjust_rota, make_private])
+def test_a_source_or_its_rota_that_changed_since_the_proposal_is_not_approved(h, rota, change, entry_id, rule, numbers):
+    current = catalogue_rule(h, entry_id, [line(*numbers)])
+    only = h.policy(rule, workspace_id=rota['id'])
+    proposal = consolidate(h, entry_id, conflicts(h, entry_id))['record']
+    if change is make_private:
+        make_private(h, rota)
+    else:
+        with transaction(h.app.state.engine, write=True) as db:
+            change(db, rota, current, only)
+    error = activate(h, proposal, 409)['error']
+    changed = current if change is change_catalogue_rule else only
+    assert error['code'] == 'STALE_REVISION' and error['details'] == {'policy_ids': [changed['id']]}
+    assert 'combine the rules again' in error['message']
+    assert (changed['name'] in error['message']) is (change is not make_private)  # a private rota's rule is never named
+    assert statuses(h, current, only, proposal) == ['active', 'active', 'proposed']
+
+
+@pytest.mark.parametrize('version', [1, 2])
+@pytest.mark.parametrize('together', [False, True])
+def test_a_version_that_came_since_the_proposal_is_never_left_beside_it(h, rota, version, together):
+    entry_id = WEEK if version == 1 else 'workload_limit'
+    extra = {'measure': 'duties', 'period': {'kind': 'calendar_week'}} if version == 2 else {}
+    current = catalogue_rule(h, entry_id, [line(5, **extra)], **({'catalogue_version': 2} if version == 2 else {}))
+    only = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'}, workspace_id=rota['id'])
+    proposal = consolidate(h, entry_id, conflicts(h, entry_id, version))['record']
+    rule = {'kind': 'max_duties', 'maximum': 2, 'window': 'week'}
+    if together:  # approved in one step with the proposal
+        newer = h.command('coordinator', 'policy.create', {'name': 'Newer cap', 'owner': 'QA', 'source': 'Synthetic', 'starts_on': '2026-01-01',
+            'definition': {'rule': rule, 'workspace_id': rota['id']}})['record']
+        reply = h.command('approver', 'policy.activate_many', {'reason': 'Approved together', 'items': [
+            {'policy_id': row['id'], 'expected_revision': row['revision']} for row in (newer, proposal)]}, status=409)
+    else:
+        newer = h.policy(rule, workspace_id=rota['id'])
+        reply = activate(h, proposal, 409)
+    assert reply['error']['code'] == 'CONSOLIDATION_CONFLICT'
+    assert [row['policy_id'] for row in reply['error']['details']['versions']] == [newer['id']]
+    assert statuses(h, current, only, proposal, newer) == ['active', 'active', 'proposed', 'proposed' if together else 'active']
+    if together:
+        return
+    # The way out the message gives: decline it and combine again, now with the newer rule too.
+    h.command('approver', 'policy.decline', {'reason': 'Combine again'}, proposal['id'], proposal['revision'])
+    applied = activate(h, consolidate(h, entry_id, conflicts(h, entry_id, version))['record'])
+    assert set(applied['definition']['merged_ids']) == {current['id'], only['id'], newer['id']}
+    assert conflicts(h, entry_id, version)['versions'] == []
+
+
+def test_a_version_the_proposer_knowingly_left_out_does_not_stop_the_approval(h, rota, family):
+    current, only = family
+    left = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, {'person_id': h.seed['people'][0]}, workspace_id=rota['id'])
+    reply = consolidate(h, WEEK, conflicts(h, WEEK), consolidates=[{'id': only['id'], 'revision': only['revision']}])
+    assert [row['policy_id'] for row in reply['family_conflicts']] == [left['id']]
+    activate(h, reply['record'])
+    assert statuses(h, current, only, left) == ['retired', 'retired', 'active']
+
+
+def test_a_private_rotas_new_rule_neither_stops_an_approval_nor_is_named(h, family):
+    current, only = family
+    proposal = consolidate(h, WEEK, conflicts(h, WEEK))['record']
+    private = h.workspace('Private synthetic rota', START, END)
+    own = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, workspace_id=private['id'])
+    make_private(h, private)
+    activate(h, proposal)
+    assert statuses(h, current, only, own) == ['retired', 'retired', 'active']
+
+
+def test_a_proposal_put_back_after_a_decline_is_still_held_to_what_it_was_proposed_for(h, rota, family):
+    current, only = family
+    proposal = consolidate(h, WEEK, conflicts(h, WEEK))['record']
+    declined = h.command('approver', 'policy.decline', {'reason': 'Not yet'}, proposal['id'], proposal['revision'])['record']
+    h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, workspace_id=rota['id'])
+    waiting = h.command('approver', 'policy.restore_proposal', {'reason': 'After all'}, declined['id'], declined['revision'])['record']
+    assert activate(h, waiting, 409)['error']['code'] == 'CONSOLIDATION_CONFLICT'
 
 
 # ---- the pure part ----

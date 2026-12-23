@@ -38,11 +38,13 @@ def _offer_limits(db, actor, rows):
 
 
 class Family:
-    """The sources of one entry in force on or after `day`, each as it applies, with why one cannot be taken over."""
+    """The sources of one entry in force on or after `day`, each as it applies, with why one cannot be taken over.
+    `proposal` and `activating`: see migration_inputs."""
 
-    def __init__(self, db, actor, catalogue_id, version, day):
+    def __init__(self, db, actor, catalogue_id, version, day, *, proposal=None, activating=()):
         from .rule_catalogue import NATIVE_LINE_ENTRIES, migration_inputs
-        rows, held, self.week_start = migration_inputs(db, actor, rota_only=False)
+        rows, held, self.week_start = migration_inputs(db, actor, rota_only=False, proposal=proposal,
+                                                        activating=activating)
         self.entry_id, self.day = catalogue_id, day
         self.current = next((row for row in rows if row['status'] == 'active' and row['kind'] == 'catalogue'
                              and row['definition']['rule']['id'] == catalogue_id), None)
@@ -57,7 +59,7 @@ class Family:
             m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(named),
             m.Workspace.archived_at.is_(None)))} if named else {}
         # A department proposal names what it replaces, so a private rota's rule stays until its rota is shared.
-        shared = set(db.scalars(select(m.Workspace.id).where(shared_clause(), m.Workspace.id.in_(self.rotas)))) if self.rotas else set()
+        self.shared = set(db.scalars(select(m.Workspace.id).where(shared_clause(), m.Workspace.id.in_(self.rotas)))) if self.rotas else set()
         limits = _offer_limits(db, actor, rows) if members else set()
         self.sources, self.blocked, self.stored = {}, {}, {}
         for row in members:
@@ -70,7 +72,7 @@ class Family:
             self.sources[row['id']], self.stored[row['id']] = applied, row
             code = ('catalogue_conversion' if row['kind'] == 'catalogue' else held.get(row['id'])
                     or ('overtime_limit_needed' if row['id'] in limits else None)
-                    or ('private_rota' if rota_id and rota_id not in shared else None)
+                    or ('private_rota' if rota_id and rota_id not in self.shared else None)
                     or ('outside_catalogue_dates' if self.current and not self._within_current(applied) else None))
             if code:
                 self.blocked[row['id']] = code
@@ -145,13 +147,59 @@ class Family:
                 'reason': s.RULE_MIGRATION_REASONS[code] if code else None}
 
 
-def remaining(db, actor, proposal, merged_ids):
-    """The versions that would still apply beside this proposal once it is approved."""
+def proposed_family(db, actor, proposal, activating=()):
+    """The family a catalogue proposal joins, read as if the proposal were not waiting."""
     rule = proposal.definition['rule']
-    found = Family(db, actor, rule['id'], rule.get('catalogue_version', 1), independence.today(db, actor.department_id))
-    dates = (proposal.starts_on, proposal.ends_on)
-    return [found.view(found.sources[ident]) for ident in found.ordered(found.sources) if ident not in merged_ids
+    return Family(db, actor, rule['id'], rule.get('catalogue_version', 1), independence.today(db, actor.department_id),
+                  proposal=proposal, activating=activating)
+
+
+def remaining(found, proposal):
+    """The versions that would still apply beside this proposal once it is approved."""
+    dates, merged = (proposal.starts_on, proposal.ends_on), set(proposal.definition.get('merged_ids') or ())
+    return [found.sources[ident] for ident in found.ordered(found.sources) if ident not in merged
             and family.periods_overlap(dates, (found.sources[ident]['starts_on'], found.sources[ident]['ends_on']))]
+
+
+def captured(found, proposal):
+    """What a consolidation is approved against, kept with the proposal's first history version: every version it
+    replaces and every other one that would stay beside it, each at its revision and on the dates it really applies. A
+    replaced version that can no longer be taken over is left out. The rules of private rotas are too: whoever proposes
+    or approves reads the same."""
+    def state(row):
+        return {'id': row['id'], 'revision': row['revision'], 'starts_on': str(row['starts_on']),
+                'ends_on': row['ends_on'] and str(row['ends_on']), 'week_start': found.week_start}
+    versions = {ident: row for ident, row in found.sources.items() if ident not in found.blocked}
+    if found.current:
+        versions[found.current['id']] = found.current
+    return {'sources': [state(versions[ident]) for ident in proposal.definition['merged_ids'] if ident in versions],
+            'beside': [state(row) for row in remaining(found, proposal)
+                       if found.stored[row['id']]['definition'].get('workspace_id') in {None, *found.shared}]}
+
+
+def require_as_proposed(db, actor, proposal, activating=()):
+    """Approve a consolidation only against the versions it was proposed for: one that changed (or whose rota did) may
+    need other lines, and one that came since would apply beside it. `activating`: the rules approved with it."""
+    from .common import history_version
+    first = history_version(db, actor, 'policy', proposal.id, 1)
+    before = first and first.snapshot.get('consolidation')
+    if before is None:
+        # Reviewed department groupings of the first catalogue carry no capture; every version-2 consolidation does.
+        require(proposal.definition['rule'].get('catalogue_version', 1) == 1, 'STALE_REVISION',
+                'The rules this version replaces are not on record. Decline it and combine them again', 409)
+        return
+    found = proposed_family(db, actor, proposal, activating)
+    now = captured(found, proposal)
+    stale = [ident for ident in proposal.definition['merged_ids']
+             if not any(state['id'] == ident and state in now['sources'] for state in before['sources'])]
+    names = dict(db.execute(select(m.Policy.id, m.Policy.name).where(
+        m.Policy.department_id == actor.department_id, m.Policy.id.in_(stale))).all()) if stale else {}
+    require(not stale, 'STALE_REVISION', 'Changed since this version was proposed: ' + '; '.join(
+        f'“{names.get(ident, "a rule")}”' + (f' ({s.RULE_MIGRATION_REASONS[found.blocked[ident]]})' if ident in found.blocked else '')
+        for ident in stale) + '. Decline this proposal and combine the rules again', 409, {'policy_ids': stale})
+    added = [found.sources[state['id']] for state in now['beside'] if state not in before['beside']]
+    require(not added, 'CONSOLIDATION_CONFLICT', 'Now also applies on the same dates: ' + ', '.join(f'“{row["name"]}”' for row in added)
+            + '. Decline this proposal and combine the rules again', 409, {'versions': [found.view(row) for row in added]})
 
 
 def conflicts(db, actor, catalogue_id, version=1, day=None):

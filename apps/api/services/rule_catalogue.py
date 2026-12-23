@@ -53,13 +53,13 @@ class RulesCapture(NamedTuple):
     inputs: dict
 
 
-def migration_inputs(db, actor, *, rota_only=True):
+def migration_inputs(db, actor, *, rota_only=True, proposal=None, activating=()):
     """The department's active and proposed rules, the rules that must stay as they are (`rota_only`: a rule of one rota
-    too), and the first weekday."""
+    too), and the first weekday. `proposal`: read them as if it were not there; `activating`: as if these were approved."""
     department = db.get(m.Department, actor.department_id)
     week_start = db.get(m.Organisation, department.organisation_id).week_start
-    rows = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id,
-                                                                  m.Policy.status.in_(["active", "proposed"])))]
+    rows = [{**record(p), **({"status": "active"} if p.id in activating else {})}
+            for p in policies_with_status(db, actor, "active", "proposed") if proposal is None or p.id != proposal.id]
     from .scoring_defaults import seeded_rows
     rows = seeded_rows(db, rows)
     exceptions = set(db.scalars(select(m.PolicyException.policy_id).where(
@@ -2308,7 +2308,8 @@ def propose(db, actor, command):
         require_safety_kept(db, actor, current, superseded, row)
     db.add(row)
     db.flush()
-    history(db, actor, "policy", row, value.reason)
-    from .rule_family import remaining
-    return {"record": record(row), "check": found, "family_conflicts": remaining(db, actor, row, merged_ids),
+    from .rule_family import captured, proposed_family, remaining
+    family = proposed_family(db, actor, row)
+    history(db, actor, "policy", row, value.reason, snapshot_extra={"consolidation": captured(family, row)} if superseded else None)
+    return {"record": record(row), "check": found, "family_conflicts": [family.view(other) for other in remaining(family, row)],
             "message": "Proposed; it applies once another authorised person approves it (retiring it later brings back the version before)."}

@@ -263,7 +263,8 @@ def test_a_refusal_before_the_redraw_is_told_like_one_in_it(browser, live_server
 
 
 def test_a_refusal_for_a_page_left_meanwhile_stays_off_the_page_opened_since(browser, live_server):
-    """Someone else changes people while Configuration is open; the person goes Home before that read is refused."""
+    """Someone else changes people while Configuration is open; the person opens Messages before that read is refused.
+    (Home keeps what it shows whatever a redraw meets, so it would not tell.)"""
     context, page = sign_in(browser, live_server, 'admin')
     held = []
     try:
@@ -272,8 +273,7 @@ def test_a_refusal_for_a_page_left_meanwhile_stays_off_the_page_opened_since(bro
         page.route(CATALOGUES, lambda route: held.append(route))
         someone_changed('people')
         wait_held(page, held)
-        page.locator('#department-nav').get_by_role('button', name='Home', exact=True).click()
-        expect_loaded(page, 'home')
+        navigate(page, 'inbox')
         assert len(held) == 1
         page.locator('#main > *').first.evaluate("el => { el.dataset.testSame = 'yes'; }")
         held[0].fulfill(status=403, json=REFUSED)

@@ -484,10 +484,8 @@ let legendSeq=0;
 export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string};
 const legendFits=new WeakMap<Element,(force?:boolean)=>void>();
 function fitLegends(scope:ParentNode,force=false){
-  for(const key of scope.querySelectorAll('.view-legend')){
-    sizeMounted(key);
-    legendFits.get(key)?.(force);
-  }
+  sizeMounted();
+  for(const key of scope.querySelectorAll('.view-legend'))legendFits.get(key)?.(force);
 }
 let legendEventsWired=false;
 const isPrintMedia=()=>typeof matchMedia==='function'&&!!matchMedia('print')?.matches;

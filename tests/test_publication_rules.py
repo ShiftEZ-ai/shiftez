@@ -338,6 +338,7 @@ UNREADABLE = {
 
 @BOTH
 def test_a_row_this_release_cannot_read_in_full_is_said_and_never_an_error(h, monkeypatch):
+    object.__setattr__(h.settings, 'rate_exports_per_minute', 0)  # Two exports for every damage: more than a person asks for.
     readable = rest(h, 10)
     h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
     h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,

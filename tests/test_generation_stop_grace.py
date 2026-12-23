@@ -256,6 +256,42 @@ def test_stop_never_loses_a_schedule_already_found(h, monkeypatch, stop_clock, r
     assert saved[0]['hint'] and saved[0]['checkpoint_assignments']
 
 
+@pytest.mark.parametrize('grace', [1, 10])
+@pytest.mark.parametrize('deterministic', [False, True])
+@pytest.mark.parametrize('step', ['input_check', 'first_score'])
+def test_a_pause_in_a_timed_step_never_loses_a_schedule_already_found(h, monkeypatch, stop_clock, step, deterministic, grace):
+    """The process stands still for a while (garbage collection, a busy host) inside a step whose time sets how much of
+    the grace is kept back for the final checks: more than all of it. The schedule found before Stop still arrives."""
+    from packages.domain import score
+
+    data, update, kept, paused = snapshot(h), {}, [], [0]
+    data['generation_options'] = {'generation_stop_grace_seconds': grace}
+    owner, name = (cp_sat, 'evaluate') if step == 'input_check' else (score, 'saved_rota_score')
+    original, clock = getattr(owner, name), SimpleNamespace(**vars(time))
+    clock.monotonic = lambda: time.monotonic() + paused[0]
+
+    def pause(*args, **kwargs):
+        if not kept:
+            paused[0] += 60
+        return original(*args, **kwargs)
+
+    def progress(row):
+        if row['stage'] == 'improving' and not update:
+            kept.extend((p['shift_id'], p['person_id']) for p in row['solution']['pairs'])
+            update['stop'] = True
+
+    monkeypatch.setattr(cp_sat, 'time', clock)
+    monkeypatch.setattr(owner, name, pause)
+    control = solver_control.SolverControl(progress, search_control=lambda: update)
+    result = cp_sat.generate(data, 5, _control=control, deterministic=deterministic)
+    assert paused[0] and control.reserve_seconds > grace
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid']
+    assert kept and sorted((a['shift_id'], a['participant']['person_id']) for a in result['additions']) == sorted(kept)
+    assert result['solver_status'] == 'FEASIBLE' and not result['optimality_proven']
+    assert result['score'] is None and result['score_completed'] is False
+    assert result['search_stop']['reason'] == 'operator_stop'
+
+
 def test_cancelling_still_interrupts_the_final_check_after_stop(h, monkeypatch, stop_clock):
     update, stages, original = {}, [], cp_sat.evaluate
 

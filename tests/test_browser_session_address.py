@@ -15,10 +15,15 @@ from .test_published_operational import attention
 
 pytestmark = pytest.mark.browser
 
-# Animation frames wait while `hold` is set, as on a page too busy to draw.
-FRAMES = """(() => {const frame = window.requestAnimationFrame.bind(window), frames = window.frames_ = {hold: false, waiting: []};
+# Animation frames wait while `hold` is set, as on a page too busy to draw; live updates wait while `deaf` is.
+FRAMES = """(() => {const frame = window.requestAnimationFrame.bind(window), frames = window.frames_ = {hold: false, waiting: [], deaf: false, updates: []};
   window.requestAnimationFrame = f => frame(t => {if (frames.hold) frames.waiting.push(f); else f(t);});
-  frames.release = () => {frames.hold = false; frames.waiting.splice(0).forEach(f => frame(f));};})()"""
+  frames.release = () => {frames.hold = false; frames.waiting.splice(0).forEach(f => frame(f));};
+  const add = EventSource.prototype.addEventListener;
+  EventSource.prototype.addEventListener = function (type, listener, options) {
+    return add.call(this, type, type === 'pulse' ? e => frames.deaf ? frames.updates.push(() => listener(e)) : listener(e) : listener, options);};
+  frames.hear = () => {frames.deaf = false; frames.updates.splice(0).forEach(update => update());};})()"""
+CHECK = re.compile(r'/api/pulse(\?|$)')
 LISTS = re.compile(r'/api/(me|catalogues)(\?|$)')  # a refresh reads the account, the lists or both before it draws
 ROTA = re.compile(r'/api/workspaces/[^/?]+\?view=schedule')
 ADDRESS = re.compile(r'[?&]shift=.*&panel=session')
@@ -66,6 +71,7 @@ class Desk:
 
     def colleague_changes(self, named=True):
         """Until the page has emptied its kept rota for it and its refresh asks for the lists, which are held.
+        A redraw waits for the lists as well (the change outdated them), so expect no finished draw before `go`.
         Not `named`: no update tells the page; its own check (/api/pulse) finds that something moved, not what."""
         lists = Held(self.page, LISTS)
         rule = self.rules.pop()
@@ -149,6 +155,7 @@ def test_a_link_opened_again_keeps_its_address(desk, rota):
     expect_loaded(desk.page, 'home')
     desk.page.go_forward()
     desk.opened(rota['first'])
+    expect(desk.panel.locator(':focus')).to_have_count(1)  # until #4244: Escape is heard only there, and it is drawn a moment before
     desk.page.keyboard.press('Escape')
     expect(desk.panel).to_have_count(0)
     expect(desk.page).not_to_have_url(re.compile(r'[?&](shift|panel)='))
@@ -160,7 +167,7 @@ def test_a_link_opens_its_session_when_a_change_lands_while_the_rota_is_read(des
     read.wait()
     lists = desk.colleague_changes()
     read.go()  # answered after the change: drawn, and not kept
-    expect(desk.page.locator('#main[data-loaded-view=schedule] .planner-main .wk')).to_be_visible()
+    reads_settled(desk.page, lists.routes)  # all but the lists; a redraw may be waiting for those
     desk.two_frames()
     expect(desk.page).to_have_url(ADDRESS)
     lists.go()
@@ -207,8 +214,10 @@ def test_a_session_really_removed_says_so_and_leaves_the_address(desk, rota):
     expect(desk.panel).to_have_count(0)
 
 
-def test_a_rota_that_cannot_be_read_ends_there_and_retry_opens_the_session(desk, rota):
-    """No session opens over the failure; the address still names it, so Retry (or a reload) opens it."""
+def rota_not_read(desk, rota):
+    """A link to a rota that cannot be read. Returned: what makes it readable again.
+
+    No session opens over the failure, and the address still names it."""
     page, failing = desk.page, [True]
     page.route(ROTA, lambda route: route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Synthetic'}})
                if failing else route.continue_())
@@ -216,8 +225,35 @@ def test_a_rota_that_cannot_be_read_ends_there_and_retry_opens_the_session(desk,
     expect(page.locator('#main')).to_contain_text('Couldn’t load the schedule')
     expect(desk.panel).to_have_count(0)
     expect(page).to_have_url(ADDRESS)
-    failing.clear()
-    page.locator('#main').get_by_role('button', name='Retry', exact=True).click()
+    return failing.clear
+
+
+def test_a_rota_that_cannot_be_read_ends_there_and_retry_opens_the_session(desk, rota):
+    """The page also reads again by itself (the next test), so live updates and its own check wait until Retry has asked."""
+    page = desk.page
+    page.evaluate('() => {frames_.deaf = true}')
+    checks = Held(page, CHECK)
+    readable = rota_not_read(desk, rota)
+    reads_settled(page, checks.routes)
+    readable()
+    with page.expect_request(ROTA):
+        page.locator('#main').get_by_role('button', name='Retry', exact=True).click()
+    desk.opened(rota['first'])
+    checks.go()
+    page.evaluate('() => frames_.hear()')
+    reads_settled(page)
+    desk.opened(rota['first'])
+
+
+@pytest.mark.parametrize('named', [True, False], ids=['update', 'own_check'])
+def test_a_rota_that_could_not_be_read_opens_its_session_when_the_page_reads_it_again_by_itself(desk, rota, named):
+    """Nobody presses Retry: a colleague's change, or the page's own check, makes the page read it."""
+    rota_not_read(desk, rota)()
+    desk.colleague_changes(named).go()
+    desk.opened(rota['first'])
+    reads_settled(desk.page)
+    expect(desk.page.locator('#main')).not_to_contain_text('Couldn’t load the schedule')
+    desk.page.reload()
     desk.opened(rota['first'])
 
 

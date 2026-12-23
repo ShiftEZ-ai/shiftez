@@ -43,6 +43,47 @@ def rules_changed(facts):
     return False
 
 
+_KIND_ALIASES = {'policy': 'policies', 'scheduling_fact': 'scheduling_facts', 'exception': 'exceptions',
+                 'department_settings': 'department', 'organisation_settings': 'organisation'}
+
+
+def _tracked_fields(row, kind):
+    from packages.domain.input_manifest import FIELDS, SHIFT_FIELDS, PARTICIPANT_FIELDS
+    if isinstance(row, m.Policy):
+        return POLICY_INPUT_FIELDS
+    if isinstance(row, m.Shift):
+        return SHIFT_FIELDS
+    if isinstance(row, m.Assignment):
+        return PARTICIPANT_FIELDS
+    return FIELDS.get(kind, ())
+
+
+def _record_ref(refs, kind, ident, version):
+    kind = _KIND_ALIASES.get(kind, kind)
+    refs[kind, ident] = {'kind': kind, 'id': ident, 'revision': version}
+
+
+def record_bulk_changes(db, *, deleted=(), updated=()):
+    """Record Core bulk deletes and updates using the same classification as `collect`."""
+    if not db.info.get('_track_input_changes'):
+        return
+    refs = db.info.setdefault('_input_changes', {})
+    metadata_only = db.info.setdefault('_input_metadata_only', set())
+    for row in deleted:
+        if type(row) in KINDS:
+            _record_ref(refs, KINDS[type(row)], row.id, row.revision)
+    for row, changed_fields, version in updated:
+        if type(row) not in KINDS:
+            continue
+        kind = KINDS[type(row)]
+        fields = _tracked_fields(row, kind)
+        if fields and not any(field in fields for field in changed_fields if field not in {'id', 'revision'}):
+            metadata_only.add((kind, row.id))
+            continue
+        metadata_only.discard((kind, row.id))
+        _record_ref(refs, kind, row.id, version)
+
+
 @event.listens_for(Session, 'before_flush')
 def collect(db, _context, _instances):
     if not db.info.get('_track_input_changes'):
@@ -62,14 +103,7 @@ def collect(db, _context, _instances):
                 if previous and generation_input(previous[0]) != generation_input(row.generation_defaults):
                     refs['generation_options', ident] = {'kind': 'generation_options', 'id': ident, 'revision': version}
             if row in db.dirty:
-                from packages.domain.input_manifest import FIELDS, SHIFT_FIELDS, PARTICIPANT_FIELDS
-                fields = FIELDS.get(kind, ())
-                if isinstance(row, m.Policy):
-                    fields = POLICY_INPUT_FIELDS
-                elif isinstance(row, m.Shift):
-                    fields = SHIFT_FIELDS
-                elif isinstance(row, m.Assignment):
-                    fields = PARTICIPANT_FIELDS
+                fields = _tracked_fields(row, kind)
                 # A later display-name edit must not take credit for an earlier scheduling change.
                 if fields and not any(inspect(row).attrs[key].history.has_changes()
                                       for key in fields if key not in {'id', 'revision'} and key in inspect(row).attrs):
@@ -80,13 +114,12 @@ def collect(db, _context, _instances):
             continue
         if ident is None:
             row.id = ident = m.uid()
-        kind = {'policy': 'policies', 'scheduling_fact': 'scheduling_facts', 'exception': 'exceptions',
-                'department_settings': 'department', 'organisation_settings': 'organisation'}.get(kind, kind)
+        kind = _KIND_ALIASES.get(kind, kind)
         if isinstance(row, m.DefinitionHistory) and (kind, ident) in metadata_only:
             continue
         if isinstance(row, m.WishOverride):
             refs['wishes', row.wish_id] = {'kind': 'wishes', 'id': row.wish_id, 'revision': None}
-        refs[kind, ident] = {'kind': kind, 'id': ident, 'revision': version}
+        _record_ref(refs, kind, ident, version)
 
 
 def watermark(db, department_id):

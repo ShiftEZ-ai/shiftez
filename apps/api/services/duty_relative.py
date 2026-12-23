@@ -1,0 +1,46 @@
+"""Stored rules with a date relative to the duty: found for the Rules pages, a rota and the host. Reads only."""
+from sqlalchemy import Text, cast, or_, select
+
+from apps.api import models as m
+from packages.contracts.schemas import DUTY_RELATIVE_TOKENS
+from packages.domain.duty_relative_dates import notices, within
+
+_POLICY = ('id', 'department_id', 'name', 'kind', 'status', 'active', 'starts_on', 'ends_on', 'definition')
+_FACT = ('id', 'department_id', 'kind', 'person_id', 'status', 'on', 'starts_on', 'ends_on', 'data', 'request_id')
+
+
+def _mentions(column):
+    # The database finds the few candidates by text; the condition tree itself then decides.
+    return or_(*(cast(column, Text).like(f'%"{token}"%') for token in sorted(DUTY_RELATIVE_TOKENS)))
+
+
+def stored(connection, department_ids=None, *, statuses=('active', 'proposed'), fact_columns=_FACT):
+    """Each such rule with its notices, for these departments. Named columns only, so the host can read an older schema
+    (`fact_columns`: the ones it has)."""
+    found = []
+    for cls, names, body in ((m.Policy, _POLICY, m.Policy.definition), (m.SchedulingFact, [name for name in _FACT if name in fact_columns], m.SchedulingFact.data)):
+        query = select(*(getattr(cls, name) for name in names)).where(_mentions(body), cls.status.in_(statuses)).order_by(cls.id)
+        if department_ids is not None:
+            query = query.where(cls.department_id.in_(department_ids))
+        for row in connection.execute(query).mappings():
+            found.extend({**notice, 'department_id': row['department_id']} for notice in notices(dict(row)))
+    return found
+
+
+def _public(notice):
+    return {key: value for key, value in notice.items() if key != 'department_id'}
+
+
+def department_notices(db, department_id, day, *, waiting=True, ended=False):
+    """In force or waiting, for the Rules pages; a line whose dates have passed is left out (not on its own rule's page, which
+    an older rota opens: `ended`), and so is a rule of one rota."""
+    return [_public(notice) for notice in stored(db, [department_id], statuses=('active', 'proposed') if waiting else ('active',))
+            if (ended or within(notice, day)) and notice['workspace_id'] is None]
+
+
+def rota_notices(db, department_id, workspaces):
+    """{rota id: the rules in force that can apply on its days}: one read for any number of rotas. The rules as they are
+    now, so a corrected or retired one is gone at once, before the rota is checked again."""
+    found = stored(db, [department_id], statuses=('active',))
+    return {workspace.id: [_public(notice) for notice in found if within(notice, workspace.starts_on, workspace.ends_on)
+                           and notice['workspace_id'] in (None, workspace.id)] for workspace in workspaces}

@@ -11460,7 +11460,7 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
 const dismissedJobs=new Set<string>();
 /** The run whose buttons the open Auto-schedule panel shows (`data-run`, set by each draw). */
 const shownRun=()=>document.querySelector<HTMLElement>('#auto-panel:not([hidden]) .automatic-scheduling')?.dataset.run;
-/** Right before Apply, Stop, Add time or Cancel is sent: its run is still the one shown. */
+/** Right before Apply, Stop, Add time, Continue or Cancel is sent: its run is still the one shown. */
 const stillShown=(id:string)=>{const now=shownRun();if(now&&now!==id)throw new Error('The panel now shows another run · nothing was done.');};
 /** A press in the Auto-schedule panel is for the run it began on. The panel draws its buttons again when a job changes,
  *  and the browser then gives the click to whatever is drawn in that place. It acts only on the button pressed, or on the
@@ -11913,6 +11913,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     await renderPage();
   };
   const continueJob=async(id:string,options:{reason:string;minutes?:number})=>{
+    stillShown(id);
     const continued=await command<Row>('job.continue',options,id).catch(e=>supersededRun(e,w.id));
     if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');
     await loadQueuedJob(continued.job);

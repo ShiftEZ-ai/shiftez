@@ -53,9 +53,17 @@ def requires_ranked_solver(snapshot):
                for policy in active_rules(snapshot)) and bool(ranked_goals(snapshot))
 
 
+def asks_for_ranked_turns(rule):
+    """Whether a rule, as stored or expanded, asks for ranked turns: itself, or in the settings of a catalogue rule or
+    of one of its lines, which are not goals of their own until they are expanded."""
+    return rule.get('aim') == RANKED_TURNS or any(
+        ((holder.get('settings') or {}).get('balance_goal') or {}).get('aim') == RANKED_TURNS
+        for holder in (rule, *(rule.get('lines') or ())))
+
+
 def ranked_goals(data):
     """Each ranked line, split into its calendar turn periods exactly as the weighted readers split theirs."""
-    if not any(policy['definition']['rule'].get('aim') == RANKED_TURNS for policy in data['policies']):
+    if not any(asks_for_ranked_turns(policy['definition']['rule']) for policy in data['policies']):
         return []  # every check asks: a rota with no ranked line pays one pass over its lines
     return [policy for group in goal_groups(data, ranked=True) for policy in group]
 

@@ -16,9 +16,13 @@ from uuid import uuid4
 
 import pytest
 
+from apps.api import models as m
+from apps.api.db import transaction
 from packages.contracts import schemas
 from packages.contracts.schemas import RANKED_TURNS
+from packages.domain.ranked_turns import requires_ranked_solver
 from .test_generation_superseded_apply import _superseded_apply_sqlite_pool, cp_sat_engine, h  # noqa: F401
+from .test_manual_supervision_staffing import propose
 from .unit_seed import fast_shift, fast_workspace
 
 FIRST_DAY, SECOND_DAY = '2026-10-04', '2026-10-05'
@@ -37,12 +41,22 @@ def placements(h, w):
             for shift in h.snapshot(w)['shifts']}
 
 
-def proposed_run(h, monkeypatch):
+def catalogue_line(h, people):
+    """The same ranked goal as one line of the department's Fair share rule, proposed and approved through the app."""
+    goal = {key: value for key, value in ranked(h, people).items() if key != 'kind'}
+    return propose(h, 'fair_share', [{'numbers': {'apply': {'value': None, 'level': 'medium'}},
+                                      'settings': {'balance_goal': goal}}])
+
+
+def proposed_run(h, monkeypatch, *, in_catalogue=False):
     """A fresh persisted ranked run, its proven report and its places by role: the fallback, the first tier's place on
     the fallback's duty and the first tier's place on the other duty, each {'index', 'day', 'person'}."""
     monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', True)
     first, second = h.seed['people'][:2]
-    h.policy(ranked(h, [first, second]))
+    if in_catalogue:
+        catalogue_line(h, [first, second])
+    else:
+        h.policy(ranked(h, [first, second]))
     # The third place is asked for: a ranked line never adds a place that no requirement needs.
     pair = h.configure('assignment_types', {'name': 'Synthetic duty for two', 'starts_on': '2020-01-01',
                                             'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
@@ -118,9 +132,13 @@ def test_each_place_alone_is_the_first_apply_of_its_run(cp_sat_engine, monkeypat
     assert 'reconciliation' not in h.get('coordinator', job_path + '/status')['job']['result']
 
 
-def test_a_real_ranked_run_applies_in_full_with_every_place_saved(cp_sat_engine, monkeypatch):
+@pytest.mark.parametrize('in_catalogue', [False, True], ids=['own rule', 'Fair share line'])
+def test_a_real_ranked_run_applies_in_full_with_every_place_saved(cp_sat_engine, monkeypatch, in_catalogue):
+    """Issue 4290: a line of the Fair share rule is only a goal once expanded; it is run, applied, checked and
+    submitted like a ranked rule of its own."""
     h = cp_sat_engine
-    w, detail, places, base = proposed_run(h, monkeypatch)
+    w, detail, places, base = proposed_run(h, monkeypatch, in_catalogue=in_catalogue)
+    assert requires_ranked_solver(h.snapshot(w))  # whatever scheduler is configured, this rota needs the proving one
     first, second = h.seed['people'][:2]
     every = sorted(place['index'] for place in places.values())
     out = h.command('coordinator', 'generation.apply', {**base, 'addition_indexes': every},
@@ -131,6 +149,12 @@ def test_a_real_ranked_run_applies_in_full_with_every_place_saved(cp_sat_engine,
     fallback_day = places['fallback']['day']
     assert placements(h, w) == {FIRST_DAY: [first], SECOND_DAY: [first], fallback_day: sorted([first, second])}
     assert h.get('coordinator', '/api/jobs/' + detail['id'])['job']['status'] == 'applied'
+    checked = h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
+    with transaction(h.app.state.engine) as db:  # a general read leaves the named turns out
+        turns = db.get(m.Workspace, w['id']).validation['ranked_turns']
+    assert (turns['decision'], turns['reason']) == ('proven', 'OPTIMAL')
+    assert {row['person_id']: (row['tier'], row['turns']) for row in turns['rows']} == {first: (1, 2), second: (2, 1)}
+    assert h.lifecycle(h.detail(checked)['workspace'], 'submit')['workspace']['status'] == 'submitted'
 
 
 def test_a_real_ranked_run_applies_in_part_replays_and_refuses_a_competing_selection(cp_sat_engine, monkeypatch):

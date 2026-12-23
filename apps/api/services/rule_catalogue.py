@@ -1519,7 +1519,7 @@ def _catalogue_stamp(db, actor):
         func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v13', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v14', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 
@@ -1637,11 +1637,12 @@ def catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue
 def _rule_notices(db, actor, day, capture=None, ended=False):
     """Rule lines that do not do what they say. Apart from `attention`, because nobody can acknowledge them away."""
     if capture is not None:
+        from packages.domain import rule_damage
         from packages.domain.duty_relative_dates import notices, within
         policies, facts = ([row for row in rows if row['status'] == 'active']
                            for rows in (capture.policies, capture.inputs['scheduling_facts']))
         numberless = rule_numbers.described(policies, facts)
-        return ([notice for row in [*policies, *facts] for notice in notices(row) if within(notice, day)]
+        return ([notice for row in [*policies, *facts] for notice in [*notices(row), *rule_damage.notices(row)] if within(notice, day)]
                 + rule_numbers.true_on(numberless, day))
     from .duty_relative import department_notices
     return department_notices(db, actor.department_id, day, waiting=can_read_rules(actor), ended=ended)

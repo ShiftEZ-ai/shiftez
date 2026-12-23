@@ -11,8 +11,11 @@ type Notices=readonly RuleNotice[]|undefined;
 /** Opens a rule from its strongest notice, with everything said about it. */
 type Open=(n:RuleNotice,all:RuleNotice[])=>unknown;
 
-// The strongest first: a mandatory rule that protects nobody.
+/** A damaged rule that protects someone, or may: the first thing in the Submit, Approve and Publish dialogs. */
+export const damagedSafety=(n:RuleNotice)=>n.effect==='damaged'&&n.mandatory&&n.status!=='proposed';
+// The strongest first: a damaged rule, then a mandatory rule that protects nobody.
 const KINDS:[(n:RuleNotice)=>boolean,(n:number)=>string][]=[
+  [n=>n.effect==='damaged',n=>n===1?'1 rule is damaged':`${n} rules are damaged`],
   [n=>n.effect==='never'&&n.mandatory,n=>n===1?'1 rule protects no one':`${n} rules protect no one`],
   [n=>n.effect==='no_number',n=>n===1?'1 rule limits nothing, number missing':`${n} rules limit nothing, number missing`],
   [n=>n.effect==='never_met',n=>n===1?'1 rule can never be met':`${n} rules can never be met`],
@@ -21,7 +24,7 @@ const KINDS:[(n:RuleNotice)=>boolean,(n:number)=>string][]=[
   [n=>n.effect==='no_effect',n=>n===1?'1 rule has a date that does nothing':`${n} rules have a date that does nothing`],
   // Not in force: what it would do is said on the rule itself.
   [()=>true,n=>n===1?'1 waiting rule cannot be approved':`${n} waiting rules cannot be approved`]];
-const kindOf=(n:RuleNotice)=>n.status==='proposed'?KINDS.length-1:KINDS.findIndex(([is])=>is(n));
+const kindOf=(n:RuleNotice)=>n.status==='proposed'&&n.effect!=='damaged'?KINDS.length-1:KINDS.findIndex(([is])=>is(n));
 /** One notice per rule, by its strongest line. */
 export const rulesOf=(list:Notices)=>[...new Map([...list||[]].sort((a,b)=>kindOf(b)-kindOf(a)).map(n=>[n.rule_id,n])).values()].sort((a,b)=>kindOf(a)-kindOf(b));
 /** "1 rule protects no one · 2 rules apply on every date", or '' when every rule does what it says. */
@@ -32,14 +35,14 @@ export const about=(list:Notices,n:RuleNotice)=>(list||[]).filter(x=>x.rule_id==
 /** The mark on a page: its words and one button per rule. */
 export function ruleProblemMark(list:Notices,open?:Open|null):HTMLElement[]{
   const rules=rulesOf(list);
-  return rules.length?[el('div',{class:'notice warning rule-problem',role:'note'},icon('alert'),el('strong',{},ruleProblemWords(list)),
-    ...(open?rules.map(n=>button(rules.length===1?'Open rule':n.name||'Personal limit',()=>open(n,about(list,n)),'secondary small',{'aria-label':`Open ${n.name||'rule'}`})):[]))]:[];
+  return rules.length?[el('div',{class:`notice ${rules.some(damagedSafety)?'error':'warning'} rule-problem`,role:'note'},icon('alert'),el('strong',{},ruleProblemWords(list)),
+    ...(open?rules.map(n=>n.opens===false?el('span',{},n.name||'Personal limit'):button(rules.length===1&&n.effect!=='damaged'?'Open rule':n.name||'Personal limit',()=>open(n,about(list,n)),'secondary small',{'aria-label':`Open ${n.name||'rule'}`})):[]))]:[];
 }
 /** The mark in a footer: a press opens the one rule, or the list of them. */
 export function ruleProblemPill(key:string,list:Notices,open:Open):HTMLElement|null{
   const rules=rulesOf(list),words=ruleProblemWords(list);if(!rules.length)return null;
   const pill=el('button',{type:'button',class:'health-pill warn rule-problem','aria-label':words,'data-ctip':words},icon('alert'),el('span',{class:'label'},words)) as HTMLButtonElement;
-  footerAct(pill,'rule-problem:'+key,()=>rules.length===1?open(rules[0],about(list,rules[0])):popover(pill,(panel,close)=>panel.append(...ruleProblemMark(list,(n,all)=>{close();open(n,all);})),{label:words,placement:'below'}));
+  footerAct(pill,'rule-problem:'+key,()=>rules.length===1&&rules[0].opens!==false?open(rules[0],about(list,rules[0])):popover(pill,(panel,close)=>panel.append(...ruleProblemMark(list,(n,all)=>{close();open(n,all);})),{label:words,placement:'below'}));
   return pill;
 }
 
@@ -52,7 +55,7 @@ export function ruleProblemDetails(list:Notices,page?:{openLine:(lineId:string)=
   for(const n of [...list||[]].sort((a,b)=>kindOf(a)-kindOf(b)))groups.set(n.message,[...(groups.get(n.message)||[]),n]);
   return [...groups].map(([message,items])=>el('div',{class:'notice warning rule-problem-details',role:'note'},el('strong',{},message),
     // One rule without a number on its own page: its name and dates say nothing more.
-    page&&items.length===1&&items[0].effect==='no_number'?' ':el('ul',{},...items.map(n=>el('li',{},el('span',{},[n.source_kind==='fact'?'':n.line!=null?`Line ${n.line+1}`:page||n.effect==='no_number'&&items.length>1?n.name:'',dates(n)].filter(Boolean).join(' · ')),
+    items.length===1&&(items[0].effect==='damaged'||page&&items[0].effect==='no_number')?' ':el('ul',{},...items.map(n=>el('li',{},el('span',{},[n.source_kind==='fact'?'':n.line!=null?`Line ${n.line+1}`:page||n.effect==='no_number'&&items.length>1?n.name:'',dates(n)].filter(Boolean).join(' · ')),
       page&&n.line_id&&n.status!=='proposed'&&page.has(n.line_id)?button('Open line',()=>page.openLine(n.line_id!),'secondary small',{'aria-label':`Open line ${n.line!+1}`}):''))),
     el('span',{},items[0].correction)));
 }

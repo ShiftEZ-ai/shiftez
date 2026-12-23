@@ -1843,6 +1843,9 @@ DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the w
 # A mandatory limit without a number in any line (packages/domain/rule_numbers.py).
 NO_NUMBER = 'This rule has no number, so it limits nothing.'
 NO_NUMBER_FIX = 'Enter one, or retire the rule.'
+# A stored rule that does not match the contract (packages/domain/rule_damage.py): one sentence, true of every damage.
+RULE_DAMAGED = 'This rule is damaged and may not apply as written.'
+RULE_DAMAGED_FIX = 'Retire it, then add it again.'
 NO_NUMBER_RETURN = 'The earlier version has no number, so it would limit nothing. It does not come back.'
 
 
@@ -5718,7 +5721,8 @@ class DutyRelativeDateNotice(Schema):
     catalogue_id: str | None = None
     line: int | None = Field(default=None, ge=0)
     line_id: str | None = None
-    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number')]
+    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number', 'damaged')]
+    opens: bool | None = Field(default=None, exclude_if=lambda value: value is None)  # of a damaged rule: whether its page can be opened
     mandatory: bool
     starts_on: date | None = None
     ends_on: date | None = None

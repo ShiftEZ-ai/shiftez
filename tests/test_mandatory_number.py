@@ -379,8 +379,8 @@ def test_a_rota_is_judged_from_its_first_day(h, before):
 
 
 @pytest.mark.parametrize('path,module,name', [
-    ('/api/workspaces', 'workspace_reads', 'workspace-list-3'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-4'),
-    ('/api/workspaces/{rota}/summary', 'workspace_reads', 'workspace-summary-v5')])
+    ('/api/workspaces', 'workspace_reads', 'workspace-list-4'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-5'),
+    ('/api/workspaces/{rota}/summary', 'workspace_reads', 'workspace-summary-v6')])
 def test_a_reply_a_page_kept_from_before_the_update_is_read_again(h, stored, monkeypatch, path, module, name):
     from apps.api.services import conditional_reads, workspace_reads
     owner = {'workspace_reads': workspace_reads, 'conditional_reads': conditional_reads}[module]

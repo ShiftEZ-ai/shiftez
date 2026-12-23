@@ -9950,10 +9950,23 @@
               "never_met",
               "every_date",
               "no_effect",
-              "no_number"
+              "no_number",
+              "damaged"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",
@@ -29065,10 +29078,23 @@
               "never_met",
               "every_date",
               "no_effect",
-              "no_number"
+              "no_number",
+              "damaged"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",
@@ -89042,10 +89068,23 @@
               "never_met",
               "every_date",
               "no_effect",
-              "no_number"
+              "no_number",
+              "damaged"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",
@@ -90085,10 +90124,23 @@
               "never_met",
               "every_date",
               "no_effect",
-              "no_number"
+              "no_number",
+              "damaged"
             ],
             "title": "Effect",
             "type": "string"
+          },
+          "opens": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Opens"
           },
           "mandatory": {
             "title": "Mandatory",

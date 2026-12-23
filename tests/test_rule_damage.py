@@ -1,0 +1,279 @@
+"""A stored rule that does not match the contract has a notice, in one sentence that is true of every damage; nothing else changes."""
+from copy import deepcopy
+from datetime import date
+import json
+import uuid
+
+import pytest
+
+from apps.api import models as m
+from apps.api.db import transaction
+from packages.contracts import schemas
+from packages.domain import rule_damage
+from packages.domain.rule_damage import damaged, notices
+
+
+def uid(number):
+    return str(uuid.UUID(int=number))
+
+
+PEOPLE = {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [uid(7)]}]}
+MOON = {'match': 'all', 'conditions': [{'field': 'moon', 'op': 'any', 'values': ['1']}]}
+
+
+def stored(kind, severity='mandatory', **settings):
+    """An older single rule as the app stores it, with every default written out."""
+    return schemas.PolicyDefinition.model_validate({'severity': severity, 'rule': {'kind': kind, **settings}}).model_dump(mode='json')
+
+
+def line(ident=1, *, key='min', value=20, level='mandatory', **more):
+    return {'id': uid(ident), 'numbers': {key: {'value': value, 'level': level}}, **more}
+
+
+def catalogue(ident, *lines, version=1, **settings):
+    return {'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'catalogue', 'id': ident, 'catalogue_version': version, 'on': True,
+                                                          'lines': list(lines), **({'settings': settings} if settings else {})}}
+
+
+def goal(settings, ident=1, *, key='apply', value=None, level='medium', **more):
+    return line(ident, key=key, value=value, level=level, settings={'balance_goal': settings} if settings else {}, **more)
+
+
+def but(body, *path, **changes):
+    """The body, with these fields of its part at `path` changed, or left out where the value is `...`."""
+    body = part = deepcopy(body)
+    for key in path:
+        part = part[key]
+    for key, value in changes.items():
+        part.update({key: value}) if value is not ... else part.pop(key)
+    return body
+
+
+REST, HOURS, LISTED = stored('min_rest', hours=20), stored('max_hours', hours=20), catalogue('rest_between_duties', line())
+CAP = goal({'metric': 'duties', 'distribution': 'share', 'share_bound': 'maximum', 'within': PEOPLE}, key='target', value=0.9, level='mandatory')
+ONE, NUMBER = ('rule', 'lines', 0), ('rule', 'lines', 0, 'numbers', 'min')
+DAMAGE = {
+    'empty': None, 'a list': [1], 'no rule': but(REST, rule=...), 'rule is null': but(REST, rule=None), 'unknown kind': but(REST, 'rule', kind='moon'),
+    'no number': but(REST, 'rule', hours=...), 'number is null': but(REST, 'rule', hours=None), 'hours as text': but(REST, 'rule', hours='20'), 'word for hours': but(REST, 'rule', hours='many'),
+    'cover as text': but(stored('minimum_cover', minimum=9), 'rule', minimum='9'), 'days as text': but(stored('max_consecutive_days', maximum=1), 'rule', maximum='1'),
+    'duties as text': but(stored('max_duties', maximum=5), 'rule', maximum='5'), 'zero': but(REST, 'rule', hours=0), 'negative': but(REST, 'rule', hours=-5),
+    'overtime as text': but(HOURS, 'rule', include_overtime='false'), 'unknown field of the rule': but(REST, 'rule', moon=1), 'unknown field': but(REST, moon=1),
+    'unknown severity': but(REST, severity='strict'), 'severity is null': but(REST, severity=None), 'scope is null': but(REST, scope=None),
+    'unknown field of the scope': but(REST, 'scope', moon=['x']), 'people of the scope are a word': but(REST, 'scope', person_ids='x'),
+    'weekdays of the scope as text': but(REST, 'scope', weekdays=['0', '1']), 'forbidden weekdays as text': but(stored('restriction', weekdays=[5]), 'rule', weekdays=['0']),
+    'conditions of the scope are a word': but(REST, 'scope', conditions='bad'), 'condition that is a date': but(REST, 'scope', conditions={'date': 'not-a-date'}),
+    'impossible time': but(REST, 'scope', start_time='99:99'), 'capacity without its number': but(stored('supervision_limit', mode='capacity', maximum=1), 'rule', maximum=None),
+    'counting block without its end': but(stored('block_quota', metric='duties', comparison='maximum', amount=5, starts_on='2026-10-01', ends_on='2026-11-01'), 'rule', ends_on=None),
+    'combinations on their own': {**REST, 'rule': {'kind': 'staffing_combinations', 'groups': [PEOPLE], 'combinations': [[1]]}},
+    'advice to spread without a scope': but(stored('spread_evenly', 'advisory'), scope=None),
+    'line is null': but(LISTED, 'rule', lines=[None]), 'a null line beside a good one': catalogue('duty_spacing', None, line(2, value=11), version=2),
+    'lines are null': but(LISTED, 'rule', lines=None), 'lines are a word': but(LISTED, 'rule', lines='many'), 'switched off with a null line': but(LISTED, 'rule', on=False, lines=[None]),
+    'switch as text': but(LISTED, 'rule', on='false'), 'switch is null': but(LISTED, 'rule', on=None), 'unknown rule of the catalogue': but(LISTED, 'rule', id='moon'),
+    'listed number as text': but(LISTED, *NUMBER, value='20'), 'word for a listed number': but(LISTED, *NUMBER, value='many'), 'negative listed number': but(LISTED, *NUMBER, value=-5),
+    'unknown level': but(LISTED, *NUMBER, level='strict'), 'unknown listed number': but(LISTED, *ONE, 'numbers', moon={'value': 5, 'level': 'mandatory'}),
+    'unknown field of a line': but(LISTED, *ONE, moon=1), 'unknown condition': but(LISTED, *ONE, who=MOON), 'line begins on no date': but(LISTED, *ONE, starts_on='not-a-date'),
+    'line ends on an impossible date': but(LISTED, *ONE, ends_on='2026-02-30'), 'weekdays of a line as text': but(LISTED, *ONE, weekdays=['0', '1']),
+    'weekdays of a second line as text': catalogue('rest_between_duties', line(), line(2, weekdays=['0', '1'])),
+    'weight is a word': catalogue('fair_share', goal({'metric': 'duties'}), version=2, balance_goal={'weight': 'heavy'}),
+    'negative weight beside incomplete advice': catalogue('fair_share', goal({}), goal({'metric': 'duties'}, 2), version=2, balance_goal={'weight': -5}),
+    'unknown field of an offer': catalogue('overtime_offers', line(key='apply', value=None, level='medium', bogus=1)),
+}
+# What older releases stored, or what reads oddly and is applied as it says. An optional field that is missing is healthy.
+HEALTHY = {
+    'rest': REST, 'listed': LISTED, 'rest as advice with exceptions': {'scope': {}, 'severity': 'advisory', 'exception_allowed': True, 'rule': {'kind': 'min_rest', 'hours': 11}},
+    'days in a row of zero': but(stored('max_consecutive_days', maximum=1), 'rule', maximum=0), 'linked quota set': {**REST, 'authoring_set_id': 'x', 'authoring_replaces': []},
+    'fine weight': but(stored('balance_goal', 'advisory', metric='duties'), 'rule', weight=0.3333333), 'goal switched off': {**stored('balance_goal', 'advisory', metric='duties'), 'strength': 'off'},
+    'private note': {**REST, '_note': 1}, 'safety line as advice': catalogue('rest_between_duties', line(level='low')),
+    'exception without a number': catalogue('rest_between_duties', line(), line(2, value=None, who=PEOPLE)), 'no line yet': catalogue('rest_between_duties'),
+    'without its lines': but(LISTED, 'rule', lines=...), 'without scope and severity': but(but(LISTED, scope=...), severity=...),
+    'incomplete advice': catalogue('fair_share', goal({}), version=2), 'incomplete older advice': {'scope': {}, 'severity': 'advisory', 'rule': {'kind': 'balance_goal'}},
+    'share cap beside incomplete advice': catalogue('fair_share', CAP, goal({}, 2), version=2),
+    'share cap beside an exception': catalogue('fair_share', CAP, goal({}, 2, key='target', level='mandatory', who=PEOPLE), version=2),
+    'companions without a trigger': catalogue('companion_cover', version=2), 'spread as advice': stored('spread_evenly', 'advisory'),
+    'aim with a limit for applying': catalogue('duties_per_period', line(key='target', value=1, level='medium', starts_on='2026-10-04', ends_on='2026-10-11', apply_max_deficit=0.0)),
+    'quota for the dates of its rule': catalogue('other_counts_per_period', line(key='max', value=9, settings={'block_quota': {'metric': 'duties'}})),
+    'smallest counting block': {'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
+                                                                              'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}},
+    'supervision without its ranks': {'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1}},
+}
+
+
+def row(definition, **changes):
+    return {'id': uid(20), 'department_id': uid(21), 'name': 'A rule', 'kind': 'min_rest', 'status': 'active', 'active': True, 'revision': 1,
+            'starts_on': '2026-10-01', 'ends_on': '2027-10-01', 'definition': definition, **changes}
+
+
+def test_every_damage_is_one_and_no_healthy_form_is():
+    assert [name for name, body in DAMAGE.items() if not damaged(row(body))] == []
+    assert [name for name, body in HEALTHY.items() if damaged(row(body))] == []
+
+
+def store(h, definition, cls=m.Policy, **columns):
+    """One rule or personal limit as a direct change could leave it."""
+    with transaction(h.app.state.engine, write=True) as db:
+        common = {'department_id': h.seed['department_id'], 'status': 'active', 'starts_on': date(2026, 10, 1), 'ends_on': date(2027, 10, 1)}
+        made = cls(**{**common, 'name': 'Stored rule', 'kind': 'min_rest', 'definition': deepcopy(definition), 'active': True, 'owner': 'Synthetic owner',
+                      'source': 'Synthetic', 'created_by': h.seed['identities']['coordinator'], **columns} if cls is m.Policy else {
+            **common, 'kind': 'workload', 'person_id': h.seed['people'][0], 'data': deepcopy(definition), 'on': True, 'proposed_by': h.seed['identities']['coordinator'],
+            'reason': 'Synthetic', **columns})
+        db.add(made)
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+        db.flush()
+        return made.id
+
+
+def change(h, ident, definition, **columns):
+    with transaction(h.app.state.engine, write=True) as db:
+        found = db.get(m.Policy, ident)
+        found.definition = deepcopy(definition)
+        for key, value in columns.items():
+            setattr(found, key, value)
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+
+def kind_of(body):
+    kind = body['rule'].get('kind') if isinstance(body, dict) and isinstance(body.get('rule'), dict) else None
+    return kind if kind in ('catalogue', 'max_duties', 'max_hours', 'minimum_cover', 'restriction', 'spread_evenly') else 'min_rest'
+
+
+# Beside these the app behaves as before this notice, and nothing here repairs it (#4233): what a person finds.
+NO_START = {'empty', 'a list'}  # the app itself does not start
+NO_LINK = NO_START | {'no rule', 'rule is null', 'counting block without its end', 'line is null', 'a null line beside a good one', 'lines are a word',
+                      'switched off with a null line', 'line begins on no date'}  # its sheet cannot be drawn: the notice stands without a link
+NO_RETIRE = NO_START | {'line is null', 'a null line beside a good one', 'lines are a word', 'switched off with a null line', 'word for a listed number',
+                        'negative listed number', 'unknown listed number', 'unknown condition'}
+NO_RULES_PAGE = NO_START | {'no rule', 'rule is null', 'scope is null', 'conditions of the scope are a word', 'condition that is a date', 'advice to spread without a scope',
+                            'line is null', 'a null line beside a good one', 'lines are a word', 'switched off with a null line', 'unknown rule of the catalogue',
+                            'word for a listed number', 'negative listed number', 'unknown listed number', 'unknown condition', 'line begins on no date',
+                            'line ends on an impossible date'}
+
+
+def problems(h, role='approver'):
+    return [one for item in h.get(role, '/api/home')['attention'] if item['key'] == 'rule_problems' for one in item['sample']]
+
+
+def alone(h):
+    """No rule in force but the test's own: a department has one rule in force for an entry of the catalogue."""
+    with transaction(h.app.state.engine, write=True) as db:
+        for old in db.query(m.Policy).filter_by(status='active'):
+            old.status, old.active = 'retired', False
+
+
+def test_beside_every_damage_home_and_the_rota_list_name_it_and_what_a_person_can_do_is_known(h):
+    """The notice stands also where the check of the rota ends with an error, and where the Rules page does not open."""
+    from .governance_support import identity
+    alone(h)
+    identity(h, 'second_approver', ['approver'])
+    made = h.shift(h.workspace(), people=h.seed['people'][:2])['workspace']
+    ident, first, stopped = store(h, REST), h.client('approver'), set()
+    for role in ('approver', 'second_approver'):
+        h.client(role)._transport.raise_server_exceptions = False
+    found = {'start': set(), 'link': set(), 'retire': set(), 'page': set()}
+    for name, body in DAMAGE.items():
+        change(h, ident, body, kind=kind_of(body), status='active', active=True)
+        [said] = problems(h)
+        assert (said['rule_id'], said['name'], said['effect'], said['message'], said['correction']) == (
+            ident, 'Stored rule', 'damaged', 'This rule is damaged and may not apply as written.', 'Retire it, then add it again.'), name
+        [listed] = [one for one in h.get('approver', '/api/workspaces')['workspaces'] if one['id'] == made['id']]
+        assert [one['rule_id'] for one in listed['rule_notices']] == [ident], name
+        for version in (1, 2):
+            page = first.get(f'/api/rules/catalogue?version={version}')
+            if page.status_code != 200:
+                found['page'].add(name)
+            else:
+                assert [one['rule_id'] for one in page.json()['rule_notices']] == [ident], name
+        fix_list = first.get(f"/api/workspaces/{made['id']}/fix-list")
+        if fix_list.status_code != 200:
+            stopped.add(name)
+        else:
+            assert [one['rule_id'] for one in fix_list.json()['rule_notices']] == [ident], name
+        found['start'] |= {name} if first.get('/api/me').status_code != 200 else set()
+        found['link'] |= set() if said['opens'] else {name}
+        for role in ('approver', 'second_approver'):
+            with transaction(h.app.state.engine) as db:
+                now = db.get(m.Policy, ident)
+                state, revision = now.status, now.revision
+            if state == 'active':
+                h.client(role).post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())}, json={
+                    'kind': 'policy.retire', 'payload': {'reason': 'It is damaged'}, 'target_id': ident, 'expected_revision': revision})
+        with transaction(h.app.state.engine) as db:
+            found['retire'] |= {name} if db.get(m.Policy, ident).status == 'active' else set()
+    page = NO_RULES_PAGE | {'lines are null', 'unknown field of an offer'}
+    assert {key: names ^ expected for (key, names), expected in zip(found.items(), (NO_START, NO_LINK, NO_RETIRE, page), strict=True)} == dict.fromkeys(found, set())
+    assert found == {'start': NO_START, 'link': NO_LINK, 'retire': NO_RETIRE, 'page': NO_RULES_PAGE | {'lines are null', 'unknown field of an offer'}}
+    assert len(stopped) > 20
+
+
+# One of each way a page or the check can fail beside a damage, and some where none does.
+SEVERAL = ('empty', 'no rule', 'hours as text', 'scope is null', 'condition that is a date', 'overtime as text', 'line is null', 'line begins on no date', 'negative listed number')
+
+
+def test_nothing_but_the_notice_changes(h, monkeypatch, several=SEVERAL):
+    """Every page answers beside a damage as if nobody judged, errors included; and beside all healthy forms at once."""
+    alone(h)
+    made = h.shift(h.workspace(), people=h.seed['people'][:2])['workspace']
+    ident, client, person = store(h, REST), h.client('coordinator'), h.seed['people'][0]
+    client._transport.raise_server_exceptions = False
+    pages = ['/api/me', '/api/home', '/api/workspaces', '/api/rules/catalogue?version=2', '/api/catalogues', '/api/rules-explained', '/api/policies?status=active',
+             f'/api/people/{person}/scheduling-facts', f"/api/workspaces/{made['id']}/fix-list", f"/api/workspaces/{made['id']}/summary"]
+
+    def answers():
+        def plain(value):
+            if isinstance(value, dict):
+                return {key: plain(item) for key, item in value.items() if key not in ('rule_notices', 'as_of', 'correlation_id', 'input_revision')}
+            return [plain(item) for item in value if not (isinstance(item, dict) and item.get('key') == 'rule_problems')] if isinstance(value, list) else value
+        return {page: (reply.status_code, plain(reply.json())) for page in pages for reply in [client.get(page)]}
+    judge = rule_damage.notices
+    entries = {None}
+    for body in HEALTHY.values():
+        entry = body['rule'].get('id')
+        if entry not in entries or entry is None:
+            entries.add(entry)
+            store(h, body, kind=kind_of(body), ends_on=date(2027, 9, 30))
+    assert [one for one in problems(h) if one['effect'] == 'damaged'] == []
+    for name in several:
+        body = DAMAGE[name]
+        change(h, ident, body, kind='min_rest')
+        now = answers()
+        monkeypatch.setattr(rule_damage, 'notices', lambda _record: [])
+        change(h, ident, body)  # another state of the inputs, so nothing kept from the first answers is read again
+        before = answers()
+        monkeypatch.setattr(rule_damage, 'notices', judge)
+        assert {page: (now[page], before[page]) for page in pages if now[page] != before[page]} == {}, name
+
+
+FACT = {'catalogue_id': 'workload_limit', 'catalogue_version': 2, 'line': {**line(key='max', value=4), 'measure': 'duties', 'period': {'kind': 'calendar_week'}}}
+
+
+def test_a_damaged_personal_limit_is_named_too(h):
+    person = h.seed['people'][0]
+    healthy = store(h, FACT, m.SchedulingFact)
+    assert problems(h) == [] and h.get('approver', f'/api/people/{person}/scheduling-facts')['rule_notices'] == []
+    broken = {'number as text': but(FACT, 'line', 'numbers', 'max', value='4'), 'unknown field': but(FACT, moon=1), 'unknown field of the line': but(FACT, 'line', moon=1),
+              'line begins on no date': but(FACT, 'line', starts_on='not-a-date'), 'no line': but(FACT, line=None), 'unknown entry': but(FACT, catalogue_id='moon'),
+              'empty': None, 'a list': [1]}
+    for name, data in broken.items():
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.SchedulingFact, healthy).data = data
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+        [said] = problems(h)
+        assert (said['rule_id'], said['person_id'], said['effect'], said['source_kind']) == (healthy, person, 'damaged', 'fact'), name
+
+
+def test_staff_see_nothing_and_the_rule_of_a_private_draft_is_its_owners(h):
+    from .governance_support import identity
+    identity(h, 'second_coordinator', ['coordinator'])
+    made = h.workspace()
+    store(h, {**but(REST, 'rule', hours='20'), 'workspace_id': made['id']}, name='Private rule')
+    assert problems(h, 'staff') == [] and problems(h) == []
+    listed = {role: h.client(role).get('/api/workspaces').text for role in ('coordinator', 'second_coordinator', 'staff')}
+    assert 'Private rule' in listed['coordinator']
+    assert ('Private rule' in listed['second_coordinator']) == (made['id'] in listed['second_coordinator'])
+    assert 'Private rule' not in listed['staff'] and 'Private rule' not in h.client('second_coordinator').get('/api/home').text
+
+
+def test_only_what_protects_someone_or_may_comes_first():
+    first = {name for name, body in DAMAGE.items() for said in notices(row(body, kind=kind_of(body))) if said['mandatory']}
+    assert {'empty', 'hours as text', 'line is null', 'a null line beside a good one', 'lines are null', 'unknown rule of the catalogue'} <= first
+    assert not first & {'duties as text', 'overtime as text', 'advice to spread without a scope', 'weight is a word'}
+    assert notices(row(None, active=False)) == []  # switched off, it applies to nothing

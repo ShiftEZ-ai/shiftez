@@ -1,9 +1,10 @@
 """Stored rules with a date relative to the duty: found for the Rules pages, a rota and the host. Reads only. The pages get
-the rules without a number (rule_numbers.py) in the same list."""
+the rules without a number (rule_numbers.py) and the damaged ones (rule_damage.py) in the same list."""
 from sqlalchemy import Text, cast, or_, select
 
 from apps.api import models as m
 from packages.contracts.schemas import DUTY_RELATIVE_TOKENS
+from packages.domain import rule_damage
 from packages.domain.duty_relative_dates import notices, within
 
 from . import rule_numbers
@@ -40,10 +41,10 @@ def department_rows(db, department_id, statuses, *, facts=True):
 
 
 def _said(db, department_id, statuses):
-    """What is said about them: (dates relative to the duty, limits without a number)."""
+    """What is said about them: (dates relative to the duty and damaged rules, limits without a number)."""
     from .scoring_defaults import seeded_rows
     policies, facts = department_rows(db, department_id, statuses)
-    return ([notice for row in [*policies, *facts] for notice in notices(row)],
+    return ([notice for row in [*policies, *facts] for notice in [*notices(row), *rule_damage.notices(row)]],
             rule_numbers.described(policies, facts, lambda rows: seeded_rows(db, rows)))
 
 

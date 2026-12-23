@@ -7,6 +7,8 @@ changed or removed after the draft was made. So the publish saves the set its ch
 The row never changes, so it holds no name and no free text: a person's details are removed on their own row, and a
 rule's name is read from today's rule. What is kept is a fixed list (KEPT). A field missing from it stays out, and
 tests/test_publication_rules.py fails until the new field is on KEPT or LEFT_OUT."""
+import hashlib
+import json
 import logging
 import re
 
@@ -88,13 +90,19 @@ def _clean(value, places, unknown):
     return value
 
 
-def _restored(value, entries):
+def _restored(value, entries, unknown):
     if isinstance(value, dict):
-        return {('entry_names' if key == 'entry_refs' else key):
-                ([entries[place] if place >= 0 else '' for place in item] if key == 'entry_refs' else _restored(item, entries))
-                for key, item in value.items()}
+        result = {}
+        for key, item in value.items():
+            if key == 'entry_refs':
+                result['entry_names'] = [entries[place] if type(place) is int and 0 <= place < len(entries) else '' for place in item]
+            else:
+                if key not in KEPT and not _UUID.fullmatch(str(key)):
+                    unknown.add(str(key))
+                result[key] = _restored(item, entries, unknown)
+        return result
     if isinstance(value, list):
-        return [_restored(item, entries) for item in value]
+        return [_restored(item, entries, unknown) for item in value]
     return value
 
 
@@ -122,61 +130,93 @@ def keep(db, publication, sources):
                               format=FORMAT, rules=rules))
 
 
-def checked_rules(db, publication, source_bindings):
-    """The rules this publication was checked with, as snapshot inputs; None when it has no row (issued before the table
-    existed, or by an earlier release during an update). `source_bindings`: those in force when it was published."""
-    row = db.get(m.PublicationRules, publication.id)
-    if row is None:
+def _rule(value, entries, unknown):
+    """One kept rule, or None when this release cannot check it: a later release's kind, entry or setting, or damage."""
+    from packages.domain.solver_rules import definition_issues
+    try:
+        rule = _restored(value, entries, unknown)
+        definition = rule['definition']
+        if (not all(isinstance(rule[key], str) for key in ('id', 'department_id', 'status')) or type(rule['revision']) is not int
+                or not isinstance(definition['rule']['kind'], str)):
+            raise TypeError('A field has another shape')
+        if rule['status'] == 'active' and any(issue['code'] in ('UNSUPPORTED_SOLVER_RULE', 'INVALID_RULE_DEFINITION')
+                                              for issue in definition_issues(definition, historical=True, defer_goals=True)):
+            raise ValueError('This release does not know the rule')
+        return rule
+    except (KeyError, TypeError, ValueError, AttributeError):
         return None
-    if row.format != FORMAT:
-        raise ValueError('This publication keeps its rules in a format this release cannot read')
-    policies = _restored(row.rules['policies'], _entries(publication))
-    P, sources = m.Policy, {p.get('_source_policy_id') or p['id'] for p in policies}
-    words = {ident: {'name': name, 'owner': owner, 'source': source} for ident, name, owner, source in db.execute(
-        select(P.id, P.name, P.owner, P.source).where(P.department_id.in_({p['department_id'] for p in policies})))
-        if ident in sources}
-    if missing := sources - words.keys():
-        log.warning('publication_rules_unlisted', extra={'publication_id': publication.id, 'rules': len(missing)})
-    return {'policies': [{**p, **words.get(p.get('_source_policy_id') or p['id'], UNLISTED)} for p in policies],
-            'exceptions': [dict(e) for e in row.rules['exceptions']],
-            'source_bindings': _bindings(db, row.rules['bindings'], source_bindings, publication),
-            # The defaults a rule had are already lines of the kept rule.
-            'policy_seed_lines': []}, row.rules['captured']
 
 
-def _bindings(db, pairs, issued, publication):
-    """The kept bindings: immutable rows, found by the rule and revision each one freezes."""
+def _read(db, publication, source_bindings=()):
+    """(the readable parts of this publication's row, whether that is all of it). A part that is missing or damaged is
+    left out, never guessed: its reader falls back, and `unknown_note` says that some rules are not known."""
+    row = db.get(m.PublicationRules, publication.id)
+    if row is None or row.format != FORMAT or not isinstance(row.rules, dict):
+        return {}, False
+    parts, unknown, whole = {}, set(), not row.rules.get('incomplete')
+    if isinstance(stored := row.rules.get('policies'), list):
+        entries = _entries(publication)
+        rules = [_rule(value, entries, unknown) for value in stored]
+        parts['policies'] = [rule for rule in rules if rule is not None]
+        whole &= not unknown and None not in rules
+    if isinstance(stored := row.rules.get('exceptions'), list):
+        parts['exceptions'] = [dict(value) for value in stored if isinstance(value, dict) and set(EXCEPTION) <= value.keys()]
+        whole &= len(parts['exceptions']) == len(stored)
+    if isinstance(stored := row.rules.get('bindings'), list):
+        pairs = [tuple(pair) for pair in stored if isinstance(pair, list) and [*map(type, pair)] == [str, int]]
+        parts['source_bindings'] = _bindings(db, pairs, source_bindings, publication)
+        whole &= len(parts['source_bindings']) == len(stored)
+    if isinstance(row.rules.get('captured'), bool):
+        parts['captured'] = row.rules['captured']
+    whole &= parts.keys() == {'policies', 'exceptions', 'source_bindings', 'captured'}
+    if not whole:
+        log.warning('publication_rules_not_all_known', extra={'publication_id': publication.id, 'fields': sorted(unknown)})
+    return parts, whole
+
+
+def checked_rules(db, publication, source_bindings):
+    """The rules this publication was checked with, as snapshot inputs, and `captured`. Only what its row can say: empty
+    without a row (issued before the table existed, or by an earlier release during an update). `source_bindings`:
+    those in force when it was published."""
+    parts, _ = _read(db, publication, source_bindings)
+    if policies := parts.get('policies'):
+        P, sources = m.Policy, {p.get('_source_policy_id') or p['id'] for p in policies}
+        words = {ident: {'name': name, 'owner': owner, 'source': source} for ident, name, owner, source in db.execute(
+            select(P.id, P.name, P.owner, P.source).where(P.department_id.in_({p['department_id'] for p in policies})))
+            if ident in sources}
+        if missing := sources - words.keys():
+            log.warning('publication_rules_unlisted', extra={'publication_id': publication.id, 'rules': len(missing)})
+        parts['policies'] = [{**p, **words.get(p.get('_source_policy_id') or p['id'], UNLISTED)} for p in policies]
+    if 'policies' in parts:
+        # The defaults a rule had are already lines of the kept rule.
+        parts['policy_seed_lines'] = []
+    return parts
+
+
+def _bindings(db, wanted, issued, publication):
+    """The kept bindings that still exist: immutable rows, found by the rule and revision each one freezes."""
     known = {(row['source_policy_id'], row['source_revision']): row for row in issued}
-    wanted = [tuple(pair) for pair in pairs]
     if missing := {pair for pair in wanted if pair not in known}:
         B = m.RuleSourceBinding
         for row in db.scalars(select(B).where(B.source_policy_id.in_({ident for ident, _ in missing}),
                                               B.created_at <= publication.created_at).order_by(B.created_at, B.id)):
             if (row.source_policy_id, row.source_revision) in missing:
                 known[row.source_policy_id, row.source_revision] = row.data
-    return [known[pair] for pair in wanted]
+    return [known[pair] for pair in wanted if pair in known]
 
 
-def unknown_note(db, publication, workspace):
-    """The sentence for a publication whose rules are not all known: it has no row, and the rules or exceptions in force
-    when it was published are not those its draft had captured; or a field of a rule was not kept. None otherwise.
-    Nothing is guessed or written, and the answer for one publication never changes."""
+def unknown_note(db, publication):
+    """The sentence for a publication whose rules this release does not know in full: it has no row, or its row has a
+    part, a rule or a field that cannot be read. None otherwise."""
     from packages.contracts.schemas import PUBLISHED_RULES_UNKNOWN
-    from .snapshots import _verified_baseline
-    row = db.get(m.PublicationRules, publication.id)
-    if row is not None:
-        return PUBLISHED_RULES_UNKNOWN if row.rules.get('incomplete') else None
-    captured = _verified_baseline(db, workspace)[1]
-    if not captured or 'policies' not in captured:
-        return None  # Read whole, as in force at that moment.
-    H, department, states = m.DefinitionHistory, workspace.department_id, {}
-    for kind, ident, status in db.execute(select(H.kind, H.object_id, H.snapshot['status'].as_string()).where(
-            H.kind.in_(('policy', 'exception')), H.department_id == department,
-            H.created_at <= publication.created_at).order_by(H.created_at, H.object_revision)):
-        states[kind, ident] = status
-    def held(kind, key, status):
-        return {(kind, row['id']) for row in captured.get(key) or ()
-                if row['department_id'] == department and row['status'] == status}
-    issued = {key for key, status in states.items() if status == ('active' if key[0] == 'policy' else 'approved')}
-    captured_ids = held('policy', 'policies', 'active') | held('exception', 'exceptions', 'approved')
-    return PUBLISHED_RULES_UNKNOWN if issued != captured_ids else None
+    return None if _read(db, publication)[1] else PUBLISHED_RULES_UNKNOWN
+
+
+def _supported():
+    """What this release can read of a row. Another release may answer differently, so a kept answer names it."""
+    from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES
+    known = [FORMAT, sorted(KEPT), sorted((version, sorted(entries)) for version, entries in CATALOGUE_REGISTRIES.items())]
+    return hashlib.sha256(json.dumps(known).encode()).hexdigest()[:16]
+
+
+SUPPORTED = _supported()

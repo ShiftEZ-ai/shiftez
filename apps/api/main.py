@@ -3130,7 +3130,7 @@ def create_app(settings: Settings | None = None, engine=None):
             if workspace.status == 'published':
                 from .publication_rules import unknown_note
                 publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id))
-                note = unknown_note(db, publication, workspace) if publication is not None else None
+                note = unknown_note(db, publication) if publication is not None else None
             return {**explained, 'conflicts': explained_conflicts(data), 'rules_note': note}
 
     @app.get("/api/rules-explained", response_model=s.DepartmentRulesExplainedResponse)
@@ -3591,7 +3591,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .publication_rules import unknown_note
             from .snapshots import current_toolchain_digest
             from packages.domain.input_manifest import check_key, digest
-            stamp = digest([input_stamp(db, workspace), tag, 'rules-note'])
+            stamp = digest([input_stamp(db, workspace), tag])
             def build(_, stale):
                 data = domain_snapshot(db, workspace, operational=True)
                 key = check_key(data, current_toolchain_digest())
@@ -3601,9 +3601,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 else:
                     evaluation = without_round_evidence(evaluate(data, _skip_rounds=True))
                 changes = [] if own_only else publication_input_changes(db, pub, actor.organisation_id)
-                note = (stale["rules_note"] if isinstance(stale, dict) and "rules_note" in stale
-                        else unknown_note(db, pub, workspace))
-                return {"evaluation": evaluation, "check_key": key, "input_changes": changes, "rules_note": note}
+                return {"evaluation": evaluation, "check_key": key, "input_changes": changes,
+                        "rules_note": unknown_note(db, pub)}
             entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build,
                            reuse=True)[workspace.id]
             result = without_round_evidence(dict(entry["evaluation"]))

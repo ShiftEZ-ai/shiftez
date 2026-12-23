@@ -1,8 +1,9 @@
 """Keep the rules and exceptions each publication was checked with.
 
 The table is new and only ever added to: one row for each publication, written with it. A publication without a row
-(issued before this table, or by an earlier release during an update) is read as before. An earlier release does not
-read or write the table, so going back one version needs no change here.
+(issued before this table, or by an earlier release during an update) gets none later: its readers say that some of its
+rules are not known, and use what was in force at that moment. An earlier release does not read or write the table, so
+going back one version needs no change here.
 """
 from alembic import op
 import sqlalchemy as sa

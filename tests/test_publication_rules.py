@@ -5,12 +5,14 @@ from types import SimpleNamespace
 import uuid
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm.attributes import set_committed_value
 
 from apps.api import models as m, publication_rules
 from apps.api.db import transaction
 from apps.worker import main as worker
+from packages.contracts.schemas import PUBLISHED_RULES_UNKNOWN
 from packages.domain.time import aware
 from tests.clock_support import freeze_clock
 from tests.governance_support import identity
@@ -260,27 +262,122 @@ def test_a_kept_rule_has_no_name_and_reads_back_the_same():
     places, unknown = {name: n for n, name in enumerate(publication_rules._entries(issued))}, set()
     kept = publication_rules._clean(rule, places, unknown)
     assert not unknown and not [word for word in ('person', 'day', 'letter') if word in str(kept)]
-    [line] = publication_rules._restored(kept, publication_rules._entries(issued))['definition']['rule']['lines']
+    [line] = publication_rules._restored(kept, publication_rules._entries(issued), unknown)['definition']['rule']['lines']
     assert line == {'id': 'two', 'where': {'conditions': [{**condition, 'entry_names': ['Second day', '']}]}}
 
 
+def notes(h, publication_id, rota):
+    return (h.get('coordinator', f'/api/publications/{publication_id}/coverage')['rules_note'],
+            h.get('coordinator', f"/api/workspaces/{rota['id']}/rules-explained")['rules_note'])
+
+
 @BOTH
-@pytest.mark.parametrize('change', ['nothing', 'rest added', 'exception approved'])
-def test_a_publication_without_a_row_says_when_its_rules_are_not_all_known(h, monkeypatch, change):
-    """Issued before the table existed, or by an earlier release during an update."""
-    from packages.contracts.schemas import PUBLISHED_RULES_UNKNOWN
+@pytest.mark.parametrize('change', ['nothing', 'exception approved'])
+def test_a_publication_without_a_row_never_counts_as_known(h, monkeypatch, change):
+    """Issued before the table existed, or by an earlier release during an update; also when no rule changed since the draft."""
     draft = ready(h, change_in_the_gap(h, change))
     with monkeypatch.context() as earlier:
         earlier.setattr(publication_rules, 'keep', lambda *args: None)
         publication_id = h.lifecycle(draft, 'publish')['publication_id']
     assert not kept(h)
-    expected = None if change == 'nothing' else PUBLISHED_RULES_UNKNOWN
-    notes = lambda ident, rota: (h.get('coordinator', f'/api/publications/{ident}/coverage')['rules_note'],
-                                 h.get('coordinator', f"/api/workspaces/{rota['id']}/rules-explained")['rules_note'])
-    assert notes(publication_id, draft) == (expected, expected)
+    assert notes(h, publication_id, draft) == (PUBLISHED_RULES_UNKNOWN, PUBLISHED_RULES_UNKNOWN)
     assert h.get('staff', f'/api/publications/{publication_id}/coverage')['rules_note'] is None
     again = h.publish(duty(h, fast_workspace(h, 'Changed rota', base=publication_id), 8, people=[h.seed['people'][1]]))
-    assert set(kept(h)) == {again['publication_id']} and notes(again['publication_id'], again['workspace']) == (None, None)
+    assert set(kept(h)) == {again['publication_id']}
+    assert notes(h, again['publication_id'], again['workspace']) == (None, None)
+
+
+def edited(change):
+    def damage(row):
+        rules = json.loads(json.dumps(row.rules))
+        rule = next(p for p in rules['policies'] if p['definition']['rule']['kind'] == 'max_duties')
+        change(rules, rule)
+        set_committed_value(row, 'rules', rules)
+    return damage
+
+
+UNREADABLE = {
+    'a rule kind of a later release': edited(lambda rules, rule: rule['definition']['rule'].update(kind='future_kind')),
+    'a catalogue entry of a later release': edited(lambda rules, rule: rule['definition'].update(
+        rule={'kind': 'catalogue', 'id': 'future_entry', 'catalogue_version': 2, 'lines': [], 'settings': {}})),
+    'a catalogue of a later release': edited(lambda rules, rule: rule['definition'].update(
+        rule={'kind': 'catalogue', 'id': 'workload_limit', 'catalogue_version': 9, 'lines': [], 'settings': {}})),
+    'a setting of a later release': edited(lambda rules, rule: rule['definition']['rule'].update(window='future_window')),
+    'a field of a later release': edited(lambda rules, rule: rule['definition']['rule'].update(future_field=1)),
+    'a damaged rule': edited(lambda rules, rule: rule.pop('definition')),
+    'a binding that is not found': edited(lambda rules, rule: rules['bindings'].append([rule['id'], 7])),
+    'a damaged exception': edited(lambda rules, rule: rules['exceptions'].append({'id': rule['id']})),
+    'another format': lambda row: set_committed_value(row, 'format', 2),
+    'no content': lambda row: set_committed_value(row, 'rules', None),
+    **{f'no {part}': edited(lambda rules, rule, part=part: rules.pop(part)) for part in ('policies', 'exceptions', 'bindings', 'captured')},
+    'rules of another shape': edited(lambda rules, rule: rules.update(policies={'one': 1})),
+}
+
+
+@BOTH
+def test_a_row_this_release_cannot_read_in_full_is_said_and_never_an_error(h, monkeypatch):
+    readable = rest(h, 10)
+    h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    draft = ready(h, duty(h, fast_workspace(h, 'Issued rota')))
+    publication_id = h.lifecycle(draft, 'publish')['publication_id']
+    record_absence(h, START, END)
+    known = (rules(h, draft), recheck(h, publication_id))
+    assert notes(h, publication_id, draft) == (None, None)
+    for name, damage in UNREADABLE.items():
+        def damaged(row, _context):
+            damage(row)
+        event.listen(m.PublicationRules, 'load', damaged)
+        try:
+            with monkeypatch.context() as release:  # Another release: what the one before remembered is not asked.
+                release.setattr(publication_rules, 'SUPPORTED', name, raising=False)
+                assert notes(h, publication_id, draft) == (PUBLISHED_RULES_UNKNOWN, PUBLISHED_RULES_UNKNOWN), name
+                assert recheck(h, publication_id) == known[1], name
+                assert h.get('coordinator', f"/api/workspaces/{draft['id']}/fix-list")['causes'] is not None, name
+                assert readable['id'] in {row[0] for row in rules(h, draft)[0]}, name
+        finally:
+            event.remove(m.PublicationRules, 'load', damaged)
+    assert notes(h, publication_id, draft) == (None, None) and rules(h, draft) == known[0]
+
+
+@BOTH
+def test_a_publication_is_not_made_when_its_rules_cannot_be_saved(h, monkeypatch):
+    draft = ready(h, duty(h, fast_workspace(h, 'Issued rota')))
+
+    def stored():
+        with h.app.state.engine.connect() as connection:
+            return [connection.execute(text(f'SELECT count(*) FROM {table}')).scalar()
+                    for table in ('publications', 'publication_rules', 'publication_people', 'fairness_ledger')]
+    before = stored()
+    with monkeypatch.context() as broken:
+        broken.setattr(publication_rules, 'FORMAT', 0)  # The database refuses the row.
+        refused = h.client('coordinator').post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())}, json={
+            'kind': 'workspace.publish', 'payload': {'reason': 'Synthetic publish'}, 'target_id': draft['id'],
+            'expected_revision': draft['revision']})
+    assert refused.status_code >= 400
+    assert stored() == before and h.detail(draft)['workspace']['status'] == 'approved'
+    publication_id = h.lifecycle(draft, 'publish')['publication_id']
+    assert set(kept(h)) == {publication_id} and notes(h, publication_id, draft) == (None, None)
+
+
+@BOTH
+def test_reading_many_rules_takes_no_more_statements(h):
+    rest(h, 10)
+    publication_id = h.publish(duty(h, fast_workspace(h, 'Issued rota')))['publication_id']
+    statements = []
+    for count in (1, 500):
+        with transaction(h.app.state.engine) as db:
+            row, publication = db.get(m.PublicationRules, publication_id), db.get(m.Publication, publication_id)
+            rule = next(p for p in row.rules['policies'] if p['definition']['rule']['kind'] == 'min_rest')
+            set_committed_value(row, 'rules', {**row.rules, 'policies': [{**rule, 'id': str(uuid.uuid4())} for _ in range(count)]})
+            seen = []
+            listen = lambda *args: seen.append(args[2])
+            event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+            try:
+                assert len(publication_rules.checked_rules(db, publication, [])['policies']) == count
+            finally:
+                event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+            statements.append(len(seen))
+    assert statements == [1, 1]
 
 
 @BOTH
@@ -307,7 +404,9 @@ def through_the_row(policies, issued=None):
     entries, unknown = publication_rules._entries(issued) if issued else [], set()
     kept = publication_rules._clean(policies, {name: place for place, name in enumerate(entries)}, unknown)
     assert not unknown
-    return publication_rules._restored(json.loads(json.dumps(kept)), entries)
+    back = publication_rules._restored(json.loads(json.dumps(kept)), entries, unknown)
+    assert not unknown
+    return back
 
 
 def without_notes(value):
@@ -385,7 +484,6 @@ def entry_names(value):
 
 @BOTH
 def test_a_field_that_was_not_kept_is_said_and_a_missing_rule_row_does_not_stop_a_read(h, monkeypatch):
-    from packages.contracts.schemas import PUBLISHED_RULES_UNKNOWN
     rest(h, 10)
     draft = ready(h, duty(h, fast_workspace(h, 'Issued rota')))
     with monkeypatch.context() as newer:
@@ -397,7 +495,7 @@ def test_a_field_that_was_not_kept_is_said_and_a_missing_rule_row_does_not_stop_
     with transaction(h.app.state.engine) as db:
         row = db.get(m.PublicationRules, publication_id)
         nothing_listed = SimpleNamespace(get=lambda *_: row, execute=lambda _: [])
-        found, _ = publication_rules.checked_rules(nothing_listed, db.get(m.Publication, publication_id), [])
+        found = publication_rules.checked_rules(nothing_listed, db.get(m.Publication, publication_id), [])
     assert {p['name'] for p in found['policies']} == {'Rule no longer listed'}
 
 

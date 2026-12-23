@@ -1938,7 +1938,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if own_publication and not current_scheduling:
         # D53 publications predating captured defaults used all-history; never reinterpret issued evidence.
         result['fairness_default_window'] = own_publication.snapshot.get('fairness_default_window', {'period': 'all_history'})
-    kept = None
+    kept = {}
     if own_publication and not current_scheduling:
         frozen_department = own_publication.snapshot.get('department') or {}
         calendar_id = frozen_department.get('operating_calendar_id')
@@ -1958,19 +1958,20 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         result.update(scheduling_inputs(db, department_ids, own_publication.created_at))
         from .publication_rules import checked_rules
         kept = checked_rules(db, own_publication, result['source_bindings'])
-        if kept is not None:
-            result.update(kept[0])
-        else:
+        # A publication without a row, or a part of a row this release cannot read, is read as in force at that moment.
+        if 'policies' not in kept:
             result["policies"] = policies_as_of(db, result["policies"] if baseline is not None else None,
                 own_publication.created_at, department_ids=department_ids, bindings=result["source_bindings"])
+        if 'exceptions' not in kept:
             result["exceptions"] = exceptions_as_of(db, result["exceptions"], own_publication)
+        result.update({key: value for key, value in kept.items() if key != 'captured'})
         if 'leadership' in own_publication.snapshot:
             evidence = own_publication.snapshot['leadership']
             require_evidence = evidence.get('workspace_id') == workspace.id and evidence.get('format') == 1
             if not require_evidence:
                 raise ValueError('Publication leadership evidence does not match this rota')
             result['type_lead_ownership'] = json_value(evidence['type_lead_ownership'])
-            if kept is None:
+            if 'policies' not in kept:
                 result['policies'] = [p for p in result['policies'] if p['definition']['rule']['kind'] != 'team_lead_requirement'
                                       and p['definition']['rule'].get('id') != 'team_leads'] + json_value(evidence['policies'])
 
@@ -2096,7 +2097,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
 
     def resolve(policies, quality, context=result):
         policies = bound_policies(checked_policy_shapes(policies), context, read_quality=quality,
-                                  match_goal_sources=mixed_draft or kept is not None and kept[1], strict_goal_ids=strict_goal_ids)
+                                  match_goal_sources=mixed_draft or kept.get('captured', False), strict_goal_ids=strict_goal_ids)
         if adjustments:
             from .services.planning import adjusted_rules
             policies = [q for p in policies if (q := adjusted_rules(p, adjustments)) is not None]

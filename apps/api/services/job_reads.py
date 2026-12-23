@@ -1,16 +1,25 @@
 """Read projections leave immutable job inputs and detailed solver evidence in storage."""
-from sqlalchemy import Integer, JSON, Text, literal_column, and_, or_, case, cast, column, func, literal, select, true, tuple_, type_coerce
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import Integer, JSON, Text, literal_column, and_, or_, case, cast, column, false, func, literal, select, true, tuple_, type_coerce
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 
 from apps.api import models as m
 from apps.api.errors import require
-from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILITY, candidate_evidence_count,
-                                    effective_input_fingerprint, job_ids, job_read_metadata, job_reconciliation_columns,
+from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, JOB_RESULT_VISIBILITY, PROPOSAL_DIGEST,
+                                    PROPOSAL_DIGEST_VERSION, candidate_evidence_count, proposal_content_digest,
+                                    effective_input_fingerprint, job_read_metadata, job_reconciliation_columns,
                                     job_result_metadata, job_result_projection, job_result_with_reconciliation,
-                                    job_run_context, projected_input_fingerprint, public_generation_result, public_job_reconciliation,
-                                    reconciliation_metadata, valid_candidate_rows, valid_result_shape, without_round_evidence)
+                                    job_run_context, public_generation_result, public_job_reconciliation,
+                                    reconciliation_metadata, without_round_evidence)
+from packages.contracts.schemas import RankedTurnRow
+from apps.api.serialization import (job_ids, projected_input_fingerprint, valid_candidate_rows, valid_result_shape)
 from packages.domain.generation_outcome import unvalidated_checkpoint
 from .generation_resume import generation_boolean, generation_flag
+
+# The largest integer a SQLite or PostgreSQL bigint parameter binds.
+SIGNED_BIGINT_MAX = 2 ** 63 - 1
+# Stored ranked rows are checked against the page's own row schema before any reply is built from them.
+RANKED_ROWS = TypeAdapter(list[RankedTurnRow])
 
 
 def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=None):
@@ -600,6 +609,104 @@ def full_job_result(db, job):
     return job.result
 
 
+def proposal_identity(job_id, fingerprint, completed_at, content):
+    """One run's reviewable result: its inputs and the versioned digest of its whole stored result.
+
+    `content` is `proposal_content_digest`: changes, named links, validation, status, proofs, history, evidence and
+    diagnostics, never a later receipt, so an unchanged result stays retryable. A result without a current digest
+    (a legacy row, a projection never written) has no identity: it cannot be bound to a review, and a strict result
+    is then refused rather than identified by its inputs alone.
+    """
+    from packages.domain.input_manifest import digest
+    if not isinstance(content, dict) or content.get('version') != PROPOSAL_DIGEST_VERSION:
+        return None
+    stamp = completed_at.isoformat() if hasattr(completed_at, 'isoformat') else completed_at
+    return digest(['proposal', PROPOSAL_DIGEST_VERSION, job_id, fingerprint, stamp, content.get('digest')])
+
+
+def page_identity(proposal, phase, diagnostic_index, shift_id):
+    from packages.domain.input_manifest import digest
+    return None if proposal is None else digest([proposal, phase, diagnostic_index, shift_id])
+
+
+def row_proposal_identity(job):
+    """The identity of the result projection loaded on this row, read in the statement that loaded what is shown."""
+    return proposal_identity(job.id, job.input_fingerprint, job.completed_at,
+                             (job.result_summary or {}).get(PROPOSAL_DIGEST))
+
+
+def require_reviewed(db, job, reviewed):
+    """Refuse a preview or Apply of a run whose result changed after its review.
+
+    The identity is recomputed from the stored result itself and must also match the projection reviewers read, so a
+    stale or missing projection fails closed. A result with a ranked turn order needs the reviewed identity: omitting
+    it never skips the check.
+    """
+    strict = 'ranked_turns' in ((job.result or {}).get('validation') or {})
+    require(reviewed is not None or not strict, 'PROPOSAL_REVIEW_REQUIRED',
+            'Review the current proposal before applying it.', 409)
+    if reviewed is None:
+        return
+    actual = proposal_identity(job.id, job.input_fingerprint, job.completed_at, proposal_content_digest(job.result))
+    require(actual is not None and reviewed == actual == row_proposal_identity(job), 'PROPOSAL_CHANGED',
+            'This proposal changed after it was reviewed. Review the current proposal before applying it.', 409)
+
+
+def ranked_turn_page(db, job, *, offset, limit):
+    """One page of a run's ranked turn rows with the identity of the result they come from.
+
+    One statement returns the requested rows, how many rows the report has and the identity, so a replaced result
+    cannot mix with them. The database extracts only that page (never every row, the frozen input or the rest of the
+    result) and its top-level ORDER BY sets report order on every backend, with no reliance on aggregate input order.
+    A report without rows has none; a row list or row that is not the stored shape (including a row object whose fields
+    do not match the row schema) is refused, never shown or read as missing.
+    """
+    path = ('validation', 'ranked_turns', 'rows')
+    if db.bind.dialect.name == 'sqlite':
+        json_path = '$.' + '.'.join(path)
+        kind = func.json_type(m.Job.result, json_path)
+        entries = func.json_each(m.Job.result, json_path).table_valued('key', 'type', column('value', JSON))
+        row, row_kind, ordinal, first = entries.c.value, entries.c['type'], cast(entries.c.key, Integer), 0
+        total = case((kind == 'array', func.json_array_length(m.Job.result, json_path)), else_=0)
+    else:
+        found = m.Job.result[path]
+        kind = func.json_typeof(found)
+        rows = case((kind == 'array', found), else_=literal([], JSON))
+        entries = func.json_array_elements(rows).table_valued(
+            column('row', JSON), with_ordinality='ordinal').render_derived()
+        row, ordinal, first = entries.c.row, entries.c.ordinal, 1
+        row_kind = func.json_typeof(row)
+        total = func.json_array_length(rows)
+    # A position past the largest signed 64-bit parameter is past every row either database can store: it is an empty
+    # page, read without binding the position.
+    window = (and_(ordinal >= offset + first, ordinal < offset + limit + first)
+              if offset + limit + first <= SIGNED_BIGINT_MAX else false())
+    # Only object rows are decoded; any other value stays in the database and refuses the page.
+    page = (select(case((row_kind == 'object', row)).label('row'), row_kind.label('row_kind'), ordinal.label('ordinal'))
+            .select_from(m.Job).join(entries, true()).where(m.Job.id == job.id, kind == 'array', window)
+            .order_by(ordinal).limit(limit).subquery('ranked_page'))
+    meta = select(total.label('total'), kind.label('kind'), m.Job.input_fingerprint, m.Job.completed_at,
+                  m.Job.result_summary[PROPOSAL_DIGEST].label('content')).where(m.Job.id == job.id).subquery('ranked_meta')
+    loaded = db.execute(select(meta, page.c.row, page.c.row_kind, page.c.ordinal).select_from(meta)
+                        .outerjoin(page, true()).order_by(page.c.ordinal)).all()
+    # The run went away after it was scoped: the same answer as a run that was never there.
+    require(bool(loaded), 'NOT_FOUND', 'Record not found', 404)
+    head, shown = loaded[0], [entry for entry in loaded if entry.ordinal is not None]
+    rows = [entry.row for entry in shown]
+    readable = head.kind in (None, 'array') and all(entry.row_kind == 'object' for entry in shown)
+    if readable:
+        # An object row with a missing, extra or malformed field (nested ones too) is refused here, never left to
+        # reply validation, whose error would carry the stored values into the logs. The refusal is raised outside
+        # this handler, so it carries no chained validation error either.
+        try:
+            RANKED_ROWS.validate_python(rows)
+        except ValidationError:
+            readable = False
+    require(readable, 'RANKED_TURNS_UNREADABLE', 'The turn order rows could not be read', 500)
+    return {'rows': rows, 'total': head.total or 0, 'offset': offset, 'limit': limit,
+            'proposal_identity': proposal_identity(job.id, head.input_fingerprint, head.completed_at, head.content)}
+
+
 def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
     path = ['checks', phase] if phase else []
     diagnostics = [*path, 'diagnostics']
@@ -614,9 +721,16 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         require(row is not None, 'EVIDENCE_CHANGED', 'This run changed. Reload its explanation', 409)
         return row
 
-    raw = None
+    raw = proposal = None
     if job.read_metadata is None:
-        raw = matching_row(select(m.Job.result).where(*version))[0] or {}
+        # The legacy payload, its projection and its identity come from one statement, never a second read.
+        loaded = matching_row(select(m.Job.result, m.Job.result_summary, m.Job.input_fingerprint, m.Job.completed_at)
+                              .where(*version))
+        raw = loaded.result or {}
+        projected = (loaded.result_summary or {}).get(PROPOSAL_DIGEST)
+        # A projection that no longer digests the payload shown identifies nothing.
+        proposal = proposal_identity(job.id, loaded.input_fingerprint, loaded.completed_at, projected
+                                     if projected == proposal_content_digest(raw) else None)
     if job.kind == 'generation' and raw is not None and (not valid_result_shape(raw) or unvalidated_checkpoint(raw)):
         raw = {}
     if raw is not None and not (top_level and CANDIDATE_EVIDENCE_REF in raw):
@@ -635,7 +749,8 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         if shift_id:
             candidates = [row for row in candidates if row.get('shift_id', value.get('shift_id')) == shift_id]
         return {**(stats or {'total': 0, 'eligible': 0, 'reasons': {}}),
-                'candidates': candidates[offset:offset + limit], 'diagnostic_count': count}
+                'candidates': candidates[offset:offset + limit], 'diagnostic_count': count,
+                'proposal_identity': proposal, 'identity': page_identity(proposal, phase, diagnostic_index, shift_id)}
     stats = m.Job.result_summary['evidence', *stats_path]
     fallback = m.Job.result_summary['evidence', *group, 'shift_id'].as_string() if diagnostic_index is not None else literal(None)
     sqlite = db.bind.dialect.name == 'sqlite'
@@ -649,7 +764,10 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
     # The same statement picks the format and reads its rows, including during worker completion.
     reference = m.Job.result[CANDIDATE_EVIDENCE_REF] if top_level else literal(None, JSON)
     summary = select(stats.label('stats'), fallback.label('evidence_shift'), count.label('diagnostic_count'),
-                     reference.label('reference'), unvalidated_checkpoint_column(db).label('unvalidated'))
+                     reference.label('reference'), unvalidated_checkpoint_column(db).label('unvalidated'),
+                     m.Job.input_fingerprint.label('fingerprint'), m.Job.completed_at.label('completed_at'),
+                     m.Job.result_summary[PROPOSAL_DIGEST].label('content'),
+                     m.Job.result_summary['evidence', CANDIDATE_EVIDENCE_REF].label('projected_reference'))
     summary = summary.where(*version).cte('metadata')
     result = func.coalesce(completed_feasibility_payload(), m.Job.result) if phase else m.Job.result
     if sqlite:
@@ -667,7 +785,7 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         candidate_shift = case((func.json_typeof(candidate['shift_id']).is_(None), summary.c.evidence_shift),
                                else_=candidate['shift_id'].as_string())
     page = select(candidate.label('candidate'), ordinal.label('ordinal')).select_from(m.Job).join(entries, true()).join(
-        summary, true()).where(m.Job.id == job.id)
+        summary, true()).where(*version)
     if shift_id:
         page = page.where(candidate_shift == shift_id).offset(offset)
     else:
@@ -694,11 +812,18 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         first_row = select(evidence.ordinal).where(evidence.job_id == job.id, evidence.ordinal == 0).exists()
         artifact_present = case((external, first_row), else_=artifact_present)
     # Counts, diagnostic context and candidate rows share one PostgreSQL READ COMMITTED statement snapshot.
-    stats, count, reference, candidates, artifact_present, unvalidated = matching_row(select(
+    stats, count, reference, candidates, artifact_present, unvalidated, *identity, projected_reference = matching_row(select(
         summary.c.stats, summary.c.diagnostic_count, summary.c.reference,
-        type_coerce(candidates, JSON), artifact_present, summary.c.unvalidated))
+        type_coerce(candidates, JSON), artifact_present, summary.c.unvalidated, summary.c.fingerprint,
+        summary.c.completed_at, summary.c.content, summary.c.projected_reference))
+    # Rows, counts and identity come from one statement, so a replaced result cannot mix with them. The counts and
+    # identity are projections: rows from any other artifact than the one they describe are refused, even at equal count.
+    require(not top_level or projected_reference == reference, 'EVIDENCE_NOT_FOUND',
+            'This explanation is unavailable', 404)
+    proposal = proposal_identity(job.id, *identity)
+    identities = {'proposal_identity': proposal, 'identity': page_identity(proposal, phase, diagnostic_index, shift_id)}
     if unvalidated:
-        return {'total': 0, 'eligible': 0, 'reasons': {}, 'candidates': [], 'diagnostic_count': 0}
+        return {'total': 0, 'eligible': 0, 'reasons': {}, 'candidates': [], 'diagnostic_count': 0, **identities}
     stats = stats or {'total': 0, 'eligible': 0, 'reasons': {}}
     require(valid_candidate_rows(candidates) and isinstance(stats, dict) and type(stats.get('total')) is int
             and len(candidates) == min(limit, max(0, stats['total'] - offset)),
@@ -708,7 +833,7 @@ def evidence_page(db, job, *, phase, diagnostic_index, shift_id, offset, limit):
         require(row_count is not None and (row_count == 0 or artifact_present)
                 and (shift_id is not None or stats['total'] == row_count),
                 'EVIDENCE_NOT_FOUND', 'This explanation is unavailable', 404)
-    return {**stats, 'candidates': candidates, 'diagnostic_count': count or 0}
+    return {**stats, 'candidates': candidates, 'diagnostic_count': count or 0, **identities}
 
 
 def reconciliation_page(db, job_id, section, offset, limit):

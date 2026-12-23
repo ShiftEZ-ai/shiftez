@@ -6794,8 +6794,10 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   }:undefined;
   // V08: a summary without a score (an applied run's command_changes check and its fix_list_after say score null) shows
   // the rota's current check's score, which the complete check patches into the held draft (applyCheckDelta).
-  const held=fixCache.get(id)?.list,added=!g&&held&&agrees(held,s)?held.causes.filter(c=>c.level==='must'&&c.new).length:0;
-  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFix(id),held:()=>{const h=freshFix(fixCache.get(id)?.list);return h&&agrees(h,s)?h:freshFix(heldFixList(id,s))||null;},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
+  // The list held speaks for these counts only while both are of one check: a later check has its own New marks (#4305).
+  const held=fixCache.get(id)?.list,current=!!held&&agrees(held,s)&&compareCheckedAt(held.summary.checked_at,s.checked_at)===0;
+  const added=!g&&current?held.causes.filter(c=>c.level==='must'&&c.new).length:0;
+  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFix(id),held:()=>{const h=freshFix(fixCache.get(id)?.list);return h&&agrees(h,s)&&compareCheckedAt(h.summary.checked_at,s.checked_at)===0?h:freshFix(heldFixList(id,s))||null;},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
   const problem=ruleProblemPill(id,rotaNotices(id),openNotice);if(problem)pills.append(problem);
   if(g)pills.prepend(el('span',{class:'footer-group'},g.name));
   if(data&&proposalShown(data))pills.prepend(proposalPill(data));
@@ -7120,13 +7122,14 @@ function forgetDraftFixes(id:string,revision=Infinity){
 function applyFixReply(r:Row|null|undefined){
   const id:string|undefined=r?.workspace?.id;if(!id)return;
   if(r?.workspace_reread_required===true){forgetDraftFixes(id,Number(r.workspace.revision));return;}
-  const d=fixDeltaOf(r);if(!d?.complete)return;
+  const d=fixDeltaOf(r);if(!d)return;
   const was=fixCache.get(id)?.list||lastFixList(id);if(!was)return;
   // An Undo is one more edit with its own delta (maintenance): the same path, so its sessions come back into their causes.
-  const now={...applyFixDelta(was,d),revision:Number(r!.workspace.revision)};
-  // The delta is from the server's previous stored check, not from the list held here: a result that does not count what
-  // its summary says was applied to an older check's list (issue 2429), so the list is dropped and read again, never shown.
-  if(!agrees(now,now.summary)){fixCache.delete(id);return;}
+  // The delta is from the server's previous stored check, not from the list held here: when that is another list (issue
+  // 2429), or the result is not the one a reload returns (issue 4305), the list is dropped and read again, never shown.
+  const revision=Number(r!.workspace.revision),check=(r!.validation||r!.workspace.validation) as Row|undefined;
+  const now=applyFixDelta(was,d,{revision,fingerprint:check?.scope==='command_changes'?null:check?.fingerprint??null});
+  if(!now){forgetDraftFixes(id,revision);return;}
   const still=new Map(now.causes.map(c=>[c.id,new Set(causeShifts(c))]));
   // A deferred recheck keeps the cause list, but the scoped save may already have resolved this session's finding.
   const cleared=new Set<string>(r?.issues?.removed||[]);

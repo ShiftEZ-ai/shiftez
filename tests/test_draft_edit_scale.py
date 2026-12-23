@@ -112,9 +112,10 @@ def same_check(a, b):
 
 
 def assert_fix_history(before, after):
-    from packages.domain.rota_summary import fix_list_delta, rota_summary
+    from packages.domain.fix_list_delta import fix_list_delta, lean_patch
+    from packages.domain.rota_summary import rota_summary
     previous, current = (rota_summary(check)['fix_list'] for check in (before, after))
-    assert after['fix_list_delta'] == fix_list_delta(previous, current)
+    assert after['fix_list_delta'] == {**fix_list_delta(previous, current), 'lean_patch': lean_patch(previous, current)}
     assert after['fix_list_state']['previous_ids'] == [cause['id'] for cause in previous['causes']]
 
 

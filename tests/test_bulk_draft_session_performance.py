@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from apps.api.services import planning
+from packages.domain.fix_list_delta import list_digest
 from tests.test_backend_scale import measure, post, scale_department
 from tests.test_bulk_draft_session_creation import creation
 
@@ -40,15 +41,14 @@ def test_bulk_session_creation_checks_the_draft_once(request, database, count, m
     for field in ('health', 'issues', 'fix_list_delta'):
         assert sum(field in reply for reply in replies) == 1, field
     assert 'fix_list' not in result and not any('fix_list' in reply for reply in replies)
-    # The delta names the canonical causes the batch changed; their evidence stays on the whole list.
-    canonical_list = h.client('coordinator').get(f"/api/workspaces/{workspace['id']}/fix-list").json()
-    saved = {cause['id']: cause for cause in canonical_list['causes']}
+    # The delta names the canonical causes the batch changed; the causes themselves stay on the whole list.
+    canonical_list = h.client('coordinator').get(f"/api/workspaces/{workspace['id']}/fix-list?view=lean").json()
+    saved = [({key: value for key, value in cause.items() if key != 'new'}, cause['new']) for cause in canonical_list['causes']]
     fixes = replies[0]['fix_list_delta']
-    assert fixes['causes'] and {cause['id'] for cause in fixes['causes']} == {*fixes['new'], *fixes['changed']}
-    for cause in fixes['causes']:
-        canonical = saved[cause['id']]
-        assert cause['evidence_hash'] == canonical['evidence_hash']
-        assert cause['finding_keys'] == canonical['finding_keys']
+    assert fixes['new'] and {row['id'] for row, new in saved if new} == {*fixes['new']}
+    # This draft had no check before, so no page holds a list to patch: the reply has only the digest of the first one.
+    assert fixes['lean_patch']['base'] is None and not fixes['lean_patch']['rows']
+    assert fixes['lean_patch']['result'] == list_digest(saved)
     assert fixes['summary']['must'] == canonical_list['summary']['must']
     # The fixed allowance includes the 768-session draft's existing issue/impact metadata.
     assert metrics['reply_bytes'] <= 3_000_000 + count * 20_000, metrics

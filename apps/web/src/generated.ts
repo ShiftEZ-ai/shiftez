@@ -2740,7 +2740,7 @@ export type FixListDelta = {
   "cleared": Array<string>;
   "new": Array<string>;
   "changed": Array<string>;
-  "causes": Array<FixListCause>;
+  "lean_patch"?: FixListLeanPatch | null;
   "summary"?: FixListSummary | null;
 };
 
@@ -2825,6 +2825,14 @@ export type FixListLeanCause = {
   "exception_allowed"?: boolean | null;
   "acknowledgement"?: Record<string, unknown> | null;
   "attribution"?: FixListLeanAttribution | null;
+};
+
+export type FixListLeanPatch = {
+  "base"?: string | null;
+  "result": string;
+  "rows": Record<string, Record<string, unknown>>;
+  "place": Array<Array<number | string>>;
+  "review_items"?: string | null;
 };
 
 export type FixListLeanSummary = {

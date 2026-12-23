@@ -90,13 +90,15 @@ def availability_kind(department, actor, person_id, kind):
 
 
 def _neutral(node):
-    """A copy in the general words, at any depth. The source may be a stored check or a cache, so it stays as it is."""
+    """A copy in the general words, at any depth. The source may be a stored check or a cache, so it stays as it is.
+
+    A Fix list patch goes: its parts are not whole causes, so they cannot be reworded. Its reader reads the list."""
     if isinstance(node, list):
         return [_neutral(child) for child in node]
     if not isinstance(node, dict):
         return node
     # Other parts of an answer use `classification` for something else.
-    return _same_away_cause({key: _neutral(child) for key, child in node.items() if key != 'leave_shift_ids'
+    return _same_away_cause({key: _neutral(child) for key, child in node.items() if key not in ('leave_shift_ids', 'lean_patch')
                              and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
 
 

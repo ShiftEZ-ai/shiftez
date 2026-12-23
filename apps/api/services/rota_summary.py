@@ -486,85 +486,14 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
 
 def lean_fix_list(value):
     """Bounded reader projection over the canonical Fix-list causes."""
-    from packages.contracts.schemas import FIX_ACTION_LABELS
+    from packages.domain.fix_list_delta import lean_cause
     summary = value['summary']
     summary_keys = ('must', 'could', *NO_CHECK_JOB, 'population_note', 'since', 'checked_at',
                     'places_filled', 'places_total', 'places_open', 'checks_must', 'checks_could',
                     'fairness_checks', 'acknowledged', 'submit_blocked', 'submission_issue', 'score', 'uncapped_score')
-
-    def action(row, cause_shift_ids):
-        full_scope = row.get('scope') or {}
-        scope = {
-            'person_ids': list(full_scope.get('person_ids') or []),
-            'dates': full_scope.get('dates') or {
-                'starts_on': full_scope.get('starts_on'), 'ends_on': full_scope.get('ends_on')},
-            'classification': full_scope.get('classification'),
-            'prefills': list(full_scope.get('prefills') or []),
-        }
-        shift_ids = list(full_scope.get('shift_ids') or [])
-        if shift_ids != list(cause_shift_ids or []):
-            scope['shift_ids'] = shift_ids
-        for key in ('shift_id', 'keep_existing'):
-            if key in full_scope:
-                scope[key] = full_scope[key]
-        return {'kind': row['kind'], 'label': FIX_ACTION_LABELS[row['kind']],
-                'available': row.get('available', True), 'unavailable_reason': row.get('unavailable_reason'),
-                'scope': scope}
-
-    def attribution(cause):
-        value = cause.get('attribution')
-        if not value:
-            return None
-        return {'kind': value.get('classification'), **{key: value.get(key) for key in (
-            'classification', 'group_ids', 'responsible_group_ids', 'required_group_ids', 'complete')}}
-
-    def first_rule(cause):
-        for row in cause.get('rule_lines') or ():
-            if row.get('rule_id'):
-                return row
-        for row in cause.get('evidence') or ():
-            if row.get('rule_id'):
-                detail = row.get('detail') or {}
-                return {'rule_id': row['rule_id'], 'line_id': row.get('line_id') or detail.get('line_id'),
-                        'slot': row.get('slot') or detail.get('slot')}
-        return {}
-
-    def cause_row(cause):
-        where = cause.get('where')
-        session_findings = dict(cause.get('session_findings') or {})
-        session_keys = set(session_findings.values())
-        finding_keys = []
-        seen = set()
-        for key in cause.get('finding_keys') or ():
-            if key in session_keys or key in seen:
-                continue
-            seen.add(key)
-            finding_keys.append(key)
-        rule = first_rule(cause)
-        return {
-            'id': cause['id'], 'level': cause['level'], 'sentence': cause['sentence'],
-            'shift_ids': list(cause.get('shift_ids') or []), 'group': cause.get('group'),
-            'action': action(cause['action'], cause.get('shift_ids') or []),
-            'fixes': [action(row, cause.get('shift_ids') or []) for row in cause.get('fixes', [])],
-            'safety': cause['safety'], 'acknowledgeable': cause['acknowledgeable'], 'new': cause['new'],
-            'detail_line': cause.get('detail_line', ''),
-            'supervisor_shortfalls': list(cause.get('supervisor_shortfalls') or []),
-            'where': {'label': where['label']} if isinstance(where, dict) and 'label' in where else None,
-            'session_findings': session_findings, 'finding_keys': finding_keys,
-            'person_ids': list(cause.get('person_ids') or []), 'rule_id': rule.get('rule_id'),
-            'line_id': rule.get('line_id'), 'line': rule.get('line'), 'slot': rule.get('slot'),
-            'source_kind': rule.get('source_kind'), 'policy_revision': rule.get('policy_revision'),
-            'rule_version': cause.get('rule_version') if cause.get('rule_version') is not None else rule.get('policy_revision'),
-            'remediation_type': cause.get('remediation_type'),
-            'comparison': rule.get('comparison'), 'catalogue_id': rule.get('catalogue_id'),
-            'adjustable': rule.get('adjustable'), 'exception_allowed': rule.get('exception_allowed'),
-            'attribution': attribution(cause),
-            'acknowledgement': cause.get('acknowledgement'),
-        }
-
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},
             'summary': {key: summary.get(key) for key in summary_keys},
-            'causes': [cause_row(cause) for cause in value['causes']],
+            'causes': [lean_cause(cause) for cause in value['causes']],
             'review_items': value.get('review_items', []), 'planning_context': value.get('planning_context'),
             **({'rule_notices': value['rule_notices']} if 'rule_notices' in value else {})}
 

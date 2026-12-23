@@ -770,9 +770,10 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
             stored['fix_list_state'] = retain_assignment_edit(held.get('fix_list_state') or {}, scope['people'], change.id)
         result.update(pending)
         count_findings(result)
+        from packages.domain.fix_list_delta import unchanged_fix_list
         summary = (previous.get('fix_list_delta') or {}).get('summary')
-        result['fix_list_delta'] = {'cleared': [], 'new': [], 'changed': [], 'causes': [],
-                                    'summary': {**summary, 'checking': True, 'stale': True} if summary else None}
+        result['fix_list_delta'] = unchanged_fix_list(
+            previous, {**summary, 'checking': True, 'stale': True} if summary else None)
     else:
         result['fix_list_context'] = fix_list_context(data)
         count_findings(result)
@@ -1070,20 +1071,37 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     workspace_record = with_adjustment_names(db, actor, workspace_record)
     reply = {"workspace": workspace_record, "validation": result,
              "shifts": changed_rows, "removed_shift_ids": sorted(set(was) - {r['id'] for r in now}),
-             'fix_list_delta': result['fix_list_delta'],
              "issues": issue_changes(issues_before, {issue_key(f): f for f in result['findings']}),
              "delta": delta}
     if pending_reply:
         prior_summary = result['fix_list_delta']['summary']
-        return {**reply, 'health': {'checked': False, 'score': None,
+        return {**reply, 'fix_list_delta': page_fix_list_delta(db, workspace, result['fix_list_delta']), 'health': {'checked': False, 'score': None,
                 **({'summary': {'fix_list': {'summary': prior_summary}}} if prior_summary else {})}}
     from packages.domain.rota_summary import rota_summary
     summary = rota_summary(result, accepted_issues=workspace.accepted_issues or [], compact=True,
                            cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))
     return {**reply, 'health': health(workspace, validation=result, summary=summary),
+            'fix_list_delta': page_fix_list_delta(db, workspace, result['fix_list_delta'], current=summary['fix_list']),
             # An edit's Fix list is `fix_list_delta`: the whole list grows with the rota (4.4 MB on a department's), and
             # the receipt stores this reply. `/fix-list` reads the whole one; an applied auto-schedule still carries it.
             **({'fix_list': rota_fix_list(workspace, validation=result, summary=summary)} if generation_apply else {})}
+
+
+def page_fix_list_delta(db, workspace, delta, *, current=None):
+    """The delta as an open page applies it: its patch also names the rota's review items, which the page compares.
+
+    `current`: the whole list after the edit. Without it an acknowledged gap's place in the list is not known, so there is
+    no patch and the page reads the list again."""
+    patch = delta.get('lean_patch')
+    if not patch:
+        return delta
+    from packages.domain.fix_list_delta import review_digest
+    from .acknowledged_gaps import audit_rows, review_items
+    from .planning_groups import authored_review_items
+    if current is None and audit_rows(workspace):
+        return {**delta, 'lean_patch': None}
+    items = authored_review_items(db, review_items(workspace, current=current))
+    return {**delta, 'lean_patch': {**patch, 'review_items': review_digest(items)}}
 
 
 def rota_fix_list(workspace, *, validation=None, summary=None):
@@ -4111,8 +4129,10 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         expire_validation(db, m.Job.workspace_id == workspace.id, m.now())
         # A check stores derived findings without invalidating edits open elsewhere.
         db.flush()
-        return {'workspace': record(workspace, exclude=('validation',)), 'validation': workspace.validation,
-                'fix_list': rota_fix_list(workspace), 'fix_list_delta': workspace.validation.get('fix_list_delta', {'cleared': [], 'new': []})}
+        fixes = rota_fix_list(workspace)
+        return {'workspace': record(workspace, exclude=('validation',)), 'validation': workspace.validation, 'fix_list': fixes,
+                'fix_list_delta': page_fix_list_delta(
+                    db, workspace, workspace.validation.get('fix_list_delta', {'cleared': [], 'new': []}), current=fixes)}
     workspace = scoped(db, m.Workspace, command.target_id, actor)
     expected(workspace, command.expected_revision)
     value = (s.ReviewDecisionInput if command.kind == "workspace.approve" else

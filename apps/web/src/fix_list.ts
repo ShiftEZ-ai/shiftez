@@ -9,10 +9,11 @@ import {skeleton,swap,clock} from './loading.js';
 import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,readViews,conditionFilter,joinFilter,mentions,type SavedView,type FilterState} from './table_view.js';
 import {treeMatches,lineMatches} from './conditions.js';
 import type {Row} from './types.js';
-import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListDetail,FixListLean,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
+import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListDetail,FixListLean,FixListLeanPatch,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
 import {FIX_ACTION_LABELS} from './generated.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ruleProblemMark,type RuleNotice} from './rule_notices.js';
+import {digest,patchedRows} from './fix_delta.js';
 
 /** The Fix list (owner decision D9): ONE server object (packages/domain/rota_summary.py, GET /api/workspaces/{id}/fix-list,
  *  also attached as `fix_list` to rota summaries, lifecycle replies and Home items) drawn on its page, the footer, Home,
@@ -54,7 +55,7 @@ export type ReviewItem=Omit<RotaReviewItem,'source'>&{source:Row};
 export type ReviewDecision=RotaItemDecision;
 
 const held=new Map<string,{list?:FixList}>();
-const deferredEvidence=new WeakMap<FixCause,()=>Promise<void>>(),deferredLists=new WeakMap<FixList,()=>Promise<void>>();
+const loaded=new WeakSet<FixCause>(),deferredEvidence=new WeakMap<FixCause,()=>Promise<void>>(),deferredLists=new WeakMap<FixList,()=>Promise<void>>();
 const CHANGED='The Fix list changed; refresh it before opening details';
 const fixPath=(id:string,group?:string|null)=>`/api/workspaces/${encodeURIComponent(id)}/fix-list?${group?'group_version_id='+encodeURIComponent(group)+'&':''}`;
 /** Row facts (LEAD-UIUX, 8 Nov 2026): THE one place the lean view (`view=lean`) becomes the Fix list every surface draws.
@@ -66,15 +67,20 @@ type LeanCause=FixListLean['causes'][number];
 // works on the cause's own sessions (the lean view need not send that list a second time).
 const leanAction=(c:LeanCause,a:LeanCause['action'])=>({...a,scope:{...a.scope,...a.scope?.dates,
   shift_ids:a.scope?.shift_ids??c.shift_ids}});
-const rowFacts=(l:FixListLean):FixList=>({...l,summary:l.summary as FixSummary,review_items:l.review_items as ReviewItem[]|undefined,
-  causes:l.causes.map(c=>({evidence:[],who:[],missing:[],...c,
-    // Every finding key, the per-session ones included once (session_findings), however the lean view sends them.
-    finding_keys:[...new Set([...c.finding_keys||[],...Object.values(c.session_findings||{})])],
+/** The lean row each drawn cause came from, as the server sent it: what an edit's delta is made for (applyFixDelta). */
+const leanRows=new WeakMap<FixCause,LeanCause>();
+const rowFact=(c:LeanCause):FixCause=>{const cause={evidence:[],who:[],missing:[],...c,
+    // Every finding key, the per-session ones included once (session_findings) in the order of their sessions, which a
+    // reload and an edit's delta share.
+    finding_keys:[...new Set([...c.finding_keys||[],...Object.entries(c.session_findings||{}).sort(([a],[b])=>a<b?-1:1).map(([,key])=>key)])],
     // Its first rule and binding line (line_id, slot: tests/test_fix_list_row_facts.py), the rest with the detail.
     rule_lines:c.rule_id?[{rule_id:c.rule_id,line:c.line??null,line_id:c.line_id??null,slot:c.slot??null,
       source_kind:c.source_kind??undefined,policy_revision:c.policy_revision??null,comparison:c.comparison??null,
       catalogue_id:c.catalogue_id??null,adjustable:c.adjustable??null,exception_allowed:c.exception_allowed??null}]:[],
-    action:leanAction(c,c.action),fixes:(c.fixes||[]).map(f=>leanAction(c,f))}) as unknown as FixCause)});
+    action:leanAction(c,c.action),fixes:(c.fixes||[]).map(f=>leanAction(c,f))} as unknown as FixCause;
+  leanRows.set(cause,c);return cause;};
+const rowFacts=(l:FixListLean):FixList=>({...l,summary:l.summary as FixSummary,review_items:l.review_items as ReviewItem[]|undefined,
+  causes:l.causes.map(rowFact)});
 /** One cause's detail (its evidence, rule lines, who), read once per [rota, revision, fingerprint, cause] through api.ts
  *  keptRead: a second Show evidence, or the row drawn again, reads nothing. */
 const DETAILS:KeptReadOptions={byId:['workspace'],cap:64};
@@ -98,6 +104,17 @@ export function forgetFixList(id:string,revision:number){
   held.delete(id);
   forgetInflight(fixPath(id)+'view=lean');
 }
+/** Every cause of `l` loads its own details once, under the list's revision and fingerprint; those already loaded stay. */
+function loadsDetails(l:FixList,id:string,group:string|null|undefined):FixList{
+  const apply=(cause:FixCause,full:FixCause)=>{Object.assign(cause,full);deferredEvidence.delete(cause);loaded.add(cause);};
+  for(const cause of l.causes)if(!loaded.has(cause)){let pending:Promise<void>|undefined;
+    deferredEvidence.set(cause,()=>pending||=causeDetail(id,group,l,cause.id).then(full=>apply(cause,full)).catch(error=>{pending=undefined;throw error;}));}
+  // Search includes evidence text: hydrate once for the collection, never one request per row.
+  if(l.causes.some(c=>!loaded.has(c)))deferredLists.set(l,async()=>{const full=await get<FixList>(fixPath(id,group)+'view=full');if(full.revision!==l.revision)throw new Error(CHANGED);
+    const byId=new Map(full.causes.map(c=>[c.id,c]));
+    for(const cause of l.causes){const f=byId.get(cause.id);if(!f)throw new Error(CHANGED);apply(cause,f);}deferredLists.delete(l);});
+  return l;
+}
 /** `group`: the scheduling group's effective version the causes are classified for (P2-BE group_version_id). Opens on
  *  the lean view only; details load per cause (loadDetail). A list a live update forgot while it was read (forgetFixList:
  *  an approval's own update, seconds after the page opened) never fails its asker, who pressed Publish or opened the list:
@@ -107,14 +124,7 @@ export const readFixList=(id:string,group?:string|null,again=3):Promise<FixList>
   if(!group)held.set(id,slot);
   return get<FixListLean>(path+'view=lean').then(lean=>{
     if(!group&&slot!==held.get(id)){const now=held.get(id)?.list;if(now)return now;if(again>0)return readFixList(id,group,again-1);throw new Error(CHANGED);}
-    const l=rowFacts(lean);
-    const apply=(cause:FixCause,full:FixCause)=>{Object.assign(cause,full);deferredEvidence.delete(cause);};
-    for(const cause of l.causes){let pending:Promise<void>|undefined;
-      deferredEvidence.set(cause,()=>pending||=causeDetail(id,group,l,cause.id).then(full=>apply(cause,full)).catch(error=>{pending=undefined;throw error;}));}
-    // Search includes evidence text: hydrate once for the collection, never one request per row.
-    deferredLists.set(l,async()=>{const full=await get<FixList>(path+'view=full');if(full.revision!==l.revision)throw new Error(CHANGED);
-      const byId=new Map(full.causes.map(c=>[c.id,c]));
-      for(const cause of l.causes){const f=byId.get(cause.id);if(!f)throw new Error(CHANGED);apply(cause,f);}deferredLists.delete(l);});
+    const l=loadsDetails(rowFacts(lean),id,group);
     if(!group)slot.list=l;return l;});
 };
 /** The Fix list this page last read for the rota, while it is still the check `s` describes (F-10: the footer popover
@@ -668,34 +678,32 @@ export function reviewedWithRota(items:ReviewItem[],causes:FixCause[],h:FixHooks
       ?items.map(i=>{const c=chosen.get(i.id)!;return {item_id:i.id,kind:kind(i),accept:c.accept,...(c.accept?{}:{reason:c.reason.value.trim()})};}):null};
 }
 
-/** An edit's `fix_list_delta` (FixListDelta: cleared / new / changed cause ids, the new and changed causes without
- *  evidence, the summary after) applied to a Fix list: the server's truth at once, without reading the list again.
- *  Changed causes keep their place; new ones join the end of their level (the server ranks them on its next read). */
-export type FixDelta={cleared:string[];new:string[];changed:string[];causes:FixCause[];summary?:FixSummary|null};
-export function applyFixDelta(l:FixList,d:FixDelta):FixList{
-  // No baseline (LEAD-SCHEDULING, 7 Nov 2026: rota_summary's before_fix is None): cleared/new/changed are empty on
-  // purpose and `causes` is every cause after the edit, so it is the list itself: its rows then agree with its
-  // summary, causes it cleared go (their sessions become ✓) and new ones show. An edit that changed nothing has no causes.
-  if(!d.cleared.length&&!d.new.length&&!d.changed.length&&d.causes.length){
-    // The server lists them by id: the ones already shown keep their place, new ones follow (the next read orders all).
-    const at=new Map(l.causes.map((c,i)=>[c.id,i])),place=(c:FixCause)=>at.get(c.id)??Infinity;
-    return {...l,causes:[...d.causes].sort((a,b)=>place(a)-place(b)),summary:d.summary||l.summary};}
-  const gone=new Set(d.cleared),upsert=new Map(d.causes.map(c=>[c.id,c]));
-  const causes=l.causes.filter(c=>!gone.has(c.id)).map(c=>upsert.get(c.id)||c);
-  for(const id of d.new){const c=upsert.get(id);if(!c||causes.some(x=>x.id===id))continue;
-    const last=causes.map(x=>x.level).lastIndexOf(c.level);causes.splice(last<0?(c.level==='must'?0:causes.length):last+1,0,c);}
-  return {...l,causes,summary:d.summary||l.summary};
+/** An edit's `fix_list_delta` applied to the Fix list held: exactly the list a reload returns, without reading it, or null
+ *  (the patch is missing, was made for another list, or does not give the server's: fix_delta.ts), and then the list is
+ *  read again. `at`: the revision and check fingerprint the reply was saved at; every cause's details are read under them.
+ *  A cause the edit left as it was keeps the details it has loaded; any other loads its own again. */
+export type FixDelta={cleared:string[];new:string[];changed:string[];lean_patch?:FixListLeanPatch|null;summary?:FixSummary|null};
+export function applyFixDelta(l:FixList,d:FixDelta,at:{revision:number;fingerprint:string|null}):FixList|null{
+  const patch=d.lean_patch,rows=l.causes.map(c=>leanRows.get(c));
+  // With scheduling groups the list also says whose each cause is, which an edit does not work out.
+  if(!patch||!l.workspace_id||planningOf(l)||rows.some(r=>!r)||patch.review_items!==digest(l.review_items||[]))return null;
+  const now=patchedRows(rows as LeanCause[],d,patch);if(!now)return null;
+  const held=new Map(l.causes.map(c=>[c.id,c])),changed=new Set(d.changed);
+  const causes=now.map(row=>{const was=held.get(row.id);
+    if(!was||changed.has(row.id)||deferredEvidence.has(was))return rowFact(row);
+    const kept={...was,new:row.new};leanRows.set(kept,row);loaded.add(kept);return kept;});
+  const list={...l,...at,causes,summary:d.summary||l.summary};
+  return loadsDetails(list,l.workspace_id,null);
 }
-/** The delta an edit's reply carries, or null. `complete`: it holds the changed causes themselves (FixListDelta), so it
- *  can stand for a read; a reply with only ids (cleared / new) can still be said, not applied. */
-export const fixDeltaOf=(reply:unknown):(FixDelta&{complete:boolean})|null=>{
+/** The delta an edit's reply carries, or null. */
+export const fixDeltaOf=(reply:unknown):FixDelta|null=>{
   if((reply as Row|null|undefined)?.workspace_reread_required===true)return null;
   const d=(reply as {fix_list_delta?:Partial<FixDelta>|null}|null|undefined)?.fix_list_delta;
-  return d?{cleared:d.cleared||[],new:d.new||[],changed:d.changed||[],causes:d.causes||[],summary:d.summary||null,complete:Array.isArray(d.causes)&&Array.isArray(d.changed)}:null;};
+  return d?{cleared:d.cleared||[],new:d.new||[],changed:d.changed||[],lean_patch:d.lean_patch||null,summary:d.summary||null}:null;};
 /** R3: what a draft edit cleared and broke, in the edit's own message ("1 cleared · 1 new: he is now over Duties per
- *  period"), from the reply's fix_list_delta (its causes name the new ones). Nothing said without it. */
+ *  period"), from the reply's fix_list_delta (its patch has the new cause whole). Nothing said without it. */
 export function deltaWords(reply:unknown):string{
   const d=fixDeltaOf(reply);if(!d||!(d.cleared.length||d.new.length))return '';
-  const first=d.causes.find(c=>c.id===d.new[0]);
-  return [d.cleared.length?`${d.cleared.length} cleared`:'',d.new.length?`${d.new.length} new${first?`: ${first.sentence.replace(/[.\s]+$/,'')}`:''}`:''].filter(Boolean).join(' · ')+'.';  // ME-20: one period
+  const first=(d.lean_patch?.rows[d.new[0]]?.set as LeanCause|undefined)?.sentence;
+  return [d.cleared.length?`${d.cleared.length} cleared`:'',d.new.length?`${d.new.length} new${first?`: ${first.replace(/[.\s]+$/,'')}`:''}`:''].filter(Boolean).join(' · ')+'.';  // ME-20: one period
 }

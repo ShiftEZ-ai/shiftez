@@ -265,7 +265,8 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
         if role not in h.seed['identities']:
             identity(h, role, [role])
     cause = {'id': 'cause', 'sentence': 'Duties during approved leave', 'action': {'kind': 'choose_cover', 'scope': {'classification': FACT}}}
-    change = {'scope': 'workspace', 'id': 'rota', 'shared': True, 'fix_list_delta': {'new': [], 'cleared': [], 'causes': [cause]},
+    change = {'scope': 'workspace', 'id': 'rota', 'shared': True, 'fix_list_delta': {
+                  'new': [], 'cleared': [], 'causes': [cause], 'lean_patch': {'rows': {'cause': {'in': {'sentence': {'set': cause['sentence']}}}}}},
               'delta': {'findings': {'items': [{'code': 'UNAVAILABLE', 'classification': FACT, 'leave_shift_ids': ['duty'],
                                                 'detail': {'classification': FACT, 'leave_shift_ids': ['duty']}}]}}}
     pulse_state = next(cell.cell_contents for route in h.app.routes if route.path == '/api/pulse'
@@ -281,6 +282,8 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
             [sent], [plain] = (pulse_state(Request(scope), changes=[row])['changes'] for row in (change, bare))
             assert sent.keys() == {'scope', 'id', 'delta', 'fix_list_delta'} and change == before
             assert bool(set(kinds_named(sent))) == (mode != 'none' or role in DECIDERS), (mode, role)
+            # Parts of a cause cannot be reworded: in the general words there is no patch, and the reader reads the list.
+            assert ('lean_patch' in sent['fix_list_delta']) == (mode != 'none' or role in DECIDERS), (mode, role)
             # A change that is not marked as shared carries its rota's ID only, in every setting.
             assert plain == {'scope': 'workspace', 'id': 'rota'}, (mode, role)
 

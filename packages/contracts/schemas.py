@@ -5320,6 +5320,7 @@ RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code
 
 class FindingSummary(Schema):
     key: str
+    finding_key: str | None = None
     code: str
     severity: str
     shift_id: str | None
@@ -5404,6 +5405,7 @@ class ScoreReview(Schema):
 class FindingObservationSummary(Schema):
     id: str
     finding_key: str
+    evidence_state: Literal['unknown', 'confirmed_ineligible'] | None = None
     code: str
     severity: str
     shift_id: str | None = None
@@ -9465,6 +9467,10 @@ class AutoschedulePrecheckIssue(Schema):
     classification: Literal['blocking', 'protected', 'outside_scope', 'unresolved']
     severity: Literal['error', 'warning'] = 'warning'
     failure_class: FailureClass = 'configuration'
+    finding_key: str | None = None
+    evidence_state: Literal['unknown', 'confirmed_ineligible'] | None = None
+    owner_roles: list[RoleName] = Field(default_factory=list)
+    remediation_path: str | None = None
     remediation_type: RemediationType | None = None
     rule_version: int | None = Field(default=None, ge=1)
     code: str = Field(min_length=1, max_length=160)
@@ -9615,6 +9621,8 @@ class ReadinessGroup(SolverExclusionCount):
 
 class ReadinessRecordIssue(Schema):
     code: PlanningExclusionCode
+    finding_key: str | None = None
+    evidence_state: Literal['unknown', 'confirmed_ineligible'] | None = None
     failure_class: FailureClass = 'data'
     remediation_type: RemediationType = 'data'
     service_id: str | None = None

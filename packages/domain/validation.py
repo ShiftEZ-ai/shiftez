@@ -93,6 +93,24 @@ def finding_observations(validation):
     return (observation for finding in findings for observation in unpack(finding))
 
 
+def materialize_finding_keys(findings):
+    """Attach the opaque canonical identity to every finding and derived observation."""
+    from .finding_identity import finding_key
+
+    def materialize(finding):
+        if not isinstance(finding, dict):
+            return finding
+        detail = finding.get('detail')
+        if isinstance(detail, dict) and detail.get('derived_findings'):
+            detail = {**detail, 'derived_findings': [materialize(child)
+                                                        for child in detail['derived_findings']]}
+        result = {**finding, **({'detail': detail} if detail is not None else {})}
+        result['finding_key'] = finding_key(result)
+        return result
+
+    return [materialize(finding) for finding in findings or ()]
+
+
 def policy_group_tiers(policies):
     """Immutable rule-line priorities shared by assignment-only validation trials."""
     tiers, source_tiers = {}, {}
@@ -847,30 +865,31 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     No private person or absence fields are included.
     """
     if not person_active_for_interval(data, person_id, a, b):
-        return [{"code": "PERSON_INACTIVE", "person_id": person_id}]
+        return materialize_finding_keys([{"code": "PERSON_INACTIVE", "person_id": person_id,
+                                         'evidence_state': 'confirmed_ineligible'}])
     dept = type_department(data, shift)
     if dept is None:
         # A reduced/stale snapshot (no type, or a type without a usable department) cannot
         # prove qualification. Keep the candidate out of the eligible set instead of
         # guessing a department or turning the missing lookup into a 500.
-        return [{"code": "ELIGIBILITY_MISSING", "person_id": person_id,
-                 "service_id": None, "existing_record_ids": []}]
+        return materialize_finding_keys([{"code": "ELIGIBILITY_MISSING", "person_id": person_id,
+                 "service_id": None, "existing_record_ids": [], 'evidence_state': 'unknown'}])
     memberships = department_memberships(data, person_id, dept, a, b)
     findings = []
     if not memberships:
         findings.append({"code": "MEMBERSHIP_MISSING", "person_id": person_id,
-                         "department_id": dept})
+                         "department_id": dept, 'evidence_state': 'unknown'})
     allowed = definition.get("allowed_category_ids", [])
     if allowed and not any(m["category_id"] in allowed for m in memberships):
         findings.append({"code": "RANK_NOT_ALLOWED", "person_id": person_id,
-                         "allowed_category_ids": list(allowed)})
+                         "allowed_category_ids": list(allowed), 'evidence_state': 'confirmed_ineligible'})
     for service_id in shift["service_ids"]:
         if not any(e["service_id"] == service_id
                    and valid_dates(e, a, b, data["organisation"]["timezone"]) for e in person_rows(data, "eligibilities", person_id)):
             findings.append({"code": "ELIGIBILITY_MISSING", "person_id": person_id,
                              "service_id": service_id,
                              "existing_record_ids": [e["id"] for e in person_rows(data, "eligibilities", person_id)
-                                 if e["service_id"] == service_id]})
+                                 if e["service_id"] == service_id], 'evidence_state': 'unknown'})
     programme_required, required_programmes = _required_programme_spec(data, definition, shift, memberships)
     if programme_required and not active_programme_memberships(
             data, person_id, dept, a, b, allowed_programme_ids=required_programmes):
@@ -879,8 +898,9 @@ def qualification_failures(data, person_id, shift, definition, a, b):
                          "programme_ids": list(required_programmes),
                          "existing_record_ids": [pm["id"] for pm in person_rows(data, "programme_memberships", person_id)
                              if not pm.get("withdrawn")
-                             and (not required_programmes or pm.get("programme_id") in required_programmes)]})
-    return findings
+                             and (not required_programmes or pm.get("programme_id") in required_programmes)],
+                         'evidence_state': 'unknown'})
+    return materialize_finding_keys(findings)
 
 
 def _qualification_key(data, person_id, shift, definition, a, b):
@@ -973,11 +993,13 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     }
     sample_limit = s.AUTOSCHEDULE_PRECHECK_LIMITS['samples']
     rows = []
+    from .finding_identity import finding_key
     for (code, service_id, assignment_type_id), pids in sorted(
             groups.items(), key=lambda item: (item[0][0], item[0][1] or '', item[0][2] or '')):
         owner_roles, remediation_path = owner_map.get(code, ([], None))
-        rows.append({
+        row = {
             'code': code,
+            'evidence_state': 'confirmed_ineligible' if code == 'PERSON_INACTIVE' else 'unknown',
             'failure_class': failure_class_for(code),
             'remediation_type': remediation_type_for(code),
             'service_id': service_id,
@@ -986,7 +1008,9 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
             'sample_person_ids': sorted(pids)[:sample_limit],
             'owner_roles': owner_roles,
             'remediation_path': remediation_path,
-        })
+        }
+        row['finding_key'] = finding_key(row)
+        rows.append(row)
     return rows
 
 
@@ -3180,7 +3204,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if quota_goals and (quota_report is not None or include_goals):
             from .fairness import evaluate_goals
             evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
-        return {'scope': 'quotas', 'findings': grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
+        return {'scope': 'quotas', 'findings': materialize_finding_keys(grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'))),
                 'quota_report': quota_report}
 
     if complete_partial and isinstance(partial['previous'].get('findings'), list):
@@ -3645,7 +3669,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if code == 'NOT_ELIGIBLE':
                     q_failures = qualification_failures(data, pid, shift, definition, lo, hi)
                     if q_failures:
-                        extra = {**(extra or {}), 'qualification_failures': list(dict.fromkeys(f['code'] for f in q_failures))}
+                        states = {f.get('evidence_state') for f in q_failures}
+                        extra = {**(extra or {}), 'qualification_failures': list(dict.fromkeys(f['code'] for f in q_failures)),
+                                 'evidence_state': 'confirmed_ineligible' if 'confirmed_ineligible' in states else 'unknown'}
                 add(code, message, sid, pid, lo, hi,
                     severity='warning' if overridden else 'error',
                     extra=extra)
@@ -4540,7 +4566,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     rounds = None if trial or skip_rounds else round_report(
         data, shifts, weekly, raw_policies, add, check, proof=_round_proof,
         breaches={f['code'] for f in findings if f['severity'] == 'error'} if weekly else set())
-    findings = grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'))
+    findings = materialize_finding_keys(grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')))
     check()
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']

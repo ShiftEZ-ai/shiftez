@@ -15,7 +15,7 @@ def finding_substance(value):
     finding_index expands those children into independent substance observations.
     """
     if isinstance(value, dict):
-        ignored = {'rule_id', 'rule_version', 'remediation_type', 'line', 'line_id', 'rule_tier', 'message', 'key',
+        ignored = {'finding_key', 'evidence_state', 'rule_id', 'rule_version', 'remediation_type', 'line', 'line_id', 'rule_tier', 'message', 'key',
                    'cause', 'fix_hints', 'proration', 'display', 'derived_findings'}
         if value.get('code') == 'UNAVAILABLE':
             ignored |= {'classification', 'leave_shift_ids'}  # Optional leave explanation, not another absence.

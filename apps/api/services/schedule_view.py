@@ -916,7 +916,7 @@ def staff_rows(db, actor, raw_findings, person_id, own_shift_ids=None):
         message = staff_finding_message(finding, person_id, own_shift_ids)
         if message is None:
             continue
-        shown = {'message': message, **{key: finding.get(key) for key in ('code', 'shift_id', 'start', 'end')}}
+        shown = {'message': message, **{key: finding.get(key) for key in ('code', 'shift_id', 'start', 'end', 'finding_key', 'evidence_state')}}
         if shown['code'] in _STAFF_DUTY_TURN_CODES:
             zone = zone or db.get(m.Organisation, actor.organisation_id).timezone
             start, end = _whole_day(finding.get('start'), zone)
@@ -935,6 +935,7 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
     or coordinator override reasons. Applies `leave_disclosure` redaction in `own_only=True` mode.
     """
     from packages.domain.validation import remediation_type_for
+    from packages.domain.finding_identity import finding_key
     from .leave_disclosure import disclose_leave
 
     target_person = person_id if person_id is not None else actor.person_id
@@ -960,6 +961,8 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
             'remediation_type': ('schedule' if code == STAFF_DUTY_TURNS else
                                  finding.get('remediation_type') or remediation_type_for(code, detail=raw_detail)),
             'detail': safe_detail,
+            'finding_key': finding.get('finding_key') or finding_key(finding),
+            'evidence_state': finding.get('evidence_state'),
         })
     if projected:
         disclose_leave(db, actor, projected, own_only=True)

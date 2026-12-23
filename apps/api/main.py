@@ -4617,7 +4617,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 current_advisory = {issue_key(f) for f in check.get('findings', []) if f['severity'] == 'warning'}
                 accepted = {a['key'] for a in workspace.accepted_issues or []}
                 value['advisory_acceptance'] = {'workspace_revision': workspace.revision, 'issues': [
-                    {'key': issue_key(f), 'accepted': issue_key(f) in accepted,
+                    {'key': issue_key(f), 'finding_key': f.get('finding_key'), 'accepted': issue_key(f) in accepted,
                      'can_accept': (workspace.status == 'draft' and workspace.archived_at is None
                                     and check.get('fingerprint') == current and issue_key(f) in current_advisory
                                     and issue_key(f) not in accepted)}

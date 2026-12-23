@@ -491,6 +491,10 @@ export type AutoschedulePrecheckIssue = {
   "classification": "blocking" | "protected" | "outside_scope" | "unresolved";
   "severity"?: "error" | "warning";
   "failure_class"?: "data" | "configuration" | "code";
+  "finding_key"?: string | null;
+  "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
+  "owner_roles"?: Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
+  "remediation_path"?: string | null;
   "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code" | null;
   "rule_version"?: number | null;
   "code": string;
@@ -2596,6 +2600,7 @@ export type FindingFixPrefill = {
 export type FindingObservationSummary = {
   "id": string;
   "finding_key": string;
+  "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
   "code": string;
   "severity": string;
   "shift_id"?: string | null;
@@ -2637,6 +2642,7 @@ export type FindingSeriesMatch = {
 
 export type FindingSummary = {
   "key": string;
+  "finding_key"?: string | null;
   "code": string;
   "severity": string;
   "shift_id": string | null;
@@ -5066,6 +5072,8 @@ export type ReadinessGroup = {
 
 export type ReadinessRecordIssue = {
   "code": "PERSON_INACTIVE" | "MEMBERSHIP_MISSING" | "RANK_NOT_ALLOWED" | "ELIGIBILITY_MISSING" | "ELIGIBILITY_ENDED" | "PROGRAMME_MISSING" | "UNAVAILABLE" | "EXTERNAL_ROTATION" | "RESTRICTION" | "USUAL_ASSIGNEES_FIXED" | "OVERTIME_NOT_ALLOWED" | "OUTSIDE_GENERATION_POPULATION" | "CAPABILITY_NOT_GRANTED" | "DUTY_NOT_EDITABLE" | "SUPERVISION_UNAVAILABLE";
+  "finding_key"?: string | null;
+  "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
   "failure_class"?: "data" | "configuration" | "code";
   "remediation_type"?: "data" | "configuration" | "override" | "schedule" | "code";
   "service_id"?: string | null;

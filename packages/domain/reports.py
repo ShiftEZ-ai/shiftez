@@ -258,6 +258,7 @@ def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone,
     if not findings:
         return ''
     from .validation import remediation_type_for
+    from .finding_identity import finding_key
     stamp = lambda value: aware(value).astimezone(ZoneInfo(zone)).strftime('%d %b %H:%M')
     shifts_by_id = {s['id']: s for s in snapshot.get('shifts', ())}
     rows = []
@@ -302,6 +303,7 @@ def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone,
         remediation = str(finding.get('remediation_type') or remediation_type_for(code, detail=finding.get('detail')))
         rows.append(
             '<tr>'
+            '<td>' + escape(str(finding.get('finding_key') or finding_key(finding))) + '</td>'
             '<td>' + escape(severity) + '</td>'
             '<td>' + escape(code + (f': {reason}' if reason and reason != code else '')) + '</td>'
             '<td>' + escape(version_text) + '</td>'
@@ -317,7 +319,7 @@ def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone,
         '<h2>Validation findings</h2>'
         '<div class="print-table" role="region" aria-label="Validation findings summary" tabindex="0">'
         '<table><thead><tr>'
-        '<th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Rule version</th>'
+        '<th scope="col">Finding key</th><th scope="col">Severity</th><th scope="col">Finding</th><th scope="col">Rule version</th>'
         '<th scope="col">Scope</th><th scope="col">Dates</th><th scope="col">Remediation</th>'
         '</tr></thead><tbody>' + ''.join(rows) + '</tbody></table></div></section>'
     )

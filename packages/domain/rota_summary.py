@@ -992,10 +992,12 @@ def repair_counts(findings):
 def requirement_references(findings, accepted_issues):
     """Exact source/interval observations behind compatible issue keys and overlapping repair tasks."""
     from .validation import finding_observations, remediation_type_for
+    from .finding_identity import finding_key as canonical_finding_key
     accepted_issues = {a['key'] if isinstance(a, dict) else a for a in accepted_issues}
     issues, observations, tasks = [], [], {}
     for finding in findings:
         key = issue_key(finding)
+        canonical_key = finding.get('finding_key') or canonical_finding_key(finding)
         detail_top = finding.get('detail') or {}
         f_remediation = finding.get('remediation_type') or remediation_type_for(
             finding.get('code'), detail=detail_top)
@@ -1005,13 +1007,14 @@ def requirement_references(findings, accepted_issues):
                        **({'supervisor_shortfalls': detail_top['supervisor_shortfalls']}
                           if detail_top.get('supervisor_shortfalls') else {}),
                        'key': key, 'accepted': key in accepted_issues})
+        issues[-1]['finding_key'] = canonical_key
         for observation in finding_observations({'findings': [finding]}):
             detail = observation.get('detail') or {}
             obs_remediation = observation.get('remediation_type') or remediation_type_for(
                 observation.get('code'), detail=detail)
             ref = {**{k: observation.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id', 'rule_version', 'start', 'end')},
                    'remediation_type': obs_remediation,
-                   'finding_key': key, 'line': detail.get('line'), 'slot': detail.get('slot'),
+                   'finding_key': canonical_key, 'line': detail.get('line'), 'slot': detail.get('slot'),
                    **({'supervisor_shortfalls': detail['supervisor_shortfalls']}
                       if detail.get('supervisor_shortfalls') else {})}
             # Include every source dimension, so independent same-window requirements never share an ID.

@@ -25,7 +25,7 @@ COLUMNS = ("Date", "Session ID", "Duty", "Location", "Services", "Status", "Sess
            "Person", "Role", "Reserved start", "Reserved end", "Presence start", "Presence end", "Presence interval",
            "Supervisor", "Supervisor count", "Trainee count", "Pairing credit", "Session units", "Coverage")
 FINDING_COLUMNS = ("Code", "Severity", "Rule ID", "Rule version", "Remediation type", "Session ID", "Person ID",
-                   "Start", "End", "Message")
+                   "Start", "End", "Message", "Finding key")
 
 _HEADCOUNT_GAPS = frozenset({"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"})
 _QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_GAP", "SUPERVISION_LEVEL"})
@@ -306,6 +306,7 @@ def grouped_rows(rows, grouping: ScheduleExportGrouping):
 def finding_summary_rows(findings):
     """Structured canonical finding summary rows for diagnostic and schedule CSV exports."""
     from .validation import remediation_type_for
+    from .finding_identity import finding_key
     rows = []
     for finding in findings or ():
         if not isinstance(finding, dict):
@@ -327,6 +328,7 @@ def finding_summary_rows(findings):
             str(finding.get("start") or ""),
             str(finding.get("end") or ""),
             message,
+            str(finding.get("finding_key") or finding_key(finding)),
         ))
     return rows
 

@@ -6,7 +6,6 @@ import json
 import os
 import sys
 import socket
-import re
 from datetime import timedelta
 import logging
 from pathlib import Path
@@ -122,28 +121,6 @@ def _name(db, person_id):
     return person.display_name if person else "someone"
 
 
-SWAP_STEP = {"exchange": {"offered": ("Swap offered", "{a} offered a duty to {b}. {b} can offer a duty in return."),
-             "counteroffer": ("Swap: duty offered in return", "{b} offered a duty in return. Confirmation from {a} is still needed."),
-             "confirm": ("Swap agreed", "{a} and {b} agreed the pair. The published duties change only after review and publication."),
-             "prepare": ("Swap rota change in review", "The swap between {a} and {b} is waiting for approval."),
-             "prepare_refused": ("Swap needs coordinator attention", "The agreed swap between {a} and {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment."),
-             "publish_refused": ("Swap needs coordinator attention", "The swap between {a} and {b} was approved but could not be published automatically. A coordinator can read the reason; published duties have not changed."),
-             "published": ("Swap published", "The swap between {a} and {b} is now in the published rota."),
-             "withdraw": ("Swap withdrawn", "The swap between {a} and {b} was withdrawn."),
-             "reject": ("Swap declined", "The swap between {a} and {b} was closed without changes."),
-             "reopened": ("Swap step undone", "A step on the swap between {a} and {b} was undone; the swap is open again where it was before.")},
-             "give": {"offered": ("Give-away offered", "{a} offered a duty to {b}. {b} can accept without offering a duty in return."),
-             "accept": ("Give-away accepted by recipient", "{b} accepted the duty from {a}. Confirmation from {a} is still needed."),
-             "confirm": ("Give-away agreed", "{a} and {b} agreed the duty transfer. The published duty changes only after review and publication."),
-             "prepare": ("Give-away rota change in review", "The duty transfer from {a} to {b} is waiting for approval."),
-             "prepare_refused": ("Give-away needs coordinator attention", "The agreed duty transfer from {a} to {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment."),
-             "publish_refused": ("Give-away needs coordinator attention", "The duty transfer from {a} to {b} was approved but could not be published automatically. A coordinator can read the reason; the published duty has not changed."),
-             "published": ("Give-away published", "The duty transfer from {a} to {b} is now in the published rota."),
-             "withdraw": ("Give-away withdrawn", "The give-away from {a} to {b} was withdrawn."),
-             "reject": ("Give-away declined", "The give-away from {a} to {b} was closed without changes."),
-             "reopened": ("Give-away step undone", "A step on the give-away from {a} to {b} was undone; the give-away is open again where it was before.")}}
-
-
 def publication_wishes(db, publication):
     """Index the publication's in-force wish decisions once for the whole recipient batch."""
     from collections import defaultdict
@@ -238,6 +215,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
                                            or UNKNOWN_AUDIENCE_REASON)
         return 'Your swap offer needs a new duty', 'The offered duty changed in the published rota. Open Requests to choose a current duty.'
     if event.kind == "swap":
+        from apps.api.services.notification_names import swap_step, swap_text
         row = _get(db, m.SwapRequest, event.payload.get("swap_id"))
         open_step = event.payload.get("open_offer_step")
         if open_step:
@@ -249,16 +227,14 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             return f"Open {label} offer", (f"An open {label} offer is available. Eligible colleagues can {response}; "
                                           "the proposer then confirms.")
         step = event.event_key.rsplit(":", 1)[-1]
-        title, text = SWAP_STEP[row.kind if row else "exchange"].get(step, ("Swap updated", "A swap between {a} and {b} changed."))
+        title, text = swap_step(row.kind if row else "exchange", step)
         a, b = (_name(db, row.proposer_person_id), _name(db, row.recipient_person_id)) if row else ("someone", "a colleague")
         # Speak to the reader: "You offered…" rather than their own name.
         if row and identity.person_id == row.proposer_person_id:
             a = "you"
         elif row and identity.person_id == row.recipient_person_id:
             b = "you"
-        text = re.sub(r"(^|\. )you\b", lambda x: x.group(1) + "You", text.format(a=a, b=b))
-        # Two lines of it show on a phone: what the reader has to do comes first.
-        return title, text.replace("Confirmation from you is still needed.", "You need to confirm.")
+        return title, swap_text(text, a, b)
     if event.kind == "announcement":
         from apps.api.services.announcements import notification_text
         content = _get(db, m.DepartmentContent, event.payload.get("content_id"))

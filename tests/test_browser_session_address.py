@@ -231,7 +231,9 @@ def rota_not_read(desk, rota):
 def test_a_rota_that_cannot_be_read_ends_there_and_retry_opens_the_session(desk, rota):
     """The page also reads again by itself (the next test), so live updates and its own check wait until Retry has asked."""
     page = desk.page
-    page.evaluate('() => {frames_.deaf = true}')
+    desk.context.add_init_script('frames_.deaf = true')  # from its start: an update heard just before is applied 300 ms later
+    page.reload()
+    expect_loaded(page, 'home')
     checks = Held(page, CHECK)
     readable = rota_not_read(desk, rota)
     reads_settled(page, checks.routes)

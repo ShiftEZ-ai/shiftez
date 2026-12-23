@@ -3159,7 +3159,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         raise
                     # Settle a failed completion with the solver receipt from this attempt.
                     claim.pop('_generation_finish', None)
-                    error = type(exc).__name__
+                    error = failure_code(exc)
                     log.warning('generation_finish_failed', extra={'job_id': claim['id'], 'error_code': error,
                                                                   **job_exception_fields(exc)})
             else:

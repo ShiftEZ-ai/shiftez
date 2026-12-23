@@ -6,10 +6,11 @@ import json
 import re
 from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta
+from functools import cache
 from threading import Lock
 from weakref import ref
 from zoneinfo import ZoneInfo
-from sqlalchemy import Integer, String, case, cast, false, func, literal, or_, select, union_all
+from sqlalchemy import Integer, String, bindparam, case, cast, false, func, literal, or_, select, union_all
 from apps.api import models as m
 from apps.api.auth import department_person
 from apps.api.snapshots import shift_records, workspace_shifts, project_series_shifts, frozen_series_states
@@ -49,18 +50,18 @@ def _prune_dead_engines(cache):
         cache.pop(key, None)
 
 
-def _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows):
-    """Compact revision stamp of every DB input that schedule days/sessions depend on."""
-    lo_pad = local_midnight(start - timedelta(days=1), zone)
-    hi_pad = local_midnight(end + timedelta(days=1), zone)
-    org_depts = select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)
+@cache
+def _revision_stamp_query():
+    """The stamp's one statement, built once: only its bound values differ between readers."""
+    organisation_id, department_id = bindparam('organisation_id'), bindparam('department_id')
+    org_depts = select(m.Department.id).where(m.Department.organisation_id == organisation_id)
     W, P, A, AP, Rot, Req, RS, DS, Ev, EvO, Per, PP, PC, CT, Mem = (
         m.Workspace, m.Publication, m.Availability, m.AvailabilityPattern,
         m.Rotation, m.RequestRecord, m.RecurringSeries, m.DateSet,
         m.Event, m.EventOccurrence, m.Person, m.PublicationPerson,
         m.PersonContact, m.ContactType, m.Membership,
     )
-    pub_ids = select(P.id).where(P.department_id == actor.department_id, P.current.is_(True))
+    pub_ids = select(P.id).where(P.department_id == department_id, P.current.is_(True))
     ws_sig = (
         cast(W.id, String) + '|' + cast(W.status, String)
         + '|' + func.coalesce(cast(W.archived_at, String), '')
@@ -69,26 +70,26 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
         + '|' + func.coalesce(cast(W.access_version_id, String), '')
         + '|' + func.coalesce(cast(W.created_at, String), '')
     )
-    queries = (
+    return union_all(
         # Exact per-workspace rows (no SUM over workspaces) so Undo/Restore or opposite edits cannot cancel out.
         select(literal(0).label('k'), literal(0).label('c'),
                W.revision.label('r'), W.content_revision.label('m'),
                literal(0).label('cr'), ws_sig.label('t'))
-        .where(W.department_id == actor.department_id),
+        .where(W.department_id == department_id),
         select(literal(1).label('k'), func.count(P.id).label('c'),
                func.coalesce(func.sum(P.revision), 0).label('r'),
                func.coalesce(func.max(P.revision), 0).label('m'),
                func.coalesce(func.sum(P.sequence), 0).label('cr'),
                cast(func.max(P.effective_until), String).label('t'))
-        .where(P.department_id == actor.department_id, P.current.is_(True),
-               P.starts_on < end + timedelta(days=1),
-               or_(P.effective_until.is_(None), P.effective_until > start - timedelta(days=1))),
+        .where(P.department_id == department_id, P.current.is_(True),
+               P.starts_on < bindparam('last_day'),
+               or_(P.effective_until.is_(None), P.effective_until > bindparam('first_day'))),
         select(literal(2).label('k'), func.count(A.id).label('c'),
                func.coalesce(func.sum(A.revision), 0).label('r'),
                func.coalesce(func.max(A.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(A.created_at), String).label('t'))
-        .where(A.department_id.in_(org_depts), A.start < hi_pad, A.end > lo_pad),
+        .where(A.department_id.in_(org_depts), A.start < bindparam('hi'), A.end > bindparam('lo')),
         select(literal(3).label('k'), func.count(AP.id).label('c'),
                func.coalesce(func.sum(AP.revision), 0).label('r'),
                func.coalesce(func.max(AP.revision), 0).label('m'),
@@ -106,39 +107,39 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
                func.coalesce(func.max(Req.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(Req.created_at), String).label('t'))
-        .where(Req.department_id == actor.department_id,
+        .where(Req.department_id == department_id,
                Req.kind.in_(('absence_report', 'leave')),
-               Req.start < hi_pad, Req.end > lo_pad),
+               Req.start < bindparam('hi'), Req.end > bindparam('lo')),
         select(literal(6).label('k'), func.count(RS.id).label('c'),
                func.coalesce(func.sum(RS.revision), 0).label('r'),
                func.coalesce(func.max(RS.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(RS.created_at), String).label('t'))
-        .where(RS.department_id == actor.department_id),
+        .where(RS.department_id == department_id),
         select(literal(7).label('k'), func.count(DS.id).label('c'),
                func.coalesce(func.sum(DS.revision), 0).label('r'),
                func.coalesce(func.max(DS.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(DS.created_at), String).label('t'))
-        .where(DS.department_id == actor.department_id),
+        .where(DS.department_id == department_id),
         select(literal(8).label('k'), func.count(Ev.id).label('c'),
                func.coalesce(func.sum(Ev.revision), 0).label('r'),
                func.coalesce(func.max(Ev.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(Ev.created_at), String).label('t'))
-        .where(Ev.department_id == actor.department_id),
+        .where(Ev.department_id == department_id),
         select(literal(9).label('k'), func.count(EvO.id).label('c'),
                func.coalesce(func.sum(EvO.revision), 0).label('r'),
                func.coalesce(func.max(EvO.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(EvO.created_at), String).label('t'))
-        .where(EvO.department_id == actor.department_id),
+        .where(EvO.department_id == department_id),
         select(literal(10).label('k'), func.count(Per.id).label('c'),
                func.coalesce(func.sum(Per.revision), 0).label('r'),
                func.coalesce(func.max(Per.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(Per.created_at), String).label('t'))
-        .where(Per.organisation_id == actor.organisation_id),
+        .where(Per.organisation_id == organisation_id),
         select(literal(11).label('k'), func.count(PP.publication_id).label('c'),
                literal(0).label('r'),
                literal(0).label('m'),
@@ -150,22 +151,31 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
                func.coalesce(func.max(PC.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(PC.created_at), String).label('t'))
-        .where(PC.department_id == actor.department_id),
+        .where(PC.department_id == department_id),
         select(literal(13).label('k'), func.count(CT.id).label('c'),
                func.coalesce(func.sum(CT.revision), 0).label('r'),
                func.coalesce(func.max(CT.revision), 0).label('m'),
                literal(0).label('cr'),
                cast(func.max(CT.created_at), String).label('t'))
-        .where(CT.department_id == actor.department_id),
+        .where(CT.department_id == department_id),
         select(literal(14).label('k'), func.count(Mem.id).label('c'),
                func.coalesce(func.sum(Mem.revision), 0).label('r'),
                func.coalesce(func.max(Mem.revision), 0).label('m'),
                func.coalesce(func.sum(cast(Mem.withdrawn, Integer)), 0).label('cr'),
                cast(func.max(Mem.created_at), String).label('t'))
-        .where(Mem.department_id == actor.department_id),
+        .where(Mem.department_id == department_id),
     )
+
+
+def _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows):
+    """Compact revision stamp of every DB input that schedule days/sessions depend on."""
+    first_day, last_day = start - timedelta(days=1), end + timedelta(days=1)
+    found = db.execute(_revision_stamp_query(), {
+        'organisation_id': actor.organisation_id, 'department_id': actor.department_id,
+        'first_day': first_day, 'last_day': last_day,
+        'lo': local_midnight(first_day, zone), 'hi': local_midnight(last_day, zone)})
     agg = tuple(sorted(
-        ((k, c, r, mx, cr, t) for k, c, r, mx, cr, t in db.execute(union_all(*queries))),
+        ((k, c, r, mx, cr, t) for k, c, r, mx, cr, t in found),
         key=lambda row: (row[0], row[5] or '', row[1], row[2], row[3], row[4]),
     ))
     source_sig = tuple((s['id'], s.get('kind'), s.get('name'), s.get('status'), v) for s, _, v in rows)
@@ -472,21 +482,27 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
     zone, rows = sources(db, actor, start, end, include_colleagues=include_colleagues)
     markers = date_markers(db, actor.department_id, start, end)
     events = schedule_occurrences(db, actor, start, end)
-    organisation = db.get(m.Organisation, actor.organisation_id)
-    department = db.get(m.Department, actor.department_id)
     filtering = _collection_context(db, actor, collection_filter, zone)
     now = m.now()
     writing = bool(db.new or db.dirty or db.deleted)
     engine_ref = ref(db.get_bind().engine)
     actor_scope = (actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
                    tuple(sorted(actor.roles)), actor.is_test)
-    rev_stamp = _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows)
-    extra_sig = hashlib.sha256(json.dumps([events, markers, filtering['signature']], default=str,
-                                          sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    etag_key = (engine_ref, 'days', _DAYS_ETAG_VERSION, _SESSIONS_ETAG_VERSION, actor_scope, planner,
-                include_colleagues, zone, start, end, now.astimezone(ZoneInfo(zone)).date().isoformat(),
-                rev_stamp, extra_sig)
-    if if_none_match and not writing:
+    # The stamp only guards reused operational projections. Without a published source there are none, and the tag below
+    # is already made from current inputs for less than the stamp costs.
+    reusable = not writing and any(s['kind'] == 'published' for s, _, _ in rows)
+    if reusable:
+        organisation = db.get(m.Organisation, actor.organisation_id)
+        department = db.get(m.Department, actor.department_id)
+        rev_stamp = _schedule_revision_stamp(db, actor, zone, start, end, organisation, department, rows)
+        extra_sig = hashlib.sha256(json.dumps([events, markers, filtering['signature']], default=str,
+                                              sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        etag_key = (engine_ref, 'days', _DAYS_ETAG_VERSION, _SESSIONS_ETAG_VERSION, actor_scope, planner,
+                    include_colleagues, zone, start, end, now.astimezone(ZoneInfo(zone)).date().isoformat(),
+                    rev_stamp, extra_sig)
+        op_key = (engine_ref, _DAYS_ETAG_VERSION, _SESSIONS_ETAG_VERSION, actor_scope, planner, include_colleagues,
+                  zone, start, end, rev_stamp)
+    if if_none_match and reusable:
         with _SCHEDULE_CACHE_LOCK:
             entry = _schedule_etags.get(etag_key)
             if entry is not None:
@@ -495,10 +511,8 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                     _schedule_etags.move_to_end(etag_key)
                     if if_none_match == cached_tag:
                         return cached_tag, None
-    op_key = (engine_ref, _DAYS_ETAG_VERSION, _SESSIONS_ETAG_VERSION, actor_scope, planner, include_colleagues,
-              zone, start, end, rev_stamp)
     cached_ops = None
-    if not writing and any(s['kind'] == 'published' for s, _, _ in rows):
+    if reusable:
         with _SCHEDULE_CACHE_LOCK:
             entry = _operational_cache.get(op_key)
             if entry is not None:
@@ -513,7 +527,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                 for source, row, version in rows]
     else:
         rows = operational_sources(db, actor, rows, zone, start, end)
-        if not writing and any(s['kind'] == 'published' for s, _, _ in rows):
+        if reusable:
             projections = {s['id']: s['operational'] for s, _, _ in rows if s['kind'] == 'published'}
             next_expiry = _operational_expiry(rows)
             with _SCHEDULE_CACHE_LOCK:
@@ -528,7 +542,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                sorted(actor.roles), planner, zone, include_colleagues, former,
                [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
                events, markers, filtering['signature'])
-    if not writing:
+    if reusable:
         next_expiry = _operational_expiry(rows)
         with _SCHEDULE_CACHE_LOCK:
             _prune_dead_engines(_schedule_etags)

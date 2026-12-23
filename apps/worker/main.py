@@ -122,7 +122,7 @@ def _name(db, person_id):
 
 
 SWAP_STEP = {"exchange": {"offered": ("Swap offered", "{a} offered a duty to {b}. {b} can offer a duty in return."),
-             "counteroffer": ("Swap: duty offered in return", "{b} offered a duty in return. {a} confirms the exact pair."),
+             "counteroffer": ("Swap: duty offered in return", "{b} offered a duty in return. Confirmation from {a} is still needed."),
              "confirm": ("Swap agreed", "{a} and {b} agreed the pair. The published duties change only after review and publication."),
              "prepare": ("Swap rota change in review", "The swap between {a} and {b} is waiting for approval."),
              "prepare_refused": ("Swap needs coordinator attention", "The agreed swap between {a} and {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment."),
@@ -256,7 +256,8 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         elif row and identity.person_id == row.recipient_person_id:
             b = "you"
         text = re.sub(r"(^|\. )you\b", lambda x: x.group(1) + "You", text.format(a=a, b=b))
-        return title, text
+        # Two lines of it show on a phone: what the reader has to do comes first.
+        return title, text.replace("Confirmation from you is still needed.", "You need to confirm.")
     if event.kind == "announcement":
         from apps.api.services.announcements import notification_text
         content = _get(db, m.DepartmentContent, event.payload.get("content_id"))

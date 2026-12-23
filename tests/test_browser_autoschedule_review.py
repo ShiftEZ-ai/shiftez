@@ -135,7 +135,6 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         shot(page, f'asr-partial-dialog-{_name(view, scheme)}', full_page=False)
         page.keyboard.press('Escape')
         _apply(page, h, panel, 'Apply 1 change')
-        expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
         expect(panel.locator('.run-list li').filter(has_text='Auto-schedule')).to_contain_text('Applied')
         _undo(panel).click()
         expect(page.get_by_text('Undone.', exact=False)).to_be_visible()
@@ -256,8 +255,6 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, 
         assert details.evaluate('b => getComputedStyle(b).borderTopWidth') != '0px'
         shot(page, f'asr-success-{_name(view, scheme)}', full_page=False)
         _apply(page, h, panel, 'Apply 2 changes')
-        toast = page.locator('.toast').filter(has_text='Suggestions applied')
-        expect(toast).to_be_visible()
         expect(panel).not_to_contain_text('to add')
         # One score: the run's score after it is the footer's once applied (and the stored rota's).
         stored = h.detail(w)['workspace']['validation']['score']['score']

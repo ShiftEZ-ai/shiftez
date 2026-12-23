@@ -61,8 +61,10 @@ def _home_stamp(db, actor, now):
     from .workspace_reads import collection_fingerprint_stamp
     rotas = collection_fingerprint_stamp(db, actor) if actor.permits(
         'coordinator', 'approver', 'programme_lead', 'auditor') else literal(None)
-    latest_audit, acknowledgement_stamp, rota_stamp = db.execute(
-        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), rotas)
+    from .swaps import open_stamp
+    latest_audit, acknowledgement_stamp, rota_stamp, swap_stamp = db.execute(
+        select(func.max(m.AuditEvent.created_at), row_revision_stamp(db, pending), rotas,
+               open_stamp(db, actor.department_id))
         .where(m.AuditEvent.department_id == actor.department_id)).one()
     delegation_edge = review_refresh_at = None
     if actor.roles & reviews.REVIEW_ROLES:
@@ -78,7 +80,7 @@ def _home_stamp(db, actor, now):
         delegation_edge, review_refresh_at = db.execute(
             select(func.max(edge), func.min(future)).where(G.department_id == actor.department_id,
                 G.revoked.is_(False), or_(G.delegate_id == actor.identity_id, G.id.in_(used)))).one()
-    stamp = (*row, latest_audit, acknowledgement_stamp, rota_stamp, today, delegation_edge, review_refresh_at,
+    stamp = (*row, latest_audit, acknowledgement_stamp, rota_stamp, swap_stamp, today, delegation_edge, review_refresh_at,
              validation_job_stamp(db, department_id=actor.department_id))
     return stamp, review_refresh_at, acknowledgement_stamp != EMPTY_ROW_REVISION_STAMP
 

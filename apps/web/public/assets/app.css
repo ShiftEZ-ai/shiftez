@@ -1035,7 +1035,7 @@ button.health-pill:hover{filter:brightness(.97)}
 /* A gap is the only filled cell and leads with its words ("1 open"); a covered one is a tick and its count on the page. */
 .cov-cell{display:flex;flex-wrap:wrap;align-items:center;align-content:center;justify-content:center;gap:0 var(--space-1);width:100%;min-width:64px;min-height:36px;padding:var(--space-0-5) var(--space-1);border:1px solid transparent;border-radius:var(--r-sm);background:transparent;font-size:var(--text-xs);line-height:1.25;font-variant-numeric:tabular-nums;color:var(--muted)}
 .cov-cell>strong{font-weight:700}.cov-cell>span:not(.cov-ring,.iss-mark){flex:1 0 100%}
-.cov-cell>.icon{width:13px;height:13px;color:var(--ok-text)}
+.cov-cell>.icon{width:14px;height:14px;color:var(--ok-text)}
 .cov-ring{display:block;width:9px;height:9px;border:1.5px solid var(--muted);border-radius:var(--r-full)}
 .cov-cell.short{background:var(--warn-soft);color:var(--warn-text);border-color:var(--warn)}
 .cov-cell.advisory{color:var(--warn-text);border-color:var(--warn-line)}
@@ -1333,7 +1333,7 @@ body:has(#schedule-view .empty-state .button.primary) .planner-bar .add-session{
 .wk-day-top>span:not(.wk-cov){color:var(--muted)}
 .wk-cov{margin-left:auto;font-size:var(--text-2xs);color:var(--muted);white-space:nowrap}
 /* How full a day is (planner_week.ts fullness): a quiet tick, words only for what is missing. */
-:is(.wk-cov,.wk-sum) .icon{display:block;width:13px;height:13px;color:var(--ok-text)}
+:is(.wk-cov,.wk-sum) .icon{display:block;width:14px;height:14px;color:var(--ok-text)}
 /* A day column too narrow for "Sun 29  Published" (a side panel open) drops the word: the grey day and the key say it. */
 .wk-head>.wk-day{container-type:inline-size}
 @container (width < 132px){.sd-ctx .wk-cov{display:none}}

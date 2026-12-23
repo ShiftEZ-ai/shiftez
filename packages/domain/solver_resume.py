@@ -69,11 +69,35 @@ def paused_cycle_collection():
                 gc.enable()
 
 
+JSON_PIECE = 1 << 20  # characters of one text, or entries of one list
+
+
+def _json_pieces(value, depth=4):
+    """json.dumps(value) in pieces: a large model's text and its tables never exist a second and third time as a whole."""
+    def encode(part):
+        return json.dumps(part, ensure_ascii=False, separators=(',', ':'))
+
+    if type(value) is dict and value and depth:
+        for position, (key, item) in enumerate(value.items()):
+            yield (',' if position else '{') + encode({key: 0})[1:-2]  # the key as JSON writes it, with its colon
+            yield from _json_pieces(item, depth - 1)
+        yield '}'
+    elif type(value) in (str, list) and len(value) > JSON_PIECE:
+        opening, closing = ('"', '"') if type(value) is str else ('[', ']')
+        yield opening
+        for start in range(0, len(value), JSON_PIECE):
+            yield (',' if start and type(value) is list else '') + encode(value[start:start + JSON_PIECE])[1:-1]
+        yield closing
+    else:
+        yield encode(value)
+
+
 def compress_state(state):
     """Encode the immutable preparation as JSON inside the existing gzip envelope."""
     buffer = io.BytesIO()
     with gzip.GzipFile(fileobj=buffer, mode='wb', compresslevel=1, mtime=0) as compressed:
-        compressed.write(json.dumps(state, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+        for piece in _json_pieces(state):
+            compressed.write(piece.encode('utf-8'))
         # Match the sync flush the old text wrapper wrote before gzip closed.
         compressed.flush()
     return {'encoding': 'gzip', 'data': base64.b64encode(buffer.getbuffer()).decode('ascii'),

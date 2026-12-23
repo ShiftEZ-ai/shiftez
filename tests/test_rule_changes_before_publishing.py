@@ -55,6 +55,12 @@ def told(h, rota, role='coordinator'):
     return whole
 
 
+def audited(h, rota):
+    with transaction(h.app.state.engine) as db:
+        entry = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == 'workspace.publish', m.AuditEvent.target_id == rota['id']))
+        return entry.detail.get('rule_changes')
+
+
 def names(found, key):
     return [(row['name'], row['change']) if key == 'changed' else row['name'] for row in (found or {}).get(key, [])]
 
@@ -76,9 +82,9 @@ def test_rules_changed_since_the_approval_are_named_and_recorded(h, monkeypatch)
     assert names(found, 'not_checked') == [] and kept['name'] not in str(found)
     assert told(h, rota, 'approver') == found
     published = step(h, rota, 'publish', status=200)
-    with transaction(h.app.state.engine) as db:
-        entry = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == 'workspace.publish', m.AuditEvent.target_id == rota['id']))
-        assert entry.detail['rule_changes'] == found == published['rule_changes']
+    assert published['rule_changes'] == found
+    entry = audited(h, rota)
+    assert entry == {'changed': [{key: row[key] for key in ('id', 'revision', 'change')} for row in found['changed']]}
 
 
 @BOTH
@@ -136,4 +142,43 @@ def test_names_are_only_for_those_who_may_read_rules(h, monkeypatch):
     rota = approved(h)
     weekly_limit(h)
     monkeypatch.setattr(approved_rules, 'can_read_rules', lambda _actor: False)
-    assert told(h, rota) == {'changed': [{'id': None, 'name': None, 'change': 'added'}], 'not_checked': []}
+    assert told(h, rota) == {'changed': [{'id': None, 'revision': None, 'name': None, 'change': 'added'}], 'not_checked': []}
+
+
+@BOTH
+def test_the_audit_log_holds_a_rule_added_while_the_dialog_was_open(h):
+    rota = approved(h)
+    weekly_limit(h)
+    opened = told(h, rota)
+    late = h.policy({**LIMIT, 'maximum': 2}, {'person_id': h.seed['people'][0]}, severity='advisory')
+    step(h, rota, 'publish', status=200)
+    entry = audited(h, rota)
+    assert opened['not_checked'] == [] and [row['id'] for row in entry['not_checked']] == [late['id']]
+    # An operator reads the log and not the rules: they get the rule's version, never its name, which can name a person.
+    if 'operator' not in h.seed['identities']:
+        identity(h, 'operator', ['operator'])
+    assert h.client('operator').get('/api/policies').status_code == 403
+    log = h.client('operator').get('/api/audit')
+    assert log.status_code == 200 and late['id'] in log.text and late['name'] not in log.text
+
+
+GOAL = {'kind': 'balance_goal', 'metric': 'hours'}
+
+
+@BOTH
+@pytest.mark.parametrize('kind', ['person', 'days', 'goal', 'new number', 'removed'])
+def test_taking_in_the_department_changes_settles_every_kind(h, kind):
+    """What the second line tells the coordinator to do works for each rule it can name."""
+    scope = {'person': {'person_id': h.seed['people'][0]}, 'days': {'weekdays': [4]}}.get(kind, {})
+    before = h.policy(LIMIT, severity='advisory') if kind in ('new number', 'removed') else None
+    rota = draft(h)
+    if kind == 'removed':
+        h.command('approver', 'policy.retire', {'reason': 'Synthetic retirement'}, before['id'], before['revision'])
+    else:
+        rule = replacement(h, before, maximum=2) if before else h.policy(GOAL if kind == 'goal' else LIMIT, scope, severity='advisory')
+    approved(h, rota)
+    assert names(told(h, rota), 'not_checked') == ([] if kind == 'removed' else [rule['name']])
+    step(h, rota, 'reopen', status=200)
+    h.refresh_draft_baseline(h.detail(rota)['workspace'])
+    approved(h, rota)
+    assert told(h, rota) is None

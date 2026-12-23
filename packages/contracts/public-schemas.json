@@ -26296,6 +26296,17 @@
             ],
             "title": "Id"
           },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
           "name": {
             "anyOf": [
               {
@@ -26319,6 +26330,7 @@
         },
         "required": [
           "id",
+          "revision",
           "name",
           "change"
         ],
@@ -26340,6 +26352,17 @@
             ],
             "title": "Id"
           },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
           "name": {
             "anyOf": [
               {
@@ -26354,6 +26377,7 @@
         },
         "required": [
           "id",
+          "revision",
           "name"
         ],
         "title": "ReviewedRule",

@@ -38,7 +38,8 @@ _SAFETY_MESSAGE = ("A safety rule was removed from the department after this dra
                    "configuration and choose Use all defaults. This also takes in every other department change and clears the "
                    "values kept for this rota.")
 _SAFETY_APPROVAL_MESSAGE = ("A safety rule was removed or made less strict after this draft was made, and your department does not "
-                            "take that into an existing draft. This draft keeps the stricter rule. To plan without it, make a new draft.")
+                            "take that into an existing draft. This draft keeps the stricter rule. To plan without it, copy this rota "
+                            "into a new draft; its people are copied too.")
 
 
 def _field_label(field):

@@ -57,7 +57,9 @@ def compare(db, workspace, *, checked=None):
     if checked is None:
         checked = _recorded_rules(db, workspace)
         if today.keys() - checked:
-            checked = {row['id'] for row in domain_snapshot(db, workspace)['policies']}
+            # Only the rules: no duty, colleague's rota or fairness history is read for them.
+            checked = {row['id'] for row in domain_snapshot(db, workspace, own_shifts=[], include_external=False,
+                include_fairness=False, include_objectives=False, include_manifest=False)['policies']}
     not_checked = [today[ident] for ident in today.keys() - checked]
     left_out = {row['id'] for row in not_checked}
     replaced, catalogue = set(), set()
@@ -71,13 +73,20 @@ def compare(db, workspace, *, checked=None):
         replaced |= _earlier_versions(row)
         catalogue |= {entry} - {None}
         if ident not in left_out:
-            changed.append({'id': ident, 'name': row['name'], 'change': 'changed' if before else 'added'})
-    changed += [{'id': ident, 'name': row['name'], 'change': 'removed'} for ident, row in then.items()
+            changed.append({'id': ident, 'revision': row['revision'], 'name': row['name'], 'change': 'changed' if before else 'added'})
+    changed += [{'id': ident, 'revision': row['revision'], 'name': row['name'], 'change': 'removed'} for ident, row in then.items()
                 if ident not in today and ident not in replaced and row['definition']['rule'].get('id') not in catalogue]
     order = {'changed': 0, 'added': 1, 'removed': 2}
     return {'changed': sorted(changed, key=lambda row: (order[row['change']], row['name'], row['id'])),
-            'not_checked': sorted(({'id': row['id'], 'name': row['name']} for row in not_checked),
+            'not_checked': sorted(({'id': row['id'], 'revision': row['revision'], 'name': row['name']} for row in not_checked),
                                   key=lambda row: (row['name'], row['id']))}
+
+
+def recorded(found):
+    """The comparison as the audit log keeps it: which version of which rule. No names, as not every reader of the log may
+    read rules, and a rule can carry a person's name."""
+    return {key: [{field: value for field, value in row.items() if field != 'name'} for row in rows]
+            for key, rows in (found or {}).items() if rows}
 
 
 def for_reader(db, actor, workspace, *, outdated):
@@ -90,4 +99,4 @@ def for_reader(db, actor, workspace, *, outdated):
         return None
     if can_read_rules(actor):
         return found
-    return {key: [{**row, 'id': None, 'name': None} for row in rows] for key, rows in found.items()}
+    return {key: [{**row, 'id': None, 'revision': None, 'name': None} for row in rows] for key, rows in found.items()}

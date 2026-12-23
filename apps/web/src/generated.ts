@@ -1331,6 +1331,7 @@ export type ChangedInputFact = {
 
 export type ChangedRule = {
   "id": string | null;
+  "revision": number | null;
   "name": string | null;
   "change": "changed" | "added" | "removed";
 };
@@ -5538,6 +5539,7 @@ export type ReviewStep = {
 
 export type ReviewedRule = {
   "id": string | null;
+  "revision": number | null;
   "name": string | null;
 };
 

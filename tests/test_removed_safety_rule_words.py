@@ -74,10 +74,12 @@ def test_where_the_department_asks_for_approval_a_new_draft_is_the_way(h):
             safety_use_default='needs_approval', actor_id=approver, proposed_by=approver, approved_by=approver,
             approved_at=m.now(), starts_on=date(2020, 1, 1), reason='Synthetic approval'))
     for refused in (take_in(h, rota, 409), use_all(h, rota, 409)):
-        assert refused['error']['code'] == 'SAFETY_RULE' and 'make a new draft' in refused['error']['message']
+        assert refused['error']['code'] == 'SAFETY_RULE' and 'copy this rota into a new draft' in refused['error']['message']
         assert 'Use all defaults' not in refused['error']['message']
     assert 'MIN_REST' in must_fix(h, rota)
-    fresh = h.workspace('Synthetic new draft', '2026-10-04', '2026-10-12')
-    for day in (FRIDAY, SATURDAY):
-        fresh = h.shift(fresh, *day)['workspace']
-    assert must_fix(h, fresh) == set()
+    source = h.detail(rota)
+    copied = h.command('coordinator', 'workspace.create', {'name': 'Synthetic copy', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+        'source_workspace_id': rota['id'], 'source_revision': source['workspace']['revision'], 'copy_people': True})['workspace']
+    people = [[seat['person_id'] for seat in shift['participants']] for shift in source['shifts']]
+    assert [[seat['person_id'] for seat in shift['participants']] for shift in h.detail(copied)['shifts']] == people and any(people)
+    assert must_fix(h, copied) == set()

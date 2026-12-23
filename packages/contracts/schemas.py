@@ -345,6 +345,7 @@ class LivePulse(Schema):
 
 class ReviewedRule(Schema):
     id: ID | None
+    revision: int | None
     name: str | None
 
 

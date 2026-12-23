@@ -1,4 +1,6 @@
 """Session refusals disclose only guidance appropriate to the action and current, visible saved seats."""
+import json
+
 import pytest
 
 from tests.test_client_app_fragments import cut
@@ -1013,4 +1015,106 @@ assert.equal(link.value,'s2');assert.ok(!link.disabled);assert.ok(held());
 globalThis.fetch=ask;calculate(form);await until(()=>!held());
 const saved=new Promise(done=>form.addEventListener('rota-form-saved',done,{once:true}));
 submit(form);await saved;assert.equal(writes.at(-1).payload.participants[0].supervisor_person_id,'s2');
+""")
+
+
+# Copy, Exchange and the two recurring-session dialogs send their change through draftImpact without a session.
+DIALOG = REFUSE + r"""
+const {draftImpact}=await mod('draft_impact.js');
+const refusal=(status,code)=>new Response(JSON.stringify({error:{code,message:'Private record 73'}}),{status,headers:{'content-type':'application/json'}});
+const rota={...workspace,revision:5};
+let closed=false,first=()=>refusal(409,'STALE_REVISION'),second=()=>json({workspace:{...rota,revision:6},shifts:[]});
+let read=async()=>json({workspace:rota}),check=async()=>json(preview);
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/workspaces/w1'))return read();
+  const q=JSON.parse(opts.body);
+  if(path==='/api/planner/preview'){previews.push(q);return check(q);}
+  writes.push(q);return writes.length===1?first():second(q);
+};
+dom.formInto(main,()=>{closed=true;form.remove();},()=>{},f=>{
+  const note=document.createElement('textarea');f.append(note);
+  return draftImpact(f,ctx,()=>({kind,expected_revision:4,payload:{workspace_id:'w1',reason:note.value}}),kind==='draft.swap');
+});
+const form=main.querySelector('form'),reason=form.querySelector('textarea');
+const saveButton=buttonText(form,'Save'),calcBtn=buttonText(form,'Calculate draft impact');
+const done=async()=>{await until(()=>closed||!saveButton.hasAttribute('aria-busy'));};
+const alerts=()=>form.querySelectorAll('[role=alert]').map(n=>n.textContent);
+"""
+DIALOG_KINDS = ['shift.copy', 'draft.swap', 'series.expand', 'series.reconcile']
+EDITED = ('The rota changed, and you edited this meanwhile. The earlier changes were not saved. '
+          'Save again to save what is here now.')
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('during', ['rota read', 'check', 'refused check', 'refused save'])
+def test_the_one_stale_retry_never_saves_values_edited_since(client_modules, kind, during):
+    run(client_modules, f"const kind='{kind}',during='{during}',edited={json.dumps(EDITED)};" + DIALOG + r"""
+const held=hold(),reached=hold();
+const wait=async answer=>{reached.send();await held.promise;return answer();};
+if(during==='rota read')read=()=>wait(()=>json({workspace:rota}));
+if(during==='check')check=()=>wait(()=>json(preview));
+if(during==='refused check')check=()=>wait(()=>refusal(422,'EDIT_INVALID'));
+if(during==='refused save')second=()=>wait(()=>refusal(422,'EDIT_INVALID'));
+change(reason,'First');submit(form);await reached.promise;
+change(reason,'Second');held.send();await done();
+assert.ok(!closed);assert.deepEqual(alerts(),[edited]);assert.doesNotMatch(form.textContent,/Private|73/);
+assert.equal(reason.value,'Second');assert.ok(!saveButton.disabled);
+const sent=during==='refused save'?2:1;assert.equal(writes.length,sent);
+check=async()=>json(preview);await tick(900);await settle();assert.equal(writes.length,sent,'nothing is saved until the person presses again');
+read=async()=>json({workspace:rota});first=second=()=>json({workspace:{...rota,revision:6},shifts:[]});
+submit(form);await until(()=>closed);
+assert.equal(writes.length,sent+1);assert.equal(writes.at(-1).payload.reason,'Second');
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_the_one_stale_retry_still_saves_untouched_values_by_itself(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + DIALOG + r"""
+change(reason,'First');submit(form);await until(()=>closed);
+assert.deepEqual(writes.map(q=>[q.expected_revision,q.payload.reason]),[[4,'First'],[5,'First']]);assert.equal(previews.at(-1).expected_revision,5);
+""")
+
+
+def test_a_retry_that_fails_on_the_server_never_says_that_the_earlier_values_were_not_saved(client_modules):
+    # Unlike a refusal, a server error does not prove that nothing was saved.
+    run(client_modules, "const kind='shift.copy';" + DIALOG + r"""
+const held=hold(),reached=hold();
+second=async()=>{reached.send();await held.promise;return refusal(500,'INTERNAL_ERROR');};
+change(reason,'First');submit(form);await reached.promise;change(reason,'Second');held.send();await done();
+assert.ok(!closed);assert.equal(writes.length,2);assert.equal(alerts().length,1);assert.doesNotMatch(alerts()[0],/were not saved/);
+assert.equal(reason.value,'Second');
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('stage', ['preview', 'save', 'rota read', 'second check', 'second save'])
+@pytest.mark.parametrize('closed_by', ['no longer a draft', 'access ended'])
+def test_a_rota_closed_to_the_dialog_holds_it_for_good(client_modules, kind, stage, closed_by):
+    run(client_modules, f"const kind='{kind}',stage='{stage}',ended={str(closed_by == 'access ended').lower()};" + DIALOG + r"""
+const shut=()=>ended?refusal(403,'FORBIDDEN'):refusal(409,'WORKFLOW_STATE');
+if(stage==='preview')check=async()=>shut();
+if(stage==='save')first=shut;
+if(stage==='rota read')read=async()=>ended?shut():json({workspace:{...rota,status:'submitted'}});
+if(stage==='second check')check=async()=>shut();
+if(stage==='second save')second=shut;
+change(reason,'Keep this');
+if(stage==='preview'){calcBtn.click();await until(()=>alerts().length);}else{submit(form);await done();}
+await settle();
+const said=ended?'Your access to this rota has changed. Check the latest rota on Schedule.'
+  :'This rota is no longer a draft, so nothing was saved. Check the latest rota on Schedule.';
+assert.ok(!closed);assert.deepEqual(alerts(),[said]);assert.doesNotMatch(form.textContent,/Private|73/);
+assert.ok(saveButton.disabled);assert.ok(calcBtn.disabled);assert.equal(reason.value,'Keep this');
+const sent=previews.length+writes.length;
+change(reason,'Keep editing');submit(form);calcBtn.click();await tick(50);await tick(900);await settle();
+assert.equal(previews.length+writes.length,sent);assert.ok(saveButton.disabled);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_another_refusal_leaves_the_dialog_usable(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + DIALOG + r"""
+first=()=>refusal(403,'GROUP_EDIT_AUTHORITY');
+change(reason,'First');submit(form);await done();
+assert.ok(!closed);assert.ok(!saveButton.disabled);assert.ok(!calcBtn.disabled);
+change(reason,'Second');submit(form);await until(()=>closed);assert.equal(writes.at(-1).payload.reason,'Second');
 """)

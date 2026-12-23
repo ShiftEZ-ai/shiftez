@@ -3424,7 +3424,13 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     form.append(error,el('div',{class:'form-footer span-2'},button('Cancel',tryClose,'secondary'),submit));
     if(!buildSteps(form))addStepRail(form,body);
     form.addEventListener('input',()=>error.replaceChildren());
-    form.addEventListener('change',()=>error.replaceChildren());
+    // A field typed in before the message appeared reports its change only when it is left, often by pressing Save. That is no
+    // new edit: clearing the message then would move Save away from under the press.
+    let typing:{field:HTMLInputElement;value:string}|undefined;
+    form.addEventListener('change',e=>{
+      const was=typing;typing=undefined;
+      if(!was||e.target!==was.field||was.field.value!==was.value)error.replaceChildren();
+    });
     // An invalid field in a closed section: open it, so the browser can focus the field and say what is wrong.
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
     // An impact asked for (Calculate again, Save) answers the refusal afresh. An automatic one (the pause after typing, whose
@@ -3448,6 +3454,8 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           if((e as {details?:{recoverable?:boolean}}).details?.recoverable)said.append(' ',button('Retry',()=>form.requestSubmit(),'secondary small'));
           const action=refusalAction?.(e,close);
           if(action)said.append(' ',action);
+          const field=document.activeElement as HTMLInputElement|null;
+          typing=field?.matches?.('input,textarea')?{field,value:field.value}:undefined;
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
           if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
         if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);

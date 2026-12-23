@@ -16,6 +16,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
 
+from .test_browser import holding
 from .test_browser_schedule import at, checked, october, show, settled, today
 from .test_browser_qa_planner import clinic, settled as planner_settled
 
@@ -283,6 +284,88 @@ def test_copying_past_a_supervisors_last_day_can_choose_another_day_and_save(bro
         save_dialog(dialog, 'Copy into draft')
         expect(dialog).to_have_count(0)
         assert len([s for s in h.detail(d)['shifts'] if s['start'].startswith('2026-10-16')]) == before + 1
+    finally:
+        context.close()
+
+
+def copy_first_session(page, h, d, change):
+    """Copy to… for the draft's first session, with a note. `change` alters the rota on the server as Save is sent, before
+    it arrives: the page cannot know of it yet. Returns the dialog, its Save and the note."""
+    show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+    view(page).locator('.wk-check').first.click()
+    expect(view(page).locator('.wk-check').first).to_be_checked()
+    bar = page.locator('#selection-bar')
+    copy = bar.get_by_role('button', name='Copy', exact=True)
+    if copy.count():
+        copy.click()
+    else:
+        bar.get_by_role('button', name=re.compile('More')).click()
+        page.get_by_role('menuitem', name='Copy', exact=True).click()
+    dialog = page.get_by_role('dialog', name=re.compile(r'^Copy 1 session to'))
+    dialog.get_by_label('First day of the copies', exact=True).fill('2026-10-16')
+    note = dialog.get_by_label('Change reason', exact=True)
+    note.fill('First note')
+    pending = [change]
+
+    def meanwhile(route):
+        if pending:
+            pending.pop()()
+        route.continue_()
+    page.route('**/api/commands', meanwhile)
+    return dialog, dialog.get_by_role('button', name='Copy into draft', exact=True), note
+
+
+def copies(h, d):
+    return len([s for s in h.detail(d)['shifts'] if s['start'].startswith('2026-10-16')])
+
+
+def test_a_copy_edited_while_the_changed_rota_is_checked_is_not_saved_by_itself(browser, live_server, h):
+    """The check after the change finds nothing, so the retry would save. The note was edited since: it must not."""
+    person = h.seed['people'][0]
+    d = h.shift(h.workspace('Quiet draft', '2026-10-14', '2026-10-21'), *at(14), people=[person])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
+    try:
+        dialog, save, note = copy_first_session(page, h, d, lambda: h.shift(d, *at(18), people=[person]))
+        before = copies(h, d)
+        with holding(page) as held:
+            held.hold('**/api/planner/preview')
+            save.click()
+            wait_held(page, held['**/api/planner/preview'])
+            note.fill('Second note')
+            with page.expect_response('**/api/planner/preview') as checked_again:
+                held.release('**/api/planner/preview')
+            assert checked_again.value.json()['validation']['findings'] == []
+        expect(dialog.get_by_role('alert').filter(has_text='you edited this meanwhile')).to_be_visible()
+        expect(dialog).to_contain_text('The earlier changes were not saved.')
+        expect(note).to_have_value('Second note')
+        expect(save).to_be_enabled()
+        assert copies(h, d) == before
+        with page.expect_request('**/api/commands') as sent:
+            save.click()
+        assert sent.value.post_data_json['payload']['reason'] == 'Second note'
+        expect(dialog).to_have_count(0)
+        assert copies(h, d) == before + 1
+    finally:
+        context.close()
+
+
+def test_a_copy_into_a_rota_sent_for_review_meanwhile_holds_the_dialog(browser, live_server, h):
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
+    try:
+        def leave_draft():
+            with transaction(h.app.state.engine, write=True) as db:
+                row = db.get(m.Workspace, d['id'])
+                row.status, row.revision = 'submitted', row.revision + 1
+        dialog, save, note = copy_first_session(page, h, d, leave_draft)
+        before = copies(h, d)
+        save.click()
+        expect(dialog.get_by_role('alert').filter(has_text='This rota is no longer a draft')).to_be_visible()
+        expect(save).to_be_disabled()
+        expect(dialog.get_by_role('button', name='Calculate draft impact', exact=True)).to_be_disabled()
+        note.fill('Second note')
+        expect(save).to_be_disabled()
+        assert copies(h, d) == before
     finally:
         context.close()
 

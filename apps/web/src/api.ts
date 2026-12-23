@@ -22,7 +22,7 @@ type AuditedCommand=keyof typeof AUDIT_ACTION_CATALOGUE;
 type RotaCommand={[K in AuditedCommand]:(typeof AUDIT_ACTION_CATALOGUE)[K]['group'] extends 'rotas'?K:never}[AuditedCommand];
 type SessionGuidance=string|null|((payload:Record<string,unknown>,index?:number)=>string|null);
 const keepsRefusal=<K extends string>(...kinds:K[])=>Object.fromEntries(kinds.map(kind=>[kind,null])) as Record<K,null>;
-const checkSchedule='Check the latest rota on Schedule.';
+export const checkSchedule='Check the latest rota on Schedule.';
 export const reopenForReview=(view:string)=>`Reopen ${view} and check the details.`;
 /** What to do next when a command that changes a draft's sessions or assignments is refused because a record is
  *  unavailable. null: it changes no existing draft session, so the server's own words are kept. Every rota command in the contract needs a

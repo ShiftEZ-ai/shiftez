@@ -1,7 +1,7 @@
 import {holdAfterPress,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
-import {abortSlot,get,latestSignal,request,command,ownErrors,rotaMeta,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
+import {checkSchedule,abortSlot,get,latestSignal,request,command,ownErrors,rotaMeta,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {supervisorReads,MatchesSeat} from './supervisor_options.js';
@@ -129,6 +129,10 @@ export function stopDraftImpact(form:HTMLFormElement,calculate:HTMLButtonElement
 }
 
 let previewSlotSequence=0;
+const NOT_DRAFT=`This rota is no longer a draft, so nothing was saved. ${checkSchedule}`;
+/** A refusal that no change of the values can answer: the rota has left the draft stage, or this account may not edit it. */
+const rotaClosed=(error:unknown)=>!(error instanceof ApiError)?'':error.status===409&&error.code==='WORKFLOW_STATE'?NOT_DRAFT
+  :error.status===403&&error.code==='FORBIDDEN'?`Your access to this rota has changed. ${checkSchedule}`:'';
 
 /** The server executes the same mutation inside a rolled-back savepoint.
  * Async local-time resolution and form changes must finish before a preview
@@ -283,6 +287,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     }catch(error){
       // Discard aborted, superseded, or post-save preview errors so a late preview never overwrites newer state.
       if(obsolete()||(error instanceof ApiError&&error.code==='PAGE_LEFT'))return;
+      const closed=!session&&rotaClosed(error);
+      if(closed){stopForReopen(closed);return;}
       if(error instanceof UnavailableChange){
         const say=await changeable(error,body,ended);
         // A save started meanwhile gets its own answer. An edit does not undo a loss, and waits for a check of its own.
@@ -383,7 +389,10 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     if(saving||was!==epoch||running||(now?now===captured||now===refused:!captured&&!refused))return;
     invalidate();soon();});
   // Non-supervised draft edits: automatically reconcile once on 409 STALE_REVISION / STALE_PREVIEW / STALE_INPUTS.
-  const reconcileStaleDraft=async(value:Command,workspaceId:string,seen:boolean,unchanged?:()=>boolean):Promise<Row>=>{
+  const reconcileStaleDraft=async(value:Command,workspaceId:string,seen:boolean,started:number):Promise<Row>=>{
+    // The retry is for the values that were sent. Once they are edited it stops: they save when the person presses again.
+    const edited='The rota changed, and you edited this meanwhile. The earlier changes were not saved. Save again to save what is here now.';
+    const stillAsked=()=>{if(started!==epoch)throw new Error(edited);};
     const reconcileSignal=latestSignal(reconcileSlot);
     const hostDialog=typeof form.closest==='function'?form.closest('dialog'):null;
     const onDialogClose=()=>abortSlot(reconcileSlot,reconcileSignal);
@@ -394,11 +403,13 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const freshW=(meta as unknown as Row).workspace as Row|undefined;
       if(!freshW||freshW.status!=='draft'){
         void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
-        throw new Error('This rota is no longer a draft, so nothing was saved.');
+        stopForReopen(NOT_DRAFT);throw new Error('');
       }
+      stillAsked();
       const freshCmd:Command={...value,expected_revision:freshW.revision};
       const preview=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify(freshCmd),signal:reconcileSignal})
         .catch(error=>{throw sessionRefusal(error,freshCmd.kind,freshCmd.payload,true);});
+      stillAsked();
       const freshSnap=snapshotPreview(preview);
       const changed=seen
         ?(!capturedPreview||!samePreview(capturedPreview,freshSnap))
@@ -414,11 +425,13 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
         throw new Error('');
       }
-      return await ownErrors(()=>command(freshCmd.kind,freshCmd.payload,freshCmd.target_id??undefined,freshW.revision,preview.source_fingerprint,unchanged));
+      return await ownErrors(()=>command(freshCmd.kind,freshCmd.payload,freshCmd.target_id??undefined,freshW.revision,preview.source_fingerprint));
     }catch(reconcileError){
       if(reconcileError instanceof Error&&reconcileError.message==='')throw reconcileError;
-      if(reconcileError instanceof UnavailableChange){stopForReopen(reconcileError.message);throw new Error('');}
+      const closed=reconcileError instanceof UnavailableChange?reconcileError.message:rotaClosed(reconcileError);
+      if(closed){stopForReopen(closed);throw new Error('');}
       if(reconcileError instanceof ApiError&&reconcileError.status>=400&&reconcileError.status<500){
+        stillAsked();
         if(reconcileError.status===409&&['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS'].includes(reconcileError.code)){
           void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
           throw new Error('The rota changed again while retrying. Review the updated draft and try again.');
@@ -488,7 +501,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
           if(started!==epoch){soon();throw new Error('The earlier changes were not saved.');}
           output.replaceChildren(note(say(),'error'));refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');
         }
-        if(!session&&error instanceof UnavailableChange){stopForReopen(error.message);throw new Error('');}
+        const closed=session?'':error instanceof UnavailableChange?error.message:rotaClosed(error);
+        if(closed){stopForReopen(closed);throw new Error('');}
         // A fingerprint can fail before the revision check. It describes only the proposal sent.
         if(session&&staleSessionInputs(error,saveFingerprint)&&!unchanged?.())
           throw new Error(session.problem()||'The earlier changes were not saved.');
@@ -500,7 +514,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         const workspaceId=typeof value.payload?.workspace_id==='string'?value.payload.workspace_id:'';
         if(!session&&workspaceId&&error instanceof ApiError&&error.status===409
           &&['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS'].includes(error.code)){
-          return await reconcileStaleDraft(value,workspaceId,seen,unchanged);
+          return await reconcileStaleDraft(value,workspaceId,seen,started);
         }
         if(started===epoch&&(!session||session.valid()))checkAccess(error,now);
         if(session?.problem())throw new Error(session.problem());

@@ -13,7 +13,8 @@
 // Boxes are measured where they come to rest: focus opens the rail and a wider window closes the phone's menu, both over
 // 0.18 s, and part-way the menu cuts the ring of a link it is still making room for. So transitions of a size or place
 // are brought to their end, and the page's own handlers of that end have run. Animations (a spinner) go on.
-async ({allow, focus}) => {
+// `due`: whether the page still has something to fit to its room; waited for (a while: what is never fitted is measured).
+async ({allow, focus, due = () => false}) => {
   const frame = () => new Promise(r => requestAnimationFrame(r));
   const atRest = async (of = () => true) => {
     for (let round = 0; round < 10; round++) {
@@ -30,6 +31,7 @@ async ({allow, focus}) => {
     throw new Error('The layout never came to rest');
   };
   await atRest();
+  for (let n = 0; n < 300 && due(); n++) { await frame(); await atRest(); }
   const found = [], seen = new Set();
   const allowed = el => allow.some(s => el.closest(s));
   const where = el => {

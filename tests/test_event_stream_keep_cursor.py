@@ -44,6 +44,7 @@ def test_kept_job_stream_preserves_cursor_across_unwatch_and_eviction(h, monkeyp
         await real_sleep(0)
 
     monkeypatch.setattr(asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(live, "_history_topics", 2)
 
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
@@ -63,12 +64,12 @@ def test_kept_job_stream_preserves_cursor_across_unwatch_and_eviction(h, monkeyp
                 ev0, initial = _parse_sse(await anext(body))
                 assert ev0 == "pulse" and initial["changes"] is None
 
-                # 1. Watched job finishes (department workspace completion + job topic).
-                live.changed(dept_id, scope="workspace", id=workspace["id"], job_id=job["id"])
+                # 1. The watched job's own topic delivers its exact event, including on a first unseen topic.
+                live.changed(live.job_topic(dept_id, job["id"]), scope="jobs", id=job["id"])
                 await real_sleep(0)
                 ev1, done_pulse = _parse_sse(await anext(body))
                 assert ev1 == "pulse"
-                assert done_pulse["changes"] == [{"scope": "workspace", "id": workspace["id"], "job_id": job["id"]}]
+                assert done_pulse["changes"] == [{"scope": "jobs", "id": job["id"]}]
 
                 # 2. Client unwatches job without reconnecting: stream stays open and cursor continues.
                 live.changed(dept_id, scope="availability", id=h.seed["people"][0])
@@ -77,8 +78,10 @@ def test_kept_job_stream_preserves_cursor_across_unwatch_and_eviction(h, monkeyp
                 assert ev2 == "pulse"
                 assert next_pulse["changes"] == [{"scope": "availability", "id": h.seed["people"][0]}]
 
-                # 3. Lost-event / listener-reconnect invalidation yields changes=None for full client reload.
-                live.invalidate()
+                # 3. Evict both subscribed topics, then wake the department. The lost cursor must reload fully.
+                live._bump("eviction-a", {"scope": "inbox", "id": "a"})
+                live._bump("eviction-b", {"scope": "inbox", "id": "b"})
+                live.changed(dept_id, scope="availability", id=h.seed["people"][0])
                 await real_sleep(0)
                 ev3, lost_pulse = _parse_sse(await anext(body))
                 assert ev3 == "pulse" and lost_pulse["changes"] is None
@@ -98,6 +101,62 @@ def test_kept_job_stream_preserves_cursor_across_unwatch_and_eviction(h, monkeyp
     pulse_data = json.loads(next(line[6:] for line in lines if line.startswith("data: ")))
     assert pulse_data["changes"] is None
     assert pulse_data["activity"] > before["activity"]
+
+
+def test_terminal_job_topic_is_dropped_after_its_final_event(h, monkeypatch):
+    """A kept stream stops waiting on a job topic after the job leaves the running states."""
+    _, job = generation_job(h)
+    cookie = h.client("coordinator").cookies["rota_session"]
+    endpoint = next(route.endpoint for route in h.app.routes if route.path == "/api/events")
+    dept_id = h.seed["department_id"]
+    real_sleep = asyncio.sleep
+
+    async def fast_sleep(_delay):
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", fast_sleep)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def scenario():
+        live.attach(asyncio.get_running_loop())
+        try:
+            request = Request(
+                {"type": "http", "path": "/api/events",
+                 "headers": [(b"cookie", f"rota_session={cookie}".encode())]},
+                receive,
+            )
+            response = await endpoint(request, once=False, workspace_id=None, job_id=[job["id"]])
+            body = response.body_iterator
+            try:
+                assert await anext(body) == ": connected\n\n"
+                _, initial = _parse_sse(await anext(body))
+                assert initial["changes"] is None
+
+                with transaction(h.app.state.engine, write=True) as db:
+                    db.get(m.Job, job["id"]).status = "succeeded"
+                live.changed(live.job_topic(dept_id, job["id"]), scope="jobs", id=job["id"])
+                await real_sleep(0)
+                event, final = _parse_sse(await anext(body))
+                assert event == "pulse"
+                assert final["changes"] == [{"scope": "jobs", "id": job["id"]}]
+
+                # A later event for the finished job must not wake this stream. The department topic remains live.
+                live.changed(live.job_topic(dept_id, job["id"]), scope="jobs", id=job["id"])
+                await real_sleep(0)
+                try:
+                    await asyncio.wait_for(anext(body), 0.1)
+                except asyncio.TimeoutError:
+                    pass
+                else:
+                    raise AssertionError("finished job topic remained subscribed")
+            finally:
+                await body.aclose()
+        finally:
+            live.detach(asyncio.get_running_loop())
+
+    asyncio.run(scenario())
 
 
 def test_kept_job_stream_enforces_tenant_scoping_deleted_workspace_retry_and_pulse_fallback(h, monkeypatch):

@@ -229,6 +229,11 @@ def job_topic(department_id, job_id):
 
 def subscription_topics(state, workspace_id=None, job_ids=()):
     department = state['department_id']
+    # A kept stream may outlive a job panel. The pulse reader supplies the IDs
+    # that are still queued or running so terminal job topics leave the stream
+    # after their final event has been delivered.
+    if state.get('_active_job_ids') is not None:
+        job_ids = state['_active_job_ids']
     # Coordinators receive the private generation stream even before a rota is
     # selected; a selected rota adds its own topic so another rota cannot wake
     # this view. Staff stay on the department stream only.
@@ -239,7 +244,7 @@ def subscription_topics(state, workspace_id=None, job_ids=()):
 
 def _bump(topic, change=None):
     global _sequence, _evicted_version
-    previous = _versions.get(topic, _sequence)
+    previous = _versions.get(topic, _evicted_version)
     _sequence += 1
     _versions[topic] = _sequence
     ring = _changes.setdefault(topic, deque(maxlen=_history_size))

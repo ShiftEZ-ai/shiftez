@@ -41,7 +41,7 @@ from .validation import coverage_boundaries, coverage_boundary_inputs
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread, supervision_opportunity, qualified
 from .supervision_levelling import session_spread_groups, spread_gap
 from .weekly_rounds import compile_rounds, matching_groups, rank_for, strict_rules
-from .fairness import goal_applies
+from .fairness import goal_applies, ranked_turns
 from packages.contracts.schemas import safety_rule
 
 from .solver_rules import COMPILER_VERSION, SUPPORTED_RULES, compatibility_issues, PLANNING_LIMITS, session_span_days
@@ -753,7 +753,7 @@ def _discard_build_tables(data):
     leadership.prepare(data)
 
 
-def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None, rule_issues=None, *, _for_reconciliation=False, _round_check=False):
+def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None, rule_issues=None, *, _for_reconciliation=False, _round_check=False, _ranked_check=False):
     started = time.monotonic()
     result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
               'input_fingerprint': snapshot['fingerprint'], 'additions': [], 'removals': [],
@@ -1824,10 +1824,13 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     pairings = {}
     pairs_by_trainee = defaultdict(dict)
     counted_shifts = {}  # sid -> (trainees, supervisor capacities, rule) for shifts paired by counting
-    # Pre-filter policy subsets once before per-shift pairing checks; scope pairing_sensitive per shift.
+    # Rules that care *which* supervisor a trainee has need one variable per trainee-supervisor pair.
+    # `named_without_order` leaves out the ranked lines: which duties would name pairs without them. The order itself
+    # always names them: it must know whose trainees a replaced supervisor had.
+    # Each list is filtered once here, before the checks that run per duty.
     spread_policies = [p for p in data['policies']
                        if p['definition']['rule']['kind'] in {'spread_evenly', 'supervision_continuity'}]
-    pairing_sensitive_policies = [
+    pair_policies_named = [
         p for p in data['policies']
         if p['definition']['rule']['kind'] == 'max_duties' and p['definition']['rule'].get('group_by') == 'supervisor'
         or p['definition']['rule']['kind'] == 'allocation_preference' and (
@@ -1837,13 +1840,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             or p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'})
         or supervised_goal(p)
     ]
-    pairing_sensitive = bool(round_rules) or bool(pairing_sensitive_policies)
-    pairing_sensitive_ids = {id(p) for p in pairing_sensitive_policies}
+    from .ranked_turns import (KEPT_LINKS, VOLUME_PREFIX, add_links, compile_ranked, held_places, level_terms, ranked_goals,
+                               replaceable, total_links)
+    named_without_order = bool(round_rules) or any(not ranked_turns(p) for p in pair_policies_named)
+    ranked_lines = [] if feasibility_only else ranked_goals(data)
+    pairing_sensitive = named_without_order or bool(ranked_lines)
+    named_ids = {id(p) for p in pair_policies_named}
     pairing_need_policies = [
         p for p in data['policies']
         if p['definition']['rule']['kind'] in {'supervision_limit', 'spread_evenly', 'supervision_continuity'}
-        or id(p) in pairing_sensitive_ids
+        or id(p) in named_ids
     ]
+    ranked_policies = [p for p in pairing_need_policies if ranked_turns(p)] if ranked_lines else []
+    unranked_policies = [p for p in pairing_need_policies if not ranked_turns(p)]
 
     pf_policy_ids = {id(p) for p in data['policies'] if person_free(p['definition']['scope'])}
 
@@ -1875,7 +1884,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             attachment_cache[sid] = found
         return attachment_cache[sid]
 
-    def counted_pairing(shift, supervision, intervals):
+    def counted_pairing(shift, supervision, intervals, *, sensitive):
         """Supervisor capacities when any trainee may pair with any supervisor present.
 
         Then a valid named pairing exists exactly when total capacity covers the trainees (the marriage theorem's
@@ -1884,7 +1893,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         """
         sid = shift['id']
         spread_present = any(_policy_applies_any(p, sid, shift, intervals) for p in spread_policies)
-        if pairing_sensitive or spread_present or attachments_on(shift) or any((assignment_fixed(shift, p) or protects_existing(data, shift, p)) and (
+        if sensitive or spread_present or attachments_on(shift) or any((assignment_fixed(shift, p) or protects_existing(data, shift, p)) and (
                 p['participation'] == 'trainee' or p.get('supervisor_person_id')) for p in shift['participants']):
             return None
         start, end = aware(shift['start']), aware(shift['end'])
@@ -1929,6 +1938,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
 
     from .conditions import trainee_place_placement
     from .fill_priority import FillPriority, allocation_tier, first_trainee_place_objectives, trainee_place_policies
+    ranked_recorded = []  # (duty, trainee, supervisor) saved links of work a fill-gaps run keeps: the order never swaps them
+    later_links = {}  # duty -> what `start_order` needs to add the links that only the order reads (plain data)
     ranks = {}
     shifts_by_id = {s['id']: s for s in shifts}
     if generating and order_rules:
@@ -2066,11 +2077,34 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     groups = matching_groups(data, round_rules, shift, pid)
                     if groups:
                         round_members[pid] = groups
-        needs_pairing = supervision and (round_members or companion_pairing or bool(attachments_on(shift)) or supervision.get('require_pairing') or any(
-            _policy_applies_any(p, sid, shift, duty_intervals)
-            for p in pairing_need_policies))
+        pair_readers = lambda policies: supervision and (round_members or companion_pairing or bool(attachments_on(shift)) or supervision.get('require_pairing') or any(
+            _policy_applies_any(p, sid, shift, duty_intervals) for p in policies))
+        read = pair_readers(unranked_policies)
+        # A fixed trainee keeps the recorded link, so the order may not replace that supervisor either.
+        needs_pairing = read or ranked_lines and supervision and (pair_readers(ranked_policies) or any(
+            p.get('supervisor_person_id') and (assignment_fixed(shift, p) or protects_existing(data, shift, p))
+            for p in shift['participants']))
         pairing = supervision and sid in editable and needs_pairing and not companion_pairing and counted_pairing(
-            shift, supervision, duty_intervals)
+            shift, supervision, duty_intervals, sensitive=pairing_sensitive)
+        if (ranked_lines and not _for_reconciliation and sid in editable and needs_pairing and not companion_pairing):
+            # Without the ranked lines this duty's links are named after the search (counted) or not at all. It is
+            # compiled that way, and `start_order` adds the links the order reads once the places are settled.
+            counted = read and counted_pairing(shift, supervision, duty_intervals, sensitive=named_without_order)
+            if counted or not read:
+                needs_pairing, pairing = read, counted
+                intervals_for = {pid: trainee_intervals(data, shift, participants[sid, pid]) for pid in by_shift[sid]}
+                saved = {p['person_id']: p for p in shift['participants'] if p['person_id'] in by_shift[sid]}
+                fixed = sorted(pid for pid, p in saved.items() if assignment_fixed(shift, p) or protects_existing(data, shift, p))
+                kept = {pid: p['supervisor_person_id'] for pid, p in sorted(saved.items())
+                        if p.get('supervisor_person_id') and keep_assignment(data, shift, p)}
+                linked = saved if pair_readers(ranked_policies) else {*fixed, *kept}  # unread links go as they do without the rule
+                later_links[sid] = {
+                    'eligible': {pid: [q for q in by_shift[sid] if q != pid
+                                       and all(is_supervisor(sid, q, a, b) for a, b in intervals)]
+                                 for pid, intervals in intervals_for.items() if intervals},
+                    'names': {pid: saved[pid]['supervisor_person_id'] for pid in linked
+                              if saved[pid].get('supervisor_person_id')},
+                    'fixed': fixed, 'kept': kept, 'caps': []}
         if pairing:
             trainees, caps, named = pairing
             counted_shifts[sid] = (trainees, caps, named['id'] if named else None)
@@ -2092,31 +2126,31 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 keep_pair = original and recorded_pair_fixed(
                     data, shift, original, named=bool(original.get('supervisor_person_id')),
                     companion=companion_pairing, weekly=pid in round_members)
-                pairs = []
-                for supervisor in by_shift[sid]:
-                    if supervisor == pid or not all(is_supervisor(sid, supervisor, a, b) for a, b in intervals):
-                        continue
-                    pair = model.new_bool_var(f'pair:{sid}:{pid}:{supervisor}')
+                if (ranked_lines and original and original.get('supervisor_person_id')
+                        and keep_assignment(data, shift, original)):
+                    ranked_recorded.append((sid, pid, original['supervisor_person_id']))
+
+                def restrict(supervisor, pair):
                     if keep_pair:
                         model.add(pair == int(original.get('supervisor_person_id') == supervisor))
                     if any(rank_for(data, policies, shift, pid, supervisor) is None
                            for policies in round_members.get(pid, {}).values()):
                         model.add(pair == 0)
-                    pairings[sid, pid, supervisor] = pair
-                    pairs_by_trainee[sid, pid][supervisor] = pair
-                    model.add(pair <= choices[sid, supervisor])
-                    pairs.append(pair)
+                links = add_links(model, sid, pid, [
+                    supervisor for supervisor in by_shift[sid]
+                    if supervisor != pid and all(is_supervisor(sid, supervisor, a, b) for a, b in intervals)],
+                    choices, pairings, restrict)
+                pairs_by_trainee[sid, pid].update(links)
                 for q, strength in sorted(attachments_on(shift).get(pid, {}).items()):
                     pair = pairings.get((sid, pid, q))
                     if pair is None:
                         continue
                     if strength == 'required':  # both on: the trainee is the consultant's
                         model.add(pair >= choices[sid, pid] + choices[sid, q] - 1).with_name('attachment:' + sid)
-                if supervision.get('require_pairing') or pid in round_members:
-                    constraint = model.add(sum(pairs) == choices[sid, pid]).with_name('duty:' + sid)
-                    strict_constraints.add(constraint.index)
-                else:
-                    model.add(sum(pairs) <= choices[sid, pid])
+                required = supervision.get('require_pairing') or pid in round_members
+                constraint = total_links(model, links.values(), choices[sid, pid], required)
+                if required:
+                    strict_constraints.add(constraint.with_name('duty:' + sid).index)
         for a, b in duty_intervals:
             minutes = max(1, (b - a) // timedelta(minutes=1))
             present = present_at(shift, a, b)
@@ -2312,6 +2346,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         if pair is not None and supervisor not in supervisors:
                             model.add(pair == 0).with_name('duty:' + sid)
                 cap = trainee_cap(supervision['trainees_per_supervisor'], len(trainees))
+                if sid in later_links:  # the bounds every named link has below, for `start_order`
+                    for trainee in trainees:
+                        later_links[sid]['eligible'][trainee] = [
+                            pid for pid in later_links[sid]['eligible'].get(trainee, ()) if pid in supervisors]
+                    later_links[sid]['caps'].append([trainees, {pid: cap for pid in supervisors}])
                 constraint = model.add(_linear_sum([choices[sid, pid] for pid in trainees]) <=
                           cap * _linear_sum([choices[sid, pid] for pid in supervisors])
                           + (allowance(len(trainees)) if 'SUPERVISION_GAP' in breaches else 0)).with_name('duty:' + sid)
@@ -2728,7 +2767,17 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     round_cell_counts = {}
     rounds = compile_rounds(model, data, shifts_by_id, editable, round_rules, pairings,
                             choices, participants, control.check, strict_constraints, verifying=_round_check, cell_counts=round_cell_counts, round_pools=round_pools,
-                            optimise=not (feasibility_only or _for_reconciliation) or _round_check)
+                            optimise=not (feasibility_only or _for_reconciliation) or _round_check or _ranked_check)
+    ranked = compile_ranked(data, shifts_by_id, editable, ranked_lines, choices, {
+        **pairings, **{(sid, pid, q): None for sid, links in later_links.items() for pid, eligible in links['eligible'].items()
+                       for q in eligible}}, participants, control.check)
+    ranked_stages, ranked_constants, ranked_places, ranked_eligible, ranked_people = ranked
+    ranked_holds = []
+    if _ranked_check:
+        turn_levels, _ = level_terms(model, ranked_people)
+        ranked_stages = [(name, turn_levels.get(name, terms)) for name, terms in ranked_stages]
+        ranked_holds = held_places(data, shifts_by_id, ranked_lines, ranked_places, choices, pairings, participants,
+                                   editable)
     score_variable_start = len(model.proto.variables)
     score_constraint_start = len(model.proto.constraints)
     lead_group_losses, lead_turn_losses, duty_alternation_losses = [], [], []
@@ -2854,6 +2903,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         # Independent requests may require extra places. Find the smallest roster
         # that meets those requests before sharing the work by weighted score.
         tier_list.append(('staffing', staffing_choices, 0))
+    ranked_at = len(tier_list)
     # Cost each movable placement once, even if it conflicts with more than one protected duty.
     protection = list(transition_costs.values())
     if protection:
@@ -2868,6 +2918,19 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     tier_list.append(('weighted', weighted, 0))
     if supervision_spread_terms and not feasibility_only:
         tier_list.append(('supervision_spread_tiebreak', supervision_spread_terms, 0))
+    if ranked_stages:
+        # Ranked fair turns choose only who takes a place. The priorities below them first run exactly as they would
+        # without a ranked line, on the same model (the search adds the turn credits afterwards), which settles each
+        # duty's places and links; the order then runs on those, and the same priorities run again over whoever the
+        # order leaves open. A check reads the places from the roster.
+        volume, links = [], []
+        if not _for_reconciliation:
+            volume = [(VOLUME_PREFIX + name, terms, tolerance) for name, terms, tolerance in tier_list[ranked_at:]]
+            together = replaceable(data, shifts_by_id, ranked_lines, participants)
+            if later_links or any(sid in editable and together(sid, supervisor) for sid, _, supervisor in pairings):
+                # Its own terms are added with the order; until then any of the order's keep the stage in the list.
+                links = [(KEPT_LINKS, ranked_stages[0][1], 0)]
+        tier_list[ranked_at:ranked_at] = [*volume, *((name, terms, 0) for name, terms in ranked_stages), *links]
     boundary = DIAGNOSTIC_BOUNDARY if diagnostic_objectives and diagnostic_proposal else OBJECTIVE_BOUNDARY
     result['optimality_boundary'] = boundary + ' objective at one-millionth component resolution; full-candidate proof only.'
     if fill_priority.enabled:
@@ -2880,6 +2943,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         result['optimality_boundary'] += ' Protected duties take precedence after coverage and staffing.'
     if lead_group_losses or lead_turn_losses:
         result['optimality_boundary'] += ' Lead priority and earlier turn counts precede weighted quality.'
+    if ranked_stages:
+        result['optimality_boundary'] += (' Ranked fair turns fill each tier, then the fewest turns, after cover,'
+                                          " first places and requested work, keeping each duty's places and links.")
     objective_order = [name for name, _, _ in tier_list]
     objectives = [penalties for _, penalties, _ in tier_list]
     if diagnostic_proposal:
@@ -2924,7 +2990,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             objectives = [[] if variable_minima else [*coverage, *share_excess]]
             model.minimize(cp_model.LinearExpr.sum(objectives[0]))
     # Compile score bounds with the full domains; only search mode fixes the dormant deficits.
-    if not diagnostic_proposal and not _round_check:
+    if not diagnostic_proposal and not (_round_check or _ranked_check):
         for index in diagnostic_domains:
             model.proto.variables[index].domain.clear()
             model.proto.variables[index].domain.extend([0, 0])
@@ -2950,6 +3016,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             placement_model['comparison_excess'] = comparison_excess
             placement_model['round_scores'] = rounds
             placement_model['round_cell_counts'] = round_cell_counts
+        if _ranked_check:
+            placement_model.update(objective_tiers=[(name, terms) for name, terms, _ in tier_list],
+                                   ranked_holds=ranked_holds, ranked_constants=ranked_constants,
+                                   round_pools=round_pools,
+                                   ranked_eligible=ranked_eligible, coverage_deficits=sorted(coverage_deficits))
         return placement_model
     from .score import run_protection, saved_draft, saved_rota_score, saved_round_source, selected_audience
     # Public scores use the saved rota's context; measure once and reuse the unchanged before score.
@@ -3102,6 +3173,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         **placement_model,
         'diagnostic_objectives': diagnostic_objectives,
         'round_pools': list(round_pools.values()),
+        # Plain data only: a prepared model is stored and restored when a run resumes.
+        'order_inputs': {'later_links': later_links, 'recorded': ranked_recorded} if ranked_stages else None,
+        'ranked_constants': ranked_constants,
+        'ranked_eligible': [[tier, list(pool), people] for (tier, pool), people in sorted(
+            ranked_eligible.items(), key=repr)],
         'coverage_deficits': sorted(coverage_deficits),
         'coverage_floor_rows': coverage_floor_rows,
         'repair_shortfalls': repair_shortfalls,
@@ -3130,33 +3206,37 @@ def set_diagnostic_mode(prepared, enabled):
         prepared['result'].pop('diagnostic_objective_order', None)
 
 
+def named_loads(shift, people, counted):
+    """Name each trainee of a counted duty: a saved supervisor with room, then the least loaded."""
+    trainees, caps, _ = counted
+    selected = set(people)
+    saved = {p['person_id']: p.get('supervisor_person_id') for p in shift['participants']}
+    room = {pid: cap for pid, cap in sorted(caps.items()) if pid in selected}
+    named, waiting, loads = {}, [], defaultdict(int)
+    for pid in trainees:
+        if pid not in selected:
+            continue
+        current = saved.get(pid)
+        if room.get(current, 0) > 0:
+            named[pid] = current
+            room[current] -= 1
+            loads[current] += 1
+        else:
+            waiting.append(pid)
+    for pid in waiting:
+        available = [sup for sup, remaining in room.items() if remaining > 0]
+        supervisor = min(available, key=lambda sup: (loads[sup], -room[sup], sup))
+        named[pid] = supervisor
+        room[supervisor] -= 1
+        loads[supervisor] += 1
+    return named
+
+
 def _translate_participants(data, shift, people, participants, pairs, overtime, leads, counted):
     """Materialize attendance and its assignment details for both checkpoint and final edits."""
     sid = shift['id']
     old = {p['person_id']: p for p in shift['participants']}
-    named = {}
-    if counted:
-        trainees, caps, _ = counted
-        selected = set(people)
-        room = {pid: cap for pid, cap in sorted(caps.items()) if pid in selected}
-        waiting = []
-        assigned_loads = defaultdict(int)
-        for pid in trainees:
-            if pid not in selected:
-                continue
-            current = old.get(pid, {}).get('supervisor_person_id')
-            if room.get(current, 0) > 0:
-                named[pid] = current
-                room[current] -= 1
-                assigned_loads[current] += 1
-            else:
-                waiting.append(pid)
-        for pid in waiting:
-            available_supervisors = [sup for sup, remaining in room.items() if remaining > 0]
-            supervisor = min(available_supervisors, key=lambda sup: (assigned_loads[sup], -room[sup], sup))
-            named[pid] = supervisor
-            room[supervisor] -= 1
-            assigned_loads[supervisor] += 1
+    named = named_loads(shift, people, counted) if counted else {}
 
     proposed, additions = [], []
     for pid in people:
@@ -3512,10 +3592,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             components, score_variable_start, score_constraint_start, score_constraint_end, evidence, shortages,
             original_validation, protected_conflicts, locked_staffing, rule_check_gaps, score_baseline, before_data, context_changed,
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
-            coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, record_strict_attempts=False, score_program=None,
-            _completion_ops=None,
+            coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, order_inputs=None, ranked_constants=None,
+            ranked_eligible=(), record_strict_attempts=False, score_program=None, _completion_ops=None,
             hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
     from .cp_sat_score import SCORE_SCALE
+    from .ranked_turns import KEPT_LINKS, VOLUME_PREFIX, order_reserve, start_order, unnamed_links
     from .score import publication_baseline, saved_rota_score, selected_audience
     if not deterministic:
         # Install the bounded search budget before proposal validation can poll a stopped continuation.
@@ -3608,7 +3689,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     source_tiers = {t for t, name in enumerate(names)
                     if name in ('requested_cover_at_source', 'requested_work_at_source')}
     quantity_fixed = False
+    ranked_start = next((t for t, name in enumerate(names) if name.startswith('ranked_')), None)
+    volume_tiers = {t for t, name in enumerate(names) if name.startswith(VOLUME_PREFIX)}
     request_start = min(source_tiers, default=quantity_tier)
+    ranked_fixed = False
+    quickest = None  # the shortest search that proved its priority: what one stage of the order should take
     warning_keys = set()
 
     def solver_warning(tier, kind, message):
@@ -3629,6 +3714,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             if blocked in outcome and outcome[blocked].get('search_status') != 'NOT_RUN':
                 continue
             skipped.append(names[blocked])
+            if ranked_start is not None and blocked >= ranked_start and not ranked_fixed and (
+                    names[blocked].startswith('ranked_') or names[blocked] == KEPT_LINKS):
+                outcome[blocked] = {'tier': blocked, 'name': names[blocked], 'value': None, 'proven_optimal': False,
+                                    'stopped_without_improvement': False, 'search_status': 'NOT_RUN'}
+                continue  # Its terms are added only once the places are held.
             flat = cp_model.FlatIntExpr(cp_model.LinearExpr.sum(objectives[blocked]))
             value = (flat.offset + sum(coefficient * incumbent[variable.index]
                                       for variable, coefficient in zip(flat.vars, flat.coeffs))
@@ -3872,6 +3962,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         model.proto.variables[flag.index].domain.extend([value, value])
         # Bound switches are bookkeeping, not assignment decisions. Keep the
         # complete incumbent hint consistent when a bound is added or retired.
+        fix_hint(flag, value)
+
+    def fix_hint(flag, value):
         if incumbent:
             hint = model.proto.solution_hint
             if flag.index == len(incumbent):
@@ -3954,13 +4047,21 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     break
                 block_later_tiers()
                 break
-            if (tier == request_start or quantity_tier is not None and tier > quantity_tier and not quantity_fixed):
-                if not all(outcome.get(t, {}).get('proven_optimal') for t in searched if t < tier):
+            if ranked_fixed and tier in volume_tiers:
+                continue  # Its places are held; more search time goes to the order.
+            fix_ranked = ranked_start is not None and tier >= ranked_start and not ranked_fixed
+            if shortlist and fix_ranked:
+                break  # Places are held only once every candidate was considered.
+            if (tier == request_start or quantity_tier is not None and tier > quantity_tier and not quantity_fixed
+                    or fix_ranked):
+                # The volume stages need no proof: the order is proven for the places they settled, as it is in a check.
+                if not all(outcome.get(t, {}).get('proven_optimal') for t in searched
+                           if t < tier and t not in volume_tiers):
                     if managed_search and exhausted is not None:
                         pending_tiers.clear()
                         continue  # Wait for Add time at the earliest unfinished tier.
                     break
-            if tier == request_start:
+            if tier == request_start or fix_ranked:
                 # Match independent validation. A tied seat-minute or quota
                 # total cannot move a shortfall to another interval or person.
                 if incumbent:
@@ -3977,6 +4078,27 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     for flag in bounds.pop(t, []):
                         fix(flag, 0)
                 quantity_fixed = True
+            if fix_ranked:
+                # Hold every duty's places and links as the rota without the order has them, then release the stages
+                # that settled them, so a tier or turn changes only who takes a place (ranked_turns._prove does the same).
+                for t in volume_tiers:
+                    for flag in bounds.pop(t, []):
+                        fix(flag, 0)
+                if unnamed := unnamed_links(order_inputs['recorded'], choices, pairings, incumbent):
+                    evaluator, completion_status = complete_score(
+                        (x.index, 1 if key in unnamed else incumbent[x.index])
+                        for variables in (choices, pairings, overtime_choices, lead_vars)
+                        for key, x in sorted(variables.items()))
+                    if completion_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+                        solver = evaluator
+                        values, pairs, overtime_values, lead_values = keep_incumbent()
+                order_terms, added = start_order(
+                    model, data, {shift['id']: shift for shift in shifts}, editable, choices, pairings, participants, by_shift,
+                    counted_shifts, incumbent, control.check, **order_inputs)
+                objectives = [order_terms.get(name, terms) for name, terms in zip(names, objectives)]
+                for variable, value in added:
+                    fix_hint(variable, value)
+                ranked_fixed = True
             if outcome.get(tier, {}).get('proven_optimal'):
                 if tier not in bounds:  # dropped while an earlier priority improved, which it survived unchanged
                     bound(tier, sum(objectives[tier]), outcome[tier]['value'])
@@ -4027,15 +4149,23 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             extend_fill_budget(allocated_budget)
             # Every priority left in this pass gets a fair share of the time, so the last ones are always reached;
             # time a priority does not need (a proven optimum, no better schedule for a while) goes to the rest.
-            open_tiers = [t for t in searched if not outcome.get(t, {}).get('proven_optimal')]
-            share = remaining / (sum(1 for t in open_tiers if t >= tier) + (len(open_tiers) if shortlist else 0))
+            # Priorities before a ranked order share the time as if the order were not there; the stages that settle its
+            # places leave it the time it needs.
+            before_order = ranked_start is not None and tier < ranked_start
+            open_tiers = [t for t in searched if not outcome.get(t, {}).get('proven_optimal')
+                          and not (before_order and t >= ranked_start)]
+            shared = remaining - (order_reserve(remaining, sum(t >= ranked_start for t in searched), quickest or 0)
+                                  if tier in volume_tiers else 0)
+            share = shared / (sum(1 for t in open_tiers if t >= tier) + (len(open_tiers) if shortlist else 0))
             # Coverage and rule breaches are deficits whose best is usually 0: the core-based worker reaches it
             # 5-10x sooner. The wall-clock shortlist pays one cold start; deterministic work budgets
             # and the full-candidate pass retain the core/portfolio fallback.
             deficit = names[tier] in {'coverage', 'desired_coverage', 'rules'}
             diagnostic_desired = diagnostic_proposal and names[tier] == 'desired_coverage'
-            limit = (remaining * (.5 if shortlist else 1)
-                     if names[tier] in {'coverage', 'desired_coverage'} or values is None else share)
+            limit = (shared * (.5 if shortlist else 1)
+                     if names[tier] in {'coverage', 'desired_coverage'} or values is None
+                     # An unproven order is no result, so it never waits for the priorities that run again after it.
+                     or names[tier].startswith('ranked_') else share)
             if names[tier] == 'desired_coverage' and fill_budget is not None:
                 limit = min(limit, max(0, remaining - max(0, fill_budget - fill_spent)))
             if is_fill:
@@ -4152,6 +4282,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     spent[0] += control.last_solve_deterministic_time
                 if names[tier] == 'coverage' and values is not None and status in (cp_model.UNKNOWN, cp_model.INFEASIBLE):
                     break
+                if status == cp_model.OPTIMAL:
+                    elapsed = max(0, clock() - solve_started)
+                    quickest = elapsed if quickest is None else min(quickest, elapsed)
                 if is_fill:
                     fill_elapsed = max(0, clock() - solve_started)
                     fill_spent += fill_elapsed
@@ -4219,6 +4352,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 for t, row in outcome.items():
                     if quantity_fixed and t in source_tiers:
                         continue  # This row describes the source witness, not the final desired coverage.
+                    if ranked_fixed and t in volume_tiers:
+                        continue  # This row settled the places, which are held instead.
                     now = solver.value(sum(objectives[t]))
                     if now != row['value']:
                         row.update(value=now, proven_optimal=False)
@@ -4374,10 +4509,19 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     'additions': [], 'removals': [], 'optimality_proven': False,
                     'message': 'Strict weekly trainee rounds remain unverified. More search time is needed.'}
         round_proof = {row['name']: -row['value'] for row in tiers if row['name'].startswith('weekly_round:')}
+    ranked_proof = None
+    if ranked_start is not None:
+        last_ranked = max(t for t, name in enumerate(names) if name.startswith('ranked_'))
+        if not all(outcome.get(t, {}).get('proven_optimal') for t in range(last_ranked + 1) if t not in volume_tiers):
+            return {**result, 'status': 'needs_more_time', 'additions': [], 'removals': [], 'optimality_proven': False,
+                    'message': 'Ranked fair turns remain unverified. More search time is needed.'}
+        ranked_proof = {'values': {**(ranked_constants or {}), **{row['name']: row['value'] for row in tiers
+                                                                  if row['name'].startswith('ranked_')}},
+                        'eligible': {(tier, tuple(pool)): people for tier, pool, people in ranked_eligible}}
     launch = {**snapshot, 'generation_options': data['generation_options']}
     original = snapshot.get('_allocation_round_source') or launch
     validation = evaluate({**data, '_on_scoped_cover_gap': record_cover_gap, '_round_baseline': snapshot},
-                          _round_proof=round_proof, _skip_rounds=feasibility_only, allocation_round_source=original)
+                          _round_proof=round_proof, _ranked_proof=ranked_proof, _skip_rounds=feasibility_only, allocation_round_source=original)
     control.check()
     result['phase_timings']['validation_seconds'] = time.monotonic() - solved
     workspace_id = (data.get('workspace') or {}).get('id')
@@ -4413,6 +4557,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                           or (validation.get('weekly_rounds') or {}).get('decision') not in ('proven', 'not_applicable')):
         return {**result, 'status': 'translation_error', 'additions': [], 'removals': [],
                 'optimality_proven': False, 'message': 'The saved weekly allocation could not be verified.'}
+    if ranked_proof is not None and (coverage_row and coverage_row.get('solver_inconsistency')
+                                     or (validation.get('ranked_turns') or {}).get('reason') == 'changed_links'):
+        return {**result, 'status': 'translation_error', 'additions': [], 'removals': [],
+                'optimality_proven': False, 'message': 'The ranked fair turn order could not be verified.'}
     validation_observations = list(finding_observations(validation))
     if diagnostic_proposal:
         # A continuation is deliberately reviewable even when it breaks a

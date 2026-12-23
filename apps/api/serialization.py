@@ -655,6 +655,24 @@ def _public_quota_proof(item):
     return {k: v for k, v in item.items() if k not in private}
 
 
+RANKED_PAGE = 50
+
+
+def bounded_ranked(report):
+    """A ranked turn report as read or sent with a bounded first page."""
+    if not isinstance(report, dict) or not isinstance(report.get('rows'), list):
+        return report
+    rows = report['rows']
+    return {**report, 'rows': rows[:RANKED_PAGE], 'row_count': report.get('row_count', len(rows))}
+
+
+def bounded_ranked_check(check):
+    if isinstance(check, dict) and isinstance(check.get('ranked_turns'), dict):
+        return {**check, 'ranked_turns': bounded_ranked(check['ranked_turns'])}
+    return check
+
+
+
 def job_result_summary(result):
     result = public_generation_result(result)
     if result is None:
@@ -685,6 +703,10 @@ def job_result_summary(result):
     validation = value.get('validation')
     if isinstance(validation, dict) and 'score' in validation:
         value['validation'] = {**validation, 'score': None if validation.get('scope') else normalized_score(validation['score'])}
+    if isinstance(value.get('validation'), dict):
+        value['validation'] = bounded_ranked_check(value['validation'])
+    if isinstance(value.get('reconciliation'), dict):
+        value['reconciliation'] = bounded_ranked_check(value['reconciliation'])
     if (count := candidate_evidence_count(result.get(CANDIDATE_EVIDENCE_REF))) is not None:
         value['candidate_evidence_count'] = count
     elif 'candidate_evidence' in result:
@@ -1096,7 +1118,8 @@ def without_round_evidence(check):
     if not isinstance(check, dict):
         return check
     value = {key: item for key, item in check.items()
-             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending')}
+             if key not in ('weekly_rounds', 'rejected_rounds', '_rounds_pending', 'ranked_turns', 'rejected_turns',
+                            '_ranked_pending')}
     for key in ('validation', 'original_validation', 'reconciliation'):
         if key in value:
             value[key] = without_round_evidence(value[key])
@@ -1142,10 +1165,33 @@ def refresh_job_result_projection(job):
     return job_result_projection(job.kind, result, retained_evidence=retained)
 
 
+# Result keys written after a run completes: application state, its receipts and resume bookkeeping. Everything else is
+# the immutable reviewed result (changes, links, validation, status, proofs, history, evidence and diagnostics).
+PROPOSAL_RECEIPT_KEYS = frozenset({'reconciliation', 'applied', 'applied_content_revision', 'resume_available',
+                                   GENERATION_RECOVERY_MARKER, 'generation_manifest'})
+PROPOSAL_DIGEST = 'proposal_digest'
+PROPOSAL_DIGEST_VERSION = 2
+PROPOSAL_KINDS = ('generation', 'feasibility')
+
+
+def proposal_content_digest(result):
+    """The versioned digest of a stored run result as reviewed, never of a later receipt.
+
+    Candidate rows stored outside the result are bound by their reference's own digest, so the projection written
+    with the rows in hand and Apply reading only the stored result digest the same content.
+    """
+    if not isinstance(result, dict):
+        return None
+    external = CANDIDATE_EVIDENCE_REF in result
+    content = {key: value for key, value in result.items()
+               if key not in PROPOSAL_RECEIPT_KEYS and not (external and key == 'candidate_evidence')}
+    return {'version': PROPOSAL_DIGEST_VERSION, 'digest': digest(content)}
+
+
 def job_result_projection(kind, result, *, retained_evidence=None):
-    if kind == 'generation':
-        result = public_generation_result(result)
-    elif not valid_result_shape(result):
+    source = result
+    result = public_generation_result(result) if kind == 'generation' else result
+    if kind != 'generation' and not valid_result_shape(result):
         return None
     if result is None:
         return None
@@ -1181,6 +1227,8 @@ def job_result_projection(kind, result, *, retained_evidence=None):
                 and isinstance(retained_evidence.get('candidate_evidence'), dict)):
             stats['candidate_evidence'] = retained_evidence['candidate_evidence']
     projection = {'result': job_detail_result(kind, result), 'evidence': stats}
+    if kind in PROPOSAL_KINDS:
+        projection[PROPOSAL_DIGEST] = proposal_content_digest(source)
     if kind == 'validation' and 'input_manifest' in result:
         projection['input_manifest'] = result['input_manifest']
     return projection

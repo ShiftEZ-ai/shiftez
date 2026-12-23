@@ -620,12 +620,12 @@ def stale_generation_compiler(snapshot, *, check_policies=False):
     """Whether this build may not continue, recover or finish the run: compiler or frozen toolchain changed."""
     from apps.api.services.jobs import frozen_toolchain_stale
     from packages.domain.solver_rules import COMPILER_VERSION
-    from packages.domain.generation import requires_weekly_solver
+    from packages.domain.generation import requires_strict_proof
 
     if frozen_toolchain_stale(snapshot) or damaged_generation_context(snapshot, check_policies=check_policies):
         return True
     if snapshot.get('generation_engine', 'legacy') == 'legacy' and not snapshot.get('_deferred_generation'):
-        return requires_weekly_solver(snapshot)
+        return requires_strict_proof(snapshot)
     version = snapshot.get('compiler_version')
     return (snapshot.get('generation_engine') == 'cp_sat' and version != COMPILER_VERSION
             and not (version is None and snapshot.get('_deferred_generation')))
@@ -821,8 +821,8 @@ def recover_saved_checkpoint(job, terminal, *, cache_expired=False):
     except (KeyError, TypeError, ValueError, OSError, EOFError, zlib.error):
         return None
     # A checkpoint contains attendance and pairs, but no proof that every
-    # strict weekly stage finished. Resume the search before offering edits.
-    if prepared is None or any(name.startswith('weekly_round:') for name in prepared['objective_order']):
+    # strict weekly or ranked turn stage finished. Resume the search before offering edits.
+    if prepared is None or any(name.startswith(('weekly_round:', 'ranked_')) for name in prepared['objective_order']):
         return None
     selected = set(selected_session_ids(snapshot))
     shifts = {shift['id']: shift for shift in snapshot['shifts'] if shift['id'] in selected
@@ -2414,6 +2414,12 @@ def prepare_deferred_generation(engine, claim, settings):
             snapshot['generation_engine'] = 'cp_sat'
         else:
             snapshot['generation_engine'] = settings.generation_engine
+        from packages.domain.ranked_turns import requires_ranked_solver
+        if requires_ranked_solver(snapshot):
+            # Its result carries the ranked report, so it needs the writer switch and the proving scheduler.
+            from apps.api.errors import require_ranked_turn_writer
+            require_ranked_turn_writer()
+            snapshot['generation_engine'] = 'cp_sat'
         require(not value.diagnostic_proposal or snapshot['generation_engine'] == 'cp_sat',
                 'DIAGNOSTIC_ENGINE_REQUIRED', 'Diagnostic proposals require the CP-SAT scheduler')
         snapshot['diagnostic_proposal'] = value.diagnostic_proposal

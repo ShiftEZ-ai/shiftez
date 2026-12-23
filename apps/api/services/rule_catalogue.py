@@ -161,23 +161,18 @@ def _result(run):
 NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order', 'absence_closure'})
 
 
-def _department_rule(row):
-    """The catalogue rule of a waiting or active row; {} for one rota's own, an older kind or one that cannot be read."""
-    definition = row.get('definition')
-    rule = definition.get('rule') if isinstance(definition, dict) else None
-    return rule if (row['status'] in ('active', 'proposed') and isinstance(rule, dict) and rule.get('kind') == 'catalogue'
-                    and isinstance(rule.get('id'), str) and not definition.get('workspace_id')) else {}
-
-
 def _mixed_registry(legacy, native, rows, native_ids):
-    """The first catalogue, with each entry in the version of the department's own rule there, waiting or approved."""
-    rules = [(row['status'], rule) for row in rows if (rule := _department_rule(row))]
-    older = {rule['id'] for _, rule in rules if rule.get('catalogue_version', 1) != 2}
-    approved = {rule['id'] for status, rule in rules if status == 'active' and rule['id'] in native_ids}
-    waiting = {rule['id'] for status, rule in rules if status == 'proposed' and rule['id'] != 'team_leads'}
-    shown = (approved | waiting | (NATIVE_LINE_ENTRIES if approved else set())) - older
+    # An active or pending legacy entry retains its own editor and approval diff.
+    occupied = {rule['id'] for row in rows if row['status'] in ('active', 'proposed')
+                and (rule := row['definition']['rule'])['kind'] == 'catalogue'
+                and rule.get('catalogue_version', 1) == 1}
+    # If the last native rule retired mid-review, keep the pending proposal visible for withdrawal.
+    waiting = {rule['id'] for row in rows if row['status'] == 'proposed'
+               and (rule := row['definition']['rule']).get('catalogue_version') == 2}
     entries = {entry['id']: entry for entry in legacy}
-    entries.update((entry['id'], entry) for entry in native if entry['id'] in shown)
+    entries.update((entry['id'], entry) for entry in native
+                   if entry['id'] not in occupied and (entry['id'] in native_ids and entry['id'] in entries
+                       or entry['id'] in NATIVE_LINE_ENTRIES and (native_ids or entry['id'] in waiting)))
     return entries.values()
 
 
@@ -1263,7 +1258,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     """Every catalogue entry with its active editable rule and the version waiting for approval (with what it changes),
     each line's reach today and how many lines a more specific one outranks."""
     from packages.contracts.rule_catalogue import (FAMILIES, RULE_CATALOGUE, RULE_CATALOGUE_V2, CATALOGUE_MAPPING,
-                                                 catalogue_counts)
+                                                 catalogue_counts, workload_fields)
     from packages.domain.rule_lines import attention, inherited, tier, line_validity
     from . import independence
     require_catalogue_read(actor, None if in_force_only else 'policies')
@@ -1280,9 +1275,9 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
               and not p['definition'].get('workspace_id')]
     registry = RULE_CATALOGUE_V2 if version == 2 else RULE_CATALOGUE
     if version == 1 and capture is None and catalogue_id is None:
-        state = catalogue_state(db, actor.department_id, rows)
-        if state.version == 1:
-            registry = _mixed_registry(RULE_CATALOGUE, RULE_CATALOGUE_V2, rows, state.native)
+        department, native, _ = catalogue_state(db, actor.department_id, rows)
+        if department == 1:
+            registry = _mixed_registry(RULE_CATALOGUE, RULE_CATALOGUE_V2, rows, native)
     entry_ids = {entry['id'] for entry in registry}
     by_entry, not_on_catalogue, projected = {}, [], []
     # Lossless legacy line projection is display-only; failed conversion never hides a binding policy.
@@ -1317,8 +1312,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     would, reach = _reach(data, list(tagged.values()), a, b, strength_copies=strength_copies)
     waiting_by_entry = {}
     for row in rows:
-        if row['status'] == 'proposed' and (rule := _department_rule(row)):
-            waiting_by_entry.setdefault(rule['id'], row)
+        if row['status'] == 'proposed':
+            waiting_by_entry.setdefault(row['definition']['rule'].get('id'), row)
     waiting_checks = {}
     for entry in registry:
         if catalogue_id is not None and entry['id'] != catalogue_id:
@@ -1387,18 +1382,19 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         for row in supplements:
             row['reach'] = reached.get(row['id'], 0)
     stored = {line["id"]: line for p in [*active, *projected] for line in p["definition"]["rule"].get("lines") or []}
-    # One name, one answer: an empty row would read Off beside the rule of that name. Rules of an older kind are listed
-    # on the page by themselves, in every state.
-    holds = {entry['id']: bool(entry['rule'] or entry['proposed'] or entry['also_in_force']) for entry in entries}
-    held = {entry['name'] for entry in entries if holds[entry['id']]}
-    entries = [entry for entry in entries if holds[entry['id']] or entry['name'] not in held]
     if version == 2:
         for entry in entries:
             if entry["rule"]:
                 rule = entry["rule"]["definition"]["rule"]
                 visible = [line for line in rule["lines"] if include_hidden or not line.get("ends_on") or line["ends_on"] > str(day)]
                 entry["hidden_lines"] = len(rule["lines"]) - len(visible)
-                entry["rule"] = {**entry["rule"], "definition": {**entry["rule"]["definition"], "rule": {**rule, "lines": visible}}}
+                entry["rule"] = {**entry["rule"], "definition": {**entry["rule"]["definition"], "rule": {
+                    **rule, "lines": [{**line, **workload_fields(rule, line)} for line in visible]}}}
+            # A proposal's lines read as the editor's do: the measure and period its settings stand for.
+            if entry["proposed"]:
+                rule = entry["proposed"]["definition"]["rule"]
+                entry["proposed"] = {**entry["proposed"], "definition": {**entry["proposed"]["definition"], "rule": {
+                    **rule, "lines": [{**line, **workload_fields(rule, line)} for line in rule.get("lines") or []]}}}
         if not include_hidden:
             entries = [entry for entry in entries if entry['also_in_force'] or entry["proposed"] or entry["rule"] and
                        entry["rule"]["definition"]["rule"].get('on', True) and entry["rule"]["definition"]["rule"]["lines"]]
@@ -1441,7 +1437,11 @@ def _captured_rule_details(row):
     kind = definition['rule']['kind']
     details = {key: row.get(key) for key in ('id', 'name', 'starts_on', 'ends_on')}
     if kind == 'catalogue':
+        from packages.contracts.rule_catalogue import workload_fields
         definition = _display_safety_levels(row, captured=True)['definition']
+        rule = definition['rule']
+        definition = {**definition, 'rule': {**rule, 'lines': [
+            {**line, **workload_fields(rule, line)} for line in rule['lines']]}}
     else:
         stored = definition.get('severity', 'mandatory')
         level = effective_severity(kind, stored)
@@ -1462,8 +1462,7 @@ def _display_safety_slots(numbers):
 
 
 def _display_safety_levels(policy, *, captured=False):
-    """A rule as the page shows it: why a level is mandatory, and the measure and period a line's settings stand for."""
-    from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number, workload_fields
+    from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
     from packages.domain.rule_lines import has_value
 
     definition = policy['definition']
@@ -1483,7 +1482,7 @@ def _display_safety_levels(policy, *, captured=False):
             slot = slot_for_number(entry, key, rule, line, numbers)
             if reason := _safety_reason(slot):
                 reasons[key] = reason
-        lines.append({**line, **workload_fields(rule, line), **({'mandatory_reasons': reasons} if reasons else {})})
+        lines.append({**line, 'mandatory_reasons': reasons} if reasons else line)
     return {**policy, 'definition': {**definition, 'rule': {**rule, 'lines': lines}}}
 
 
@@ -1512,8 +1511,7 @@ def _catalogue_stamp(db, actor):
         func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    # Raise the version whenever the same rows give another list: it is stored, and an open page keeps its tag, across releases.
-    return ('rules-in-force-v13', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v12', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 

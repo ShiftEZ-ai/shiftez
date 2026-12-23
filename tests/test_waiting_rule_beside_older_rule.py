@@ -248,6 +248,24 @@ def refusal(*rules, move=False):
 
 
 @databases
+def test_a_rule_of_a_private_draft_stands_in_nobody_elses_way_and_is_not_named(h):
+    from apps.api.auth import authenticate
+    from apps.api.services.workspace_access import append_access
+    from .governance_support import identity
+
+    identity(h, 'other_coordinator', ['coordinator'])
+    cap, rota = h.policy(WEEKLY_CAP), h.workspace('Private synthetic draft')
+    secret = h.policy({'kind': 'min_rest', 'hours': 8}, workspace_id=rota['id'])
+    with transaction(h.app.state.engine, write=True) as db:
+        actor = authenticate(db, h.client('coordinator').cookies.get('rota_session'), settings=h.settings)
+        append_access(db, actor, db.get(m.Workspace, rota['id']), 'private', 'sandbox', 'Synthetic private draft')
+    told = {role: h.command(role, 'rule.propose', {'catalogue_id': 'workload_limit', 'expected_policy_id': None, 'expected_revision': None,
+        'lines': [], 'reason': 'Synthetic', 'catalogue_version': 2}, status=409)['error']['message'] for role in ('coordinator', 'other_coordinator')}
+    assert secret['name'] != cap['name'] and ' and 1 more rule ' in told['coordinator']
+    assert told['other_coordinator'].startswith(f'"{cap["name"]}" is stored') and secret['name'] not in told['other_coordinator']
+
+
+@databases
 def test_a_refusal_names_all_that_stands_in_the_way_and_its_way_out_works(h):
     current = approve(h, propose(h, 'days_in_a_row', [number(6, 'max')])['record'])
     assert not preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == refusal(current, move=True)

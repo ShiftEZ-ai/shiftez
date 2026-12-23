@@ -239,22 +239,41 @@ def refused(h, entry, current=None, lines=()):
     return denied['message']
 
 
-MOVE = 'Move it into the catalogue or retire it, then propose this rule again.'
-RETIRE = 'Retire it, then propose this rule again.'
+def refusal(*rules, move=False):
+    """What a refused new rule says when exactly these older rules stand in the way."""
+    first, more = min(row['name'] for row in rules), len(rules) - 1
+    them = 'them' if more else 'it'
+    return (f'"{first}"' + (f' and {more} more rule{"s" if more > 1 else ""} are' if more else ' is') + ' stored in the older form. '
+            + (f'Move {them} into the catalogue or retire {them}' if move else f'Retire {them}') + ', then propose this rule again.')
 
 
 @databases
-def test_a_rule_in_the_older_form_is_not_sent_to_a_conversion_another_rule_blocks(h):
+def test_a_refusal_names_all_that_stands_in_the_way_and_its_way_out_works(h):
     current = approve(h, propose(h, 'days_in_a_row', [number(6, 'max')])['record'])
-    named = f'"{current["name"]}" is stored in the older form. '
-    assert not preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == named + MOVE
+    assert not preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == refusal(current, move=True)
     one_rota = h.policy({'kind': 'min_rest', 'hours': 8}, workspace_id=h.workspace()['id'])
-    assert preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == named + RETIRE
     with transaction(h.app.state.engine, write=True) as db:  # over, but no conversion takes it along
         row = db.get(m.Policy, one_rota['id'])
         row.starts_on, row.ends_on = date(2020, 1, 1), date(2020, 2, 1)
-    assert preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == named + RETIRE
-    assert refused(h, 'workload_limit') == named + RETIRE
+    cap = h.policy(WEEKLY_CAP)
+    assert preview(h)['blocked']
+    # The entry's own older rule and the others alike: each of them would refuse it.
+    assert refused(h, 'days_in_a_row', current) == refused(h, 'workload_limit') == refusal(current, one_rota, cap)
+    for row in (current, one_rota, cap):
+        retire_rule(h, row, 'As the refusal says')
+    for entry, line in (('days_in_a_row', number(5, 'max')), ('workload_limit', None)):
+        assert propose(h, entry, [line] if line else [], catalogue_version=2)['record']['status'] == 'proposed'
+
+
+@databases
+def test_a_line_entry_beside_a_native_rule_waits_for_its_own_older_rule_only(h):
+    line = {'id': str(uuid.uuid4()), 'numbers': {'session_priority': {'value': 10, 'level': 'medium'}}}
+    activate(h, waiting_rest(h))
+    older = approve(h, propose(h, 'allocation_order', [line], settings={'allocation_preference': {'priority': 0}})['record'])
+    h.policy(WEEKLY_CAP)
+    assert refused(h, 'allocation_order', older) == refusal(older)
+    retire_rule(h, older, 'As the refusal says')
+    assert propose(h, 'allocation_order', [], catalogue_version=2, on=False)['record']['status'] == 'proposed'
 
 
 STATES = {'on': {}, 'off': {}, 'ended': {'starts_on': date(2020, 1, 1), 'ends_on': date(2020, 2, 1)}, 'future': {'starts_on': date(2031, 1, 1)}}
@@ -274,6 +293,103 @@ def on_the_page(h, row):
     return row['id'] in {(entry.get('rule') or {}).get('id') for entry in h.get('coordinator', '/api/rules/catalogue')['entries']}
 
 
+def listed(h, entry, role='approver'):
+    return next((e for e in h.get(role, '/api/rules/catalogue')['entries'] if e['id'] == entry), None)
+
+
+@pytest.mark.parametrize('entry', ['duty_spacing', 'workload_limit', 'handover_overlap', 'supervision_continuity', 'duty_alternation'])
+@databases
+def test_a_rule_the_first_catalogue_does_not_know_is_on_the_page_while_it_waits_and_in_force(h, entry):
+    """Nobody can review, change or retire what the page does not list."""
+    lines = [number(REST_HOURS)] if entry == 'duty_spacing' else []
+    waiting = propose(h, entry, lines, catalogue_version=2, on=bool(lines))['record']
+    h.policy(WEEKLY_CAP)
+    assert version(h) == 1
+    found = listed(h, entry)
+    assert (found['catalogue_version'], found['proposed']['id'], found['rule']) == (2, waiting['id'], None)
+    rule = activate(h, waiting)['record']
+    found = listed(h, entry)
+    assert (found['catalogue_version'], found['proposed'], found['rule']['id']) == (2, None, rule['id'])
+
+
+@databases
+def test_everything_the_page_offers_for_such_a_rule_works_and_it_leaves_the_list_when_it_is_gone(h):
+    def seen():
+        found = listed(h, 'duty_spacing')
+        return found and (bool(found['proposed']), bool(found['rule']))
+
+    def act(role, kind, row, **more):
+        return h.command(role, kind, {'reason': 'Independent review', **more}, row['id'], row['revision'])
+
+    waiting = waiting_rest(h)
+    older = h.policy(WEEKLY_CAP)
+    assert seen() == (True, False)
+    # Declined it leaves the list; put back (Undo) it waits again. The planner's own Withdraw is the same command.
+    for role in ('approver', 'coordinator'):
+        gone = act(role, 'policy.decline', waiting)['record']
+        assert seen() is None
+        waiting = act(role, 'policy.restore_proposal', gone)['record']
+        assert seen() == (True, False)
+    rule = activate(h, waiting)['record']
+    assert seen() == (False, True)
+    # Changed from the page, beside the older rule.
+    changed = propose(h, 'duty_spacing', [number(12)], policy_id=rule['id'], revision=rule['revision'], catalogue_version=2)['record']
+    assert seen() == (True, True)
+    rule = activate(h, changed)['record']
+    # Retiring brings the version before back; retiring that one too takes the entry off the list, Undo brings it back.
+    first = retire_rule(h, rule, 'Independent retirement')
+    assert seen() == (False, True)
+    last = retire_rule(h, first['restored'][0], 'Independent retirement')['record']
+    assert seen() is None
+    act('approver', 'policy.restore', last)
+    assert seen() == (False, True) and version(h) == 1
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Policy, older['id']).status == 'active'
+    # Staff read no rules, with such a rule or without.
+    h.get('staff', '/api/rules/catalogue', status=403)
+
+
+@pytest.mark.parametrize('older', ['nothing', 'an_older_kind', 'an_older_kind_waiting', 'switched_off'])
+@databases
+def test_one_row_says_whether_rest_is_enforced(h, older):
+    """Both catalogues call their entry "Rest between duties". An empty older row would read Off beside the rule in force;
+    one that holds a rule of its own stays."""
+    def rows():
+        return {e['id']: bool(e['rule'] or e.get('also_in_force')) for e in h.get('approver', '/api/rules/catalogue')['entries']
+                if e['name'] == 'Rest between duties'}
+
+    waiting = waiting_rest(h)
+    h.policy(WEEKLY_CAP)
+    own = 'rest_between_duties'
+    assert set(rows()) == {'duty_spacing'}
+    rule = activate(h, waiting)['record']
+    assert rows() == {'duty_spacing': True}
+    if older == 'an_older_kind':
+        h.policy({'kind': 'min_rest', 'hours': 8})
+    elif older == 'an_older_kind_waiting':
+        h.command('coordinator', 'policy.create', {'name': 'Synthetic rest', 'owner': 'Department', 'source': 'Constructed fixture',
+            'starts_on': '2020-01-01', 'definition': {'rule': {'kind': 'min_rest', 'hours': 8}}})
+    elif older == 'switched_off':
+        older_catalogue_rule(h, own, number(8), 'off')
+    assert set(rows()) == ({'duty_spacing'} if older == 'nothing' else {'duty_spacing', own})
+    retire_rule(h, rule, 'Independent retirement')
+    assert set(rows()) == {own}
+    # A subject with another name keeps its rows.
+    ids = {e['id'] for e in h.get('approver', '/api/rules/catalogue')['entries']}
+    assert {'duties_per_week', 'hours_per_week'} <= ids
+
+
+def test_the_first_catalogue_is_unchanged_without_such_a_rule(h):
+    """Compared as a whole: no entry more, none less, none exchanged."""
+    from packages.contracts.rule_catalogue import RULE_CATALOGUE
+
+    h.policy(WEEKLY_CAP)
+    older_catalogue_rule(h, 'days_in_a_row', number(6, 'max'), 'on')
+    entries = h.get('approver', '/api/rules/catalogue')['entries']
+    assert version(h) == 1
+    assert [(e['id'], e.get('catalogue_version', 1)) for e in entries] == [(e['id'], 1) for e in RULE_CATALOGUE]
+
+
 @pytest.mark.parametrize('state', STATES)
 @databases
 def test_an_older_rule_stays_on_the_page_and_stops_no_waiting_rule_in_any_state(h, state):
@@ -285,7 +401,7 @@ def test_an_older_rule_stays_on_the_page_and_stops_no_waiting_rule_in_any_state(
     assert version(h) == 1 and on_the_page(h, older)
     assert activate(h, waiting)['record']['status'] == 'active'
     assert version(h) == 1 and on_the_page(h, older)
-    assert refused(h, 'workload_limit') == f'"{older["name"]}" is stored in the older form. ' + RETIRE
+    assert refused(h, 'workload_limit') == refusal(older)
     if state == 'off':  # switched on again beside the newer rule: both are in force
         again = approve(h, propose(h, 'rest_between_duties', [number(8)], policy_id=older['id'], revision=older['revision'])['record'])
         with transaction(h.app.state.engine) as db:
@@ -300,7 +416,7 @@ def test_an_older_rule_stays_on_the_page_and_stops_no_waiting_rule_in_any_state(
 def test_the_way_out_that_is_offered_works(h, state, entry, line, settings):
     """One rule per entry: the older one holds its place. Moving it along is offered only where the conversion does it."""
     older = older_catalogue_rule(h, entry, line, state, **settings)
-    assert refused(h, entry, older) == f'"{older["name"]}" is stored in the older form. ' + MOVE
+    assert refused(h, entry, older) == refusal(older, move=True)
     change = proposed(h)
     h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent full review'}, change['id'], change['revision'])
     assert version(h) == 2
@@ -311,7 +427,7 @@ def test_a_rule_that_is_not_active_is_not_sent_to_the_conversion(h):
     """The conversion passes over it, so the department would stay where it is: retiring it is the way out."""
     older = older_policy(h, active=False)
     assert version(h) == 1
-    assert refused(h, 'workload_limit') == f'"{older["name"]}" is stored in the older form. ' + RETIRE
+    assert refused(h, 'workload_limit') == refusal(older)
     retire_rule(h, older, 'Independent retirement')
     assert version(h) == 2 and propose(h, 'workload_limit', [], catalogue_version=2)['record']['status'] == 'proposed'
 

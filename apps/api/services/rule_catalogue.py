@@ -161,19 +161,35 @@ def _result(run):
 NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order', 'absence_closure'})
 
 
+def _older_entry(row):
+    """The first catalogue's entry that a rule of an older kind, waiting or in force, is listed under."""
+    if row['status'] not in ('active', 'proposed') or row['definition']['rule']['kind'] == 'catalogue':
+        return None
+    try:
+        return migration.entry_of(row)
+    except migration.Kept:
+        return None
+
+
 def _mixed_registry(legacy, native, rows, native_ids):
     # An active or pending legacy entry retains its own editor and approval diff.
     occupied = {rule['id'] for row in rows if row['status'] in ('active', 'proposed')
                 and (rule := row['definition']['rule'])['kind'] == 'catalogue'
                 and rule.get('catalogue_version', 1) == 1}
-    # If the last native rule retired mid-review, keep the pending proposal visible for withdrawal.
+    # A pending proposal stays visible for its review or withdrawal, also when an older rule was approved, or the last
+    # native rule retired, meanwhile.
     waiting = {rule['id'] for row in rows if row['status'] == 'proposed'
                and (rule := row['definition']['rule']).get('catalogue_version') == 2}
     entries = {entry['id']: entry for entry in legacy}
     entries.update((entry['id'], entry) for entry in native
-                   if entry['id'] not in occupied and (entry['id'] in native_ids and entry['id'] in entries
-                       or entry['id'] in NATIVE_LINE_ENTRIES and (native_ids or entry['id'] in waiting)))
-    return entries.values()
+                   if entry['id'] not in occupied and (entry['id'] in native_ids
+                       or entry['id'] in waiting and (entry['id'] in NATIVE_LINE_ENTRIES or entry['id'] not in entries)
+                       or entry['id'] in NATIVE_LINE_ENTRIES and native_ids))
+    # Both catalogues have a "Rest between duties": an empty older row gives way, or it would read Off beside the one on.
+    first = {entry['id'] for entry in legacy}
+    names = {entry['name'] for entry in entries.values() if entry['id'] not in first}
+    return [entry for entry in entries.values() if entry['id'] not in first or entry['name'] not in names
+            or entry['id'] in occupied or any(_older_entry(row) == entry['id'] for row in rows)]
 
 
 def catalogue_version(db, actor, catalogue_id, status):
@@ -2190,9 +2206,11 @@ def propose(db, actor, command):
     state = (catalogue_state(db, actor.department_id) if value.catalogue_id != 'team_leads'
              and (version == 2 or current_rule.get('catalogue_version') == 2) else None)
     if state and version == 2 and current and current_rule.get('catalogue_version', 1) != 2:
-        # One rule per entry: the older rule holds this one, switched off or ended as well.
+        # One rule per entry: the older rule holds this one, switched off or ended as well. Every other older rule would
+        # refuse it next, except for a line entry beside a native rule.
+        alone = state.native and value.catalogue_id in NATIVE_LINE_ENTRIES
         raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED',
-                      older_form_refusal(actor, [record(current)], movable=state.convertible))
+                      older_form_refusal(actor, [record(current)] if alone else state.older, movable=state.convertible))
     if value.catalogue_id in NATIVE_LINE_ENTRIES:
         require(not current or current_rule.get('catalogue_version', 1) == version,
                 'DEPARTMENT_CONVERSION_REQUIRED', 'Keep the current rule version or use reviewed department conversion', 409)

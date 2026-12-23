@@ -34,7 +34,7 @@ from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, Datab
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
-from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
+from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
                                     VALIDATION_PRIORITY_KEY,
                                     clear_generation_recovery_marker, damaged_generation_context, generation_currency_inputs,
                                     job_progress_record, progress_mapping, progress_stage,
@@ -42,7 +42,7 @@ from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_C
 from apps.api.snapshots import currency_hint, fingerprint
 from apps.api.version import build
 from apps.api.errors import Problem
-from apps.api.services.generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
+from apps.api.services.generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                                  prune_generation_resume, resume_current,
                                                  resume_expired, has_generation_checkpoint, generation_resume_available, may_run,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
@@ -57,6 +57,7 @@ from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, gene
 from packages.domain.input_manifest import digest
 from packages.domain.validation import evaluate
 from packages.domain.time import aware
+from packages.domain.solver_resume import paused_cycle_collection
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS
@@ -752,12 +753,12 @@ def _completed_generation_evidence(snapshot, metadata, completed_at):
     return {**snapshot, 'generation_manifest': completed}, metadata
 
 
-def prepare_candidate_write(dialect, result):
+def prepare_candidate_write(dialect, result, *, retained_evidence=None):
     from apps.api.serialization import job_result_metadata, job_result_projection
 
     return (encoded_job_json(dialect, result),
             (job_result_metadata(result, include_error_detail=True),
-             encoded_job_json(dialect, job_result_projection('generation', result)),
+             encoded_job_json(dialect, job_result_projection('generation', result, retained_evidence=retained_evidence)),
              not unvalidated_checkpoint(result)))
 
 
@@ -1001,7 +1002,7 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
     """Durably retain a valid solver candidate before display-only summarisation begins."""
     if damaged_generation_result(result) or not validated_proposal(result, claim.get('input_fingerprint')):
         return False
-    prepared, projections = prepare_candidate_write(engine.dialect, result)
+    prepared, projections = prepare_candidate_write(engine.dialect, result, retained_evidence=claim.get('evidence_counts'))
     key = claim.get('generation_preparation_key')
     if key is None:
         if stale_generation_compiler(claim['input']):
@@ -1030,6 +1031,22 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
 
     return retry_write(engine, persist, deadline=deadline, serialize=False,
                        context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'stage_candidate'})
+
+
+def persist_evidence_portion(engine, claim, batch, *, first, deadline):
+    """One portion of a finished result's candidate rows, while this attempt still owns the run."""
+    from .generation_evidence import store_evidence_portion
+
+    def persist(db):
+        job = db.execute(select(m.Job.status, m.Job.attempts, m.Job.worker_id).where(m.Job.id == claim['id'])
+                         .with_for_update(read=True, key_share=True)).first()
+        if not owns_running_attempt(job, claim):
+            return False
+        store_evidence_portion(db, claim['id'], batch, first=first)
+        return True
+
+    return retry_write(engine, persist, deadline=deadline, serialize=False,
+                       context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'stage_evidence'})
 
 
 def persist_generation_terminal(engine, claim, result, *, deadline):
@@ -1167,7 +1184,7 @@ def refuse_generation_attempt(db, job, reason, *, release=...):
     _record_attempt(job, release=release)
     clear_generation_resume(db, job_id=job.id)
     retain_terminal_generation_manifest(job)
-    clear_clash_candidate_evidence(db, job)
+    clear_candidate_evidence(db, job)
     job.revision += 1
     queue_generation_outcome(db, job)
 
@@ -1341,7 +1358,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 old.result = {**(old.result or {}), 'resume_available': True}
         if old.kind == 'generation' and old.status == 'failed':
             retain_terminal_generation_manifest(old)
-            clear_clash_candidate_evidence(db, old)
+            clear_candidate_evidence(db, old)
         _record_attempt(
             old,
             release=expired_release,
@@ -1425,7 +1442,7 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         if not generation_resume_available(db, job, days=resume_days(db), error=job.error_code):
             clear_generation_resume(db, job_id=job.id)
         retain_terminal_generation_manifest(job)
-        clear_clash_candidate_evidence(db, job)
+        clear_candidate_evidence(db, job)
         job.revision += 1
         queue_generation_outcome(db, job)
         return None
@@ -1676,6 +1693,9 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     if error and isinstance(error_detail, dict) and error_detail.get('code') == error:
         result = {'status': 'refused', 'error': error_detail}
     job.result, job.error_code = result, error
+    counts, reference = claim.get('evidence_counts'), (result or {}).get(CANDIDATE_EVIDENCE_REF)
+    if counts and counts[CANDIDATE_EVIDENCE_REF] == reference:
+        job.result_summary = {'evidence': counts}  # the rows are stored; the projection below keeps their counts
     search_spent(job, result)
     search_spent(job, progress)
     retain_resume = not discard and generation_resume_available(db, job, days=resume_days(db, claim),
@@ -1796,7 +1816,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             if values['error_code'] is None:
                 persist_completed_candidate_evidence(db, job, evidence)
             else:
-                clear_clash_candidate_evidence(db, job)
+                clear_candidate_evidence(db, job)
             completed_at = m.now()
             completed_at_iso = aware(completed_at).isoformat()
             job.completed_at = completed_at
@@ -2608,15 +2628,28 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             A checkpoint, search close, staged candidate or receipt whose COMMIT reply was lost may be saved, so it is
             never written again, and nothing written after it can replace it: the attempt stops and what is stored
             decides, read by lease recovery (claim_job), as after a write timeout that outlasts the lease. While the
-            lease monitor runs, callers hold checkpoint_write_lock, so no write starts after an unconfirmed one."""
+            lease monitor runs, callers hold checkpoint_write_lock, so no write starts after an unconfirmed one.
+
+            A write may hold the lock every save needs, so no garbage collection may start and stop it halfway."""
             if unconfirmed.is_set():
                 raise DatabaseCommitUnconfirmed()
             try:
-                return write(*args, **kwargs)
+                with paused_cycle_collection():
+                    return write(*args, **kwargs)
             except DatabaseCommitUnconfirmed:
                 unconfirmed.set()
                 stopped.set()
                 raise
+
+        def release_search_memory():
+            # It stops every thread: not one that renews the lease under the shared lock, if that ends soon.
+            quiet = checkpoint_write_lock.acquire(timeout=1)
+            try:
+                release_memory()
+            finally:
+                if quiet:
+                    checkpoint_write_lock.release()
+
         # Start before the successful write: its database timestamp can precede commit.
         lease_settings = engine.get_execution_options().get("rota_write_settings") or settings
         heartbeat_seconds = GENERATION_HEARTBEAT_SECONDS if claim['kind'] == 'generation' else JOB_HEARTBEAT_SECONDS
@@ -2720,11 +2753,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     log.warning('job_checkpoint_write_timeout', extra={'job_id': claim['id'], 'kind': claim['kind']})
         def store_candidate(result):
             """Store a finished result before its presentation is worked out, trying again within the lease as the finish does."""
-            until, delay = lease_deadline, .1  # as it stands now: the heartbeat's renewals never prolong the tries
             hand_over_places()  # again, for the case that the first time met a heartbeat or a busy row
+            return write_until(lease_deadline, persist_generation_candidate, engine, claim, result)
+        def write_until(until, write, *args, **kwargs):
+            """Try one of a finished run's writes again until then: the heartbeat's renewals never prolong the tries."""
+            delay = .1
             while True:
                 try:
-                    return attempt_write(persist_generation_candidate, engine, claim, result, deadline=until)
+                    return attempt_write(write, *args, deadline=until, **kwargs)
                 except DatabaseCommitUnconfirmed:
                     raise  # it may be saved, so it is never written again
                 except DatabaseWriteTimeout:
@@ -2736,6 +2772,19 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         return False
                     time.sleep(min(delay, remaining))
                     delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
+        def store_evidence(result):
+            """Store a finished result's candidate rows, most of its size, once and in short writes; return it with their
+            reference instead. Nobody reads the rows before that reference is stored in the job's row. If they cannot be
+            stored now, the result keeps them and the finish stores both together."""
+            from .generation_evidence import evidence_batches, reference_evidence
+            if not (result.get('candidate_evidence') and validated_proposal(result, claim.get('input_fingerprint'))):
+                return result
+            until = lease_deadline
+            for index, batch in enumerate(evidence_batches(engine.dialect, claim['id'], result['candidate_evidence'])):
+                if not write_until(until, persist_evidence_portion, engine, claim, batch, first=index == 0):
+                    return result
+            result, claim['evidence_counts'] = reference_evidence(result)
+            return result
         def checkpoint_snapshot(current_progress=None):
             with checkpoint_lock:
                 state, prepared = pending_checkpoint, encoded_preparation
@@ -2748,7 +2797,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             search_seconds((current_progress or {}).get('search_elapsed_seconds')),
                             search_seconds(state.get('search_elapsed_seconds')))
                 candidate_write = prepare_candidate_write(
-                    engine.dialect, with_generation_continuation(claim['input'], candidate, spent))
+                    engine.dialect, with_generation_continuation(claim['input'], candidate, spent),
+                    retained_evidence=claim.get('evidence_counts'))
             return state, {'prepared': prepared, 'candidate_write': candidate_write,
                            'encoded_checkpoint': encoded_job_json(engine.dialect, checkpoint_fields(
                                state, claim['input_fingerprint']))}
@@ -2891,16 +2941,24 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                         'resume_state': claim.get('resume_state'),
                                         'checkpoint': checkpoint, 'search_control': search_control,
                                         'close_search': close_search,
+                                        'release_memory': release_search_memory,
                                         '_diagnostic_continuation': diagnostic_continuation,
                                         '_candidate_evidence': candidate_evidence,
                                         '_recovering_checkpoint': recovering_checkpoint} if native_cp_sat else {}), **diagnostic)
                           if scheduler else generate(claim["input"], cancelled=stopped.is_set))
                 solver_finished = time.monotonic()
+                if native_cp_sat:
+                    # Storing the result reads the frozen rota again, so the finished model must be gone by then.
+                    claim['resume_state'] = claim['resume_checkpoint'] = candidate_evidence = None
+                    release_search_memory()
+                    _memory_probe('after_solver', claim)
                 result = review_allocation_quality(claim['input'], result)
                 if deferred_generation:
                     result['phase_timings'] = {**(result.get('phase_timings') or {}),
                                                'request_preparation_seconds': preparation_elapsed}
                 result = with_generation_continuation(claim['input'], result)
+                if native_cp_sat:
+                    result = store_evidence(result)
                 # A schedule delivered without a score can be continued. A stored proposal accepts no checkpoint, so its last
                 # one is stored in one write with this proposal: an interruption leaves both or neither. When that write
                 # fails, the proposal is stored alone below, any other checkpoint goes and Continue is not offered.

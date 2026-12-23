@@ -961,8 +961,8 @@ def test_terminal_writer_rechecks_engine_without_reloading_missing_projections(c
     store(engine, job_id, 'persisted_no_metadata', claim['input'])
     original, loads, metadata, observers = worker.prepare_candidate_write, [], [], []
 
-    def prepare(*args):
-        encoded = original(*args)
+    def prepare(*args, **kwargs):
+        encoded = original(*args, **kwargs)
         if changed:
             change_engine(monkeypatch, 'fairness')
         observers.append(job_columns_read(engine, loads, metadata_reads=metadata))

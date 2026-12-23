@@ -48,8 +48,10 @@ _gc_was_enabled = False
 
 
 @contextlib.contextmanager
-def _paused_cycle_collection():
-    """Checkpoints build and read millions of acyclic containers; cyclic GC passes there doubled the CPU cost."""
+def paused_cycle_collection():
+    """Checkpoints build and read millions of acyclic containers; cyclic GC passes there doubled the CPU cost.
+
+    A pass also stops every thread, so a worker's write must not hold the lock all saves share through one."""
     global _pause_count, _gc_was_enabled
     with _pause_lock:
         if _pause_count == 0:
@@ -95,7 +97,7 @@ def decompress_state(state, *, check=None):
         if state['encoding'] != 'gzip':
             raise ValueError('Unsupported prepared-state encoding')
         # Only the JSON read builds the large container graph; plain and empty states skip the pause.
-        with (_paused_cycle_collection(),
+        with (paused_cycle_collection(),
               gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(state['data'], validate=True))) as compressed):
             restored = json.load(compressed)
         if not isinstance(restored, dict) or restored.get('key') != state.get('key'):
@@ -355,7 +357,7 @@ def _unpack(value, model, variables, check, strings):
     raise ValueError('Invalid prepared-model data')
 
 
-@_paused_cycle_collection()
+@paused_cycle_collection()
 def prepared_state(key, prepared):
     model = prepared['model']
     fields = {name: value for name, value in prepared.items() if name != 'model'}
@@ -367,7 +369,7 @@ def prepared_state(key, prepared):
     return {'key': key, 'model': str(model.proto), 'prepared': packed, 'hint': [], 'has_solution': False}
 
 
-@_paused_cycle_collection()
+@paused_cycle_collection()
 def restore(state, key, *, check=None):
     if check is not None:
         check()

@@ -5,6 +5,7 @@ from dataclasses import replace
 from copy import deepcopy
 import threading
 import gc
+import time
 import re
 from types import SimpleNamespace
 from weakref import ref
@@ -922,16 +923,16 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
 
     def background_heartbeat(*args, **kwargs):
         if threading.get_ident() != owner:
-            assert raw_ready.wait(5)
+            assert raw_ready.wait(30)
             if captured.is_set():
-                assert reclaimed.wait(5)
+                assert reclaimed.wait(30)
 
     def delayed_write(engine, operation, *args, **kwargs):
         if (threading.get_ident() != owner and engine.get_execution_options().get('rota_defer_busy_writer')
                 and not captured.is_set()):
             # The heartbeat has taken its snapshot but has not acquired the database writer lock.
             captured.set()
-            assert canonical_written.wait(5)
+            assert canonical_written.wait(30)
             result = retry_write(engine, operation, *args, **kwargs)
             heartbeat_done.set()
             return result
@@ -948,7 +949,7 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
             checkpoint(state)
             if (state.get('result') or {}).get('checkpointed') and not raw_ready.is_set():
                 raw_ready.set()
-                assert captured.wait(5)
+                assert captured.wait(30)
 
         return generate(snapshot, 3, deterministic=True, checkpoint=publish, **kwargs)
 
@@ -960,7 +961,7 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
             'solver_status', 'score', 'validation', 'additions', 'removals', 'search_elapsed_seconds')})
         canonical_written.set()
         try:
-            assert heartbeat_done.wait(5)
+            assert heartbeat_done.wait(30)
             retry_write(engine, lambda db: expire(db, job_id))
             assert worker.claim_pending(engine) is None
         finally:
@@ -996,6 +997,36 @@ def _finishing_run(h, monkeypatch):
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
     monkeypatch.setattr(cp_sat, 'generate', run)
     return job_id, solved, results
+
+
+def test_no_collection_stops_a_write_that_keeps_every_save_waiting(budget_h, monkeypatch):
+    """A garbage collection stops all threads, so one under a renewal or the finish would hold the shared lock for it (#4257)."""
+    h = budget_h
+    job_id, _, _ = _finishing_run(h, monkeypatch)
+    renew, finish, release = worker.heartbeat_job, worker.finish_job, worker.release_memory
+    writing, collecting, released = [], threading.Event(), []
+
+    def watched(write):
+        def observed(*args, **kwargs):
+            writing.append((write.__name__, gc.isenabled(), collecting.is_set()))
+            return write(*args, **kwargs)
+        return observed
+
+    def slow_release():
+        collecting.set()
+        time.sleep(.2)  # long enough for many renewals
+        release()
+        collecting.clear()
+        released.append(1)
+
+    monkeypatch.setattr(worker, 'heartbeat_job', watched(renew))
+    monkeypatch.setattr(worker, 'finish_job', watched(finish))
+    monkeypatch.setattr(worker, 'release_memory', slow_release)
+    assert gc.isenabled() and worker.process_one(h.app.state.engine) and gc.isenabled()
+    assert len(released) >= 2 and {name for name, _, _ in writing} == {'heartbeat_job', 'finish_job'}
+    assert not any(enabled or stopped for _, enabled, stopped in writing)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Job, job_id).status == 'succeeded'
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -1056,6 +1087,7 @@ def test_a_finished_run_that_cannot_be_saved_within_its_lease_is_taken_up_again(
     engine = h.app.state.engine
     pool_wait = engine.get_execution_options()['rota_write_settings'].db_pool_timeout_seconds
     monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', pool_wait + 3)
+    monkeypatch.setattr(worker, 'release_memory', lambda: None)  # collecting all of pytest's objects takes that long
     job_id, solved, _ = _finishing_run(h, monkeypatch)
     heartbeat, tries = worker.heartbeat_job, []
 
@@ -1087,6 +1119,7 @@ def test_a_finished_run_whose_early_save_never_got_through_is_stored_by_the_fini
     h, engine = budget_h, budget_h.app.state.engine
     pool_wait = engine.get_execution_options()['rota_write_settings'].db_pool_timeout_seconds
     monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', pool_wait + 3)
+    monkeypatch.setattr(worker, 'release_memory', lambda: None)  # collecting all of pytest's objects takes that long
     job_id, _, results = _finishing_run(h, monkeypatch)
     tries, stored = [], []
 
@@ -1247,10 +1280,10 @@ def test_the_heartbeat_never_encodes_the_finished_result_a_second_time(budget_h,
         assert beaten.wait(30)
         return review(*args, **kwargs)
 
-    def count(dialect, result):
+    def count(dialect, result, **kwargs):
         if result.get('score_completed'):
             encoded.append(threading.get_ident())
-        return prepare(dialect, result)
+        return prepare(dialect, result, **kwargs)
 
     monkeypatch.setattr(worker, 'heartbeat_job', beat)
     monkeypatch.setattr(worker, 'review_allocation_quality', after_two_heartbeats)

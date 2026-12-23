@@ -1410,8 +1410,9 @@ def test_a_lost_receipt_race_recovers_the_saved_reply_within_the_request_deadlin
 def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_rate_limit(h, monkeypatch, contended):
     from concurrent.futures import TimeoutError as StillWaiting
     from contextlib import ExitStack
-    from apps.api import rate_limit
+    from apps.api import main, rate_limit
     from apps.api.main import create_app
+    from tests.test_bounded_checkout import _controlled_clock
 
     workspace, command = _cancel_the_trial_shift(h)
     signed_in = h.client('coordinator')
@@ -1420,13 +1421,28 @@ def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_r
     # Test-local: every lock wait could outlast the request's whole 700 ms budget, so only its deadline can end it.
     settings = replace(h.settings, command_lock_timeout_ms=10_000, command_write_budget_ms=700,
                        rate_commands_per_minute=1000)
-    liveness_write, limits = rate_limit.liveness_write, []
+    liveness_write, session_identity, limits, lookups = rate_limit.liveness_write, main.session_identity, [], []
+    # The budget is spent behind the held table only: the request's clock stands still until it gets there.
+    clock, waiting = _controlled_clock(monkeypatch), Event()
+
+    def behind_the_hold():
+        clock.run()
+        waiting.set()
 
     def remember_limit(*args, **kwargs):
         limits.append(kwargs.get('deadline'))
+        if contended == 'rate_limit':
+            behind_the_hold()
         return liveness_write(*args, **kwargs)
 
+    def remember_lookup(*args, **kwargs):
+        lookups.append(kwargs.get('deadline'))
+        if contended == 'session_lookup':
+            behind_the_hold()
+        return session_identity(*args, **kwargs)
+
     monkeypatch.setattr(rate_limit, 'liveness_write', remember_limit)
+    monkeypatch.setattr(main, 'session_identity', remember_lookup)
     requested, _ = _remember_deadlines(monkeypatch)
     key = str(uuid4())
     with ExitStack() as resources:
@@ -1443,7 +1459,10 @@ def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_r
                 holder.execute(text('LOCK TABLE rate_limits IN EXCLUSIVE MODE'))
             else:
                 holder.exec_driver_sql('BEGIN IMMEDIATE')
+            clock.hold()
             pending = pool.submit(client.post, '/api/commands', json=command, headers={'idempotency-key': key})
+            pending.add_done_callback(lambda _: waiting.set())  # a reply before the held table ends the test too
+            assert waiting.wait(60), 'The request never reached the held table'
             try:
                 # Held until the reply: a wait under the 10 s lock limit would still be pending here.
                 response = pending.result(timeout=5)
@@ -1456,9 +1475,9 @@ def test_a_staged_command_ends_at_its_deadline_behind_a_held_session_lookup_or_r
         assert response.json()['error']['code'] == 'COMMAND_WRITE_TIMEOUT'
         # One deadline for the whole request, fixed before authentication.
         deadline, = requested
-        if contended == 'rate_limit':
-            # The rate limit waited under that same deadline.
-            assert limits == [deadline], (limits, deadline)
+        # The session lookup, and the rate limit once the lookup is through, waited under that same deadline.
+        assert lookups == [deadline], (lookups, deadline)
+        assert limits == ([deadline] if contended == 'rate_limit' else []), (limits, deadline)
         assert h.detail(workspace) == before
         assert engine.pool.checkedout() == 0
         # Released, and with the configured limits again on the same pool: the same client that timed out sends the

@@ -1600,6 +1600,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     the patch in the command reply so the grid can update from it.
     """
     from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, coverage_rows, replace_session_coverage
+    from packages.domain.finding_identity import without_finding_keys
     from .issues import issue_key
 
     revision_from = int(before['workspace']['revision'])
@@ -1627,9 +1628,10 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     # stable issue key or evidence changed, so the client replaces the complete
     # finding scope and can remove resolved rows as well as add new ones.
     for key in set(old_findings) | set(new_findings):
-        if old_findings.get(key) == new_findings.get(key):
+        old, new = old_findings.get(key), new_findings.get(key)
+        if old == new or without_finding_keys(old) == without_finding_keys(new):
             continue
-        for finding in (old_findings.get(key), new_findings.get(key)):
+        for finding in (old, new):
             if not finding:
                 continue
             if finding.get('shift_id'):
@@ -2445,12 +2447,12 @@ def rule_adjustment_rows(workspace, policy, value, identity_id, *, db=None):
         require(policy['revision'] == value.expected_policy_revision, 'STALE_FINDING',
                 'The department rule changed since this finding was checked; refresh the rota before allowing it.', 409)
     if (value.finding_key or value.evidence_hash) and db is not None:
-        from packages.domain.rota_summary import issue_key, rota_summary, with_fix_list_context
+        from packages.domain.finding_identity import names_finding
+        from packages.domain.rota_summary import rota_summary, with_fix_list_context
         snap = domain_snapshot(db, workspace)
         current_check = evaluate(snap, _skip_rounds=True)
         if value.finding_key:
-            active_keys = {issue_key(f) for f in current_check.get('findings', [])}
-            require(value.finding_key in active_keys, 'STALE_FINDING',
+            require(any(names_finding(value.finding_key, f) for f in current_check.get('findings', [])), 'STALE_FINDING',
                     'This violation is no longer active on the current draft; refresh the rota before allowing it.', 409)
         if value.evidence_hash:
             focus = set(snap.get('focus_ids') or ())

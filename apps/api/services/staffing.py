@@ -882,7 +882,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
         shift = {**shift, 'closed': False, 'series_state_frozen': True}
         index = _checkout_staffing_index(bundle['base_index'], target_shift=shift)
     if value.finding_key is not None:
-        from .issues import issue_key  # issues also imports check_people
+        from packages.domain.finding_identity import names_finding
         eval_source = source if shift_was_closed else {
             **source, 'shifts': [shift if row['id'] == shift['id'] else row for row in source['shifts']]}
         current_validation = _current_validation(workspace, eval_source, eval_source['department'].get('generation_defaults'))
@@ -900,7 +900,7 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             return False
         checked = current_validation or evaluate(eval_source, explain_findings=False, _skip_rounds=True)
         finding = next((f for f in checked['findings']
-                        if issue_key(f) == value.finding_key and reaches(f)), None)
+                        if names_finding(value.finding_key, f) and reaches(f)), None)
         require(finding is not None, 'ISSUE_GONE',
                 'This issue is no longer current on this session; reload the rota check.', 409)
     # A publication's change list takes no override (publication.change has no reason for one); a draft's reasoned

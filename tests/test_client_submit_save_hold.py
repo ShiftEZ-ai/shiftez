@@ -845,7 +845,7 @@ def test_an_undo_in_steps_says_the_step_it_never_sent(client_modules):
     """Two changes are undone together, one after the other. The app starts again during the first."""
     got = restarted(client_modules, r"""
 for(let i=0;i<2;i++){const saved=api.command('workspace.archive',{reason:'x'},'A',1);await until('archived',()=>held.length);held.shift().ok();await saved;}
-await new Promise(r=>setTimeout(r,2100));
+const now=Date.now;Date.now=()=>now()+60_000;  // both were said long ago
 const run=api.takeUndo().run().catch(e=>e.code);await until('the first step is sent',()=>held.length);
 startAgain('access');held[0].ok();await run;
 console.log(JSON.stringify([await said(),held.length]));process.exit(0);""")

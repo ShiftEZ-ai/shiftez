@@ -311,6 +311,8 @@ def test_a_change_waiting_behind_another_is_said_after_a_lost_role(browser, live
     else:
         wait_held(page, asked, count=2)
         asked[1].continue_()
-        expect(toasts.filter(has_text='The change you were saving was saved.')).to_have_count(1)
+        said = toasts.filter(has_text='Session added')  # the first one's own message, without the Undo that is no longer theirs
+        expect(said).to_have_count(1)
+        expect(said.locator('.toast-action')).to_have_count(0)
         expect(toasts.filter(has_text=REFUSED)).to_have_count(1)
     assert len(h.detail(w)['shifts']) == 1

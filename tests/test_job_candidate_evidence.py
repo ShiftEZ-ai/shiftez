@@ -1159,8 +1159,10 @@ class Killed(BaseException):
     """The worker's process ends here; no handler runs."""
 
 
-@pytest.mark.parametrize('scored', [True, False], ids=['scored', 'unscored'])
-@pytest.mark.parametrize('point', ['before', 'between', 'after', 'lease_lost'])
+# A scored proposal is stored in one write, so nothing comes 'after' a second one.
+@pytest.mark.parametrize('point, scored', [pytest.param(point, scored, id=f"{point}-{'scored' if scored else 'unscored'}")
+                                           for point in ('before', 'between', 'after', 'lease_lost')
+                                           for scored in (True, False) if (point, scored) != ('after', True)])
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recovery(request, backend, monkeypatch, point, scored):
     """A worker stores a proposal and its solver checkpoint. Wherever it is interrupted, another worker delivers the
@@ -1209,6 +1211,8 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
             assert retry_write(case.engine, worker.claim_job) is None
             assert {**case.stored().result, 'resume_available': None} == {**left.result, 'resume_available': None}
 
+    if scored and point in {'between', 'lease_lost'}:
+        assert writes == ['stage_candidate']
     done = case.stored()
     assert done.status == 'succeeded' and case.repaired(done.result)
     assert done.attempts == (2 if point == 'before' else 1)

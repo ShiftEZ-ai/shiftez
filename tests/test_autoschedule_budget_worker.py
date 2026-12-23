@@ -11,6 +11,7 @@ from weakref import ref
 import pytest
 from ortools.sat.python import cp_model
 from sqlalchemy import event, select
+from sqlalchemy.exc import OperationalError
 
 from apps.api import models as m
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseReplyLost, DatabaseWriteTimeout, make_engine, retry_write,
@@ -970,6 +971,174 @@ def test_delayed_raw_heartbeat_cannot_downgrade_validated_lease_recovery(budget_
         assert {key: row.result[key] for key in canonical[0]} == canonical[0]
     public = h.get('coordinator', f'/api/jobs/{job_id}/status')['job']
     assert public['outcome'] == 'complete' and public['solver_status'] == canonical[0]['solver_status']
+
+
+def _finishing_run(h, monkeypatch):
+    """One small run whose solver has just returned: from then on both threads may write its job row."""
+    _, job_id = _budget_unassigned_job(h)
+    solved, results, generate = threading.Event(), [], cp_sat.generate
+
+    def run(snapshot, **kwargs):
+        results.append(generate(snapshot, 3, deterministic=True, **kwargs))
+        solved.set()
+        return results[0]
+
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
+    monkeypatch.setattr(cp_sat, 'generate', run)
+    return job_id, solved, results
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('second', ['run', 'heartbeat'])
+def test_two_saves_of_one_finished_run_that_meet_never_fail_it(budget_h, monkeypatch, second):
+    """One thread keeps the job row until the other has hit the lock limit (#4265)."""
+    h, owner = budget_h, threading.get_ident()
+    job_id, solved, results = _finishing_run(h, monkeypatch)
+    held, gave_up, limits = threading.Event(), threading.Event(), []
+    heartbeat, persist, current = worker.heartbeat_job, worker.persist_generation_candidate, worker.generation_candidate_current
+
+    def hold():
+        held.set()
+        assert gave_up.wait(30)
+
+    def give_up(write, *args, **kwargs):
+        try:
+            return write(*args, **kwargs)
+        except (OperationalError, DatabaseWriteTimeout) as error:
+            limits.append(getattr(getattr(error, 'orig', None), 'sqlstate', type(error).__name__))
+            gave_up.set()
+            raise
+
+    def beat(*args, **kwargs):
+        if threading.get_ident() == owner or not solved.is_set() or gave_up.is_set():
+            return heartbeat(*args, **kwargs)
+        if second == 'heartbeat':
+            assert held.wait(30)
+            return give_up(heartbeat, *args, **kwargs)
+        alive = heartbeat(*args, **kwargs)  # holds the row until this transaction ends
+        hold()
+        return alive
+
+    def store(*args, **kwargs):
+        if second == 'heartbeat' or gave_up.is_set():
+            return persist(*args, **kwargs)
+        assert held.wait(30)
+        return give_up(persist, *args, **kwargs)
+
+    def in_the_write(*args, **kwargs):
+        if second == 'heartbeat' and threading.get_ident() == owner and solved.is_set() and not held.is_set():
+            hold()
+        return current(*args, **kwargs)
+
+    monkeypatch.setattr(worker, 'heartbeat_job', beat)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', store)
+    monkeypatch.setattr(worker, 'generation_candidate_current', in_the_write)
+    assert worker.process_one(h.app.state.engine)
+    assert limits == [{'run': 'DatabaseWriteTimeout', 'heartbeat': '55P03'}[second]]
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None and row.attempts == 1
+        assert row.result['additions'] == results[0]['additions'] and row.result['score'] == results[0]['score'] is not None
+
+
+def test_a_finished_run_that_cannot_be_saved_within_its_lease_is_taken_up_again(budget_h, monkeypatch):
+    h, owner = budget_h, threading.get_ident()
+    engine = h.app.state.engine
+    pool_wait = engine.get_execution_options()['rota_write_settings'].db_pool_timeout_seconds
+    monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', pool_wait + 3)
+    job_id, solved, _ = _finishing_run(h, monkeypatch)
+    heartbeat, tries = worker.heartbeat_job, []
+
+    def beat(*args, **kwargs):
+        if solved.is_set() and threading.get_ident() != owner:
+            raise DatabaseWriteTimeout()
+        return heartbeat(*args, **kwargs)
+
+    def busy(*args, **kwargs):
+        tries.append(kwargs['deadline'])
+        raise DatabaseWriteTimeout()
+
+    monkeypatch.setattr(worker, 'heartbeat_job', beat)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', busy)
+    assert worker.process_one(engine)
+    assert len(tries) > 1
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running' and row.error_code is None and row.completed_at is None
+    retry_write(engine, lambda db: expire(db, job_id))
+    monkeypatch.undo()
+    claim = worker.claim_pending(engine)
+    assert claim['id'] == job_id and claim['attempt'] == 2
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_worker_killed_before_its_finished_run_is_saved_loses_none_of_its_places(budget_h, monkeypatch):
+    """The save is where the whole result is encoded, so where a small container is most likely stopped."""
+    h, engine = budget_h, budget_h.app.state.engine
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    # No checkpoint is due in time by itself, and no heartbeat gets to store one.
+    monkeypatch.setattr(cp_sat, 'CHECKPOINT_INTERVAL_SECONDS', 1000)
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', 1000)
+
+    def killed(*args, **kwargs):
+        raise SystemExit('The worker was killed')
+
+    def places(rows):
+        return sorted((row['shift_id'], row['participant']['person_id'], row['participant'].get('supervisor_person_id'))
+                      for row in rows)
+
+    monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', 3000)
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, 'persist_generation_candidate', killed)
+        with pytest.raises(SystemExit):
+            worker.process_one(engine)
+    finished, = results
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running' and row.result is None
+        stored = row.resume_checkpoint['result']
+        assert places(stored['additions']) == places(finished['additions']) != []
+        assert 'candidate_evidence' not in stored and 'validation' not in stored
+        row.heartbeat_at = m.now() - timedelta(seconds=3001)
+    assert worker.process_one(engine)
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None and row.attempts == 2
+        assert row.result['validation']['valid'] and row.result['score'] >= finished['score']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_the_heartbeat_never_encodes_the_finished_result_a_second_time(budget_h, monkeypatch):
+    h, encoded = budget_h, []
+    job_id, solved, results = _finishing_run(h, monkeypatch)
+    prepare, review, beats, heartbeat = worker.prepare_candidate_write, worker.review_allocation_quality, [], worker.heartbeat_job
+    beaten = threading.Event()
+
+    def beat(*args, **kwargs):
+        alive = heartbeat(*args, **kwargs)
+        if solved.is_set():
+            beats.append(1)
+            if len(beats) > 1:
+                beaten.set()
+        return alive
+
+    def after_two_heartbeats(*args, **kwargs):
+        assert beaten.wait(30)
+        return review(*args, **kwargs)
+
+    def count(dialect, result):
+        if result.get('score_completed'):
+            encoded.append(threading.get_ident())
+        return prepare(dialect, result)
+
+    monkeypatch.setattr(worker, 'heartbeat_job', beat)
+    monkeypatch.setattr(worker, 'review_allocation_quality', after_two_heartbeats)
+    monkeypatch.setattr(worker, 'prepare_candidate_write', count)
+    assert worker.process_one(h.app.state.engine)
+    assert encoded == [threading.get_ident()]
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.result['additions'] == results[0]['additions']
 
 
 @pytest.mark.parametrize('invalid', ['fingerprint', 'permission'])
@@ -2183,30 +2352,16 @@ def recovered_continuation(budget_h, monkeypatch, diagnostic):
             row = db.get(m.Job, job_id)
             row.input_snapshot = {**row.input_snapshot, 'diagnostic_proposal': True}
 
-    persisted = threading.Event()
     recorded = []
-    checkpoint_job = worker.checkpoint_job
-    generate = cp_sat.generate
+    persist = worker.persist_generation_candidate
 
-    def track_final(db, claim, state, **kwargs):
-        alive = checkpoint_job(db, claim, state, **kwargs)
-        if alive and (state.get('result') or {}).get('validation') is not None:
-            event.listen(db, 'after_commit', lambda _: persisted.set(), once=True)
-        return alive
-
-    def interrupted(snapshot, *, checkpoint, **kwargs):
-        def save(state):
-            checkpoint(state)
-            result = state.get('result') or {}
-            if result.get('validation') is not None:
-                recorded.append(result)
-                assert persisted.wait(5), 'Heartbeat did not write the final checkpoint'
-                raise SystemExit('Interrupted before terminal save')
-        return generate(snapshot, checkpoint=save, **kwargs)
+    def interrupted(engine, claim, result, **kwargs):
+        assert persist(engine, claim, result, **kwargs)
+        recorded.append(result)
+        raise SystemExit('Interrupted before terminal save')
 
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .01)
-    monkeypatch.setattr(worker, 'checkpoint_job', track_final)
-    monkeypatch.setattr(cp_sat, 'generate', interrupted)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', interrupted)
     with pytest.raises(SystemExit, match='before terminal save'):
         worker.process_one(engine, settings=h.settings)
     [final] = recorded

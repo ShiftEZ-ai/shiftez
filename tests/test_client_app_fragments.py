@@ -449,6 +449,48 @@ console.log(JSON.stringify({during,kept,stillSaving,after:refreshes,left:deferre
     assert got['after'] == [['people']] and got['left'] is None, got             # the owed redraw ran, once
 
 
+@pytest.mark.parametrize('lost', [True, False], ids=['a role is lost', 'no role is lost'])
+def test_a_check_that_finds_a_lost_role_ends_there(client_modules, lost):
+    """An update is kept, and the page's own check hears of the next one. With a role lost the page has started again
+    (followAccess), which reads everything: nothing more is read or drawn for the old account, and nothing is left kept.
+    Otherwise the kept update goes along with the next one."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
+    defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
+    busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
+    on_pulse = live_state(source) + cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    tick = pulse_timer(source)
+    got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
+let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
+let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
+  deferredPulse=null,seenActivity=5,catalogues={},catalogueDirty=0,catalogueClean=0,inboxPulseKey='',inboxPending=null,burst=null,burstTimer=0,lastPoll=0,plannerMemo=null;
+const LIST_SCOPES=['catalogue','people','rules','access'],missingCatalogueIds=new Set();
+const ownChange=()=>false;  // someone else's change
+const view='people',routeParts=[],opsBusy=false,connected=true,refreshSkipped=false,workspaceId='',
+  autoChecking=false,checkJob=null,autoCheckKey='',renderSerial=0,stream={},streamResume=0,streamSeen=Date.now(),
+  checkSettled=new Map(),BADGE_SOURCES={},paths={people:{live:['people']},home:{live:[]},schedule:{live:['workspace']}};
+let saving=false,poll;const savingNow=()=>saving,editingNow=()=>false;  // your command is on its way; nothing else is open
+const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>[]};
+const refreshes=[],refresh=async(_,scopes)=>{refreshes.push(scopes?[...scopes]:null);};
+const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>poll;
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+  forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,renderPage=nothing,listen=nothing,
+  applyDriftInputs=nothing;
+let liveTick;const window={setInterval:fn=>{liveTick=fn;}};
+const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
+function liveNeeds(c){return paths[view].live.includes(c.scope);}
+""" + merge + defer + busy + on_pulse + tick + r"""
+const noteDriftInputs=nothing,sayLiveChanges=pulse=>{if(LOST){me={...me,roles:pulse.roles};drops++;deferredPulse=null;}return LOST;};  // as drawForRoles
+deferPulse({activity:5,input_revision:1,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:'c'}]});
+poll={activity:6,input_revision:1,availability_revision:1,roles:LOST?[]:['coordinator'],changes:[{scope:'people',id:null}]};
+await onPulse();await settle();
+console.log(JSON.stringify({refreshes,left:deferredPulse,polling,seenActivity,dirty:catalogueDirty}));""".replace('LOST', json.dumps(lost)))
+    if lost:
+        assert got == {'refreshes': [], 'left': None, 'polling': False, 'seenActivity': 5, 'dirty': 0}, got
+    else:
+        assert got['refreshes'] == [['people']] and got['left'] is None and got['dirty'] == 1, got
+
+
 def test_your_own_writes_live_changes_redraw_nothing_in_any_order_or_merge(client_modules):
     """Issue 2435: each live change names the write behind it (LiveChange.command). Your acknowledge and its Undo, both
     pushed while the write was still on its way and merged into one kept update, redraw nothing when the tick replays
@@ -711,7 +753,7 @@ def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_m
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshSteady='', refreshChanges=[],
+let me={}, bootAttempt=0, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshSteady='', refreshChanges=[],
   accessRead, inPlace=true, refreshSkipped, refreshFailed, redrawOwed=false, foregroundRender=false;
 const savedKinds=new Set(['workspace.publish']), routeParts=[], draws=[];
 const pageStep=()=>page, sessionKey=()=>1, view='insights', manualAccessRead=()=>{};
@@ -719,7 +761,7 @@ const forgetReads=()=>{}, readAfresh=()=>{}, applyDisplay=()=>{}, showConnection
 const ME_SCOPES=[], LIST_SCOPES=[], loadCatalogues=async()=>{}, readerBusy=()=>false;
 const background=()=>new Promise(resolve=>{release=()=>resolve(me);});
 const renderPage=async()=>draws.push([page,foregroundRender]);
-const sessionChanged=()=>false, document={querySelector:()=>null};
+const sessionChanged=()=>false, document={querySelector:()=>null}, followAccess=()=>false;
 const notify=message=>{throw new Error(message);};
 """ + refresh + r"""
 const pending=refreshOnce();
@@ -739,7 +781,7 @@ def test_a_refusal_for_a_page_left_meanwhile_is_not_shown_on_the_next_one(client
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, page='people/', refuse, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead,
+let me={}, bootAttempt=0, drops=0, page='people/', refuse, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead,
   inPlace=true, refreshSkipped, refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, drawFailure=null;
 const savedKinds=new Set(), routeParts=[], shown=[];
 const pageStep=()=>page, sessionKey=()=>1, view='people', refused=e=>e.status===403, failedPageName=()=>'People';
@@ -812,7 +854,7 @@ def test_a_failed_refresh_toasts_only_when_the_page_shows_nothing_of_its_own(cli
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
+let me={}, bootAttempt=0, drops=0, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
   refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, banner=null, drawFailure=null;
 const savedKinds=new Set(), routeParts=[], toasts=[];
 const pageStep=()=>'people/', sessionKey=()=>1, view='people';
@@ -1577,7 +1619,7 @@ def test_inbox_pulse_starts_fresh_reads_and_boot_records_the_unread_baseline(cli
     """Issue 2427: boot records the initial unread count from /api/pulse, and inboxPulse uses freshBackground
     so back-to-back rises never lose a toast or duplicate one."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    boot_src = cut(source, r'\n(async function boot\(card\) \{.*?\n\})\n')
+    boot_src = cut(source, r'\n(async function boot\(card, shown\) \{.*?\n\})\n')
     assert 'setUnreadBaseline(p.unread)' in boot_src and 'showUnread(p.unread)' in boot_src
     assert "'notification.ack', 'notification.acknowledge', 'notification.ack_all', 'notification.unack'" in source
     assert "'notification.read'" not in source
@@ -1977,7 +2019,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
   const main=new FakeEl('main');
   const body=new FakeEl('div');
   const shownBefore=hasShown?[form]:[];
-  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,view='configuration',routeParts=['department'],serial=1;
+  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,view='configuration',routeParts=['department'],serial=1,sameRota=false,lostRota=null;
   const savedTitle=el('div',{class:'page-title'},'Configuration');
   const savedAction=el('button',{},'Save');
   const savedStatus=el('span',{},'Department');

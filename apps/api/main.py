@@ -502,7 +502,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return await problem_handler(request, DatabaseWriteTimeout())
         connection_unavailable = (isinstance(code, str) and (code.startswith("08") or code in {"57P01", "57P02", "57P03"})) or any(
             marker in detail for marker in ("connection lost", "connection failed", "connection failure", "connection refused",
-                                            "connection reset", "connection timed out", "could not connect", "cannot connect",
+                                            "connection reset", "connection timed out", "connection timeout", "could not connect", "cannot connect",
                                             "server closed the connection", "connection is closed",
                                             "connection aborted", "network is unreachable", "unable to open database file", "disk i/o error"))
         if connection_unavailable or sqlite_code in {sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_IOERR,

@@ -1,5 +1,5 @@
 import {brand} from './brand.js';
-import {skeleton,swap,SLOW_AFTER} from './loading.js';
+import {skeleton,swap,sizeMounted,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
@@ -81,7 +81,7 @@ const put=(host:HTMLElement,content:Node[],now=false)=>!host.isConnected?host.re
   :host.querySelector(':scope>.loading')?swap(host,...content):now?redraw(host,content):menuClosed(host).then(()=>redraw(host,content));
 const menuClosed=async(host:HTMLElement)=>{while(host.isConnected&&host.querySelector('.is-open'))await new Promise(done=>setTimeout(done,250));};
 /** New content for a card on screen: the reader's place and focus stay. */
-const redraw=(host:HTMLElement,content:Node[])=>{holdPlace(()=>keepFocus(host,()=>host.replaceChildren(...content)));closeOrphanPopover();};
+const redraw=(host:HTMLElement,content:Node[])=>{holdPlace(()=>keepFocus(host,()=>host.replaceChildren(...content)));sizeMounted();closeOrphanPopover();};
 
 // ---- A background redraw (a live update): Home stays on screen and only what differs changes ----
 
@@ -556,7 +556,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
   const node=card('rota','Rota',async()=>{
     rotas=(await get<{workspaces:Row[]}>('/api/home/rotas?'+new URLSearchParams({start:first,end:after,limit:'100'}))).workspaces;
     return draw(rotas);
-  },'',body=>{if(rotas&&drawnKey!==reviewKey)body.replaceChildren(...draw(rotas));});
+  },'',body=>{if(rotas&&drawnKey!==reviewKey){body.replaceChildren(...draw(rotas));sizeMounted();}});
   const openMonth=(id:string,month:string,proposal='')=>()=>{ctx.setWorkspace(id);
     ctx.navigate(`schedule/month/${month}?edit=${encodeURIComponent(id)}${proposal}`);};
   function draw(rotas:Row[]){
@@ -681,7 +681,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
     if(key===reviewKey)return;
     reviewKey=key;reviewIds=new Set(ids);reviewRows=rows;
     const body=node.querySelector('.home-body');
-    if(rotas&&body?.querySelector('.home-months,.home-none'))body.replaceChildren(...draw(rotas));
+    if(rotas&&body?.querySelector('.home-months,.home-none')){body.replaceChildren(...draw(rotas));sizeMounted();}
   }};
 }
 

@@ -672,10 +672,11 @@ def test_timeout_settings_are_positive_and_loaded_from_environment(name,monkeypa
         replace(Settings(environment="test"),**{name:ceiling+1}).check()
 
 
-def test_unavailable_database_message_uses_plain_words_without_promising_rollback(h):
+@pytest.mark.parametrize("words",["synthetic connection lost","connection timeout expired"])  # the second is psycopg's own
+def test_unavailable_database_message_uses_plain_words_without_promising_rollback(h,words):
     @h.app.get("/_test/unavailable")
     def unavailable():
-        raise OperationalError("SELECT 1",{},Exception("synthetic connection lost"))
+        raise OperationalError("SELECT 1",{},Exception(words))
     with TestClient(h.app,base_url=h.settings.public_origin) as client:
         response=client.get("/_test/unavailable")
     assert response.status_code==503

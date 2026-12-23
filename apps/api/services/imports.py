@@ -401,3 +401,20 @@ def apply_import(db, actor, command):
     result["batch_id"] = batch.id
     result["source_rows"] = len(batch.rows)
     return result
+
+
+def scrub_for_people(db, people):
+    """Empty the person and note cells of session rows saved for these people.
+
+    Returns the people cleared from each changed import."""
+    batch, changed, cells = m.ImportBatch, [], ("person", "source_note")
+    for row in db.scalars(select(batch).where(batch.status != "preview").execution_options(yield_per=10)):
+        cleared = people & {(line.get("resolved") or {}).get("person_id") for line in row.rows
+                            if any(line["data"].get(key) for key in cells)}
+        if not cleared:
+            continue
+        row.rows = [{**line, "data": {key: "" if key in cells else cell for key, cell in line["data"].items()}}
+                    if (line.get("resolved") or {}).get("person_id") in people else line for line in row.rows]
+        row.revision += 1
+        changed.append(cleared)
+    return changed

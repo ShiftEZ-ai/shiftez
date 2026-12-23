@@ -2,6 +2,7 @@
 resolved in batches (Replace with a preview, Remove sessions with a same-button confirm) that patch the table in place,
 each with one Undo; read-only for reviewers, closed to staff; desktop and phone (dark)."""
 import re
+from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
@@ -506,8 +507,15 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
     decide = re.compile(r'^(Apply|Accept|Fix(?! list)|Undo|Replace|Remove|Assign|Allow once|Approve|Submit)\b')
     context, page = sign_in(browser, live_server, 'lead')
     replies = []
-    page.on('response', lambda r: replies.append(r) if '/api/' in r.url and '/api/events' not in r.url else None)
+
+    def keep(route):  # before the page gets it: the browser drops an answer that the page stops waiting for
+        replies.append(reply := [urlsplit(route.request.url).path, None])
+        answer = route_fetch(route)
+        reply[1] = answer.text()
+        route.fulfill(response=answer)
+    page.route(re.compile(r'/api/(?!events)'), keep)
     try:
+        page.reload(wait_until='domcontentloaded')  # so every answer is kept, from the first one on
         navigate(page, f'schedule/issues?draft={w["id"]}&view=checks')
         main = issues_page(page)
         expect(main.locator('tbody tr[data-row]').first).to_be_visible()
@@ -523,9 +531,10 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
         expect(page.get_by_role('button', name=decide)).to_have_count(0)
         for text in private:
             expect(page.get_by_text(text)).to_have_count(0)
-        read = {r.url.split('?')[0].removeprefix(live_server): r.text() for r in replies if r.status == 200}
-        assert '/api/planner/why' in read, sorted(read)
-        assert not {url: text for url, body in read.items() for text in private if text in body}
+        page.unroute_all(behavior='wait')
+        assert '/api/planner/why' in [path for path, _ in replies], replies
+        assert not [path for path, body in replies if body is None], 'every answer must be read'
+        assert not [(path, text) for path, body in replies for text in private if text in body]
     finally:
         context.close()
     current = h.detail(w)['workspace']

@@ -223,6 +223,7 @@ def propose(db, actor, command):
     require_role(actor, "coordinator", "admin")
     kinds, _ = _family(command)
     value = s.SchedulingFactInput.model_validate(command.payload)
+    require(not s.duty_relative_dates(value.line), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
     from .rule_catalogue import keep_overtime_pins, with_blocks
     [line] = with_blocks(value.catalogue_id, {}, [value.line.model_dump(mode='json', exclude_unset=True)],
                          independence.today(db, actor.department_id), value.catalogue_version)
@@ -345,6 +346,7 @@ def command(db, actor, command):
     if action == "activate":
         require_role(actor, "approver")
         require(row.status == "proposed", "WORKFLOW_STATE", "Only a proposed fact can be activated", 409)
+        require(not s.duty_relative_dates(row.data["line"]), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
         previous = scoped(db, m.SchedulingFact, row.replaces_id, actor) if row.replaces_id else None
         if previous is not None:
             expected(previous, row.replaces_revision)
@@ -662,7 +664,9 @@ def read_person_facts(db, actor, person_id, on=None):
             "proposed": [r for r in rows if r["status"] == "proposed"],
             "history": [r for r in rows if r["status"] in ("retired", "declined")], "effective": effective}
     if actor.permits(*READERS):
-        return result
+        from packages.domain.duty_relative_dates import notices
+        # One that has ended too: an older rota names it, and Open rule leads here.
+        return {**result, 'rule_notices': [notice for row in rows if row['status'] in ('active', 'proposed') for notice in notices(row)]}
     return {**result, **{key: [own_fact(row, person_id) for row in result[key]] for key in ("active", "proposed", "history")},
             "effective": [own_rule(row, person_id) for row in effective if _concerns(row, person_id)]}
 

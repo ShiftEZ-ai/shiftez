@@ -103,3 +103,39 @@ console.log(JSON.stringify({removed,survived:document.activeElement===twin,failu
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     assert json.loads(run.stdout) == {'removed': True, 'survived': True, 'failures': []}
+
+
+def test_a_redrawn_page_keeps_the_focus_and_the_way_back_to_its_opener(client_modules):
+    """The page (#main) holds the focus because the opener has gone; a refresh puts a fresh #main in its place. That is
+    not the person moving the focus: an opener drawn again later still gets it, until the person moves or 15 s pass."""
+    script = FORM_DOM + r"""
+const timers=[],watches=new Set(),listening=new Set();
+globalThis.window=Object.assign(new EventTarget(),{setTimeout:(run,ms)=>timers.push({run,ms}),clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
+globalThis.MutationObserver=class{constructor(run){this.run=run;}observe(){watches.add(this);}disconnect(){watches.delete(this);}};
+const add=document.addEventListener,remove=document.removeEventListener;
+document.addEventListener=function(type,run,...rest){if(type==='focusin')listening.add(run);return add?.call(this,type,run,...rest);};
+document.removeEventListener=function(type,run,...rest){if(type==='focusin')listening.delete(run);return remove?.call(this,type,run,...rest);};
+N.prototype.getClientRects=function(){return this.isConnected?[{}]:[];};
+N.prototype.focus=function(){if(document.activeElement===this)return;document.activeElement=this;for(const run of [...listening])run(new Event('focusin'));};
+const {returnFocus,openerOf,focusRedrawnMain}=await import(""" + json.dumps((client_modules / 'dom.js').as_uri()) + r""");
+const before=listening.size,node=(tag,text)=>{const n=new N(tag);n.textContent=text;return n;};
+const drawn=()=>{for(const w of [...watches])w.run([]);};
+const run=after=>{
+  document.querySelectorAll('main').forEach(n=>n.remove());timers.length=0;
+  let main=new N('main');main.id='main';const opener=node('button','Open details');main.append(opener);document.body.append(main);opener.focus();
+  const from=openerOf(opener);opener.remove();document.activeElement=document.body;returnFocus(from);
+  const fell=document.activeElement===main;
+  main.remove();document.activeElement=document.body;main=new N('main');main.id='main';document.body.append(main);focusRedrawnMain(main);drawn();
+  const kept=document.activeElement===main,other=node('button','Another');main.append(other);
+  if(after==='moved')other.focus();
+  if(after==='expired')for(const t of timers)if(t.ms===15000)t.run();
+  const twin=node('button','Open details');main.append(twin);drawn();
+  const a=document.activeElement;
+  return {fell,kept,focus:a===twin?'opener':a===other?'other':a===main?'page':'lost',watching:watches.size,listening:listening.size-before};
+};
+console.log(JSON.stringify(Object.fromEntries(['redrawn','moved','expired'].map(k=>[k,run(k)]))));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    done = {'fell': True, 'kept': True, 'watching': 0, 'listening': 0}
+    assert json.loads(run.stdout) == {'redrawn': {**done, 'focus': 'opener'}, 'moved': {**done, 'focus': 'other'},
+                                      'expired': {**done, 'focus': 'page'}}

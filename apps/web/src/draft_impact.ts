@@ -137,7 +137,7 @@ let previewSlotSequence=0;
 /** `focus`: the sessions this change touches, whose checks lead a refusal (H-03). `without`: the form takes these people
  *  out and saves (the session editor, after PERSON_UNAVAILABLE). */
 export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefusal?:boolean)=>Command|Promise<Command>,live=false,focus:()=>string[]=()=>[],without?:(people:string[])=>void,ready?:()=>boolean,session?:ReturnType<typeof supervisorReads>,
-  supervisorProblem?:(seats:MatchesSeat)=>string|undefined){
+  supervisorProblem?:(seats:MatchesSeat)=>string|undefined,endedSupervisor?:()=>(()=>string)|undefined){
   refreshAfterDraftSave(form,ctx);
   const previewSlot=`planner-preview:${++previewSlotSequence}`;
   const reconcileSlot=`${previewSlot}:reconcile`;
@@ -154,7 +154,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   // A revision invalidates eligibility, but only an edit supersedes the values awaiting confirmation.
   const edited=()=>{edits++;recovery=undefined;};
   form.addEventListener('input',edited);form.addEventListener('change',edited);
-  const holdSubmit=(reason:string)=>holdDraftSubmit(form,reason);
+  // After a refusal whose values can be changed, Save waits until other values have been checked.
+  let unchecked=false;
+  const holdSubmit=(reason:string)=>holdDraftSubmit(form,reason||(unchecked?'Change the supervisor or the day. Save opens once that is checked.':''));
   if(session){
     form.addEventListener('supervisors-stale',()=>{
       if(!session.valid()&&!session.problem())holdSubmit('Check your access to this rota.');
@@ -229,6 +231,14 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     return el('span',{},`${formatDate(row.start,zone)} ${formatTime(row.start,zone)} → ${formatDate(row.end,zone)} ${formatTime(row.end,zone)} · ${location} · `,
       ...(names.length?names:['Unassigned']),`${row.cancelled?' · Closed':''}${row.locked?' · Locked':''}`);
   };
+  // Not found also answers a saved supervisor who has left by the new day: `ended` says so, found in the values sent.
+  // They can be changed only while the rota is still open to this account as it was. Anything else is a real loss.
+  const changeable=async(error:unknown,body:string,ended:(()=>string)|undefined)=>{
+    if(!ended||!(error instanceof UnavailableChange)||error.code!=='NOT_FOUND')return undefined;
+    const {payload,expected_revision}=JSON.parse(body) as Command;
+    const rota=await rotaMeta(String(payload?.workspace_id),path=>get(path,{fresh:true})).then(meta=>meta.workspace as Row,()=>null);
+    return rota?.status==='draft'&&rota.revision===expected_revision&&session?.valid()?ended:undefined;
+  };
   // One calculation at a time: asking again while one runs queues one more run after it (overlapping runs could
   // leave the form with no usable result).
   let again=false;
@@ -246,14 +256,14 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   async function run(prepared?:Prepared){
     if(saving||!form.isConnected)return;
     if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
-    captured='';fingerprint='';capturedPreview=null;refused='';const started=epoch;let body='';
+    captured='';fingerprint='';capturedPreview=null;refused='';const started=epoch;let body='',ended:(()=>string)|undefined;
     const stopSignal=latestSignal(previewSlot);activePreviewSignal=stopSignal;
     const obsolete=()=>stopSignal.aborted||saving||!form.isConnected||started!==epoch;
     output.replaceChildren(note('Calculating from current server inputs. Nothing has been saved.'));
     try{
       const value=prepared?.value??await read();body=prepared?.body??JSON.stringify(value);
       if(obsolete())return;
-      checkSupervisorRefusal(body);
+      checkSupervisorRefusal(body);ended=endedSupervisor?.();
       session?.pin(value.expected_revision??undefined);
       const result=await request<Row>('/api/planner/preview',{method:'POST',question:true,body,signal:stopSignal})
         .catch(error=>{throw sessionRefusal(error,value.kind,value.payload,true,!!form.querySelector('.supervisor-options'));});
@@ -263,6 +273,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       if(current!==body){output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));return;}
       captured=body;fingerprint=result.source_fingerprint;capturedPreview=snapshotPreview(result);
       if(supervisorRefusal?.body===body)supervisorRefusal=undefined;
+      if(unchecked){unchecked=false;holdSubmit('');}
       form.dispatchEvent(new Event('impact-calculated'));
       // A preview is neutral (never success green): nothing is saved until Save.
       const showLinks=value.kind==='draft.move'||value.kind==='shift.update'||value.kind==='shift.create';
@@ -273,6 +284,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       // Discard aborted, superseded, or post-save preview errors so a late preview never overwrites newer state.
       if(obsolete()||(error instanceof ApiError&&error.code==='PAGE_LEFT'))return;
       if(error instanceof UnavailableChange){
+        const say=await changeable(error,body,ended);
+        if(obsolete())return;
+        if(say){refused=body;unchecked=true;holdSubmit('');output.replaceChildren(note(say(),'error'));return;}
         if(session)session.requireReopen(error.message);else stopForReopen(error.message);
         return;
       }
@@ -442,7 +456,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     inFlightSave=Promise.resolve().then(()=>read()).then(async value=>{
       const unchanged=session?()=>started===epoch&&session.valid():undefined;
       session?.pin(value.expected_revision??undefined);
-      const now=JSON.stringify(value);stillRefused(now);
+      const now=JSON.stringify(value);stillRefused(now);const ended=endedSupervisor?.();
       // An unchanged retry after an unanswered or failed (5xx, network) attempt sends that attempt's fingerprint, even
       // when the preview since then is gone or newer: the fingerprint is part of the command, so the same values give
       // the same command and api.ts reuses its Idempotency-Key. If the first attempt was in fact saved, the server then
@@ -464,6 +478,11 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
           throw error;
         }
         if(!session&&error instanceof UnavailableChange){stopForReopen(error.message);throw new Error('');}
+        const say=await changeable(error,now,ended);
+        if(say){
+          if(started!==epoch)throw new Error('The earlier changes were not saved.');
+          unchecked=true;holdSubmit('');output.replaceChildren(note(say(),'error'));refused=now;output.scrollIntoView({block:'nearest'});throw new Error('');
+        }
         // A fingerprint can fail before the revision check. It describes only the proposal sent.
         if(session&&staleSessionInputs(error,saveFingerprint)&&!unchanged?.())
           throw new Error(session.problem()||'The earlier changes were not saved.');

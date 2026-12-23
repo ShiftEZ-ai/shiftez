@@ -6,6 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, open_rota, sign_in, reads_settled, route_fetch  # noqa: F401
+from .test_browser_live_scopes import RECORD_PULSES, command
 from .test_browser_rule_catalogue import flag
 from .test_home import identity
 from .test_duty_relative_dates import EVERY, NEVER, catalogue_cover, cover, store, where  # noqa: F401
@@ -298,6 +299,38 @@ def test_a_list_read_before_a_rule_was_retired_is_not_shown_again(browser, live_
         expect(mark(popover)).to_have_count(0)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('retired', ['unannounced', 'by_name'])
+def test_a_rule_retired_beside_an_edit_of_ones_own_is_heard(browser, live_server, h, store, retired):
+    """The pulse of one's own edit names only that edit, yet carries the inputs' newest revision: a change of someone else
+    it does not name (another process's here; `by_name`: one the server announces) is read, not taken for known."""
+    flag(h, legacy=False)
+    row = store('policy.create', {**cover(NEVER), 'definition': {  # not a safety rule, so one person can retire it
+        'scope': {'conditions': where('duty_week', NEVER)}, 'rule': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}}})
+    draft = h.shift(h.shift(h.workspace())['workspace'], '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=WIDE)
+    other, approver = sign_in(browser, live_server, 'approver')
+    try:
+        context.add_init_script(RECORD_PULSES)
+        page.reload()
+        open_rota(page, draft['id'])
+        pill = page.locator('.app-footer .health-pill.rule-problem')
+        expect(pill).to_have_count(1)
+        page.wait_for_function('() => window.livePulses.length > 0', timeout=15_000)
+        before = page.evaluate('() => window.livePulses.at(-1).input_revision')
+        retire = 'policy.retire', {'reason': 'It never applied'}, row['id'], row['revision']
+        h.command('approver', *retire) if retired == 'unannounced' else command(approver, *retire)
+        page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click()
+        page.wait_for_function('before => window.livePulses.some(p => p.input_revision > before && p.changes?.some(c => c.scope === "workspace"))',
+                               arg=before, timeout=15_000)
+        page.wait_for_timeout(1000)  # past the 300 ms in which pulses are merged
+        reads_settled(page)  # the edit's redraw takes the mark away for a moment: only the settled footer counts
+        expect(page.locator('.app-footer .health-pill.ok')).to_be_visible()
+        expect(pill).to_have_count(0)
+    finally:
+        context.close()
+        other.close()
 
 
 @pytest.mark.parametrize('role', ['auditor', 'programme'])

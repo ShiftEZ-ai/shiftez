@@ -131,7 +131,7 @@ const toast=textContent=>{const t={textContent,isConnected:true,actions:['Undo']
   tray.push(t);return ()=>{t.isConnected=false;tray.splice(tray.indexOf(t),1);};};
 const notify=toast,document={querySelectorAll:q=>q.startsWith('#')?tray:[]},settle=ms=>new Promise(r=>setTimeout(r,ms));toast('An older message');
 const say=(type,detail)=>window.dispatchEvent(Object.assign(new Event(type),{detail}));
-const fail=(message,code='FORBIDDEN')=>{saving--;say('rota-save-failed',{message,code});},saved=more=>{saving--;say('rota-saved',{...more});},outlived_=message=>say('rota-save-outlived',{message});
+const fail=(message,code='FORBIDDEN')=>{saving--;say('rota-save-failed',{message,code});},saved=more=>{saving--;say('rota-saved',{...more});},outlived_=message=>say('rota-save-outlived',{message}),unsent=message=>{say('rota-save-unsent',{message});saving--;say('rota-save-settled');};
 """
 
 
@@ -147,7 +147,11 @@ def saves(client_modules, body):
     ("saved();", [SAVED]), ("saved();toast('Session saved.');", ['Session saved.']),
     ("saved({kind:'generation.apply'});", [REFUSED]), ("fail('Lost','SAVE_UNCONFIRMED');", [UNKNOWN]),
     # Two at once: each is answered; the first one's message never stands in for the second's.
-    ("saving=2;saved();toast('Session saved.');await settle(5);fail('No permission');", ['Session saved.', 'No permission'])])
+    ("saving=2;saved();toast('Session saved.');await settle(5);fail('No permission');", ['Session saved.', 'No permission']),
+    # The second waited and was never sent: its reason if there is one. Its listener ends with it, so the next save keeps its Undo.
+    ("saving=2;saved();toast('Session saved.');await settle(5);unsent('The draft changed.');", ['Session saved.', 'The draft changed.']),
+    ("unsent('');await settle(5);saving=1;saved();toast('A later save.');await settle(5);if(tray.at(-1).actions.length)toast('its Undo is there');",
+     ['The change you were saving was not sent, so it was not saved.', 'A later save.', 'its Undo is there'])])
 def test_the_page_that_stays_answers_every_save_under_way(client_modules, answers, said):
     """Only an answer nobody else has said is added, and nothing to press is left that is no longer theirs."""
     assert saves(client_modules, "tellSaves(true);" + answers + "await settle(5);if(tray.slice(1).some(t=>t.actions.length&&t.textContent==='Session saved.'))toast('an action is left');") == said
@@ -159,21 +163,22 @@ def test_the_page_that_stays_answers_every_save_under_way(client_modules, answer
     # Answered just before, or its own message still up: that goes with the page. Long ago and gone: said already.
     ('saved();', '', [SAVED]), ("saved();toast('Staff 01 marked absent.');await settle(5);later=60000;", '', [SAVED]),
     ('saved();await settle(5);later=60000;', '', []),
-    # Of two that ended differently the worse one is said, whichever came first, before the start or after it.
-    ("fail('No');saved();", '', [REFUSED]), ("saved();fail('Lost','SAVE_UNCONFIRMED');", '', [UNKNOWN]),
-    ("fail('No');", 'outlived_(SAVE_OUTCOME.saved);', [REFUSED]), ('saved();', 'await settle(30);outlived_(SAVE_OUTCOME.refused);', [REFUSED]),
-    ('', 'outlived_(SAVE_OUTCOME.saved);await settle(30);outlived_(SAVE_OUTCOME.refused);', [REFUSED]),
-    ('', 'outlived_(SAVE_OUTCOME.refused);await settle(30);outlived_(SAVE_OUTCOME.saved);', [REFUSED]),
+    # Several are counted in one sentence, whichever came first, before the start or after it.
+    ("fail('No');saved();", '', ['One change was saved, one was not saved.']), ("saved();fail('Lost','SAVE_UNCONFIRMED');", '', ['One change was saved, one could not be confirmed. Check the page.']),
+    ("fail('No');", 'outlived_(SAVE_OUTCOME.saved);', ['One change was saved, one was not saved.']), ('saved();', 'await settle(30);outlived_(SAVE_OUTCOME.refused);', ['One change was saved, one was not saved.']),
+    ('', 'outlived_(SAVE_OUTCOME.saved);await settle(30);outlived_(SAVE_OUTCOME.refused);', ['One change was saved, one was not saved.']),
+    ('', 'outlived_(SAVE_OUTCOME.refused);await settle(30);outlived_(SAVE_OUTCOME.saved);', ['One change was saved, one was not saved.']),
     # A second start right after the first keeps what the first had still to say.
-    ("fail('No');", 'again();outlived_(SAVE_OUTCOME.saved);', [REFUSED])])
-def test_the_app_started_again_says_the_worst_end_of_the_saves(client_modules, before, after, said):
+    ("fail('No');", 'again();outlived_(SAVE_OUTCOME.saved);', ['One change was saved, one was not saved.']),
+    ('waiting=1;', 'await settle(30);waiting=0;again();', ['The change you were saving was not sent, so it was not saved.'])])
+def test_the_app_started_again_says_how_every_save_ended(client_modules, before, after, said):
     """As startAgain runs it: the messages go with the page, and one sentence is said once the new one stands."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     collect = cut(source, r'\n(    const last = outlived, ended = .*?\]; // a start just before this one)\n')
     assert saves(client_modules, r"""
-const stepSaveBlock=()=>null,again=()=>{
+let waiting=0;const stepSaveBlock=()=>null,unsentSaves=()=>waiting,again=()=>{
 """ + collect + r"""
-  tray.splice(1);answers=[];outlived={who:'me',started:settle(10),heard:-1,said:-1,at:0};ended.forEach(sayEnded);};
+  tray.splice(1);answers=[];outlived={who:'me',started:settle(10),ends:[0,0,0,0],told:0,at:0};ended.forEach(sayEnded);};
 """ + before + 'again();' + after) == said
 
 

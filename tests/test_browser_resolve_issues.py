@@ -498,8 +498,10 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
     from .test_leave_disclosure import setting
     alex = h.seed['people'][0]
     record = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == alex)
-    hidden = {'work_email': 'synthetic.private@example.org', 'work_extension': '70707'}
-    h.configure('people', {'display_name': record['display_name'], **hidden}, alex, record['revision'])
+    # Letters that no id, hash, time or number holds: digits alone occur in them by chance.
+    hidden = {'work_email': 'synthetic.private@example.org', 'work_extension': 'zqx-extension', 'staff_number': 'zqx-staff-number'}
+    directory = {'work_phone': 'zqx-phone', 'pager': 'zqx-pager'}  # Everyone may read these, but only there.
+    h.configure('people', {'display_name': record['display_name'], **hidden, **directory}, alex, record['revision'])
     w, _ = conflicted_with_gap(h)
     setting(h, 'type')  # the default: planners read the leave's type and dates, not its note
     identity(h, 'lead', ['programme_lead'])
@@ -534,7 +536,11 @@ def test_a_programme_lead_reads_issues_and_why_without_deciding_or_private_detai
         page.unroute_all(behavior='wait')
         assert '/api/planner/why' in [path for path, _ in replies], replies
         assert not [path for path, body in replies if body is None], 'every answer must be read'
-        assert not [(path, text) for path, body in replies for text in private if text in body]
+        assert any(path.endswith('/parts') for path, _ in replies), [path for path, _ in replies]
+        found = [(path, text, body[max(0, body.index(text) - 40):body.index(text) + len(text) + 40])
+                 for path, body in replies for text in (*private, *directory.values()) if text in body
+                 and not (text in directory.values() and path in ('/api/directory', '/api/catalogues'))]
+        assert not found, found
     finally:
         context.close()
     current = h.detail(w)['workspace']

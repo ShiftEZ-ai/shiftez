@@ -36,6 +36,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 from starlette.datastructures import UploadFile
 from starlette.routing import Match
+from apps.process_memory import settle_collections
 from packages.contracts import schemas as s
 from packages.domain.generation import MANIFEST
 from packages.domain.recurrence import stored_series_definition
@@ -258,6 +259,8 @@ def create_app(settings: Settings | None = None, engine=None):
             except Exception as exc:
                 app.state.process_warmed = "failed"
                 log.error("api_process_warmup_failed", exc_info=exc, extra={"error_code": type(exc).__name__})
+            if app.state.serves_process:
+                settle_collections()  # before the first request
             yield
         finally:
             app.state.process_warmed = None
@@ -268,6 +271,7 @@ def create_app(settings: Settings | None = None, engine=None):
     app = FastAPI(title="Rota", version=__version__, docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.engine, app.state.settings = engine, settings
     app.state.process_warmed = None
+    app.state.serves_process = False  # set below for the app a server process imports; any other shares its process
     from .memory import MemoryReclamationMiddleware
     app.add_middleware(MemoryReclamationMiddleware, threshold_mb=settings.memory_reclaim_threshold_mb)
     app.add_middleware(BodyLimitMiddleware, maximum=settings.max_body_bytes)
@@ -5648,3 +5652,4 @@ if __name__ == "__main__":
 else:
     configure_logging()
     app = create_app()
+    app.state.serves_process = True  # uvicorn serves this one (apps.api.main:app), each of its processes its own

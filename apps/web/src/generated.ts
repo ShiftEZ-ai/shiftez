@@ -1989,6 +1989,24 @@ export type DutyAlternation = {
   "priority_groups"?: Array<Conditions>;
 };
 
+export type DutyRelativeDateNotice = {
+  "rule_id": string;
+  "name"?: string | null;
+  "status"?: string | null;
+  "source_kind": "policy" | "fact";
+  "person_id"?: string | null;
+  "workspace_id"?: string | null;
+  "catalogue_id"?: string | null;
+  "line"?: number | null;
+  "line_id"?: string | null;
+  "effect": "never" | "never_met" | "every_date" | "no_effect";
+  "mandatory": boolean;
+  "starts_on"?: string | null;
+  "ends_on"?: string | null;
+  "message": string;
+  "correction": string;
+};
+
 export type DutyReminderRange = {
   "minimum": number;
   "maximum": number;
@@ -2508,6 +2526,7 @@ export type FillOptionsInput = {
   "replace_assignment_id"?: string | null;
   "finding_key"?: string | null;
   "supervisor_person_id"?: string | null;
+  "person_id"?: string | null;
 };
 
 export type FillOptionsResult = {
@@ -2526,7 +2545,7 @@ export type FillOptionsResult = {
 };
 
 export type FindingCause = {
-  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit";
+  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "allocation_order_skipped";
   "eligible_people_basis"?: "potential_cover_known_records" | null;
   "sessions_found": number;
   "eligible_people": number;
@@ -2544,7 +2563,7 @@ export type FindingCause = {
 
 export type FindingCauseGroup = {
   "key": string;
-  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit";
+  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "allocation_order_skipped";
   "severity": string;
   "count": number;
   "finding_keys": Array<string>;
@@ -2639,6 +2658,7 @@ export type FixList = {
   "causes": Array<FixListCause>;
   "review_items"?: Array<RotaReviewItem>;
   "planning_context"?: Record<string, unknown> | null;
+  "rule_notices"?: Array<DutyRelativeDateNotice>;
 };
 
 export type FixListAction = {
@@ -2710,6 +2730,7 @@ export type FixListLean = {
   "causes": Array<FixListLeanCause>;
   "review_items"?: Array<RotaReviewItem>;
   "planning_context"?: Record<string, unknown> | null;
+  "rule_notices"?: Array<DutyRelativeDateNotice>;
 };
 
 export type FixListLeanAction = {

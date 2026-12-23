@@ -918,7 +918,7 @@ def use_all_defaults(db, actor, command):
 def restore_baseline(db, actor, workspace, baseline_id, *, revision):
     """Undo and Redo of Use all defaults: append a copy of `baseline_id` (append-only, unique per revision)."""
     from apps.api.baseline_manifest import copy_manifest
-    from apps.api.workspace_baselines import baseline_rows, latest, verify_in_transaction
+    from apps.api.workspace_baselines import baseline_rows, clear_baseline_rows, latest, verify_in_transaction
 
     current = latest(db, workspace.id, include_payload=False)
     if current is None or current.id == baseline_id:
@@ -943,9 +943,6 @@ def restore_baseline(db, actor, workspace, baseline_id, *, revision):
     db.add(copy)
     db.flush()
     copy_manifest(db, source, copy)
-    for name in ("_baseline_rows", "_baseline_hints"):
-        rows = db.info.get(name, {})
-        for key in [key for key in rows if key[0] == workspace.id]:
-            del rows[key]
+    clear_baseline_rows(db, workspace.id)
     baseline_rows(db)
     return copy

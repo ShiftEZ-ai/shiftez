@@ -229,8 +229,8 @@ class DutyCapacity:
             else:
                 used = sum(lo <= a < hi for a, _ in spend)
                 ceiling = rule['maximum']
-            self.budgets[key] = max(0, ceiling - used)
-        return self.budgets[key]
+            self.budgets[key] = policy, max(0, ceiling - used)  # the rule stays alive with its address
+        return self.budgets[key][1]
 
     def bound(self, pid, rule, opportunities):
         candidates = self.editable.intersection(opportunities).difference(self.booked[pid])

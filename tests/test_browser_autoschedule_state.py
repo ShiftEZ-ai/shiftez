@@ -1,7 +1,7 @@
 """Late scheduling replies and polling keep the correct rota's setup and result."""
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 from playwright.sync_api import expect
@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 from apps.worker.main import process_one
 from packages.contracts import schemas as s
 from .browser_seed import seeded
-from .test_browser import auto_setup, auto_result, wait_run_created, browser, live_server, navigate, open_rota, open_scheduling, pick_view, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser import auto_setup, auto_result, wait_run_created, browser, live_server, navigate, open_rota, open_scheduling, pick_view, sign_in, wait_held, wait_until, pause_clock  # noqa: F401
 from .test_browser import holding, reads_settled, route_fetch, decide
 from .test_browser_cp_sat import cp_server, _apply, _joins  # noqa: F401
 from .test_browser_autoschedule_liveness import Worker
@@ -72,7 +72,7 @@ def test_held_apply_keeps_review_and_live_strip_without_success_or_undo(browser,
         # Keep Done's dismissal timer still; dispatch clicks below avoid its separate pointer/focus dismissal.
         clock = datetime(2026, 10, 3, 6, tzinfo=timezone.utc)
         page.clock.install(time=clock)
-        page.clock.pause_at(clock + timedelta(seconds=1))
+        pause_clock(page)
         h.process_jobs()
         completed = h.get('coordinator', '/api/jobs/' + job['id'])['job']
         assert completed['status'] == 'succeeded' and completed['result']['additions']
@@ -309,8 +309,7 @@ def test_a_finished_undo_check_clears_the_footer_and_stops_polling(browser, cp_s
         _apply(page, h, panel, 'Apply 1 change')
         expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
 
-        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
-        page.clock.pause_at(clock + timedelta(seconds=1))
+        pause_clock(page)
         # Let the status poll deliver completion before a live update can refresh the kept job list.
         with holding(page) as held:
             events = re.compile(r'/api/events(?:\?|$)')
@@ -527,8 +526,7 @@ def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(b
         panel.get_by_role('button', name='Close auto-schedule', exact=True).click()
         expect(panel).to_be_hidden()
         original = panel.element_handle()
-        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
-        page.clock.pause_at(clock + timedelta(seconds=1))  # hold the footer fallback until the explicit fast-forward
+        pause_clock(page)  # hold the footer fallback until the explicit fast-forward
         page.on('request', lambda r: reads.append(r.url) if '/api/jobs' in r.url else None)
 
         # A reconnect with an advanced activity value and no change list refreshes the Schedule in full.
@@ -565,8 +563,7 @@ def test_a_pulse_naming_the_run_updates_the_footer_of_a_closed_auto_schedule_pan
         expect(panel).to_be_hidden()
         strip = page.get_by_role('contentinfo', name='Status').locator('.asl-strip')
         expect(strip).to_be_visible()
-        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
-        page.clock.pause_at(clock + timedelta(seconds=1))  # the closed panel's 30 s fallback cannot fire from here
+        pause_clock(page)  # the closed panel's 30 s fallback cannot fire from here
         h.process_jobs()
         assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'succeeded'
         page.on('request', lambda r: reads.append(r.url) if '/api/jobs' in r.url else None)
@@ -616,8 +613,7 @@ def test_a_live_stream_back_after_a_drop_updates_the_footer_of_a_closed_auto_sch
         strip = page.get_by_role('contentinfo', name='Status').locator('.asl-strip')
         expect(strip).to_be_visible()
         expect(strip.get_by_role('status')).not_to_have_text('Step 5 of 5: Done')
-        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
-        page.clock.pause_at(clock + timedelta(seconds=1))  # no page timer fires from here
+        pause_clock(page)  # no page timer fires from here
         page.on('request', lambda r: reads.append(r.url) if '/api/jobs' in r.url else None)
 
         # The subscription's first stream gives one pulse naming nothing, then ends: the stream drops, and the browser
@@ -955,8 +951,7 @@ def test_a_queued_run_found_before_the_page_is_shown_opens_the_panel(browser, cp
     parts, jobs = re.compile(r'/api/workspaces/[^/?]+/parts'), re.compile(r'/api/jobs\?workspace_id=')
     try:
         page.evaluate(COUNT_JOB_LISTS)
-        clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
-        page.clock.pause_at(clock + timedelta(seconds=1))
+        pause_clock(page)
         with holding(page) as held:
             held.hold(parts)
             held.hold(jobs)

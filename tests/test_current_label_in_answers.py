@@ -1,26 +1,32 @@
 """The current label for people who have left, also in withdrawn or issued rota changes, finished runs and the inbox.
 
 Each answer is made on a copy: the stored change, run and notification stay as they were."""
+import ast
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
+import re
+import sys
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, select
 
-from apps.api import models as m
+from apps.api import main, models as m
 from apps.api.db import transaction
-from apps.api.services import notification_names as names
+from apps.api.services import former_staff, notification_names as names
 from apps.api.services.audit_log import former_staff_label
 from apps.api.services.common import neutral_notification_title
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF
 from apps.worker import main as worker
 from packages.domain.candidate_evidence import candidate_evidence
 from .api_command_cases import at
+from .governance_support import identity
+from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS
 from .outbox_support import process_one_after_undo
 from .test_former_staff_label import FIRST, STAYS, leave, person
 from .test_leave_disclosure import setting
-from .test_leave_wording_everywhere import kinds_named, table, world  # noqa: F401
+from .test_leave_wording_everywhere import PERIOD, kinds_named, table, world  # noqa: F401
 from .test_published_changes import change
 from .test_staff_swaps import _build_source_pair, fixed_clock  # noqa: F401
 from .test_swap_name_privacy import SUFFIX, published_swap
@@ -99,6 +105,94 @@ def test_the_current_label_and_the_general_leave_words(h, request):
             kinds = set(kinds_named(answer))
             assert 'on leave or away' in text or (role, name) != ('auditor', 'waiting changes')
             assert bool(kinds) == bool(set(kinds_named(was[name]))) and not (kinds and role == 'auditor'), (role, name)
+
+
+HELPERS = {'with_current_labels', 'checked', 'published_check', 'publication_checks', 'of_run'}
+# Who else makes an answer with the helper, and the test that reads it.
+READ_ELSEWHERE = {
+    'job_detail': 'test_a_finished_run_and_its_parts', 'job_reconciliation': 'test_what_changed_since_a_run',
+    'pending': 'test_changes_that_are_no_longer_open',
+    'download': 'test_former_staff_label.test_published_answers_and_downloads_show_the_current_label',
+}
+# Rotas that are still being planned have a rule of their own (former_staff.published_check).
+NOT_PUBLISHED = {('/api/workspaces/{workspace_id}', state) for state in ('draft', 'submitted')} | {
+    ('/api/workspaces/{workspace_id}/review', state) for state in ('draft', 'submitted')}
+
+
+def callers():
+    """The functions of the API that make an answer with the helper. A function inside another counts for itself only."""
+    found = set()
+    for path in Path(names.__file__).parents[1].rglob('*.py'):
+        if path.name == 'former_staff.py' or not any(name in (source := path.read_text(encoding='utf-8')) for name in HELPERS) or 'former_staff' not in source:
+            continue
+        todo = [(ast.parse(source), '')]
+        while todo:
+            node, inside = todo.pop()
+            if isinstance(node, ast.Call) and getattr(node.func, 'attr', getattr(node.func, 'id', '')) in HELPERS:
+                found.add(inside)
+            inner = node.name if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else inside
+            todo += [(child, inner) for child in ast.iter_child_nodes(node)]
+    return found
+
+
+def test_no_answer_of_any_route_has_an_earlier_name(h, request, monkeypatch):
+    """The whole answer is searched, every level, texts and keys, so a new shape or a new place cannot be missed."""
+    ident = h.seed['people'][0]
+    person(h, ident, display_name=FIRST)
+    made = request.getfixturevalue('world')
+    monkeypatch.setattr(main, 'asset_url', lambda *_: '/assets/print.css')
+    leave(h, ident)
+    called, real = set(), former_staff.with_current_labels
+
+    def watched(db, value, people, **more):
+        frame = sys._getframe(1)
+        while frame.f_code.co_filename == former_staff.__file__:
+            frame = frame.f_back
+        called.add(frame.f_code.co_name)
+        return real(db, value, people, **more)
+    monkeypatch.setattr(former_staff, 'with_current_labels', watched)
+    ids = {'publication_id': made.publication, 'person_id': ident, 'shift_id': made.shift, 'request_id': made.request, 'result_id': made.comparison}
+    more = {'/api/benchmark': {'workspace': made.submitted}, '/api/fairness/sessions': {'person_id': ident}, '/api/policies/applies': {'person_id': ident},
+            '/api/search/references': {'collection': 'people', 'kind': 'people', 'q': 'Staff'},
+            '/api/reports/{publication_id}': {'format': 'print', 'on': '2026-10-05', 'layout': 'week'},
+            '/api/workspaces/{workspace_id}/parts': {**PERIOD, 'part': 'validation'},
+            '/api/bulk/rows': {'query': json.dumps({'selection': {'collection': 'people'}, 'limit': 50})}}
+    issued = {**ids, 'shift_id': h.detail(made.issued)['shifts'][0]['id']}
+    states, found, count = {'draft': made.draft, 'submitted': made.submitted, 'published': made.issued}, set(), 0
+    for route, spec in GET_EXPECTATIONS.items():
+        roles = [role for role in ('coordinator', 'auditor', 'admin') if spec.expected_status(role) == 200]
+        if route in ('/api/events', '/api/openapi.json', '/api/contracts') or not set(re.findall(r'{(\w+)}', route)) <= {*ids, 'workspace_id'}:
+            continue
+        for role in roles[:2]:
+            for state in states if '{workspace_id}' in route else ('',):
+                reply = h.client(role).get(route.format_map({**(issued if state == 'published' else ids), 'workspace_id': states.get(state)}), params={**spec.params, **more.get(route, {}),
+                    **(PERIOD if 'start' in spec.params else {}), **({'other_id': made.issued} if route.endswith('/compare') else {})})
+                count += reply.status_code == 200
+                if FIRST in reply.text:
+                    found.add((route, state))
+    assert found == NOT_PUBLISHED
+    assert count > 150
+    assert callers() - called == set(READ_ELSEWHERE), 'Read the new answer here, or name its own test'
+
+
+@BACKENDS
+def test_a_colleague_on_the_same_rota(h):
+    """Staff get the current label, and nothing of the saved check but whether the rota was valid."""
+    people = named_people(h)
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'metric': 'duties',
+              'comparison': 'minimum', 'amount': 3}, {'person_id': people[0]}, severity='advisory')
+    identity(h, 'staff_two', ['staff'], people[1])
+    publication = h.publish(h.shift(h.workspace(), people=people[:2])['workspace'])['publication_id']
+    paths = [f'/api/publications/{publication}', f'/api/publications/{publication}/coverage', f'/api/reports/{publication}?format=csv',
+             '/api/schedule/sessions?start=2026-10-04&end=2026-10-11&include_colleagues=true']
+    before = [h.client('staff_two').get(path) for path in paths]
+    assert {reply.status_code for reply in before} == {200} and FIRST in before[-1].text  # the schedule names colleagues
+    assert FIRST in json.dumps(h.get('auditor' if 'auditor' in h.seed['identities'] else 'approver', paths[0])['original_validation']['fix_list_context']['sources'])
+    leave(h, people[0])
+    for path in paths:
+        reply = h.client('staff_two').get(path)
+        assert reply.status_code == 200 and FIRST not in reply.text and 'fix_list_context' not in reply.text, path
+    assert h.get('staff_two', paths[0])['original_validation'].keys() == {'valid_at_publication'}
 
 
 @BACKENDS

@@ -16,7 +16,7 @@ from .settings import Settings
 
 CHANNEL = "rota_changes"
 # What a committed edit carries beside its rota's ID, for readers of that rota only.
-EDIT_FIELDS = ('delta', 'workspace', 'validation', 'health', 'fix_list_delta')
+EDIT_FIELDS = ('delta', 'workspace', 'validation', 'health', 'fix_list_delta', 'workspace_reread_required')
 log = logging.getLogger("rota.live")
 _loop: asyncio.AbstractEventLoop | None = None
 _events: dict[str, asyncio.Event] = {}
@@ -149,7 +149,8 @@ def _workspace_edit_fields(result):
             'workspace': {key: value for key, value in workspace.items()
                           if key not in ('undo_edit', 'undo_change_id', 'created_by', 'last_edited_by', 'archived_by',
                                          'owner_identity_id')},
-            'validation': result['validation'], 'health': result['health'], 'fix_list_delta': result['fix_list_delta']}
+            'validation': result['validation'], 'health': result['health'], 'fix_list_delta': result['fix_list_delta'],
+            **({'workspace_reread_required': True} if result.get('workspace_reread_required') is True else {})}
 
 
 def _attach_workspace_edit(changes, result):
@@ -257,24 +258,29 @@ def _bump(topic, change=None):
 
 
 def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=None, health=None, fix_list_delta=None,
+            workspace_reread_required=False,
             command=None, writer_id=None, shared=False):
     """`shared`: every planner of the department may read this rota. An edit's fields go out with that word only."""
     if scope is None:
         return None
     if delta is not None and scope == 'workspace' and shared:
         fields = _workspace_edit_fields({'delta': delta, 'workspace': workspace, 'validation': validation,
-                                         'health': health, 'fix_list_delta': fix_list_delta})
+                                         'health': health, 'fix_list_delta': fix_list_delta,
+                                         'workspace_reread_required': workspace_reread_required})
         if fields:
-            delta, workspace, validation, health, fix_list_delta = (
+            delta, workspace, validation, health, fix_list_delta, workspace_reread_required = (
                 fields.get('delta'), fields.get('workspace'), fields.get('validation'),
-                fields.get('health'), fields.get('fix_list_delta'))
+                fields.get('health'), fields.get('fix_list_delta'), fields.get('workspace_reread_required', False))
         else:
             delta = workspace = validation = health = fix_list_delta = None
+            workspace_reread_required = False
     else:
         delta = workspace = validation = health = fix_list_delta = None
+        workspace_reread_required = False
     try:
         value = LiveChange(scope=scope, id=id, job_id=job_id, delta=delta, workspace=workspace,
-                           validation=validation, health=health, fix_list_delta=fix_list_delta).model_dump(mode='json')
+                           validation=validation, health=health, fix_list_delta=fix_list_delta,
+                           workspace_reread_required=workspace_reread_required).model_dump(mode='json')
         for key in ('job_id', *EDIT_FIELDS, 'command'):
             if value.get(key) is None:
                 value.pop(key, None)
@@ -289,13 +295,15 @@ def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=No
 
 
 def changed(department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
-            health=None, fix_list_delta=None, command=None, writer_id=None, shared=False):
+            health=None, fix_list_delta=None, workspace_reread_required=False, command=None, writer_id=None, shared=False):
     """Wake this process after commit; unknown scope requests the existing full refresh."""
     if not department_id:
         return
     loop, lifetime = _loop, _stop
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
-                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared)
+                     health=health, fix_list_delta=fix_list_delta,
+                     workspace_reread_required=workspace_reread_required,
+                     command=command, writer_id=writer_id, shared=shared)
     _schedule(loop, lifetime, _bump, department_id, change)
     # A generation workspace topic also wakes the coordinator's generation view,
     # while retaining the workspace-specific history and never touching staff's department topic.
@@ -313,7 +321,8 @@ def receive(payload):
     if isinstance(value, dict) and isinstance(value.get('department_id'), str):
         changed(value['department_id'], scope=value.get('scope'), id=value.get('id'), job_id=value.get('job_id'),
                 delta=value.get('delta'), workspace=value.get('workspace'), validation=value.get('validation'),
-                health=value.get('health'), fix_list_delta=value.get('fix_list_delta'), command=value.get('command'),
+                health=value.get('health'), fix_list_delta=value.get('fix_list_delta'),
+                workspace_reread_required=value.get('workspace_reread_required', False), command=value.get('command'),
                 writer_id=value.get('writer_id'), shared=value.get('shared') is True)
     elif isinstance(value, str):
         changed(value)
@@ -364,7 +373,7 @@ def activity(db, department_id):
 
 
 def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
-           health=None, fix_list_delta=None, command=None, writer_id=None):
+           health=None, fix_list_delta=None, workspace_reread_required=False, command=None, writer_id=None):
     """Queue a compact committed notification on the reader topic for its place."""
     if not department_id:
         return
@@ -373,7 +382,9 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
         from .services.workspace_access import open_to_planners
         shared = open_to_planners(db, department_id, id)
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
-                     health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared)
+                     health=health, fix_list_delta=fix_list_delta,
+                     workspace_reread_required=workspace_reread_required,
+                     command=command, writer_id=writer_id, shared=shared)
     # Writers must name a contract scope. Legacy/unrecognised writes are
     # recovered by the periodic pulse; they must never publish an unknown
     # change that widens every reader's refresh.

@@ -10,6 +10,10 @@ import hashlib
 import json
 
 
+MAX_PATCH_ROWS = 64
+MAX_PATCH_BYTES = 32 * 1024
+
+
 def _canonical(value):
     """The JSON text the page writes for the same value: sorted keys, no spaces, and 1 for 1.0."""
     def plain(item):
@@ -90,6 +94,10 @@ def lean_cause(cause):
         'adjustable': rule.get('adjustable'), 'exception_allowed': rule.get('exception_allowed'),
         'attribution': attribution(),
         'acknowledgement': cause.get('acknowledgement'),
+        # These values are part of the lean row's identity.  Keeping them here makes a
+        # digest change whenever the exact displayed summary or evidence changes.
+        'summary': cause.get('summary'),
+        'evidence_hash': cause.get('evidence_hash'),
     }
 
 
@@ -106,7 +114,8 @@ def lean_rows(causes):
 
 def list_digest(rows):
     """A whole list: every row's content, its New mark and its place."""
-    return digest([[digest(row), new] for row, new in rows])
+    value = [[digest(row), new] for row, new in rows]
+    return digest(value)
 
 
 def review_digest(items):
@@ -164,13 +173,26 @@ def fix_list_delta(before, after):
 
     def same(a, b):
         return a.keys() == b.keys() and all(a[key] == b[key] for key in a if key != 'new')
-    return {'cleared': sorted(old.keys() - new.keys()), 'new': sorted(new.keys() - old.keys()),
+    added = sorted(new.keys() - old.keys())
+    return {'cleared': sorted(old.keys() - new.keys()), 'new': added,
+            # `new` remains the set of causes added by this edit for wording.  The
+            # separate mark set is the complete post-edit New state, including
+            # false/true transitions on existing causes.
+            'new_marks': sorted(cid for cid, cause in new.items() if cause.get('new')),
             'changed': sorted(cid for cid in old.keys() & new.keys() if not same(old[cid], new[cid])),
             'summary': (after or {}).get('summary')}
 
 
 def lean_patch(before, after):
     """The rows behind `fix_list_delta`. Without a list before, only the digest of the one after (the next edit's base)."""
+    old_causes = {cause['id']: cause for cause in (before or {}).get('causes', [])}
+    new_causes = {cause['id']: cause for cause in (after or {}).get('causes', [])}
+    # The receipt is bounded before projecting or diffing any rows.  Bulk/import
+    # edits above this threshold intentionally make the client reread /fix-list.
+    changed_rows = sum(1 for cid, cause in new_causes.items()
+                       if cid not in old_causes or old_causes[cid] != cause)
+    if changed_rows > MAX_PATCH_ROWS:
+        return None
     now = lean_rows(after['causes'])
     result = list_digest(now)
     if before is None:
@@ -178,10 +200,13 @@ def lean_patch(before, after):
     was = lean_rows(before['causes'])
     old = {row['id']: row for row, _ in was}
     order = [row['id'] for row, _ in now]
-    return {'base': list_digest(was), 'result': result,
+    patch = {'base': list_digest(was), 'result': result,
             'rows': {row['id']: difference(old[row['id']], row) if row['id'] in old else {'set': row}
                      for row, _ in now if old.get(row['id']) != row},
             'place': _placed([cid for cid in old if cid in set(order)], order)}
+    if len(_canonical(patch)) > MAX_PATCH_BYTES:
+        return None
+    return patch
 
 
 def unchanged_fix_list(previous, summary):

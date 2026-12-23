@@ -3056,6 +3056,7 @@ def apply(db, actor, command, settings):
             "authorization_commands": executed,
             **({"delta": delta, "workspace": workspace_reply['workspace'],
                 "validation": workspace_reply.get('validation'), "health": workspace_reply.get('health'),
-                "fix_list_delta": workspace_reply.get('fix_list_delta')}
+                "fix_list_delta": workspace_reply.get('fix_list_delta'),
+                "workspace_reread_required": workspace_reply.get('workspace_reread_required', False)}
                 if workspace_reply is not None else {"delta": None}),
             "message": f"{applied_count} records processed."})

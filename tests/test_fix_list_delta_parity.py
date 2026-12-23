@@ -20,7 +20,10 @@ from tests.test_edit_reply_fix_list import drafted
 from tests.test_p2_groups import apply as merge_apply, fork, integrated, preview
 
 DATABASES = ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)]
-PATCH_BYTES = 10_000  # one edited session, on any size of rota
+# A receipt is bounded independently of rota size.  The two limits are the
+# principled envelope used by the domain code: at most 64 changed rows and at
+# most 32 KiB of canonical JSON, with larger edits taking the authoritative read.
+PATCH_BYTES = delta.MAX_PATCH_BYTES
 size_of = lambda value: len(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode())
 
 
@@ -158,9 +161,11 @@ class Department:
         self.states.append(json.loads(json.dumps({'lean': lean, 'full': fixes}, default=str)))
         if name:
             found = self.checked['fix_list_delta']
-            found = {**found, 'lean_patch': {**found['lean_patch'], 'review_items': delta.review_digest([])}}
+            found = {**found, 'wire_version': 2,
+                     'lean_patch': {**found['lean_patch'], 'review_items': delta.review_digest([])}}
             self.edits.append({'name': name, 'reply': {'workspace': {'id': 'rota', 'revision': self.revision},
-                'validation': {key: check[key] for key in ('fingerprint', 'evaluated_at')}, 'fix_list_delta': found}})
+                'validation': {key: check[key] for key in ('fingerprint', 'evaluated_at')},
+                'workspace_reread_required': True, 'fix_list_delta': found}})
 
     def edit(self, name, change):
         data = deepcopy({'shifts': self.data['shifts']})
@@ -197,10 +202,20 @@ def test_every_size_of_rota_is_a_reload_after_each_edit_and_its_patch_is_small(h
     rota.edit('delete', lambda shift, shifts: shifts.remove(shift))
     rota.back_and_again('delete')
     seen = visit(client_modules, tmp_path, rota.states, rota.edits)
-    assert_every_edit_is_a_reload(seen)
+    assert [(row['edit'], row['load'], row['diffs']) for row in seen if row['diffs']] == []
+    by_name = {step['name']: bool(step['reply']['fix_list_delta'].get('lean_patch')) for step in rota.edits}
+    for row in seen:
+        if by_name[row['edit']]:
+            assert row['kept'] and not row['reads']['lean']
+        else:
+            assert not row['kept'] and row['reads']['lean']
     sizes = {step['name']: size_of(step['reply']['fix_list_delta']) for step in rota.edits}
     print(size, 'filled' if filled else 'sparse', len(data['shifts']), 'sessions', sizes)
-    assert max(sizes.values()) < PATCH_BYTES, sizes
+    assert max(sizes.values()) <= PATCH_BYTES, sizes
+    for step in rota.edits:
+        patch = step['reply']['fix_list_delta'].get('lean_patch')
+        if patch:
+            assert len(patch['rows']) <= delta.MAX_PATCH_ROWS
 
 
 def broken(reply, ids, change):
@@ -214,7 +229,7 @@ def broken(reply, ids, change):
     lambda d, ids: d['lean_patch'].update(result='0' * 64),  # gives another list than the server's
     lambda d, ids: d['lean_patch'].update(place=[[0, ids[-1]]]),  # another order
     lambda d, ids: next(iter(d['lean_patch']['rows'].values())).setdefault('in', {}).update(sentence={'set': 'Other words'}),
-    lambda d, ids: d.update(new=[*d['new'], d['changed'][0]]),  # another New mark
+    lambda d, ids: d.update(new_marks=[*d.get('new_marks', []), d['changed'][0]]),  # another New mark
     lambda d, ids: d['lean_patch'].update(rows={}),
     lambda d, ids: d['lean_patch'].update(rows={cid: {'form': 'unknown'} for cid in d['lean_patch']['rows']}),
     lambda d, ids: d['lean_patch'].update(review_items='0' * 64),
@@ -302,6 +317,19 @@ def test_the_patch_never_changes_the_lists_it_compares(h):
     found = delta.fix_list_delta(before, after), delta.lean_patch(before, after)
     found[1]['rows'].clear()
     assert (before, after) == kept
+
+
+def test_list_digest_covers_summary_and_evidence_hash():
+    row = {'id': 'a', 'sentence': 'A', 'summary': 'one', 'evidence_hash': 'h1'}
+    assert delta.list_digest([(row, False)]) != delta.list_digest([({**row, 'summary': 'two'}, False)])
+    assert delta.list_digest([(row, False)]) != delta.list_digest([({**row, 'evidence_hash': 'h2'}, False)])
+
+
+def test_high_churn_lean_patch_is_capped_before_row_projection(monkeypatch):
+    before = {'causes': [{'id': f'c{i}', 'new': False} for i in range(delta.MAX_PATCH_ROWS + 1)]}
+    after = {'causes': [{**item, 'sentence': 'changed'} for item in before['causes']]}
+    monkeypatch.setattr(delta, 'lean_rows', lambda _: pytest.fail('large rows must not be projected'))
+    assert delta.lean_patch(before, after) is None
 
 
 @pytest.mark.parametrize('kept,order', [([], []), (list('abc'), list('abc')), (list('abc'), list('cab')), (list('abcdef'), list('axcbdf')),

@@ -1136,7 +1136,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 if not actor.permits(*s.TEAM_READER_ROLES):
                     # Workspace edit payloads are planner data. Staff keep the compact invalidation hint.
                     changes = [{key: value for key, value in change.items()
-                                if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta'}}
+                                if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta',
+                                               'workspace_reread_required'}}
                                for change in changes]
                 else:
                     changes = with_leave_wording(db, actor, changes)

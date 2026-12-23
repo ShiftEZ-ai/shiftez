@@ -1,6 +1,7 @@
 """fix_delta.ts: the page's half of an edit's Fix list patch, against the server's (packages/domain/fix_list_delta.py), and
 replaceableSession. The real compiled modules in Node (logic only, no DOM). Whole edits: test_fix_list_delta_parity.py."""
 import json
+from pathlib import Path
 import subprocess
 
 import pytest
@@ -18,7 +19,9 @@ def patched(client_modules, before, after):
              'rows': {row['id']: server.difference(was[row['id']], row) if row['id'] in was else {'set': row}
                       for row, _ in new if was.get(row['id']) != row},
              'place': server._placed([cid for cid in was if cid in order], order)}
-    delta = {'cleared': [cid for cid in was if cid not in order], 'new': [row['id'] for row, mark in new if mark]}
+    delta = {'cleared': [cid for cid in was if cid not in order],
+             'new': [cid for cid in order if cid not in was],
+             'new_marks': [row['id'] for row, mark in new if mark]}
     script = (f"const m=await import({json.dumps((client_modules/'fix_delta.js').as_uri())});"
               "const a=JSON.parse(process.argv[1]),held=JSON.stringify(a.before),rows=m.patchedRows(a.before,a.delta,a.patch);"
               "console.log(JSON.stringify({rows,digests:[m.listDigest(a.before),m.listDigest(a.after)],same:JSON.stringify(a.before)===held}));")
@@ -37,6 +40,7 @@ def cause(cid, new=False, **more):
 @pytest.mark.parametrize('before,after', [
     ([cause('a'), cause('b')], [cause('a'), cause('b')]),
     ([cause('a', True)], [cause('a')]),  # only the New mark went
+    ([cause('a')], [cause('a', True)]),  # an existing cause becomes New
     ([cause('a'), cause('b'), cause('c')], [cause('c'), cause('d', True), cause('a')]),  # moved, added, cleared
     ([cause('a')], [cause('a', shift_ids=['s1', 's9', 's3'])]),
     ([cause('a')], [cause('a', shift_ids=['s3', 's1'])]),  # its sessions in another order
@@ -45,12 +49,49 @@ def cause(cid, new=False, **more):
     ([cause('a', fixes=[{'kind': 'x', 'n': 1}, {'kind': 'y'}])], [cause('a', fixes=[{'kind': 'x', 'n': 2}, {'kind': 'y'}])]),
     ([], [cause('a', True)]), ([cause('a')], []),
     ([cause('a')], [cause('a', sentence='Zoë’s “rest”\u2028\n\t\x01 😀', points=[1.0, 0.1, 2.5, 1e-05 * 10, -3])]),
-], ids=['same', 'new-mark', 'order', 'sessions', 'sessions-moved', 'null', 'object', 'list', 'first', 'last', 'text'])
+], ids=['same', 'new-mark-off', 'new-mark-on', 'order', 'sessions', 'sessions-moved', 'null', 'object', 'list', 'first', 'last', 'text'])
 def test_the_page_rebuilds_the_servers_rows(client_modules, before, after):
     rows, patch = patched(client_modules, before, after)
     assert rows == json.loads(json.dumps(after))
     if before == after:
         assert not patch['rows'] and not patch['place']
+
+
+def test_pre_release_delta_logic_rejects_the_versioned_reply_and_reads_again():
+    """Execute the exact origin/main fixDeltaOf/applyFixDelta functions against the new wire shape."""
+    source = subprocess.check_output(['git', 'show', 'origin/main:apps/web/src/fix_list.ts'], text=True)
+    start = source.index('export type FixDelta=')
+    end = source.index('/** R3:', start)
+    snippet = source[start:end]
+    script = r"""
+const ts=await import('typescript');
+const vm=await import('node:vm');
+const code=ts.transpileModule(process.argv[1],{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+const exports={};
+vm.runInNewContext(code,{exports,Row:Object,console});
+const old=exports;
+const reply={workspace:{id:'r',revision:2},workspace_reread_required:true,
+  fix_list_delta:{cleared:[],new:[],changed:['a'],lean_patch:{base:'x',result:'y',rows:{},place:[]},summary:{must:1,could:0}}};
+const withoutMarker={...reply,workspace_reread_required:false};
+const stale={causes:[{id:'a',level:'must',new:false,sentence:'old'}]};
+const d=old.fixDeltaOf(withoutMarker),staleAfter=old.applyFixDelta(stale,d);
+let reads=0;
+if(old.fixDeltaOf(reply)!==null)throw Error('pre-release must reject the new reply');
+if(staleAfter.causes[0].sentence!=='old')throw Error('fixture did not prove stale-row behavior');
+if(old.fixDeltaOf(reply)===null)reads++;
+if(reads!==1)throw Error('old tab did not choose the full-read branch');
+console.log(JSON.stringify({completeWithoutMarker:d.complete,oldLeavesChangedRow:staleAfter.causes[0].sentence,reads}));
+"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script, snippet], capture_output=True, text=True, check=True)
+    result = json.loads(out.stdout)
+    assert result == {'completeWithoutMarker': False, 'oldLeavesChangedRow': 'old', 'reads': 1}
+
+
+def test_old_stored_check_without_compact_patch_falls_back(client_modules):
+    script = (f"const m=await import({json.dumps((client_modules/'fix_list.js').as_uri())});"
+              "const r={workspace:{id:'r',revision:2},fix_list_delta:{cleared:[],new:[],changed:[]}};"
+              "if(m.fixDeltaOf(r)!==null)throw Error('old stored reply was accepted');console.log('ok');")
+    subprocess.run(['node', '--input-type=module', '-e', script], check=True, capture_output=True, text=True)
 
 
 def replaceable(client_modules, item, shifts, preferred=None):

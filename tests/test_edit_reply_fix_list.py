@@ -62,7 +62,7 @@ def test_an_edit_its_retry_and_its_undo_carry_the_delta_and_no_whole_list(h):
     after = whole_list(h, workspace)
     assert 'fix_list' not in reply
     delta = reply['fix_list_delta']
-    assert {'cleared', 'new', 'changed', 'lean_patch', 'summary'} == delta.keys()
+    assert {'cleared', 'new', 'new_marks', 'changed', 'lean_patch', 'summary', 'wire_version'} == delta.keys()
     assert delta['cleared'] or delta['new'] or delta['changed']
     assert (delta['summary']['must'], delta['summary']['could']) == (after['summary']['must'], after['summary']['could'])
     assert reply['health']['checked'] and reply['delta'] and reply['issues'] and reply['shifts']

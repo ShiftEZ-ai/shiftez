@@ -682,7 +682,7 @@ export function reviewedWithRota(items:ReviewItem[],causes:FixCause[],h:FixHooks
  *  (the patch is missing, was made for another list, or does not give the server's: fix_delta.ts), and then the list is
  *  read again. `at`: the revision and check fingerprint the reply was saved at; every cause's details are read under them.
  *  A cause the edit left as it was keeps the details it has loaded; any other loads its own again. */
-export type FixDelta={cleared:string[];new:string[];changed:string[];lean_patch?:FixListLeanPatch|null;summary?:FixSummary|null};
+export type FixDelta={cleared:string[];new:string[];new_marks?:string[];changed:string[];lean_patch?:FixListLeanPatch|null;summary?:FixSummary|null};
 export function applyFixDelta(l:FixList,d:FixDelta,at:{revision:number;fingerprint:string|null}):FixList|null{
   const patch=d.lean_patch,rows=l.causes.map(c=>leanRows.get(c));
   // With scheduling groups the list also says whose each cause is, which an edit does not work out.
@@ -697,9 +697,8 @@ export function applyFixDelta(l:FixList,d:FixDelta,at:{revision:number;fingerpri
 }
 /** The delta an edit's reply carries, or null. */
 export const fixDeltaOf=(reply:unknown):FixDelta|null=>{
-  if((reply as Row|null|undefined)?.workspace_reread_required===true)return null;
-  const d=(reply as {fix_list_delta?:Partial<FixDelta>|null}|null|undefined)?.fix_list_delta;
-  return d?{cleared:d.cleared||[],new:d.new||[],changed:d.changed||[],lean_patch:d.lean_patch||null,summary:d.summary||null}:null;};
+  const d=(reply as {fix_list_delta?: (Partial<FixDelta>&{wire_version?:number})|null}|null|undefined)?.fix_list_delta;
+  return d?.wire_version===2?{cleared:d.cleared||[],new:d.new||[],new_marks:d.new_marks||[],changed:d.changed||[],lean_patch:d.lean_patch||null,summary:d.summary||null}:null;};
 /** R3: what a draft edit cleared and broke, in the edit's own message ("1 cleared · 1 new: he is now over Duties per
  *  period"), from the reply's fix_list_delta (its patch has the new cause whole). Nothing said without it. */
 export function deltaWords(reply:unknown):string{

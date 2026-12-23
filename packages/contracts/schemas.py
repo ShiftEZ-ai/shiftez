@@ -324,6 +324,7 @@ class LiveChange(Schema):
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
     fix_list_delta: dict[str, Any] | None = None
+    workspace_reread_required: bool = False
     # The write's Idempotency-Key is delivered only to its authenticated writer. The sending page can skip a
     # change it has already received in the write reply.
     command: str | None = None
@@ -5636,6 +5637,8 @@ class FixListLeanCause(Schema):
     exception_allowed: bool | None = None
     acknowledgement: dict[str, Any] | None = None
     attribution: FixListLeanAttribution | None = None
+    summary: str | None = None
+    evidence_hash: str | None = None
 
 
 class FixListLeanSummary(Schema):
@@ -5762,7 +5765,9 @@ class FixListLeanPatch(Schema):
 class FixListDelta(Schema):
     cleared: list[str]
     new: list[str]
+    new_marks: list[str] = Field(default_factory=list)
     changed: list[str]
+    wire_version: int | None = Field(default=None, ge=2)
     lean_patch: FixListLeanPatch | None = None  # absent: read the list again
     summary: FixListSummary | None = None
 

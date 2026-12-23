@@ -49,11 +49,11 @@ function changed(value:unknown,d:Difference):unknown{
   return out;
 }
 /** The rows after an edit, or null: the patch was made for another list, or it does not give the list the server has. */
-export function patchedRows(rows:LeanRow[],delta:{cleared:string[];new:string[]},patch:FixListLeanPatch):LeanRow[]|null{
+export function patchedRows(rows:LeanRow[],delta:{cleared:string[];new:string[];new_marks?:string[]},patch:FixListLeanPatch):LeanRow[]|null{
   if(!patch.base||listDigest(rows)!==patch.base)return null;
   if(patch.base===patch.result)return rows;
   try{
-    const old=new Map(rows.map(r=>[r.id,r])),place=patch.place as [number,string][],away=new Set([...delta.cleared,...place.map(([,id])=>id)]),added=new Set(delta.new);
+    const old=new Map(rows.map(r=>[r.id,r])),place=patch.place as [number,string][],away=new Set([...delta.cleared,...place.map(([,id])=>id)]),added=new Set(delta.new_marks??delta.new);
     const order=rows.map(r=>r.id).filter(id=>!away.has(id));
     for(const [i,id] of place)order.splice(i,0,id);
     const now=order.map(id=>{const was=old.get(id),part=patch.rows[id] as Difference|undefined,isNew=added.has(id);

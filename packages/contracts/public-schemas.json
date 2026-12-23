@@ -25409,6 +25409,11 @@
             "default": null,
             "title": "Fix List Delta"
           },
+          "workspace_reread_required": {
+            "default": false,
+            "title": "Workspace Reread Required",
+            "type": "boolean"
+          },
           "command": {
             "anyOf": [
               {
@@ -75114,12 +75119,32 @@
         "title": "New",
         "type": "array"
       },
+      "new_marks": {
+        "items": {
+          "type": "string"
+        },
+        "title": "New Marks",
+        "type": "array"
+      },
       "changed": {
         "items": {
           "type": "string"
         },
         "title": "Changed",
         "type": "array"
+      },
+      "wire_version": {
+        "anyOf": [
+          {
+            "minimum": 2,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Wire Version"
       },
       "lean_patch": {
         "anyOf": [
@@ -89598,6 +89623,30 @@
               }
             ],
             "default": null
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Summary"
+          },
+          "evidence_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Evidence Hash"
           }
         },
         "required": [

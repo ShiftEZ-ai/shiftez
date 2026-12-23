@@ -594,7 +594,7 @@ const checkRefresh=new Map<string,ResultsMark>();
 /** A draft edit's receipt checked in full while it saved (no worker to defer to): it carries this revision's check, so
  *  none is owed (rota-saved) and its sessions are drawn provisionally until the rota is read (refreshDraft). */
 function savedChecked(result:Row|null|undefined){
-  if(result?.workspace_reread_required===true)return false;
+  if(result?.workspace_reread_required===true&&!fixDeltaOf(result))return false;
   const v=result?.validation;
   return Array.isArray(result?.shifts)&&!!v?.fingerprint&&!!v.evaluated_at&&!serverChecking(result?.workspace?.validation||v);
 }
@@ -705,7 +705,7 @@ function patchDraft(r:Row,kind:string):boolean{
   // redraws in that state reading only the rota, not the whole rota list (minutes under load, and a failed read left
   // "Waiting for approval" with Approve still offered after the approval).
   // SW3-B-03b: a return or a reopen too (workspace.reopen); a refused decision's re-read rota as well (rota-conflict).
-  const reread=r?.workspace_reread_required===true;
+  const reread=r?.workspace_reread_required===true&&!fixDeltaOf(r);
   const lifecycle=!reread&&ROTA_DECISIONS.has(kind)&&kind!=='workspace.publish';
   const drawn=plannerMemo?.window?.workspace.id===id?plannerMemo.window:undefined;
   if(!reread&&kind==='workspace.approve'&&id){
@@ -7121,8 +7121,13 @@ function forgetDraftFixes(id:string,revision=Infinity){
 /** An edit's reply (this page's own, or another person's carried on its pulse): its fix_list_delta updates the Fix list held. */
 function applyFixReply(r:Row|null|undefined){
   const id:string|undefined=r?.workspace?.id;if(!id)return;
-  if(r?.workspace_reread_required===true){forgetDraftFixes(id,Number(r.workspace.revision));return;}
-  const d=fixDeltaOf(r);if(!d)return;
+  const d=fixDeltaOf(r);
+  // A pre-release reply or an old stored receipt has no v2 patch.  Drop the
+  // held list so the next draw performs the authoritative /fix-list read.
+  if(!d){
+    if(r?.workspace_reread_required===true||r?.fix_list_delta)forgetDraftFixes(id,Number(r!.workspace.revision));
+    return;
+  }
   const was=fixCache.get(id)?.list||lastFixList(id);if(!was)return;
   // An Undo is one more edit with its own delta (maintenance): the same path, so its sessions come back into their causes.
   // The delta is from the server's previous stored check, not from the list held here: when that is another list (issue

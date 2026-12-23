@@ -8169,13 +8169,15 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   let dept=me!.department,deptBase=drawnBase(dept);
   // Every route page: the configured swap route must stay choosable even when it is not on the first page.
   const allRoutes:Row[]=[];
-  const [access,routesLoaded,bulkNow,brandingInit]=await Promise.all([
+  const [accessReply,routesLoaded,bulkNow,brandingInit]=await Promise.all([
     initialAccess?Promise.resolve(initialAccess):get<Row>('/api/access').catch(e=>{if(sessionChanged(e))throw e;accessUnread=(e as Error).message;return {} as Row;}),
     (async()=>{try{for(let offset=0;;offset+=100){const page=await get<{routes:Row[];has_more:boolean}>(`/api/review-routes?limit=100&offset=${offset}`);allRoutes.push(...page.routes);if(!page.has_more)break;}return true;}catch(e){if(sessionChanged(e))throw e;return false;}})(),
     get<{settings:Record<string,number>}>('/api/bulk/settings').then(r=>r.settings).catch(e=>{if(sessionChanged(e))throw e;bulkUnread=(e as Error).message;return {} as Record<string,number>;}),
     brandingPanel(),
   ]);
   if(mySerial!==renderSerial)return;
+  // Its own copy: a save here changes it, and a kept reply is given again when the server answers the same (api.ts kept).
+  const access={...accessReply};
   const routes=allRoutes.filter(r=>r.purpose==='swap'&&r.status==='active');
   // Bulk changes: the department's effective limits (its own, else the deployment's), labels and bounds from the contract.
   // The bulk limits as saved; unread (the request failed), they are shown read only and never sent with a save.

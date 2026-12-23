@@ -521,7 +521,8 @@ def pending(db, actor, publication_id, *, settings=None):
     from .rota_summary import live_amendment, workspace_validation
     validation, workspace_record = None, None
     if row:
-        validation = workspace_validation(db, workspace) if live_amendment(workspace) else workspace.validation
+        validation = (workspace_validation(db, workspace) if live_amendment(workspace)
+                      else former_staff.checked(db, workspace.validation))
         workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
                             'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
     changes = public_changes(projected, validation, db=db, actor=actor)

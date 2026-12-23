@@ -4662,7 +4662,8 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.kind == 'catalogue_proof':
                 from .services.jobs import catalogue_proof_stale
                 value['check_stale'] = catalogue_proof_stale(db, actor, job.input_snapshot)
-            return {"job": disclose_leave(db, actor, json_value(value))}
+            from .services.former_staff import of_run
+            return {"job": of_run(db, actor, job, disclose_leave(db, actor, json_value(value)))}
 
     @app.get("/api/jobs/{job_id}/evidence")
     def job_evidence(job_id: str, request: Request, offset: int = Query(0, ge=0),

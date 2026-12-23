@@ -96,6 +96,13 @@ def checked(db, validation, people=None):
     return with_current_labels(db, validation, people or ((validation or {}).get('fix_list_context') or {}).get('people'))
 
 
+def of_run(db, actor, job, answer):
+    """A run's answer for a reader. The people its input recorded are read only where the answer is about one who left."""
+    gone = _mentioned(answer, set(db.scalars(erased_people(actor.organisation_id))))
+    people = db.scalar(select(m.Job.input_snapshot['people']).where(m.Job.id == job.id)) if gone else None
+    return with_current_labels(db, answer, people) if people else answer
+
+
 def of_publications(db, publication_ids):
     """publication id -> those of its people who left, with their names now. One query, for a key as well as for a reader."""
     PP, person, ids = m.PublicationPerson, m.Person, sorted(set(publication_ids))

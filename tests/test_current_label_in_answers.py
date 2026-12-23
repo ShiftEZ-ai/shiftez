@@ -1,0 +1,249 @@
+"""The current label for people who have left, also in withdrawn or issued rota changes, finished runs and the inbox.
+
+Each answer is made on a copy: the stored change, run and notification stay as they were."""
+from datetime import datetime, timedelta, timezone
+import json
+
+import pytest
+from sqlalchemy import event, select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services import notification_names as names
+from apps.api.services.audit_log import former_staff_label
+from apps.api.services.common import neutral_notification_title
+from apps.api.serialization import CANDIDATE_EVIDENCE_REF
+from apps.worker import main as worker
+from packages.domain.candidate_evidence import candidate_evidence
+from .api_command_cases import at
+from .outbox_support import process_one_after_undo
+from .test_former_staff_label import FIRST, STAYS, leave, person
+from .test_published_changes import change
+from .test_staff_swaps import _build_source_pair, fixed_clock  # noqa: F401
+from .test_swap_name_privacy import SUFFIX, published_swap
+
+BACKENDS = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+SECOND = 'Synthetic Zebedee and Sons'  # " and " also joins the two names of a swap
+
+
+def named_people(h):
+    people = h.seed['people'][:3]
+    for ident, name in zip(people, (FIRST, SECOND, STAYS)):
+        person(h, ident, display_name=name)
+    h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'target', 'amount': 10, 'period': 'rota', 'tolerance_percent': 0,
+              'tolerance_units': 0}, severity='advisory')  # everybody misses it, so a check names each of them
+    return people
+
+
+def saved(h, model, ident, *fields):
+    with transaction(h.app.state.engine) as db:
+        row = db.get(model, ident)
+        return json.dumps([getattr(row, field) for field in fields], sort_keys=True, default=str)
+
+
+@pytest.mark.parametrize('state', ['withdrawn', 'issued'])
+def test_changes_that_are_no_longer_open(h, state):
+    people = named_people(h)
+    workspace = h.shift(h.workspace(), people=people[:2])['workspace']
+    publication = h.publish(h.shift(workspace, at(6), at(6, '12:00'), people=people[1:2])['workspace'])['publication_id']
+    shift = next(row for row in h.get('coordinator', f'/api/publications/{publication}')['snapshot']['shifts'] if len(row['participants']) == 2)
+    slot = next(row['id'] for row in shift['participants'] if row['person_id'] == people[0])
+    changed = change(h, publication, shift, assignment_id=slot, person_id=people[2])
+    if state == 'withdrawn':
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Workspace, changed['workspace']['id']).archived_at = m.now()
+    else:
+        sent = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review this cover'}, target=publication,
+                         revision=changed['workspace']['revision'])
+        h.lifecycle(h.lifecycle(sent['workspace'], 'approve', 'approver')['workspace'], 'publish')
+    path = f'/api/publications/{publication}/pending-changes'
+    assert FIRST in h.client('coordinator').get(path).text
+    before = saved(h, m.Workspace, changed['workspace']['id'], 'validation')
+    label = leave(h, people[0])
+    for role in ('coordinator', 'approver', 'admin', 'auditor'):
+        text = h.client(role).get(path).text
+        assert FIRST not in text and label in text, role
+        assert SECOND in text, role
+    assert FIRST in before and saved(h, m.Workspace, changed['workspace']['id'], 'validation') == before
+
+
+@BACKENDS
+def test_a_finished_run_and_its_parts(h):
+    people = named_people(h)
+    h.policy({'kind': 'max_hours', 'hours': 3, 'window': 'week'})
+    workspace = h.shift(h.workspace(), people=people[:2])['workspace']
+    workspace = h.shift(workspace, at(6), at(6, '12:00'), people=[])['workspace']
+    run = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'}, revision=workspace['revision'])['job']['id']
+    for _ in range(4):
+        process_one_after_undo(h.app.state.engine)
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.get(m.Job, run)
+        assert job.status == 'succeeded'
+        turn = {'pool': {'goal_id': 'synthetic', 'supervisor_person_id': None}, 'person_id': people[0], 'tier': 1, 'rank_category_id': None,
+                'prior': 0, 'earlier': 0, 'turns': 1, 'links': []}
+        # A run keeps its evidence only where a place stays open: make it for this one, as the solver does.
+        evidence = [candidate_evidence(job.input_snapshot, ident, job.input_snapshot['shifts'][0]) for ident in people]
+        job.result = {**{key: value for key, value in job.result.items() if key != CANDIDATE_EVIDENCE_REF}, 'candidate_evidence': evidence, 'validation': {**job.result['validation'], 'ranked_turns': {'decision': 'proven', 'reason': 'OPTIMAL', 'rows': [turn]}}}
+    path = '/api/jobs/' + run
+    details, parts = (path, path + '?full=true'), (path + '/status', path + '/evidence', path + '/ranked-turns', '/api/jobs?workspace_id=' + workspace['id'])
+    evidence, turns = (h.get('coordinator', part) for part in parts[1:3])
+    assert people[0] in {row['person_id'] for row in evidence['candidates']} and turns['rows'][0]['person_id'] == people[0]
+    kept = {part: h.client('coordinator').get(part).text for part in details}
+    assert all(FIRST in text and SECOND in text for text in kept.values())
+    before = saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot')
+    label = leave(h, people[0])
+    for role in ('coordinator', 'admin'):
+        for part in details:
+            text = h.client(role).get(part).text
+            assert FIRST not in text and label in text and SECOND in text, (role, part)
+            assert json.loads(text)['job']['proposal_identity'] == json.loads(kept[part])['job']['proposal_identity']
+        for part in parts:
+            reply = h.client(role).get(part)
+            assert reply.status_code == 200 and FIRST not in reply.text, (role, part)
+    assert saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot') == before
+
+
+def deliver(h, rows):
+    """Store each event and its notifications as the worker does, and say what it would write."""
+    with transaction(h.app.state.engine, write=True) as db:
+        for index, (kind, key, payload, readers) in enumerate(rows):
+            outbox = m.Outbox(department_id=h.seed['department_id'], kind=kind, event_key=key, payload=payload, state='available_in_app')
+            db.add(outbox)
+            db.flush()
+            for role in readers:
+                reader = db.get(m.Identity, h.seed['identities'][role])
+                title, message = worker.describe(db, outbox, None, reader)
+                db.add(m.Notification(outbox_id=outbox.id, identity_id=reader.id, title=title, message=message))
+
+
+def written(h):
+    """What the worker would write today: the oracle for what a reader sees."""
+    with transaction(h.app.state.engine) as db:
+        return {note.id: worker.describe(db, outbox, None, db.get(m.Identity, note.identity_id)) for note, outbox in db.execute(
+            select(m.Notification, m.Outbox).join(m.Outbox, m.Outbox.id == m.Notification.outbox_id)
+            .where(m.Outbox.event_key.startswith('synthetic:')))}
+
+
+def inbox(h, role):
+    return {row['id']: (row['title'], row['message']) for row in h.get(role, '/api/notifications')['notifications']}
+
+
+@BACKENDS
+def test_every_fixed_sentence_in_the_inbox(h):
+    people = h.seed['people'][:2]
+    person(h, people[0], display_name=FIRST)
+    person(h, people[1], display_name=SECOND)
+    publication, first, _, _ = _build_source_pair(h)
+    swap = h.command('staff', 'swap.offer', {'publication_id': publication, 'assignment_id': first, 'reason': 'Synthetic',
+        'recipient_person_id': people[1], 'expires_at': (m.now() + timedelta(hours=6)).isoformat()})['swap']['id']
+    start = datetime(2026, 10, 20, 8, tzinfo=timezone.utc)
+    with transaction(h.app.state.engine, write=True) as db:
+        actor = db.get(m.Identity, h.seed['identities']['staff'])
+        actor.display_name = FIRST
+        request = m.RequestRecord(department_id=h.seed['department_id'], person_id=people[0], kind='leave', start=start, end=start + timedelta(hours=8),
+                                  private_reason='', created_by=actor.id)
+        db.add(request)
+        workspace = db.get(m.Publication, publication).workspace_id
+        db.get(m.Workspace, workspace).return_note = {'by_name': FIRST, 'reason': f'{FIRST} typed this'}
+        db.flush()
+        request = request.id
+    who, about = {'person_id': people[0]}, {'request_id': request, 'person_id': people[0]}
+    team = ('coordinator', 'approver')
+    duty = {'type': 'Clinic', 'start': start.isoformat(), 'end': (start + timedelta(hours=4)).isoformat()}
+    single = [('absence_approved', 'a', who), ('credential_impact', 'b', {**who, 'count': 2, 'sessions': [duty]}),
+              ('self_approval', 'd', {'actor_id': actor.id, 'action': 'synthetic'}), ('returned', 'e', {'actor_id': actor.id, 'workspace_id': workspace}),
+              ('availability', 'f', who), ('request', 'pattern', who), ('request', 'pattern:active', {**who, 'pattern_status': 'active'}),
+              ('request', 'pattern:declined', {**who, 'pattern_status': 'declined'}),
+              *(('request', f'{kind}:{status}', {**about, 'request_kind': kind, 'request_status': status})
+                for kind in ('leave', 'overtime_availability', 'absence_report') for status in ('submitted', 'approved', 'rejected', 'withdrawn'))]
+    deliver(h, [(kind, 'synthetic:' + key, payload, team) for kind, key, payload in single])
+    deliver(h, [('swap', f'synthetic:{index}:{step}', {'swap_id': swap}, (*team, 'staff_two'))
+                for index, step in enumerate([*names.SWAP_STEP['exchange'], 'another'])])
+    before = {role: inbox(h, role) for role in (*team, 'staff_two')}
+    assert all(FIRST in ' '.join(words) for role in before for ident, words in before[role].items() if ident in written(h))
+    with transaction(h.app.state.engine) as db:
+        rows = sorted((note.id, note.title, note.message, note.revision) for note in db.scalars(select(m.Notification)))
+    label = leave(h, people[0])
+    now = written(h)
+    typed = f'“{FIRST} typed this”'
+    for role in (*team, 'staff_two'):
+        shown = inbox(h, role)
+        assert shown.keys() == before[role].keys()
+        for ident, (title, message) in shown.items():
+            assert FIRST not in title and label in title + message, (role, title, message)
+            assert FIRST not in message.replace(typed, ''), (role, message)  # what a person typed stays as typed
+            if ident in now and typed not in message:
+                assert (title, message) == now[ident], role
+    with transaction(h.app.state.engine) as db:
+        assert sorted((note.id, note.title, note.message, note.revision) for note in db.scalars(select(m.Notification))) == rows
+
+
+@pytest.mark.parametrize('kind,step', [(kind, step) for kind, steps in names.SWAP_STEP.items() for step in (*steps, 'another')])
+def test_both_people_of_a_swap(kind, step):
+    pair, old, new = ('a', 'b'), {'a': FIRST, 'b': SECOND}, {'a': former_staff_label('a'), 'b': SECOND}
+    text = names.swap_step(kind, step)[1]
+    for reader in (None, 'a', 'b'):
+        def said(people):
+            return names.swap_text(text, *('you' if pid == reader else people[pid] for pid in pair))
+        assert names._swap(said(old), kind, step, pair, new, reader) == {'message': said(new)}
+    assert names._swap('A sentence of an earlier release', kind, step, pair, new, None) == {}
+
+
+def test_what_a_person_typed_and_colleagues_who_stay_are_left_alone(h):
+    gone, stays = h.seed['people'][:2]
+    person(h, gone, display_name=FIRST)
+    person(h, stays, display_name=SECOND)
+    deliver(h, [('absence_approved', 'synthetic:stays', {'person_id': stays}, ('coordinator',))])
+    notice = h.command('coordinator', 'catalogue.create', {'catalogue': 'department_content', 'reason': 'Tell the team', 'value': {
+        'name': f'Absence approved for {FIRST}', 'description': 'Synthetic', 'starts_on': '2020-01-01', 'kind': 'announcement',
+        'audience': {'everyone': True}, 'importance': 'normal', 'notify': True}})['record']
+    process_one_after_undo(h.app.state.engine)
+    before = inbox(h, 'staff_two' if 'staff_two' in h.seed['identities'] else 'approver')
+    leave(h, gone)
+    titles = [title for title, _ in inbox(h, 'coordinator').values()]
+    assert f'Absence approved for {SECOND}' in titles
+    assert inbox(h, 'staff_two' if 'staff_two' in h.seed['identities'] else 'approver') == before
+    assert any(notice['name'] in title for title, _ in before.values())
+
+
+@BACKENDS
+def test_a_full_inbox_takes_no_query_for_each_message(h):
+    people = h.seed['people'][:2]
+    person(h, people[0], display_name=FIRST)
+    counts = {}
+
+    def read(name):
+        statements = []
+        listen = lambda *values: statements.append(values[2])
+        client = h.client('coordinator')
+        event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+        try:
+            found = client.get('/api/notifications?limit=100').json()['notifications']
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+        counts[name] = (len(found), len(statements))
+
+    rows = [('absence_approved', f'synthetic:{index}', {'person_id': people[index % 2]}, ('coordinator',)) for index in range(100)]
+    deliver(h, rows[:1])
+    read('one')
+    deliver(h, rows[1:])
+    read('full')
+    leave(h, people[0])
+    read('somebody left')
+    assert [size for size, _ in counts.values()] == [1, 100, 100], counts
+    assert len({number for _, number in counts.values()}) == 1, counts
+
+
+def test_the_title_of_a_published_swap(h, fixed_clock):  # noqa: F811
+    """It names both people of the swap. Once one of them has left it keeps the rota's name and what happened."""
+    published_swap(h)
+    with transaction(h.app.state.engine) as db:
+        issued = db.get(m.Person, h.seed['people'][0]).display_name
+
+    def titles():
+        return [title for title, _ in inbox(h, 'coordinator').values() if title.endswith((' published', ' changed'))]
+    before = titles()
+    assert any(SUFFIX in title and issued in title for title in before), before
+    leave(h, h.seed['people'][0])
+    assert titles() == [neutral_notification_title(title) for title in before]
+    assert neutral_notification_title(f'Your duties in Synthetic{SUFFIX}A ↔ B changed') == 'Your duties in Synthetic changed'

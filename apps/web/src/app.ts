@@ -1063,7 +1063,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;saveError='';saveUnconfirmed=false;forgetNames();queueMicrotask(paintSave);
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
   connectionInterrupted=false;reconnectQueued=false;
-  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;ownActivities.clear();inputSaves.clear();heardRotas.clear();inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
+  deferredPulse=null;heldUntold=false;burst=null;pulseOwed=false;seenActivity=null;ownActivities.clear();inputSaves.clear();heardRotas.clear();inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   setBadge(0);
   document.querySelector('#toast-tray')?.replaceChildren();
   directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;pendingMembershipPreset=null;
@@ -2440,7 +2440,7 @@ const ME_SCOPES:LiveScope[]=['settings','access','catalogue','people'],LIST_SCOP
 async function refreshOnce(stale=()=>false,readsBefore?:number){
   forgetReads(refreshScopes??null,refreshChanges,false,refreshSteady);refreshChanges=[];refreshSteady='';  // maintenance/118: kept answers (api.ts keptRead) last across redraws until a change can alter them
   if(!me)return;accessRead=null;readAfresh();const saved=[...savedKinds];savedKinds.clear();const heard=refreshHeard;refreshHeard=false;const local=!heard&&inPlace&&saved.length>0;inPlace=true;
-  const from=refreshForeground,quiet=from===null,drop=drops;refreshForeground=null;refreshSkipped=false;
+  const from=refreshForeground,quiet=from===null,asked=from??pageStep(),drop=drops;refreshForeground=null;refreshSkipped=false;
   const scopes=refreshScopes??null;refreshScopes=undefined;const touches=(of:LiveScope[])=>!scopes||of.some(s=>scopes.has(s));
   // Only draft edits since the last refresh, patched in place, on the Schedule: it redraws reading just the draft (the
   // session, lists in memory and the other counts cannot have changed). Anything else reads what it can affect.
@@ -2462,7 +2462,14 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
     const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):view==='requests'?await refreshRequests():undefined;
     if(inPlace!==undefined){if(inPlace){refreshFailed=false;showStale(false);}return;}
     foregroundRender=!quiet;await renderPage(quiet,readsBefore);}
-  catch(e){if(sessionChanged(e)||stale())return;refreshHeard||=heard;refreshFailed=true;showConnection(false,e);
+  catch(e){if(sessionChanged(e)||stale())return;refreshHeard||=heard;
+    // The person sees the same wherever the refusal lands: the reason, their typed text, and the question before leaving.
+    // A page opened since asks for what it needs itself: a refusal for the page they left is not shown on it.
+    // Either way nothing was read: "Check the rota" must not take it for a reading (checkRotaAfterUnconfirmed).
+    if(refused(e))refreshFailed=true;
+    if(refused(e)&&pageStep()!==asked)return;
+    if(refused(e)){foregroundRender=!quiet;await renderPage(quiet,readsBefore,e);return;}
+    drawFailure={what:failedPageName(),cause:e};refreshFailed=true;showConnection(false,e);
     // A page showing data carries the stale banner, a page that did not load its own Retry; with nothing on screen, a
     // message says the refresh failed.
     if(!pageFailed&&!document.querySelector('#main>.stale-banner'))notify('The latest server state could not be retrieved. Previously confirmed saves remain saved. '+(e as Error).message,'error',undefined,e);}
@@ -2659,8 +2666,9 @@ function revealConfigNav(scope:ParentNode|null,keepScroll=false){
  *  (at the swap, below), as refreshOnce does before it starts. */
 /** The newest render: a first use on a window (loadWhole) waits for it, so a redraw asked meanwhile never drops the press. */
 let latestRender:Promise<void>=Promise.resolve();
-function renderPage(live=false,readsBefore?:number){retireManualPress();noteVisit();return latestRender=drawPage(live,readsBefore);}
-async function drawPage(live=false,readsBefore?:number){
+/** `denied`: a read of this refresh was refused before its draw (refreshOnce); told as one refused in the draw. */
+function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();return latestRender=drawPage(live,readsBefore,denied);}
+async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   if(!me||booting)return;const renderStarted=performance.now();if(view!=='schedule')watchPanelJob('');windowOnScreen=false;if(view!=='access')accessRead=null;redrawOwed=false;const readsAtStart=readsDone(),askedAtStart=readsAsked(),savesAtStart=ownSaveCount;const currentMain=document.querySelector<HTMLElement>('#main');captureTableScroll(currentMain);captureConfigNavScroll(currentMain);const serial=++renderSerial;buildingPage(null);const waitToolbar=view==='schedule'&&!schedSubPage()&&view===renderedView?awaitAdoptionPrefix('schedule:'):()=>{};reuseFor=reusePlanner?serial:0;reusePlanner=false;pendingLeave=null;if(view!=='rules'){revealRules=[];draftChoice=null;draftMaps=new Map();}
   const changedPage=view!==renderedView,active=document.activeElement as HTMLElement|null,rulesRead=rulesAhead;rulesAhead=null;
   if(changedPage)configNavScroll=null;
@@ -2794,7 +2802,8 @@ async function drawPage(live=false,readsBefore?:number){
   window.addEventListener('projection-updating',updating);
   // Pages that use deferred lists wait for them; Home and messages read their own bounded endpoints.
   const keepScheduleCatalogues=keep&&reuseFor===serial&&plannerMemo?.id===workspaceId&&plannerMemo.offset===workspaceListOffset;
-  try{if(needsDeferredCatalogues()&&!keepHeldCatalogues(keepScheduleCatalogues))await ensureCatalogues();
+  try{if(denied)throw denied;
+    if(needsDeferredCatalogues()&&!keepHeldCatalogues(keepScheduleCatalogues))await ensureCatalogues();
     if(serial===renderSerial){quietRenderSerial=frameShown||keep&&quiet?serial:0;deferredPlannerBar=null;}
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
     home:t=>{const phone=phoneLite();return homePage(ctx(),t,{shown:homeNow,openNotice,openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
@@ -2932,7 +2941,7 @@ async function drawPage(live=false,readsBefore?:number){
       // F7) draws the ring on from where it was, never cut short; once it has run, a redraw leaves the session plain.
       else if(view==='schedule'&&!schedSubPage()&&shiftLink?.ring&&shiftLink.rota===workspaceId){const link=shiftLink,ring=link.ring!;
         requestAnimationFrame(()=>{if(serial===renderSerial&&shiftLink===link)ringOn(link.id,ring);});}}}
-  catch(e){waitToolbar();waitDrafts();if(serial===renderSerial){drawnGuard(serial,false);if(homeNow)homeStays(homeNow);
+  catch(e){waitToolbar();waitDrafts();window.removeEventListener('projection-updating',updating);if(serial===renderSerial){openingPage(false);drawnGuard(serial,false);if(homeNow)homeStays(homeNow);
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
@@ -13935,6 +13944,8 @@ function listen(){
 window.addEventListener('job-subscriptions-changed',()=>{if(me&&stream&&watchedJobs().some(id=>!streamJobs.has(id)))listen();});
 window.addEventListener('session-expired',()=>{clearOfflineDuties();stream?.close();stream=null;streamJobs=new Set();watchPanelJob('');tabPushEnabled=false;setBadge(0);});
 let lastPoll=0,deferredPulse:Row|null=null;
+/** The kept update came while a save was on its way: it may be that save's own, so nobody was told of it yet. */
+let heldUntold=false;
 /** Two pulses as one: the newer state with both pulses' changes (either naming none: everything changed). */
 // Bounded: past 64 distinct changes (a form open through a long import) it becomes one full refresh.
 function mergePulse(older:Row|null,newer:Row):Row{
@@ -14058,9 +14069,12 @@ async function onPulse(given?:Row){
   const asked=seenActivity;
   const replayed=!!given&&given===deferredPulse;
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
-  try{const pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
+  try{let pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
     if(session!==sessionKey()||drop!==drops)return;
     if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
+    // A kept update goes along with the next one this page reads for, which would otherwise replace it (one naming nothing:
+    // everything is read).
+    if(deferredPulse&&!readerBusy()&&(pulse.changes as LiveChange[]|null)?.some(c=>(c.job_id||!ownChange(c))&&liveNeeds(c))){pulse=mergePulse(deferredPulse,pulse);deferredPulse=null;if(!pulse.changes)redrawOwed=true;}
     // A confirmed reconnect owes a fresh draw. Without a drop, an online event still clears a failed refresh
     // or a check left behind (issue 3287), but periodic checks must not keep redrawing the page.
     if(reconnecting&&navigator.onLine){connectionInterrupted=false;redrawOwed=true;}
@@ -14072,7 +14086,7 @@ async function onPulse(given?:Row){
     const late=!given&&seenActivity!==null&&seenActivity!==asked&&pulse.activity<seenActivity;
     const moved=seenActivity!==null&&pulse.activity!==seenActivity&&!(late&&(pulse.activity===asked||ownActivities.has(pulse.activity)));
     // A pulse that overtakes this page's own save waits for the save's reply (which names the value it leads to).
-    if(moved&&savingNow()){deferPulse(pulse);return;}
+    if(moved&&savingNow()){deferPulse(pulse);heldUntold=true;return;}
     const opsWatch=view==='system'&&routeParts[0]==='operations'&&opsBusy;
     // The pulse names what changed (null: anything may have): only what the page shows is read again. An owed redraw, a
     // lost connection or a busy worker on Operations still refresh in full.
@@ -14122,7 +14136,8 @@ async function onPulse(given?:Row){
         forgetSchedule();
       }
     };
-    const hold=(p:Row)=>{held=true;deferPulse(p);};
+    // One read like one naming nothing is kept as such: a named change that joins it later would seem to explain it.
+    const hold=(p:Row)=>{held=true;deferPulse(unsaid&&!savingNow()?{...p,changes:null}:p);};
     if(!busy)forgetting();
     const needed=changes?.filter(c=>!own(c)&&liveNeeds(c));
     const editing=editingNow();
@@ -14162,11 +14177,12 @@ async function onPulse(given?:Row){
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.
     else if(stale&&(!needed||needed.length||owed)){
-      const shown=needed?.length?needed:undefined,tell=()=>{if(!needed||shown)notifyChangedWhileEditing(shown??null);};
+      // An owed redraw may owe more than this update names: it reads everything.
+      const shown=!owed&&needed?.length?needed:undefined,tell=()=>{if(!needed||needed.length)notifyChangedWhileEditing(needed??null);};
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
-      if(readerBusy()){hold(pulse);if(!replayed)tell();}
-      else{deferredPulse=null;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;await refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady);
+      if(readerBusy()){hold(pulse);if(savingNow())heldUntold=true;else if(!replayed||heldUntold){heldUntold=false;tell();}}
+      else{deferredPulse=null;heldUntold=false;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;await refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady);
         if(refreshSkipped&&sessionKey()===account){refreshHeard||=heard;deferPulse(pulse);tell();}
         // A dropped read failed the refresh: it paid nothing, so this pulse's activity is not counted as seen and the
         // redraw stays owed; the next pulse or reconnect reads again (issue 3287), never sooner. Unless a newer pulse or
@@ -14174,7 +14190,7 @@ async function onPulse(given?:Row){
         else if(sessionKey()===account&&refreshFailed&&transientRead(drawFailure?.cause)&&(seenActivity===pulse.activity||seenActivity===before)){
           seenActivity=before;redrawOwed=true;}
         // Only a draw that went through has shown a rota this page never listed.
-        else if(sessionKey()===account&&!refreshFailed)for(const c of shown||[])if(c.scope==='workspace'&&c.id)heardRotas.add(c.id);}}
+        else if(sessionKey()===account&&!refreshFailed&&!redrawOwed)for(const c of needed||[])if(c.scope==='workspace'&&c.id)heardRotas.add(c.id);}}
     // A pushed pulse that moved neither activity nor the unread count changes nothing here; the periodic check (no
     // pulse given) still reads, since equal counts can hide a changed inbox (one read, another arrived).
     else if(view==='inbox'&&!changes&&(!given||JSON.stringify([pulse.activity,pulse.unread])!==inboxPulseKey)){
@@ -14197,7 +14213,7 @@ async function onPulse(given?:Row){
     // A refresh may have waited across another drop or sign-in.
     if(drop===drops&&session===sessionKey())showConnection(true);
   }catch(e){if(sessionChanged(e)||session!==sessionKey()||drop!==drops)return;showConnection(false,e);}
-  finally{polling=false;if(pulseOwed||reconnectQueued){pulseOwed=false;void onPulse();}else if(burst&&!burstTimer)flushPulse();}
+  finally{polling=false;if(!deferredPulse)heldUntold=false;if(pulseOwed||reconnectQueued){pulseOwed=false;void onPulse();}else if(burst&&!burstTimer)flushPulse();}
 }
 // Installable app: the worker keeps only the app's own files for starting offline and shows push alerts. An alert's tap
 // hands its address here: an in-app address goes through the same unsaved-changes guard as any link.

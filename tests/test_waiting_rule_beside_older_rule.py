@@ -93,6 +93,25 @@ def test_waiting_safety_rule_starts_beside_an_approved_older_rule(h, kind):
 
 
 @databases
+def test_the_approved_rule_binds_a_department_that_still_counts_as_version_1(h):
+    """Applied, not only stored: a duty nine hours after the last one is a mandatory finding and stops Submit, until the
+    rule is retired. That auto-schedule keeps it is in test_solver_and_saved_check_keep_both_versions."""
+    waiting = waiting_rest(h)
+    h.policy(WEEKLY_CAP)
+    w = h.shift(h.workspace('Nine hours apart'), '2026-10-04T08:00:00+02:00', '2026-10-04T23:00:00+02:00')['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
+    assert not [row for row in findings(h, w) if row[1] == 'error']  # nothing else is wrong with this rota
+    rule = activate(h, waiting)['record']
+    assert version(h) == 1
+    assert [row[:3] for row in findings(h, w) if row[1] == 'error'] == [('MIN_REST', 'error', rule['id'])]
+    refused = h.lifecycle(h.detail(w)['workspace'], 'submit', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED' and rule['id'] in str(refused)
+    assert h.detail(w)['workspace']['status'] == 'draft'
+    retire_rule(h, rule, 'Independent retirement')
+    assert h.lifecycle(h.detail(w)['workspace'], 'submit')['workspace']['status'] == 'submitted'
+
+
+@databases
 def test_the_order_of_the_two_approvals_does_not_matter(h):
     """Approving the older rule last was always possible. The other order leaves the same rules in force."""
     waiting, rota = waiting_rest(h), short_rest(h)

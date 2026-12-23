@@ -338,6 +338,7 @@ def _validation_stamp_summary(val):
         val.get('published_check_version'),
         val.get('diagnostic_version'),
         val.get('_rounds_pending'),
+        val.get('_ranked_pending'),
         val.get('display_pending'),
         val.get('checking'),
         val.get('stale'),

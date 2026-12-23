@@ -83,6 +83,8 @@ def read_selection(db, actor, command, *, full_check):
     job, version = load_apply_job(db, actor, value.job_id)
     require(job.workspace_id == workspace.id and job.kind == 'generation' and job.status == 'succeeded',
             'JOB_STATE', 'Select a completed proposal for this rota', 409)
+    from .job_reads import require_reviewed
+    require_reviewed(db, job, value.reviewed_identity)
     result = job.result or {}
     from .jobs import require_application_toolchain, require_latest_run
     require(not damaged_generation_result(job.result) and not unvalidated_checkpoint(result)
@@ -154,11 +156,11 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
                     facts, identity, check_budget):
     """Reconcile a detached read. The caller rechecks identity and currency before disclosure."""
     from . import planning
-    from packages.domain.generation import requires_weekly_solver
+    from packages.domain.generation import requires_strict_proof
     defaults = current['department'].get('generation_defaults')
     current_fingerprint = current['fingerprint']
     quality_limits = allocation_quality_limits(current)
-    if allow_partial and not quality_limits and not requires_weekly_solver(current):
+    if allow_partial and not quality_limits and not requires_strict_proof(current):
         from packages.domain.validation_scope import assignment_scope, evaluate_assignments
         from packages.domain.proposal_reconciliation import overlay
         candidate = overlay(current, normalized, ai, ri)
@@ -219,6 +221,13 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
             receipt['weekly_rounds'] = plan['validation']['weekly_rounds']
         if 'rejected_rounds' in plan:
             receipt['rejected_rounds'] = plan['rejected_rounds']
+        if 'rejected_turns' in plan:
+            from apps.api.serialization import bounded_ranked
+            receipt['rejected_turns'] = bounded_ranked(plan['rejected_turns'])
+        if 'ranked_turns' in plan['validation'] and (receipt['addition_indexes'] or receipt['removal_indexes']):
+            # The selection's decision and pools, and its first page of rows: a receipt never copies the whole report.
+            from apps.api.serialization import bounded_ranked
+            receipt['ranked_turns'] = bounded_ranked(plan['validation']['ranked_turns'])
     receipt['id'] = snapshot_hash(receipt)
     summary_cache = {}
     evaluated_at = m.now().isoformat()
@@ -240,6 +249,8 @@ def require_current_selection(db, actor, value, revision, plan):
     workspace = draft(db, actor, value.workspace_id, revision)
     job, version = load_apply_job(db, actor, value.job_id)
     require_latest_run(db, job)
+    from .job_reads import require_reviewed
+    require_reviewed(db, job, value.reviewed_identity)
     require(job.status == 'succeeded' and job.kind == 'generation' and job.workspace_id == workspace.id
             and job.input_fingerprint == plan['receipt']['source_fingerprint']
             and job.result is not None and not damaged_generation_result(job.result)

@@ -1100,7 +1100,7 @@ def test_r3_reduced_view_inherits_every_snapshot_key_and_isolates_caches(monkeyp
     _add_shift(data, ctx, 'other-1', date(2026, 10, 12), 8, 4, kind='plain', participants=[ctx['trainees'][0]])
     _add_shift(data, ctx, 'other-2', date(2026, 10, 14), 8, 4, kind='plain', participants=[ctx['staff'][1]])
 
-    built_count = 0
+    view_builds = 0
     missing_reads = []
     real_builder = staffing._build_reduced_view
 
@@ -1126,8 +1126,8 @@ def test_r3_reduced_view_inherits_every_snapshot_key_and_isolates_caches(monkeyp
             return super().__contains__(key)
 
     def trapped_builder(index, base_data, *args, **kwargs):
-        nonlocal built_count
-        built_count += 1
+        nonlocal view_builds
+        view_builds += 1
         view = real_builder(index, base_data, *args, **kwargs)
         assert view.get('_future_sentinel_key') == {'sentinel': 'must-propagate'}
         assert view.get('_staffing_selection_source') is index['fast']
@@ -1145,7 +1145,7 @@ def test_r3_reduced_view_inherits_every_snapshot_key_and_isolates_caches(monkeyp
     staffing.check_people(idx['fast'], sup_shift, None, all_people, index=idx)
     staffing.check_people(idx['fast'], plain_shift, plain_shift['participants'][0], all_people, index=idx)
 
-    assert built_count > 0, 'reduced view builder must have been exercised'
+    assert view_builds > 0, 'reduced view builder must have been exercised'
     assert missing_reads == [], f'evaluate() read keys omitted by reduced view: {missing_reads}'
     # Verify directly around EVERY reduced-view evaluate() call that ZERO keys are missing when evaluate()
     # reads the unpacked payload AND ZERO caches on full_data are mutated by reduced-view evaluations.
@@ -1385,6 +1385,30 @@ def test_r3_p1_checked_out_index_never_mutates_kept_people_index():
     assert changed_index == []
     assert changed_fast == []
     assert new_keys == []
+
+
+def test_resolver_views_share_clocks_but_never_the_callers_membership_answers():
+    """A resolver's clocks pass to every trial; the caller's membership intersections pass to none."""
+    clocks, membership, other = {('clocks',): ()}, {('membership',): ()}, {('other',): ()}
+    source = {'_resolver_clock_cache': clocks, '_scope_interval_cache': membership, '_scope_matches_cache': other}
+    # Callers spread the result over the snapshot, so a missing key would hand on the caller's own dict.
+    trial = {**source, **staffing._isolate_snapshot_caches(source)}
+    assert trial['_resolver_clock_cache'] is clocks
+    assert trial['_scope_interval_cache'] == {} and trial['_scope_matches_cache'] == {}
+    assert source['_scope_interval_cache'] is membership and membership == {('membership',): ()}
+
+    data, ctx = _world(n_people=6, days=14)
+    shift = _add_shift(data, ctx, 'plain-r', date(2026, 10, 8), 8, 4, kind='plain', participants=[])
+    person = ctx['staff'][0]
+    for resolver in (True, False):
+        index = staffing.people_index({**data, **({'_resolver_clock_cache': clocks} if resolver else {})})
+        base = {**index['fast'], '_scope_interval_cache': membership}
+        for trial_people in ({person}, None):
+            view = staffing._build_reduced_view(index, base, [shift], {person}, trial_people=trial_people)
+            assert view.get('_scope_interval_cache') is not membership
+            assert ('_scope_interval_cache' in view) is not resolver
+            assert view.get('_resolver_clock_cache') is (clocks if resolver else None)
+        assert base['_scope_interval_cache'] is membership
 
 
 def test_r3_60_seed_shuffled_fast_path_matches_canonical_full_path():

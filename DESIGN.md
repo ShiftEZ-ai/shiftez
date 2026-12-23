@@ -588,8 +588,12 @@ and a desktop window narrowed below it gets the same rule at once.
   `tests/test_browser_message_room.py` opens every phone page.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
   shown a state stays at least 400 ms; content fades in as one block, never pops.
-  No entrance starts invisible, as a busy browser may stay on its first frame: content in its place starts pale (opacity
-  .4), what floats over other content only moves. Waits are aria-busy and said once in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
+  What a page says never waits for an animation, as a busy browser may stay on its first frame. So no entrance starts
+  invisible: content in its place starts pale (opacity .4; in Auto-schedule's live view .6 and nearly in place) and what
+  floats over other content only moves. In the live view what left is gone at once, and names, counts, the step and the
+  time bar show their new value at once. Paper shows every animation finished, and the start screen without its wait. Two
+  movements still start elsewhere (#4232): a chip that flies in the live grid, from its old cell, and the phone menu, from
+  outside the screen. Waits are aria-busy and said once in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
   accent bar under the top bar (`topProgress`) only for a wait over 300 ms that the person started — opening a page or
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;
@@ -617,7 +621,9 @@ and a desktop window narrowed below it gets the same rule at once.
   account's roles waits, like every live update, until no form is open or unsaved before the app starts afresh. A long check or job is one
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
   cause in words ("… stopped after 2:33. <person> added a wish for <date> while it ran.") with Check again, and one the server
-  refused before it ran says "The check didn’t run." with no elapsed time, and a
+  refused before it ran says "The check didn’t run." with no elapsed time. A stopped run or check says what happened,
+  whether anything changed and what to do next, by its stored code: run it again, do something first, or report it. The
+  contract's `JOB_STOPS` is the one source (`job_stops.ts`), and a button that is the next step is not repeated in words. A
   cancelled check keeps the last results marked "Not checked" (grey). A check that ends while its results wait for an open
   form stops its clock at once ("Check finished · awaiting results", counts marked as the last check's; "Newer rota
   information to load" when rules, people or availability moved on from what is drawn). Offline says "Offline · retrying" and "Not

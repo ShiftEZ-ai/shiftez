@@ -4,7 +4,7 @@ import {ruleReview} from './rule_review.js';
 import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {readOutcome,command,get,instant,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
@@ -1496,7 +1496,8 @@ export function availabilityEditForm(ctx:Context,r:Row,done:()=>Promise<void>|vo
   formDialog('Change leave record','Published rotas are not changed automatically.',form=>{  // a behaviour fact, as on Record leave
     const kinds=RECORD_AS.some(k=>k.value===r.kind)?RECORD_AS:[...RECORD_AS,{value:String(r.kind),label:r.kind==='approved_leave'?'Approved leave':String(r.kind).replaceAll('_',' ')}];
     const kind=select('Record as',kinds,String(r.kind)),leaveType=leaveTypePicker(r);
-    const start=field('Unavailable from','datetime-local',toLocal(String(r.start),zone),{required:true}),end=field('Unavailable until','datetime-local',toLocal(String(r.end),zone),{required:true});
+    const was={start:toLocal(String(r.start),zone),end:toLocal(String(r.end),zone)};
+    const start=field('Unavailable from','datetime-local',was.start,{required:true}),end=field('Unavailable until','datetime-local',was.end,{required:true});
     const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;reason.wrap.classList.add('span-2');
     const checkReason=()=>{const trimmed=reason.input.value.trim();reason.input.setCustomValidity(reason.input.value&&trimmed.length<3?(trimmed?'At least 3 characters':'Add a reason'):'');};
     reason.input.addEventListener('input',checkReason);
@@ -1504,7 +1505,8 @@ export function availabilityEditForm(ctx:Context,r:Row,done:()=>Promise<void>|vo
     const sync=()=>{leaveType.wrap.hidden=!isLeave();leaveType.input.disabled=!isLeave();};kind.input.addEventListener('change',sync);sync();
     form.append(kind.wrap,leaveType.wrap,start.wrap,end.wrap,reason.wrap);
     return async()=>{
-      const [from,until]=await Promise.all([instant(dateValue(start.input)),instant(dateValue(end.input))]);
+      // A time left as it was keeps its stored instant (one that a clock change repeats cannot be read back from its clock).
+      const [from,until]=await Promise.all([dateValue(start.input)===was.start?String(r.start):instant(dateValue(start.input)),dateValue(end.input)===was.end?String(r.end):instant(dateValue(end.input))]);
       const type=isLeave()?leaveType.input.value||null:null;
       const patch:Record<string,unknown>={...(kind.input.value!==r.kind?{kind:kind.input.value}:{}),...(Date.parse(from)!==Date.parse(String(r.start))?{start:from}:{}),
         ...(Date.parse(until)!==Date.parse(String(r.end))?{end:until}:{}),...(type!==(r.leave_type_id||null)?{leave_type_id:type}:{})};
@@ -1547,7 +1549,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       many.wrap.addEventListener('change',showApproval);showApproval();
     }
     // Whole days (most leave): pick dates only; it runs from the first day's start to the end of the last day.
-    const editAllDay=!!edit&&initialStart<initialEnd&&atLocalMidnight(initialStart,edit.start)&&atLocalMidnight(initialEnd,edit.end);
+    const editAllDay=!!edit&&initialStart<initialEnd&&atLocalMidnight(edit.start,zone)&&atLocalMidnight(edit.end,zone);
     const allDay=check('All day',editAllDay);
     // All day swaps the two times for one range of days (the shared date picker), carrying the days across.
     const first=field('First day','date',initialStart.slice(0,10),{required:true});
@@ -1585,7 +1587,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       const from=whole?fDay&&fDay+'T00:00':dateValue(start.input);
       const until=whole?lDay&&nextDay(lDay)+'T00:00':dateValue(end.input);
       const saved=whole===editAllDay?edit:undefined;
-      return {from,until,savedStart:saved&&from===initialStart?String(saved.start):undefined,
+      return {from,until,whole,savedStart:saved&&from===initialStart?String(saved.start):undefined,
         savedEnd:saved&&until===initialEnd?String(saved.end):undefined};
     };
     const fields=()=>({person:String(edit?.person_id||person.input.value),...dates(),
@@ -1607,10 +1609,10 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       await ctx.refresh();};
 }
 
-type RequestDates={from:string;until:string;savedStart?:string;savedEnd?:string};
-const atLocalMidnight=(local:string,instant:string)=>local.endsWith('T00:00')&&instant.slice(16)===':00+00:00';
-async function resolveRequestInterval({from,until,savedStart,savedEnd}:RequestDates){
-  const [start,end]=await Promise.all([savedStart??instant(from),savedEnd??instant(until)]);
+type RequestDates={from:string;until:string;whole:boolean;savedStart?:string;savedEnd?:string};
+const atLocalMidnight=(value:string,zone:string)=>value.slice(16)===':00+00:00'&&startsDay(value,zone);
+async function resolveRequestInterval({from,until,whole,savedStart,savedEnd}:RequestDates){
+  const [start,end]=await Promise.all([savedStart??instant(from,whole),savedEnd??instant(until,whole)]);
   return {start,end};
 }
 
@@ -1672,7 +1674,7 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
     const range=interval.data;
     const lo=range?Date.parse(range.start):NaN,hi=range?Date.parse(range.end):NaN;
     if(!range||!(lo<hi)){if(turn===asked&&alive(wrap))wrap.replaceChildren();return false;}
-    const endsAtMidnight=atLocalMidnight(x.until,range.end);
+    const endsAtMidnight=atLocalMidnight(range.end,zone);
     const windows=calendarWindows(x.from,x.until,endsAtMidnight);
     const readCalendar=async():Promise<Row[]|null>=>{
       if(!windows)return null;

@@ -67,6 +67,8 @@ def overlaps(a: datetime, b: datetime, c: datetime, d: datetime) -> bool:
 
 @lru_cache(maxsize=4096)
 def local_midnight(day: date | str, zone: str) -> datetime:
+    """The first moment of a whole local day: where a clock change skips midnight, the first time that exists; where it
+    repeats midnight, the first of the two. An exact time a person typed goes through local_stamp, which refuses both."""
     if type(day) is str or isinstance(day, str):
         day = parse_date(day)
     return datetime.combine(day, time(), zone_info(zone)).astimezone(UTC)
@@ -113,6 +115,16 @@ class LocalTimeUnresolved(ValueError):
         local = choice.astimezone(self.zone)
         return not (local.second or local.microsecond) and (
             local.date() == self.wall.date() or local.date() == self.replacement.astimezone(self.zone).date())
+
+    def words(self) -> str:
+        """What is wrong with the time a person typed, naming its day and time, and what to do."""
+        day = lambda d: f'{d:%a} {d.day} {d:%b %Y}'
+        clock = f'{self.wall:%H:%M}'
+        if self.candidates:
+            return f'Clocks go back on {day(self.wall)}, so {clock} happens twice. Enter another time.'
+        local = self.replacement.astimezone(self.zone)
+        other = '' if local.date() == self.wall.date() else f'{day(local)} '
+        return f'Clocks go forward on {day(self.wall)}, so {clock} doesn’t exist. Enter {other}{local:%H:%M} or another time.'
 
     def details(self) -> dict:
         result = {'date': self.wall.date().isoformat(), 'time': self.wall.strftime('%H:%M')}

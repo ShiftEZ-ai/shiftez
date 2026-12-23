@@ -3295,7 +3295,10 @@ export function askDirtyDialog(then?:()=>void){
 /** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button,
  *  else its first other control (a lone ⋯ button, a link); the header's Close, which the browser picks, only when it is
  *  the sole control. Fields a form draws a moment later still get the focus, unless the person already moved it: the
- *  first other control is taken only once that moment has passed. */
+ *  first other control is taken only once that moment has passed.
+ *  It opens at its beginning (issue 4253): only a field is scrolled to. A button or link further down than the first
+ *  screen would take the reader past the text before it, so the text itself has the focus then: the arrow keys scroll it,
+ *  and Tab goes on to its first control. */
 const FIRST_FIELD='input:not([type=hidden]):not([disabled]):not(.file-input-native),select:not([disabled]),textarea:not([disabled]),.pick-button,.file-input-trigger:not([disabled])';
 const OTHER_CONTROL='a[href],button:not([disabled]),summary,[tabindex]:not([tabindex="-1"])';
 function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
@@ -3307,7 +3310,12 @@ function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
     ||(any?[...body.querySelectorAll<HTMLElement>(OTHER_CONTROL)].find(shown):undefined);
   const close=dialog.querySelector<HTMLElement>('.dialog-head .icon-button');
   const settle=(any:boolean)=>{if(!dialog.open)return false;const target=pick(any);if(!target)return false;
-    if(document.activeElement===close||!dialog.contains(document.activeElement)||document.activeElement===dialog)target.focus();return true;};
+    if(document.activeElement!==close&&dialog.contains(document.activeElement)&&document.activeElement!==dialog)return true;
+    if(target.matches(FIRST_FIELD)||target.hasAttribute('autofocus')){target.focus();return true;}
+    const room=body.getBoundingClientRect(),at=target.getBoundingClientRect();
+    if(at.top>=room.top&&(at.bottom<=room.bottom||at.top<room.bottom&&at.height>room.height))target.focus({preventScroll:true});
+    else{body.tabIndex=-1;body.focus({preventScroll:true});}
+    return true;};
   if(!settle(false))requestAnimationFrame(()=>{settle(true);});
 }
 /** Who opened a dialog or sheet, noted when it opens: a weak ref to the control (so redraws can collect old views),
@@ -3693,11 +3701,14 @@ export function formatDutyDays(start:string,end:string,zone=departmentTimeZone()
   const a=toLocal(start,zone).slice(0,10),b=toLocal(end,zone).slice(0,10),crossYear=a.slice(0,4)!==b.slice(0,4);
   return a===b?formatDay(start,zone,year):`${formatDay(start,zone,year||crossYear)} – ${formatDay(end,zone,year||crossYear)}`;
 }
+/** Whether an instant is the first moment of its local day: 00:00, or the first time after a clock change that skips it. */
+export const startsDay=(value:string,zone:string):boolean=>{const at=toLocal(value,zone);
+  return at.slice(11)==='00:00'||toLocal(new Date(Date.parse(value)-60_000).toISOString(),zone).slice(0,10)<at.slice(0,10);};
 /** When a finding applies: "4 Oct 2026 08:00–12:00"; whole days (midnight to midnight) as a date range, "4–10 Oct 2026". */
 export function spanLabel(start:string,end:string|undefined|null,zone:string):string{
   const a=toLocal(start,zone),b=end?toLocal(end,zone):'';
   if(!b)return formatDate(start,zone)+' '+formatTime(start,zone);
-  if(a.slice(11)==='00:00'&&b.slice(11)==='00:00'&&b>a){
+  if(b>a&&startsDay(start,zone)&&startsDay(end!,zone)){
     return dayRange(a.slice(0,10),lastIncludedDate(b));
   }
   return a.slice(0,10)===b.slice(0,10)?`${formatDate(start,zone)} ${formatTime(start,zone)}–${formatTime(end!,zone)}`

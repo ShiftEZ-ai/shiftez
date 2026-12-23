@@ -1406,6 +1406,11 @@ const signedOutSince=()=>{try{return SIGNED_OUT_KEYS.some(key=>{
 // Tabs still on the previous bundle listen and post only on its channel until the transition ends.
 const sessionChannels=typeof BroadcastChannel==='undefined'?[]:SESSION_CHANNELS.map(name=>new BroadcastChannel(name));
 for(const channel of sessionChannels)channel.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
+/** The start-up screen while the app waits; like at start-up (startup.ts), a quick answer never flashes it. */
+function bootScreen(...content:HTMLElement[]){
+  const shell=el('main',{id:'main',class:'boot starting',tabindex:-1,'aria-busy':'true'},bootEmblem(),...content);
+  setTimeout(()=>shell.classList.remove('starting'),SHOW_AFTER);return shell;
+}
 async function signOut(tellTabs=true){
   if(signingOutNow())return;  // a second click: the sign-out under way answers it
   clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
@@ -1413,7 +1418,7 @@ async function signOut(tellTabs=true){
   ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
   if(LEGACY_SIGNED_OUT_AT)try{localStorage.setItem(LEGACY_SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
   writeAddress(location.pathname+location.search);
-  const shell=el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem(),el('h1',{},'Signing out…'));
+  const shell=bootScreen(el('h1',{},'Signing out…'));
   root.replaceChildren(shell);shell.focus();documentTitle('Signing out');
   const result=logout();if(tellTabs)for(const channel of sessionChannels)channel.postMessage('signing-out');
   const answer=await result;
@@ -1429,7 +1434,7 @@ async function signOut(tellTabs=true){
 window.addEventListener('pageshow',e=>{if(!e.persisted)return;if(!me){location.reload();return;}
   // The account's page, offline copy and phone choices go at once, before the sign-in form waits on the server.
   const who=me.identity_id,toSignIn=()=>{clearOfflineDuties();forgetPhoneContinue();
-    root.replaceChildren(el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem()));
+    root.replaceChildren(bootScreen());
     writeAddress(location.pathname+location.search);void showLogin();};
   if(signedOutSince()){toSignIn();return;}
   void fetch('/api/me',{credentials:'same-origin',cache:'no-store',headers:clientHeaders({Accept:'application/json'})}).then(async r=>{
@@ -14001,7 +14006,7 @@ installFeedback({me:()=>me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{c
 // Start-up waits like any page (N-26): the moving line alone, then "Still loading · 0:15" after 15 s; a read that never
 // answers ends (READ_TIMEOUT) in the start-up failure screen with Retry.
 readBranding();if(accountLink)void accountLinkPage(root,accountLink[1]);else if(initialConsent?.kind==='error')void agentConsentPage(root,initialConsent,{deployment:undefined,onBack:leaveConsentToApp});else if(!runProviderRecoveryTab()){
-  // The static start-up screen (index.html) keeps its emblem and name; its line becomes the shared wait, shown at once
-  // when the page has already waited past 300 ms for this module (no blink).
-  const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);if(performance.now()>SHOW_AFTER)wait.classList.remove('sk-wait');
+  // The static start-up screen (index.html) keeps its emblem and name; its line becomes the shared wait at once
+  // (no blink): the whole screen waits its 300 ms (startup.ts).
+  const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);wait.classList.remove('sk-wait');
   document.querySelector('#main.boot>.sk-boot')?.replaceWith(wait);void boot();}

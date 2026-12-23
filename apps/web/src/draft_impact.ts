@@ -157,7 +157,20 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   let recovery:UnconfirmedSave|undefined,edits=0,reopen=false;
   // A revision invalidates eligibility, but only an edit supersedes the values awaiting confirmation.
   const edited=()=>{edits++;recovery=undefined;};
-  form.addEventListener('input',edited);form.addEventListener('change',edited);
+  // Leaving a text area, often by pressing Save, reports a `change` for text that its `input` events already brought. When
+  // the text is still that text, nothing is new: a check on screen stays, and so does the button being pressed. Every other
+  // change is an edit: a date, a pick, a tick, or text that came without being typed.
+  const typed=new WeakMap<EventTarget,string>(),left=new WeakSet<Event>();
+  const track=(e:Event)=>{
+    const field=e.target as HTMLTextAreaElement|null;
+    if(!field?.matches?.('textarea'))return;
+    if(e.type==='input'){typed.set(field,field.value);return;}
+    if(typed.get(field)===field.value)left.add(e);
+    typed.delete(field);
+  };
+  form.addEventListener('input',track);form.addEventListener('change',track);
+  const onEdit=(run:()=>void)=>{for(const type of ['input','change'])form.addEventListener(type,e=>{if(!left.has(e))run();});};
+  onEdit(edited);
   // After a refusal whose values can be changed, Save waits until other values have been checked.
   let unchecked=false;
   const holdSubmit=(reason:string)=>holdDraftSubmit(form,reason||(!unchecked?'':live?'Change the supervisor or the day. Save opens once that is checked.':'Choose another day and calculate the draft impact. Save opens once that is checked.'));
@@ -364,7 +377,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
     else if(wasCalculating)output.replaceChildren(note('Values changed during calculation. Recalculate the draft impact.','warning'));
     else if(output.querySelector('.notice.error,.preview-unavailable'))output.replaceChildren();
   };
-  form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
+  onEdit(invalidate);
   form.addEventListener('credentials-changed',invalidate);
   form.addEventListener('supervisors-stale',invalidate);
   // A fresh choice permits a manual retry of the identical proposal.
@@ -392,7 +405,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       }
       calculate.click();
     },900);};
-    form.addEventListener('input',soon);form.addEventListener('change',soon);
+    onEdit(soon);
     form.addEventListener('supervisors-ready',()=>{if(!running&&!saving&&!captured)soon();});window.setTimeout(soon,50);}
   // participants-changed: a participant added or removed, or a people list that finished loading (a retry too). Only a
   // change to what would be sent counts: a list that loaded and changed nothing keeps the preview, refusal or validation

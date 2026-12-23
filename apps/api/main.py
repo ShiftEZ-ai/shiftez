@@ -4548,7 +4548,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     superseded=job.status == 'succeeded' and bool(found[1]),
                     deferred=deferred)
             value['delta'] = complete_validation_delta(db, job, workspace)
-            return {'job': disclose_leave(db, actor, json_value(value))}
+            from .services.former_staff import of_run
+            return {'job': of_run(db, actor, job, disclose_leave(db, actor, json_value(value)))}
 
     @app.get("/api/jobs/{job_id}")
     def job_detail(job_id: str, request: Request, full: bool = False):

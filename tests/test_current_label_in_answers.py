@@ -110,7 +110,8 @@ def test_the_current_label_and_the_general_leave_words(h, request):
 HELPERS = {'with_current_labels', 'checked', 'published_check', 'publication_checks', 'of_run'}
 # Who else makes an answer with the helper, and the test that reads it.
 READ_ELSEWHERE = {
-    'job_detail': 'test_a_finished_run_and_its_parts', 'job_reconciliation': 'test_what_changed_since_a_run',
+    'job_detail': 'test_a_finished_run_and_its_parts', 'job_status': 'test_each_kind_of_job_about_a_rule_for_one_person',
+    'job_reconciliation': 'test_what_changed_since_a_run',
     'pending': 'test_changes_that_are_no_longer_open',
     'download': 'test_former_staff_label.test_published_answers_and_downloads_show_the_current_label',
 }
@@ -228,6 +229,54 @@ def test_a_finished_run_and_its_parts(h):
         for part in parts:
             reply = h.client(role).get(part)
             assert reply.status_code == 200 and FIRST not in reply.text, (role, part)
+    assert saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot') == before
+
+
+def queued(h, kind, workspace, person_id):
+    """Start one job of this kind that is about the person."""
+    body = {'workspace_id': workspace['id'], 'expected_revision': workspace['revision']}
+    if kind == 'fill_options':
+        shift = next(row['id'] for row in h.detail(workspace['id'])['shifts'] if not row['participants'])
+        reply = h.client('coordinator').post('/api/planner/fill-options?async_options=true', json={**body, 'shift_id': shift})
+    elif kind == 'planner_preview':
+        when = {'start': at(7), 'end': at(7, '12:00')}
+        reply = h.client('coordinator').post('/api/planner/preview?async_preview=true', json={'kind': 'shift.create', 'expected_revision': workspace['revision'], 'payload': {
+            'workspace_id': workspace['id'], 'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
+            **when, 'participants': [{'person_id': person_id, **when}], 'attributes': {}, 'override_reason': 'Synthetic assignment for a preview'}})
+    else:
+        return h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': kind}, revision=workspace['revision'])['job']['id']
+    assert reply.status_code == 202, reply.text
+    return reply.json()['job']['id']
+
+
+@BACKENDS
+@pytest.mark.parametrize('kind', ['generation', 'feasibility', 'validation', 'fill_options', 'planner_preview'])
+def test_each_kind_of_job_about_a_rule_for_one_person(h, kind):
+    """Each kind keeps its people in another place, and a run groups its changes under the sentence of a cause."""
+    people = named_people(h)
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'metric': 'duties',
+              'comparison': 'minimum', 'amount': 3}, {'person_id': people[0]})
+    workspace = h.shift(h.workspace(), people=people[:1])['workspace']
+    workspace = h.shift(workspace, at(6), at(6, '12:00'), people=[] if kind == 'fill_options' else people[1:2])['workspace']
+    run = queued(h, kind, workspace, people[0])
+    assert h.process_jobs()
+    path = '/api/jobs/' + run
+    kept = {part: h.get('coordinator', path + part)['job'] for part in ('', '?full=true', '/status')}
+    named = {part for part, job in kept.items() if FIRST in json.dumps(job)}
+    assert named == {'', '?full=true'} | ({'/status'} if kind in ('validation', 'fill_options') else set())
+    assert all(job['status'] == 'succeeded' for job in kept.values())
+    before = saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot')
+    label = leave(h, people[0])
+    for part, earlier in kept.items():
+        shown = h.get('coordinator', path + part)['job']
+        assert FIRST not in json.dumps(shown) and (label in json.dumps(shown)) == (part in named), part
+        assert (SECOND in json.dumps(shown)) == (SECOND in json.dumps(earlier)), part
+    if kind == 'generation':
+        grouped, earlier = (job['result']['changes_by_cause'] for job in (h.get('coordinator', path)['job'], kept['']))
+        assert any(label in str(row['sentence']) for row in grouped)
+        assert [{**row, 'sentence': str(row['sentence']).replace(label, FIRST)} for row in grouped] == [
+            {**row, 'sentence': str(row['sentence'])} for row in earlier]
+    assert FIRST not in h.client('coordinator').get(f'/api/jobs?workspace_id={workspace["id"]}').text
     assert saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot') == before
 
 

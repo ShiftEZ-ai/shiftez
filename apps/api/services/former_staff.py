@@ -102,11 +102,33 @@ def checked(db, validation, people=None):
     return with_current_labels(db, validation, people or ((validation or {}).get('fix_list_context') or {}).get('people'))
 
 
+def _recorded(value):
+    """id -> name from the entries of an answer that have both."""
+    found = {}
+    for item in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
+        found.update(_recorded(item))
+    if isinstance(value, dict) and isinstance(pid := value.get('person_id') or value.get('id'), str):
+        found.update({pid: value[key] for key in ('name', 'person_name', 'display_name') if isinstance(value.get(key), str) and value[key]})
+    return found
+
+
 def of_run(db, actor, job, answer):
-    """A run's answer for a reader. The people its input recorded are read only where the answer is about one who left."""
-    gone = _mentioned(answer, set(db.scalars(erased_people(actor.organisation_id))))
-    people = db.scalar(select(m.Job.input_snapshot['people']).where(m.Job.id == job.id)) if gone else None
-    return with_current_labels(db, answer, people) if people else answer
+    """A job's answer for a reader. The people it recorded are read only where the answer is about one who left."""
+    if not _mentioned(answer, set(db.scalars(erased_people(actor.organisation_id)))):
+        return answer
+    source, result = m.Job.input_snapshot, m.Job.result
+    # A generation run records its people, a rule check those of both sides, and a rota check or a preview keeps them in
+    # its result. Fill options have each name beside its id only.
+    kept = db.execute(select(source['people'], source['baseline', 'people'], result['fix_list_context', 'people'],
+                             result['validation', 'fix_list_context', 'people']).where(m.Job.id == job.id)).one()
+    answer = with_current_labels(db, answer, next(filter(None, kept), None) or _recorded(answer))
+    result = answer.get('result') if isinstance(answer, dict) else None
+    if isinstance(result, dict) and result.get('changes_by_cause'):
+        # A row here has its cause's sentence and id, and only the cause names its people by id.
+        said = {cause['id']: cause.get('sentence') for cause in (result.get('fix_list_before') or {}).get('causes') or []}
+        answer = {**answer, 'result': {**result, 'changes_by_cause': [
+            {**row, 'sentence': said.get(row.get('cause_id'), row.get('sentence'))} for row in result['changes_by_cause']]}}
+    return answer
 
 
 def of_publications(db, publication_ids):

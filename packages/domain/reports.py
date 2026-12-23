@@ -258,7 +258,7 @@ def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone,
     if not findings:
         return ''
     from .validation import remediation_type_for
-    from .finding_identity import finding_key
+    from .finding_identity import public_finding_key
     stamp = lambda value: aware(value).astimezone(ZoneInfo(zone)).strftime('%d %b %H:%M')
     shifts_by_id = {s['id']: s for s in snapshot.get('shifts', ())}
     rows = []
@@ -301,7 +301,7 @@ def _print_findings_section(snapshot, findings, visible_shift_ids, lo, hi, zone,
         else:
             dates_text = '—'
         remediation = str(finding.get('remediation_type') or remediation_type_for(code, detail=finding.get('detail')))
-        key = str(finding.get('finding_key') or finding_key(finding))
+        key = str(finding.get('finding_key') or public_finding_key(finding))
         rows.append(
             '<tr data-finding-key="' + escape(key) + '">'
             '<td>' + escape(severity) + '</td>'

@@ -276,7 +276,8 @@ def test_safety_cannot_acknowledge_missing_or_incomplete_receipt(backend, with_r
 # A receipt built by an earlier score, fairness or validator engine must not approve a rule even when
 # its data inputs are unchanged. Each stale case has a current control on the same synthetic inputs.
 EARLIER_ENGINES = [('score', 'score-v13'), ('score', 'score-v14'), ('fairness', 'fairness-v12'),
-                   ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('validator', 'manual-core-72')]
+                   ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('validator', 'manual-core-72'),
+                   ('validator', 'manual-core-73'), ('validator', 'manual-core-74')]
 
 
 def engine_module(component):

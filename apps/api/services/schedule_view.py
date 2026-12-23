@@ -20,6 +20,7 @@ from packages.contracts.schemas import PERMISSIONS
 from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.date_sets import resolve_date_sets
+from packages.domain.finding_identity import DUTY_TURN_CODES, public_finding_key
 from packages.domain.time import aware, local_midnight
 from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
@@ -813,7 +814,6 @@ _STAFF_SAFE_PERIOD_CODES = frozenset({
 })
 # One staff kind stands for every finding about the order of turns: same words, the whole day, no session.
 STAFF_DUTY_TURNS = 'DUTY_TURNS'
-_STAFF_DUTY_TURN_CODES = frozenset({'DUTY_ALTERNATION_PRIORITY', 'DUTY_ALTERNATION_SPLIT', 'DUTY_ALTERNATION_ORDER'})
 _STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
     'UNAVAILABLE',
     'TIME_OVERLAP',
@@ -887,7 +887,7 @@ def staff_finding_message(finding, person_id, own_shift_ids=None):
     code, sid = finding.get('code'), finding.get('shift_id')
     if not isinstance(code, str) or not isinstance(sid, str | None):
         return None
-    if code in _STAFF_DUTY_TURN_CODES:
+    if code in DUTY_TURN_CODES:
         code = STAFF_DUTY_TURNS
     if code not in (_STAFF_SAFE_PERIOD_CODES if sid is None else _STAFF_SAFE_SHIFT_CODES):
         return None
@@ -917,7 +917,7 @@ def staff_rows(db, actor, raw_findings, person_id, own_shift_ids=None):
         if message is None:
             continue
         shown = {'message': message, **{key: finding.get(key) for key in ('code', 'shift_id', 'start', 'end')}}
-        if shown['code'] in _STAFF_DUTY_TURN_CODES:
+        if shown['code'] in DUTY_TURN_CODES:
             zone = zone or db.get(m.Organisation, actor.organisation_id).timezone
             start, end = _whole_day(finding.get('start'), zone)
             shown.update(code=STAFF_DUTY_TURNS, severity='warning', shift_id=None, start=start, end=end)
@@ -935,8 +935,6 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
     or coordinator override reasons. Applies `leave_disclosure` redaction in `own_only=True` mode.
     """
     from packages.domain.validation import remediation_type_for
-    from packages.domain.finding_identity import finding_substance
-    from packages.domain.input_manifest import digest
     from .leave_disclosure import disclose_leave
 
     target_person = person_id if person_id is not None else actor.person_id
@@ -949,7 +947,7 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
         raw_detail = finding.get('detail') if isinstance(finding.get('detail'), dict) else None
         safe_detail = ({k: raw_detail[k] for k in _STAFF_SAFE_DETAIL_KEYS if k in raw_detail}
                        if raw_detail else None) or None
-        row = {
+        projected.append({
             'code': code,
             'severity': shown.get('severity', finding.get('severity')),
             'message': shown['message'],
@@ -963,10 +961,8 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
                                  finding.get('remediation_type') or remediation_type_for(code, detail=raw_detail)),
             'detail': safe_detail,
             **({'evidence_state': finding['evidence_state']} if finding.get('evidence_state') else {}),
-        }
-        # The planner's key hashes the redacted detail, so guesses at it could be checked against the key.
-        # Staff get a key made only from what this row already shows them.
-        projected.append({**row, 'finding_key': digest([finding_substance(row), row['rule_id']])})
+            'finding_key': finding.get('finding_key') or public_finding_key(finding),
+        })
     if projected:
         disclose_leave(db, actor, projected, own_only=True)
     return projected

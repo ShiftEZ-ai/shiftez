@@ -39,6 +39,23 @@ def finding_key(finding):
     return digest(finding_substance(finding))
 
 
+# Which of these broke the order of turns is not told to staff, so they are one finding to everyone.
+DUTY_TURN_CODES = frozenset({'DUTY_ALTERNATION_PRIORITY', 'DUTY_ALTERNATION_SPLIT', 'DUTY_ALTERNATION_ORDER'})
+
+
+def public_finding_key(finding):
+    """The one `finding_key` every reader gets: planners, staff, the fix list and exports.
+
+    It hashes the issue identity only (kind, rule, session, person and start), which a staff member's own row already
+    shows. Measures, colleagues and other detail stay out: a hash of them would let a reader check guesses, and would
+    rename the finding whenever a shortfall changes. `finding_key` above compares that substance and is not published.
+    """
+    from .rota_summary import issue_key
+    if finding.get('code') in DUTY_TURN_CODES:
+        finding = {**finding, 'code': 'DUTY_TURNS', 'shift_id': None}
+    return digest(issue_key(finding))
+
+
 def citation(finding):
     detail = finding.get('detail') or {}
     line = detail.get('line')

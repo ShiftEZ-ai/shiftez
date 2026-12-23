@@ -306,7 +306,7 @@ def grouped_rows(rows, grouping: ScheduleExportGrouping):
 def finding_summary_rows(findings):
     """Structured canonical finding summary rows for diagnostic and schedule CSV exports."""
     from .validation import remediation_type_for
-    from .finding_identity import finding_key
+    from .finding_identity import public_finding_key
     rows = []
     for finding in findings or ():
         if not isinstance(finding, dict):
@@ -328,7 +328,7 @@ def finding_summary_rows(findings):
             str(finding.get("start") or ""),
             str(finding.get("end") or ""),
             message,
-            str(finding.get("finding_key") or finding_key(finding)),
+            str(finding.get("finding_key") or public_finding_key(finding)),
         ))
     return rows
 

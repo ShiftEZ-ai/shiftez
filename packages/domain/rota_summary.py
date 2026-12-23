@@ -992,12 +992,12 @@ def repair_counts(findings):
 def requirement_references(findings, accepted_issues):
     """Exact source/interval observations behind compatible issue keys and overlapping repair tasks."""
     from .validation import finding_observations, remediation_type_for
-    from .finding_identity import finding_key as canonical_finding_key
+    from .finding_identity import public_finding_key
     accepted_issues = {a['key'] if isinstance(a, dict) else a for a in accepted_issues}
     issues, observations, tasks = [], [], {}
     for finding in findings:
         key = issue_key(finding)
-        canonical_key = finding.get('finding_key') or canonical_finding_key(finding)
+        canonical_key = finding.get('finding_key') or public_finding_key(finding)
         detail_top = finding.get('detail') or {}
         f_remediation = finding.get('remediation_type') or remediation_type_for(
             finding.get('code'), detail=detail_top)

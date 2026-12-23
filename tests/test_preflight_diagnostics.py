@@ -12,7 +12,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain import cp_sat, reports, schedule_export as export_files
-from packages.domain.finding_identity import finding_key
+from packages.domain.finding_identity import DUTY_TURN_CODES, finding_key, public_finding_key
 from packages.domain.time import aware
 from packages.domain.validation import (
     evaluate,
@@ -418,13 +418,21 @@ def test_staff_view_and_exports_project_redacted_canonical_findings(h):
     assert 'SCOPED_COVERAGE_GAP' not in staff_print.text
     assert 'COVERAGE_TARGET' not in staff_print.text
     assert 'style=' not in staff_print.text
-    # One identity per audience: planners read the canonical key, staff the one made from their own redacted row.
+    # One identity on every surface.
     with transaction(h.app.state.engine) as db:
         canonical = next(f for f in db.get(m.Publication, pub_id).validation['findings']
                          if f['code'] == 'MAX_DUTIES' and f['person_id'] == p0)['finding_key']
     assert f'data-finding-key="{canonical}"' in team_print.text
-    assert f'data-finding-key="{own_finding["finding_key"]}"' in staff_print.text
-    assert canonical not in staff_print.text and canonical != own_finding['finding_key']
+    assert own_finding['finding_key'] == canonical
+    assert f'data-finding-key="{canonical}"' in staff_print.text
+    with transaction(h.app.state.engine) as db:
+        colleague_keys = {f['finding_key'] for f in db.get(m.Publication, pub_id).validation['findings']
+                          if f['person_id'] != p0}
+    assert colleague_keys
+    names = [person['display_name'] for person in h.snapshot(w)['people'].values() if person['id'] != p0]
+    for private in (p1, *names, *colleague_keys):
+        assert private not in json.dumps(staff_resp['findings'])
+        assert private not in staff_print.text
 
     # Surface 6b: Schedule CSV export appends Validation findings section when include_findings=True without breaking default CSV.
     pub_meta = h.get('coordinator', f'/api/publications/{pub_id}')['publication']
@@ -538,17 +546,17 @@ def test_materialized_keys_match_every_observation_without_changing_the_input():
     assert source == before
     observations = list(finding_observations({'findings': keyed}))
     assert len(observations) == 3
-    assert all(f['finding_key'] == finding_key(f) for f in observations)
-    assert len({f['finding_key'] for f in observations}) == 2
+    # The abbreviated child is read in its parent's context, so all three belong to one issue.
+    assert {f['finding_key'] for f in observations} == {public_finding_key(parent)}
 
 
-def test_partial_improvement_is_the_same_constraint_although_its_finding_key_differs():
+def test_partial_improvement_keeps_the_same_finding_and_constraint():
     from packages.domain.feasibility import _comparison_parts, compare_findings
     from packages.domain.validation import materialize_finding_keys
     gap = {'code': 'SCOPED_COVERAGE_GAP', 'severity': 'error', 'shift_id': 's', 'person_id': None, 'rule_id': 'r',
            'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
     two, one = materialize_finding_keys([{**gap, 'detail': {'required': 2, 'available': n}} for n in (0, 1)])
-    assert two['finding_key'] != one['finding_key']
+    assert two['finding_key'] == one['finding_key']
     assert _comparison_parts(two)[0] == _comparison_parts(one)[0]
     assert compare_findings({'findings': [two]}, {'findings': [one]})['new_or_worse_findings'] == []
     assert len(compare_findings({'findings': [one]}, {'findings': [two]})['new_or_worse_findings']) == 1
@@ -572,22 +580,48 @@ def test_one_companion_does_not_resolve_a_gap_that_needs_two(h):
     assert eligible and all(c['resolves'] is False for c in eligible)
 
 
-def test_staff_finding_key_cannot_confirm_a_guess_about_redacted_detail(h):
+def test_shared_finding_key_holds_nothing_the_staff_row_hides(h):
     from types import SimpleNamespace
     from apps.api.services.schedule_view import staff_safe_findings
     person, colleague, other = h.seed['people'][:3]
     base = {'code': 'MAX_DUTIES', 'severity': 'warning', 'message': 'Too many duties', 'shift_id': 'own',
             'person_id': person, 'rule_id': 'rule', 'rule_version': 1,
             'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
-    raw = [{**base, 'detail': {'partner_id': pid}} for pid in (colleague, other)]
-    raw = [{**f, 'finding_key': finding_key(f)} for f in raw]
-    assert raw[0]['finding_key'] != raw[1]['finding_key']
     actor = SimpleNamespace(identity_id=h.seed['identities']['staff'], organisation_id=h.seed['organisation_id'],
                             department_id=h.seed['department_id'], person_id=person, roles=frozenset({'staff'}),
                             permits=lambda *roles: 'staff' in roles)
-    with transaction(h.app.state.engine) as db:
-        [first], [second], [moved] = (staff_safe_findings(db, actor, [f], own_shift_ids={'own'})
-                                      for f in (*raw, {**raw[0], 'start': '2026-10-04T09:00:00+02:00'}))
-    assert first == second and first['finding_key'] not in {f['finding_key'] for f in raw}
-    assert len(first['finding_key']) == 64 and first['finding_key'] != moved['finding_key']
-    assert colleague not in json.dumps(first)
+
+    def shown(finding):
+        with transaction(h.app.state.engine) as db:
+            [row] = staff_safe_findings(db, actor, [finding], own_shift_ids={'own'})
+        return row
+
+    # Hidden detail never changes the key, so the key cannot confirm a guess about it.
+    first, second = (shown({**base, 'detail': {'partner_id': pid}}) for pid in (colleague, other))
+    assert first == second and colleague not in json.dumps(first)
+    # It can be rebuilt from the row staff read, and planners get the same one.
+    assert first['finding_key'] == public_finding_key(first) == public_finding_key(base)
+    assert public_finding_key({**base, 'start': '2026-10-04T09:00:00+02:00'}) != first['finding_key']
+    # Staff are told a turn is out of order, not which check said so: neither does the key.
+    turns = {shown({**base, 'code': code})['finding_key'] for code in DUTY_TURN_CODES}
+    assert turns == {public_finding_key({**base, 'code': 'DUTY_ALTERNATION_SPLIT'})}
+
+
+def test_receipt_from_before_finding_keys_is_checked_again(h):
+    from apps.api.services import planning
+    from apps.api.services.rota_summary import reusable_check
+    from packages.domain.validation import ENGINE_VERSION
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        options = db.get(m.Department, row.department_id).generation_defaults
+        current = planning.revalidate(db, row, include_internal=True)
+        assert current['findings'] and all(f['finding_key'] for f in current['findings'])
+        assert reusable_check(row.validation, current['fingerprint'], options)
+        stale = {**row.validation, 'engine_version': 'manual-core-74', 'findings': [
+            {k: v for k, v in f.items() if k not in {'finding_key', 'evidence_state'}} for f in row.validation['findings']]}
+        assert not reusable_check(stale, current['fingerprint'], options)
+        row.validation = stale
+        again = planning.revalidate(db, row, reuse=True)
+        assert again['engine_version'] == ENGINE_VERSION
+        assert [f['finding_key'] for f in again['findings']] == [f['finding_key'] for f in current['findings']]

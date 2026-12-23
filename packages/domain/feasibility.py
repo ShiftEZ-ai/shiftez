@@ -24,7 +24,7 @@ _PROBLEM_DECORATIONS = frozenset({
     'message', 'key', 'accepted', 'checked_at', 'elapsed_seconds', 'input_fingerprint',
     'boundary', 'candidates', 'available_person_ids', 'capability_name', 'requirement_name', 'name',
     'cause', 'fix_hints', 'proration', 'display', 'causes', 'timing', 'people', 'sessions',
-    'finding_key', 'evidence_state',  # Derived; the key also hashes the measures compared here.
+    'finding_key', 'evidence_state',  # Derived from the fields compared here.
 })
 
 

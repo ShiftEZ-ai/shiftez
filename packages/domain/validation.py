@@ -52,7 +52,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 68: bind weekly checks to the requested-work contract.
 # 71: bind trial handover findings to their session and recheck changed transfer qualifications.
 # 73: invalidate checks made without per-line overtime limits and dated service combinations (72 is retired).
-ENGINE_VERSION = "manual-core-73"
+# 75: add the published finding_key and evidence_state to every finding (74 is taken by the #4211 version bump).
+ENGINE_VERSION = "manual-core-75"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -94,18 +95,16 @@ def finding_observations(validation):
 
 
 def materialize_finding_keys(findings):
-    """Findings with their canonical identity attached, each exactly as `finding_observations` reads it."""
-    from .finding_identity import finding_key
+    """Findings, and the observations grouped under them, with their published `finding_key` attached."""
+    from .finding_identity import public_finding_key
 
     def materialize(finding, parent=None):
         detail = finding.get('detail') or {}
-        children = detail.get('derived_findings')
-        if children:
+        if children := detail.get('derived_findings'):
             finding = {**finding, 'detail': {**detail, 'derived_findings': [materialize(c, finding) for c in children]}}
-        # An abbreviated child reads its missing fields from the finding that holds it.
+        # An abbreviated child reads its missing fields from the finding that holds it, as in `finding_observations`.
         seen = finding if parent is None or {'shift_id', 'person_id', 'rule_id'} <= finding.keys() else {**parent, **finding}
-        own = next(finding_observations({'findings': [seen]}))
-        return {**finding, 'finding_key': finding_key(own)}
+        return {**finding, 'finding_key': public_finding_key(seen)}
 
     return [materialize(finding) for finding in findings]
 

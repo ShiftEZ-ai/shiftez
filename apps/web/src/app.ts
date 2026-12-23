@@ -13833,12 +13833,9 @@ async function onPulse(given?:Row){
   const asked=seenActivity;
   const replayed=!!given&&given===deferredPulse;
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
-  try{let pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
+  try{const pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
     if(session!==sessionKey()||drop!==drops)return;
     if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
-    // A kept update goes along with the next one this page reads for, which would otherwise replace it (one naming nothing:
-    // everything is read).
-    if(deferredPulse&&!readerBusy()&&(pulse.changes as LiveChange[]|null)?.some(c=>(c.job_id||!ownChange(c))&&liveNeeds(c))){pulse=mergePulse(deferredPulse,pulse);deferredPulse=null;if(!pulse.changes)redrawOwed=true;}
     // A confirmed reconnect owes a fresh draw. Without a drop, an online event still clears a failed refresh
     // or a check left behind (issue 3287), but periodic checks must not keep redrawing the page.
     if(reconnecting&&navigator.onLine){connectionInterrupted=false;redrawOwed=true;}

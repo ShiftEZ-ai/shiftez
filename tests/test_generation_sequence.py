@@ -14,6 +14,7 @@ from packages.domain.solver_control import SolverControl
 from packages.domain.solver_resume import prepared_state, resume_key
 from tests.test_organisation_isolation import second_organisation
 from tests.test_solver_diagnostic_continuation import shortfall
+from tests.test_stored_check_after_apply import assert_check_current
 
 
 def linked(h, count=2, *, with_fixed=False, private_terminal=False):
@@ -83,6 +84,7 @@ def test_three_linked_drafts_use_saved_receipts_and_per_apply_undo(cp_sat_engine
         work(h)  # The sequence checks and applies the retained proposal.
         step = detail(h, sequence)['steps'][index]
         assert step['status'] == 'applied'
+        assert_check_current(h, draft)
         saved = h.detail(draft)
         assert step['saved_content_revision'] == saved['workspace']['content_revision']
         assert {p['id'] for shift in saved['shifts'] for p in shift['participants'] if p['fixed']} == fixed_ids[index]

@@ -171,7 +171,7 @@ def solve_selection(*, current, frozen, normalized, ai, ri, baseline, previous, 
         plan = reconcile(current, frozen, normalized, ai, ri,
                          subset_search_percent=subset_search_percent, evaluator=lambda data: evaluate_assignments(data, scope))
     else:
-        evaluator = planning.evaluate
+        evaluator = planning.evaluate_complete  # Apply stores the plan's check
         if any(limit['scope'] == 'allocation_round' for limit in quality_limits.values()):
             # Only the round opportunities use the run's audience. Safety still sees
             # the full draft and quotas retain the union of applied passes.

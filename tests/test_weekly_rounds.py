@@ -13,6 +13,7 @@ from packages.domain.rule_lines import expand
 from packages.domain.validation import evaluate
 from tests.golden_checks import feasible, place, shift
 from tests.golden_safety import policy
+from tests.test_stored_check_after_apply import assert_check_current
 
 
 @pytest.fixture(scope='module')
@@ -950,6 +951,7 @@ def test_strict_apply_rejects_stale_build_then_reloads_every_named_link(strict_j
         applied = h.command('coordinator', 'generation.apply', payload, revision=workspace['revision'])
         assert readers
     assert applied['reconciliation']['status'] == 'applied'
+    assert_check_current(h, applied['workspace'], selection_proof='weekly_rounds')
     reloaded = h.detail(applied['workspace'])
     assert {(s['id'], p['person_id'], p['supervisor_person_id']) for s in reloaded['shifts']
             for p in s['participants'] if p['participation'] == 'trainee'} == pairs

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import event, insert
+from sqlalchemy import event, insert, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -207,6 +207,45 @@ def test_person_standing_matches_domain_pro_rata_target_and_history(h):
     [person] = reports[share['id']]['people']
     assert (person['prior'], person['planned'], person['actual'], person['expected']) == (1, 1, 2, 1.5)
     assert reports[target['id']]['people'][0]['expected'] == round(12 * 17 / 31, 2)
+
+
+def test_person_standing_follows_every_change_exactly_as_an_unshared_calculation(h):
+    """The read shares its rule view, answers and a smaller snapshot; each change must still reach every figure."""
+    from apps.api.snapshots import domain_snapshot
+
+    a, b, c = h.seed['people']
+    for settings in ({'period': 'rota'}, {'metric': 'hours'}, {'aim': 'target', 'amount': 3}):
+        scalar_goal(h, **settings)
+    draft = h.shift(h.workspace(), people=[a, b])['workspace']
+    seen = []
+
+    def check():
+        result = h.get('coordinator', endpoint(a, '?workspace_id=' + draft['id']))
+        assert h.get('coordinator', endpoint(a, '?workspace_id=' + draft['id'])) == result
+        with transaction(h.app.state.engine) as db:
+            data = dict(domain_snapshot(db, db.get(m.Workspace, draft['id']), current_goals=True))
+        plain = [report for report in f.goal_reports(data) if any(r['person_id'] == a for r in report['people'])]
+        assert [r['goal_id'] for r in result['goals']] == [r['goal_id'] for r in plain]
+        for actual, report in zip(result['goals'], plain):
+            row = next(r for r in report['people'] if r['person_id'] == a)
+            assert {key: actual['people'][0][key] for key in row} == row
+            assert actual['score'] == report['score'] and actual['people'][0]['peers'] == len(report['people'])
+        assert result['goals'] not in seen, 'The change reaches the figures'
+        seen.append(result['goals'])
+
+    check()
+    draft = h.shift(draft, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[a])['workspace']
+    check()
+    h.command('coordinator', 'availability.record', {'person_id': b, 'kind': 'recorded_leave', 'private_reason': 'Synthetic leave',
+              'start': '2026-10-07T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00'})
+    check()
+    scalar_goal(h, metric='session_units', period='rota')
+    check()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, c).active = False
+        for membership in db.scalars(select(m.Membership).where(m.Membership.person_id == c)):
+            membership.ends_on = date(2026, 10, 5)
+    check()
 
 
 def test_person_fairness_catalogue_dated_person_and_separate_clinic_lines(h):

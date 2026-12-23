@@ -5,7 +5,7 @@ from random import Random
 
 import pytest
 
-from packages.domain import fairness as f
+from packages.domain import conditions, fairness as f
 from packages.domain.candidate_evidence import candidate_eligible, potential_candidate_people
 from packages.domain.conditions import change_points, resolved_rule_context
 from packages.domain.time import aware
@@ -126,6 +126,25 @@ def test_the_generated_departments_reach_both_answers():
     sizes = {len(f.eligible_people(data, goal(rnd, 0), PEOPLE)) for seed in range(40)
              for rnd in [Random(seed)] for data in [department(rnd)]}
     assert 0 in sizes and len(sizes) > 4
+
+
+def test_goals_of_one_read_share_one_rule_view_until_an_input_changes(monkeypatch):
+    rnd = Random(3)
+    data = {**department(rnd), **deepcopy(CACHES)}
+    goals, resolved = [goal(rnd, n) for n in range(4)], []
+    original = conditions.resolved_rule_context
+    monkeypatch.setattr(conditions, 'resolved_rule_context', lambda value: resolved.append(1) or original(value))
+    first = [f.eligible_people({**data}, each, PEOPLE) for each in goals]
+    assert len(resolved) == 1
+    # A changed input is a new view, never the kept one.
+    changed = {**data, 'people': {pid: {**person, 'inactive_from': '2020-01-01'} for pid, person in data['people'].items()}}
+    f.eligible_people(changed, goals[0], PEOPLE)
+    assert len(resolved) == 2
+    assert [f.eligible_people(data, each, PEOPLE) for each in goals] == first
+    # The kept view does not hold its own cache, so a finished read is freed at once.
+    cache = data['_fair_share_eligibility']
+    _, sources, (view, _) = cache['resolved_context']
+    assert not any(value is cache for value in [*sources, *view.values()])
 
 
 def work(monkeypatch, unrelated):

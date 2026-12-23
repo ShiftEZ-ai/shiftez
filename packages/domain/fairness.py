@@ -75,26 +75,32 @@ class _MeasurementContextCache(dict):
     """Keep the measured view outside serializable snapshot/cache entries."""
     def __init__(self, *args):
         super().__init__(*args)
-        self.context = self.key = self.sources = None
+        self.context = self.key = self.sources = self.entries = None
 
     def __getstate__(self):
         return {}
 
     def __setstate__(self, _state):
-        self.context = self.key = self.sources = None
+        self.context = self.key = self.sources = self.entries = None
+
+
+def _entry_addresses(data):
+    return tuple(data), tuple(map(id, data.values()))
 
 
 def measurement_context(data):
     """Effective dates select the goal for this rota, never truncate the quantity it measures."""
     if legacy_semantics(data) or data.get('_fair_share_measurement'):
         return data
-    from .conditions import _active_policy, concurrent_active_versions, catalogue_source_policy
-    from .rule_lines import source_lines
     first, last = rota_dates(data)
     attributed = hasattr(data, '__dict__')
-    key = (tuple((name, id(value)) for name, value in data.items() if not name.startswith('_')), first, last)
     cache = (getattr(data, '_fair_share_measurement_cache', None) if attributed
              else data.get('_line_index_cache'))
+    # Readers ask once per person and duty. The same entries as last time need no key of the public ones.
+    entries = _entry_addresses(data), first, last
+    if isinstance(cache, _MeasurementContextCache) and cache.context is not None and cache.entries == entries:
+        return cache.context
+    key = (tuple((name, id(value)) for name, value in data.items() if not name.startswith('_')), first, last)
     if attributed or cache is not None:
         if not isinstance(cache, _MeasurementContextCache) or (
                 not attributed and cache.context is not None and cache.key != key):
@@ -104,7 +110,10 @@ def measurement_context(data):
         else:
             data['_line_index_cache'] = cache
     if cache is not None and cache.context is not None and cache.key == key:
+        cache.entries = _entry_addresses(data), first, last
         return cache.context
+    from .conditions import _active_policy, concurrent_active_versions, catalogue_source_policy
+    from .rule_lines import source_lines
     policies = []
     def measured(row):
         active = (not row.get('starts_on') or str(row['starts_on']) < str(last)) and (
@@ -135,6 +144,7 @@ def measurement_context(data):
         # The key names the sources by address, so they stay alive with it.
         cache.context, cache.key = context, key
         cache.sources = [value for name, value in data.items() if not name.startswith('_')]
+        cache.entries = _entry_addresses(data), first, last
     return context
 
 
@@ -194,6 +204,9 @@ def keys_for(rule):
     if rule.get('location_ids'):
         return [base + '|location:' + s for s in rule['location_ids']]
     return [base]
+
+
+SESSION_FILTERS = ('assignment_type_ids', 'service_ids', 'location_ids')
 
 
 def counts(rule, shift):
@@ -651,6 +664,7 @@ def goal_intervals(data, policy, pid, first, last):
 
 
 def _goal_intervals(data, policy, pid, first, last):
+    from .conditions import is_universal_scope
     from .validation import person_rows
 
     data = measurement_context(data)
@@ -674,6 +688,11 @@ def _goal_intervals(data, policy, pid, first, last):
     if first >= last:
         return []
     department, zone = data['workspace']['department_id'], data['organisation']['timezone']
+    # Every goal for everyone reads the same dates from a person's memberships.
+    cache = data.get('_person_dates_cache') if is_universal_scope(policy['definition']['scope']) else None
+    shared = 'member_intervals', pid, first, last, department, zone
+    if cache is not None and shared in cache:
+        return cache[shared]
     memberships = [r for r in person_rows(data, 'memberships', pid) if r['department_id'] == department]
     a, b = local_midnight(first, zone), local_midnight(last, zone)
     points = sorted(set(change_points(data, pid, a, b)) |
@@ -690,6 +709,8 @@ def _goal_intervals(data, policy, pid, first, last):
             result[-1] = (result[-1][0], last_day)
         else:
             result.append((first_day, last_day))
+    if cache is not None:
+        cache[shared] = result
     return result
 
 
@@ -938,15 +959,36 @@ def _goal_people(data, policy, *, preload=False):
     return {'who': who, 'partners': partners}
 
 
+def _eligibility_context(data, cache):
+    """The resolved rule view and the counted focused sessions: one pair serves every goal of a pass, while the pass
+    reads the same entries."""
+    from .conditions import resolved_rule_context
+
+    def resolved(data):
+        context = resolved_rule_context(data)
+        focus, closure_policies = set(context['focus_ids']), active_absence_closure_policies(context)
+        return context, [s for s in context['shifts'] if s['id'] in focus
+                         and counts_in_workload_targets(context, s, policies=closure_policies)]
+
+    if cache is None:
+        return resolved(data)
+    entries = _entry_addresses(data)
+    known = cache.get('resolved_context')
+    if known is None or known[0] != entries:
+        # The entries are named by address, so they stay alive with the view. Neither may hold the cache itself.
+        own = {name: value for name, value in data.items() if value is not cache}
+        known = cache['resolved_context'] = entries, list(own.values()), resolved(own)
+    return known[2]
+
+
 def eligible_people(data, policy, people):
     """The fixed Fair share audience: people able to work a matching focused session."""
-    from .conditions import resolved_rule_context
-    data = resolved_rule_context(data)
+    cache = data.get('_fair_share_eligibility')
+    data, focused = _eligibility_context(data, cache)
+    cache = {} if cache is None else cache
     from .candidate_evidence import candidate_eligible, potential_candidate_people
+    from .conditions import is_universal_scope
     from .validation import person_rows, session_matches
-    focus = set(data['focus_ids'])
-    closure_policies = active_absence_closure_policies(data)
-    focused = [s for s in data['shifts'] if s['id'] in focus and counts_in_workload_targets(data, s, policies=closure_policies)]
     if (policy is not None and policy['definition']['rule']['metric'] == 'workload'
             and (any('requirements' not in s['type_snapshot'].get('definition', {}) for s in focused)
                  or any('active' not in person for person in data['people'].values()))):
@@ -957,7 +999,6 @@ def eligible_people(data, policy, people):
     # Old publication snapshots predate qualification facts; retain their recorded audience.
     if any('active' not in person for person in data['people'].values()):
         return list(people)
-    cache = data.get('_fair_share_eligibility', {})
     shifts = focused
     historical = data.get('_fair_share_history_shifts', []) if policy is not None else []
     shifts = [(shift, data) for shift in shifts] + [
@@ -983,8 +1024,10 @@ def eligible_people(data, policy, people):
         # Clinic, place, duty type and session lines have one answer for everyone, and no one matches without them.
         rules = [(source['definition']['rule'], source['definition']['scope'])
                  for source in policy.get('_balance_sources') or [policy]]
-        shifts = [(shift, context) for shift, context in shifts if shift.get('_date_projection') or any(
-            counts(rule, shift) and session_matches(measured(shift, context), scope, shift) for rule, scope in rules)]
+        if not any(is_universal_scope(scope) and not any(rule.get(field) for field in SESSION_FILTERS)
+                   for rule, scope in rules):
+            shifts = [(shift, context) for shift, context in shifts if shift.get('_date_projection') or any(
+                counts(rule, shift) and session_matches(measured(shift, context), scope, shift) for rule, scope in rules)]
     participants = {id(shift): {p.get('person_id') for p in shift['participants']} for shift in historical}
     found = []
     spans, service_scopes, eligibility_contexts = {}, {}, {}
@@ -1081,12 +1124,16 @@ def share_adjustment_terms(dial):
 
 def expected_share_terms(avail, adjustments):
     """Fixed share weights and signed offsets, shared with the integer compiler."""
-    base = {pid: Fraction(str(value)) for pid, value in avail.items()}
+    # Most people share a few amounts and one neutral dial: convert each distinct one once.
+    exact = {text: Fraction(text) for text in {str(value) for value in avail.values()}}
+    base = {pid: exact[str(value)] for pid, value in avail.items()}
     if not sum(base.values()):
         base = dict.fromkeys(base, Fraction(1))
+    neutral = share_adjustment_terms(None)
     weights, amounts = {}, {}
     for pid, value in base.items():
-        factor, amounts[pid] = share_adjustment_terms(adjustments.get(pid))
+        dial = adjustments.get(pid)
+        factor, amounts[pid] = share_adjustment_terms(dial) if dial else neutral
         weights[pid] = value * factor
     if not sum(weights.values()):
         weights = base
@@ -1268,6 +1315,8 @@ def planned(data, policy, who=None, partners=None):
     focus, partners = set(data['focus_ids']), set(partners or ())
     closure_policies = active_absence_closure_policies(data)
     metric = rule['metric']
+    # One rule view and one set of answers serve the whole rota, and most participants share a few spans.
+    view, answers, spans = measurement_context(data), _goal_answers(data, policy), {}
     for shift in data['shifts']:
         data.get('_check_budget', lambda: None)()
         if shift['id'] not in focus or not counts_in_workload_targets(data, shift, policies=closure_policies):
@@ -1278,11 +1327,14 @@ def planned(data, policy, who=None, partners=None):
                 continue
             if pid not in who:
                 continue
-            a, b = aware(p['start']), aware(p['end'])
-            day = a.astimezone(tz).date()
+            span = p['start'], p['end']
+            if span not in spans:
+                a, b = aware(p['start']), aware(p['end'])
+                spans[span] = a, b, a.astimezone(tz).date()
+            a, b, day = spans[span]
             if not periods[pid][0] <= day < periods[pid][1]:
                 continue
-            if not goal_applies(data, policy, pid, shift, a, b):
+            if not goal_applies(data, policy, pid, shift, a, b, measured=view, answers=answers):
                 continue
             if metric == 'weekends':
                 days[pid].update(participant_weekends(p, zone, rule))
@@ -1299,25 +1351,32 @@ def planned(data, policy, who=None, partners=None):
     return values, pairs
 
 
-def goal_applies(data, policy, pid, shift, a, b, *, measured=None):
-    """Source Where/Who scopes count a contribution once when any line in a comparison matches.
-
-    `measured`: this data's `measurement_context`, from a reader that asks about many people and duties."""
-    from .validation import person_free
+def _goal_answers(data, policy):
+    """This goal's kept answers (goal, whether they are the same for everybody, answers); None without a cache."""
     cache = data.get('_policy_applies_cache')
     if cache is None:
-        return _goal_applies(data, policy, pid, shift, a, b, measured)
+        return None
     ws = data['workspace']
     gkey = ('goal', id(policy), ws['department_id'], str(ws['starts_on']), str(ws['ends_on']),
             data.get('fairness_history_start'), data['organisation']['timezone'])
     entry = cache.get(gkey)
     if entry is None or entry[0] is not policy:
+        from .validation import person_free
         sources = policy.get('_balance_sources') or [policy]
         independent = not policy.get('_balance_people') and all(
             source['definition']['rule'].get('period') != 'block'
             and person_free(source['definition']['scope']) for source in sources)
         entry = cache[gkey] = policy, independent, {}
-    if not entry[1] and not data.get('_policy_applies_people'):
+    return entry
+
+
+def goal_applies(data, policy, pid, shift, a, b, *, measured=None, answers=None):
+    """Source Where/Who scopes count a contribution once when any line in a comparison matches.
+
+    `measured` and `answers`: this data's `measurement_context` and `_goal_answers`, from a reader that asks about
+    many people and duties."""
+    entry = _goal_answers(data, policy) if answers is None else answers
+    if entry is None or not entry[1] and not data.get('_policy_applies_people'):
         return _goal_applies(data, policy, pid, shift, a, b, measured)
     key = shift['id'], a, b, None if entry[1] else pid
     if key not in entry[2]:
@@ -1851,6 +1910,8 @@ def goal_sources(policy, pid):
 def goal_reports(data, groups=None, planned_values=None):
     """The validator, score, solver and dashboard compare the same across-line audiences and amounts."""
     data = {**data, '_fair_share_eligibility': data.get('_fair_share_eligibility', {})}
+    if data.get('_line_index_cache') is not None:
+        measurement_context(data)  # Each report reads a copy: hold the measured view where they all find it.
     return [goal_report(data, comparison_goal(policies), planned_values=planned_values)
             for policies in (goal_groups(data) if groups is None else groups)]
 

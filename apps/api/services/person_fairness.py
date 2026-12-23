@@ -8,7 +8,7 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.snapshots import domain_snapshot
 from packages.domain import fairness as f
-from packages.domain.conditions import counting_key
+from packages.domain.conditions import bound_fact_cache, counting_key
 from . import fairness
 from .common import scoped
 from .person_record import require_person
@@ -33,11 +33,14 @@ def standing(db, actor, person_id, workspace_id=None, starts_on=None, ends_on=No
     if workspace is None:
         return {'person_id': person_id, 'peers_visible': peers, 'workspace': None, 'goals': []}
     # As on the fairness dashboard, standing uses today's active goals; publication trends retain their recorded aims.
-    data = domain_snapshot(db, workspace, current_goals=True)
+    # No goal reads wishes, the score baseline or the input manifest.
+    data = domain_snapshot(db, workspace, current_goals=True, include_objectives=False, include_manifest=False)
     from packages.domain.validation import index_person_rows
     data['_person_rows'] = index_person_rows(data)
     data['_policy_applies_cache'] = {}
     data['_scope_interval_cache'] = {}
+    data['_scope_matches_cache'] = {}
+    bound_fact_cache(data['_scope_matches_cache'], data)  # Held for this read's own facts, not a goal's copy of them.
     data['_person_dates_cache'] = {}
     data['_line_index_cache'] = {}
     data['_fair_share_eligibility'] = {}

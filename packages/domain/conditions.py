@@ -37,10 +37,8 @@ _SNAPSHOT_FACT_KEYS = (
 
 def _fact_token(data):
     """Identity-and-size token of immutable snapshot facts; invalidates when any fact is replaced or resized."""
-    return tuple(
-        (id(v), len(v)) if isinstance(v, (list, dict, set, tuple)) else id(v)
-        for v in (data.get(k) for k in _SNAPSHOT_FACT_KEYS)
-    )
+    values = tuple(map(data.get, _SNAPSHOT_FACT_KEYS))
+    return tuple(map(id, values)), tuple([len(v) for v in values if isinstance(v, (list, dict, set, tuple))])
 
 
 def bound_fact_cache(cache, data):

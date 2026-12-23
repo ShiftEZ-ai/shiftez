@@ -257,6 +257,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/rules/catalogue/conversions": GetSpec(RULE_READ),
     "/api/rules/catalogue/conversions/{conversion_id}": GetSpec(RULE_READ, object_scoped=True),
     "/api/rules/catalogue/migration": GetSpec(roles("admin", "coordinator", "approver", "auditor")),
+    "/api/rules/catalogue/{catalogue_id}/conflicts": GetSpec(RULE_READ),
     "/api/rules/catalogue/{catalogue_id}/detail": GetSpec(RULE_READ),
     "/api/rules/catalogue/{catalogue_id}/history": GetSpec(RULE_READ),
     "/api/rules/duty-staffing-proposals": GetSpec(APPROVER),

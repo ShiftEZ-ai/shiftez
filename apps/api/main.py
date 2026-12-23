@@ -2916,7 +2916,8 @@ def create_app(settings: Settings | None = None, engine=None):
 
             people = [{"person_id": p["person_id"], "rules": rules_for(p["person_id"], aware(p["start"]), aware(p["end"]))}
                       for p in shift["participants"]]
-            return {"fresh": fresh, "checked": bool(validation), "people": people, "active_rules": len({p["id"] for p in policies})}
+            return {"fresh": fresh, "checked": bool(validation), "people": people, "active_rules": len({p["id"] for p in policies}),
+                    "rules_note": data.get("_rules_note")}
 
     @app.get("/api/workspaces/{workspace_id}/closure-proposal")
     def closure_proposal(workspace_id: str, request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None):
@@ -3018,7 +3019,8 @@ def create_app(settings: Settings | None = None, engine=None):
             def build_map(_):
                 data = domain_snapshot(db, workspace, include_fairness=False, mandatory_rules=False, rule_map_bindings=True)
                 prepared['data'] = data
-                return rule_map(data, originals, masks=rule_masks(db, workspace))
+                return {**rule_map(data, originals, masks=rule_masks(db, workspace)),
+                        **({'rules_note': data['_rules_note']} if data.get('_rules_note') else {})}
             # One body per rota content for every planner who can open it; the viewer's names, proposals and
             # check status are added below on copies, so the shared value is never changed.
             stamps = {workspace.id: rule_map_content_stamp(db, actor, workspace)}
@@ -3141,7 +3143,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 row['finding_counts'] = counts.get(rid, {'errors': 0, 'warnings': 0})
                 if rid in remediations:
                     row['remediation_type'] = remediations[rid]
-            return {**explained, 'conflicts': explained_conflicts(data)}
+            return {**explained, 'conflicts': explained_conflicts(data), 'rules_note': data.get('_rules_note')}
 
     @app.get("/api/rules-explained", response_model=s.DepartmentRulesExplainedResponse)
     def department_rules_explained(request: Request, group_by: Literal['question'] = 'question',
@@ -3237,10 +3239,13 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.planning import command_evaluate
             from .snapshots import domain_snapshot
             snapshot = domain_snapshot(db, workspace)
-            report = command_evaluate(db, snapshot, quota_only=True).get("quota_report")
+            checked = command_evaluate(db, snapshot, quota_only=True)
+            report = checked.get("quota_report")
             require(report is not None, "QUOTA_REPORT_NOT_AVAILABLE",
                     "This workspace has no applicable block-quota report", 404)
             projected = project_report(report, person_id)
+            if note := checked.get("rules_note"):
+                projected["rules_note"] = note
             if format == "json":
                 return projected
             if format == "csv":
@@ -3614,6 +3619,7 @@ def create_app(settings: Settings | None = None, engine=None):
             entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build,
                            reuse=True)[workspace.id]
             result = without_round_evidence(dict(entry["evaluation"]))
+            note = result.pop("rules_note", None)
             if own_only:
                 result["coverage"] = [r for r in result["coverage"] if r["shift_id"] in visible]
                 # Rule findings are operator information, including on the staff member's own published duties.
@@ -3641,7 +3647,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     "input_revision": org.input_revision, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(), "label": s.CURRENT_ASSESSMENT_LABEL,
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance.",
-                    "issued": issued, "input_changes": input_changes}
+                    "issued": issued, "input_changes": input_changes,
+                    "rules_note": None if own_only else note}
 
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
@@ -4076,6 +4083,13 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import rule_catalogue
         with transaction(engine) as db:
             return rule_catalogue.entry_history(db, actor_for(request, db), catalogue_id, version, page, limit)
+
+    @app.get('/api/rules/catalogue/{catalogue_id}/conflicts', response_model=s.RuleFamilyConflicts)
+    def rule_family_conflicts(catalogue_id: str, request: Request, version: int = Query(1, ge=1, le=2), day: s.date | None = None):
+        """The rules of this policy family in force on the same dates, whatever they come from, and how to make them one."""
+        from .services import rule_family
+        with transaction(engine) as db:
+            return rule_family.conflicts(db, actor_for(request, db), catalogue_id, version, day)
 
     @app.get('/api/rules/catalogue/{catalogue_id}/detail')
     def rule_catalogue_detail(catalogue_id: str, request: Request, version: int = Query(1, ge=1, le=2),
@@ -4516,8 +4530,10 @@ def create_app(settings: Settings | None = None, engine=None):
             from .serialization import effective_input_fingerprint
             status_options = (defer(m.Job.input_snapshot), defer(m.Job.result), defer(m.Job.read_metadata))
             from .services.jobs import superseded_flag
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db)).where(m.Job.id == job_id)
-                               .options(*status_options)).one_or_none()
+            worker_seen = (select(m.WorkerHeartbeat.last_seen_at).where(m.WorkerHeartbeat.worker_id == m.Job.worker_id)
+                           .scalar_subquery())
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db), worker_seen)
+                               .where(m.Job.id == job_id).options(*status_options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             job = scoped(db, m.Job, job_id, actor, options=status_options)
             from .services.generation_sequence import KIND as SEQUENCE_KIND
@@ -4561,6 +4577,11 @@ def create_app(settings: Settings | None = None, engine=None):
                     can_recheck=application_recheckable(projection['input_snapshot'], projection['result'], source),
                     superseded=job.status == 'succeeded' and bool(found[1]),
                     deferred=deferred)
+                if job.status == 'running':
+                    # Beside heartbeat_at, the second sign that the worker of this run lives. The page watches whether
+                    # either changes and never compares them with a clock (web run_watch.ts).
+                    from .services.generation_resume import attempts_left
+                    value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job))
             value['delta'] = complete_validation_delta(db, job, workspace, actor=actor)
             return {'job': disclose_leave(db, actor, json_value(value))}
 

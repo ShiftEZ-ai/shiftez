@@ -4308,6 +4308,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                                     snapshot=snapshot, validation=result, fingerprint=fp)
         db.add(publication)
         db.flush()
+        from apps.api import publication_rules
+        publication_rules.keep(db, publication, acquired['_checked_rules'])
+        db.flush()
         for person_id in sorted({a["person_id"] for s in publication.snapshot["shifts"] for a in s["participants"] if a.get("person_id")}):
             db.add(m.PublicationPerson(publication_id=publication.id, person_id=person_id))
         materialized_absences = materialize_absences(db, actor, workspace, change_row, value.reason)

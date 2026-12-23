@@ -3,33 +3,55 @@ import csv
 import io
 import json
 
-from sqlalchemy import insert
+from sqlalchemy import delete, insert
 from sqlalchemy.exc import DBAPIError
 
 from apps.api.db import _write_timeouts
 from apps.api.models import JobCandidateEvidence
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, job_result_projection
-from apps.api.services.generation_resume import clear_clash_candidate_evidence
+from apps.api.services.generation_resume import clear_candidate_evidence
 from apps.api.workspace_baselines import generation_manifest
-from packages.domain.input_manifest import digest
+from packages.domain.input_manifest import digest_rows
+
+PORTION = 1000  # rows of one insert, and of one early write
 
 
-def prepare_evidence_rows(db, job_id, evidence):
-    if not evidence:
-        return []
-    batches = []
-    for start in range(0, len(evidence), 1000):
-        rows = enumerate(evidence[start:start + 1000], start)
-        if db.get_bind().dialect.name == 'postgresql':
+def evidence_batches(dialect, job_id, evidence):
+    for start in range(0, len(evidence), PORTION):
+        rows = enumerate(evidence[start:start + PORTION], start)
+        if dialect.name == 'postgresql':
             buffer = io.StringIO()
             # PostgreSQL CSV distinguishes an unquoted NULL from a quoted empty string.
             writer = csv.writer(buffer, quoting=csv.QUOTE_NOTNULL)
             writer.writerows((job_id, ordinal, row.get('shift_id'), json.dumps(row)) for ordinal, row in rows)
-            batches.append(buffer.getvalue())
+            yield buffer.getvalue()
         else:
-            batches.append([{'job_id': job_id, 'ordinal': ordinal, 'shift_id': row.get('shift_id'), 'payload': row}
-                            for ordinal, row in rows])
-    return batches
+            yield [{'job_id': job_id, 'ordinal': ordinal, 'shift_id': row.get('shift_id'), 'payload': row}
+                   for ordinal, row in rows]
+
+
+def prepare_evidence_rows(db, job_id, evidence):
+    return list(evidence_batches(db.get_bind().dialect, job_id, evidence)) if evidence else []
+
+
+def reference_evidence(result):
+    """The result with a reference in place of its candidate rows, and the counts only the rows can give."""
+    evidence = result['candidate_evidence']
+    external = {key: value for key, value in result.items() if key != 'candidate_evidence'}
+    external[CANDIDATE_EVIDENCE_REF] = {'version': CANDIDATE_EVIDENCE_VERSION, 'count': len(evidence),
+                                        'digest': digest_rows(evidence)}
+    return external, job_result_projection('generation', {**external, 'candidate_evidence': evidence})['evidence']
+
+
+def store_evidence_portion(db, job_id, batch, *, first):
+    """Write one portion ahead of its reference. Until the job's row holds that reference, nobody reads these rows.
+
+    The caller holds the lock on that row which the insert takes anyway. A renewal of the lease waits for it, so each
+    portion is its own short transaction. On PostgreSQL it does not take the writer lock that all saves share; SQLite has
+    a single writer, which each portion holds for its short time."""
+    if first:  # whatever an attempt that ended early left behind
+        db.connection().execute(delete(JobCandidateEvidence.__table__).where(JobCandidateEvidence.job_id == job_id))
+    _insert_evidence(db.connection(), [batch])
 
 
 def _copy_evidence(connection, batches):
@@ -52,7 +74,7 @@ def prepare_completed_candidate_evidence(db, job, baseline, result):
     if has_evidence:
         result = {key: value for key, value in result.items() if key != 'candidate_evidence'}
         result[CANDIDATE_EVIDENCE_REF] = {'version': CANDIDATE_EVIDENCE_VERSION, 'count': len(evidence),
-                                          'digest': digest(evidence)}
+                                          'digest': digest_rows(evidence)}
     manifest = generation_manifest(baseline, job.input_snapshot, job=job,
                                    requester_id=job.requested_by, result=result, status=job.status)
     if has_evidence:
@@ -61,11 +83,15 @@ def prepare_completed_candidate_evidence(db, job, baseline, result):
 
 
 def persist_completed_candidate_evidence(db, job, batches):
-    # Replace the clash phase's rows in the same transaction as the new result and reference.
-    clear_clash_candidate_evidence(db, job, replacing=True)
-    if not batches:
-        return
-    connection = db.connection()
+    if not batches and ((job.result or {}).get(CANDIDATE_EVIDENCE_REF) or {}).get('count'):
+        return  # stored ahead of this result (store_evidence_portion)
+    # Replace earlier rows in the same transaction as the new result and reference.
+    clear_candidate_evidence(db, job, replacing=True)
+    if batches:
+        _insert_evidence(db.connection(), batches)
+
+
+def _insert_evidence(connection, batches):
     if connection.dialect.name == 'postgresql':
         _copy_evidence(connection, batches)
     else:

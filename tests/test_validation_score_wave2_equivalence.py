@@ -799,9 +799,8 @@ def test_incremental_fallback_for_incomplete_quota_context():
     assert _public(inc) == _public(full)
 
 
-def test_all_rule_catalogue_categories_and_allocation_order_equivalence():
-    """All 30 RULE_CATALOGUE categories (incl. allocation_order, first_trainee_places, staffing_combinations,
-    duty_runs, rotations, external work, partial segments) stay bit-identical across incremental & full evaluation."""
+def every_catalogue_rule():
+    """A department whose rota is checked with a filled-in rule of each of the 30 RULE_CATALOGUE entries."""
     from packages.contracts.rule_catalogue import RULE_CATALOGUE
 
     dept_data = _rich_department(n_people=14, n_days=10, shifts_per_day=2)
@@ -918,6 +917,14 @@ def test_all_rule_catalogue_categories_and_allocation_order_equivalence():
         }
         for cid, lines, settings in cat_specs
     ]
+    return dept_data
+
+
+def test_all_rule_catalogue_categories_and_allocation_order_equivalence():
+    """All 30 RULE_CATALOGUE categories (incl. allocation_order, first_trainee_places, staffing_combinations,
+    duty_runs, rotations, external work, partial segments) stay bit-identical across incremental & full evaluation."""
+    dept_data = every_catalogue_rule()
+    people = sorted(dept_data['people'])
     dept_data['input_manifest'] = input_manifest.manifest(dept_data)
     dept_data['fingerprint'] = dept_data['input_manifest']['token']
 

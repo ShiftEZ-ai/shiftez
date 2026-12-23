@@ -11,5 +11,8 @@ export function jobStop(kind:StopKind,code:unknown):JobStop{const stops=JOB_STOP
 export function stopCode(job:Row):string{const status=String(job.result?.status||'');
   return /^[a-z]/.test(status)&&Object.hasOwn(JOB_STOPS.generation,status)?status:String(job.error_code||'');}
 export const jobStopWords=(s:JobStop):string=>`${s.what} ${s.next}`;
+/** Whether the advice comes with a report. What the person puts right first needs none, except a run given up after its last
+ *  attempt: someone may also have to look at the scheduler. */
+export const offersReport=(advice:string,code:unknown):boolean=>advice!=='do_first'||code==='WORKER_ATTEMPTS_USED';
 /** Beside Check again, which is the next step of a check to run again: said only when something else comes first. */
 export const checkStopWords=(code:unknown):string=>{const s=jobStop('validation',code);return s.advice==='run_again'?s.what:jobStopWords(s);};

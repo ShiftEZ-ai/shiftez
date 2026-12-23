@@ -21,10 +21,11 @@ from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
 def fingerprint_environment(db, actor, workspace=None):
     """Inputs that can change without moving a workspace or organisation revision."""
     from apps.api.snapshots import _baseline_hint
+    from apps.api.publication_rules import SUPPORTED
     from .events import projection_expiry
 
     baseline = _baseline_hint(db, workspace) if workspace is not None else None
-    return digest([current_toolchain_digest(), projection_expiry(db, actor.organisation_id), baseline,
+    return digest([current_toolchain_digest(), SUPPORTED, projection_expiry(db, actor.organisation_id), baseline,
                    *advice_cache_hint(workspace.status if workspace is not None else 'draft').values()])
 
 
@@ -260,7 +261,8 @@ def rule_map_content_stamp(db, actor, workspace):
 
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
-    return revision_etag("publication-coverage-v5", publication.id, actor.identity_id, actor.person_id,
+    from apps.api.publication_rules import SUPPORTED
+    return revision_etag("publication-coverage-v6", SUPPORTED, publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          department.catalogue_revision, organisation.revision,

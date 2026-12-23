@@ -165,7 +165,7 @@ def test_the_examples_the_advice_was_decided_on():
     def advice(code):
         return s.job_stop('generation', code)['advice']
     assert advice('STALE_SCHEDULER') == advice('WORKER_LEASE_EXPIRED') == 'run_again'
-    assert advice('ACCESS_REVOKED') == advice('SOLVER_RULE_INCOMPATIBLE') == advice('BASELINE_INVALID') == 'do_first'
+    assert advice('WORKER_ATTEMPTS_USED') == advice('ACCESS_REVOKED') == advice('SOLVER_RULE_INCOMPATIBLE') == advice('BASELINE_INVALID') == 'do_first'
     assert advice('implementation_error') == 'report'
     # The fault a run's result names repeats, however its worker ended.
     assert s.job_stop_code('WORKER_LEASE_EXPIRED', 'implementation_error') == 'implementation_error'

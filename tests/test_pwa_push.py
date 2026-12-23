@@ -528,8 +528,8 @@ def test_a_run_that_could_not_finish_says_what_to_do_by_its_code(h):
     from .test_autoschedule_budget_worker import expire, generation_job
 
     engine = h.app.state.engine
-    for code in ('WORKER_LEASE_EXPIRED', 'STALE_SCHEDULER', 'RuntimeError', None):
-        lost = code == 'WORKER_LEASE_EXPIRED'
+    for code in ('WORKER_ATTEMPTS_USED', 'WORKER_LEASE_EXPIRED', 'STALE_SCHEDULER', 'RuntimeError', None):
+        lost = code == 'WORKER_ATTEMPTS_USED'
         job_id = generation_job(h)
         claim = retry_write(engine, worker.claim_job)
         assert claim['id'] == job_id

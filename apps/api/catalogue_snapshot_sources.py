@@ -53,6 +53,9 @@ def capture_issued_sources(db, organisation_id, workspaces):
     return {
         m.Publication.__tablename__: _raw_rows(db, m.Publication, m.Publication.department_id.in_(preview_departments) | scope,
             projected={key: case((scope, m.Publication.__table__.c[key])) for key in ('snapshot', 'validation')}),
+        # The rules each previewed published rota was checked with.
+        m.PublicationRules.__tablename__: _raw_rows(db, m.PublicationRules, m.PublicationRules.publication_id.in_(
+            select(m.Publication.id).where(m.Publication.workspace_id.in_(workspace_ids)))),
         m.Shift.__tablename__: _raw_rows(db, m.Shift, external_shifts),
         m.ShiftService.__tablename__: _raw_rows(db, m.ShiftService, m.ShiftService.shift_id.in_(shifts)),
         m.Assignment.__tablename__: _raw_rows(db, m.Assignment, m.Assignment.shift_id.in_(shifts)),

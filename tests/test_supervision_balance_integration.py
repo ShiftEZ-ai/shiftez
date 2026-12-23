@@ -11,6 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain import fairness
 from packages.domain.cp_sat import generate
+from packages.domain.generation import unmet_requirements
 from packages.domain.rota_summary import rota_summary
 from packages.domain.validation import evaluate
 from tests.scheduler_departments import apply
@@ -128,6 +129,36 @@ def test_goal_narrows_supervision_spread_whatever_the_machine_speed(h):
         totals = supervision_totals(draft)
         spreads.append(max(totals.values(), default=0) - min((totals.get(pid, 0) for pid in supervisors), default=0))
     assert spreads[1] < spreads[0], spreads
+
+
+def test_default_supervision_spread_tiebreak_evens_pairings_without_changing_hard_cover(h):
+    """The default options, with no goal: only who supervises whom may differ from a run without the tie-breaker."""
+    data, _, supervisors = paired_department(h)
+    assert 'supervision_spread_tiebreak' not in data['generation_options'] and data['policies'] == []
+    loads, cover = [], []
+    for options in ({'supervision_spread_tiebreak': False}, {}):
+        candidate = deepcopy(data)
+        candidate['generation_options'].update(options)
+        result = generate(candidate, 60, workers=1, deterministic=True)
+        assert result['status'] == 'candidate_feasible', result
+        draft = apply(candidate, result)
+        check = evaluate(draft)
+        assert check['valid'] and check['error_count'] == result['validation']['error_count'] == 0
+        totals = supervision_totals(draft)
+        loads.append([totals[pid] for pid in supervisors])
+        cover.append({
+            'people': {s['id']: sorted((p['person_id'], p['participation'], p['start'], p['end'])
+                                       for p in s['participants']) for s in draft['shifts']},
+            'required cover': [(row['value'], row['proven_optimal']) for row in result['objectives']
+                               if row['name'] == 'coverage'],
+            'unmet': unmet_requirements(check),
+            'errors': [f for f in check['findings'] if f['severity'] == 'error'],
+        })
+    without, default = loads
+    assert max(without) - min(without) == 8 and default == [2, 2, 2, 2], loads
+    assert cover[0] == cover[1]
+    assert cover[1]['required cover'] == [(0, True)] and not cover[1]['unmet'] and not cover[1]['errors']
+    assert all(len(people) == 5 for people in cover[1]['people'].values())  # every required place, in every session
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

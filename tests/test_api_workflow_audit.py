@@ -233,6 +233,7 @@ def test_generation_recovery_is_evidenced_actor_scoped_and_ephemeral(audit_h):
         ('failed', None, 'ACCESS_REVOKED', False, 'do_first'),
         ('failed', None, 'BASELINE_INVALID', False, 'do_first'),
         ('failed', {'status': 'refused'}, 'SOLVER_RULE_INCOMPATIBLE', False, 'review_rules'),
+        ('failed', None, 'RANKED_TURNS_READ_ONLY', False, 'review_rules'),
         ('failed', None, 'RuntimeError', False, 'report_problem'),
         # The worker was lost, but the saved result names a fault that a new run meets again.
         ('failed', {'status': 'implementation_error'}, 'WORKER_LEASE_EXPIRED', False, 'report_problem'),

@@ -570,7 +570,7 @@ def test_previous_handover_checks_and_proposals_are_stale():
     cp = {'generation_engine': 'cp_sat', 'compiler_version': current['compiler']}
     assert application_recheckable(cp, {'algorithm_version': current['compiler']})
     for compiler in ('cp-sat-56', 'cp-sat-57', 'cp-sat-58', 'cp-sat-59', 'cp-sat-60', 'cp-sat-61', 'cp-sat-62', 'cp-sat-63', 'cp-sat-64',
-                     'cp-sat-69'):
+                     'cp-sat-69', 'cp-sat-73'):
         assert not application_recheckable({'generation_engine': 'cp_sat', 'compiler_version': compiler},
                                            {'algorithm_version': compiler})
         assert not application_recheckable({**cp, 'compiler_version': compiler}, {'algorithm_version': current['compiler']})
@@ -605,7 +605,7 @@ def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
 
 @pytest.mark.parametrize('previous', ['bounded-greedy-49', 'cp-sat-60', 'bounded-greedy-50', 'cp-sat-61',
                                       'bounded-greedy-51', 'cp-sat-62', 'bounded-greedy-52', 'cp-sat-63', 'cp-sat-64',
-                                      'bounded-greedy-53', 'cp-sat-69'])
+                                      'bounded-greedy-53', 'cp-sat-69', 'cp-sat-73'])
 def test_pre_handover_job_cannot_be_applied(h, previous):
     assert_stale_job_refused(h, previous)
 

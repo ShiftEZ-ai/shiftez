@@ -123,8 +123,8 @@ def checked(db, data, content, bundles, choices, binding, *, for_apply=False):
         partial = assignment_validation_scope(value, {
             'workspace': data['workspace'], 'shifts': content['shifts'], 'input_manifest': data['input_manifest'],
         }, before)
-        from packages.domain.generation import requires_weekly_solver
-        if requires_weekly_solver(value):
+        from packages.domain.generation import requires_strict_proof
+        if requires_strict_proof(value):
             partial = None
         after = evaluate({**value, **budget, **({'_partial': partial} if partial is not None else {})},
                          session_parts=for_apply, _skip_rounds=False)

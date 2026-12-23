@@ -16,7 +16,7 @@ def recovery(actor, job, result, *, stale):
     if not code:
         return None
     stop = s.job_stop(kind, code)
-    rules = code in {'SOLVER_RULE_INCOMPATIBLE', 'unsupported_rules'}
+    rules = code in {'SOLVER_RULE_INCOMPATIBLE', 'unsupported_rules', 'RANKED_TURNS_READ_ONLY'}
     owners, link = [], None
     if rules:
         owners = s.PERMISSIONS['rule.propose']

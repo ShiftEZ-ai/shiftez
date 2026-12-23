@@ -886,6 +886,8 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
     from .services import bulk_staged
     result = (bulk_staged.receipt_reply(db, actor, result, receipt=receipt) if db is not None else
               bulk_staged.receipt_result(result))
+    if kind.startswith("staff_import."):
+        result = staff_import.receipt_result(result, db=db, actor=actor)
     if kind == "policy.restore":
         if db is not None:
             result = policies.restore_receipt_reply(db, actor, result)
@@ -909,6 +911,9 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
             result = approval_reply(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
+    if db is not None and kind == 'timeline.rotation':
+        from .services import timeline_commands
+        result = timeline_commands.read_command_result(db, actor, result)
     if db is not None and kind in {'notification.ack', 'notification.acknowledge'}:
         from .services import notifications
         result = notifications.read_command_result(db, actor, result)

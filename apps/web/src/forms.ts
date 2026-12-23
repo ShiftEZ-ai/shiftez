@@ -1128,7 +1128,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       for(const wrap of [typ.wrap,services.wrap,location.wrap,start.wrap,end.wrap,timing,customBox])
         for(const c of wrap.querySelectorAll<HTMLInputElement>('input,select,textarea,button')){c.disabled=true;c.setAttribute('aria-describedby','session-define-held');}}
     const participantBody=el('div',{class:'span-2'});
-    const rows:{node:HTMLElement;matchesSeat:(seats:MatchesSeat)=>boolean;person:()=>string;name:()=>string|undefined;replaced:()=>boolean;remove:()=>void;
+    const rows:{node:HTMLElement;matchesSeat:(seats:MatchesSeat)=>boolean;ended:()=>(()=>string)|undefined;person:()=>string;name:()=>string|undefined;replaced:()=>boolean;remove:()=>void;
       inspect:HTMLButtonElement;likely:()=>boolean;supervisor:ReturnType<typeof supervisorChoice>;read:(range:{start:string;end:string})=>ParticipantInput;cut:()=>Promise<string|null>}[]=[];
     const supervisorName=(id:string)=>rows.find(r=>r.person()===id)?.name();
     const ordinary=()=>unsupervised(ctx,typ.input.value,shift);
@@ -1274,7 +1274,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const flags=el('div',{class:'check-grid span-2'},overtime.wrap,fixed.wrap,inspect);
       const node=el('div',{class:'nested-card'},el('div',{class:'form-grid'},person.wrap,participation.wrap,lead.wrap,supervisor.wrap,flags));
       const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);form.removeEventListener('supervisors-stale',suspend);person.dispose();decision.dispose();supervisor.dispose();node.remove();syncLeads();rowsChanged();};
-      const row={node,likely,replaced,matchesSeat,person:()=>person.input.value,name:()=>person.input.selectedOptions[0]?.textContent||undefined,inspect,supervisor:decision,
+      const row={node,likely,replaced,matchesSeat,ended:supervisor.ended,person:()=>person.input.value,name:()=>person.input.selectedOptions[0]?.textContent||undefined,inspect,supervisor:decision,
         remove,read:(range:{start:string;end:string})=>({person_id:person.input.value,participation:participation.input.value as ParticipantInput['participation'],
         supervisor_person_id:replaced()?null:supervisor.input.value||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,
         // The times and segments only: `cut` is the form's own warning, never sent (the server refuses extra fields).
@@ -1364,7 +1364,13 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         assignNext=people[0];form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
       seats=>!rows.some(row=>row.matchesSeat(seats))?undefined
         :reads.unconfigured()?'Clear the refused supervisor link before choosing a replacement.'
-        :'Check supervisors again, then choose an eligible supervisor or clear the link.');
+        :'Check supervisors again, then choose an eligible supervisor or clear the link.',
+      // On another day than the saved one, a duty without supervision rules cannot keep a supervisor who has left.
+      ()=>{
+        if(!reads.unconfigured()||dayOf(start.input)===initialTimes.start.slice(0,10))return undefined;
+        const ended=rows.flatMap(row=>row.ended()??[]);
+        return ended.length?()=>ended.map(say=>say()).join(' '):undefined;
+      });
     let assignNext='';
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.

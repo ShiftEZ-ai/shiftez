@@ -1,4 +1,6 @@
 """Undo returns exactly the rota an edit replaced, after any generated run of edits. Profiles: tests/rota_strategies.py."""
+import time
+
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 import pytest
@@ -46,10 +48,15 @@ def apply(h, workspace, rows, edit):
     if not rows:
         return workspace
     row = sorted(rows, key=lambda row: (row['start'], row['id']))[values[0] % len(rows)]
+    if row['locked']:
+        # The server refuses every change to a locked duty until somebody unlocks it. That refusal has tests of its own:
+        # test_locked_full_lead_gap_points_to_the_picker_and_every_write_is_refused (test_team_lead.py) for an edit, and
+        # test_bulk_session_selection_keeps_scope_and_preconditions (test_resolve_issues.py) for the actions.
+        return workspace
     if action in {'cancel', 'lock', 'remove'}:
         return command(h, workspace, 'shift.action', {'workspace_id': workspace['id'], 'shift_ids': [row['id']],
                                                       'action': action, 'reason': 'Synthetic generated edit'})
-    if row['locked'] or row['cancelled']:
+    if row['cancelled']:
         return workspace
     payload = {**{key: row[key] for key in SESSION}, 'workspace_id': workspace['id'], 'shift_id': row['id'],
                'participants': [{key: p[key] for key in ParticipantInput.model_fields if key in p} for p in row['participants']],
@@ -66,9 +73,25 @@ def apply(h, workspace, rows, edit):
     return command(h, workspace, 'shift.update', payload)
 
 
+@pytest.fixture
+def patient(h):
+    """The harness, waiting as long as the server's own command limit asks: the thorough profile sends far more commands."""
+    send = h.command
+
+    def command(*args, status=200, **options):
+        while True:
+            reply = send(*args, status=(status, 429), **options)
+            if reply.get('error', {}).get('code') != 'RATE_LIMITED':
+                return reply
+            time.sleep(reply['error']['details']['retry_after'])
+    h.command = command
+    return h
+
+
 @settings(profile(6), suppress_health_check=list(HealthCheck))  # each example has its own rota in one database
 @given(st.lists(EDITS, min_size=1, max_size=5))
-def test_undo_walks_back_through_every_earlier_state(h, edits):
+def test_undo_walks_back_through_every_earlier_state(patient, edits):
+    h = patient
     workspace = h.workspace()
     history = []
     for edit in edits:

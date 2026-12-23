@@ -12,7 +12,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker import main as worker_main
 from packages.domain.time import now as clock_now
-from .test_browser import auto_result, auto_setup, browser, live_server, navigate, open_rota, open_scheduling, route_fetch, sign_in, wait_run_created  # noqa: F401
+from .test_browser import auto_result, auto_setup, browser, live_server, navigate, open_rota, open_scheduling, reads_settled, route_fetch, sign_in, wait_held, wait_run_created  # noqa: F401
 from .test_browser_cp_sat import _process_and_poll, cp_server  # noqa: F401
 from .test_browser_autoschedule_live import Stream, rota
 
@@ -197,9 +197,15 @@ def run_again(page, panel):
 
 
 def panel_says(page, panel, label, detail):
-    """The footer says it as soon as the worker's state is read; the panel at its next poll, which is brought forward."""
-    expect(page.get_by_role('contentinfo')).to_contain_text(label)
+    """The footer and the panel say it as soon as the worker's state is read, and still do after the panel's next poll
+    (at most 30 s away, brought forward), which reads that state again."""
+    footer = page.get_by_role('contentinfo')
+    reads_settled(page)
+    expect(footer).to_contain_text(label)
+    expect(panel).to_contain_text(detail)
     page.clock.fast_forward(30_500)
+    reads_settled(page)
+    expect(footer).to_contain_text(label)
     expect(panel).to_contain_text(detail)
 
 
@@ -249,6 +255,62 @@ def test_a_run_no_worker_takes_says_so_and_runs_again_after_cancel(browser, cp_s
         expect(panel.get_by_role('region', name='Review')).to_be_visible()
         assert [(j['id'] == waiting['id'], j['status']) for j in generation_jobs(h, w)] == [(True, 'cancelled'), (False, 'succeeded')]
     finally:
+        context.close()
+
+
+def test_the_panel_keeps_saying_no_worker_runs_while_it_asks_again(browser, cp_server, h):
+    """Each later poll reads the worker's state again: until that read answers, the last answer stands in the panel and
+    the footer, and the same answer again leaves both as they are."""
+    context, page, panel, w = open_and_run(browser, cp_server, h, 'Asked again')
+    footer = page.get_by_role('contentinfo')
+    summary, held = re.compile(r'/api/workspaces/' + w['id'] + r'/summary(\?.*)?$'), []
+
+    def says():
+        expect(panel).to_contain_text('No scheduling worker is running yet.')
+        expect(footer).to_contain_text('No worker running')
+    try:
+        reads_settled(page)
+        says()
+        page.route(summary, lambda route: held.append(route))
+        for _ in range(3):
+            page.clock.fast_forward(30_500)
+            wait_held(page, held)  # the poll has read the job and drawn it; the worker's state is still on its way
+            says()
+            while held:
+                held.pop().continue_()
+            reads_settled(page)
+            says()
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_the_panel_follows_a_worker_that_appears_and_keeps_no_answer_a_failed_read_left(browser, cp_server, h):
+    context, page, panel, w = open_and_run(browser, cp_server, h, 'Worker appears')
+    footer = page.get_by_role('contentinfo')
+    try:
+        reads_settled(page)
+        expect(panel).to_contain_text('No scheduling worker is running yet.')
+        worker = Worker(page, cp_server, w['id'])  # one checks in; the limit keeps the wait itself out of this
+        worker.liveness = {'worker_liveness': 'running', 'worker_heartbeat_max_age_seconds': 3600}
+        page.clock.fast_forward(30_500)
+        expect(panel).to_contain_text('Queued. Cancelling leaves the draft unchanged.')
+        expect(footer).not_to_contain_text('No worker running')
+
+        reads_settled(page)
+        worker.liveness = {'worker_liveness': 'never_seen', 'worker_heartbeat_max_age_seconds': 3600}
+        page.clock.fast_forward(30_500)
+        expect(panel).to_contain_text('No scheduling worker is running yet.')
+        expect(footer).to_contain_text('No worker running')
+
+        # The next read fails: what the worker did before is not said as if it were now.
+        reads_settled(page)
+        page.route(re.compile(r'/api/workspaces/' + w['id'] + r'/summary(\?.*)?$'), lambda route: route.abort())
+        page.clock.fast_forward(30_500)
+        expect(panel).to_contain_text('Queued. Cancelling leaves the draft unchanged.')
+        expect(footer).not_to_contain_text('No worker running')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 

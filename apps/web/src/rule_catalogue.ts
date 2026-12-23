@@ -26,6 +26,7 @@ import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSour
 import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
+import {ruleProblemDetails,type RuleNotice} from './rule_notices.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
@@ -38,7 +39,7 @@ import {routeHash,ruleNotice,writeAddress} from './routes.js';
 import {STAFFING_COMBINATION_KIND} from './generated.js';
 import {staffingCombinationChanges,staffingCombinationEditor} from './staffing_combinations.js';
 
-export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|null;reach:Record<string,number>;people:number;overlaps:number;
+export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|null;/** Older kinds in force beside its rule. */also_in_force?:{id:string}[];reach:Record<string,number>;people:number;overlaps:number;
   /** Line id → the lines it overlaps: who both hold today and which line applies. */line_overlaps?:Record<string,{line_id:string;people:number;winner:string|null}[]>;
   /** Line id → the numbers it leaves blank and takes from a broader line. */inherited?:Record<string,Inherited>;
   /** Line id → how specific its who is (the server's rule_lines.tier). */line_specificity?:Record<string,number>;
@@ -60,7 +61,8 @@ export type Issue={id:string;kind:string;rule_id:string;catalogue_id:string;line
 type RulesSourceOption={workspace_id:string|null;label:string;captured_at:string|null;changed:number|null};
 export type Catalogue={families:{id:string;name:string}[];entries:Entry[];day:string;attention:Issue[];catalogue_version?:number;
   source_options?:RulesSourceOption[];source?:CapturedRulesSource;captured_other_rules?:Row[];
-  /** Unique rules and lines with an unacknowledged issue (rule_catalogue.attention_counts), hidden lines included. */attention_counts?:RuleAttentionCounts};
+  /** Unique rules and lines with an unacknowledged issue (rule_catalogue.attention_counts), hidden lines included. */attention_counts?:RuleAttentionCounts;
+  /** Stored lines whose date does not do what it says (rule_notices.ts). */rule_notices?:RuleNotice[]};
 /** A line with the rule it belongs to (the rule page). */
 export type LineRow={entry:Entry;line:RuleLine;n:number};
 export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;navigate:(view:string)=>void;
@@ -73,6 +75,7 @@ export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;nav
   resolveSource?:(id:string,opts?:{lineId?:string;personId?:string})=>Promise<boolean>;
   /** One row of a rule: a catalogue rule's line, or an older rule's person row. */openLine?:(ruleId:string,at:{lineId?:string;personId?:string})=>void;
   /** "In <draft>": how the rule in force fares in a draft being planned (app.ts draftHealth). */inDraft?:(rule:Row)=>HTMLElement;
+  /** The rule a notice is about, old kind, catalogue line or personal limit (app.ts). */openNotice?:(n:RuleNotice,all?:RuleNotice[])=>void;
   source?:{workspace:string};
   frame?:()=>void;
   /** The Rules list's catalogue read, started at boot (readRulesAhead): taken by the first draw instead of asking again. */ahead?:Promise<Catalogue>|null};
@@ -572,7 +575,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     const today=departmentToday(),week=readsReach(ctx)?await thisWeek(today):null;
     const q=`&day=${today}`+(o.parts[1]?`&line_id=${encodeURIComponent(o.parts[1])}`:'')+(week?`&workspace_id=${week.id}&starts_on=${week.from}&ends_on=${week.to}`:'');
     // A rule can be activated in another tab before its live update reaches this one.
-    const detail=(query:string)=>ask<{entry:Entry;check:Check|null;reach:Row|null;day:string}>(`/api/rules/catalogue/${encodeURIComponent(o.parts[0])}/detail?version=2${query}`,true);
+    const detail=(query:string)=>ask<{entry:Entry;check:Check|null;reach:Row|null;day:string;rule_notices?:RuleNotice[]}>(`/api/rules/catalogue/${encodeURIComponent(o.parts[0])}/detail?version=2${query}`,true);
     const plain=`&day=${today}`+(o.parts[1]?`&line_id=${encodeURIComponent(o.parts[1])}`:'');
     // A rule switched on after this week's rota was published is not in that rota's rules (404): read it for today
     // (as rule_line_reach.ts does) before the whole catalogue, which also says why when it really is not there.
@@ -587,7 +590,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
           ||prev.proposed?.id!==d.entry.proposed?.id||prev.proposed?.revision!==d.entry.proposed?.revision;
         if(movedOn)forgetRuleCatalogue(ctx,version);
       }
-      rulePage(ctx,target,{families:RULE_FAMILIES.map(([id,name])=>({id,name})),entries:[d.entry],day:d.day,attention:[],catalogue_version:2},d.entry,o,canEdit,redraw,{check:d.check,reach:d.reach,period:forWeek&&week?week.name:'today'});return;}
+      rulePage(ctx,target,{families:RULE_FAMILIES.map(([id,name])=>({id,name})),entries:[d.entry],day:d.day,attention:[],catalogue_version:2,rule_notices:d.rule_notices},d.entry,o,canEdit,redraw,{check:d.check,reach:d.reach,period:forWeek&&week?week.name:'today'});return;}
   }
   const learnLive=(data:Catalogue)=>{for(const e of data.entries){settle(e);learn(linesOf(e),e.line_specificity);learnValidity(e,data.day);if(e.proposed)learn(e.proposed.definition.rule.lines||[],e.proposed.line_specificity);}};
   // Unsent changes or in-flight proposals hold back or mutate the live catalogue. Revalidate on navigation even if the
@@ -722,7 +725,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   if(sending){target.append(note(`A change to ${e.name} is being proposed. You can edit it again once that is done.`,'info'));
     // Sent or failed, the page is drawn again then (editable again, or showing the new proposal).
     redrawWhenSettled(target,refresh);}
-  const saved=linesOf(e),draft=draftOf(e);
+  const saved=linesOf(e),draft=draftOf(e),own=new Set([e.rule,e.proposed,...e.also_in_force||[]].map(r=>r?.id)),dateNotices=(data.rule_notices||[]).filter(n=>n.source_kind!=='fact'&&own.has(n.rule_id));
   const rows:LineRow[]=[];
   // The draft's changes are worked out once per change (changed() moves the version), not per number cell: every cell
   // asked, each comparing every line (a 331-line rule took 3 s to open and 3 s per Keep change).
@@ -780,11 +783,12 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
     const warnings=actionableWarnings();
     const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall');
+    const split=new Set(warnings.filter(w=>w.kind==='split_order').map(w=>w.line_id)).size;
     const idle=new Set(warnings.filter(w=>String(w.kind).startsWith('companion_')).map(w=>w.line_id)).size;
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
-      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
+      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
     if(!parts.length){issues.replaceChildren();if(onlyAffected){onlyAffected=false;table.refresh(true);}return;}
     const toggle=button(onlyAffected?'Show all lines':'Show these lines',()=>{onlyAffected=!onlyAffected;table.refresh(true);summary();},'',{class:'link-button'});
     const more:HTMLButtonElement|null=general.length?button('Details',()=>popover(more!,(panel)=>panel.append(el('ul',{class:'rc-diff rc-twin'},...general.map(x=>el('li',{},x.message)))),{label:'Other problems'}),'',{class:'link-button'}):null;
@@ -958,7 +962,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // Two short facts on one line (label beside value), not four stacked lines before the rule's lines.
     // Person lines go through approval like any line; a safety rule's never weaken it.
     live?el('div',{class:'rc-facts'},ruleFacts([['Person lines',e.safety&&!e.mixed_safety?'Allowed, never weaker, with approval':'Allowed, with approval'],['Checked against','Rotas being planned']])):'',
-    movedNote(e,names,()=>void refresh()),waiting||'',issues,
+    movedNote(e,names,()=>void refresh()),waiting||'',
+    ...ruleProblemDetails(dateNotices,{openLine:id=>panel.open(id),has:id=>saved.some(l=>l.id===id)}),issues,
     editable&&e.legacy_leads?leadsNote(e.legacy_leads):'',
     table.root,marks.watch(table.root,...(waiting?[waiting]:[])),add?el('div',{class:'rc-add'},add):'',
     live&&o.inDraft?o.inDraft(live):'',
@@ -1903,7 +1908,7 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
-    warn:(w:Row)=>w.kind==='pool_shortfall'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
+    warn:(w:Row)=>w.kind==='pool_shortfall'||w.kind==='split_order'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: give it None`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
@@ -1986,12 +1991,14 @@ export function lineGivesWay(
 }
 /** A line's first check finding as its row mark: words and tone. A line that adds no cover yet is a warning, never refused. */
 export const issueMark=(kind:string):{text:string;tone:'warn'|'err'}=>kind.startsWith('companion_')?{text:'⚠ No cover yet',tone:'warn'}
+  :kind==='split_order'?{text:'⚠ Split order',tone:'warn'}
   :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='both'?'⚠ Both apply':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
     tone:kind==='weaker'||kind==='both'?'warn':'err'};
 /** The other line a warning names for line `id`, or '' when it names none (no "Show the other line"). */
 export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.other_id:w.line_id)||'');
 /** The check's warnings by kind, as a line's issue title. */
 const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met',
+  split_order:'Placement order split across rules',
   companion_no_supervised_duty:'No supervised duty type',companion_no_qualified_supervisor:'No qualified supervisor'};
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};

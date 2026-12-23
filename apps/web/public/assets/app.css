@@ -562,6 +562,8 @@ button[aria-busy=true]:disabled{cursor:progress}
 @media (prefers-reduced-motion:reduce){.top-progress::after{left:0;width:100%;opacity:.7}.fade-out{display:none}}
 #toast-tray{position:fixed;right:20px;bottom:max(20px,calc(var(--status-footer-height,0px) + var(--sticky-key-height,0px) + 8px));width:min(420px,calc(100% - 40px));z-index:2600;display:flex;flex-direction:column;gap:var(--space-2)}
 dialog #toast-tray{bottom:20px}
+/* On a phone what scrolls under the messages ends with room for them (dom.ts makeRoom). */
+[data-message-room]::after{content:"";display:block;flex:none;height:var(--message-room)}
 /* An open action menu sits above messages (the person just opened it): its items stay clickable where a message overlaps. */
 .popover.menu-list{z-index:2700}
 .toast{background:var(--ink);color:var(--bg);border-radius:var(--r-lg);padding:var(--space-3) var(--space-4);font-size:calc((var(--text-sm) + var(--text-base)) / 2);line-height:1.5;box-shadow:var(--sh-lg);animation:pop .16s var(--ease)}
@@ -2316,6 +2318,9 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .ops-state b{font-size:var(--text-sm);color:var(--ink-2);font-variant-numeric:tabular-nums}
 .ops-state.busy{background:var(--sky-bg);color:var(--sky-ink)}.ops-state.busy b{color:inherit}
 .ops-state.err{background:var(--coral-bg);color:var(--coral-ink)}.ops-state.err b{color:inherit}
+.ops-subhead{margin:var(--space-3) 0 var(--space-1-5);font-size:var(--text-sm);font-weight:600}
+.ops-subhead:first-of-type{margin-top:var(--space-2)}
+.ops-status-pre{margin:0;padding:var(--space-3);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--sub);color:var(--ink);font-family:var(--mono);font-size:var(--text-xs);white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto}
 .rule-starters h3{margin:0 0 var(--space-1);font-size:var(--text-md)}
 .rule-starters>.rule-card-grid{margin:var(--space-3-5) 0 var(--space-2-5)}
 .rule-card.starter{text-align:left;font:inherit;cursor:pointer;background:var(--surface)}
@@ -5226,6 +5231,9 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .feedback-button:hover{color:var(--ink)}
 /* A phone keeps its footer to one row: Send feedback is in the account menu there. */
 @media(max-width:720px){.feedback-button{display:none}}
+.notice.rule-problem>.icon{flex:none}
+.notice.rule-problem-details>ul{list-style:none;margin:var(--space-2) 0;padding:0;display:grid;gap:var(--space-1-5)}
+.notice.rule-problem-details li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5) var(--space-3)}
 .notice .notice-report{color:inherit;text-decoration:underline;font-size:inherit;padding:0}
 .dialog.fb-dialog{max-width:1080px}
 /* Desktop: what you write on the left, the screenshot on the right; one column below 900px. */
@@ -6920,6 +6928,9 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .agent-host{font-size:var(--text-xs);overflow-wrap:anywhere}
 .agent-grants .dt-cards{grid-template-columns:1fr}
 .agent-grants-section>.notice{margin-bottom:var(--space-3)}
+.agent-calls-section{margin-top:var(--space-4)}
+.agent-call-client{display:flex;flex-direction:column;gap:var(--space-0-5);min-width:0}
+.agent-call-ref{display:inline-flex;align-items:center;gap:var(--space-1-5)}
 .agent-consent-card{max-width:480px}
 .agent-consent-card>h1{margin-bottom:var(--space-4);overflow-wrap:anywhere}
 .agent-consent-card>h1:focus{outline:none}
@@ -6969,6 +6980,10 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .cfg-empty{margin:var(--space-1) 0}
 .cfg-reason{display:flex;flex-direction:column;gap:var(--space-2);min-width:260px}
 .cfg-foot{margin:0;padding-top:var(--space-1-5);border-top:1px solid var(--line);font-size:var(--text-xs);color:var(--muted)}
+/* Baseline evidence: two filters, the counts, then the rows in the table above. */
+.evidence-filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:var(--space-3)}
+.evidence-summary{margin:var(--space-2) 0;font-size:var(--text-sm);font-variant-numeric:tabular-nums}
+.evidence-foot{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);padding-top:var(--space-2);font-size:var(--text-sm)}
 }
 
 @layer states {

@@ -1,13 +1,18 @@
 """Leavers: remove a former staff member's personal details once they have left (command person.anonymise, admins).
 
 Scrubs what identifies or describes the person: the Directory fields (name, title, work email, phones, staff number, section,
-short code, tags, colour), copied email delivery addresses, private reasons and notes on their leave, requests, patterns
+short code, tags, colour), their stored contact values of every type in every department with any personal visibility
+choice, copied email delivery addresses, private reasons and notes on their leave, requests, patterns
 and wishes, their calendar feeds, and their sign-in (display name, e-mail, username freed, sign-in service entry removed,
-sessions and agent grants ended).
+sessions and agent grants ended). Rows of stored imports that were applied to the person are emptied too: the whole row of
+a staff sheet with the earlier values kept for its Undo, and the person and note cells of a session sheet.
 Kept on purpose: the person record itself (rotas, fairness and history still point at it, now as "Former staff member
-<id>"), and immutable evidence by design: publications, the audit log and definition history keep what they recorded
-at the time, except accidentally retained private leave reasons are removed from availability history. Unapplied
-staged payloads involving the person are cleared. The change is audited; old values are not copied anywhere.
+<id>"), the emptied contact rows (change history and saved Undo steps name them by id and revision), and immutable
+evidence by design: publications, captured draft baselines, the audit log, command receipts and definition history,
+including earlier contact values, keep what they recorded, except accidentally retained private leave reasons are removed
+from availability history. An import row without a recorded person stays as uploaded. Unapplied staged payloads involving
+the person are cleared. The change is audited; old values are not copied anywhere. Later writes cannot fill the contact
+values again (contacts.refuse_refill).
 """
 from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import undefer
@@ -19,7 +24,8 @@ from apps.api.errors import require
 from apps.api.identity_store import store_for
 from apps.api.serialization import record
 from .accounts import lock_link_account, written
-from .audit_log import (AMBIGUOUS_DECISION_REASON, project_shared_decision, shared_decision_narratives,
+from .audit_log import (AMBIGUOUS_DECISION_REASON, FORMER_STAFF_MEMBER, former_staff_label,
+                        project_shared_decision, shared_decision_narratives,
                         shared_overtime_fact, withdrawal_wording)
 from .access import keep_developer, keep_installation_admin
 from .agent_grants import lock_agent_identity, revoke_grants
@@ -81,6 +87,16 @@ def _scrub_request_withdrawal(row):
     return True
 
 
+def scrub_imports(db, people):
+    """How many imports changed, and how many of each kind were cleared for each person (a shared one counts for each)."""
+    from . import imports, staff_import
+    changed = {"staff_import_batches": staff_import.scrub_for_people(db, people),
+               "import_batches": imports.scrub_for_people(db, people)}
+    return (sum(map(len, changed.values())),
+            {person: {table: sum(person in cleared for cleared in batches) for table, batches in changed.items()}
+             for person in people})
+
+
 def anonymise(db, actor, command, settings):
     require_role(actor, "admin")
     s.Decision.model_validate(command.payload)  # the reason goes to the audit log
@@ -98,7 +114,7 @@ def anonymise(db, actor, command, settings):
     for identity in identities:
         lock_agent_identity(db, identity.id)
     affected = 1
-    name = f"Former staff member {person.id[:8]}"
+    name = former_staff_label(person.id)
     person.display_name, person.tags, person.rota_aliases = name, [], []
     for row in tags.members(db, kind="people", member_id=person.id):
         tags.remove_member(db, actor, row, "Former staff member: details removed")
@@ -143,6 +159,15 @@ def anonymise(db, actor, command, settings):
                       if row.person_id == person.id or row in changed)
         scrubbed[model.__tablename__] = len(changed)
         affected += len(changed)
+    contacts = _person_rows(db, m.PersonContact, person.id)
+    for row in contacts:
+        materialise_defaults(row)
+    held = [row for row in contacts if row.value or row.visibility_override is not None]
+    for row in held:
+        row.value, row.visibility_override, row.revision = "", None, row.revision + 1
+    erased.update((row.id, record(row)) for row in contacts)
+    scrubbed["person_contacts"] = len(held)
+    affected += len(held)
     fact = m.SchedulingFact
     offers = list(db.scalars(select(fact).where(shared_overtime_fact(db, fact, erased_subject=person.id))))
     for offer in offers:
@@ -155,6 +180,14 @@ def anonymise(db, actor, command, settings):
     from . import leave_balances
     scrubbed["leave_allowances"] = leave_balances.scrub_for_person(db, actor.organisation_id, person.id)
     affected += scrubbed["bulk_staged"] + scrubbed["leave_allowances"]
+    if db.info.get("bulk"):
+        # The batch boundary empties the import rows of all its people in one pass (bulk._batch), then adds each
+        # person's imports to these counts (bulk._add_import_counts).
+        db.info["bulk"].setdefault("import_people", set()).add(person.id)
+    else:
+        changed, counts = scrub_imports(db, {person.id})
+        scrubbed.update(counts[person.id])
+        affected += changed
     feeds = [row for row in _person_rows(db, m.CalendarFeed, person.id) if not row.revoked]
     for row in feeds:
         row.revoked = True
@@ -207,4 +240,6 @@ def anonymise(db, actor, command, settings):
         for username in usernames:
             written(lambda: users.remove(username))
     bump_inputs(db, actor)
+    from .read_projections import forget_names
+    forget_names(db, actor.organisation_id)
     return {"record": record(person), "scrubbed": scrubbed, "affected_count": affected}

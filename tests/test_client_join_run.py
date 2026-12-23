@@ -35,3 +35,17 @@ def test_a_second_start_joins_the_pending_run_and_the_next_one_runs_again(client
     assert out['cleared'] == 0 and out['timersCleared'] >= 1  # ended: the entry and its slow notice are gone
     assert out['failed'] == 'read failed' and out['after'] == 0  # a failed run clears too: the next press runs
     assert out['total'] == 2
+
+
+def test_a_run_given_up_ends_at_once_and_never_clears_the_one_started_after_it(client_modules):
+    """dropRun (the page left, a sign-out, an access withdrawn): everyone waiting on the run is let go while its reads are
+    still out, it knows it is no longer live, and its late end or failure leaves the next run of the key alone."""
+    out = node(client_modules, (
+        "const runs=new Map(),seen=[];let fail,second;"
+        "const a=L.joinRun(runs,'r1',async live=>{seen.push(live());await new Promise((_,n)=>{fail=n;}).catch(()=>{});seen.push(live());throw new Error('late');});"
+        "await Promise.resolve();L.dropRun(runs,'r1');const ended=await a.then(()=>'ended',e=>e.message),free=runs.size;"
+        "const b=L.joinRun(runs,'r1',live=>new Promise(r=>{second=()=>r(live());}));await Promise.resolve();"
+        "fail(new Error('read failed'));for(let i=0;i<5;i++)await Promise.resolve();"
+        "const kept=runs.get('r1')===b;second();const live=await b;L.dropRun(runs,'none');"
+        "console.log(JSON.stringify({ended,free,seen,kept,live,after:runs.size}));"))
+    assert out == {'ended': 'ended', 'free': 0, 'seen': [True, False], 'kept': True, 'live': True, 'after': 0}

@@ -30,16 +30,17 @@ from packages.domain import fairness as f
 from packages.domain import leadership
 from packages.domain import ranked_turns
 from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, conditions_match, tag_scope, with_tags
+from packages.domain.patterns import alternation_history_goal, alternation_history_key, duty_alternation_policies
 from packages.domain.rota_summary import normalized_check
 from packages.domain.rule_lines import bound_policies
 from packages.domain.time import aware, local_midnight
-from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHEDULING_ORDER, UNPUBLISHED_ROTA_STATES, DomainSnapshot,
+from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHEDULING_ORDER, SNAPSHOT_WINDOW_PADDING, UNPUBLISHED_ROTA_STATES, DomainSnapshot,
                                 _snapshot_policy_where, scheduling_inputs, scheduling_sources, tag_data)
 from .common import scoped
 from .date_sets import data as date_set_data
 from .people import period_records
 from .schedule import current_publications, in_force_snapshot
-from apps.api.services.common import neutral_rota_name
+from apps.api.services.common import neutral_rota_name, rota_names
 
 ALL_ROLES = ("coordinator", "approver", "admin")
 READERS = s.PERMISSIONS["fairness.read_team"]  # read-only: programme leads are department-wide, as on the planner
@@ -469,8 +470,24 @@ def prepare_history_window(db, data):
     data['fairness_history_start'] = str(earliest or first)
 
 
-def history(db, data, policies):
+def add_turns(db, department_id, request, publication, snapshot, context, start, end):
+    """One publication's alternation turns: a set of days for whole-day turns, a list of sessions otherwise."""
+    policy, raw = request['policy'], request['raw']
+    for _, pid, _, day, value in publication_facts(
+            db, department_id, f.keys_for(policy['definition']['rule']), start, end, raw, snapshots=[(publication.id, snapshot)],
+            windows={pid: [window] for pid, window in raw.items()}, policy=policy, data=context, prepared_context=context):
+        turns = request['turns'][pid]
+        if isinstance(turns, set):
+            turns.add(day)
+        else:
+            turns.extend([day] * int(value))
+
+
+def history(db, data, policies, alternations=None):
     """Accumulate every requested goal in one streamed publication read and one availability read.
+
+    Duty alternation turns are measured in the same read. The rota's own snapshot already holds the sessions of the
+    weeks around it, so the ledger supplies only the turns before those weeks (`until`), each counted once.
 
     Only per-goal/person aggregates and distinct weekend/distribution buckets survive a publication.
     Effective dates choose applicable goals; their measurement windows include earlier published work.
@@ -502,6 +519,14 @@ def history(db, data, policies):
             'eligible': set(f.goal_people(data, policy)['who']),
             'pairs': defaultdict(lambda: defaultdict(float)), 'weekends': defaultdict(set),
             'distribution': defaultdict(lambda: {'total': 0.0, 'selected': 0.0})}
+    # Every day from here on is wholly inside the snapshot window, whichever side of a clock change it starts.
+    until = f.rota_dates(data)[0] - SNAPSHOT_WINDOW_PADDING + timedelta(days=1)
+    for policy in duty_alternation_policies(data) if alternations is None else alternations:
+        goal = alternation_history_goal(data, policy, until)
+        raw = f.history_windows(data, goal, preload=True) if goal else {}
+        if raw:
+            requests[alternation_history_key(policy)] = {'policy': goal, 'raw': raw, 'source': True,
+                'turns': defaultdict(set if policy['definition']['rule'].get('alternation_unit', 'day') == 'day' else list)}
     bounds = [window for r in requests.values() for window in r['raw'].values()]
     if not bounds:
         return {}
@@ -523,10 +548,14 @@ def history(db, data, policies):
         context['_person_rows'] = index_person_rows(context)
         context['_fair_share_history_shifts'] = snapshot['shifts']
         for request in requests.values():
-            policy, raw, people = request['policy'], request['raw'], request['people']
+            policy, raw = request['policy'], request['raw']
             rule = policy['definition']['rule']
             if not any(a < publication.ends_on and publication.starts_on < b for a, b in raw.values()):
                 continue
+            if 'turns' in request:
+                add_turns(db, department, request, publication, snapshot, context, start, end)
+                continue
+            people = request['people']
             # Eligibility is a union across publications. Once every possible subject is
             # known, later publications still contribute amounts but need no audience scan.
             if not request['raw'].keys() <= request['eligible']:
@@ -574,7 +603,7 @@ def history(db, data, policies):
     ledger_keys = {f.AVAILABLE}
     for request in requests.values():
         rule = request['policy']['definition']['rule']
-        if rule.get('distribution', 'people') == 'people':
+        if 'turns' not in request and rule.get('distribution', 'people') == 'people':
             keys = set() if request['source'] else set(f.keys_for(rule))
             ledger_keys.update(keys)
             for pid, intervals in request['intervals'].items():
@@ -605,6 +634,10 @@ def history(db, data, policies):
     result = {}
     for key, request in requests.items():
         rule = request['policy']['definition']['rule']
+        if 'turns' in request:
+            result[key] = {'until': until.isoformat(),
+                           'people': {pid: {'value': len(turns)} for pid, turns in sorted(request['turns'].items())}}
+            continue
         if rule.get('distribution', 'people') != 'people':
             result[key] = {'distribution': [dict(person_id=pid, bucket=bucket, partner_id=partner, **values)
                 for (pid, bucket, partner), values in request['distribution'].items()]}
@@ -1550,7 +1583,9 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
     base = f.LEDGER_KEY.get(metric)
     publications, total, truncated = [], 0, False
     from .schedule import in_force_snapshot
-    for pub, name in db.execute(select(P, WS.name).join(WS, WS.id == P.workspace_id).where(P.id.in_(list(value))).order_by(P.starts_on, P.sequence)):
+    counted = db.execute(select(P, WS.name).join(WS, WS.id == P.workspace_id).where(P.id.in_(list(value))).order_by(P.starts_on, P.sequence)).all()
+    rotas = rota_names(db, actor.roles, actor.person_id, {pub.workspace_id: name for pub, name in counted})
+    for pub, _ in counted:
         snap, rows = in_force_snapshot(db, pub), []
         zone = snap['timezone']
         context = {**goal_data, 'locations': snap.get('locations', goal_data['locations']),
@@ -1581,7 +1616,7 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
                              'value': 1 if metric == 'pair_exposure' else f.contribution(base, shift, p),
                              'team_lead': bool(p.get('team_lead')), 'overtime': bool(p.get('overtime'))})
         rows.sort(key=lambda r: r['start'])
-        publications.append({'publication_id': pub.id, 'workspace_id': pub.workspace_id, 'name': name, 'sequence': pub.sequence,
+        publications.append({'publication_id': pub.id, 'workspace_id': pub.workspace_id, 'name': rotas[pub.workspace_id], 'sequence': pub.sequence,
                              'starts_on': pub.starts_on.isoformat(), 'ends_on': pub.ends_on.isoformat(), 'value': round(value[pub.id], 2),
                              'sessions': rows, 'wishes': wishes[pub.id]})
     metric_value = (weekends(db, actor.department_id, f.keys_for(rule), first, last, [person_id], rule).get(person_id, 0.0)

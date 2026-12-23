@@ -1500,7 +1500,11 @@ def test_schedule_source_warnings_reuse_the_visible_duty_overlap_evaluation(h, m
     assert flagged_ids == {r['shift_id'] for r in warnings} == {ids[2]}
     evaluated.clear()
     assert client.get(url, headers={'if-none-match': response.headers['etag']}).status_code == 304
-    assert len(evaluated) == 1
+    assert len(evaluated) == 0  # Warm 304 short-circuits via _schedule_etags without recomputing overlaps.
+    schedule_view._schedule_etags.clear()
+    schedule_view._operational_cache.clear()
+    assert client.get(url, headers={'if-none-match': response.headers['etag']}).status_code == 304
+    assert len(evaluated) == 1  # Cold 304 still reuses one overlap evaluation for duties and source warnings.
 
 
 def test_all_roles_only_receive_authorized_warnings_and_actions(h):
@@ -1560,6 +1564,42 @@ def test_partial_presence_and_endpoint_touching_are_exact(h):
     assert item['count'] == 1
     assert aware(item['sample'][0]['start']) == aware('2026-10-06T09:00:00Z')
     assert aware(item['sample'][0]['end']) == aware('2026-10-06T09:30:00Z')
+
+
+# Local times on 6 October: two absences in one duty, and the warnings before 09:30, after 09:30 and after 10:00.
+@pytest.mark.parametrize('absences, expected', [
+    ([('08:00', '09:30'), ('09:00', '10:00')], [[('08:00', '10:00')], [('08:00', '10:00')], []]),
+    ([('08:00', '09:30'), ('09:30', '10:00')], [[('08:00', '10:00')], [('08:00', '10:00')], []]),
+    ([('08:00', '09:30'), ('09:45', '10:00')], [[('08:00', '09:30'), ('09:45', '10:00')], [('09:45', '10:00')], []]),
+], ids=['overlapping', 'touching', 'separate'])
+def test_a_kept_warning_equals_a_fresh_one_after_part_of_the_absence_ended(h, absences, expected):
+    from apps.api.services import schedule_view
+    at = '2026-10-06T{}:00+02:00'.format
+    issue(h)
+    for start, end in absences:
+        absence(h, 'recorded', at(start), at(end))
+
+    def read(moment, *, cold):
+        pin_clock(moment)
+        if cold:
+            schedule_view._operational_cache.clear()
+            schedule_view._schedule_etags.clear()
+        source, = h.get('coordinator', '/api/schedule/days?start=2026-10-04&end=2026-10-11')['sources']
+        return {key: value for key, value in source['operational'].items() if key != 'as_of'}
+
+    previous = now()
+    try:
+        pin_clock(at('07:00'))
+        h.clients.pop('coordinator').close()  # The clock jump also expires the old test session.
+        for moment, windows in zip(('09:29', '09:31', '10:01'), expected):
+            read(at('07:00'), cold=True)
+            warm, cold = read(at(moment), cold=False), read(at(moment), cold=True)
+            assert [(aware(row['start']), aware(row['end'])) for row in cold['warnings']] == [
+                (aware(at(start)), aware(at(end))) for start, end in windows], moment
+            assert warm == cold, moment
+            assert cold['conflicting_assignments'] == cold['affected_sessions'] == bool(windows)
+    finally:
+        pin_clock(previous)
 
 
 def test_replacement_window_and_cancelled_duties_do_not_alert(h):
@@ -1702,8 +1742,13 @@ def test_changed_or_missing_amendment_demand_has_no_invented_target_and_refreshe
                 row.attributes = {'synthetic_demand': 'changed'}
             else:
                 row.type_snapshot = {**row.type_snapshot, 'name': 'Changed demand definition'}
-            # Raw fixture writes bypass command stamps; discard disposable read projections.
+            # Raw fixture writes bypass command stamps (real shift commands advance Workspace.revision);
+            # discard disposable read projections and in-process schedule caches.
             db.execute(delete(m.WorkspaceReadProjection))
+        from apps.api.services import schedule_view
+        schedule_view._schedule_etags.clear()
+        schedule_view._operational_cache.clear()
+        schedule_view._summaries.clear()
     action = warning_action(h, pub, ids[0])
     assert action['amendment_workspace_id'] == amendment['id'] and action['shift_id'] == ids[0]
     assert action['amendment_shift_state'] == 'changed_or_missing' and action['amendment_shift_id'] is None

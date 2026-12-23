@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
 from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_session_lines, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
-from .time import aware, local_midnight
+from .time import aware, local_midnight, parse_date, zone_info
 from .recurrence import inactive, usual_assignee_ids
 from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
 
@@ -534,7 +534,15 @@ def mask_token(data):
     snapshot builder produces both sides, so a field never changes type between them."""
     from .input_manifest import digest
     from .validation_scope import ASSIGNMENT_FIELDS
-    view = {key: value for key, value in data.items() if key not in ('fingerprint', 'input_manifest')}
+    basis = data.get('_mask_token_basis')
+    if basis is not None:
+        if isinstance(basis, str):
+            return basis
+        try:
+            return digest(basis)
+        except (TypeError, ValueError):
+            return None
+    view = {key: value for key, value in data.items() if key not in ('fingerprint', 'input_manifest', '_mask_token_basis')}
     view['workspace'] = {key: value for key, value in data['workspace'].items()
                          if key not in ('revision', 'content_revision')}
     view['shifts'] = [{key: value for key, value in row.items() if key not in ASSIGNMENT_FIELDS}
@@ -559,7 +567,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     data = {**data, 'policies': catalogue_display_policies(data['policies'], data)}
     originals = originals or {}
     ws, zone = data['workspace'], data['organisation']['timezone']
-    tz, first, last = ZoneInfo(zone), date.fromisoformat(str(ws['starts_on'])), date.fromisoformat(str(ws['ends_on']))
+    tz, first, last = zone_info(zone), parse_date(str(ws['starts_on'])), parse_date(str(ws['ends_on']))
     n = (last - first).days
     days = [(first + timedelta(days=i)).isoformat() for i in range(n)]
     A, B, full = local_midnight(first, zone), local_midnight(last, zone), (1 << n) - 1
@@ -660,7 +668,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             rows = [q for rid in sorted(refs) for q in by_id.get(rid, ())]
             if sources:
                 rows.append({**pool[0], '_catalogue_sources': {s['key']: s for s in sources}})
-            cuts = {local_midnight(date.fromisoformat(q[f]), zone) for q in [*rows, *sources]
+            cuts = {local_midnight(q[f], zone) for q in [*rows, *sources]
                     for f in ('starts_on', 'ends_on') if q.get(f)}
             # Matching answers belong to this fixed source pool, never another override/source subview.
             subs[key] = ({**data, 'policies': rows, '_policy_applies_cache': {},
@@ -842,9 +850,15 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     found = mapped(copies)
     if reach_only:
         empty = (), {}, 0, None
-        reach = (found.get(policy['id'], empty) for policy in policies)
-        return {'rules': [{'sessions': sessions, 'people': masks, 'days': _days(mask)}
-                          for sessions, masks, mask, _ in reach]}
+        kinds_by_id = defaultdict(set)
+        for copy in copies:
+            kinds_by_id[copy['id']].add(copy['definition']['rule']['kind'])
+        return {'rules': [{'id': policy['id'],
+                           'kind': policy['definition']['rule']['kind'],
+                           'kinds': sorted(kinds_by_id.get(policy['id'], (policy['definition']['rule']['kind'],))),
+                           'sessions': sessions, 'people': masks, 'days': _days(mask)}
+                          for policy in policies
+                          for sessions, masks, mask, _ in (found.get(policy['id'], empty),)]}
     # Who follows a line that names no person (a programme's or a rank's line), on which rota days: the planner shows
     # that line's number as theirs. {rule id: {person: [(first day, end day, line index in the rule's per_person)]}}.
     line_people, first_slots = {}, {}

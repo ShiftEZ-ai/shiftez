@@ -13,7 +13,7 @@ from .api_command_cases import CASES
 from .api_refusal_sweep import Expected, headers, older, refuse_then_accept
 from .test_api_write_and_command_sweep import COMMAND_ROLE_EXPECTATIONS
 
-# Kinds without a valid request here, each with its reason. A kind in neither list fails the first test below.
+# Kinds without a valid request here, each with its reason. A kind in neither list fails test_api_declaration_guards.py.
 UNEXERCISED_COMMAND_KINDS = {
     'import.reference_preview': 'Reads a column mapping that only a deployment holds; without it no source row is found',
     **dict.fromkeys(('score_import.upload', 'score_import.add_files', 'score_check.upload'),

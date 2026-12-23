@@ -1273,7 +1273,7 @@ def _proposal_placements(snapshot, proposal):
     return kept | {(a['shift_id'], a['participant']['person_id']) for a in proposal['additions']}
 
 
-def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministic=False):
+def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministic=False, on_start=lambda: None):
     """Try adding work only for people below a mandatory minimum, within the diagnostic allowance."""
     validation = result.get('validation', {})
     if time_budget <= 0 or cancelled and cancelled():
@@ -1311,6 +1311,7 @@ def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministi
         from .cp_sat import generate as solve
     except ImportError:
         return result
+    on_start()
     repaired = solve(candidate, remaining, workers=1, diagnostic_proposal=True, deterministic=deterministic,
                      cancelled=lambda: time.monotonic() >= deadline or bool(cancelled and cancelled()))
     if (not repaired.get('additions') or repaired.get('removals') or not repaired.get('summary')
@@ -2101,7 +2102,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             active = ctx['active_tier'].get(sid, [])
             if active and pid not in active:
                 tier_miss += 1
-            turns = defaultdict(int)
+            turns = defaultdict(int, ctx['prior_turns'])
             prev_worked = {}
             earlier_today = set()
             target_unit_tier = []

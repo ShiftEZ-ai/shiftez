@@ -1,5 +1,5 @@
 """Read-only, current rota summaries and department date gaps."""
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, union_all
 from .job_slots import CHECK_NOT_STARTED, expired_validation
 from apps.api import models as m
 from apps.api.snapshots import cheap_fingerprints, domain_snapshot, fingerprints, workspace_shifts
@@ -54,7 +54,7 @@ def checking_workspaces(db, workspace_ids):
             for row in rows}
 
 
-def reusable_check(check, current_fingerprint, options, *, publication=False):
+def reusable_check(check, current_fingerprint, options, *, publication=False, normalized=None):
     """Legacy causes, partial checks and incomplete scores require a current read-only evaluation."""
     from packages.domain.input_manifest import FORMAT as MANIFEST_FORMAT
     from packages.contracts.schemas import ScheduleScore
@@ -106,7 +106,7 @@ def reusable_check(check, current_fingerprint, options, *, publication=False):
     # Ungrouped historical findings count one issue several times: re-evaluate them instead of reusing their verdict.
     from packages.domain.rota_summary import normalized_check
     try:
-        grouped = normalized_check(check)
+        grouped = normalized if normalized is not None else normalized_check(check)
         score = ScheduleScore.model_validate(check.get('score'))
     except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
         return False
@@ -273,7 +273,7 @@ def saved_check_fresh(db, workspace, current):
                                                     {wid: current}))
 
 
-def current_check(db, workspace, current_fingerprint=None):
+def current_check(db, workspace, current_fingerprint=None, *, owned_shift_ids=None, normalized=None):
     """Stored evidence must match both current inputs and the evaluator contract."""
     check = workspace.validation
     current = current_fingerprint or fingerprints(db, [workspace])[workspace.id]
@@ -292,16 +292,48 @@ def current_check(db, workspace, current_fingerprint=None):
         if covered is None:
             return False
     else:
-        if not reusable_check(check, current, workspace_generation_defaults(db, workspace, department)):
+        if not reusable_check(check, current, workspace_generation_defaults(db, workspace, department),
+                              normalized=normalized):
             return False
         covered = {row['shift_id'] for row in check['coverage']}
-    owned = set(db.scalars(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)))
+    owned = owned_shift_ids if owned_shift_ids is not None else set(
+        db.scalars(select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)))
     return owned <= covered if workspace.base_publication_id else owned == covered
 
 
 def live_amendment(workspace):
     from .schedule import LIVE
     return bool(workspace.base_publication_id and workspace.archived_at is None and workspace.status in LIVE)
+
+
+def named_inputs():
+    """Every scheduling input with a name of its own: (model, name column). A later input joins without an edit here.
+
+    A check shows no rota's, account's or organisation's name, and rotas are created all day."""
+    from apps.api.snapshots import snapshot_input_specs
+    found = {}
+    for spec in snapshot_input_specs():
+        columns = spec.model.__table__.c
+        name = 'display_name' if spec.model is m.Person else 'name'
+        if name in columns and spec.model not in (m.Workspace, m.Organisation):
+            found[spec.model] = columns[name]
+    return list(found.items())
+
+
+def shown_names_stamp(db, organisation_id):
+    """A digest of every name a stored check can show: the input fingerprint leaves labels out on purpose.
+
+    Table columns, not mapped ones: one stored check serves every reader, so its stamp must not depend on whose
+    private drafts the reader may see."""
+    from .conditional_reads import row_revision_stamp
+    departments = select(m.Department.__table__.c.id).where(m.Department.__table__.c.organisation_id == organisation_id)
+    labels = []
+    for model, name in named_inputs():
+        columns = model.__table__.c
+        owner = (columns.organisation_id == organisation_id if 'organisation_id' in columns
+                 else columns.department_id.in_(departments))
+        labels.append(select(columns.id, name.label('revision')).where(owner))
+    return db.scalar(select(row_revision_stamp(db, union_all(*labels))))
 
 
 def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=None):
@@ -367,12 +399,14 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
             focus = set(data['focus_ids'])
             return {'validation': check, 'shifts': [s for s in data['shifts'] if s['id'] in focus]}
         # Invalidate amendment projections when their check scope changes.
-        stamp = [current_fingerprint, defaults, workspace.validation,
+        stamp = [shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
                  workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
                  base_until.isoformat() if base_until else None]
         if workspace.base_publication_id:
             stamp.extend((display_contract(), organisation.input_revision, organisation.availability_revision))
-        value = cached(db, {workspace.id: workspace}, 'summary_check', {workspace.id: digest(stamp)}, build)[workspace.id]
+        # Not the rows of the version before, `summary_check`: while both versions run during an update, each finds the
+        # row it wrote. In one row they would take turns to work the same check out again.
+        value = cached(db, {workspace.id: workspace}, 'summary_check_v2', {workspace.id: digest(stamp)}, build)[workspace.id]
         validation, shifts = value['validation'], value['shifts']
         checked_at = validation['evaluated_at']
     return current_fingerprint, {**validation, **check_job}, shifts or [], checked_at
@@ -434,6 +468,9 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     from .planning_groups import fix_list_context
     summary['fix_list'] = fix_list_context(db, actor, workspace, summary['fix_list'],
         group_version_id=group_version_id, validation=validation)
+    # Beside the check, never a finding: what a rota may be submitted with, its score and its fingerprint stay as they were.
+    from .duty_relative import rota_notices
+    summary["fix_list"]["rule_notices"] = rota_notices(db, workspace.department_id, [workspace])[workspace.id]
     liveness = worker_state(db, m.now())
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
             'as_of': m.now().isoformat(), 'checked_at': checked_at,
@@ -525,7 +562,8 @@ def lean_fix_list(value):
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},
             'summary': {key: summary.get(key) for key in summary_keys},
             'causes': [cause_row(cause) for cause in value['causes']],
-            'review_items': value.get('review_items', []), 'planning_context': value.get('planning_context')}
+            'review_items': value.get('review_items', []), 'planning_context': value.get('planning_context'),
+            **({'rule_notices': value['rule_notices']} if 'rule_notices' in value else {})}
 
 
 def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):

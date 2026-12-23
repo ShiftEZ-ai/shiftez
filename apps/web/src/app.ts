@@ -14,7 +14,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,focusRedrawnMain,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -61,7 +61,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand} from './api.js';
+import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -69,7 +69,7 @@ import {relatedPage,refreshRelated} from './bulk_children.js';
 import {setRuleNumber} from './bulk_rule.js';
 import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
 import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
-import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
+import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -99,7 +99,8 @@ import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
-import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep} from './fix_list.js';
+import {ruleProblemPill,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
+import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
 import {openReconciliationPanel} from './reconciliation_panel.js';
@@ -119,7 +120,7 @@ import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
-import type {AccountTestClassification,CalendarFeedChangeInput,CalendarFeedSettingsInput,SelectionPreview,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
+import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
@@ -139,18 +140,18 @@ import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
 import {grantRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
-import type {BaselineDependency,WorkspaceBaselineDependenciesPage,BaselineRefreshPreview as GeneratedBaselineRefreshPreview} from './generated.js';
+import type {WorkspaceBaselineDependenciesPage,BaselineRefreshPreview as GeneratedBaselineRefreshPreview} from './generated.js';
 import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
 import {openAmendment} from './published_amendment.js';
 import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
-import {ruleCataloguePage,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
+import {ruleCataloguePage,readRuleCatalogue,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
 import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,sessionsPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText} from './accounts.js';
-import {AUTHORIZE_PATH,agentConsentPage,capturePreauthFromLocation,clearAuthorizeRequest,connectedAgentsPage,knownAdminAgentGrants,parseConsentHash,probeAdminAgentGrants,renderConsentError,takeAuthorizeRequest} from './agent_access.js';
+import {AUTHORIZE_PATH,agentConsentPage,capturePreauthFromLocation,clearAuthorizeRequest,connectedAgentsPage,knownAdminAgentGrants,parseConsentHash,probeAdminAgentGrants,recentAgentCallsSection,renderConsentError,takeAuthorizeRequest} from './agent_access.js';
 import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from './feedback.js';
 import {rotationBoard} from './rotation_board.js';
 import {peopleTimeline,timelineAvailable} from './person_timeline.js';
@@ -160,7 +161,7 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
 import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
-import {SAFETY_DECIDED,UNDECIDED,BASELINE_SOURCES,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
+import {SAFETY_DECIDED,UNDECIDED,EVIDENCE_SOURCES,EVIDENCE_MODES,evidenceSourceLabel,evidenceModeLabel,evidenceRow,evidenceSummary,evidenceReader,type EvidenceFilter,type EvidenceNames,type EvidenceView,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -235,8 +236,47 @@ const freshScheduling=(workspace='',open=false)=>({workspace,open,scope:'period'
 let schedulingSettings=freshScheduling();
 // Each rota keeps its own run setup (dates, clinics, priorities) while you switch between rotas; sign-out forgets them.
 const schedulingByRota=new Map<string,ReturnType<typeof freshScheduling>>();
-// #1041: the one Approve review opening per rota (the ?approve= route or a press): a redraw meanwhile holds its button.
+/** #1041: the one opening per rota of each step that reads before its dialog (Approve rota, also from ?approve=; Submit
+ *  for review…; Publish…). A second press joins it and a redraw meanwhile holds the button drawn again. It ends with its
+ *  dialog, its message or its failure, and is given up at once when the person leaves the page or the rota (leaveSteps),
+ *  the session is reset or an access they had is withdrawn (stepAccessRead): it then opens and says nothing. */
 const reviewRuns=new Map<string,Promise<unknown>>();
+const reviewRun=(step:'approve'|'submit'|'publish',id:string)=>`${view}|${id}|${step}`;
+/** The rota the page is about: the address's own on the Fix list and the score check (`workspaceId` may be another one, or
+ *  none, when a link opened them), else the Schedule's. */
+const rotaInView=()=>view==='schedule'&&schedSubPage()?routeQuery.get('draft')||'':workspaceId;
+/** Why the last press of Submit or Publish opened no dialog. It never fades: it stays until the next press, until its
+ *  reason is gone (`gone`; another stage) or until the person leaves the rota (settleRefusal, on every draw). */
+let refusal:{rota:string;page:string;at:string;status:string;gone:()=>boolean;close:()=>void}|null=null;
+function endRefusal(){const was=refusal;refusal=null;was?.close();}
+function refuseStep(w:Row,words:string,o:{error?:unknown;retry?:()=>unknown;gone?:()=>boolean}={}){
+  endRefusal();
+  const close=notify(words,o.error?'error':'info',o.retry?{label:'Retry',run:o.retry}:undefined,o.error,undefined,{stay:true});
+  if(close)refusal={rota:String(w.id),page:view,at:rotaInView(),status:String(w.status),gone:o.gone||(()=>false),close};
+}
+/** `w`: the rota as it is drawn now. */
+function settleRefusal(w?:Row|null){const r=refusal,at=rotaInView();if(!r)return;
+  if(view!==r.page||at!==r.rota&&at!==r.at||w&&String(w.id)===r.rota&&String(w.status)!==r.status||r.gone())endRefusal();}
+function leaveSteps(){for(const key of [...reviewRuns.keys()]){const [page,id]=key.split('|');if(page!==view||rotaInView()&&rotaInView()!==id)dropRun(reviewRuns,key);}}
+/** The rotas a Submit or Publish pressed on a window is reading whole (stepDraft), until that read ends. */
+const stepReads=new Map<string,Promise<unknown>>();
+const dropSteps=()=>{for(const key of [...reviewRuns.keys()])dropRun(reviewRuns,key);
+  for(const id of stepReads.keys())forgetWholeRead(id);stepReads.clear();};  // what is pressed next never joins its read
+onSessionReset(dropSteps);
+let stepAccess:boolean[]=[];
+function stepAccessRead(){const now=[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD].map(c=>permits(c));
+  if(stepAccess.some((had,i)=>had&&!now[i]))dropSteps();stepAccess=now;}
+/** The Submit or Publish of a rota still opening here: from its press to its dialog or its words, or until it is dropped
+ *  (the page or the rota left, a sign-out, a new sign-in, an access withdrawn). */
+const openingStep=(id:string)=>reviewRuns.get(reviewRun('submit',id))||reviewRuns.get(reviewRun('publish',id));
+/** Submit for review… and Publish…, from every button that has them: `start` hands the rota read to the dialog. */
+const openStep=(w:Row,start:(open:(d:WorkspaceData)=>unknown)=>unknown,opt?:{gaps?:boolean},resumed?:Parameters<typeof publishDialog>[2])=>
+  joinRun(reviewRuns,reviewRun(w.status==='approved'?'publish':'submit',w.id),live=>{endRefusal();return Promise.resolve(start(d=>{if(!live())return;
+    // Pressed for one step, never run as another (a draft submitted elsewhere while the rota was read).
+    return d.workspace.status===w.status?publishDialog(d,opt,resumed,live):refuseStep(d.workspace,'This action is no longer available.');}))
+    .catch(e=>{if(live())refuseStep(w,(e as Error).message,{error:e});});});
+/** The redrawn button of a step still opening (holdPress). */
+const holdStep=(b:HTMLButtonElement,w:Row)=>holdPress(b,reviewRuns.get(reviewRun(w.status==='approved'?'publish':'submit',w.id)));
 // The intended run setup is also kept on this device (autoschedule_setup.ts), so a reload keeps it; runs are the server's.
 const ownSetup=(workspace:string)=>storedSetup(me?.identity_id||'',me?.department.id||'',workspace) as Partial<ReturnType<typeof freshScheduling>>;
 const keptSetup=(s:ReturnType<typeof freshScheduling>)=>{if(s.workspace&&me)keepSetup(me.identity_id,me.department.id,s.workspace,s as RunSetup);};
@@ -252,6 +292,8 @@ window.addEventListener('rota-auto-schedule',e=>{const id=String((e as CustomEve
 /** The sessions the Schedule last drew, before and after its filters (Print or export reads them). */
 let exportSessions:PlannerSession[]=[],exportVisibleSessions:PlannerSession[]=[];
 let plannerMemo:{id:string;offset:number;page?:RotaList;views?:SavedView<PlannerSaved>[];window?:WorkspaceData;windowKey?:string}|null=null,reusePlanner=false,reuseFor=0;
+// The rota list as last read: the first draw needs its rule notices before plannerMemo holds the page.
+let rotaRows:Row[]=[];
 function redraw(live=false){reusePlanner=view==='schedule';return renderPage(live);}
 /** The rota and revision your own Undo left (its reply): Redo is offered there until the rota changes again (H-11). */
 let redoAfter:{id:string;revision:number}|null=null;
@@ -996,7 +1038,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
   window.clearTimeout(recheckTimer);recheckTimer=undefined;
   autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;checkExplicit=false;checkLost=checkRejoined='';
-  quietRenderSerial=0;heldRenderSerial=0;deferredPlannerBar=null;drawnDrafts.clear();
+  quietRenderSerial=0;heldRenderSerial=0;deferredPlannerBar=null;drawnDrafts.clear();sayLateCheck=null;
   checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkOwed.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
   leaveCheck=null;
   plannerPutBack.end();
@@ -1253,7 +1295,7 @@ async function resumeAs(who:string,passive=false){
     writeAddress('/',{state:{step:0,signinEntriesCleared:true}});
     location.reload();return;
   }
-  stopSigninRecovery();
+  stopSigninRecovery();dropSteps();  // a step the ended session left opening holds nothing here
   const close=()=>{shade.close();releaseToasts(shade);shade.remove();};
   adopt();
   // Nothing typed to keep: the page is drawn afresh (a read that failed on the way out is asked again).
@@ -1971,6 +2013,7 @@ let checkVisit=0,visitShown='';
 function noteVisit(){
   const visit=`${view}|${view==='schedule'?checkSurface()||'page:'+(routeParts[0]||''):''}`;
   if(visit!==visitShown){visitShown=visit;checkVisit++;}
+  leaveSteps();settleRefusal();
 }
 function setRoute(target:string){
   routeShift='';shiftLink=null;routeShifts=[];routeTime='';shortFocusScrolled=false;  // a new address: no earlier link's session carries over
@@ -2411,8 +2454,11 @@ function openPlannerDrafts(anchor:HTMLElement,cfg:Omit<PickerConfig,'key'|'label
 /** The planner bar takes the top bar's title, or the bar an overlapping refresh already put there, so there is only ever
  *  one. Kept outside schedulePage on purpose: a closure there holding the bar it replaced chained every older render
  *  (and its whole grid) to the live page (perf audit SC-01). */
-function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement){
+function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement,w?:Row|null){
   const slot=document.querySelector('.topbar .department-title, .topbar .planner-bar');
+  // A press belongs to the rota and the stage it was made for; one that acts at once (no dialog), to its revision too.
+  keepPresses(bar,b=>w?[w.id,w.status,...(b.matches('[data-undo-edit],[data-shortcut=redo],[data-at-once]')?[w.revision]:[])].join(':'):'');
+  settleRefusal(w);if(w){leaveSteps();for(const b of bar.querySelectorAll<HTMLButtonElement>('[data-rota-step]'))holdStep(b,w);}
   if(slot){keepFocus(slot,()=>slot.replaceWith(bar));bar.closest('.topbar')?.classList.add('has-planner');}else fallback.append(bar);
   adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));
 }
@@ -2493,6 +2539,7 @@ async function drawPage(live=false,readsBefore?:number){
   const kept=view!=='schedule'&&!changedPage&&!focus&&active&&active!==document.body&&active.closest('#main')&&active.matches('button,a[href]')
     ?{tag:active.tagName.toLowerCase(),name:activeName,focusKey:active.getAttribute('data-focus-key'),nth:[...document.querySelectorAll(`#main ${active.tagName.toLowerCase()}`)].filter(n=>nameOf(n)===activeName).indexOf(active)}:null;
   const typingIn=!changedPage&&active instanceof HTMLInputElement&&active.type==='search'&&active.getAttribute('aria-label')?{label:active.getAttribute('aria-label')!,at:active.selectionStart??active.value.length}:null;
+  const pageHeld=!changedPage&&active?.id==='main'; // the page itself (a panel closed whose opener had gone): the fresh #main holds it
   const navKey=!changedPage&&active?.closest('.config-nav')?active.textContent:null; // a section switch keeps focus on its button
   // The frame stays across pages (SH-07): focus left on its nav item or top bar after a page change moves to the page too.
   const idle=()=>{const a=document.activeElement;return !a||a===document.body||changedPage&&!!a.closest('.sidebar,.topbar');};
@@ -2507,7 +2554,8 @@ async function drawPage(live=false,readsBefore?:number){
     // is gone (the row approved away) the page keeps focus instead of dropping it to the document.
     else if(kept){const byKey=kept.focusKey?[...main.querySelectorAll<HTMLElement>(`[data-focus-key="${CSS.escape(kept.focusKey)}"]`)]:[];
       const same=[...main.querySelectorAll<HTMLElement>(kept.tag)].filter(n=>nameOf(n)===kept.name);
-      ((byKey.length===1?byKey[0]:null)||same[Math.min(kept.nth,same.length-1)]||main).focus({preventScroll:true});}};
+      ((byKey.length===1?byKey[0]:null)||same[Math.min(kept.nth,same.length-1)]||main).focus({preventScroll:true});}
+    else if(pageHeld)focusRedrawnMain(main);};
   // Moving to another page clears messages about the old one; anything offering Undo stays until it expires.
   // A new page: the reads of the one left are aborted (api.ts leavePage), so it stops building.
   // Another tab of a merged page (#system/audit → #system/imports) is leaving too: the tab left stops building.
@@ -2589,7 +2637,8 @@ async function drawPage(live=false,readsBefore?:number){
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');
   };
   if(keep)main.removeAttribute('data-loaded-view');else if(!homeNow){if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
-    if(active?.isConnected&&document.activeElement===document.body)active.focus({preventScroll:true});staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);}else body.append(sk!);}
+    // (#main only now: focusing it while empty lays the page out short, and the reader's place is lost.)
+    if(document.activeElement===document.body){if(active?.isConnected)active.focus({preventScroll:true});else if(pageHeld)focusRedrawnMain(main);}staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);}else body.append(sk!);}
   // maintenance: a read meeting rules being rebuilt (api.ts projectionReady): the old content gives way to the page's skeleton.
   let waiting=sk;const updating=()=>{if(serial!==renderSerial||waiting||keep||homeNow)return;waiting=pageSkeleton();body.inert=false;body.replaceChildren(waiting);};
   window.addEventListener('projection-updating',updating);
@@ -2598,7 +2647,7 @@ async function drawPage(live=false,readsBefore?:number){
   try{if(needsDeferredCatalogues()&&!keepHeldCatalogues(keepScheduleCatalogues))await ensureCatalogues();
     if(serial===renderSerial){quietRenderSerial=frameShown||keep&&quiet?serial:0;deferredPlannerBar=null;}
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
-    home:t=>{const phone=phoneLite();return homePage(ctx(),t,{shown:homeNow,openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
+    home:t=>{const phone=phoneLite();return homePage(ctx(),t,{shown:homeNow,openNotice,openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:phone?id=>allowed(id)&&fitsPhone(id):allowed});},
     schedule:t=>schedulePage(t,serial),
     // A redraw that lands after another address was set (its hashchange still to come) or read never writes over it.
     requests:t=>requestsPage(ctx(),t,{query:routeQuery,setQuery:q=>{if(view!=='requests'||location.hash!==routeSeen)return;
@@ -2639,7 +2688,7 @@ async function drawPage(live=false,readsBefore?:number){
       if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
         staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},
         resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
-        openLine:openRuleRow,inDraft:draftHealth,ahead:rulesRead,
+        openLine:openRuleRow,openNotice,inDraft:draftHealth,ahead:rulesRead,
         source:rulesSource,frame:()=>{if(t.isConnected){liftHeader(t);liftFooterStatus(t);closeOrphanPopover();}}});else{if(routeQuery.get('status')==='waiting'){rulesView.status='proposed';rulesSavedId='';rulesPreset='';}await rulesPage(t);}
       // Needs you › Rule exception links the record itself (home.py: ?source=<rule>&exception=<id>).
       if(routeQuery.has('exception'))exceptionsPanel(routeQuery.get('exception')!);
@@ -2694,7 +2743,7 @@ async function drawPage(live=false,readsBefore?:number){
         if(visit.panel)void visit.draw?.(active);
       }
       endStalePreview();  // a rule row the old page showed is gone now; its preview goes with it (planner_rules.ts)
-      buildingPage(null,homeNow);sayCheck();sayCancel();  // likewise the check's job: answered while this footer was detached, its words and Cancel were missed
+      buildingPage(null,homeNow);sayCheck();sayCancel();sayLateCheck?.();  // likewise the check's job: answered while this footer was detached, its words and Cancel were missed
       void liveModule?.then(m=>m.pageShown());  // the new footer replaced the run's strip: back in now, not at its next tick
       waitToolbar();waitDrafts();closeOrphanPopover();requestAnimationFrame(rehover);trackStatusFooter(document.querySelector<HTMLElement>('.app-footer')!);phoneBanner(main);if(!windowOnScreen)main.setAttribute('data-loaded-view',view);
       const refreshed=readsDone()>(readsBefore??readsAtStart);
@@ -3181,8 +3230,10 @@ const checkLine=()=>{const key=autoCheckKey,said=checkSaid();
  *  left alone. Submit opens only when this check is proven to be the one of the rota on screen (`proof`: edit_delta.ts
  *  checkOfShown, with no newer inputs named by a waiting pulse). Counts still drawn are marked as the last check's while its
  *  results wait, and go when it ended any other way.
+ *  `late`: a draw begun before the check ended has just mounted, so its status and held steps are of the rota as it was
+ *  ("Needs a check", "Waiting to check"), whichever words it chose. A stopped check's own words are true already.
  *  False while a save is on its way (its own hold stands: asked again); a newer revision's check speaks for itself. */
-function sayCheckEnded(key:string,w:Row,job:Row|null|undefined,proof:ReturnType<typeof checkOfShown>):boolean{
+function sayCheckEnded(key:string,w:Row,job:Row|null|undefined,proof:ReturnType<typeof checkOfShown>,late=false):boolean{
   if(ownSavingNow())return false;
   if(autoCheckKey!==key||checkSuperseded(String(w.id),Number(w.revision)))return true;
   const failed=checkStopFor(w)||job?.status==='failed',cancelled=job?.status==='cancelled';
@@ -3190,26 +3241,28 @@ function sayCheckEnded(key:string,w:Row,job:Row|null|undefined,proof:ReturnType<
   const [words,wait,warn]=checkUnstarted===key?[CHECK_NOT_STARTED,CHECK_INCOMPLETE,true]:failed?[checkingWords('failed'),CHECK_INCOMPLETE,true]
     :cancelled?[CHECK_CANCELLED,CHECK_RESULTS_WAIT,false]:!landed?[waitingWord('queued'),CHECK_WAIT,false]
     :proof==='newer'?[CHECK_NEWER,CHECK_NEWER_WAIT,false]:[CHECK_RESULTS_LOADING,CHECK_RESULTS_WAIT,false];
-  const waiting=words===CHECK_RESULTS_LOADING,glyph=warn?'alert':'clock';
-  for(const line of document.querySelectorAll<HTMLElement>('.app-footer [data-check-line]')){
-    if(line.dataset.checkOwner!==key)continue;
+  const waiting=words===CHECK_RESULTS_LOADING,glyph=warn?'alert':'clock',old=late&&!warn;
+  for(const line of document.querySelectorAll<HTMLElement>('.app-footer [data-check-line]'+(old?`,.app-footer [data-check-request],.app-footer .fix-checking,.app-footer [data-focus-key="${CHECK_RESULTS_FOCUS}"]:not([aria-haspopup])`:''))){
+    if(!old&&line.dataset.checkOwner!==key)continue;
     const pills=line.closest<HTMLElement>('.fix-pills');let focused=line.contains(document.activeElement);
     const said=el('span',{class:'health-pill '+(warn?'warn':'neutral'),role:'status',tabindex:'-1','data-focus-key':CHECK_RESULTS_FOCUS},icon(glyph),words);
     if(pills&&waiting){
       for(const b of pills.querySelectorAll<HTMLElement>('.health-pill[aria-busy]')){b.removeAttribute('aria-busy');
         b.querySelector('.spinner')?.replaceWith(icon(b.classList.contains('err')?'alert':b.classList.contains('could')?'notice':'check'));}
-      staleHealth(pills,line);
-    }else if(pills)for(const b of [...pills.querySelectorAll<HTMLElement>('.health-pill')].filter(b=>b.dataset.footerAct!=='overlap')){focused||=b.contains(document.activeElement);b.remove();}
+      if(!pills.classList.contains('fix-stale'))staleHealth(pills,line);
+    }else if(pills)for(const b of [...pills.querySelectorAll<HTMLElement>('.health-pill')].filter(b=>b!==line&&b.dataset.footerAct!=='overlap')){focused||=b.contains(document.activeElement);b.remove();}
     line.replaceWith(said);if(focused)focusQuietly(said);
   }
   for(const n of document.querySelectorAll<HTMLElement>('.fix-gate .fix-checking'))if(n.dataset.checkOwner===key){
     delete n.dataset.checkOwner;n.replaceChildren(icon(glyph),words);}
-  for(const b of document.querySelectorAll<HTMLButtonElement>('.rota-decisions [data-check-hold],.fix-bar [data-check-hold]')){delete b.dataset.checkHold;
+  for(const b of document.querySelectorAll<HTMLButtonElement>('.rota-decisions [data-check-hold],.fix-bar [data-check-hold]'+(old?',.rota-decisions [data-step][aria-disabled="true"]':''))){delete b.dataset.checkHold;
     // The Fix list's own Submit was drawn from the rota as it was: it waits for the redraw.
     if(waiting&&proof==='current'&&b.closest('.rota-decisions'))releaseHold(b,b.dataset.stepTip||'');
     else notYet(b,wait,true);}
   return true;
 }
+/** Set while an ended check's redraw waits for someone mid-task: asked at each mount (drawPage), before it is painted. */
+let sayLateCheck:(()=>void)|null=null;
 /** Every check line drawn shows its Cancel only while its own check can be stopped (checkCancelShown): a line drawn for
  *  another key, or already bound to another job, stays hidden. */
 const sayCancel=()=>{for(const b of document.querySelectorAll<HTMLElement>('[data-check-cancel]')){
@@ -3254,6 +3307,8 @@ function proofLost(id:string,failed:boolean){
  *  counts, never a kept reply or a read already on its way (workerEvidence). */
 type WorkerSummary=CheckWorker&Pick<RotaSummary,'workspace_id'|'revision'>;
 const jobWorkers=new Map<string,WorkerSummary|null>(),workerReads=new Map<string,Promise<void>>(),workerReadAt=new Map<string,number>();
+/** The auto-schedule run (its status and attempt) its worker was last asked for: an answer from another state is not kept. */
+let workerRun='';
 /** A failed worker read is asked again after 3 s, 10 s, then every 30 s, while its asker still waits on it. */
 const workerRetryMs=(tries:number)=>[3000,10000,30000][Math.min(tries,2)];
 const readWorkers=(id:string,w:Row,then:()=>void,fresh=false,failed?:()=>void)=>{let read=fresh?undefined:workerReads.get(id);
@@ -3449,7 +3504,7 @@ function retireManualPress(){if(manualPress)manualPressLive(manualPress);}
  *  them. */
 function manualAccessRead(){const coordinator=permits(CAPABILITY.COORDINATOR);
   if(!coordinator)resetManualChecks(coordinatorRead);
-  coordinatorRead=coordinator;}
+  coordinatorRead=coordinator;stepAccessRead();}
 /** A surface drawn for the press's draft: a draft this person may no longer edit expires the press. */
 function manualAccess(press:ManualPress,w:Row|null|undefined){
   if(!w||w.id!==press.id)return false;
@@ -3662,10 +3717,11 @@ function receiptMatches(r:CheckReceipt,row?:Row|null){
     (row.validation.scope??null)===(r.validation.scope??null)&&compareCheckedAt(row.validation.evaluated_at,r.validation.evaluated_at)===0;
 }
 /** The review's Fix list read is the receipt's check, idle: same draft, revision, fingerprint and stamp (the lean
- *  list says Z for the same instant: compareCheckedAt), no check of it queued or running (summaryMatchesCheck). */
+ *  list says Z for the same instant: compareCheckedAt), no check of it running (summaryMatchesCheck). One still waiting
+ *  for the worker has changed nothing: with a worker that is slow or down it would refuse every Submit. */
 function receiptListed(r:CheckReceipt,l?:FixList|null){
   return !!l&&l.workspace_id===r.id&&l.revision===r.revision&&l.fingerprint===r.validation.fingerprint&&
-    summaryMatchesCheck(l.summary,{id:r.id,revision:r.revision,validation:r.validation});
+    summaryMatchesCheck(l.summary,{id:r.id,revision:r.revision,validation:r.validation},true);
 }
 /** The ONE manual check action shared by the Schedule footer and the Fix list gate (both panel and full page). A
  *  check job of the draft found queued (liveValidationJob) is set aside atomically, as a joined one is, before another
@@ -3941,7 +3997,9 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     readAfresh();
     if(checkViewDraft()!==w.id)return;
     // Only a render that actually mounted after this check landed (and left no checking footer) supersedes the redraw.
-    let told=false;
+    let told=false,awaited=0;
+    const say=(late=false)=>{const shown=drawnDrafts.get(renderedSerial);
+      return sayCheckEnded(key,w,job,inputsMoved(shown)?'newer':checkOfShown(shown,job),late);};
     const settled=renderSerial;
     const show=()=>{if(!me||checkViewDraft()!==w.id)return;
       if(renderedSerial>settled&&!redrawOwed&&!refreshFailed&&!document.querySelector('.app-footer [data-check-line]')){adoptCheckActivity(jobId);return;}
@@ -3952,9 +4010,12 @@ function autoCheck(data:WorkspaceData,existing?:Row){
       // ME-21: focus left on the Auto-schedule panel (its Apply) is not work in progress: the panel survives a redraw (its
       // step is kept), so the grid and footer show the checked rota at once instead of when focus moves.
       if(checkBusy()){
-        const shown=drawnDrafts.get(renderedSerial);
-        told||=sayCheckEnded(key,w,job,inputsMoved(shown)?'newer':checkOfShown(shown,job));
+        told||=say();
+        // A draw begun before the check ended can still mount under them; one that read the checked rota is right already.
+        sayLateCheck=()=>{if(renderedSerial<=settled&&!manualRequests.has(String(w.id))&&drawnDrafts.get(renderedSerial)?.workspace.validation_current!==true)say(true);};
         window.clearTimeout(checkSettleTimer);checkSettleTimer=window.setTimeout(show,1500);return;}
+      // A draw begun since the check ended is reading the checked rota: it is waited for once, never thrown away and begun again.
+      if(renderSerial>settled&&renderedSerial<renderSerial&&awaited!==renderSerial){awaited=renderSerial;void latestRender.then(show,show);return;}
       const ours=renderSerial+1;
       void redraw(true).then(()=>{
         if(renderedSerial>settled&&!refreshFailed)adoptCheckActivity(jobId);
@@ -4051,55 +4112,72 @@ type BaselineRefreshPreview=Omit<GeneratedBaselineRefreshPreview,'changes'|'loca
 };
 type BaselineDrift=RefreshPlan|{error:unknown};
 const baselineDriftCache=new Map<string,BaselineDrift|Promise<BaselineDrift>>();
-/** Evidence index for a captured draft baseline. The canonical baseline remains the scheduling authority. */
-type BaselineDependencyEvidence=BaselineDependency;
-type BaselineDependencyPage=WorkspaceBaselineDependenciesPage;
-const baselineDependencies=(w:Row,offset=0,source?:string,capturedOnly=false,read:typeof background=background)=>{
-  const q=new URLSearchParams({limit:'50',offset:String(offset)});
-  if(source)q.set('source_family',source);
-  if(capturedOnly)q.set('mode','captured');
-  return read<BaselineDependencyPage>(`/api/workspaces/${encodeURIComponent(String(w.id))}/baseline/dependencies?${q}`);
-};
-const evidenceLabel=(row:BaselineDependencyEvidence)=>String(row.metadata?.label||row.metadata?.name||
-  `${row.metadata?.entity_kind||baselineSourceLabel(row.source_family)} entry`);
-const evidenceSourceLabel=(source:string)=>baselineSourceLabel(source);
-function baselineEvidenceDialog(w:Row,again=false){
-  const current=document.querySelector<HTMLElement>('[data-baseline-evidence]');
-  if(again&&current?.dataset.baselineEvidence!==String(w.id))return;
-  let source='',capturedOnly=false,offset=0;
-  let summary:BaselineDependencyPage|undefined;
-  const rows:BaselineDependencyEvidence[]=[];
-  const render=({body,panel}:{body:HTMLElement;panel:HTMLElement})=>{
-    panel.dataset.baselineEvidence=String(w.id);
-    const controls=el('div',{class:'baseline-evidence-controls'});
-    const sourceSelect=select('Source',[{value:'',label:'All sources'},...BASELINE_SOURCES.map(([value,label])=>({value,label}))]);
-    const changed=el('label',{class:'check'},el('input',{type:'checkbox'}),'Captured rows only');
-    sourceSelect.input.value=source;
-    sourceSelect.input.addEventListener('change',()=>{source=sourceSelect.input.value;offset=0;rows.splice(0);load();});
-    changed.querySelector<HTMLInputElement>('input')!.checked=capturedOnly;
-    changed.querySelector<HTMLInputElement>('input')!.addEventListener('change',ev=>{capturedOnly=(ev.target as HTMLInputElement).checked;offset=0;rows.splice(0);load();});
-    controls.append(sourceSelect.wrap,changed);
-    const summaryNode=el('p',{class:'baseline-evidence-summary',role:'status'});
-    const table=el('div',{class:'baseline-evidence-list'});
-    const loadMore=button('Load more',()=>{if(summary?.has_more)void load();},'secondary small');
-    const paint=()=>{
-      const total=summary?.total??rows.length,manifest=summary?.manifest;
-      const counts=[manifest?.captured_count===undefined?'':`${plural(manifest.captured_count,'captured configuration row')}`,
-        manifest?.live_count===undefined?'':`${plural(manifest.live_count,'live overlay')}`,
-        manifest?.safety_overlay_count===undefined?'':`${plural(manifest.safety_overlay_count,'safety overlay')}`].filter(Boolean);
-      summaryNode.textContent=`${plural(total,'dependency row')}${counts.length?` · ${counts.join(' · ')}`:''}`;
-      table.replaceChildren(...(rows.length?[el('table',{class:'baseline-evidence-table'},el('caption',{class:'sr-only'},'Captured baseline dependencies'),
-        el('thead',{},el('tr',{},el('th',{scope:'col'},'Source'),el('th',{scope:'col'},'Captured row'),el('th',{scope:'col'},'Status'))),
-        el('tbody',{},...rows.map(row=>el('tr',{'data-dependency-row':String(row.row_id||row.id||'')},el('td',{},evidenceSourceLabel(row.source_family)),el('td',{},evidenceLabel(row)),el('td',{},row.mode==='live'?'Live overlay':row.mode==='safety_overlay'?'Safety overlay':row.mode==='derived'?'Derived':'Captured')))))]
-        :[el('p',{class:'cfg-empty',role:'status'},'No dependency rows match these filters.')]));
-      loadMore.hidden=!summary?.has_more;loadMore.disabled=!summary?.has_more;
-    };
-    const load=async()=>{loadMore.disabled=true;if(!rows.length)table.replaceChildren(skeleton('lines','Loading dependency evidence…'));
-      try{const page=await baselineDependencies(w,offset,source,capturedOnly);summary=page;const items=page.items||[];rows.push(...items);offset+=items.length;paint();}
-      catch(error){table.replaceChildren(readFailed('baseline dependency evidence',error,()=>{void load();}));loadMore.hidden=true;}};
-    body.replaceChildren(controls,summaryNode,table,loadMore);void load();
-  };
-  dockPanel({key:'baseline-evidence',title:'Baseline evidence',sub:'Captured configuration and live safety overlays used by this rota. Draft-owned schedule content stays in the rota.',width:720,refresh:again,build:render});
+const EVIDENCE_PAGE=50;
+// Asked afresh: after a refresh or an Undo, never the answer to a read already on its way for the earlier baseline.
+const readBaselineEvidence=(rotaId:string,{source,mode}:EvidenceFilter,offset:number)=>freshBackground<WorkspaceBaselineDependenciesPage>(
+  `/api/workspaces/${encodeURIComponent(rotaId)}/baseline/dependencies?${new URLSearchParams({limit:String(EVIDENCE_PAGE),offset:String(offset),
+    ...(source?{source_family:source}:{}),...(mode?{mode}:{})})}`);
+/** Row names come only from what this account already holds: its lists, its department and its organisation. */
+const evidenceRecord=(list:string,id:string):Row|undefined=>[me!.department,me!.organisation].find((r:Row)=>r.id===id)||find(list,id);
+const evidenceNames:EvidenceNames={record:evidenceRecord,singular:singularOf,
+  named:(list,id)=>list==='people'?name(list,id):labelOf(evidenceRecord(list,id))};
+/** The open Baseline evidence panel: `sync` follows its rota after a page redraw. */
+let evidenceOpen:{rota:string;filter:EvidenceFilter;sync:()=>void;stop:()=>void}|null=null;
+onSessionReset(()=>{evidenceOpen?.stop();evidenceOpen=null;});
+/** The rows a rota's baseline recorded, beside the Schedule. The baseline itself stays the scheduling authority. */
+function baselineEvidenceDialog(w:Row){
+  const id=String(w.id),filter:EvidenceFilter=evidenceOpen?.rota===id?evidenceOpen.filter:{source:'',mode:''};
+  dockPanel({key:'baseline-evidence',title:'Baseline evidence',sub:'What this rota’s baseline recorded',width:720,rota:id,
+    onClose:()=>{evidenceOpen?.stop();evidenceOpen=null;},
+    build:({panel,body})=>{
+      panel.dataset.baselineEvidence=id;
+      const baselineNow=()=>String((plannerRota?.id===id?plannerRota:w).baseline?.id||'');
+      let baseline=baselineNow(),view:EvidenceView={status:'loading',rows:[],page:null};
+      const source=select('Source',[{value:'',label:'All sources'},...EVIDENCE_SOURCES.map(([value,label])=>({value,label}))],filter.source);
+      const mode=select('Status',[{value:'',label:'All statuses'},...EVIDENCE_MODES],filter.mode);
+      // Filters are a way of looking, not an edit: closing never asks about them ([data-lookup], dom.ts guard).
+      const filters=el('div',{class:'evidence-filters','data-lookup':''},source.wrap,mode.wrap);
+      const count=el('strong',{}),split=el('span',{class:'muted'}),summary=el('p',{class:'evidence-summary',role:'status'},count,' ',split);
+      const list=el('div',{class:'evidence-list',tabindex:-1}),failed=el('div',{}),shown=el('span',{class:'muted'});
+      const more=button('Load more',()=>reader.more(),'secondary small'),foot=el('div',{class:'evidence-foot'},shown,more);
+      const clear=()=>{source.input.value=mode.input.value=filter.source=filter.mode='';source.input.focus();void reader.show(filter);};
+      const paintRows=()=>{
+        const {status,rows,page}=view,filtered=!!(filter.source||filter.mode);
+        if(status==='missing')list.replaceChildren(emptyLine('This rota has no saved baseline.'));
+        else if(page&&!page.manifest)list.replaceChildren(emptyLine('This baseline was saved before rows were recorded. It still sets this rota’s configuration.'));
+        else if(rows.length)list.replaceChildren(el('table',{class:'cfg-table'},el('caption',{class:'sr-only'},'Baseline evidence'),
+          el('thead',{},el('tr',{},...['Row','Source','Status'].map(h=>el('th',{scope:'col'},h)))),
+          el('tbody',{},...rows.map(row=>{const {title,detail}=evidenceRow(row,evidenceNames);
+            return el('tr',{'data-dependency-row':String(row.row_id||row.id||'')},
+              el('td',{class:'cfg-name'},el('div',{class:'cfg-item'},title),detail?el('small',{class:'muted'},detail):null),
+              el('td',{},evidenceSourceLabel(row.source_family)),el('td',{},evidenceModeLabel(row.mode)));}))));
+        else if(status==='ready')list.replaceChildren(filtered?emptyLine('No rows match these filters.',button('Clear filters',clear,'link-button')):emptyLine('No rows to show.'));
+        else list.replaceChildren(...(status==='loading'?[skeleton('lines','Loading baseline evidence…')]:[]));
+      };
+      const draw=(next:EvidenceView)=>{
+        if(!alive(body))return;
+        view=next;
+        const {status,rows,page}=view,none=status==='missing'||!!page&&!page.manifest,left=!!page?.has_more&&status!=='failed';
+        filters.hidden=summary.hidden=none;
+        const words=page?.manifest?evidenceSummary(page,!!(filter.source||filter.mode)):null;
+        count.textContent=words?.count||'';if(words||none)split.textContent=words?.split||'';  // the split is the same under every filter
+        paintRows();
+        // A failed page is said under the rows already read; Retry asks for that page again.
+        failed.replaceChildren(...(status==='failed'?[readFailed(rows.length?'more baseline evidence':'the baseline evidence',view.error,()=>void reader.more())]:[]));
+        shown.textContent=page&&rows.length<page.total?`Showing ${rows.length} of ${page.total}`:'';
+        if(!left&&foot.contains(document.activeElement))list.focus({preventScroll:true});
+        more.hidden=!left;foot.hidden=none||!shown.textContent;
+      };
+      const reader=evidenceReader((f,offset)=>readBaselineEvidence(id,f,offset),
+        e=>sessionChanged(e)?'ignore':e instanceof ApiError&&e.code==='BASELINE_MISSING'?'missing':'failed',draw);
+      const start=()=>{if(baseline)void reader.show(filter);else reader.none();};
+      source.input.addEventListener('change',()=>{filter.source=source.input.value;void reader.show(filter);});
+      mode.input.addEventListener('change',()=>{filter.mode=mode.input.value;void reader.show(filter);});
+      // A baseline's rows never change: only another baseline (a refresh, a capture, their Undo) is read again, under the
+      // same filters. Otherwise the rows stay as loaded and only their names follow the lists.
+      evidenceOpen={rota:id,filter,stop:reader.stop,sync:()=>{const now=baselineNow();if(now!==baseline){baseline=now;start();}else paintRows();}};
+      body.append(filters,summary,list,failed,foot);start();
+    }});
 }
 /** A draft's baseline against current department changes: the one call for the bar's count and the review dialog. */
 // A read (maintenance's GET, 93bd145ed): it never takes the write path.
@@ -4273,7 +4351,6 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
         return;
       }
       await refreshPage();
-      if(document.querySelector(`[data-baseline-evidence="${CSS.escape(String(w.id))}"]`))baselineEvidenceDialog(w,true);
       notify('Draft baseline refreshed.','success');
     };
   },'Apply refresh');
@@ -4291,7 +4368,6 @@ async function captureDraftBaseline(w:Row,refreshPage:()=>Promise<unknown>){
   await command('workspace.baseline.capture',{reason:'Capture the draft baseline before auto-schedule'},w.id,w.revision);
   baselineDriftCache.delete(baselineDriftKey(w));
   await refreshPage();
-  if(document.querySelector(`[data-baseline-evidence="${CSS.escape(String(w.id))}"]`))baselineEvidenceDialog(w,true);
   notify('Draft baseline captured. Auto-schedule is ready to review.','success');
 }
 /** The one Schedule page (replaces Planner, Rota calendar, Team calendar and Published rota): a continuous timeline in
@@ -4364,7 +4440,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // never "Couldn't refresh" over the page still on screen, which is another rota or view (S-28).
   // A rota read still behind its newest known revision after a fresh read (wholeRota, ROTA_CHANGED) fails the same way.
   const rotaFailed=(e:unknown)=>e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;
-  const readDraft=(id:string)=>wholeRota(id).catch(e=>{throw rotaFailed(e);});
+  const readDraft=(id:string,seen=true)=>wholeRota(id,false,seen).catch(e=>{throw rotaFailed(e);});
   // Week, Day and Month on a rota not yet read whole this visit (no link to one session, no comparison, proposal or
   // selection, no panel requested, not on a phone): the window first. A linked review or rule panel needs the
   // whole rota, so their explicit open reads it with the page.
@@ -4399,6 +4475,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // An automatic rota choice also writes the address. Wait for the current list instead of choosing from a kept reply.
   const readList=workspaceId||draftNone||sourcePublication||bareSchedule?get:background;
   const page=planner?memo?.page||await (listAhead||readList<RotaList>(`/api/workspaces?limit=50&offset=${workspaceListOffset}`)):{workspaces:[] as Row[],total:0,has_more:false};
+  rotaRows=page.workspaces;
   const work:Row[]=[...page.workspaces];
   const initialViews=await savedViewsOutcome;
   if(initialViews.status!=='unavailable'){
@@ -4474,14 +4551,20 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   let w=draftData?.workspace||meta?.workspace||(workspaceId?work.find(r=>r.id===workspaceId)||null:null);
   // Whole-rota work never runs on the window: it reads the whole rota first (once: then it is held).
   const held=(id:string)=>{const d=scheduleCache.drafts.get(id);return d&&!d.partial?d:null;};
-  // `again`: the control, found on the page drawn whole, that is pressed again there (as Auto-schedule is); else `f` runs.
-  const pressAgain=(again:string|undefined,f:()=>unknown)=>()=>{
-    if(!again)return f();
-    const button=document.querySelector<HTMLElement>(again);
-    if(button)button.click();else notify('This action is no longer available.','info');};
-  const withDraft=(f:(d:WorkspaceData)=>unknown,again?:string)=>()=>windowDraft?loadWhole(null,pressAgain(again,()=>f(held(w!.id)!))):
+  const withDraft=(f:(d:WorkspaceData)=>unknown)=>()=>windowDraft?stepWait()||loadWhole(null,()=>f(held(w!.id)!)):
     // A check that landed since this draw (sayCheckEnded) is in the held copy, or needs the rota read again.
     Promise.resolve(held(w!.id)||(whole?.workspace.validation_current===true?whole:null)||readDraft(w!.id)).then(f).catch(reportError);
+  // Submit and Publish read the whole rota for their dialog alone: a window stays drawn, and a failure is theirs to say.
+  // Beside loadWhole's own reads it keeps their order: the newest choice replaces one that only opens something, and a
+  // write already waiting is never displaced (the press says so). What is pressed after it: stepWait, loadWhole.
+  const stepDraft=async():Promise<WorkspaceData|void>=>{const id=String(w!.id),
+      have=[held(id),whole?.workspace.validation_current===true?whole:null].find(d=>d&&!behindKnown(d));
+    if(have)return have;
+    if(loadingWhole&&wholeWrite)return refuseStep(w!,`The whole rota is still loading · press ${stepWord()} again.`,{gone:()=>!!held(id)});
+    if(loadingWhole){wholeDisplaced?.();wholeNext=wholeDisplaced=undefined;const free=wholeRelease;wholeRelease=null;void free?.();}
+    // Not `seen`: a live change while the step opens draws the window again, where what is pressed still waits for it.
+    const read=readDraft(id,!windowDraft);if(!windowDraft)return read;
+    stepReads.set(id,read);return read.finally(()=>{if(stepReads.get(id)===read)stepReads.delete(id);});};
   // First use reads and redraws once. The pressed button uses the shared busy state, and a failure keeps the window. `replay`: the press that
   // asked, run again on the page drawn whole (onWholeUse). A name card still open when the whole rota lands is shown
   // again on its chip drawn whole, with its rota hours and rest; focus stays where it was.
@@ -4491,9 +4574,23 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // the shared busy state until the load ends and never replaces the waiting choice; a waiting write is never displaced.
   let loadingWhole:Promise<boolean>|null=null,wholeNext:(()=>unknown)|undefined,wholeWrite=false,wholeDisplaced:(()=>void)|undefined,wholeRelease:(()=>unknown)|null=null,wholePanelBusy=false;
   const wholeBusied=new Set<HTMLButtonElement>(),wholeWaits:(()=>unknown)[]=[];
-  const busyButton=(b:HTMLButtonElement)=>{wholeBusied.add(b);const r=busy(b,WHOLE_LOADING);
+  const busyButton=(b:HTMLButtonElement,words=WHOLE_LOADING)=>{wholeBusied.add(b);const r=busy(b,words);
     let done=false;return ()=>{if(done)return;done=true;return Promise.resolve(r()).finally(()=>{wholeBusied.delete(b);});};};
+  const stepWord=()=>w!.status==='approved'?'Publish':'Submit';
+  // One place holds what changes the rota beside a Submit or Publish still opening (openingStep): a write control
+  // (loadWhole's `write`) and every Rota tools entry (withDraft, onWhole). Pressed on a window meanwhile it shows the
+  // wait, on its button or in words, and never acts later.
+  const stepWait=(pressed:HTMLButtonElement|null=null):Promise<boolean>|undefined=>{const run=openingStep(w!.id);if(!run)return;
+    const free=pressed&&!wholeBusied.has(pressed)?busyButton(pressed,stepReads.has(String(w!.id))?WHOLE_LOADING:'Checking…'):null;
+    if(!pressed)notify(`${stepWord()} is still opening · press again after it.`,'info');
+    return run.then(()=>false,()=>false).finally(()=>free?.());};
   const loadWhole=(pressed:HTMLButtonElement|null=null,replay?:()=>unknown,write=false,onDisplaced?:()=>void):Promise<boolean>=>{
+    if(write){const wait=stepWait(pressed);if(wait){onDisplaced?.();return wait;}}
+    // Anything else pressed while a Submit or Publish is opening only opens something: the newest choice, it opens in
+    // the step's place, and the step says so.
+    else if(replay&&openingStep(w!.id)){const words=stepWord();
+      for(const step of ['submit','publish'] as const)dropRun(reviewRuns,reviewRun(step,w!.id));
+      notify(`${words} stopped for what you opened · press ${words} again.`,'info');}
     const panel=document.querySelector('#schedule-view');
     const accept=!!replay&&!(loadingWhole&&(write||wholeWrite));
     if(loadingWhole){
@@ -4529,7 +4626,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       await redraw();
       // A redraw asked meanwhile (a check settling, a live update) draws last: the press waits for the newest one.
       for(let s=renderSerial;s!==nextSerial;){await latestRender;if(s===renderSerial)break;s=renderSerial;}
-      if(!here()||!held(id)||plannerMemo?.id!==id||plannerMemo.window)return false;
+      if(!here())return false;
+      // Forgotten again while the page was drawn (another live update): the waiting press is said, never dropped in silence.
+      if(!held(id)||plannerMemo?.id!==id||plannerMemo.window){if(next())notify('The rota changed while it loaded · press again.','info');return false;}
       const chip=card?document.querySelector<HTMLElement>(`#schedule-view [data-assignment="${CSS.escape(card)}"]`):null;
       if(chip&&focused&&document.activeElement!==chip)chip.focus({preventScroll:true});
       if(chip&&(focused||chip.matches(':hover')))showHoverOn(chip);
@@ -4537,7 +4636,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       // The press was for the period on screen then and the sessions as read: never run on another period, nor on
       // sessions someone changed meanwhile (said, so it is pressed again knowingly).
       const replay=next();
-      if(replay&&planDay===day&&schedView===layout){if(held(id)!.workspace.content_revision!==content)notify('The rota changed while it loaded · press again.','info');
+      if(replay){if(planDay!==day||schedView!==layout)notify('The view changed while the rota loaded · press again.','info');
+        else if(held(id)!.workspace.content_revision!==content)notify('The rota changed while it loaded · press again.','info');
         else try{await replay();}catch(e){reportError(e);}}
       return true;}
     catch(e){const replay=next(),retryWrite=wholeWrite;
@@ -4549,7 +4649,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     finally{next();panel?.removeAttribute('data-whole-loading');if(wholePanelBusy){panel?.removeAttribute('aria-busy');wholePanelBusy=false;}
       const r=wholeRelease;wholeRelease=null;void r?.();for(const rel of wholeWaits.splice(0))void rel();}};
   // Runs `f` on the page drawn whole: now, or once loadWhole has drawn it.
-  const onWhole=(f:()=>unknown)=>()=>windowDraft?loadWhole(null,f):f();
+  const onWhole=(f:()=>unknown)=>()=>windowDraft?stepWait()||loadWhole(null,f):f();
   // Picking a draft brings its days into view; a date in the address wins.
   // (With no day chosen yet, a draft that covers today opens on today's week.)
   // A ?shift= link (Resolve issues › Show on schedule, a message) names a session of this draft: it opens on the session's
@@ -4736,13 +4836,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const mayReopen=!w.archived_at&&['submitted','approved'].includes(w.status)&&permits(CAPABILITY.COORDINATOR);
     // L11: out of date is the rota's one status (rotaStatusPill), not a second pill; the review strip's "?" says why.
     // #1041: one opening of the review per rota; a second press, or a redraw's button, joins it (held, busy) until it opens.
-    const approveLabel=w.base_publication_id?'Approve changes':'Approve rota',approveWords=busyLabel(approveLabel);
-    const openApproval=()=>joinRun(reviewRuns,w.id,withDraft(async d=>{if(!decidesStep(d))return notDecider(d);const read=await readRotaReview(d);return approvalDialog(ctx(),d,form=>rotaReviewSummary(form,d,read,'approve'));}),
+    const approveLabel=w.base_publication_id?'Approve changes':'Approve rota';
+    const openApproval=()=>joinRun(reviewRuns,reviewRun('approve',w.id),live=>withDraft(async d=>{if(!live())return;if(!decidesStep(d))return notDecider(d);const read=await readRotaReview(d);if(live())return approvalDialog(ctx(),d,form=>rotaReviewSummary(form,d,read,'approve'));})(),
       ()=>notify(`${WAIT_WORDS.slow} the review…`,'info'));
-    const approveButton=():HTMLButtonElement=>{const b=button(approveLabel,openApproval,'primary keep-label'),run=reviewRuns.get(w.id);if(!run)return b;
-      notYet(b,approveWords).classList.add('is-busy');b.setAttribute('aria-busy','true');b.replaceChildren(el('span',{class:'spinner','aria-hidden':'true'}),approveWords);
-      const restore=()=>{if(!b.isConnected)return;const why=b.getAttribute('aria-describedby');b.replaceWith(approveButton());if(why)document.getElementById(why)?.remove();};
-      void run.then(restore,restore);return b;};
+    const approveButton=()=>holdPress(button(approveLabel,openApproval,'primary keep-label'),reviewRuns.get(reviewRun('approve',w.id)),busyLabel(approveLabel));
     // D25 (maintenance): Home's "Rota to review" (?approve=<rota>) opens the review at once, on a phone too; asked once.
     if(routeQuery.get('approve')===w.id){routeQuery.delete('approve');writeAddress(routeHash(view,routeParts,routeQuery));
       if(canDecide)void openApproval();}
@@ -4764,8 +4861,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // button). aria-disabled keeps its focus and tip; pressing it says why, with the setting for an admin.
     else if(sandbox&&draft&&permits(CAPABILITY.COORDINATOR)){const why=mergeBlocked();
       workflow.append(compact(button('Merge into rota…',()=>notify(why+'.','info',permits(CAPABILITY.ADMIN)&&!rotaCoordinatorIds.length?{label:'Choose Rota Coordinators',run:()=>navigate('configuration/'+addressOf('scheduling_groups'))}:undefined),'secondary',{'aria-label':'Merge into rota…','aria-disabled':'true','data-tip':why}),'fork'));}
-    else if(!sandbox&&permits(CAPABILITY.COORDINATOR)&&(w.status==='draft'||(w.status==='approved'&&!outdated)))workflow.append(compact(button(step,withDraft(publishDialog,`.planner-bar button[aria-label="${CSS.escape(step)}"]`),'secondary',{'aria-label':step,'data-busy':'Checking…',...(w.status==='draft'?{'data-step':''}:{}),'data-tip':w.status==='draft'?'Check it, then send it to an approver. Publish it here once approved.':'Check again, then publish to staff'}),'send'));
-    else if(w.status==='approved'&&!outdated&&permits(CAPABILITY.APPROVER))workflow.append(compact(button('Publish…',withDraft(publishDialog,'.planner-bar button[aria-label="Publish…"]'),'secondary',{'aria-label':'Publish…','data-busy':'Checking…'}),'send'));
+    else if(!sandbox&&permits(CAPABILITY.COORDINATOR)&&(w.status==='draft'||(w.status==='approved'&&!outdated)))workflow.append(compact(button(step,()=>openStep(w,open=>stepDraft().then(d=>d&&open(d))),'secondary',{'aria-label':step,'data-busy':'Checking…','data-rota-step':'',...(w.status==='draft'?{'data-step':''}:{}),'data-tip':w.status==='draft'?'Check it, then send it to an approver. Publish it here once approved.':'Check again, then publish to staff'}),'send'));
+    else if(w.status==='approved'&&!outdated&&permits(CAPABILITY.APPROVER))workflow.append(compact(button('Publish…',()=>openStep(w,open=>stepDraft().then(d=>d&&open(d))),'secondary',{'aria-label':'Publish…','data-busy':'Checking…','data-rota-step':''}),'send'));
     if(mayReopen)workflow.append(outdated
       // Outdated: the reason is known, so the note is optional.
       ?button('Reopen as draft',()=>confirmAction('Reopen as draft','Rules, people or availability changed since it was submitted. Reopen it, check it and submit it again. Published rotas are not changed.',async reason=>{await command('workspace.reopen',{reason:reason==='Routine update'?'Rules, people or availability changed since it was submitted':reason},w.id,w.revision);notify('Reopened as a draft. Check it, then submit it again.');await refresh();},'Reopen as draft',undefined,true),'primary')
@@ -4792,7 +4889,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // Archived drafts can show saved runs. Only a live draft can capture a baseline or run.
     const missingBaseline=draft&&!w.baseline,hasProposal=!!draftData&&proposalShown(draftData);
     auto=draftAccess?(missingBaseline
-      ?hold(button('Capture baseline',()=>void captureDraftBaseline(w,refresh).catch(reportError),'secondary',{'aria-label':'Capture baseline','data-tip':'Capture this draft\'s immutable inputs before auto-schedule'}))
+      ?hold(button('Capture baseline',()=>void captureDraftBaseline(w,refresh).catch(reportError),'secondary',{'aria-label':'Capture baseline','data-at-once':'','data-tip':'Capture this draft\'s immutable inputs before auto-schedule'}))
       :el('button',{type:'button',class:'button secondary auto-button'+(hasProposal?' has-proposal':''),
         'aria-label':reading?'Auto-schedule · loading the whole rota…':hasProposal?'Auto-schedule · proposal ready':'Auto-schedule',
         'aria-expanded':String(autoOpen),'aria-controls':'auto-panel','data-tip':draft?'Auto-schedule · fill open places using your rules':'Auto-schedule · view saved runs'},icon('sparkle'),el('span',{class:'label'},'Auto-schedule'))):null;
@@ -4892,7 +4989,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
             :draft&&fresh&&!whole&&fixSum?.must?[item('Resolve problems one by one','target',onWhole(()=>{const d=held(w.id);if(d)resolveNow(d);}))]:[]),
           // How many rules and targets this rota changes for itself shows beside each entry (the top bar has no rules chip).
           hold(menuItem(ROTA_TARGETS,'sliders',()=>{close();onWhole(()=>rotaTargetsDialog(w.id))();},{},(w.target_overrides||[]).length?plural((w.target_overrides||[]).length,'change'):'')),
-          ...(!phoneLite()&&w.baseline?[item('Baseline evidence','history',()=>void baselineEvidenceDialog(w))]:[]),
+          ...(!phoneLite()&&w.baseline?[item('Baseline evidence','history',()=>baselineEvidenceDialog(w))]:[]),
           ...(!draft&&canReviewBaseline(w)?[item('Review draft baseline','history',()=>void refreshDraftBaseline(w,refresh).catch(reportError))]:[]),
           ...(!draft&&w.baseline&&!phoneLite()&&permits(CAPABILITY.COORDINATOR)&&['draft','submitted','approved'].includes(String(w.status))?[item(DRAFT_CONFIG_TITLE,'sliders',()=>draftConfig(w))]:[])),
         // Changing a published rota makes an amendment: an edit, not sharing (SR-02).
@@ -4946,7 +5043,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A load that finishes after you have moved on must not take over the new page's top bar.
   if(mySerial!==renderSerial)return;
   commitPlannerBar(mySerial,()=>{
-    swapPlannerBar(bar,target);
+    swapPlannerBar(bar,target,w);
     // Fit after the swap so fitRow can release the outgoing toolbar's observers.
     fitRow(bar,['tight','tighter','tightest'],()=>phoneQuery.matches||[bar,...bar.querySelectorAll<HTMLElement>('.health-pills')].some(e=>e.scrollWidth>e.clientWidth+1));
   });
@@ -4959,9 +5056,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const bodyWrap=el('planner-scroll-box',{class:'planner-body'+(checkingDraft(w)&&draft&&!fresh?' is-working':'')});const mainCol=el('planner-scroll-box',{class:'planner-main'});bodyWrap.append(mainCol,side);
   let reloadScheduling:((onlyIfUnknown?:boolean)=>Promise<void>)|undefined,pendingOpenReload=false;
   // The top bar is redrawn in place (a rota check landing): a press it replaces mid-way still acts (dom.ts footerAct).
-  if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule',()=>loadWhole(auto,()=>currentAuto()?.click(),true));
+  if(auto?.classList.contains('auto-button')&&windowDraft)footerAct(auto,'auto-schedule:'+w?.id,()=>loadWhole(auto,()=>currentAuto()?.click(),true));
   else if(auto?.classList.contains('auto-button')&&!whole)auto.addEventListener('click',()=>{schedulingSettings.open=true;switchView('week');void redraw();});
-  else if(auto?.classList.contains('auto-button'))footerAct(auto,'auto-schedule',()=>unpin(()=>{
+  else if(auto?.classList.contains('auto-button'))footerAct(auto,'auto-schedule:'+w?.id,()=>unpin(()=>{
     // A superseded bar hands the press to the current one; the current bar while its redraw is still being attached
     // (bar swapped in first, body after) toggles its own panel, which then attaches open or closed.
     if(!side.isConnected&&currentAuto()!==auto){currentAuto()?.click();return;}schedulingSettings.open=side.hidden;side.hidden=!schedulingSettings.open;auto!.setAttribute('aria-expanded',String(schedulingSettings.open));if(schedulingSettings.open){closeWeekPanel();side.querySelector<HTMLElement>('summary,button')?.focus({preventScroll:true});
@@ -5531,6 +5628,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     if(document.querySelector('[data-rota-targets]')){const other=document.querySelector('dialog[open]');if(other)other.addEventListener('close',reopenTargets,{once:true});else reopenTargets();}
     void data;
   }
+  evidenceOpen?.sync();  // a refresh, a capture or an Undo may have given this rota another baseline
   // Footer, left: the health of what is in view. With a draft: its open places, blocking, overlaps and score (where
   // you act). Published only: the published days in view (planners), or your duties (staff).
   // One definition for drafts and the published layer: the sessions in the period on screen (a draft holds all its days).
@@ -6152,9 +6250,12 @@ async function applyOverlap(w:Row,v:OverlapValue|null){
  *  then takes the next governed step: submit a draft for review, or publish an approved rota. */
 /** What Submit, Publish and Approve read before they open: the rota's overlaps and its Fix list (the server's one object). */
 const rotaOverlaps=(id:string)=>get<Overlaps>('/api/schedule/overlaps?workspace_id='+encodeURIComponent(id));
-async function readRotaReview(data:WorkspaceData){
-  const [o,fix]=await Promise.all([rotaOverlaps(data.workspace.id),readFixList(data.workspace.id),readJobs(data)]);
-  return {o,fix};
+/** `current`: the rota's stage, revision and inputs after those reads too (`now`), for a rota about to be published. */
+async function readRotaReview(data:WorkspaceData,current=false){
+  const id=String(data.workspace.id),behind=(l:FixList)=>l.revision!=null&&Number(l.revision)<Number(data.workspace.revision);
+  // A list read just before the rota's last change (one read is shared by everyone who asks) is read again for this press.
+  const [o,fix]=await Promise.all([rotaOverlaps(id),readFix(id).then(l=>{if(!behind(l))return l;forgetFixList(id,Number(l.revision));return readFix(id);}),readJobs(data)]);
+  return {o,fix,now:current?await rotaMeta(data.workspace.id):null};
 }
 /** What a submitted rota carries for whoever decides it (one component: the review strip, Approve and Publish): the
  *  coordinator's note (ME-25, `note` false while submitting) and, for an amendment, what it changes session by session,
@@ -6269,13 +6370,22 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix}:Awaited<R
   queueMicrotask(sync);
   return state;
 }
-async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:{generation:string;checked:ManualPress|null;receipt:CheckReceipt|null}){
+async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:{generation:string;checked:ManualPress|null;receipt:CheckReceipt|null},live:()=>boolean=()=>true,again=false):Promise<void>{
   let w=data.workspace;
   if(w.archived_at)throw new Error('Restore the archived rota before submitting it for review.');
   // The dialog belongs to the page and rota it was asked from: leaving either cancels it (LIVE-01).
   // SW3-B-02: the page, not the whole address: a redraw that rewrites the week or a query parameter meanwhile is not
-  // leaving, and returning then left Submit doing nothing at all.
-  const page=()=>location.hash.split(/[/?]/)[0],here=page(),rota=w.id,left=()=>page()!==here||workspaceId!==rota;
+  // leaving, and returning then left Submit doing nothing at all. `view`, not the address: an old #planner/<rota> link is
+  // rewritten to #schedule/… while the page draws.
+  // The rota in view, as at the press: the Fix list opened by its link names it in the address alone, and a Submit there
+  // ended at once in silence.
+  const here=view,rota=w.id,at=rotaInView(),left=()=>!live()||view!==here||rotaInView()!==rota&&rotaInView()!==at;
+  // A press always ends in its dialog or in words. Stopped while the person is still on this rota, in the session and with
+  // the access they pressed it in, it says so; only a page left, a sign-out or a withdrawn access ends it quietly.
+  const session=sessionKey(),epoch=checkAccessEpoch,step=w.status==='approved'?'Publish':'Submit';
+  const stopped=(words=`The rota changed while it was being checked · press ${step} again.`,gone?:()=>boolean,now=w)=>{
+    if(!left()&&session===sessionKey()&&epoch===checkAccessEpoch)refuseStep(now,checked&&!manualAllowed(w)?'This action is no longer available.':words,{gone});};
+  const checking=`This rota is already being checked · press ${step} when the check ends.`;
   // A rota check changes nothing, so it runs at once when the stored one is outdated (the button reads "Checking…").
   let checked:ManualPress|null=resumed?.checked??null,receipt:CheckReceipt|null=resumed?.receipt??null;
   // The draft's check generation (checkGeneration) this Submit started in, taken again once its own check was claimed
@@ -6289,9 +6399,10 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     // every Check again of the draft until it settles. Never beside a check of the draft already going (checkObserved:
     // the automatic check, a job the rota's list holds or this page follows), which the Submit waits for (fixBar). It
     // says nothing itself: the dialog follows.
-    if(checkObserved(String(rota),Number(w.revision)))return;
+    const busy=()=>stopped(checking,()=>!checkObserved(String(rota),Number(w.revision))&&!manualRequests.has(String(rota)));
+    if(checkObserved(String(rota),Number(w.revision)))return busy();
     const request=claimCheckRequest(w);
-    if(!request)return;
+    if(!request)return busy();
     generation=checkGeneration(String(rota));  // its own claim moved it
     // Held: losing the request (a reset or a withdrawn access drops it, even when regranted since), the session, the
     // coordinator access, the generation or the page stops this Submit before the whole read, even on the same draft;
@@ -6302,11 +6413,11 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     try{
       let reply:{workspace?:Row;validation?:Row};
       try{reply=await command<{workspace?:Row;validation?:Row}>('workspace.validate',{reason:'Check before publishing'},w.id,w.revision);}
-      catch(e){failed(e);return;}
-      if(!holds())return;
+      catch(e){failed(e);return stopped();}
+      if(!holds())return stopped();
       receipt=checkReceipt(String(rota),Number(w.revision),reply);
-      try{data=await rotaWhole(w.id);}catch(e){failed(e);return;}
-      if(!holds())return;
+      try{data=await rotaWhole(w.id);}catch(e){failed(e);return stopped();}
+      if(!holds())return stopped();
       w=data.workspace;
     }finally{releaseManualCheck(request);}  // only its own holds come back: a replacement keeps the draft's
     checked=request;
@@ -6324,16 +6435,30 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
   const unmatched=(review?:{fix:FixList})=>!!checked&&(!receipt||!receiptMatches(receipt,w)||
     checkSuperseded(String(rota),receipt.revision)||!!review&&!receiptListed(receipt,review.fix));
   const superseded=(review?:{fix:FixList})=>{if(!unmatched(review))return false;if(!left()&&!gone()&&same())void refresh();return true;};
-  if(superseded())return;
+  if(superseded())return stopped();
   // A Retry (below) is this same Submit: stopped as it would be (another check request of the draft since, even one
   // of the same revision, finished or still on its way; a page left; a reset or a withdrawal) before reading anything.
-  if(resumed&&(left()||gone()||!same()))return;
+  if(resumed&&(left()||gone()||!same()))return stopped();
   // A read that failed says so, with Retry, instead of the button going quiet (SW3-B-02). Retry reads the review again
   // for this Submit's own generation and receipt (`resumed`), never a new Submit of what is held now, which would skip
   // its check (the fingerprint already current) and match nothing.
-  const read=await readRotaReview(data).catch(e=>{if(left()||sessionChanged(e)||gone()||!same()||superseded())return null;
-    notify(couldntLoad('the rota’s checks',e),'error',{label:'Retry',run:()=>publishDialog(data,opt,{generation,checked,receipt})},e);return null;});
-  if(!read||left()||gone()||!same()||superseded(read))return;
+  const read=await readRotaReview(data,w.status==='approved').catch(e=>{if(left()||sessionChanged(e)||gone()||!same()||superseded()){stopped();return null;}
+    refuseStep(w,couldntLoad('the rota’s checks',e),{error:e,retry:()=>openStep(data.workspace,open=>open(data),opt,{generation,checked,receipt})});return null;});
+  if(!read)return;
+  if(left()||gone()||!same()||superseded(read))return stopped(checked&&read.fix.summary.check_status==='running'?checking:undefined);
+  // The list and the rota on screen are one revision, and an approved rota is still approved for the rules, people and
+  // availability of now: reviewed as it is now, never as it was.
+  const {now}=read,outdated=!!now&&rotaOutdated(now.workspace,now);
+  if(outdated||now&&(now.workspace.status!==w.status||now.workspace.revision!==w.revision)||read.fix.revision!=null&&Number(read.fix.revision)!==Number(w.revision)){
+    // The copy held here is behind that: every later press and draw reads the rota again, whatever this refresh ends in,
+    // and this same press goes on with the rota as it is now, once (never past a check it asked for: `checked`).
+    const newest=Number(now?.workspace.revision??read.fix.revision);knowRevision(String(rota),newest);
+    if(!again&&!checked&&!outdated&&newest>Number(w.revision)&&(!now||now.workspace.status===w.status)){
+      const d=await wholeRota(String(rota),false,true,true);if(left()||!same())return stopped();
+      void refresh();
+      return d.workspace.status===w.status?publishDialog(d,opt,undefined,live,true):stopped('This action is no longer available.',undefined,d.workspace);}
+    void refresh();
+    return stopped(outdated?'Rules, people or availability changed since it was approved, so it can’t be published as it is.':now&&now.workspace.status!==w.status?'This action is no longer available.':undefined,undefined,now?.workspace);}
   const {o}=read,approved=w.status==='approved';
   formDialog(approved?`Publish ${w.name}`:`Submit ${w.name} for review`,approved?'Staff are told as soon as you publish.':'',form=>{
     // Submit is named for what it does: with acknowledged gaps it says how many, and is pressed twice.
@@ -6418,7 +6543,8 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   // V08: a summary without a score (an applied run's command_changes check and its fix_list_after say score null) shows
   // the rota's current check's score, which the complete check patches into the held draft (applyCheckDelta).
   const held=fixCache.get(id)?.list,added=!g&&held&&agrees(held,s)?held.causes.filter(c=>c.level==='must'&&c.new).length:0;
-  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFixList(id),held:()=>{const h=fixCache.get(id)?.list;return h&&agrees(h,s)?h:heldFixList(id,s);},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
+  const pills=fixPills(g?{...s,must:g.must,could:g.could,score:null}:{...s,added,score:s.score??(score?shownScore(score):null)},{load:()=>readFix(id),held:()=>{const h=freshFix(fixCache.get(id)?.list);return h&&agrees(h,s)?h:freshFix(heldFixList(id,s))||null;},open:()=>openIssues(id),breakdown,hooks:fixHooks(id,displayData,w),step});
+  const problem=ruleProblemPill(id,rotaNotices(id),openNotice);if(problem)pills.append(problem);
   if(g)pills.prepend(el('span',{class:'footer-group'},g.name));
   if(data&&proposalShown(data))pills.prepend(proposalPill(data));
   // Owner, 7 Nov 2026: the score shows whenever the rota has one, not only once nothing must be fixed. Capped, it says
@@ -6666,7 +6792,7 @@ function scoreCheckHooks(mySerial:number){
     setLeave:(dirty:(()=>boolean|string)|null)=>setLeaveCheck(mySerial,dirty),
     choices:(kind:string)=>choices(rows(kinds[kind]||'people'),(kinds[kind]||'people')==='people'),
     openIssues,openRules:(id:string)=>openRotaPanel(id),openScoring:()=>navigate('configuration/auto_schedule'),
-    submit:(id:string)=>void rotaWhole(id).then(publishDialog).catch(reportError),
+    submit:(id:string)=>void openStep({id,status:'draft',revision:0},open=>rotaWhole(id).then(open)),
     // Rota's draft of the same sessions (score_check.auto), opened with Auto-schedule ready to run (the Planner's own flow).
     autoSchedule:(id:string)=>void rotaMeta(id).then(d=>autoSameSessions(id,d.workspace.revision))
       .then(r=>rotaMeta(r.workspace.id)).then(d=>openPaletteRota(d.workspace,true)).catch(reportError),
@@ -6686,6 +6812,11 @@ type FixFocus={rota:string;cause?:string;shift?:string;/** Only these causes (an
 // `fixClosedMidDraw`: a close of the docked Fix list called during drawFixPanel's synchronous redraw, decided at its end.
 let fixFocus:FixFocus|null=null,fixPanelRota='',fixDraws=0,fixRefreshing=false,fixClosedMidDraw:(()=>void)|null=null;
 const fixCache=new Map<string,{key:string;list:FixList}>(),fixChipsOpen=new Set<string>();
+/** The scheduling inputs' revision each Fix list was read at: a rule changed since may have changed its rule_notices. */
+const fixInputs=new WeakMap<FixList,number>(),inputsNow=()=>me?.organisation.input_revision??0;
+/** `l` unless the rules changed since it was read, or it is not known when it was read: then it is read again, never shown. */
+const freshFix=(l:FixList|null|undefined)=>l&&(fixInputs.get(l)??-1)>=inputsNow()?l:undefined;
+const readFix=(id:string)=>{const inputs=inputsNow();return readFixList(id).then(l=>{fixInputs.set(l,inputs);return l;});};
 const planOnDesk=()=>!phoneQuery.matches&&permits(CAPABILITY.COORDINATOR);
 const openIssuesPage=(workspace:string)=>navigate(routeHash('schedule',['issues'],{draft:workspace}).slice(1));
 function openIssues(workspace:string,focus:{cause?:string;shift?:string;only?:string[];chosen?:boolean}={}){
@@ -6757,6 +6888,7 @@ function applyFixReply(r:Row|null|undefined){
   fixReading.delete(id);
   fixCache.set(id,{key:patched?fixKey(patched.revision,patched.validation as Row|undefined)
     :fixKey((r as Row)?.workspace?.revision,((r as Row)?.validation||(r as Row)?.workspace?.validation) as Row|undefined),list:now});
+  const inputs=fixInputs.get(was);if(inputs!==undefined)fixInputs.set(now,inputs);  // the delta says nothing about the rules' notices
 }
 /** A rota change the whole draft held already includes (a whole read that landed after the edit): nothing to read again. */
 function heldAlready(c:LiveChange):boolean{
@@ -6784,9 +6916,10 @@ function settleDone(id:string,l:FixList){
 /** A Fix list's cache key: the rota's revision and its check's stamp (evaluated_at, and `scope` while only an edit's
  *  sessions were checked). */
 const fixKey=(revision:unknown,v:Row|null|undefined)=>JSON.stringify([revision,v?.evaluated_at??null,v?.scope??null]);
-/** The summary (or the lean list) describes exactly the draft's stored check, idle: no job queued or running. The lean
- *  list says Z for the same UTC instant (edit_delta.ts compareCheckedAt keeps the microseconds). */
-const summaryMatchesCheck=(s:FixSummary,w:Row)=>!s.checking&&s.check_status!=='running'&&s.check_status!=='queued'&&!!s.checked_at&&
+/** The summary (or the lean list) describes exactly the draft's stored check, idle: no job queued or running (`waiting`:
+ *  one still queued is allowed). The lean list says Z for the same UTC instant (edit_delta.ts compareCheckedAt keeps the
+ *  microseconds). */
+const summaryMatchesCheck=(s:FixSummary,w:Row,waiting=false)=>(waiting&&s.check_status==='queued'||!s.checking&&s.check_status!=='running'&&s.check_status!=='queued')&&!!s.checked_at&&
   compareCheckedAt(s.checked_at,w.validation?.evaluated_at)===0;
 const listMatchesCheck=(l:FixList,w:Row)=>l.workspace_id===w.id&&l.revision===w.revision&&
   l.fingerprint===w.validation?.fingerprint&&summaryMatchesCheck(l.summary,w);
@@ -6887,19 +7020,19 @@ function fixFocusHooks(id:string,data:WorkspaceData|null,l:FixList,again:()=>voi
  *  an edit's fix_list_delta brought up to date counts as read for that revision, so an edit never costs a read; the
  *  complete check's result is read when it lands. */
 /** A Fix list read in flight per rota, with the key it was asked for. */
-const fixReading=new Map<string,{key:string;read:Promise<FixList>}>();
+const fixReading=new Map<string,{key:string;inputs:number;read:Promise<FixList>}>();
 async function fixListFor(id:string,data:WorkspaceData|null,force=false):Promise<FixList>{
   // The rota's revision and its check's stamp (evaluated_at, and `scope` while only an edit's sessions were checked): the
   // complete check landing changes it; an edit's own revision is the delta's (never the client's checking flag).
   const key=fixKey(data?.workspace.revision,data?.workspace.validation as Row|undefined);
-  const now=fixCache.get(id);if(now?.key===key&&!force)return now.list;
+  const now=fixCache.get(id),inputs=inputsNow();if(now?.key===key&&!force&&freshFix(now.list))return now.list;
   // Two draws asking at once share one read (the capture saw the second send an ETag the first had replaced).
-  const pending=fixReading.get(id);if(pending?.key===key&&!force)return pending.read;
-  const read=readFixList(id).then(l=>{
-    if(fixReading.get(id)?.read!==read)return fixCache.get(id)?.list||l;
+  const pending=fixReading.get(id);if(pending?.key===key&&pending.inputs>=inputs&&!force)return pending.read;
+  const read=readFix(id).then(l=>{
+    if(fixReading.get(id)?.read!==read)return freshFix(fixCache.get(id)?.list)||l;
     fixCache.set(id,{key,list:l});settleDone(id,l);return l;})
     .finally(()=>{if(fixReading.get(id)?.read===read)fixReading.delete(id);});
-  fixReading.set(id,{key,read});return read;
+  fixReading.set(id,{key,inputs,read});return read;
 }
 /** Where the focus is inside `root` (its row's cause, the control's name), and a function that puts it back on the same
  *  control in a redrawn `root`: the chip, the Assign, the Show it was on. Nothing when the focus was elsewhere. */
@@ -7086,7 +7219,7 @@ function fixBar(data:WorkspaceData,openAuto?:(button:HTMLButtonElement)=>void){
   // ME-15: on the Fix list the panel opens beside it, in place; elsewhere the schedule opens with its panel.
   const auto:HTMLButtonElement|null=steps?compact(button('Auto-schedule',()=>{const s={...(schedulingByRota.get(w.id)||{...freshScheduling(w.id),...ownSetup(w.id)}),open:true};
     schedulingByRota.set(w.id,s);schedulingSettings=s;if(openAuto)openAuto(auto!);else toRota();},'secondary auto-button',{'aria-controls':'auto-panel','aria-expanded':'false'}),'sparkle'):null;
-  const submit=steps?compact(button('Submit for review…',()=>void publishDialog(data).catch(reportError),'secondary',{'data-busy':'Checking…','data-step':''}),'send'):null;
+  const submit=steps?compact(button('Submit for review…',()=>openStep(w,async open=>open(await knownDraft(data))),'secondary',{'data-busy':'Checking…','data-step':'','data-rota-step':''}),'send'):null;
   if(submit&&serverChecking(w.validation)){
     const running=autoChecking&&autoCheckKey.startsWith(`${w.id}:${w.revision}:`)&&!checkStalled(),since=saveCheckClock.since(String(w.id),w.validation?.stale_since,checkStarted);
     notYet(submit,running?checkWait(since):CHECK_INCOMPLETE,true);
@@ -7169,7 +7302,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     // Only what someone on the rota holds that day (F-09: no retired or test programmes, no rank nobody has).
     fields:[{key:'category_ids',label:'Rank',choices:choices(rows('categories').filter(r=>heldBy(ranks).has(r.id)))},{key:'programme_ids',label:'Programme',choices:choices(rows('programmes').filter(r=>heldBy(programmes).has(r.id)))},{key:'tags',label:'Tag',choices:tagChoices}]}));
   if(mySerial!==renderSerial)return;
-  if(data)commitPlannerBar(mySerial,()=>swapPlannerBar(fixBar(data,openAuto),target));
+  if(data)commitPlannerBar(mySerial,()=>swapPlannerBar(fixBar(data,openAuto),target,data.workspace));
   const pageGate=rotaFixGateCheck(id,scheduleCache.drafts.get(id)||data,list.summary);
   // The page a press on it confirms against: this draw's own whole read (never a copy kept after a failed one) and the
   // list it painted, its gate idle.
@@ -7208,11 +7341,16 @@ function otherFixes(c:FixCause,data:WorkspaceData|null):HTMLElement[]{
   return [...leaveActions,...fixActions(data,hints,()=>{},[],{except:c.action?.kind,quiet:true}),...(people?[people]:[])];
 }
 // A cause with sessions is shown in focus (R3); one about people only (a quota) marks them in the People view.
+const openNotice=(n:RuleNotice,notices:RuleNotice[]=[n])=>void openRuleSource(n.rule_id,{personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind,notices}).catch(reportError);
+/** The rule of a Fix list cause, with what this rota already says about it. */
+const openCauseRule=(rota:string,l:FixRuleLine,person?:string)=>void openRuleSource(l.rule_id,{personId:l.person_id||person||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision,notices:rotaNotices(rota)?.filter(n=>n.rule_id===l.rule_id)}).catch(reportError);
+/** The rules that do not do what they say on these rotas' days, from the list held or the rota list. */
+const rotaNotices=(id:string)=>freshFix(fixCache.get(id)?.list)?.rule_notices??rotaRows.find(r=>r.id===id)?.rule_notices as RuleNotice[]|undefined;
 const fixHooks=(id:string,data:WorkspaceData|null,w:Row|null|undefined=data?.workspace):FixHooks=>{let starts:Map<string,string>|undefined;return {act:c=>fixAction(c,id,data),fixes:c=>otherFixes(c,data),
   addSession:w?.status==='draft'&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?()=>(data?Promise.resolve(data):wholeRota(id)).then(d=>shiftForm(ctx(),d)).catch(reportError):undefined,
   show:(c,all)=>{if(causeShifts(c).length)focusCause(id,all,all.indexOf(c));else if(data){workspaceId=id;draftNone=false;showAffected(data,c.evidence as Row[]);}},
   shows:c=>causeShifts(c).length>0||!!data&&c.person_ids.length>0,
-  openLine:l=>void openRuleSource(l.rule_id,{personId:l.person_id??undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError),ruleName:rid=>String(find('policies',rid)?.name||''),
+  openLine:l=>openCauseRule(id,l),openNotice,ruleName:rid=>String(find('policies',rid)?.name||''),
   label:(kind,x)=>{if(kind!=='shifts')return name(kind,x);const s=data?.shifts.find(y=>y.id===x);return s?`${s.type_snapshot?.name||'Session'} · ${dayName(s.start)} ${hours(s.start,s.end)}`:x;},
   start:x=>{starts??=new Map((data?.shifts||[]).map(s=>[s.id,String(s.start)]));return starts.get(x);}};};
 /** One cause's one action (maintenance action kinds), on its own rota. Nothing here changes the rota: each opens the step that
@@ -7227,7 +7365,7 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
   if(a.kind==='adjust_rota'){const l=c.rule_lines[0],w=data?.workspace||scheduleCache.drafts.get(id)?.workspace,one=sc.person_ids?.length===1?sc.person_ids[0]:'';
     if(a.available===false||l?.source_kind==='fact'||l?.adjustable===false){
       if(a.unavailable_reason)notify(a.unavailable_reason,'info');
-      if(l)void openRuleSource(l.rule_id,{personId:l.person_id||one||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError);
+      if(l)openCauseRule(id,l,one);
       return;
     }
     // One person: the rule line panel prefilled from the binding line (B4: Apply to this rota, its effect, or propose).
@@ -7236,7 +7374,7 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
     if(l&&w)adjustForRotaDialog({rule_id:l.rule_id,line_id:l.line_id,slot:l.slot,person_ids:sc.person_ids,starts_on:sc.starts_on,ends_on:sc.ends_on,
         expected_policy_revision:l.policy_revision,finding_key:c.finding_keys?.[0],evidence_hash:c.evidence_hash},w,
       {ruleName:rid=>String(find('policies',rid)?.name||''),person:pid=>name('people',pid),done:refresh});
-    else if(l)void openRuleSource(l.rule_id,{personId:l.person_id||one||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError);return;}
+    else if(l)openCauseRule(id,l,one);return;}
   // The server's exact fix hints (maintenance scope.prefills): the sessions the rule needs, or who may work them. Several
   // hints are alternatives, offered side by side (fixActions), never merged into one wider scope.
   if(a.kind==='add_sessions'||a.kind==='open_eligibility'){
@@ -7253,7 +7391,7 @@ function fixAction(c:FixCause,id:string,data:WorkspaceData|null){
   if((a.kind as string)==='refresh_sessions'){const ids=causeShifts(c);if(!ids.length)return;
     void (data?Promise.resolve(data):rotaWhole(id)).then(d=>bulkImpactDialog(ctx(),d,ids,'refresh_types',()=>{})).catch(reportError);return;}
   if(a.kind==='open_line'||a.kind==='review_targets'){const l=c.rule_lines[0],one=sc.person_ids?.length===1?sc.person_ids[0]:c.person_ids?.length===1?c.person_ids[0]:undefined;
-    if(l)void openRuleSource(l.rule_id,{personId:l.person_id||one,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision}).catch(reportError);else navigate('rules');return;}
+    if(l)openCauseRule(id,l,one);else navigate('rules');return;}
   if(a.kind==='choose_cover'){const s=data?.shifts.find(x=>sc.shift_ids?.includes(x.id));
     if(s){workspaceId=id;draftNone=false;queueFill(id,s.id);toCalendar(s);navigate(routeHash('schedule',[schedView,planDay],{edit:id}).slice(1));}else open();return;}
   // A scoped run (Plan their weeks, Rebalance): Auto-schedule opens on What to fill with these people and dates, keeping
@@ -7417,11 +7555,12 @@ function healthPill(data:WorkspaceData|null,tone:string,name:IconName,text:strin
  *  tones and words as a draft's, each opening the issued check's list; the published layer's own signals (absences on
  *  duty, extra cover, the score) sit beside them. */
 function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<ScheduleWindow['summary']>,absent:PublishedOperationalWarning[]=[]){
-  const v=data.workspace.validation;
+  const v=data.workspace.validation,w=data.workspace,problem=ruleProblemPill('published',rotaRows.filter(r=>r.publication_id&&String(r.starts_on)<String(w.ends_on)&&String(r.ends_on)>String(w.starts_on))
+    .flatMap(r=>r.rule_notices as RuleNotice[]||[]),openNotice);
   let wrap:HTMLElement=el('div',{class:'health-pills',role:'group','aria-label':'Rota health'});
   if(proposalShown(data))wrap.append(proposalPill(data));
   // The current absence warning is the server's, apart from any stored check: it shows with or without one.
-  if(!v){wrap.append(el('span',{class:'health-pill neutral'},icon('clock'),'Not checked yet'));if(absent.length)wrap.append(absencePill(absent,data.shifts));return wrap;}
+  if(!v){wrap.append(el('span',{class:'health-pill neutral'},icon('clock'),'Not checked yet'));if(absent.length)wrap.append(absencePill(absent,data.shifts));if(problem)wrap.append(problem);return wrap;}
   const byId=new Map(data.shifts.map(s=>[s.id,s]));
   const {sessions_with_gaps:gaps,blocking:errors,advisory:warnings,extra_cover_sessions:extra}=counts;
   // The lists group findings by cause: the check's cause groups are read when a list first opens (once per check),
@@ -7430,7 +7569,7 @@ function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<Schedul
   // Sessions short of people are must-fix causes too (the server counts them in `must`): one pill lists both, the open
   // places first, never a separate "need staff" count beside it.
   const must=counts.must||(errors?errors:0)||(gaps?gaps:0),could=counts.could||warnings;
-  if(must||could){const shown=wrap;wrap=fixPills({must,could,checking:false,submission_issue:null,score:null,checked_at:null} as unknown as FixSummary,{step:null,clear:fresh?'All clear':'Was clear',
+  if(must||could){const shown=wrap;wrap=fixPills({must,could,checking:false,submission_issue:null,score:null,checked_at:null} as unknown as FixSummary,{step:null,clear:problem?null:fresh?'All clear':'Was clear',
     lists:{must:close=>{const r=rotaIssues(data,close),xs=[...r.gaps,...r.otherErrors];
         return xs.length?issueList(xs,{label:mustWords(must),limit:60,done:close}):emptyLine('Nothing to show.',null,'popover-section');},
       could:close=>groupedWarnings(data,close)},before:causes});
@@ -7438,9 +7577,10 @@ function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<Schedul
   // Published days: an approved absence that now overlaps an issued duty (the server's current warning, apart from the
   // stored check the other pills read). The publication stays as approved; the duty still needs cover.
   if(absent.length)wrap.append(absencePill(absent,data.shifts));
+  if(problem)wrap.append(problem);
   if(extra)wrap.append(healthPill(data,'info extra-cover','clock',`${extra} extra cover open`,EXTRA_COVER_OPEN(extra),close=>rotaIssues(data,close).extraCover));
   if(!data.shifts.some(s=>!s.cancelled)&&!must&&!could&&!extra)wrap.append(el('span',{class:'health-pill neutral','data-ctip':'No sessions yet'},icon('calendar'),el('span',{class:'label'},'No sessions yet')));
-  else if(!must&&!could&&!extra&&!absent.length){const t=fresh?'All clear':'Was clear';wrap.append(el('span',{class:'health-pill ok','data-ctip':t},icon('check'),el('span',{class:'label','aria-hidden':'true'},t),el('span',{class:'sr-only'},t)));} // a tight bar (phones) shows just the tick
+  else if(!must&&!could&&!extra&&!absent.length&&!problem){const t=fresh?'All clear':'Was clear';wrap.append(el('span',{class:'health-pill ok','data-ctip':t},icon('check'),el('span',{class:'label','aria-hidden':'true'},t),el('span',{class:'sr-only'},t)));} // a tight bar (phones) shows just the tick
   // Keyed by the rota and its session count: adding or removing sessions (an empty rota filled from templates) starts a
   // new baseline, so the footer never claims a jump like −100 from an empty rota; edits to assignments show their change.
   // No score while there is nothing to score (an empty rota): "No sessions yet" says it, no second "n/a" pill (G-41).
@@ -7662,7 +7802,11 @@ function copySelected(data:WorkspaceData){
     inlineCheck(target,()=>ids.length>100?`Copy up to 100 sessions at a time (${ids.length} selected).`:'');
     const reason=routineNote();
     form.append(target.wrap,presets,reason.wrap);
-    const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,dateValue(target.input)),reason:routineReason(reason.input.value)}}));
+    const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,dateValue(target.input)),reason:routineReason(reason.input.value)}}),
+      false,undefined,undefined,undefined,undefined,undefined,
+      // Only the day can be refused here: a named supervisor is copied too, and has to be available on it.
+      ()=>data.shifts.some(s=>ids.includes(s.id)&&s.participants.some(p=>p.supervisor_person_id))
+        ?()=>'A named supervisor in these sessions can’t be kept on the new day. Choose another day, or change the supervisor in the session first.':undefined);
     return async()=>{await save();selected.clear();};
   },'Copy into draft');
 }
@@ -8285,7 +8429,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   if(catalogueKind==='notifications'){await notificationPolicyPage(target,me!.department.id,dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='integrations'){await integrationsPage(target,zone(),dirty=>setLeaveCheck(mySerial,dirty));return;}
   if(catalogueKind==='sign_in'){await signInConfigPage(target,dirty=>setLeaveCheck(mySerial,dirty));return;}
-  if(catalogueKind==='connected_agents'){await connectedAgentsPage(target,{zone:zone(),navigate});return;}
+  if(catalogueKind==='connected_agents'){await connectedAgentsPage(target,{zone:zone(),navigate,showCalls:permits(CAPABILITY.AGENT_CALLS_READ)});return;}
   if(catalogueKind!=='programme_memberships')pendingMembershipPreset=null;
   const createPreset=catalogueKind==='programme_memberships'&&pendingMembershipPreset?pendingMembershipPreset:undefined;
   const items=rows(catalogueKind);
@@ -8482,7 +8626,7 @@ function peopleBulkActions(ids:string[]):BulkAction[]{
     ...(permits(CAPABILITY.COORDINATOR)?[{label:'Record leave',icon:'leave' as const,more:true,run:(i:string[],d:()=>void)=>formDialog(`Record leave for ${plural(i.length,'person','people')}`,'',form=>{
       const save=availabilityFields(ctx(),form,false,{person_ids:i});return async()=>{await save();d();};},'Record leave')}]:[]),
     ...(picked.some(p=>(p.configured_active??p.active)!==false)&&manage?[{label:'Switch off',icon:'power' as const,danger:true,more:true,run:(i:string[],d:()=>void)=>switchOff('people',i,'Switch off',d)}]:[]),
-    ...(picked.length&&picked.every(p=>p.active===false)&&permits(CAPABILITY.ADMIN)?[{label:'Remove personal details',icon:'trash' as const,danger:true,run:(i:string[],d:()=>void)=>confirmAction(`Remove personal details of ${plural(i.length,'former staff member')}`,'For people who have left. Their name, contact and staff details, private leave reasons and notes, calendar links and sign-in are removed for good; they appear as “Former staff member”. Rotas, publications and the audit log keep what they recorded.',async reason=>{await runBulk({collection:'people',noun:['person','people'],destructive:true,verb:'Remove details of',message:n=>`Personal details removed for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
+    ...(picked.length&&picked.every(p=>p.active===false)&&permits(CAPABILITY.ADMIN)?[{label:'Remove personal details',icon:'trash' as const,danger:true,run:(i:string[],d:()=>void)=>confirmAction(`Remove personal details of ${plural(i.length,'former staff member')}`,'For people who have left. Their name, contact and staff details, private leave reasons and notes, calendar links, sign-in and rows in applied imports are removed for good; they appear as “Former staff member”. Rotas, publications and the audit log keep what they recorded.',async reason=>{await runBulk({collection:'people',noun:['person','people'],destructive:true,verb:'Remove details of',message:n=>`Personal details removed for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
       body:{item_kind:'person.anonymise',items:i.map(id=>({target_id:id,expected_revision:picked.find(p=>p.id===id)!.revision})),reason}});},'Remove details')}]:[]),
   ];
   return actions;
@@ -9005,8 +9149,8 @@ function openFactSheet(fact:Row,opts:{requestedRevision?:number|null;revisionMis
     }});
 }
 /** Findings keep their approved source identity; its reviewed destination is navigation metadata only. */
-async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean})):Promise<boolean>{
-  const opts:RuleSourceTarget&{quiet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
+async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[]})):Promise<boolean>{
+  const opts:RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[]}=typeof target==='string'?{personId:target}:(target||{});
   type FactOpenOutcome='opened'|'not_found'|'handled';
   const openFact=async():Promise<FactOpenOutcome>=>{
     const handleFact=(fact:Row,personId?:string):FactOpenOutcome=>{
@@ -9088,7 +9232,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
       const noteText=revisionMismatch
         ?`This finding came from revision ${opts.revision}, while revision ${policy.revision} is now active.`
         :'The referenced line is no longer in the live revision of this rule.';
-      ruleSheet(policy,`${labelOf(policy)} · ${noteText}`);
+      ruleSheet(policy,`${labelOf(policy)} · ${noteText}`,{notices:opts.notices});
       return true;
     }
     if(opts.line!=null&&!revisionMismatch&&lines[opts.line]?.id){
@@ -9107,7 +9251,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
   const waiting=policy;
   const review=waiting.status==='proposed'&&may('policy.activate')?()=>ruleReview(waiting,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),mayDecide(me!,'rule.activate',waiting.created_by===me!.identity_id),
     refresh,name,zone(),false,[],labelOf(waiting),'',ctx()):undefined;
-  ruleSheet(policy,labelOf(policy),undefined,review);
+  ruleSheet(policy,labelOf(policy),{review,notices:opts.notices});
   return true;
 }
 const ruleDetailView=new Map<string,string>();
@@ -9269,7 +9413,7 @@ function draftHealth(policy:Row):HTMLElement{
 }
 /** A stored strict order this version cannot write: shown with what it blocks and the way out, never offered for a change. */
 const rankedReadOnly=(policy:Row)=>policy.definition.rule.aim===RANKED_TURNS&&!me?.candidate_tier_writes;
-function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),review?:()=>unknown,position?:PanelPosition){
+function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,position,notices}:{inForce?:Set<string>;review?:()=>unknown;position?:PanelPosition;/** What the page it was opened from already says about its dates. */notices?:RuleNotice[]}={}){
   const definition=policy.definition,rule=definition.rule,scope=definition.scope||{};
   const catalogueEntry=rule.kind==='catalogue'?catalogueEntryOf(rule):undefined;
   const canEdit=policy.status!=='retired'&&may('rule.propose')&&!catalogueEntry&&!rankedReadOnly(policy);
@@ -9278,6 +9422,12 @@ function ruleSheet(policy:Row,title:string,inForce:Set<string>=limitsInForce(),r
     const edit=()=>canEdit?compact(button('Edit',change,'ghost small'),'edit'):'';
     const buildDetails=()=>{
     const panel=el('div',{class:'rule-detail-content rl-sheet-body'});
+    // A date compared with the duty itself: what the rule does now, in the server's words (read only where one is stored
+    // and the page it was opened from does not know it: the Rules pages leave out an ended rule and one of a single rota).
+    if(policy.status!=='retired'&&/"token":"(?:duty_|days_\w+_duty")/.test(JSON.stringify(definition))){const said=el('div');panel.append(said);
+      const read=()=>{said.replaceChildren();void readRuleCatalogue(ctx()).then(c=>said.replaceChildren(...ruleProblemDetails(c.rule_notices?.filter(n=>n.rule_id===policy.id))))
+        .catch(e=>{if(alive(said)&&!sessionChanged(e))said.replaceChildren(readFailed('what its dates do',e,read));});};
+      if(notices?.length)said.append(...ruleProblemDetails(notices));else read();}
     // Notes on how the rule behaves beyond who, when and its numbers.
     const notes:HTMLElement[]=[];
     if(policy._conversion_id)notes.push(el('div',{class:'actions'},el('span',{class:'muted'},'Retained source · current destinations:'),
@@ -10037,7 +10187,7 @@ async function rulesPage(target:HTMLElement){
       :[plural(family.length,'copy','copies'),`${formatDate(policy.starts_on)} – ${family.some(p=>!p.ends_on)?'no end':formatDate(lastIncludedDate(family.reduce((m,p)=>p.ends_on>m?p.ends_on:m,'')))}`]),
       policy.definition.workspace_id?'One rota only':'',policy.definition.calendar_entry_id?'Protected time':'',ruleName===title?'':ruleName].filter(Boolean).join(' · ');
     const review=waiting.length&&may('policy.activate')?()=>ruleReview(single?policy:waiting,permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER),mayDecide(me!,'rule.activate',waiting.some(p=>p.created_by===me!.identity_id)),refresh,name,zone(),false,waiting.flatMap(replacesFor),ruleName,plain,ctx()):undefined;
-    const open=()=>single?ruleSheet(policy,title,inForce,review,rulePosition(family)):familySheet(family,title,ruleName,rulePosition(family));
+    const open=()=>single?ruleSheet(policy,title,{inForce,review,position:rulePosition(family)}):familySheet(family,title,ruleName,rulePosition(family));
     const text=el('button',{type:'button',class:'rl-text'},el('strong',{},title),el('span',{},...states.map(s=>badge(single?s:`${family.filter(p=>ruleState(p)===s).length} ${s.toLowerCase()}`,'neutral','rl-state')),sub));
     text.addEventListener('click',open);
     // The pill spans the rule and its lines (copies): "1–2" when they differ.
@@ -10565,7 +10715,7 @@ function subscriptionDialog(){
 const yesNo=(v:unknown)=>/^(true|yes|y|1)$/i.test(String(v??'').trim())?'Yes':'No';
 async function importMapping(batchId:string){
   const batch=(await get('/api/imports/'+batchId)).batch;
-  if(batch.status!=='preview'){showDialog('Import source evidence',batch.source_name,body=>body.append(note('This source batch was already saved into a draft. The reviewed matches for each imported row are preserved.'),table(['Source row','Type','Location','Service','Person','Team lead','Overtime','Source note','Status'],batch.rows.map((r:any)=>[r.row_number,r.data.assignment_type,r.data.location,r.data.service,r.data.person,yesNo(r.data.team_lead),yesNo(r.data.overtime),r.data.source_note||'',statusBadge(r.shift_id?'current':'',r.shift_id?'Mapped':'Not mapped')]))));return;}
+  if(batch.status!=='preview'){showDialog('Import source evidence',batch.source_name,body=>body.append(note('This source batch was already saved into a draft. The reviewed matches for each imported row are preserved.'),table(['Source row','Type','Location','Service','Person','Team lead','Overtime','Source note','Status'],batch.rows.map((r:any)=>[r.row_number,r.data.assignment_type,r.data.location,r.data.service,r.data.person||fullNameOf(rows('people').find(p=>p.id===r.resolved?.person_id)),yesNo(r.data.team_lead),yesNo(r.data.overtime),r.data.source_note||'',statusBadge(r.shift_id?'current':'',r.shift_id?'Mapped':'Not mapped')]))));return;}
   const w=(await rotaMeta(batch.workspace_id)).workspace;
   if(batch.workspace_revision!==w.revision){confirmAction('Refresh reconciliation preview','The draft changed since this preview. Preserve the original source batch, then reconfirm every mapping against the current draft.',async reason=>{await command('import.refresh',{workspace_id:w.id,batch_id:batch.id,reason},undefined,w.revision);await refresh();notify('Preview refreshed. Open Review row mappings again to reconfirm every row.');},'Confirm',undefined,true);return;}
   formDialog('Reconcile import identities','Every source row requires explicit reviewed catalogue selections. Suggested unique label matches are not clinical grants or approvals.',form=>{
@@ -11104,7 +11254,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   const outsideGroup=outsideGroupLine(result);
   if(outsideGroup)body.append(outsideGroup);
   if(r?.phase_timings){
-    const stages=generationPhaseTimings(r.phase_timings,runSeconds);
+    const stages=generationPhaseTimings(r.search_waited_seconds==null?r.phase_timings:{...r.phase_timings,search_seconds:r.search_waited_seconds},runSeconds);
     if(r.first_solution_seconds!=null)stages.push(`first candidate after ${runSeconds(Number(r.first_solution_seconds))}`);
     details.append(el('p',{class:'muted run-phases'},stages.join(' · ')));
   }
@@ -11358,6 +11508,39 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
 
 // Proposals the coordinator discarded in this browser session (the job itself stays in history).
 const dismissedJobs=new Set<string>();
+/** The run whose buttons the open Auto-schedule panel shows (`data-run`, set by each draw). */
+const shownRun=()=>document.querySelector<HTMLElement>('#auto-panel:not([hidden]) .automatic-scheduling')?.dataset.run;
+/** Right before Apply, Stop, Add time, Continue or Cancel is sent: its run is still the one shown. */
+const stillShown=(id:string)=>{const now=shownRun();if(now&&now!==id)throw new Error('The panel now shows another run · nothing was done.');};
+/** A press in the Auto-schedule panel is for the run it began on. The panel draws its buttons again when a job changes,
+ *  and the browser then gives the click to whatever is drawn in that place. It acts only on the button pressed, or on the
+ *  same button of the same run drawn again (`key`). A click without a press (a screen reader, element.click()) acts. */
+type PanelPress={node:HTMLElement|null;key:string;rota:string;run:string;byKey:boolean;clicked:boolean};
+let panelPress:PanelPress|null=null;
+const pressIn=(e:Event,byKey:boolean):PanelPress=>{const node=e.target instanceof Element?e.target.closest<HTMLElement>('#auto-panel button'):null,
+  {rota='',run=''}=node?.closest<HTMLElement>('.automatic-scheduling')?.dataset??{};
+  return {node,rota,run,byKey,clicked:false,key:node?JSON.stringify([rota,run,node.getAttribute('aria-label')||node.textContent]):''};};
+const pressUndone=(p:PanelPress)=>notify(/apply/i.test(p.key)&&shownRun()!==p.run&&jobsOf(confirmedJobs(p.rota)).some(j=>j.id===shownRun()&&j.kind==='generation')?'A newer run replaced this one. Look at it before you apply.':'The panel changed while you pressed · nothing was done.','info');
+function watchPanelPresses(){
+  const forget=()=>{panelPress=null;},gone=(p:PanelPress)=>!!p.node&&!p.node.isConnected,key=(e:KeyboardEvent)=>e.key==='Enter'||e.key===' ';
+  document.addEventListener('pointerdown',e=>{if(e.isPrimary)panelPress=pressIn(e,false);},true);
+  document.addEventListener('keydown',e=>{if(key(e)&&!e.repeat)panelPress=pressIn(e,true);},true);
+  document.addEventListener('pointercancel',forget,true);
+  window.addEventListener('blur',forget);
+  // The click of a mouse, a pen or a key comes with its release, before this runs; none comes when the button is gone. A
+  // finger's comes later, by itself.
+  const release=(byKey:boolean)=>{const p=panelPress;if(p?.byKey===byKey)window.setTimeout(()=>{if(panelPress!==p)return;forget();if(!p.clicked&&gone(p))pressUndone(p);});};
+  document.addEventListener('pointerup',e=>{if(e.pointerType!=='touch')release(false);},true);
+  document.addEventListener('keyup',e=>{if(key(e))release(true);},true);
+  // A pointer's click has a detail, a key's or a screen reader's has none: each is judged by its own press only.
+  document.addEventListener('click',e=>{const p=panelPress;if(!p||!e.isTrusted||p.byKey!==(e.detail===0))return;
+    p.clicked=true;if(!p.byKey)forget();
+    const now=pressIn(e,p.byKey);
+    if(now.node?now.node===p.node||now.key===p.key:!gone(p))return;
+    if(now.node){e.preventDefault();e.stopImmediatePropagation();}
+    pressUndone(p);},true);
+}
+watchPanelPresses();
 // The rota's revision is the one this page last read or changed (a reply carries it); it reads it only when it holds none.
 /** The run result this review showed; the server refuses a preview or Apply once that result is replaced. */
 const reviewedIdentity=(job:Row)=>job.proposal_identity?{reviewed_identity:String(job.proposal_identity)}:{};
@@ -11366,6 +11549,7 @@ const reviewBinding=(job:Row)=>({proposal:job.proposal_identity?String(job.propo
   reviewLatest:()=>reviewLatestRun(String(job.workspace_id))});
 async function sendGenerationApply(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]},here?:()=>void){
   const revision=knownRevision(job.workspace_id)??(await rotaMeta(job.workspace_id)).workspace.revision;
+  if(!here)stillShown(job.id);  // the results dialog (`here`) may hold another group's run: the server refuses a replaced one
   return command('generation.apply',{workspace_id:job.workspace_id,job_id:job.id,reason:'Applied auto-schedule suggestions',...pick,...reviewedIdentity(job)},undefined,revision).catch(e=>appliedAnyway(e)).catch(e=>supersededRun(e,job.workspace_id,here));
 }
 const applyJob=async(job:Row,pick?:{addition_indexes:number[];removal_indexes:number[]})=>{
@@ -11787,6 +11971,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     await renderPage();
   };
   const continueJob=async(id:string,options:{reason:string;minutes?:number})=>{
+    stillShown(id);
     const continued=await command<Row>('job.continue',options,id).catch(e=>supersededRun(e,w.id));
     if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');
     await loadQueuedJob(continued.job);
@@ -11952,7 +12137,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   let cancelRun:{job:Row;row:HTMLElement;spacer:HTMLElement;cancel:HTMLButtonElement}|undefined;
   const WORKER_POLL_MS=20_000,WORKER_NEAR_POLL_MS=5_000,WORKER_NEAR_MARGIN_MS=10_000;
   const pollGenerationWorker=(liveJob:Row)=>{
-    const liveId=String(liveJob.id||'');
+    const liveId=String(liveJob.id||''),run=[liveId,liveJob.status,Number(liveJob.attempts)||0].join(' ');
+    if(liveId&&run!==workerRun){workerRun=run;jobWorkers.set(liveId,null);workerReadAt.delete(liveId);}
     if(!liveId||workerBusy)return;
     const now=Date.now();
     const prev=jobWorkers.get(liveId);
@@ -11964,8 +12150,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const minWait=nearThreshold||unhealthy?WORKER_NEAR_POLL_MS:WORKER_POLL_MS;
     if(lastAt!=null&&now>=lastAt&&now-lastAt<minWait)return;
     workerBusy=true;
+    const shown=()=>!!me&&!gone()&&alive(panel)&&st().live===liveId;
     void readWorkers(liveId,w,()=>{
-      if(!me||gone()||!alive(panel)||!active||st().live!==liveId)return;
+      if(!shown()||!active||run!==workerRun)return;
       const next=jobWorkers.get(liveId);
       if(!next)return;
       const currentJob=wasRunning?.id===liveJob.id?wasRunning:liveJob;
@@ -11982,7 +12169,12 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         if(currentJob.status==='queued'&&queuedPolls>0)queuedPolls--;
         void load().catch(failed);
       }
-    },true).catch(()=>{}).finally(()=>{workerBusy=false;});
+    },true,()=>{if(prev&&!jobWorkers.has(liveId)&&run===workerRun&&shown())void load().catch(failed);}).catch(()=>{}).finally(()=>{workerBusy=false;
+      // The run moved on while this was out: its reply is of the state before, so the worker is asked again now.
+      if(run!==workerRun&&shown()){jobWorkers.set(liveId,null);workerReadAt.delete(liveId);void load().catch(failed);}});
+    // A fresh read clears the older answer at once: a check's proof needs that. An auto-schedule run only shows it, so its
+    // answer stands until the reply (else each poll draws "Queued" over it), a failed read or another state of the run.
+    if(prev)jobWorkers.set(liveId,prev);
   };
   // A refresh that failed keeps the result on screen under one line, Retry inside; Apply waits for a fresh read (G-46).
   const failed=(e:unknown)=>{if(sessionChanged(e)||!panel.isConnected)return;
@@ -12131,6 +12323,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     // Keep Cancel mounted for this run so a status update cannot take away the press or its confirmation.
     if(cancelRun?.job.id!==liveRunning?.id)cancelRun=undefined;
     for(const node of [...feedback.childNodes])if(node!==cancelRun?.row)node.remove();
+    panel.dataset.run=String((liveRunning||latestRead)?.id||'');  // whose buttons these are (pressIn)
     history.replaceChildren();feedback.inert=history.inert=false;feedback.removeAttribute('aria-busy');review=null;continuation=null;shortfall=null;let latestRun:Row|null=null;
     feedback.setAttribute('aria-live',liveRunning?'off':'polite');
     if(!liveRunning)announceRun('');
@@ -12185,14 +12378,14 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       if(!checkingRules&&cpSat){
           const stopping=!!running.search_control?.stop,searching=running.status==='running'&&!liveness?.nonresponding&&!GENERATION_SEARCH_FINISHED_STAGES.includes(running.progress?.stage);
           const room=addTimeRoom(running,maxMinutes,Number(defaults.search_minutes)),step=addTimeStep((me!.department as Row).display_settings?.generation_controls,room);
-          const stop=button(stopping?'Keeping the best result…':'Stop and keep best',()=>confirmAction('Stop and keep best','Finish with the best proposal found. If none is ready yet, you can continue from the saved inputs; preparation that had not finished runs again.',async reason=>{await command('job.stop_keep_best',{reason},running.id);queuedPolls=0;await load();},'Stop and keep best'),'primary',{disabled:!editable||stopping,why:!editable?TERMS.cannotChangeRota:TERMS.keepBestStopped,'data-run-stop':''});
+          const stop=button(stopping?'Keeping the best result…':'Stop and keep best',()=>confirmAction('Stop and keep best','Finish with the best proposal found. If none is ready yet, you can continue from the saved inputs; preparation that had not finished runs again.',async reason=>{stillShown(running.id);await command('job.stop_keep_best',{reason},running.id);queuedPolls=0;await load();},'Stop and keep best'),'primary',{disabled:!editable||stopping,why:!editable?TERMS.cannotChangeRota:TERMS.keepBestStopped,'data-run-stop':''});
           // How much time to add is chosen per press, up to the run's ceiling (job.add_time takes any bounded amount); the
           // suggested step is the department's (Configuration › Auto-schedule & scoring › Timing).
           const add=editable&&searching&&!stopping&&room>=AUTO_SCHEDULE_LIMITS.minimum_minutes?button(`Add ${duration(step*60)}`,()=>{const more=timeField('extension_minutes',step,{label:'Time to add',max:room});
-              confirmAction('Add search time',`Give this search more time (up to ${duration(room*60)}). Preparation and final checks do not use this time.`,async reason=>{await command('job.add_time',{minutes:more.value(),reason},running.id);queuedPolls=0;await load();},'Add time',more.wrap);},'ghost'):'';
+              confirmAction('Add search time',`Give this search more time (up to ${duration(room*60)}). Preparation before the search and the final checks afterwards do not use this time; work between search steps does.`,async reason=>{stillShown(running.id);await command('job.add_time',{minutes:more.value(),reason},running.id);queuedPolls=0;await load();},'Add time',more.wrap);},'ghost'):'';
           if(!cancelRun){
             const state={job:running,row:el('div',{class:'actions auto-run-actions'}),spacer:el('span',{class:'grow'}),cancel:null as unknown as HTMLButtonElement};
-            const cancel=armed(button('Cancel',async()=>{await command('job.cancel',{reason:'Cancelled from the Auto-schedule panel'},state.job.id,state.job.revision);await load();},'ghost run-cancel',{disabled:!editable,why:TERMS.cannotChangeRota,'data-run-stop':'','aria-label':'Cancel auto-schedule'}),'Discard this run?');
+            const cancel=armed(button('Cancel',async()=>{stillShown(state.job.id);await command('job.cancel',{reason:'Cancelled from the Auto-schedule panel'},state.job.id,state.job.revision);await load();},'ghost run-cancel',{disabled:!editable,why:TERMS.cannotChangeRota,'data-run-stop':'','aria-label':'Cancel auto-schedule'}),'Discard this run?');
             state.cancel=cancel;
             state.row.append(state.spacer,cancel,helpButton('About Cancel','Stops the run and discards it. The draft stays as it is.'));
             cancelRun=state;
@@ -12203,7 +12396,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           while(row.firstChild!==spacer)row.firstChild!.remove();
           if(running.status!=='queued'&&!liveness?.nonresponding)spacer.before(stop,helpButton('About Stop and keep best','Ends the search now and keeps the best schedule found so far for you to review. Nothing changes until you apply it.'),...(add?[add]:[]));
           if(row.parentNode!==feedback)feedback.append(row);
-      }else feedback.append(el('div',{class:'actions'},button(checkingRules?'Cancel check':'Cancel auto-schedule',()=>confirmAction(checkingRules?'Cancel check':'Cancel auto-schedule','Keep the draft unchanged and discard this job’s result.',async reason=>{await command('job.cancel',{reason},running.id,running.revision);await load();},'Confirm',undefined,true),'secondary',{'data-run-stop':''})));
+      }else feedback.append(el('div',{class:'actions'},button(checkingRules?'Cancel check':'Cancel auto-schedule',()=>confirmAction(checkingRules?'Cancel check':'Cancel auto-schedule','Keep the draft unchanged and discard this job’s result.',async reason=>{stillShown(running.id);await command('job.cancel',{reason},running.id,running.revision);await load();},'Confirm',undefined,true),'secondary',{'data-run-stop':''})));
     }else if(latestRead&&sequenceStepResult(latestRead)){
       latestRun=latestRead;sub.textContent=w.name||'';staleNote='';
       if(!st().step)st().step=3;
@@ -12841,6 +13034,146 @@ async function operationsPage(target:HTMLElement){
     el('dl',{class:'request-facts'},el('dt',{},'Interactive job slots'),el('dd',{},String(limits.interactive_limit)),
       el('dt',{},'Long solve slots'),el('dd',{},String(limits.long_solve_limit)),
       el('dt',{},'Worker CPU cap'),el('dd',{},String(limits.cpu_cap)))));
+
+  // The panels below fill themselves. An answer may come before the page is on screen (a loading placeholder that showed
+  // stays 400 ms), so none is dropped for a panel that is not connected yet: nothing would ask for it again.
+  // External monitor incidents (GET /api/system/monitor-events)
+  const monitorPanel=el('section',{class:'panel'}),monitorBody=el('div'),monitorPager=el('div',{class:'dt-pager'});
+  monitorPanel.append(sectionHead('External monitor incidents',''),monitorBody);
+  let monitorOffset=0;
+  const loadMonitors=async()=>{
+    monitorBody.replaceChildren(skeleton('table','Loading external monitor incidents…'));
+    monitorPager.replaceChildren();
+    monitorPager.remove();
+    const outcome=await readOutcome(()=>get<MonitorEventList>(`/api/system/monitor-events?offset=${monitorOffset}`),r=>r.incidents.length===0);
+    if(outcome.status==='unavailable'){
+      monitorBody.replaceChildren(unavailableNote('external monitor incidents',outcome.error,{retry:()=>void loadMonitors(),what:'external monitor incidents'}));
+      return;
+    }
+    const {incidents,next_offset}=outcome.data;
+    if(!incidents.length){
+      monitorBody.replaceChildren(emptyLine('No external monitor incidents recorded.'));
+      return;
+    }
+    monitorBody.replaceChildren(table(
+      ['Source','State','Received'],
+      incidents.map(inc=>[
+        el('span',{class:'mono'},inc.source),
+        badge(inc.state==='up'?'Up':'Down',inc.state==='up'?'ok':'err'),
+        el('span',{},dateUnits([formatDate(inc.received_at,zone())]),el('small',{class:'muted'},' '+formatTime(inc.received_at,zone()))),
+      ]),
+    ));
+    if(monitorOffset>0||next_offset!==null){
+      monitorPanel.append(monitorPager);
+      renderPager(monitorPager,{
+        show:true,
+        status:`Showing ${monitorOffset+1}–${monitorOffset+incidents.length}`,
+        hasPrevious:monitorOffset>0,
+        hasNext:next_offset!==null,
+        prevLabel:'Previous monitor incidents',
+        nextLabel:'Next monitor incidents',
+        onPrevious:()=>{monitorOffset=Math.max(0,monitorOffset-incidents.length);void loadMonitors();},
+        onNext:()=>{if(next_offset!==null){monitorOffset=next_offset;void loadMonitors();}},
+      });
+    }
+  };
+  target.append(monitorPanel);
+  void loadMonitors();
+
+  // Host status & alerts (GET /api/system/status-files)
+  const statusPanel=el('section',{class:'panel'}),statusBody=el('div');
+  statusPanel.append(sectionHead('Host status & alerts',''),statusBody);
+  const loadStatusFiles=async()=>{
+    statusBody.replaceChildren(skeleton('line','Loading host status files…'));
+    const outcome=await readOutcome(()=>get<SystemStatusFiles>('/api/system/status-files'),r=>!r.health&&r.alerts.length===0);
+    if(outcome.status==='unavailable'){
+      statusBody.replaceChildren(unavailableNote('host status files',outcome.error,{retry:()=>void loadStatusFiles(),what:'host status files'}));
+      return;
+    }
+    const {health,alerts}=outcome.data;
+    if(!health&&!alerts.length){
+      statusBody.replaceChildren(emptyLine('No host status files configured.'));
+      return;
+    }
+    const nodes:Node[]=[];
+    if(health)nodes.push(el('h3',{class:'ops-subhead'},'Host health'),el('pre',{class:'ops-status-pre'},health));
+    if(alerts.length)nodes.push(el('h3',{class:'ops-subhead'},'Recent alerts'),el('pre',{class:'ops-status-pre'},alerts.join('\n')));
+    statusBody.replaceChildren(...nodes);
+  };
+  target.append(statusPanel);
+  void loadStatusFiles();
+
+  // Sign-in security summary (Developer / operator role only; aggregated counts with zero PII)
+  if(permits(CAPABILITY.SYSTEM_AUTH_SUMMARY)){
+    const authPanel=el('section',{class:'panel'}),authBody=el('div');
+    let authHead=sectionHead('Sign-in security summary','');
+    authPanel.append(authHead,authBody);
+    const classifyAuth=(counts:Record<string,number>)=>{
+      let succeeded=0,rateLimited=0,failed=0;
+      for(const [outcome,n] of Object.entries(counts)){
+        const lower=outcome.toLowerCase();
+        if(lower==='success')succeeded+=n;
+        else if(lower.includes('rate_limit')||lower.includes('busy')||lower.includes('lock'))rateLimited+=n;
+        else failed+=n;
+      }
+      return {succeeded,failed,rateLimited};
+    };
+    const loadAuthSummary=async()=>{
+      authBody.replaceChildren(skeleton('table','Loading sign-in security summary…'));
+      const outcome=await readOutcome(()=>get<AuthLoginSummary>('/api/system/auth-summary'),r=>r.last_7d_total===0&&r.last_24h_total===0);
+      if(outcome.status==='unavailable'){
+        authBody.replaceChildren(unavailableNote('sign-in security summary',outcome.error,{retry:()=>void loadAuthSummary(),what:'sign-in security summary'}));
+        return;
+      }
+      const summary=outcome.data;
+      const nextHead=sectionHead('Sign-in security summary',`Observed ${formatDate(summary.observed_at,zone())} ${formatTime(summary.observed_at,zone())}`);
+      authHead.replaceWith(nextHead);authHead=nextHead;
+      if(summary.last_7d_total===0&&summary.last_24h_total===0){
+        authBody.replaceChildren(emptyLine('No sign-in events recorded in the last 7 days.'));
+        return;
+      }
+      const dayStats=classifyAuth(summary.last_24h_outcomes);
+      const weekStats=classifyAuth(summary.last_7d_outcomes);
+      const outcomes=[...new Set([...Object.keys(summary.last_24h_outcomes),...Object.keys(summary.last_7d_outcomes)])].sort();
+      const parts:Node[]=[
+        el('dl',{class:'request-facts'},
+          el('dt',{},'Last 24 hours'),
+          el('dd',{},`${summary.last_24h_total} total · ${dayStats.succeeded} succeeded · ${dayStats.failed} failed · ${dayStats.rateLimited} rate-limited`),
+          el('dt',{},'Last 7 days'),
+          el('dd',{},`${summary.last_7d_total} total · ${weekStats.succeeded} succeeded · ${weekStats.failed} failed · ${weekStats.rateLimited} rate-limited`)),
+        el('h3',{class:'ops-subhead'},'Outcomes'),
+        table(
+          ['Outcome','Last 24 hours','Last 7 days'],
+          outcomes.map(key=>[
+            badge(key,key==='success'?'ok':key.toLowerCase().includes('rate_limit')||key.toLowerCase().includes('busy')?'warn':'err'),
+            summary.last_24h_outcomes[key]||0,
+            summary.last_7d_outcomes[key]||0,
+          ]),
+        ),
+      ];
+      if(summary.daily.length){
+        parts.push(
+          el('h3',{class:'ops-subhead'},'Daily totals (UTC)'),
+          table(
+            ['Date','Total','Succeeded','Failed','Rate-limited'],
+            summary.daily.map(bucket=>{
+              const b=classifyAuth(bucket.outcomes);
+              return [el('span',{class:'mono'},bucket.date),bucket.total,b.succeeded,b.failed,b.rateLimited];
+            }),
+          ),
+        );
+      }
+      authBody.replaceChildren(...parts);
+    };
+    target.append(authPanel);
+    void loadAuthSummary();
+  }
+
+  // Recent agent calls (for permitted admins/auditors/operators)
+  if(permits(CAPABILITY.AGENT_CALLS_READ)){
+    target.append(recentAgentCallsSection({zone:zone()}));
+  }
+
   const rows:Row[]=[...data.outbox],kinds:string[]=[...data.kinds],readStatus=el('div');
   // The toolbar counts the events; only a list of several server pages says which part is shown.
   const say=(r:Row)=>r.has_more||r.offset?`${Math.min(r.offset+1,r.total)}–${Math.min(r.offset+r.outbox.length,r.total)} of ${r.total}`:'';
@@ -13047,6 +13380,7 @@ async function auditPage(target:HTMLElement){
   const reload=async(first=true)=>{if(first)auditOffset=0;const next=await read(`/api/audit?offset=${auditOffset}&people=false&${auditQuery()}`);if(next){data=next;draw();}};
   const people=[{value:'',label:'Everyone'},...(data.people as Row[]).map(p=>({value:p.id,label:p.display_name||'Account not available'})).sort(byLabel)];
   const exportCsv=button('Export CSV',()=>download('/api/audit.csv?'+auditQuery()),'secondary small',{'data-tip':'Download every change matching these filters'});
+  const exportJsonl=button('Export JSONL (SIEM)',()=>download('/api/audit.jsonl?'+auditQuery()),'secondary small',{'data-tip':'Download NDJSON audit events matching these filters for SIEM ingestion'});
   let savedAudit:SavedView<AuditSaved>[]=[],auditViewsError:unknown=null;
   const validSort=(k:unknown):SortKey|null=>Array.isArray(k)&&k.length===2&&AUDIT_SORT_KEYS.has(String(k[0]))&&(k[1]==='asc'||k[1]==='desc')?[String(k[0]),k[1]]:null;
   const validSorts=(sort:unknown,thenSort:unknown):[SortValue,SortKey[]]=>{
@@ -13138,7 +13472,7 @@ async function auditPage(target:HTMLElement){
           }));
         panel.append(el('div',{class:'dt-pop-label'},'Shown details'),props,el('p',{class:'dt-col-note'},'Saved with the view'));
       }},
-    actions:[exportCsv]});
+    actions:[exportCsv,exportJsonl]});
   loadAuditViews();
   const draw=()=>{
     const events:Row[]=data.events,runs=events.length;

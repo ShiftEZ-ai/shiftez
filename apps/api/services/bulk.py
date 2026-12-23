@@ -1060,6 +1060,11 @@ def _batch(db, actor, batch_id, undo_source=None, *, settings=None, session_crea
             yield state
             if session_creation:
                 _finish_session_creation(db, actor, state['session_creation'])
+            if people := state.get("import_people"):
+                from .leavers import scrub_imports
+                # An import shared by several people is one affected record of the change.
+                changed, state["import_counts"] = scrub_imports(db, people)
+                _count_operations(state, changed)
             for kind, row, reason, snapshot in state["history"]:
                 if snapshot.get("created_at") is None:
                     snapshot["created_at"] = json_value(row.created_at or m.now())
@@ -2211,6 +2216,15 @@ def _retained_inverses(items, anonymised):
     return retained
 
 
+def _add_import_counts(state, rows):
+    """Count for each person the imports that the batch boundary cleared for all of them together."""
+    for row in rows:
+        for reply in row.get("results", []):
+            if "scrubbed" in reply and (counts := state.get("import_counts", {}).get(reply["record"]["id"])):
+                reply["scrubbed"].update(counts)
+                reply["affected_count"] += sum(counts.values())
+
+
 def _redact_anonymised_rows(db, rows):
     anonymised = db.info.get("anonymised_records", {})
     if not anonymised:
@@ -2251,8 +2265,10 @@ def _redact_anonymised_rows(db, rows):
             *(part.get("id") for reply in row.get("results", []) for part in reply.get("records", []))) if record_id}
         owned = ids.intersection(anonymised)
         if owned and owned == ids:
-            # Anonymisation never copies the removed personal details into its receipt.
-            row.update(before={}, after={}, record=anonymised[next(iter(owned))], results=[], undoable=False)
+            # Anonymisation never copies the removed personal details into its receipt, only how many records it cleared.
+            row.update(before={}, after={}, record=anonymised[next(iter(owned))], undoable=False, results=[
+                {key: reply[key] for key in ("scrubbed", "affected_count")}
+                for reply in row.get("results", []) if "scrubbed" in reply])
             row["irreversible_count"] = row.get("irreversible_count", 0) + row.get("reversible_count", 0)
             row["reversible_count"] = 0
         elif owned:
@@ -2494,6 +2510,7 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
     attribution = defaultdict(list)
     created_rows = defaultdict(list)
     potential = []
+    captured_shifts = [{shift["id"]: shift for shift in snapshot["after"]["shifts"]} for snapshot in captured]
     for row in rows:
         if row["result"] != "ready":
             continue
@@ -2511,10 +2528,11 @@ def _attribute_impacts(db, actor, value, items, rows, sources, undo_source=None,
                 created_rows[shift_id].append(row)
             continue
         for finding in warnings:
-            relevant = _references_id(finding, target) or finding.get("shift_id") in shift_ids
-            if cls in {m.Service, m.Location, m.AssignmentType}:
-                for snapshot in captured:
-                    shift = next((shift for shift in snapshot["after"]["shifts"] if shift["id"] == finding.get("shift_id")), None)
+            finding_shift_id = finding.get("shift_id")
+            relevant = _references_id(finding, target) or finding_shift_id in shift_ids
+            if cls in {m.Service, m.Location, m.AssignmentType} and finding_shift_id is not None:
+                for shifts_by_id in captured_shifts:
+                    shift = shifts_by_id.get(finding_shift_id)
                     if shift:
                         relevant |= target in shift.get("service_ids", []) if cls is m.Service else shift.get(
                             "location_id" if cls is m.Location else "assignment_type_id") == target
@@ -2637,7 +2655,7 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
         try:
             rows = []
             with _preview_savepoint(db), _batch(db, actor, db.info.get("receipt_id"), undo_source, settings=settings,
-                                              session_creation=_session_creation(value, items)):
+                                              session_creation=_session_creation(value, items)) as state:
                 _prepare_series_context(db, actor, value, _planned_items(value, items, only=only), preview_only=True)
                 _prepare_approval_context(db, actor, value, _planned_items(value, items, only=only), settings)
                 for index, original in enumerate(items):
@@ -2650,6 +2668,7 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
                         item = {**original, "allow_shorten": True} if chosen == "shorten_anyway" else original
                         row, _ = _run_item(db, actor, item, value, settings, None)
                     rows.append({"index": index, **row})
+            _add_import_counts(state, rows)
             return rows
         except Exception as error:
             _problem(error)
@@ -2744,6 +2763,7 @@ def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_sour
                         reply.update(overlap_conflicts=checked['conflicts'], conflicts=checked['conflicts'],
                                      conflict_token=context['checked']['conflict_token'])
         db.info["_bulk_preview_trial"] = (trial, previous, trial_state, plan)
+    _add_import_counts(state, rows)
     return rows
 
 
@@ -2925,6 +2945,7 @@ def apply(db, actor, command, settings):
             if row["result"] == "ready":
                 row["result"] = "changed"
             rows.append({"index": index, **row})
+    _add_import_counts(batch, rows)
     warnings, impacts = [], []
     if sources is not None:
         # Report actual session IDs; any refused impact rolls back the whole transaction.

@@ -923,7 +923,8 @@ def session_row(page, text=""):
 
 def open_session(page, text=""):
     """The session panel opens from the session's row in the List view (one session panel for every view, S-09)."""
-    session_row(page, text).locator("td strong").first.click()
+    # Under a day's heading the row keeps its date for screen readers only: press what is seen, the cell with its times.
+    session_row(page, text).locator(".swap-duty, td strong").first.click()
     expect(page.locator(".wk-panel .wk-session")).to_be_visible()
 
 

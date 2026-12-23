@@ -119,13 +119,13 @@ def test_staff_phone_schedule_focus_toolbar_and_home_loading(browser, live_serve
         # One row of dates, one button for Search, view and filters; opened, Search takes a row and the List's tools share the next.
         bar = main.locator('.planner-toolbar')
         slots = bar.locator('> [data-toolbar-slot]:visible')
-        assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == ['period', 'actions', 'actions']
+        assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == ['period', 'actions']
         for fold in bar.locator('> .dt-fold').all():
             fold.click()
         assert slots.evaluate_all("ns => ns.map(n => n.dataset.toolbarSlot)") == [
-            'period', 'actions', 'actions', 'search', 'saved', 'group', 'sort', 'view']
+            'period', 'actions', 'search', 'saved', 'group', 'sort', 'view']
         assert slots.evaluate_all("ns => ns.every(n => getComputedStyle(n).order === '0')")
-        period, _, _, search, *tools = [slot.bounding_box() for slot in slots.all()]
+        period, _, search, *tools = [slot.bounding_box() for slot in slots.all()]
         assert search['y'] >= period['y'] + period['height'] - 2
         assert search['width'] >= bar.bounding_box()['width'] - 2, search
         assert tools[0]['y'] >= search['y'] + search['height'] - 2

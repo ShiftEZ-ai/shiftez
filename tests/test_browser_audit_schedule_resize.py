@@ -193,9 +193,18 @@ def test_panel_replacement_keeps_or_discards_the_rule_form(browser, live_server,
                       page.get_by_role('dialog', name='Rules in this rota', exact=True) if replacement == 'rules' else
                       page.locator('.wk-panel').filter(has=page.get_by_role('heading', name='How to read this schedule', exact=True)))
 
+        def expect_help(pressed):
+            if page.viewport_size == PHONE:  # no button of its own there: the panel itself says whether help is open
+                expect(help_button).to_have_count(0)
+                expect(page.locator('.wk-help')).to_have_count(int(pressed))
+            else:
+                expect(help_button).to_have_attribute('aria-pressed', str(pressed).lower())
+
         def replace_panel():
             if replacement == 'rules':
                 planner_tool(page, 'Rules in this rota')
+            elif replacement == 'help' and page.viewport_size == PHONE:
+                planner_tool(page, 'How to read this schedule')  # a phone keeps it in Rota tools
             else:
                 (auto if replacement == 'auto' else help_button).click()
 
@@ -207,7 +216,7 @@ def test_panel_replacement_keeps_or_discards_the_rule_form(browser, live_server,
         expect(panel.get_by_role('alert')).to_contain_text('Not saved.')
         expect(next_panel).not_to_be_visible()
         expect(auto).to_have_attribute('aria-expanded', 'false')
-        expect(help_button).to_have_attribute('aria-pressed', 'false')
+        expect_help(False)
         panel.get_by_role('button', name='Keep editing', exact=True).click()
         expect(number).to_have_value('6')
         # Keeping edits cancels the earlier replacement; an ordinary Close still asks to close only Rules.
@@ -223,7 +232,7 @@ def test_panel_replacement_keeps_or_discards_the_rule_form(browser, live_server,
         expect(page.locator('.side-panel:visible')).to_have_count(1)
         expect(next_panel).to_be_visible()
         expect(auto).to_have_attribute('aria-expanded', str(replacement == 'auto').lower())
-        expect(help_button).to_have_attribute('aria-pressed', str(replacement == 'help').lower())
+        expect_help(replacement == 'help')
         if viewport == PHONE and replacement != 'help':
             assert_sheet(page, next_panel)
         assert h.detail(w)['workspace']['rule_adjustments'] == before

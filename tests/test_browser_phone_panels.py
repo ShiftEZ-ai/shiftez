@@ -43,9 +43,10 @@ def assert_sheet(page, panel, *, fixed_to_footer=True):
     assert not m['grip'], m
     if fixed_to_footer:
         assert m['top'] >= m['limit'] - 1, m
-        assert m['key'] and m['key']['height'] > 0, m
-        assert abs(m['bottom'] - m['key']['top']) <= 1, m
-        assert abs(m['key']['bottom'] - m['footer']) <= 1, m
+        # A key stays in view under the sheet; a view that says everything itself has none, and the sheet ends at the footer.
+        if m['key']:
+            assert m['key']['height'] > 0 and abs(m['key']['bottom'] - m['footer']) <= 1, m
+        assert abs(m['bottom'] - (m['key']['top'] if m['key'] else m['footer'])) <= 1, m
     assert not m['small'], m
     assert not m['clipped'], m
     assert m['wide'] <= 1, m
@@ -113,15 +114,14 @@ def test_planner_panels_are_phone_sheets(browser, live_server, h, width, theme):
         expect(rules).to_have_count(0)
         expect(page.get_by_role('button', name='Rota tools', exact=True)).to_be_focused()
         # Help: a sheet that leaves the schedule in sight above it.
-        help_button = page.get_by_role('button', name='How to read this schedule', exact=True)
-        help_button.click()
+        planner_tool(page, 'How to read this schedule')  # a phone keeps it in Rota tools
         sheet = page.locator('.wk-panel')
         assert_sheet(page, sheet)
         assert sheet.bounding_box()['height'] <= page.viewport_size['height'] * 0.6 + 1
         shot(page, f'planner-help-{tag}', full_page=False)
         sheet.get_by_role('button', name='Close help', exact=True).click()
         expect(sheet).to_have_count(0)
-        expect(help_button).to_be_focused()
+        expect(page.get_by_role('button', name='Rota tools', exact=True)).to_be_focused()
     finally:
         context.close()
 

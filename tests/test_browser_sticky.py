@@ -109,7 +109,7 @@ def _two_busy_drafts(h):
     first_person = h.seed['people'][0]
     specs = []
     for day in range(1, 8):
-        for k, hour in enumerate((7, 9, 11, 14, 16, 18)):
+        for k, hour in enumerate((7, 9, 11, 14, 16, 18, 20, 22)):  # taller than the first, so it can be scrolled as far
             start = datetime(2026, 11, day, hour, 0, tzinfo=tz).astimezone(timezone.utc)
             specs.append((start, start + timedelta(hours=2), first_person, k % 2, k % 2))
     _bulk_insert_shifts(h, other['id'], specs)
@@ -153,7 +153,7 @@ def schedule(page, guard, w, *, open_first=True):
             continue
         pick_view(page, view)
         guard.check(f'schedule {view}', widths=(1440, 1280, 2000))
-    page.locator('tr.dt-open td strong').first.click()
+    page.locator('tr.dt-open .swap-duty').first.click()
     page.locator('.wk-panel').get_by_role('button', name='Edit session', exact=True).click()  # the one session panel (S-09)
     editor = page.locator('.dock-panel')
     expect(editor.get_by_role('heading', name='Edit session and participants')).to_be_visible()

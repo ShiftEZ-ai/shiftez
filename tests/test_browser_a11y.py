@@ -1167,7 +1167,7 @@ def test_focus_not_obscured_in_scrolled_table_popover_and_dock_body(browser, liv
         # 3a. Scrolled .dock-body with sticky .sheet-tabs (top) and sticky .form-footer (bottom).
         page.set_viewport_size({'width': 1440, 'height': 460})
         pick_view(page, 'List')
-        page.locator('tr.dt-open td strong').first.click()
+        page.locator('tr.dt-open .swap-duty').first.click()
         page.locator('.wk-panel').get_by_role('button', name='Edit session', exact=True).click()
         editor = page.locator('.dock-panel')
         expect(editor.locator('.sheet-tabs')).to_be_visible()

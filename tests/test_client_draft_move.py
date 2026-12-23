@@ -12,7 +12,7 @@ from apps.api.db import transaction
 from tests.test_client_form_answers import FORM_DOM
 from tests.test_client_read_recovery import run
 from tests.test_client_supervisor_options import ACCOUNT, MOVE
-from tests.test_client_toast_save import CLOCK
+from tests.client_clock import RUNNING_CLOCK
 
 SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
 CSS = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'public' / 'assets' / 'app.css'
@@ -244,7 +244,7 @@ console.log(JSON.stringify({
 
 
 def test_move_dialog_preview_findings_refusal_submit_and_single_undo(client_modules):
-    script = FORM_DOM + FAKE_EXT + CLOCK + f"""
+    script = FORM_DOM + FAKE_EXT + RUNNING_CLOCK + f"""
 globalThis.window=globalThis;const ev=new EventTarget();
 window.addEventListener=ev.addEventListener.bind(ev);window.removeEventListener=ev.removeEventListener.bind(ev);window.dispatchEvent=ev.dispatchEvent.bind(ev);
 const calls=[];
@@ -309,7 +309,7 @@ const dlg1=body.querySelector('dialog');
 const refusedText=dlg1.textContent;
 const callsBeforeResubmit=calls.length;
 dlg1.querySelector('form').dispatchEvent(new Event('submit',{{bubbles:true,cancelable:true}}));
-await new Promise(r=>realSetTimeout(r,40));
+await new Promise(r=>setTimeout(r,1000));  // a second passes on the virtual clock: nothing is sent
 const callsAfterResubmit=calls.length;
 dlg1.remove();
 

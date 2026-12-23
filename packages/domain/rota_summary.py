@@ -917,7 +917,8 @@ def normalized_check(check):
     from .coverage import PENDING_ASSIGNMENT_COVERAGE, coverage_rows
     from .validation import INTERNAL_CHECK_KEYS
     check = {key: value for key, value in check.items()
-             if key not in INTERNAL_CHECK_KEYS and key not in (PENDING_ASSIGNMENT_COVERAGE, 'weekly_rounds', 'rejected_rounds', '_rounds_pending')}
+             if key not in INTERNAL_CHECK_KEYS and key not in (PENDING_ASSIGNMENT_COVERAGE, 'weekly_rounds', 'rejected_rounds', '_rounds_pending',
+                                                                        'ranked_turns', 'rejected_turns', '_ranked_pending')}
     result = check
     score = normalized_score(check.get('score')) if not check.get('scope') else None
     if 'findings' in check:

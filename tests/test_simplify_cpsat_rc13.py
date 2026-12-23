@@ -45,7 +45,8 @@ def test_storage_serializer_strips_only_private_metadata_without_mutating_source
 @pytest.mark.parametrize('settings_at', ['rule', 'line'])
 def test_catalogue_proposal_stores_no_private_settings_on_create_or_edit(h, edit, settings_at):
     payload = {'catalogue_id': 'duties_per_week', 'catalogue_version': 1,
-               'lines': [{'id': uid(81000), 'numbers': {'max': {'value': 5}}}],
+               'on': False,  # it has no number, so only a rule that is off may be stored like this
+               'lines': [{'id': uid(81000), 'numbers': {'max': {'value': None}}}],
                'reason': 'Synthetic private settings regression'}
     if edit:
         previous = h.command('coordinator', 'rule.propose', payload)['record']

@@ -159,37 +159,48 @@ def _result(run):
 
 # These native entries have independent lines. They never translate a legacy entry or take over its identity.
 NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order', 'absence_closure'})
+KNOWN_KINDS = frozenset(kind for kind, *_ in s.RULE_KINDS)
 
 
-def _older_entry(row):
-    """The first catalogue's entry that a rule of an older kind, waiting or in force, is listed under."""
-    if row['status'] not in ('active', 'proposed') or row['definition']['rule']['kind'] == 'catalogue':
-        return None
+def _rule_of(row):
+    """The stored rule of a row; one that cannot be read is an empty rule, never an error."""
+    definition = row.get('definition')
+    rule = definition.get('rule') if isinstance(definition, dict) else None
+    return rule if isinstance(rule, dict) and all(isinstance(rule.get(key, ''), str) for key in ('kind', 'id')) else {}
+
+
+def _older_entry(row, kind):
+    """The first catalogue's entry a rule of an older kind is listed under: '' for a known kind it has no entry for, None
+    for a rule that cannot be placed because it cannot be read."""
     try:
         return migration.entry_of(row)
     except migration.Kept:
+        return '' if kind in KNOWN_KINDS else None
+    except (KeyError, TypeError, ValueError, AttributeError):
         return None
 
 
 def _mixed_registry(legacy, native, rows, native_ids):
+    live = [(row, _rule_of(row)) for row in rows if row['status'] in ('active', 'proposed')]
     # An active or pending legacy entry retains its own editor and approval diff.
-    occupied = {rule['id'] for row in rows if row['status'] in ('active', 'proposed')
-                and (rule := row['definition']['rule'])['kind'] == 'catalogue'
-                and rule.get('catalogue_version', 1) == 1}
+    occupied = {rule.get('id') for _, rule in live
+                if rule.get('kind') == 'catalogue' and rule.get('catalogue_version', 1) == 1}
     # A pending proposal stays visible for its review or withdrawal, also when an older rule was approved, or the last
-    # native rule retired, meanwhile.
-    waiting = {rule['id'] for row in rows if row['status'] == 'proposed'
-               and (rule := row['definition']['rule']).get('catalogue_version') == 2}
+    # native rule retired, meanwhile. One for a single rota is not the department's: its draft may be private.
+    waiting = {rule.get('id') for row, rule in live if row['status'] == 'proposed' and rule.get('catalogue_version') == 2
+               and not row['definition'].get('workspace_id')}
     entries = {entry['id']: entry for entry in legacy}
     entries.update((entry['id'], entry) for entry in native
                    if entry['id'] not in occupied and (entry['id'] in native_ids
                        or entry['id'] in waiting and (entry['id'] in NATIVE_LINE_ENTRIES or entry['id'] not in entries)
                        or entry['id'] in NATIVE_LINE_ENTRIES and native_ids))
     # Both catalogues have a "Rest between duties": an empty older row gives way, or it would read Off beside the one on.
+    # Beside an older rule that cannot be placed it stays: that rule may be its own.
     first = {entry['id'] for entry in legacy}
     names = {entry['name'] for entry in entries.values() if entry['id'] not in first}
+    held = occupied | {_older_entry(row, rule.get('kind')) for row, rule in live if rule.get('kind') != 'catalogue'}
     return [entry for entry in entries.values() if entry['id'] not in first or entry['name'] not in names
-            or entry['id'] in occupied or any(_older_entry(row) == entry['id'] for row in rows)]
+            or entry['id'] in held or None in held]
 
 
 def catalogue_version(db, actor, catalogue_id, status):

@@ -10,7 +10,7 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.conditions import active_rules
-from .governance_support import retire_rule
+from .governance_support import retire_rule, transition
 from .test_rule_catalogue_api import approve, propose
 from .test_rule_catalogue_v2_api import preview, proposed
 
@@ -377,6 +377,107 @@ def test_one_row_says_whether_rest_is_enforced(h, older):
     # A subject with another name keeps its rows.
     ids = {e['id'] for e in h.get('approver', '/api/rules/catalogue')['entries']}
     assert {'duties_per_week', 'hours_per_week'} <= ids
+
+
+@databases
+def test_a_waiting_rule_of_somebodys_private_draft_is_neither_listed_nor_named_to_others(h):
+    from apps.api.auth import authenticate
+    from apps.api.services.workspace_access import append_access
+    from .governance_support import identity
+
+    identity(h, 'other_coordinator', ['coordinator'])
+    waiting, draft = waiting_rest(h), h.workspace('Private synthetic draft')
+    h.policy(WEEKLY_CAP)
+    with transaction(h.app.state.engine, write=True) as db:  # no command proposes a catalogue rule for one rota
+        actor = authenticate(db, h.client('coordinator').cookies.get('rota_session'), settings=h.settings)
+        append_access(db, actor, db.get(m.Workspace, draft['id']), 'private', 'sandbox', 'Synthetic private draft')
+        row = db.get(m.Policy, waiting['id'])
+        row.name, row.definition = 'Private synthetic rest', {**row.definition, 'workspace_id': draft['id']}
+    for role in ('other_coordinator', 'approver'):
+        reply = h.get(role, '/api/rules/catalogue')
+        ids = {e['id'] for e in reply['entries']}
+        assert 'duty_spacing' not in ids and 'rest_between_duties' in ids
+        assert 'Private synthetic rest' not in str(reply['entries'])
+
+
+@databases
+def test_a_declined_rule_leaves_the_list_and_the_older_row_comes_back(h):
+    waiting = waiting_rest(h)
+    h.policy(WEEKLY_CAP)
+    assert listed(h, 'duty_spacing') and not listed(h, 'rest_between_duties')
+    h.command('approver', 'policy.decline', {'reason': 'Not needed'}, waiting['id'], waiting['revision'])
+    assert not listed(h, 'duty_spacing') and listed(h, 'rest_between_duties')
+
+
+@databases
+def test_a_rota_that_breaks_the_approved_rule_is_not_published(h):
+    """Submitted and approved before the rule was: Publish is where it is met."""
+    waiting = waiting_rest(h)
+    h.policy(WEEKLY_CAP)
+    w = h.shift(h.workspace('Nine hours apart'), '2026-10-04T08:00:00+02:00', '2026-10-04T23:00:00+02:00')['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')['workspace']
+    w = h.lifecycle(h.lifecycle(w, 'submit')['workspace'], 'approve', 'approver')['workspace']
+    activate(h, waiting)
+    assert version(h) == 1
+    refused = h.lifecycle(h.detail(w)['workspace'], 'publish', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED'
+    assert [(f['code'], f['rule_id'], f['detail']['actual_hours']) for f in refused['details']['findings']] == [('MIN_REST', waiting['id'], 9.0)]
+    assert h.get('coordinator', '/api/publications')['publications'] == []
+
+
+@pytest.fixture
+def swap_time(monkeypatch):
+    from .test_staff_swaps import ordered_clock
+    with ordered_clock(monkeypatch, start=10_000):  # before the duties offered
+        yield
+
+
+@databases
+def test_a_swap_that_would_break_the_approved_rule_is_refused(swap_time, h):
+    from .test_staff_swaps import _build_source_pair
+
+    waiting = waiting_rest(h)
+    h.policy(WEEKLY_CAP)
+    pid, _, _, _ = _build_source_pair(h)
+    # Taking the colleague's morning would leave nine hours before this person's own evening duty.
+    w = h.shift(h.workspace(base=pid), '2026-10-05T21:00:00+02:00', '2026-10-05T23:00:00+02:00', people=[h.seed['people'][0]])['workspace']
+    pid = h.publish(w)['publication_id']
+    source = h.get('coordinator', '/api/publications/' + pid)['snapshot']
+    offer = {'publication_id': pid, 'assignment_id': source['shifts'][0]['participants'][0]['id'], 'recipient_person_id': h.seed['people'][1],
+             'expires_at': (m.now() + timedelta(days=1)).isoformat(), 'reason': 'Would leave too little rest'}
+    allowed = h.command('staff', 'swap.offer', offer)['swap']  # while the rule waits
+    transition(h, allowed, 'withdraw')
+    activate(h, waiting)
+    assert version(h) == 1
+    refused = h.command('staff', 'swap.offer', offer, status=422)['error']
+    assert refused['code'] == 'SWAP_INELIGIBLE'
+    assert {f['code'] for f in refused['details']['findings']} == {'MIN_REST'}
+
+
+DAMAGED = {'no definition': None, 'empty': {}, 'no rule': {'rule': None}, 'empty rule': {'rule': {}},
+           'no kind': {'rule': {'hours': 8}}, 'unknown kind': {'rule': {'kind': 'synthetic_unknown'}},
+           'a kind without its fields': {'rule': {'kind': 'block_quota'}}, 'no entry named': {'rule': {'kind': 'catalogue'}},
+           'a kind that is no word': {'rule': {'kind': ['min_rest']}}, 'an entry that is no word': {'rule': {'kind': 'catalogue', 'id': {}}}}
+
+
+@pytest.mark.parametrize('damage', DAMAGED)
+def test_a_rule_that_cannot_be_read_hides_no_row(damage):
+    """It is not placed, never an error; the empty older row stays beside it, as that rule may be its own."""
+    from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2
+    from apps.api.services.rule_catalogue import _mixed_registry
+
+    def ids(*rows, native=()):
+        return [entry['id'] for entry in _mixed_registry(RULE_CATALOGUE, RULE_CATALOGUE_V2, rows, set(native))]
+
+    first = [entry['id'] for entry in RULE_CATALOGUE]
+    broken = {'status': 'active', 'name': 'Synthetic', 'kind': 'min_rest', 'definition': DAMAGED[damage]}
+    rest = {'status': 'proposed', 'name': 'Rest', 'kind': 'catalogue',
+            'definition': {'rule': {'kind': 'catalogue', 'id': 'duty_spacing', 'catalogue_version': 2}}}
+    readable = {'status': 'active', 'name': 'Spread', 'kind': 'spread_evenly', 'definition': {'rule': {'kind': 'spread_evenly'}}}
+    assert ids(broken) == ids({**broken, 'status': 'proposed'}) == first
+    assert set(ids(rest)) == set(ids(rest, readable)) == {*first, 'duty_spacing'} - {'rest_between_duties'}
+    assert set(ids(rest, broken)) == {*first, 'duty_spacing'}
+    assert set(ids({**rest, 'status': 'active'}, broken, native=['duty_spacing'])) >= {*first, 'duty_spacing'}
 
 
 def test_the_first_catalogue_is_unchanged_without_such_a_rule(h):

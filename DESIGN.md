@@ -588,8 +588,12 @@ and a desktop window narrowed below it gets the same rule at once.
   `tests/test_browser_message_room.py` opens every phone page.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
   shown a state stays at least 400 ms; content fades in as one block, never pops.
-  No entrance starts invisible, as a busy browser may stay on its first frame: content in its place starts pale (opacity
-  .4), what floats over other content only moves. Waits are aria-busy and said once in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
+  What a page says never waits for an animation, as a busy browser may stay on its first frame. So no entrance starts
+  invisible: content in its place starts pale (opacity .4; in Auto-schedule's live view .6 and nearly in place) and what
+  floats over other content only moves. In the live view what left is gone at once, and names, counts, the step and the
+  time bar show their new value at once. Paper shows every animation finished, and the start screen without its wait. Two
+  movements still start elsewhere (#4232): a chip that flies in the live grid, from its old cell, and the phone menu, from
+  outside the screen. Waits are aria-busy and said once in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
   accent bar under the top bar (`topProgress`) only for a wait over 300 ms that the person started — opening a page or
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;

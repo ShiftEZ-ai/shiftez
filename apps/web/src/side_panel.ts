@@ -380,6 +380,8 @@ export function closeDockKey(key:string,scope?:string){
   const cur=live();
   if(cur&&hit(cur.o)||stack.some(x=>hit(x.o)))closeDock();
 }
+/** Which panel is docked now ('' for none). */
+export const dockKey=()=>live()?.key||'';
 /** Whether the docked panel holds unsaved changes (live updates wait). */
 export const dockDirty=()=>!!live()?.g.dirty();
 /** Navigation: a clean panel closes; one with unsaved changes asks first and the navigation waits for the answer.

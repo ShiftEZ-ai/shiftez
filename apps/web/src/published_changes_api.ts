@@ -53,7 +53,7 @@ export const submitChanges=(publication:string,o:{ids?:string[];urgency:Urgency;
 export const withdrawChanges=(publication:string,set:{workspace?:Row|null},reason='Withdrawn by the coordinator')=>
   command<ChangeSet>('publication.changes.withdraw',{reason},publication,revisionOf(set));
 /** A session's slot (type, place, start, end, services): how the server pairs an issued session with its copy. */
-const slot=(r:Row)=>[r.assignment_type_id,r.location_id,Date.parse(r.start),Date.parse(r.end),[...(r.service_ids||[])].sort().join(',')].join('|');
+export const slot=(r:Row)=>[r.assignment_type_id,r.location_id,Date.parse(r.start),Date.parse(r.end),[...(r.service_ids||[])].sort().join(',')].join('|');
 /** Who can take over (or join) a published session: `publication.changes.prepare` makes (or reuses) the hidden draft and
  *  returns its sessions; the issued session and person are found in it by slot (as the server pairs them), then the
  *  ordinary fill-options answers for that copy (candidates carry `override_allowed`). The change itself still names the

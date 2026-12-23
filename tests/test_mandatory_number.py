@@ -435,7 +435,7 @@ def test_every_rule_of_a_healthy_department_has_its_number(size, shape):
     {'id': 'unknown'}, {'lines': None}, {'lines': ['x']}, {'lines': [{'id': 'a', 'numbers': {'max': None}}]},
     {'lines': [{'id': 'a', 'numbers': NONE, 'settings': 'x'}]}, {'id': None}])
 def test_a_damaged_rule_does_not_stop_the_pages_that_name_the_others(h, before, damage):
-    """What is said about a damaged rule is not decided here; Home and the rota list read as they did."""
+    """It has a notice of its own (tests/test_rule_damage.py), and Home and the rota list read as they did."""
     rows = before(lambda: [approve(h, offer(h, [line(numbers=number(SEEN[ident][0], None))], catalogue_id=ident))
                            for ident in (RULE, 'days_in_a_row')])
     h.workspace()
@@ -446,7 +446,8 @@ def test_a_damaged_rule_does_not_stop_the_pages_that_name_the_others(h, before, 
         found = department_notices(db, h.seed['department_id'], independence.today(db, h.seed['department_id']))
     # A rule whose number can still be read is named, whatever else is damaged.
     named = [rows[0]['id']] if 'settings' in str(damage) else []
-    assert {said['rule_id'] for said in found} == {*named, rows[1]['id']}
+    assert sorted((said['rule_id'], said['effect']) for said in found) == sorted([
+        *((ident, 'no_number') for ident in (*named, rows[1]['id'])), (rows[0]['id'], 'damaged')])
 
 
 # From the review ------
@@ -491,7 +492,8 @@ def test_a_personal_exception_needs_a_department_rule_that_binds(h, before, broa
         db.add(fact)
         db.flush()
         said = department_notices(db, h.seed['department_id'], independence.today(db, h.seed['department_id']))
-        assert [(n['rule_id'], n['effect']) for n in said] == [(fact.id, 'no_number')]
+        broken = [(row['id'], 'damaged')] if broader == 'damaged' else []
+        assert sorted((n['rule_id'], n['effect']) for n in said) == sorted([(fact.id, 'no_number'), *broken])
 
 
 def test_a_rule_that_is_over_is_explained_on_its_own_page(h, before):

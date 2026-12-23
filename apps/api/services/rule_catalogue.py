@@ -1637,12 +1637,11 @@ def catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue
 def _rule_notices(db, actor, day, capture=None, ended=False):
     """Rule lines that do not do what they say. Apart from `attention`, because nobody can acknowledge them away."""
     if capture is not None:
-        from packages.domain import rule_damage
         from packages.domain.duty_relative_dates import notices, within
         policies, facts = ([row for row in rows if row['status'] == 'active']
                            for rows in (capture.policies, capture.inputs['scheduling_facts']))
         numberless = rule_numbers.described(policies, facts)
-        return ([notice for row in [*policies, *facts] for notice in [*notices(row), *rule_damage.notices(row)] if within(notice, day)]
+        return ([notice for row in [*policies, *facts] for notice in notices(row) if within(notice, day)]
                 + rule_numbers.true_on(numberless, day))
     from .duty_relative import department_notices
     return department_notices(db, actor.department_id, day, waiting=can_read_rules(actor), ended=ended)

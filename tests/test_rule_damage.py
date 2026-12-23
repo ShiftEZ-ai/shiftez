@@ -78,12 +78,23 @@ DAMAGE = {
     'negative weight beside incomplete advice': catalogue('fair_share', goal({}), goal({'metric': 'duties'}, 2), version=2, balance_goal={'weight': -5}),
     'unknown field of an offer': catalogue('overtime_offers', line(key='apply', value=None, level='medium', bogus=1)),
 }
+NOTED = {'_source_identity': uid(50)}
+TIERS = {'balance_goal': {'metric': 'duties', 'aim': 'tiered_turns', 'tiers': [PEOPLE]}}
+HIDDEN = {  # behind a note of the app's own, or where only the contract's own parts look
+    'turned dates behind a note': catalogue('rest_between_duties', line(starts_on='2026-11-01', ends_on='2026-10-01', **NOTED)),
+    'no capacity behind a note': but(DAMAGE['capacity without its number'], 'rule', _note=1), 'no end behind a note': but(DAMAGE['counting block without its end'], 'rule', _note=1),
+    'turns that must be applied': catalogue('fair_share', line(key='apply', value=None, settings=TIERS), version=2),
+    'weight as text': catalogue('fair_share', goal({'metric': 'duties', 'weight': '5'}), version=2),
+    'weight of the rule as text': catalogue('fair_share', goal({'metric': 'duties'}), version=2, balance_goal={'weight': '5'}),
+    'switched off with a negative number': but(but(LISTED, 'rule', on=False), *NUMBER, value=-5),
+    'a number too long to write': but(REST, 'rule', hours=10 ** 5000),
+}
 # What older releases stored, or what reads oddly and is applied as it says. An optional field that is missing is healthy.
 HEALTHY = {
     'rest': REST, 'listed': LISTED, 'rest as advice with exceptions': {'scope': {}, 'severity': 'advisory', 'exception_allowed': True, 'rule': {'kind': 'min_rest', 'hours': 11}},
     'days in a row of zero': but(stored('max_consecutive_days', maximum=1), 'rule', maximum=0), 'linked quota set': {**REST, 'authoring_set_id': 'x', 'authoring_replaces': []},
     'fine weight': but(stored('balance_goal', 'advisory', metric='duties'), 'rule', weight=0.3333333), 'goal switched off': {**stored('balance_goal', 'advisory', metric='duties'), 'strength': 'off'},
-    'private note': {**REST, '_note': 1}, 'safety line as advice': catalogue('rest_between_duties', line(level='low')),
+    'private note': {**REST, '_note': 1}, 'line with a note': catalogue('rest_between_duties', line(**NOTED)), 'switched off': but(LISTED, 'rule', on=False), 'safety line as advice': catalogue('rest_between_duties', line(level='low')),
     'exception without a number': catalogue('rest_between_duties', line(), line(2, value=None, who=PEOPLE)), 'no line yet': catalogue('rest_between_duties'),
     'without its lines': but(LISTED, 'rule', lines=...), 'without scope and severity': but(but(LISTED, scope=...), severity=...),
     'incomplete advice': catalogue('fair_share', goal({}), version=2), 'incomplete older advice': {'scope': {}, 'severity': 'advisory', 'rule': {'kind': 'balance_goal'}},
@@ -104,8 +115,18 @@ def row(definition, **changes):
 
 
 def test_every_damage_is_one_and_no_healthy_form_is():
-    assert [name for name, body in DAMAGE.items() if not damaged(row(body))] == []
+    assert [name for name, body in {**DAMAGE, **HIDDEN}.items() if not damaged(row(body))] == []
     assert [name for name, body in HEALTHY.items() if damaged(row(body))] == []
+
+
+def test_the_judge_never_raises():
+    circle, deep = {}, {}
+    circle['rule'] = circle
+    for _ in range(3000):
+        deep = {'rule': deep}
+    for body in (circle, deep, 'x', 7, True, [], {'rule': {'kind': []}}, {'rule': {'kind': 'min_rest', 'hours': float('nan')}}):
+        assert damaged(row(body)) and len(notices(row(body))) == 1
+    assert len(notices({'definition': None})) == len(notices({'data': None})) == 1
 
 
 def store(h, definition, cls=m.Policy, **columns):
@@ -251,7 +272,8 @@ def test_a_damaged_personal_limit_is_named_too(h):
     assert problems(h) == [] and h.get('approver', f'/api/people/{person}/scheduling-facts')['rule_notices'] == []
     broken = {'number as text': but(FACT, 'line', 'numbers', 'max', value='4'), 'unknown field': but(FACT, moon=1), 'unknown field of the line': but(FACT, 'line', moon=1),
               'line begins on no date': but(FACT, 'line', starts_on='not-a-date'), 'no line': but(FACT, line=None), 'unknown entry': but(FACT, catalogue_id='moon'),
-              'empty': None, 'a list': [1]}
+              'empty': None, 'a list': [1], 'exception as text': {**FACT, 'exception_allowed': 'false'}, 'cap as text': {**FACT, 'overtime_duty_cap': '2'},
+              'turned dates behind a note': but(FACT, 'line', starts_on='2026-11-01', ends_on='2026-10-01', **NOTED)}
     for name, data in broken.items():
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.SchedulingFact, healthy).data = data
@@ -263,13 +285,20 @@ def test_a_damaged_personal_limit_is_named_too(h):
 def test_staff_see_nothing_and_the_rule_of_a_private_draft_is_its_owners(h):
     from .governance_support import identity
     identity(h, 'second_coordinator', ['coordinator'])
-    made = h.workspace()
+    made = h.command('coordinator', 'workspace.create', {'name': 'Private draft', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'base_publication_id': None,
+                                                         'visibility': 'private', 'purpose': 'sandbox'})['workspace']
     store(h, {**but(REST, 'rule', hours='20'), 'workspace_id': made['id']}, name='Private rule')
-    assert problems(h, 'staff') == [] and problems(h) == []
-    listed = {role: h.client(role).get('/api/workspaces').text for role in ('coordinator', 'second_coordinator', 'staff')}
-    assert 'Private rule' in listed['coordinator']
-    assert ('Private rule' in listed['second_coordinator']) == (made['id'] in listed['second_coordinator'])
-    assert 'Private rule' not in listed['staff'] and 'Private rule' not in h.client('second_coordinator').get('/api/home').text
+    pages = ['/api/home', '/api/workspaces', '/api/rules/catalogue?version=2', f"/api/workspaces/{made['id']}/fix-list", f"/api/workspaces/{made['id']}/summary"]
+    seen = {role: [page for page in pages if 'may not apply as written' in h.client(role).get(page).text] for role in ('coordinator', 'second_coordinator', 'approver', 'staff')}
+    assert seen == {'coordinator': [pages[1], *pages[3:]], 'second_coordinator': [], 'approver': [], 'staff': []}
+
+
+def test_a_rule_that_is_damaged_only_in_the_copy_of_a_rota_has_no_notice(h):
+    ident = store(h, DAMAGE['hours as text'])
+    made = h.workspace()
+    change(h, ident, REST)
+    for page in ('/api/home', '/api/workspaces', f"/api/rules/catalogue?version=2&workspace_id={made['id']}", f"/api/workspaces/{made['id']}/fix-list"):
+        assert 'may not apply as written' not in str(h.get('coordinator', page)), page
 
 
 def test_only_what_protects_someone_or_may_comes_first():

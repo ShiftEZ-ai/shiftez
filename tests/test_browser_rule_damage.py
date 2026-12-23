@@ -26,7 +26,7 @@ def test_from_home_it_opens_and_is_retired_also_where_the_rules_page_does_not_op
             change(h, ident, DAMAGE[name], kind=kind_of(DAMAGE[name]))
             navigate(page, 'home')
             page.reload()
-            expect(needs, name).to_contain_text('1 rule is damaged')
+            expect(needs, name).to_contain_text('1 rule is damaged and may not apply')
             expect(needs, name).to_contain_text('Night rest')
             link = needs.get_by_role('button', name='Open rule')
             if name == 'line is null':  # its sheet cannot be drawn: named, without a link
@@ -38,7 +38,7 @@ def test_from_home_it_opens_and_is_retired_also_where_the_rules_page_does_not_op
         change(h, ident, DAMAGE['hours as text'], kind='min_rest')
         navigate(page, 'home')
         page.reload()
-        expect(needs).to_contain_text('1 rule is damaged')
+        expect(needs).to_contain_text('1 rule is damaged and may not apply')
         shot(page, 'damaged-home', full_page=False)
         needs.get_by_role('button', name='Open rule').click()
         expect(page.locator('.rule-problem-details')).to_contain_text(SAID)
@@ -61,12 +61,12 @@ def test_a_damaged_safety_rule_is_the_first_thing_in_the_submit_dialog_and_does_
     try:
         navigate(page, 'rules')
         open_rota(page, made['id'])
-        expect(page.locator('.health-pill.rule-problem')).to_contain_text('2 rules are damaged')
+        expect(page.locator('.health-pill.rule-problem')).to_have_text('2 rules are damaged')
         page.get_by_role('button', name='Submit for review…', exact=True).click()
         dialog = page.get_by_role('dialog', name=re.compile('^Submit'))
         first, other = dialog.locator('.rule-problem.error'), dialog.locator('.rule-problem.warning')
-        expect(first).to_have_text('1 rule is damagedNight rest')
-        expect(other).to_have_text('1 rule is damagedWeekly hours')
+        expect(first).to_have_text('1 rule is damaged and may not applyNight rest')
+        expect(other).to_have_text('1 rule is damaged and may not applyWeekly hours')
         submit = dialog.get_by_role('button', name='Submit for review', exact=True)
         expect(submit).to_be_enabled()
         order = [part.bounding_box()['y'] for part in (first, dialog.locator('.publish-summary'), other, submit)]

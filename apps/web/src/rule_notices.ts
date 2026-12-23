@@ -14,8 +14,8 @@ type Open=(n:RuleNotice,all:RuleNotice[])=>unknown;
 /** A damaged rule that protects someone, or may: the first thing in the Submit, Approve and Publish dialogs. */
 export const damagedSafety=(n:RuleNotice)=>n.effect==='damaged'&&n.mandatory&&n.status!=='proposed';
 // The strongest first: a damaged rule, then a mandatory rule that protects nobody.
-const KINDS:[(n:RuleNotice)=>boolean,(n:number)=>string][]=[
-  [n=>n.effect==='damaged',n=>n===1?'1 rule is damaged':`${n} rules are damaged`],
+const KINDS:[(n:RuleNotice)=>boolean,(n:number,short?:boolean)=>string][]=[
+  [n=>n.effect==='damaged',(n,short)=>(n===1?'1 rule is damaged':`${n} rules are damaged`)+(short?'':' and may not apply')],
   [n=>n.effect==='never'&&n.mandatory,n=>n===1?'1 rule protects no one':`${n} rules protect no one`],
   [n=>n.effect==='no_number',n=>n===1?'1 rule limits nothing, number missing':`${n} rules limit nothing, number missing`],
   [n=>n.effect==='never_met',n=>n===1?'1 rule can never be met':`${n} rules can never be met`],
@@ -28,7 +28,7 @@ const kindOf=(n:RuleNotice)=>n.status==='proposed'&&n.effect!=='damaged'?KINDS.l
 /** One notice per rule, by its strongest line. */
 export const rulesOf=(list:Notices)=>[...new Map([...list||[]].sort((a,b)=>kindOf(b)-kindOf(a)).map(n=>[n.rule_id,n])).values()].sort((a,b)=>kindOf(a)-kindOf(b));
 /** "1 rule protects no one · 2 rules apply on every date", or '' when every rule does what it says. */
-export const ruleProblemWords=(list:Notices):string=>KINDS.map(([,words],k)=>{const n=rulesOf(list).filter(x=>kindOf(x)===k).length;return n?words(n):'';}).filter(Boolean).join(' · ');
+export const ruleProblemWords=(list:Notices,/** For a footer, where room is scarce. */short=false):string=>KINDS.map(([,words],k)=>{const n=rulesOf(list).filter(x=>kindOf(x)===k).length;return n?words(n,short):'';}).filter(Boolean).join(' · ');
 
 /** Everything said about the rule of one notice. */
 export const about=(list:Notices,n:RuleNotice)=>(list||[]).filter(x=>x.rule_id===n.rule_id);
@@ -40,7 +40,7 @@ export function ruleProblemMark(list:Notices,open?:Open|null):HTMLElement[]{
 }
 /** The mark in a footer: a press opens the one rule, or the list of them. */
 export function ruleProblemPill(key:string,list:Notices,open:Open):HTMLElement|null{
-  const rules=rulesOf(list),words=ruleProblemWords(list);if(!rules.length)return null;
+  const rules=rulesOf(list),words=ruleProblemWords(list,true);if(!rules.length)return null;
   const pill=el('button',{type:'button',class:'health-pill warn rule-problem','aria-label':words,'data-ctip':words},icon('alert'),el('span',{class:'label'},words)) as HTMLButtonElement;
   footerAct(pill,'rule-problem:'+key,()=>rules.length===1&&rules[0].opens!==false?open(rules[0],about(list,rules[0])):popover(pill,(panel,close)=>panel.append(...ruleProblemMark(list,(n,all)=>{close();open(n,all);})),{label:words,placement:'below'}));
   return pill;

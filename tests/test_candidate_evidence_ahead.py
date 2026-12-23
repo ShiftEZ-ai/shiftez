@@ -15,6 +15,8 @@ from apps.api.db import retry_write, transaction
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, job_result_projection
 from apps.worker import generation_evidence
 from apps.worker import main as worker
+from packages.contracts.schemas import job_stop
+from packages.domain import cp_sat, solver_rules
 from packages.domain.input_manifest import digest, digest_rows
 from tests.test_autoschedule_budget_worker import (_budget_sqlite_pool, _finishing_run, _worker_pg_pool,  # noqa: F401
                                                    _worker_sqlite_pool, budget_h, expire, h, pg)
@@ -127,6 +129,54 @@ def test_a_worker_killed_after_its_result_is_stored_loses_neither_rows_nor_count
     retry_write(engine, lambda db: expire(db, job_id))
     assert worker.claim_pending(engine) is None  # completed without another search
     assert_delivered(h, job_id, results[0]['candidate_evidence'])
+
+
+@BOTH
+@pytest.mark.parametrize('stored, left', [('reference', 'lost'), ('reference', 'requeued and lost'), ('portions', 'lost'),
+                                          ('portions', 'queued'), ('portions', 'requeued and queued')])
+def test_a_worker_of_the_build_before_refuses_a_run_whose_rows_are_stored_ahead(budget_h, monkeypatch, caplog, stored, left):  # noqa: F811
+    """It would solve again and meet the rows, or remove those a stored result refers to. So it must not begin (#4257)."""
+    h, engine = budget_h, budget_h.app.state.engine  # noqa: F811
+    job_id, _, _ = _finishing_run(h, monkeypatch)
+    persist = worker.persist_generation_candidate
+
+    def killed(*args, **kwargs):
+        if stored == 'reference':
+            assert persist(*args, **kwargs)
+        raise SystemExit('The worker was killed')
+
+    with monkeypatch.context() as patch:
+        if stored == 'portions':
+            on_second_portion(patch, killed)
+        patch.setattr(worker, 'persist_generation_candidate', killed)
+        with pytest.raises(SystemExit):
+            worker.process_one(engine)
+    assert stored_rows(engine, job_id)
+    with transaction(engine, write=True) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'running' and (CANDIDATE_EVIDENCE_REF in (row.result or {})) is (stored == 'reference')
+        if 'requeued' in left:  # the second phase of a run continued on its own row
+            row.attempts = 2
+            row.search_control = {**(row.search_control or {}), 'attempts_before_requeue': 1, 'requeued_at': m.now().isoformat()}
+        if 'queued' in left.split():
+            row.status, row.worker_id, row.started_at, row.heartbeat_at = 'queued', None, None, None
+        else:
+            expire(db, job_id)
+
+    caplog.clear()
+    with monkeypatch.context() as before:
+        before.setattr(solver_rules, 'COMPILER_VERSION', 'cp-sat-74')
+        before.setattr(cp_sat, 'generate', lambda *args, **kwargs: pytest.fail('It solved a run it must refuse'))
+        assert worker.process_one(engine) is ('queued' in left.split())  # a lost one is refused before it is claimed
+    assert not [record for record in caplog.records if record.getMessage() == 'generation_finish_failed']
+    assert stored_rows(engine, job_id) == []
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert (row.status, row.error_code) == ('failed', 'STALE_SCHEDULER') and not row.result
+    page = h.get('coordinator', f'/api/jobs/{job_id}/evidence')
+    assert page['total'] == 0 and page['candidates'] == []
+    recovery = h.get('coordinator', f'/api/jobs/{job_id}')['job']['recovery']
+    assert recovery['action'] == 'run_again' and recovery['message'] == job_stop('generation', 'STALE_SCHEDULER')['message']
 
 
 @BOTH

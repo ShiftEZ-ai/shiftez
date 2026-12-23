@@ -4470,10 +4470,11 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'coordinator')
-            scoped(db, m.Job, job_id, actor, options=[load_only(m.Job.id)])
+            job = scoped(db, m.Job, job_id, actor, options=[load_only(m.Job.id)])
+            from .services.former_staff import of_run
             from .services.job_reads import reconciliation_page
             receipt_id, total, rows = reconciliation_page(db, job_id, section, offset, limit)
-            return {'receipt_id': receipt_id, section: rows, 'total': total or 0, 'offset': offset, 'limit': limit,
+            return {'receipt_id': receipt_id, section: of_run(db, actor, job, rows), 'total': total or 0, 'offset': offset, 'limit': limit,
                     'has_more': offset + limit < (total or 0)}
 
     @app.get('/api/jobs/{job_id}/status')

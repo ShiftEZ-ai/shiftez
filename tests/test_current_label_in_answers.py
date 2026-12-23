@@ -104,6 +104,39 @@ def test_a_finished_run_and_its_parts(h):
     assert saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot') == before
 
 
+@BACKENDS
+def test_what_changed_since_a_run(h):
+    """The saved comparison of a run names people beside their id, and in the words of a finding."""
+    people = named_people(h)
+    workspace = h.shift(h.workspace(), people=people[:2])['workspace']
+    run = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'}, revision=workspace['revision'])['job']['id']
+    process_one_after_undo(h.app.state.engine)
+    shift = h.detail(workspace['id'])['shifts'][0]['id']
+    facts = [{'id': f'wish-{index}', 'kind': 'wishes', 'change': 'added', 'person_id': pid, 'person_name': name,
+              'before': None, 'after': {'person_id': pid}} for index, (pid, name) in enumerate(zip(people, (FIRST, SECOND)))]
+    conflicts = [{'bundle_id': 'synthetic', 'shift_id': shift, 'person_ids': people[:2], 'addition_indexes': [], 'removal_indexes': [],
+                  'code': 'UNAVAILABLE', 'findings': [{'code': 'UNAVAILABLE', 'person_ids': people[:2], 'message': f'{FIRST} and {SECOND} are away'}]}]
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.get(m.Job, run)
+        assert job.status == 'succeeded'
+        job.result = {**job.result, 'reconciliation': {'id': 'synthetic', 'status': 'ready', 'changed_facts': facts, 'changed_fact_count': 2,
+                                                       'conflicting_placements': conflicts, 'conflicting_placement_count': 1}}
+    path = f'/api/jobs/{run}/reconciliation?section='
+    sections = {'changed_facts': 2, 'conflicting_placements': 1}
+    for section, count in sections.items():
+        shown = h.get('coordinator', path + section)
+        assert len(shown[section]) == count and FIRST in json.dumps(shown) and SECOND in json.dumps(shown)
+    before = saved(h, m.Job, run, 'result')
+    label = leave(h, people[0])
+    for section, count in sections.items():
+        shown = h.get('coordinator', path + section)
+        assert len(shown[section]) == shown['total'] == count
+        assert FIRST not in json.dumps(shown) and label in json.dumps(shown) and SECOND in json.dumps(shown), section
+    now = h.client('coordinator').get(f'/api/jobs/{run}/input-changes')
+    assert now.status_code == 200 and FIRST not in now.text and any(row.get('id') == people[0] for row in now.json()['changes'])
+    assert saved(h, m.Job, run, 'result') == before
+
+
 def deliver(h, rows):
     """Store each event and its notifications as the worker does, and say what it would write."""
     with transaction(h.app.state.engine, write=True) as db:
@@ -181,13 +214,24 @@ def test_every_fixed_sentence_in_the_inbox(h):
 
 @pytest.mark.parametrize('kind,step', [(kind, step) for kind, steps in names.SWAP_STEP.items() for step in (*steps, 'another')])
 def test_both_people_of_a_swap(kind, step):
-    pair, old, new = ('a', 'b'), {'a': FIRST, 'b': SECOND}, {'a': former_staff_label('a'), 'b': SECOND}
+    pair, old, new, gone = ('a', 'b'), {'a': FIRST, 'b': SECOND}, {'a': former_staff_label('a'), 'b': SECOND}, {'a'}
     text = names.swap_step(kind, step)[1]
     for reader in (None, 'a', 'b'):
         def said(people):
             return names.swap_text(text, *('you' if pid == reader else people[pid] for pid in pair))
-        assert names._swap(said(old), kind, step, pair, new, reader) == {'message': said(new)}
-    assert names._swap('A sentence of an earlier release', kind, step, pair, new, None) == {}
+        assert names._swap(said(old), kind, step, pair, new, gone, reader) == {'message': said(new)}
+        # A colleague who stays and has another name today keeps the one in the sentence, here a name that ends in one place.
+        told = {**old, 'b': 'Synthetic Quill'}
+        assert names._swap(said(told), kind, step, pair, {**new, 'b': 'Synthetic Renamed'}, gone, reader) == {'message': said({**new, 'b': told['b']})}
+    assert names._swap('A sentence of an earlier release', kind, step, pair, new, gone, None) == {}
+
+
+def test_a_sentence_that_can_be_read_in_two_ways():
+    """Where one name ends is then unknown: the colleague who stays has today's name, never a part of the other's."""
+    text = names.swap_step('exchange', 'withdraw')[1]
+    new = {'a': former_staff_label('a'), 'b': 'Synthetic Renamed'}
+    shown = names._swap(names.swap_text(text, SECOND, 'Synthetic Quill'), 'exchange', 'withdraw', ('a', 'b'), new, {'a'}, None)
+    assert shown == {'message': names.swap_text(text, new['a'], new['b'])}
 
 
 def test_what_a_person_typed_and_colleagues_who_stay_are_left_alone(h):

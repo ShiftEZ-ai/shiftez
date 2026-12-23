@@ -49,8 +49,9 @@ NAMED = tuple((field, re.compile(pattern, re.DOTALL)) for field, pattern in (
     ("message", r"()(.+?)( sent it back to draft(?:\. |: “).*)")))
 
 
-def _swap(message, kind, step, pair, names, reader):
-    """The whole sentence again: two names in one sentence cannot always be told apart, the step and the pair can."""
+def _swap(message, kind, step, pair, names, gone, reader):
+    """The whole sentence again: two names in one sentence cannot always be told apart, the step and the pair can. A
+    colleague who stays keeps the name in the sentence, or has today's where the sentence can be read in two ways."""
     you = next((index for index, pid in enumerate(pair) if reader is not None and pid == reader), None)
     text = swap_step(kind, step)[1]
 
@@ -58,11 +59,16 @@ def _swap(message, kind, step, pair, names, reader):
         return swap_text(text, *("you" if index == you else word for index, word in enumerate(words)))
     marks = ("<first>", "<second>")
     pattern = re.escape(said(marks))
-    for mark in marks:
-        pattern = pattern.replace(re.escape(mark), ".+?")
-    if not re.fullmatch(pattern, message, re.DOTALL):
+    for index, mark in enumerate(marks):
+        pattern = pattern.replace(re.escape(mark), f"(?P<n{index}>.+?)", 1).replace(re.escape(mark), f"(?P=n{index})")
+    found = re.fullmatch(pattern, message, re.DOTALL)
+    if not found:
         return {}
-    return {"message": said([names.get(pid, "someone") for pid in pair])}
+    written = found.groupdict()
+    if re.fullmatch(pattern.replace(".+?", ".+"), message, re.DOTALL).groupdict() != written:
+        written = {}
+    return {"message": said([names.get(pid, "someone") if pid in gone else written.get(f"n{index}") or names.get(pid, "someone")
+                             for index, pid in enumerate(pair)])}
 
 
 def _one_name(note, kind, payload, name):
@@ -92,5 +98,5 @@ def current_labels(db, rows, reader):
     meant = {ident: row for ident, row in meant.items() if row[0] & gone.keys()}
     others = set().union(*(row[0] for row in meant.values())) - gone.keys()
     names = {**gone, **(dict(db.execute(select(m.Person.id, m.Person.display_name).where(m.Person.id.in_(others))).all()) if others else {})}
-    return {ident: _swap(note.message, swap_kind, step, pair, names, reader) if pair else _one_name(note, kind, payload, gone[one])
+    return {ident: _swap(note.message, swap_kind, step, pair, names, gone, reader) if pair else _one_name(note, kind, payload, gone[one])
             for ident, (_, note, kind, payload, pair, swap_kind, step, one) in meant.items()}

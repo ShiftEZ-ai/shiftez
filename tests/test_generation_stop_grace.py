@@ -12,6 +12,8 @@ from packages.domain import cp_sat, solver_control, solver_summary
 from packages.contracts.schemas import GenerationOptions
 from tests.test_solver_search_budget import snapshot, store_checkpoints
 
+VALIDATION_RESERVE = cp_sat.validation_reserve
+
 
 @pytest.fixture
 def stop_clock(monkeypatch):
@@ -280,6 +282,7 @@ def test_a_pause_in_a_timed_step_never_loses_a_schedule_already_found(h, monkeyp
             kept.extend((p['shift_id'], p['person_id']) for p in row['solution']['pairs'])
             update['stop'] = True
 
+    monkeypatch.setattr(cp_sat, 'validation_reserve', VALIDATION_RESERVE)  # as measured, whatever a fixture holds still
     monkeypatch.setattr(cp_sat, 'time', clock)
     monkeypatch.setattr(owner, name, pause)
     control = solver_control.SolverControl(progress, search_control=lambda: update)

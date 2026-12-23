@@ -1271,7 +1271,7 @@ def test_a_check_that_ends_while_its_redraw_waits_stops_its_clock_and_says_how_i
                                'CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_WAIT,CHECK_RESULTS_FOCUS,CHECK_INCOMPLETE,CHECK_WAIT'))
         + f"const phase={json.dumps(case)};" + r"""
 const w={id:'w1',revision:5},checkUnstarted='',checkSync=false;let autoCheckKey='w1:5:pending';
-const ownSavingNow=()=>phase==='saving',checkSuperseded=()=>phase==='superseded',checkStopFor=()=>phase==='stopped'?{}:null;
+const ownSavingNow=()=>phase==='saving',stepSaveBlock=()=>null,hasStepHold=()=>false,checkSuperseded=()=>phase==='superseded',checkStopFor=()=>phase==='stopped'?{}:null;
 """ + app_fn(source, 'staleHealth') + app_fn(source, 'sayCheckEnded') + r"""
 const line=elapsed('Checking the rota',Date.now()-90000);line.dataset.checkLine='Checking the rota';line.dataset.checkOwner=autoCheckKey;
 const old=el('button',{class:'health-pill err','aria-busy':'true','aria-label':'3 must fix'},el('span',{class:'spinner'}),'3 must fix');
@@ -1321,7 +1321,7 @@ def test_a_draw_begun_before_the_check_ended_never_says_it_is_still_needed(clien
                               ('rule_check_api.js', 'checkingWords,waitingWord,CHECK_NOT_STARTED,CHECK_RESULTS_LOADING,CHECK_NEWER,'
                                'CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_WAIT,CHECK_RESULTS_FOCUS,CHECK_INCOMPLETE,CHECK_WAIT'))
         + f"const status={json.dumps(status)},proof={json.dumps(proof)};" + r"""
-const w={id:'w1',revision:5},checkUnstarted='',checkSync=false,autoCheckKey='w1:5:fp',ownSavingNow=()=>false,checkSuperseded=()=>false,
+const w={id:'w1',revision:5},checkUnstarted='',checkSync=false,autoCheckKey='w1:5:fp',ownSavingNow=()=>false,stepSaveBlock=()=>null,hasStepHold=()=>false,checkSuperseded=()=>false,
   checkStopFor=()=>status==='stopped'?{}:null;
 """ + app_fn(source, 'staleHealth') + app_fn(source, 'resultsTarget') + app_fn(source, 'sayCheckEnded') + r"""
 // The footer as schedulePage builds it for a rota without a current check.

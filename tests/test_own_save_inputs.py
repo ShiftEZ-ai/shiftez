@@ -3,6 +3,7 @@
 The page that sent it skips the live update of its own save only then: anything else that raised them is read. Whether a
 kind of command raises them depends on the department, so the kind cannot tell. (tests/api_command_sweep.py compares every kind.)"""
 import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import event
@@ -10,6 +11,7 @@ from sqlalchemy import event
 from apps.api import commands
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.domain import time as clock
 
 from .test_overtime_offered_api import observed_offer  # noqa: F401
 from .test_wish_reservation_stamp import DATABASES, scene
@@ -72,7 +74,13 @@ def test_it_never_speaks_for_somebody_else_and_a_repeat_says_the_same(database, 
 
 
 def test_it_costs_no_statement(h, monkeypatch):
+    # The first save of each clock minute also deletes expired request counters, and a session's activity is written at most
+    # once a minute. The uncounted save does both; every save starts at the same instant, so no minute turns between them.
+    monkeypatch.setattr(clock, '_offset', clock._offset)  # pin_clock sets it; this puts it back
+    at = clock.now().replace(second=0, microsecond=0) + timedelta(minutes=2)
+
     def statements(rota):
+        clock.pin_clock(at)
         seen = []
         listen = lambda *args: seen.append(args[2])  # noqa: E731
         event.listen(h.app.state.engine, 'before_cursor_execute', listen)

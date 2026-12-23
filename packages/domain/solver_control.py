@@ -312,7 +312,7 @@ class SolverControl:
         if isinstance(tier, int):
             self.last_search_stop_reason = None
         self.last_solve_deterministic_time = 0.0
-        if tier == 'repair':
+        if tier in ('repair', 'pairing'):
             # A restricted probe needs no infeasibility proof and cannot take time from fallback.
             return self._solve_once(solver, model, tier, extend_slice=False)
         parameters = getattr(solver, 'parameters', None)
@@ -390,7 +390,7 @@ class SolverControl:
             return float('inf')
 
         searching = isinstance(tier, int)
-        repairing = tier == 'repair'
+        repairing = tier in ('repair', 'pairing')
         managed = self.search_budget is not None and (searching or repairing)
         slice_seconds = solver.parameters.max_time_in_seconds if managed else None
         if managed:

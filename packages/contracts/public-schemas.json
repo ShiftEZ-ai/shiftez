@@ -5842,7 +5842,7 @@
           },
           "supervision_spread_tiebreak": {
             "default": true,
-            "description": "When higher-priority objectives tie, minimise trainee-count spread across eligible supervisors on supervised sessions.",
+            "description": "After the rota is decided, give each eligible supervisor a first trainee before anyone has a second, even over low-strength supervisor preferences. Then, only where scores tie, level each session and share trainees in proportion to sessions over the week and rota.",
             "title": "Spread trainees evenly on ties",
             "type": "boolean"
           },
@@ -14636,7 +14636,7 @@
           },
           "supervision_spread_tiebreak": {
             "default": true,
-            "description": "When higher-priority objectives tie, minimise trainee-count spread across eligible supervisors on supervised sessions.",
+            "description": "After the rota is decided, give each eligible supervisor a first trainee before anyone has a second, even over low-strength supervisor preferences. Then, only where scores tie, level each session and share trainees in proportion to sessions over the week and rota.",
             "title": "Spread trainees evenly on ties",
             "type": "boolean"
           },

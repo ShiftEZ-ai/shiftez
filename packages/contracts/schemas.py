@@ -2362,7 +2362,7 @@ class GenerationOptions(Schema):
     pair_limit_max_opportunities: int = Field(default=50000, ge=1, le=1000000, strict=True)
     supervision_spread_tiebreak: bool = Field(default=True, strict=True,
         title='Spread trainees evenly on ties',
-        description='When higher-priority objectives tie, minimise trainee-count spread across eligible supervisors on supervised sessions.')
+        description='After the rota is decided, give each eligible supervisor a first trainee before anyone has a second, even over low-strength supervisor preferences. Then, only where scores tie, level each session and share trainees in proportion to sessions over the week and rota.')
     scoring: ScoringSettings = Field(default_factory=ScoringSettings)
 
     @model_validator(mode='before')
@@ -9411,7 +9411,11 @@ GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'duty_alternation': 'Duty and clinic alternation',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score',
-    'supervision_spread_tiebreak': 'Supervision spread tie-breaker', 'supervision_first_trainee': 'First trainee per supervisor'}
+    'supervision_first_trainee': 'First trainee per supervisor',
+    'supervision_pairing_score': 'Schedule score after first trainees',
+    'supervision_spread_tiebreak': 'Supervision spread tie-breaker',
+    'weekly_supervision_spread_tiebreak': 'Weekly supervision balance',
+    'rota_supervision_spread_tiebreak': 'Rota supervision balance'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
 

@@ -18,7 +18,7 @@ def cut(source, pattern):
 
 def live_state(source):
     """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
-    names = ('const ownActivities', 'let ownInputs', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard')
+    names = ('const ownActivities', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard')
     return '\n'.join(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names) + '\n'
 
 
@@ -1203,7 +1203,8 @@ let connected=true,stream=null,streamLost=false;
 const view='schedule',routeParts=[],opsBusy=false,refreshSkipped=false,workspaceId='w1',
   checkJob=null,autoCheckKey='',renderSerial=0,streamResume=0,streamSeen=Date.now(),
   checkSettled=new Map(),BADGE_SOURCES={},paths={schedule:{live:['workspace']},home:{live:[]}};
-const savingNow=()=>false,editingNow=()=>false,checkViewDraft=()=>'w1',ownChange=()=>false;
+const savingNow=()=>false,editingNow=()=>false,checkViewDraft=()=>'w1';
+let ownChange=()=>false;
 // The settle's failed redraw left "Checking the rota" in the footer (the check itself has finished).
 let footerLeft=true,dropping=true,server={activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null};
 const document={visibilityState:'visible',querySelector:s=>s==='.app-footer [data-check-line]'&&footerLeft?{}:null,querySelectorAll:()=>[]};
@@ -1222,6 +1223,25 @@ const online=async()=>{reconnectQueued=true;await onPulse();await settle();};
 const state=()=>({seenActivity,redrawOwed,refreshes:refreshes.length,footerLeft});
 function liveNeeds(c){return paths[view].live.includes(c.scope);}
 """ + merge + defer + busy + left + on_pulse + body)
+
+
+@pytest.mark.parametrize('kind', ['job.create', 'notification.ack', 'department_content.seen', 'table_view.update'])
+def test_inputs_moved_beside_an_own_edit_are_read_whatever_the_page_sent_before(client_modules, kind):
+    """The automatic check, a confirmed notice, a notice seen, a saved view: none of them moves the rules or the people."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    saved = cut(source, r"\n(window\.addEventListener\('rota-saved', e => \{\s*const \{ activity: a, kind, result \}.*?\n\}\);)\n")
+    got = reconnect_pulse(client_modules, r"""
+let saved,lastJobs=null;const heldAlready=()=>false,setUnreadBaseline=nothing,window={addEventListener:(_,listener)=>{saved=listener;}};
+""" + saved + r"""
+redrawOwed=refreshFailed=footerLeft=dropping=false;ownChange=c=>c.command==='mine';
+saved({detail:{kind:""" + json.dumps(kind) + r""",result:{}}});
+saved({detail:{kind:'workspace.undo',result:{},activity:6}});
+const pulse={...server,input_revision:2,changes:[{scope:'workspace',id:'w1',command:'mine'}]};
+await onPulse(pulse);const moved=refreshes.length;
+me.organisation.input_revision=2;await onPulse({...pulse});
+console.log(JSON.stringify([moved,refreshes.length]));
+""")
+    assert got == [1, 1]  # read once, and not again once the page has read those inputs
 
 
 def connection_footer(client_modules, body):

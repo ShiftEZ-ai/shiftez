@@ -1044,7 +1044,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;forgetNames();
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
   connectionInterrupted=false;reconnectQueued=false;
-  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;ownActivities.clear();heardRotas.clear();ownInputs=false;inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
+  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;ownActivities.clear();heardRotas.clear();inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   setBadge(0);
   document.querySelector('#toast-tray')?.replaceChildren();
   directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;pendingMembershipPreset=null;
@@ -2299,7 +2299,7 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
   // Read the account first: changed roles or an inactive staff binding must gate the catalogue requests too.
   try{const session=sessionKey(),account=touches(ME_SCOPES)?await background<Me>('/api/me'):me;
     if(session!==sessionKey()||stale())return;
-    if(account!==me)ownInputs=false;me=account;manualAccessRead();applyDisplay();
+    me=account;manualAccessRead();applyDisplay();
     if(touches(LIST_SCOPES))await loadCatalogues();
     if(session!==sessionKey()||stale())return;
     if(drop===drops)showConnection(true);void loadNavBadges(true,saved.length?saved:scopes?[]:undefined,scopes);
@@ -13618,7 +13618,7 @@ onUndone(async(done:Undone)=>{
     if(kinds.some(k=>!k.startsWith('workspace.'))){
       const account=await background<Me>('/api/me');
       if(!current())return;
-      ownInputs=false;me=account;manualAccessRead();applyDisplay();
+      me=account;manualAccessRead();applyDisplay();
       await loadCatalogues();
     }
   }finally{
@@ -13640,10 +13640,6 @@ window.addEventListener('undo-refresh-failed',e=>{
 let seenActivity:number|null=null;
 /** The activity each own reply led to (the latest 32): a pulse naming only own changes says nothing more at one of these. */
 const ownActivities=new Set<number>();
-/** An own save since the account was read may have moved the input revisions (a rule, a person). An edit of a draft never
- *  does, so inputs that moved beside one are somebody else's. */
-let ownInputs=false;
-const DRAFT_KINDS=new Set(['workspace','shift','draft','issues']);
 /** The scopes that leave the input revisions alone: a pulse naming only these does not say why they moved. */
 const NO_INPUTS=new Set<LiveScope>(['workspace','jobs','inbox','feedback']);
 // The command reply updates the visible Undo target and Redo before a full planner redraw can finish.
@@ -13663,7 +13659,6 @@ window.addEventListener('rota-saved',e=>{const {kind,result}=(e as CustomEvent).
 window.addEventListener('rota-saved',e=>{const {activity:a,kind,result}=(e as CustomEvent).detail||{};if(typeof a==='number'&&seenActivity!==null){
     if(lastJobs&&lastJobs.activity===seenActivity&&!String(kind).startsWith('job.'))lastJobs.activity=a;seenActivity=a;}
   if(typeof a==='number'){ownActivities.delete(a);ownActivities.add(a);if(ownActivities.size>32)ownActivities.delete(ownActivities.values().next().value!);}
-  if(kind&&!DRAFT_KINDS.has(String(kind).split('.')[0]))ownInputs=true;
   if(typeof result?.unread_total==='number'&&String(kind).startsWith('notification.'))setUnreadBaseline(result.unread_total);
   else if(['notification.ack','notification.acknowledge','notification.ack_all','notification.unack'].includes(String(kind)))setUnreadBaseline(null);});
 // Live updates: the server pushes the pulse when something changes (EventSource reconnects by itself). The periodic
@@ -13835,18 +13830,25 @@ async function onPulse(given?:Row){
   if(!me)return;polling=true;const drop=drops,session=sessionKey();
   // After a drop only a new probe can confirm recovery. A failed wake leaves that job to the next poll.
   const onlineWake=reconnectQueued,reconnecting=!given&&connectionInterrupted;reconnectQueued=false;
+  const asked=seenActivity;
   const replayed=!!given&&given===deferredPulse;
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
-  try{const pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
+  try{let pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
     if(session!==sessionKey()||drop!==drops)return;
     if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
+    // A kept update goes along with the next one this page reads for, which would otherwise replace it (one naming nothing:
+    // everything is read).
+    if(deferredPulse&&!readerBusy()&&(pulse.changes as LiveChange[]|null)?.some(c=>(c.job_id||!ownChange(c))&&liveNeeds(c))){pulse=mergePulse(deferredPulse,pulse);deferredPulse=null;if(!pulse.changes)redrawOwed=true;}
     // A confirmed reconnect owes a fresh draw. Without a drop, an online event still clears a failed refresh
     // or a check left behind (issue 3287), but periodic checks must not keep redrawing the page.
     if(reconnecting&&navigator.onLine){connectionInterrupted=false;redrawOwed=true;}
     else if(onlineWake&&staleAfterOutage())redrawOwed=true;
     noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);});const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
     // Someone else moved a rota, swap or request: refresh once (the first poll only records the starting point).
-    const moved=seenActivity!==null&&pulse.activity!==seenActivity;
+    // A poll that left before an own save and lands after its reply is older than the page: it moved nothing, unless it
+    // names a value between the two that no own reply led to.
+    const late=!given&&seenActivity!==null&&seenActivity!==asked&&pulse.activity<seenActivity;
+    const moved=seenActivity!==null&&pulse.activity!==seenActivity&&!(late&&(pulse.activity===asked||ownActivities.has(pulse.activity)));
     // A pulse that overtakes this page's own save waits for the save's reply (which names the value it leads to).
     if(moved&&savingNow()){deferPulse(pulse);return;}
     const opsWatch=view==='system'&&routeParts[0]==='operations'&&opsBusy;
@@ -13860,9 +13862,10 @@ async function onPulse(given?:Row){
     // stream opened at boot; issue 2435). A worker's completion (job_id) is still read.
     const own=(c:LiveChange)=>!c.job_id&&ownChange(c);
     // Only an own change may be skipped, so a pulse saying more than the changes it names is read like one naming none:
-    // inputs newer than this page read that none of them moved, or, beside own changes only, an activity no own reply named.
+    // inputs newer than this page read that no change of somebody else's explains (an own save may have moved them, or
+    // not), or, beside own changes only, an activity no own reply named.
     const inputsMoved=pulse.input_revision>me.organisation.input_revision||pulse.availability_revision>me.organisation.availability_revision;
-    const unsaid=!!named&&(inputsMoved&&!named.some(c=>own(c)?ownInputs:!NO_INPUTS.has(c.scope))
+    const unsaid=!!named&&(inputsMoved&&!named.some(c=>!own(c)&&!NO_INPUTS.has(c.scope))
       ||moved&&named.every(own)&&!ownActivities.has(pulse.activity));
     const rawChanges=unsaid?null:named;
     // A worker completion names its validation job on the workspace change.
@@ -13900,13 +13903,12 @@ async function onPulse(given?:Row){
     const hold=(p:Row)=>{held=true;deferPulse(p);};
     if(!busy)forgetting();
     const needed=changes?.filter(c=>!own(c)&&liveNeeds(c));
-    if(!busy)for(const c of foreign||[])if(c.scope==='workspace'&&c.id)heardRotas.add(c.id);
     const editing=editingNow();
     // F-L2: roles compared as sets, and never from a pulse without them (a restarting server): an unchanged account must
     // not rebuild the app and drop an open form. A real change waits while a form is being edited (the server refuses
     // whatever the new roles no longer permit), then rebuilds and says why.
     const rolesChanged=Array.isArray(pulse.roles)&&JSON.stringify([...me.roles].sort())!==JSON.stringify([...pulse.roles].sort());
-    const stale=!!changes?.length||key!==loadedKey||moved||!connected||redrawOwed||opsWatch;
+    const stale=!!changes?.length||(late?inputsMoved:key!==loadedKey)||moved||!connected||redrawOwed||opsWatch;
     // Any non-own list change (including off-page or deferred pulses) dirties held catalogues so ensureCatalogues()
     // refreshes them on the next navigation instead of returning immediately on hydrated().
     if(stale&&!rolesChanged&&!checkOnly&&hasListChange(changes,own,LIST_SCOPES,heard))catalogueDirty++;
@@ -13915,10 +13917,13 @@ async function onPulse(given?:Row){
     // Nothing on this page changed: no read at all, only the counts in the navigation those changes can move. An update
     // still waiting (a form open) takes these changes with it.
     // A named change that arrives late leaves the newer activity an own reply named; the next pulse still compares.
-    const see=()=>{if(!changes||seenActivity===null||pulse.activity>seenActivity)seenActivity=pulse.activity;};
+    // It goes down only for a poll no own save overtook (somebody deleted a draft), or every later poll would read again.
+    const see=()=>{if(seenActivity===null||pulse.activity>seenActivity||!given&&seenActivity===asked)seenActivity=pulse.activity;};
     const recordActivity=()=>{if(awaitingCheck)checkJob!.activity=pulse.activity;else see();};
+    // A redraw still owed is paid by the next pulse, whatever that one names; a check's own completion draws by itself.
+    const owed=redrawOwed&&!checkOnly&&!awaitingCheck;
     if(checkOnly){adopt();recordActivity();}
-    else if(stale&&changes&&!rolesChanged&&!needed!.length){
+    else if(stale&&changes&&!rolesChanged&&!owed&&!needed!.length){
       if(deferredPulse)hold(pulse);
       else{adopt();recordActivity();const scopes=new Set(changes.map(c=>c.scope));
         // The Schedule's own edit: its check, once it lands, reads the counts (autoCheck settle), as the redraw did before.
@@ -13934,17 +13939,20 @@ async function onPulse(given?:Row){
     // Swaps and review routes redraw only when something moved (the activity counter covers swaps): an unconditional
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.
-    else if(stale&&(!needed||needed.length)){
+    else if(stale&&(!needed||needed.length||owed)){
+      const shown=needed?.length?needed:undefined,tell=()=>{if(!needed||shown)notifyChangedWhileEditing(shown??null);};
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
-      if(readerBusy()){hold(pulse);if(!replayed)notifyChangedWhileEditing(needed??null);}
-      else{deferredPulse=null;const before=seenActivity;see();refreshHeard||=heard;if(needed)adopt();const account=sessionKey();drawn=true;await refresh(true,needed?new Set(needed.map(c=>c.scope)):undefined,needed,false,steady);
-        if(refreshSkipped&&sessionKey()===account){deferPulse(pulse);notifyChangedWhileEditing(needed??null);}
+      if(readerBusy()){hold(pulse);if(!replayed)tell();}
+      else{deferredPulse=null;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;await refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady);
+        if(refreshSkipped&&sessionKey()===account){refreshHeard||=heard;deferPulse(pulse);tell();}
         // A dropped read failed the refresh: it paid nothing, so this pulse's activity is not counted as seen and the
         // redraw stays owed; the next pulse or reconnect reads again (issue 3287), never sooner. Unless a newer pulse or
         // save moved the activity on meanwhile.
         else if(sessionKey()===account&&refreshFailed&&transientRead(drawFailure?.cause)&&(seenActivity===pulse.activity||seenActivity===before)){
-          seenActivity=before;redrawOwed=true;}}}
+          seenActivity=before;redrawOwed=true;}
+        // Only a draw that went through has shown a rota this page never listed.
+        else if(sessionKey()===account&&!refreshFailed)for(const c of shown||[])if(c.scope==='workspace'&&c.id)heardRotas.add(c.id);}}
     // A pushed pulse that moved neither activity nor the unread count changes nothing here; the periodic check (no
     // pulse given) still reads, since equal counts can hide a changed inbox (one read, another arrived).
     else if(view==='inbox'&&!changes&&(!given||JSON.stringify([pulse.activity,pulse.unread])!==inboxPulseKey)){
@@ -13955,7 +13963,7 @@ async function onPulse(given?:Row){
         const latestPath=inboxPath();
         const latest=await background<NotificationList>(latestPath);
         if(view!=='inbox'||serial!==renderSerial||me?.identity_id!==identity)return;
-        deferredPulse=null;seenActivity=pulse.activity;
+        deferredPulse=null;see();
         // Compare the same view: an older filter's reply can replace the list while Show more is loading.
         if(latestPath===inboxPath()&&inboxSig(latest.notifications)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
       }

@@ -8,9 +8,15 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, open_rota, reads_settled, sign_in, wait_held  # noqa: F401
+from apps.api import models as m
+from apps.api.db import transaction
+
+from .governance_support import retirement_vote
+from .test_browser import browser, close_popover, live_server, navigate, open_rota, reads_settled, sign_in, toolbar, wait_held  # noqa: F401
 from .test_browser_live_scopes import command
-from .test_browser_rule_catalogue import flag
+from .test_browser_person_profile import open_person, person
+from .test_browser_rule_catalogue import flag, rule_action
+from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_duty_relative_dates import NEVER, cover, store, where  # noqa: F401
 from .test_home import identity
 
@@ -23,6 +29,8 @@ PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = w
     live.app = data => {live.seen.push(JSON.parse(data)); listener({data});};
     return add.call(this, type, e => {live.came.push(...(JSON.parse(e.data).changes || [])); if (live.held) live.waiting.push(e.data); else live.app(e.data);}, options);};
   live.release = () => {live.held = false; live.waiting.splice(0).forEach(live.app);};})()"""
+# A command of the page's own, sent by the page's own code.
+SEND = """async args => (await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'api.js'))).command(...args)"""
 RULE, ABSENCE, DRAFT = 'a_rule_retired', 'an_absence', 'a_new_draft'
 
 
@@ -30,7 +38,7 @@ class Desk:
     """A planner's open rota, and a colleague at work in the same department."""
     def __init__(self, browser, live_server, h, store):
         flag(h, legacy=False)
-        identity(h, 'second', ['coordinator', 'approver'])
+        identity(h, 'second', ['coordinator', 'approver', 'admin'])
         self.h, first = h, h.seed['people'][0]
         self.rule = store('policy.create', {**cover(NEVER), 'definition': {  # it never applies: the footer says so
             'scope': {'conditions': where('duty_week', NEVER)}, 'rule': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}}})
@@ -64,24 +72,30 @@ class Desk:
         if request.method == 'GET' and url.path.startswith('/api/') and url.path not in ('/api/events', '/api/pulse'):
             self.reads.append(url.path.replace(self.id, '{rota}') if hasattr(self, 'id') else url.path)
 
-    def settle(self):
+    def settle(self, held=()):
         """The pulse of every own save is here, past the 300 ms in which pulses are merged, and every read is answered and
         drawn. (A colleague's named change is here already: `change` waits for it.)"""
         self.page.wait_for_function('keys => keys.every(k => window.live.came.some(c => c.command === k))', arg=self.keys, timeout=15_000)
         for _ in range(3):  # a pulse that came while another was being applied is applied after it
             self.page.clock.run_for(500)
-            reads_settled(self.page)
+            reads_settled(self.page, held)
 
     def hold(self):
         self.page.evaluate('() => {window.live.held = true;}')
 
-    def release(self):
-        self.page.evaluate('() => window.live.release()')
+    def release(self, counters=()):
+        """`counters`: read after the change they announce, as the server does (a moment after the save)."""
+        self.page.evaluate("""counters => {const live = window.live;
+            live.waiting = live.waiting.map(data => JSON.stringify({...JSON.parse(data), ...counters})); live.release();}""", dict(counters))
+
+    def saves(self, act):
+        with self.page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST') as reply:
+            act()
+        assert reply.value.ok, reply.value.text()
+        self.keys.append(reply.value.request.headers['idempotency-key'])
 
     def undo(self):
-        with self.page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST') as reply:
-            self.page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click()
-        self.keys.append(reply.value.request.headers['idempotency-key'])
+        self.saves(lambda: self.page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click())
 
     def colleague_saves(self, scope, kind, payload, *target):
         """Until the page has been sent the pulse that names it (held back or not)."""
@@ -175,6 +189,104 @@ def test_a_change_nobody_names_is_read_beside_an_edit_of_ones_own(desk, order, w
     d.shows(what, checked=order == 'before')
 
 
+@pytest.mark.parametrize('order', ['after_my_undo', 'before_the_command'])
+def test_a_rule_change_nobody_names_is_read_beside_a_notice_confirmed(desk, h, order):
+    """Confirming a notice does not move the rules: rules that moved beside it are somebody's."""
+    with transaction(h.app.state.engine, write=True) as db:
+        event = m.Outbox(department_id=h.seed['department_id'], event_key='synthetic', kind='request', payload={},
+                         state='available_in_app', next_attempt_at=m.now())
+        db.add(event)
+        db.flush()
+        notice = m.Notification(outbox_id=event.id, identity_id=h.seed['identities']['coordinator'], title='Synthetic notice',
+                                message='Synthetic')
+        db.add(notice)
+        db.flush()
+        confirm = ['notification.ack', {'reason': 'Read'}, notice.id, notice.revision]
+    d = desk()
+    if order == 'after_my_undo':  # after its reply, before its pulse read the counters
+        d.saves(lambda: d.page.evaluate(SEND, confirm))
+        d.settle()
+        d.hold()
+        d.undo()
+        d.settle()
+        d.change(RULE, named=False)
+        pulse = h.get('coordinator', '/api/pulse')
+        d.release({key: pulse[key] for key in ('input_revision', 'availability_revision')})
+    else:
+        d.change(RULE, named=False)
+        d.saves(lambda: d.page.evaluate(SEND, confirm))
+    d.settle()
+    d.page.clock.run_for(61_000)
+    d.shows(RULE)
+
+
+@pytest.mark.parametrize('what', [None, DRAFT])
+def test_a_periodic_check_answered_before_my_edit_and_heard_after_it(desk, what):
+    """It is older than the page: it reads nothing again, unless it says somebody else saved before me."""
+    d, late = desk(), []
+    if what:
+        d.change(what, named=False)
+    d.page.route('**/api/pulse', lambda route: route.continue_() if late else late.append((route, route.fetch())))
+    d.page.clock.run_for(61_000)
+    wait_held(d.page, late)
+    d.undo()
+    d.settle(held=[late[0][0]])
+    d.reads.clear()
+    late[0][0].fulfill(response=late[0][1])
+    d.settle()
+    checks = d.checks
+    d.page.clock.run_for(61_000)
+    d.settle()
+    assert d.checks > checks
+    if what:
+        d.shows(what)
+    else:
+        assert not d.reads
+
+
+def test_a_new_draft_is_shown_after_a_dialog_was_opened_while_it_was_read(desk):
+    d, held, lists = desk(), [], re.compile(r'/api/workspaces\?')
+    d.page.route(lists, lambda route: held.append(route))
+    d.change(DRAFT)
+    d.page.clock.run_for(500)
+    wait_held(d.page, held)
+    d.page.keyboard.press('Control+k')
+    expect(d.page.locator('dialog[open]')).to_be_visible()
+    for route in held:
+        route.continue_()
+    d.page.unroute(lists)
+    d.settle()
+    expect(d.page.locator('.app-footer')).not_to_contain_text('other draft')
+    d.page.keyboard.press('Escape')
+    expect(d.page.locator('dialog[open]')).to_have_count(0)
+    d.page.clock.run_for(11_000)  # what a dialog held back is applied at the page's 10 s check
+    d.shows(DRAFT)
+
+
+@pytest.mark.parametrize('second', ['while_the_menu_is_open', 'just_after_it_closed'])
+def test_changes_of_two_kinds_held_back_by_an_open_menu_are_both_read(desk, h, second):
+    d = desk()
+    toolbar(d.page.locator('#main'), 'Filter')
+    d.reads.clear()
+    department = h.get('admin', '/api/me')['department']
+    d.colleague_saves('settings', 'department.display', {'names_default': 'short', 'reason': 'Synthetic'}, department['id'], department['revision'])
+    d.settle()
+    assert '/api/me' not in d.reads
+    if second == 'just_after_it_closed':  # in one step, or the 10 s check would apply the first in between
+        d.hold()
+        d.change(RULE)
+        d.page.evaluate("""() => {document.querySelector('button.dt-tool[aria-expanded=true]').click();
+            if (document.querySelector('.popover')) throw Error('The menu is still open'); window.live.release();}""")
+    else:
+        d.change(RULE)
+        d.settle()
+        close_popover(d.page)
+        d.page.clock.run_for(11_000)
+    d.shows(RULE)
+    assert '/api/me' in d.reads  # the settings
+    assert '/api/catalogues' in d.reads  # the rules
+
+
 def test_ones_own_edits_read_no_more_than_the_draft(desk):
     """No read for a pulse that names only what this page saved, however many saves follow each other or how often it comes."""
     d = desk()
@@ -197,6 +309,46 @@ def test_ones_own_edits_read_no_more_than_the_draft(desk):
     assert d.checks > checks  # the page asked for a pulse after them and had its answer: nothing is still to come
     print('READS two quick own edits', drawn, 'then their pulses, twice and out of order', len(d.reads) - drawn, sorted(d.reads[drawn:]))
     assert not d.reads[drawn:]
+
+
+@pytest.mark.parametrize('screen', ['rules', 'people'])
+def test_ones_own_save_on_rules_or_people_is_read_once_more_at_most(browser, live_server, h, screen):
+    """Such a save moves what the rules are judged by, and its pulse cannot say that nobody else moved it too."""
+    flag(h, legacy=False)
+    if screen == 'rules':
+        retirement_vote(h, v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})]), 'No longer needed')
+    context, page = sign_in(browser, live_server, 'approver' if screen == 'rules' else 'coordinator')
+    reads = []
+    try:
+        context.add_init_script(PULSES)
+        page.reload()
+        if screen == 'rules':
+            navigate(page, 'rules/duty_spacing')
+            rule_action(page, 'Retire rule')
+            form, save = page.get_by_role('dialog', name=re.compile('^Retire ')), 'Retire rule'
+            form.get_by_label('Reason', exact=True).fill('No longer needed')
+        else:
+            one = person(h, 1)
+            open_person(page, one).get_by_role('button', name=f"Edit {one['display_name']}", exact=True).click()
+            form, save = page.get_by_role('dialog', name='Edit person', exact=True), 'Save version'
+            form.get_by_label('Job title', exact=True).fill('Updated title')
+        page.on('request', lambda r: reads.append(urlsplit(r.url).path) if r.method == 'GET' else None)
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST') as reply:
+            form.get_by_role('button', name=save, exact=True).click()
+        page.wait_for_function('key => window.live.came.some(c => c.command === key)',
+                               arg=reply.value.request.headers['idempotency-key'], timeout=15_000)
+        for _ in range(3):
+            page.clock.run_for(500)
+            reads_settled(page)
+        print('READS own save on', screen, len(reads), sorted(reads))
+        assert 1 <= reads.count('/api/me') <= 2
+        reads.clear()
+        with page.expect_response('**/api/pulse'):
+            page.clock.run_for(61_000)
+        reads_settled(page)
+        assert '/api/me' not in reads
+    finally:
+        context.close()
 
 
 def test_the_same_person_in_another_tab_is_somebody_else(desk):

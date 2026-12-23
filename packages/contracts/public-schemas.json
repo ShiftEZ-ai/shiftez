@@ -56933,6 +56933,18 @@
         "default": null,
         "title": "Activity"
       },
+      "inputs_moved": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Inputs Moved"
+      },
       "message": {
         "title": "Message",
         "type": "string"
@@ -76548,6 +76560,18 @@
         ],
         "default": null,
         "title": "Activity"
+      },
+      "inputs_moved": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Inputs Moved"
       },
       "notification": {
         "anyOf": [

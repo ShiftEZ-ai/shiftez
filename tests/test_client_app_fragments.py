@@ -16,6 +16,12 @@ def cut(source, pattern):
     return found[0]
 
 
+def live_state(source):
+    """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
+    names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard')
+    return '\n'.join(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names) + '\n'
+
+
 def node(script):
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stdout + out.stderr
@@ -410,7 +416,7 @@ def test_a_live_update_waits_while_your_command_is_on_its_way_then_the_owed_redr
     merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
-    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    on_pulse = live_state(source) + cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     tick = pulse_timer(source)
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
@@ -425,7 +431,7 @@ let saving=true;const savingNow=()=>saving,editingNow=()=>false;  // your comman
 const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>[]};
 const refreshes=[],refresh=async(_,scopes)=>{refreshes.push([...scopes]);};
 const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
-const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
   forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,renderPage=nothing,listen=nothing,
   applyDriftInputs=nothing;
 let liveTick;const window={setInterval:fn=>{liveTick=fn;}};
@@ -451,7 +457,7 @@ def test_your_own_writes_live_changes_redraw_nothing_in_any_order_or_merge(clien
     merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
-    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    on_pulse = live_state(source) + cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     tick = pulse_timer(source)
     api = (client_modules / 'api.js').read_text(encoding='utf-8')
     own = cut(api, r'\n(const ownKeys = new Set\(\);)\n') + cut(api, r'\n(export const ownChange = .*?;)\n').replace('export ', '')
@@ -467,7 +473,7 @@ let saving=false;const savingNow=()=>saving,editingNow=()=>false;
 const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>[]};
 const refreshes=[],refresh=async(_,scopes)=>{refreshes.push([...scopes]);};
 const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
-const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
   forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,renderPage=nothing,listen=nothing,
   applyDriftInputs=nothing;
 let liveTick;const window={setInterval:fn=>{liveTick=fn;}};
@@ -501,7 +507,7 @@ def test_off_page_list_pulse_dirties_catalogues_for_next_ensure_catalogues(clien
     merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
-    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    on_pulse = live_state(source) + cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     hydrated_fn = cut(source, r'\n(const hydrated = .*?;)\n')
     current_fn = cut(source, r'\n(const cataloguesCurrent = .*?;)\n')
     ensure_fn = cut(source, r'\n(function ensureCatalogues\(\) \{.*?\n\})\n')
@@ -551,7 +557,7 @@ def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_unt
     merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
-    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    on_pulse = live_state(source) + cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     hydrated_fn = cut(source, r'\n(const hydrated = .*?;)\n')
     current_fn = cut(source, r'\n(const cataloguesCurrent = .*?;)\n')
     needs_fn = cut(source, r'\n(const needsDeferredCatalogues = .*?;)\n')
@@ -643,7 +649,7 @@ def test_people_only_live_pulse_forgets_kept_replies_without_forgetting_own_or_h
     merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
-    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    on_pulse = live_state(source) + cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     api = (client_modules / 'api.js').read_text(encoding='utf-8')
     own = cut(api, r'\n(const ownKeys = new Set\(\);)\n') + cut(api, r'\n(export const ownChange = .*?;)\n').replace('export ', '')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
@@ -662,7 +668,7 @@ const refreshes=[],forgot=[];
 const refresh=async(_,scopes)=>{refreshes.push(scopes?[...scopes]:null);};
 const forgetReads=(scopes,changes)=>{forgot.push({scopes:scopes?[...scopes]:null,changes:changes?changes.map(c=>({scope:c.scope,id:c.id})):null});};
 const nothing=()=>{},sessionKey=()=>1,resuming=()=>false,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
-const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
   loadNavBadges=nothing,boot=nothing,showConnection=(ok,e)=>{if(!ok&&e)throw e;},flushPulse=nothing,redraw=nothing,
   renderPage=nothing,listen=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing;
 function liveNeeds(c){return paths[view].live.includes(c.scope);}
@@ -697,7 +703,7 @@ console.log(JSON.stringify({afterOwn,afterForeignPeople,afterMixed,whileHeld,aft
 
 def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    refresh = cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
+    refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
 let me={}, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshSteady='', refreshChanges=[],
   accessRead, inPlace=true, refreshSkipped, refreshFailed, redrawOwed=false, foregroundRender=false;
@@ -775,7 +781,7 @@ def test_a_failed_refresh_toasts_only_when_the_page_shows_nothing_of_its_own(cli
     """A refresh failing over rows keeps their stale banner, over a page that did not load its own Retry: no toast,
     so a pulse after pulse does not repeat one. Only a page with neither says the refresh failed."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    refresh = cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
+    refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
 let me={}, drops=0, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
   refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, banner=null;
@@ -1135,7 +1141,7 @@ def test_worker_completion_pulse_does_not_advance_seen_activity_before_check_set
     merge = cut(source, r'\n(function mergePulse\(older, newer\) \{.*?\n\})\n')
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
-    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    on_pulse = live_state(source) + cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
@@ -1149,7 +1155,7 @@ const savingNow=()=>false,editingNow=()=>false,checkViewDraft=()=>'w1',ownChange
 const document={visibilityState:'visible',querySelector:()=>null,querySelectorAll:()=>[]};
 const refreshes=[],refresh=async()=>{refreshes.push(seenActivity);};
 const nothing=()=>{},sessionKey=()=>1,sessionChanged=()=>false,background=async()=>{throw new Error('no read expected');};
-const noticeNewVersion=nothing,inboxPulse=nothing,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
+const noticeNewVersion=nothing,inboxPulse=nothing,heldAlready=()=>false,remoteEdit=nothing,applyRemoteEdit=nothing,forgetSchedule=nothing,
   forgetReads=nothing,loadNavBadges=nothing,boot=nothing,showConnection=nothing,flushPulse=nothing,redraw=nothing,
   renderPage=nothing,applyDriftInputs=nothing,notifyChangedWhileEditing=nothing;
 function liveNeeds(c){return paths[view].live.includes(c.scope);}
@@ -1183,7 +1189,7 @@ def reconnect_pulse(client_modules, body):
     defer = cut(source, r'\n(const deferPulse = \(pulse\) => \{.*?\};)\n')
     busy = cut(source, r'\n(const readerBusy = \(\) => .*?;)\n')
     left = cut(source, r'\n(const staleAfterOutage = \(\) => .*?;)\n')
-    on_pulse = cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
+    on_pulse = live_state(source) + cut(source, r'\n(async function onPulse\(given\) \{.*?\n\})\n')
     return node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
                 f"const {{transientRead,ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
@@ -1197,7 +1203,8 @@ let connected=true,stream=null,streamLost=false;
 const view='schedule',routeParts=[],opsBusy=false,refreshSkipped=false,workspaceId='w1',
   checkJob=null,autoCheckKey='',renderSerial=0,streamResume=0,streamSeen=Date.now(),
   checkSettled=new Map(),BADGE_SOURCES={},paths={schedule:{live:['workspace']},home:{live:[]}};
-const savingNow=()=>false,editingNow=()=>false,checkViewDraft=()=>'w1',ownChange=()=>false;
+const savingNow=()=>false,editingNow=()=>false,checkViewDraft=()=>'w1';
+let ownChange=()=>false;
 // The settle's failed redraw left "Checking the rota" in the footer (the check itself has finished).
 let footerLeft=true,dropping=true,server={activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null};
 const document={visibilityState:'visible',querySelector:s=>s==='.app-footer [data-check-line]'&&footerLeft?{}:null,querySelectorAll:()=>[]};
@@ -1216,6 +1223,27 @@ const online=async()=>{reconnectQueued=true;await onPulse();await settle();};
 const state=()=>({seenActivity,redrawOwed,refreshes:refreshes.length,footerLeft});
 function liveNeeds(c){return paths[view].live.includes(c.scope);}
 """ + merge + defer + busy + left + on_pulse + body)
+
+
+@pytest.mark.parametrize('said,reads', [('{}', [1, 1]), ('{inputs_moved:false}', [1, 1]), ('{inputs_moved:true}', [0, 0])])
+@pytest.mark.parametrize('kind', ['job.create', 'notification.ack', 'department_content.seen', 'table_view.update'])
+def test_inputs_moved_beside_an_own_edit_are_read_whatever_the_page_sent_before(client_modules, kind, said, reads):
+    """The automatic check, a confirmed notice, a notice seen, a saved view: none of them moves the rules or the people.
+    Only the reply to the very edit the pulse names explains the moved inputs, and only when it says so."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    saved = cut(source, r"\n(window\.addEventListener\('rota-saved', e => \{\s*const \{ activity: a, kind, result, key \}.*?\n\}\);)\n")
+    got = reconnect_pulse(client_modules, r"""
+let saved,lastJobs=null;const heldAlready=()=>false,setUnreadBaseline=nothing,window={addEventListener:(_,listener)=>{saved=listener;}};
+""" + saved + r"""
+redrawOwed=refreshFailed=footerLeft=dropping=false;ownChange=c=>c.command==='mine';
+saved({detail:{kind:""" + json.dumps(kind) + r""",result:{},key:'before'}});
+saved({detail:{kind:'workspace.undo',result:""" + said + r""",key:'mine',activity:6}});
+const pulse={...server,input_revision:2,changes:[{scope:'workspace',id:'w1',command:'mine'}]};
+await onPulse(pulse);const moved=refreshes.length;
+me.organisation.input_revision=2;await onPulse({...pulse});
+console.log(JSON.stringify([moved,refreshes.length]));
+""")
+    assert got == reads  # unexplained: read once, and not again once the page has read those inputs
 
 
 def connection_footer(client_modules, body):

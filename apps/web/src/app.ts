@@ -61,7 +61,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand} from './api.js';
+import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -168,7 +168,7 @@ import {moreWords} from './dom.js';  // the one "+N" and its words (UX › contr
 import {MESSAGES_KEY} from './dom.js';  // the messages' key (issue 1408)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 import {couldntLoad,ROLE_REFUSED,showHoverOn,openCardTarget} from './dom.js';  // a failed read's words (DL-045)
-import {notYet,releaseHold} from './dom.js';  // a control held in place until it can be used (D59)
+import {notYet,releaseHold,addStepHold,removeStepHold,hasStepHold,stepHoldEntry,configureStepHolds} from './dom.js';  // composable step holds (D59)
 import {rotaOutdated} from './dom.js';  // one rota verdict
 import {departmentDateTime} from './dom.js';  // a duty reminder's current start
 import {type PlannerScrollAxes,PLANNER_BOX_CHANGE,plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
@@ -249,9 +249,10 @@ const rotaInView=()=>view==='schedule'&&schedSubPage()?routeQuery.get('draft')||
  *  reason is gone (`gone`; another stage) or until the person leaves the rota (settleRefusal, on every draw). */
 let refusal:{rota:string;page:string;at:string;status:string;gone:()=>boolean;close:()=>void}|null=null;
 function endRefusal(){const was=refusal;refusal=null;was?.close();}
-function refuseStep(w:Row,words:string,o:{error?:unknown;retry?:()=>unknown;gone?:()=>boolean}={}){
+function refuseStep(w:Row,words:string,o:{error?:unknown;retry?:()=>unknown;action?:{label:string;run:()=>unknown};gone?:()=>boolean}={}){
   endRefusal();
-  const close=notify(words,o.error?'error':'info',o.retry?{label:'Retry',run:o.retry}:undefined,o.error,undefined,{stay:true});
+  const act=o.action||(o.retry?{label:'Retry',run:o.retry}:undefined);
+  const close=notify(words,o.error?'error':'info',act,o.error,undefined,{stay:true});
   if(close)refusal={rota:String(w.id),page:view,at:rotaInView(),status:String(w.status),gone:o.gone||(()=>false),close};
 }
 /** `w`: the rota as it is drawn now. */
@@ -269,14 +270,30 @@ function stepAccessRead(){const now=[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,
 /** The Submit or Publish of a rota still opening here: from its press to its dialog or its words, or until it is dropped
  *  (the page or the rota left, a sign-out, a new sign-in, an access withdrawn). */
 const openingStep=(id:string)=>reviewRuns.get(reviewRun('submit',id))||reviewRuns.get(reviewRun('publish',id));
+const stepBlockAction=(rotaId:string,block:NonNullable<ReturnType<typeof stepSaveBlock>>)=>
+  block.way?{label:block.way.label,run:block.way.run}:block.kind==='unconfirmed'?{label:'Check the rota',run:()=>void checkRotaAfterUnconfirmed(rotaId)}:undefined;
 /** Submit for review… and Publish…, from every button that has them: `start` hands the rota read to the dialog. */
 const openStep=(w:Row,start:(open:(d:WorkspaceData)=>unknown)=>unknown,opt?:{gaps?:boolean},resumed?:Parameters<typeof publishDialog>[2])=>
-  joinRun(reviewRuns,reviewRun(w.status==='approved'?'publish':'submit',w.id),live=>{endRefusal();return Promise.resolve(start(d=>{if(!live())return;
+  joinRun(reviewRuns,reviewRun(w.status==='approved'?'publish':'submit',w.id),live=>{
+    const blocked=stepSaveBlock(String(w.id));
+    if(blocked){refuseStep(w,blocked.words,{action:stepBlockAction(String(w.id),blocked),gone:()=>!stepSaveBlock(String(w.id))});return;}
+    endRefusal();return Promise.resolve(start(d=>{if(!live())return;
+    const after=stepSaveBlock(String(d.workspace.id));
+    if(after)return refuseStep(d.workspace,after.words,{action:stepBlockAction(String(d.workspace.id),after),gone:()=>!stepSaveBlock(String(d.workspace.id))});
     // Pressed for one step, never run as another (a draft submitted elsewhere while the rota was read).
     return d.workspace.status===w.status?publishDialog(d,opt,resumed,live):refuseStep(d.workspace,'This action is no longer available.');}))
     .catch(e=>{if(live())refuseStep(w,(e as Error).message,{error:e});});});
-/** The redrawn button of a step still opening (holdPress). */
-const holdStep=(b:HTMLButtonElement,w:Row)=>holdPress(b,reviewRuns.get(reviewRun(w.status==='approved'?'publish':'submit',w.id)));
+/** The redrawn button of a step: preserves existing check/load holds, composes saving/unconfirmed holds, or shows busy if still opening. */
+const holdStep=(b:HTMLButtonElement,w:Row)=>{
+  if(b.getAttribute('aria-disabled')==='true'&&!hasStepHold(b)){
+    const tip=b.dataset.tip||'',since=Number(b.dataset.checkHold||0);
+    addStepHold(b,tip===WHOLE_LOADING?'whole-loading':'checking',{why:tip,shown:tip!==WHOLE_LOADING,checkSince:since,adopt:true});
+  }
+  applyStepSaveHolds(b,String(w.id));
+  if(!b.matches('[data-rota-step]')||hasStepHold(b))return b;
+  const step=w.status==='submitted'?'approve':w.status==='approved'?'publish':'submit';
+  return holdPress(b,reviewRuns.get(reviewRun(step,w.id)),step==='approve'?busyLabel(b.textContent||'Approve'):undefined);
+};
 // The intended run setup is also kept on this device (autoschedule_setup.ts), so a reload keeps it; runs are the server's.
 const ownSetup=(workspace:string)=>storedSetup(me?.identity_id||'',me?.department.id||'',workspace) as Partial<ReturnType<typeof freshScheduling>>;
 const keptSetup=(s:ReturnType<typeof freshScheduling>)=>{if(s.workspace&&me)keepSetup(me.identity_id,me.department.id,s.workspace,s as RunSetup);};
@@ -1038,15 +1055,15 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
   window.clearTimeout(recheckTimer);recheckTimer=undefined;
   autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;checkExplicit=false;checkLost=checkRejoined='';
-  quietRenderSerial=0;heldRenderSerial=0;deferredPlannerBar=null;drawnDrafts.clear();sayLateCheck=null;
+  quietRenderSerial=0;heldRenderSerial=0;deferredPlannerBar=null;drawnDrafts.clear();sayLateCheck=null;readOnlySession=()=>{};
   checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkOwed.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
   leaveCheck=null;
   plannerPutBack.end();
   trackStatusFooter(null);
-  navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;forgetNames();
+  navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;saveError='';saveUnconfirmed=false;forgetNames();queueMicrotask(paintSave);
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
   connectionInterrupted=false;reconnectQueued=false;
-  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
+  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;ownActivities.clear();inputSaves.clear();heardRotas.clear();inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   setBadge(0);
   document.querySelector('#toast-tray')?.replaceChildren();
   directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;pendingMembershipPreset=null;
@@ -1408,6 +1425,11 @@ const signedOutSince=()=>{try{return SIGNED_OUT_KEYS.some(key=>{
 // Tabs still on the previous bundle listen and post only on its channel until the transition ends.
 const sessionChannels=typeof BroadcastChannel==='undefined'?[]:SESSION_CHANNELS.map(name=>new BroadcastChannel(name));
 for(const channel of sessionChannels)channel.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
+/** The start-up screen while the app waits; like at start-up (startup.ts), a quick answer never flashes it. */
+function bootScreen(...content:HTMLElement[]){
+  const shell=el('main',{id:'main',class:'boot starting',tabindex:-1,'aria-busy':'true'},bootEmblem(),...content);
+  setTimeout(()=>shell.classList.remove('starting'),SHOW_AFTER);return shell;
+}
 async function signOut(tellTabs=true){
   if(signingOutNow())return;  // a second click: the sign-out under way answers it
   clearAuthorizeRequest();forgetSession();void signedOut();clearOfflineDuties();clearPrefs();try{localStorage.removeItem(ROTATED);}catch{/* nothing kept */}forgetPhoneContinue();clearTableViews();forgetRecent();forgetPanelWidths();forgetDeviceMemory();
@@ -1415,7 +1437,7 @@ async function signOut(tellTabs=true){
   ownSignOutAt=String(Date.now());try{localStorage.setItem(SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
   if(LEGACY_SIGNED_OUT_AT)try{localStorage.setItem(LEGACY_SIGNED_OUT_AT,ownSignOutAt);}catch{/* not kept */}
   writeAddress(location.pathname+location.search);
-  const shell=el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem(),el('h1',{},'Signing out…'));
+  const shell=bootScreen(el('h1',{},'Signing out…'));
   root.replaceChildren(shell);shell.focus();documentTitle('Signing out');
   const result=logout();if(tellTabs)for(const channel of sessionChannels)channel.postMessage('signing-out');
   const answer=await result;
@@ -1431,7 +1453,7 @@ async function signOut(tellTabs=true){
 window.addEventListener('pageshow',e=>{if(!e.persisted)return;if(!me){location.reload();return;}
   // The account's page, offline copy and phone choices go at once, before the sign-in form waits on the server.
   const who=me.identity_id,toSignIn=()=>{clearOfflineDuties();forgetPhoneContinue();
-    root.replaceChildren(el('main',{id:'main',class:'boot',tabindex:-1,'aria-busy':'true'},bootEmblem()));
+    root.replaceChildren(bootScreen());
     writeAddress(location.pathname+location.search);void showLogin();};
   if(signedOutSince()){toSignIn();return;}
   void fetch('/api/me',{credentials:'same-origin',cache:'no-store',headers:clientHeaders({Accept:'application/json'})}).then(async r=>{
@@ -1651,7 +1673,7 @@ const paintUpdating=(n:HTMLElement)=>{const on=updatingNow();n.hidden=!on;
   n.replaceChildren(...(on?[el('span',{class:'spinner','aria-hidden':'true'}),el('span',{},UPDATING_WORDS)]:[]));};
 function updatingState(){const node=el('span',{class:'footer-updating',role:'status'});paintUpdating(node);return node;}
 // A save starting or ending hands the word back and forth with the save state (updatingNow).
-for(const t of ['reads-updating','rota-saving','rota-saved','rota-save-settled'])window.addEventListener(t,()=>document.querySelectorAll<HTMLElement>('.footer-updating').forEach(paintUpdating));
+for(const t of ['reads-updating','rota-save-pending','rota-saving','rota-saved','rota-save-settled'])window.addEventListener(t,()=>document.querySelectorAll<HTMLElement>('.footer-updating').forEach(paintUpdating));
 function saveState(){
   const node=el('span',{class:'save-state status-icon',id:'save-state',role:'status','aria-live':'polite'});
   queueMicrotask(paintSave);return node;
@@ -1717,44 +1739,169 @@ function showStale(on:boolean,error?:unknown){
     banner.prepend(icon('alert'));banner.append(button('Retry',retryRefresh,'secondary small'));staleBanner={text:key,node:banner};}
   main.prepend(staleBanner.node);
 }
-// #1436: an edit whose complete check follows its reply (the server's deferred kinds) holds a draft's Submit (data-step)
-// from the moment it starts saving; a step already held keeps its reason. A refused save releases only its temporary hold.
+// #1436: an edit whose complete check follows its reply (the server's deferred kinds) starts the save-to-check clock on
+// a draft's Submit/Merge (data-step). Every step button holds a composable set of named hold reasons (dom.ts addStepHold /
+// removeStepHold) so adding or removing one reason never drops another.
 const CHECK_DEFERS=new Set(['shift.update','workspace.undo','workspace.redo','draft.move']);
 const saveCheckClock=createSaveCheckClock();
-const holdSteps=()=>{const since=saveCheckClock.start(checkViewDraft()||workspaceId,Date.now());
-  for(const b of document.querySelectorAll<HTMLElement>(':is(.rota-decisions,.fix-bar) [data-step]:not([aria-disabled="true"])')){
-    b.dataset.stepTip=b.dataset.saveHold=b.dataset.tip||'';notYet(b,checkWait(since),true);b.dataset.checkHold=String(since);}
-  startTick();};
-const releaseSteps=(deferred=false,rota?:string)=>{if(!deferred&&ownSavingNow())return;
-  for(const b of document.querySelectorAll<HTMLButtonElement>('button[data-save-hold]')){
-    if(!deferred){releaseHold(b,b.dataset.saveHold||'');delete b.dataset.checkHold;}
-    delete b.dataset.saveHold;}
-  if(!deferred&&(!autoChecking||rota&&!autoCheckKey.startsWith(rota+':')))saveCheckClock.clear(rota);};
+const deferringSaveCount=new Map<string,number>();
+const STEP_BUTTONS='.rota-decisions [data-rota-step],.rota-decisions [data-step],.fix-bar [data-rota-step],.fix-bar [data-step]';
+configureStepHolds({
+  // For a draft CHECK_DEFERS save (both 'saving' and 'checking' active, not confirming), display the continuous check clock,
+  // but never over a save that can be ended here (a merge).
+  pick:(b,map,picked)=>picked==='saving'&&!map.get('saving')?.action&&map.has('checking')&&!confirmingNow()&&b.matches('[data-step]')?'checking':picked,
+  onSync:(b,activeReason,activeEntry)=>{
+    if(hasStepHold(b,'saving')||hasStepHold(b,'unconfirmed'))b.dataset.saveHold=b.dataset.stepTip||b.dataset.saveHold||'';
+    else delete b.dataset.saveHold;
+    if(activeReason==='checking'&&activeEntry?.checkSince){b.dataset.checkHold=String(activeEntry.checkSince);startTick();}
+    else delete b.dataset.checkHold;
+  },
+});
+function applyStepSaveHolds(b:HTMLElement,rotaId:string){
+  const block=stepSaveBlock(rotaId);
+  if(block?.kind==='unconfirmed'){
+    const act={label:'Check the rota',run:()=>void checkRotaAfterUnconfirmed(rotaId)};
+    const btn=button('Check the rota',act.run,'ghost small check-rota-btn');
+    removeStepHold(b,'saving');
+    if(stepHoldEntry(b,'checking')?.meta?.speculative)removeStepHold(b,'checking');
+    addStepHold(b,'unconfirmed',{why:'Couldn’t confirm whether your last change was saved.',shown:true,more:[' ',btn],action:act});
+    return;
+  }
+  removeStepHold(b,'unconfirmed');
+  if(block?.kind==='saving'){
+    // Drawn once per merge: a repaint must not take the focus from its Cancel.
+    const way=block.way;
+    if(!way||stepHoldEntry(b,'saving')?.meta?.way!==way)addStepHold(b,'saving',{why:block.words,shown:true,
+      ...(way?{more:[' ',button(way.label,way.run,'ghost small')],action:{label:way.label,run:way.run},meta:{way}}:{})});
+    if(b.matches('[data-step]')&&(deferringSaveCount.get(rotaId)||0)>0){
+      const existing=stepHoldEntry(b,'checking');
+      if(!existing||existing.meta?.speculative){
+        const since=saveCheckClock.start(rotaId,Date.now());
+        addStepHold(b,'checking',{why:checkWait(since),shown:true,checkSince:since,meta:{speculative:true}});
+      }
+    }
+    return;
+  }
+  removeStepHold(b,'saving');
+}
+const holdCheckSteps=(rota=checkViewDraft()||workspaceId)=>{const since=saveCheckClock.start(rota,Date.now());
+  for(const b of document.querySelectorAll<HTMLElement>('.rota-decisions [data-step],.fix-bar [data-step]')){
+    const id=b.dataset.stepRota||rota;
+    if(rota&&id&&id!==rota)continue;
+    if(hasStepHold(b,'checking'))continue;
+    b.dataset.stepTip=b.dataset.tip||'';
+    addStepHold(b,'checking',{why:checkWait(since),shown:true,checkSince:since});}};
+const holdSteps=()=>{
+  const fallback=checkViewDraft()||workspaceId;
+  for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS)){
+    const id=b.dataset.stepRota||fallback;
+    if(id)applyStepSaveHolds(b,id);
+  }
+};
+const releaseSteps=(deferred=false,rota?:string)=>{
+  const fallback=checkViewDraft()||workspaceId;
+  for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS)){
+    const id=b.dataset.stepRota||rota||fallback;
+    if(rota&&id&&id!==rota)continue;
+    if(!id)continue;
+    if(stepHoldEntry(b,'checking')?.meta?.speculative&&!deferred&&(deferringSaveCount.get(id)||0)===0)removeStepHold(b,'checking');
+    applyStepSaveHolds(b,id);
+  }
+  if(!deferred&&!ownSavingNow()&&(!autoChecking||rota&&!autoCheckKey.startsWith(rota+':')))saveCheckClock.clear(rota);};
+/** The words of an unconfirmed save under a later refusal's in the footer. */
+let unconfirmedSaid='';
+/** A refused save's words end (its dialog closed, another page, a later save): a save still unconfirmed is said again. */
+const endSaveRefusal=()=>{if(saveUnconfirmed&&ownUnconfirmedNow())return;
+  saveError=ownUnconfirmedNow()?unconfirmedSaid:'';saveUnconfirmed=!!saveError;saveErrorIn=null;paintSave();};
+/** Reads the unconfirmed rota(s) fresh from the server from ANY page (Schedule, Fix list, Home…) and clears the
+ *  unconfirmed hold ONLY after a successful read; leaves 'checking' intact if a rota check is still queued (#3996). */
+async function checkRotaAfterUnconfirmed(explicitRota?:string){
+  const session=sessionKey();
+  const known=unconfirmedRotaIds();
+  const targets=explicitRota?[explicitRota]:known.length?known:((id)=>id?[id]:[])(checkViewDraft()||workspaceId);
+  const checkedRota=explicitRota||checkViewDraft()||workspaceId;
+  let unreadable:string|undefined;
+  // The marks each read can answer for: those that stood as it started.
+  let since=unconfirmedMark();const read:[string,number][]=[];
+  forgetSchedule();inPlace=false;
+  // Start the visible page redraw before the fresh whole-rota reconciliation. A check may still be running, and its
+  // current words and hold must remain on screen while the redraw waits for the authoritative read (#4137).
+  const redraw=refresh();
+  try{
+    if(targets.length){
+      for(const id of targets){
+        since=unconfirmedMark();
+        try{await wholeRota(id,true,true,true);read.push([id,since]);}
+        catch(e){
+          if(e instanceof ApiError&&(e.status===403||e.status===404||e.code==='NOT_FOUND'))unreadable=id;
+          throw e;
+        }
+      }
+    }else{
+      const before=readsDone();
+      await redraw;
+      if(refreshFailed||pageFailed||readsDone()<=before)return;
+    }
+    if(session!==sessionKey())return;
+    if(targets.length)for(const [id,mark] of read)clearUnconfirmedSave(id,mark);
+    else clearUnconfirmedSave(undefined,since);
+    if(!ownUnconfirmedNow(checkedRota)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
+    settleRefusal();
+    if(targets.length)await redraw;
+    releaseSteps(false,explicitRota);
+  }catch(e){
+    if(unreadable){
+      clearUnconfirmedSave(unreadable,since);
+      if(!ownUnconfirmedNow(unreadable)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
+      settleRefusal();releaseSteps(false,unreadable);return;
+    }
+    if(!sessionChanged(e))notify(couldntLoad('the rota',e),'error',undefined,e);
+  }
+}
 // Rota checks and automatic read markers must not replace the person's save status (api.ts automatic, D-4).
 const ownSave=(e:Event)=>{const d=(e as CustomEvent).detail||{};return !automatic(d.kind,d.payload);};
-window.addEventListener('rota-saving',e=>{if(ownSave(e))paintSave();if(ownSave(e)&&CHECK_DEFERS.has((e as CustomEvent).detail?.kind))holdSteps();});
-window.addEventListener('rota-save-settled',()=>{paintSave();releaseSteps();});  // any refusal ends "Saving…" (a refused Undo says no more)
-window.addEventListener('rota-save-checking',e=>{if(ownSave(e))paintSave();});
+const bumpDefer=(d:{kind?:string;rotas?:string[]},delta:number)=>{
+  if(!d?.kind||!CHECK_DEFERS.has(d.kind))return;
+  const rs=Array.isArray(d.rotas)&&d.rotas.length?d.rotas:((id)=>id?[id]:[])(checkViewDraft()||workspaceId);
+  for(const r of rs){const n=(deferringSaveCount.get(r)||0)+delta;if(n>0)deferringSaveCount.set(r,n);else deferringSaveCount.delete(r);}
+};
+window.addEventListener('rota-save-pending',e=>{const d=(e as CustomEvent).detail||{};
+  if(isStepBlockingSave(String(d.kind||''),d.payload)){bumpDefer(d,1);holdSteps();}});
+window.addEventListener('rota-saving',e=>{if(!ownSave(e))return;paintSave();holdSteps();});
+window.addEventListener('rota-save-settled',e=>{const d=(e as CustomEvent).detail||{};
+  if(!d.kind)deferringSaveCount.clear();else bumpDefer(d,-1);
+  paintSave();releaseSteps();settleRefusal();});  // any refusal ends "Saving…" (a refused Undo says no more)
+window.addEventListener('rota-save-checking',e=>{if(!ownSave(e))return;paintSave();holdSteps();});
+// Re-sign-in ends the previous confirmation wording immediately. Any old request still on the wire keeps its ordinary
+// save hold until it settles, while the footer and step text are redrawn without "Checking whether it saved…".
+window.addEventListener('rota-session-changed',()=>{paintSave();releaseSteps();});
 // A save confirmed after an unknown outcome: the page reads the rota again, so it shows what the server has.
 window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as CustomEvent).detail;
+  bumpDefer(d||{},-1);
   // A held Apply wrote nothing: "Saving…" ends, but nothing is called saved.
-  if(d?.kind==='generation.apply'&&!applyWrote(d.result)){paintSave();return;}
-  lastSaved=Date.now();saveError='';saveUnconfirmed=false;saveErrorIn=null;paintSave();
+  if(d?.kind==='generation.apply'&&!applyWrote(d.result)){paintSave();releaseSteps(false,d.payload?.workspace_id);settleRefusal();return;}
+  lastSaved=Date.now();endSaveRefusal();paintSave();
   const ws=d?.result?.workspace;
   if(ws?.id&&CHECK_DEFERS.has(d.kind)){
     const deferred=d.result.workspace_reread_required!==true&&(serverChecking(d.result.validation)||serverChecking(ws.validation));
     if(deferred)saveCheckClock.since(String(ws.id),d.result.validation?.stale_since||ws.validation?.stale_since);
     releaseSteps(deferred,String(ws.id));
+  }else{
+    releaseSteps(false);
   }
+  settleRefusal();
   if((e as CustomEvent).detail?.replayed)void refresh(true);});
-window.addEventListener('rota-recheck',()=>void refresh());
+window.addEventListener('rota-recheck',()=>void checkRotaAfterUnconfirmed());
 // A save refused inside a dialog is said there; once that dialog closes (discarded) nothing is left unsaved (SW3-C-05).
 let saveErrorIn:Element|null=null;
-window.addEventListener('rota-save-failed',e=>{if(!ownSave(e))return;saveError=String((e as CustomEvent).detail?.message||'the last change failed');
-  // Not confirmed is not "nothing left unsaved": closing the dialog does not clear it, only a save or a page change.
-  saveUnconfirmed=(e as CustomEvent).detail?.code==='SAVE_UNCONFIRMED';
+window.addEventListener('rota-save-failed',e=>{if(!ownSave(e))return;const d=(e as CustomEvent).detail||{};
+  if(saveUnconfirmed)unconfirmedSaid=saveError;
+  saveError=String(d.message||'the last change failed');
+  // Not confirmed is not "nothing left unsaved": closing the dialog does not clear it, only a save or Check the rota.
+  saveUnconfirmed=d.code==='SAVE_UNCONFIRMED';
   const within=saveErrorIn=saveUnconfirmed?null:[...document.querySelectorAll('dialog[open]')].at(-1)||null;paintSave();
-  within?.addEventListener('close',()=>{if(saveErrorIn===within){saveError='';saveErrorIn=null;paintSave();}},{once:true});});
+  if(ownUnconfirmedNow())holdSteps();
+  within?.addEventListener('close',()=>{if(saveErrorIn===within)endSaveRefusal();},{once:true});});
 window.setInterval(()=>{if(lastSaved&&!saveError)paintSave();},15000);
 // The automatic check that stopped says so itself, above the grid with its cause (B7 failed): no second message.
 // A refused rota decision carries the rota as it is now (api.ts): the page redraws in that state, and the dialog that
@@ -2206,6 +2353,8 @@ let refreshScopes:Set<LiveScope>|null|undefined;
 let refreshChanges:LiveChange[]|null=[];
 // The rota an owed refresh reads again for an unnamed change with unchanged inputs (api.ts forgetReads `steady`).
 let refreshSteady='';
+// Somebody else's change asked for the owed refresh: it never takes the short way of an own edit (refreshOnce `local`).
+let refreshHeard=false;
 // One run at a time (loading.ts flight): a pulse or a save joins the run on its way; a Retry never stays dead behind one.
 // Count reads before the account and catalogues reload: a page drawn from those lists may make no reads of its own.
 const refreshes=flight(stale=>refreshOnce(stale,readsDone()),()=>!!me);
@@ -2290,7 +2439,7 @@ window.addEventListener('rota-saved',e=>{const {kind,payload}=(e as CustomEvent)
 const ME_SCOPES:LiveScope[]=['settings','access','catalogue','people'],LIST_SCOPES:LiveScope[]=['catalogue','people','rules','access'];
 async function refreshOnce(stale=()=>false,readsBefore?:number){
   forgetReads(refreshScopes??null,refreshChanges,false,refreshSteady);refreshChanges=[];refreshSteady='';  // maintenance/118: kept answers (api.ts keptRead) last across redraws until a change can alter them
-  if(!me)return;accessRead=null;readAfresh();const saved=[...savedKinds];savedKinds.clear();const local=inPlace&&saved.length>0;inPlace=true;
+  if(!me)return;accessRead=null;readAfresh();const saved=[...savedKinds];savedKinds.clear();const heard=refreshHeard;refreshHeard=false;const local=!heard&&inPlace&&saved.length>0;inPlace=true;
   const from=refreshForeground,quiet=from===null,drop=drops;refreshForeground=null;refreshSkipped=false;
   const scopes=refreshScopes??null;refreshScopes=undefined;const touches=(of:LiveScope[])=>!scopes||of.some(s=>scopes.has(s));
   // Only draft edits since the last refresh, patched in place, on the Schedule: it redraws reading just the draft (the
@@ -2313,7 +2462,7 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
     const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):view==='requests'?await refreshRequests():undefined;
     if(inPlace!==undefined){if(inPlace){refreshFailed=false;showStale(false);}return;}
     foregroundRender=!quiet;await renderPage(quiet,readsBefore);}
-  catch(e){if(sessionChanged(e)||stale())return;refreshFailed=true;showConnection(false,e);
+  catch(e){if(sessionChanged(e)||stale())return;refreshHeard||=heard;refreshFailed=true;showConnection(false,e);
     // A page showing data carries the stale banner, a page that did not load its own Retry; with nothing on screen, a
     // message says the refresh failed.
     if(!pageFailed&&!document.querySelector('#main>.stale-banner'))notify('The latest server state could not be retrieved. Previously confirmed saves remain saved. '+(e as Error).message,'error',undefined,e);}
@@ -2458,7 +2607,7 @@ function swapPlannerBar(bar:HTMLElement,fallback:HTMLElement,w?:Row|null){
   const slot=document.querySelector('.topbar .department-title, .topbar .planner-bar');
   // A press belongs to the rota and the stage it was made for; one that acts at once (no dialog), to its revision too.
   keepPresses(bar,b=>w?[w.id,w.status,...(b.matches('[data-undo-edit],[data-shortcut=redo],[data-at-once]')?[w.revision]:[])].join(':'):'');
-  settleRefusal(w);if(w){leaveSteps();for(const b of bar.querySelectorAll<HTMLButtonElement>('[data-rota-step]'))holdStep(b,w);}
+  settleRefusal(w);if(w){leaveSteps();for(const b of bar.querySelectorAll<HTMLButtonElement>('[data-rota-step],[data-step]'))holdStep(b,w);}
   if(slot){keepFocus(slot,()=>slot.replaceWith(bar));bar.closest('.topbar')?.classList.add('has-planner');}else fallback.append(bar);
   adoptPicker(PLANNER_DRAFTS,bar.querySelector<HTMLElement>('.rota-switcher'));
 }
@@ -2561,7 +2710,8 @@ async function drawPage(live=false,readsBefore?:number){
   // Another tab of a merged page (#system/audit → #system/imports) is leaving too: the tab left stops building.
   const tab=PAGE_TABS[view]?routeParts[0]||tabsFor(view)[0]?.key||'':'';if(view===renderedView&&tab!==renderedTab)leavePage();renderedTab=tab;
   // SW3-D-19: a failed save belongs to the page it was made on: another page does not carry its "Not saved".
-  if(view!==renderedView&&saveError){saveError='';saveUnconfirmed=false;paintSave();}
+  // An unconfirmed save ("Couldn’t confirm") stays visible across Home -> back until reconciled via Check the rota.
+  if(view!==renderedView&&saveError&&!saveUnconfirmed)endSaveRefusal();
   // A page change closes any open popover, the frame's too; the first page after start-up leaves none (only the loading
   // skeleton), so a frame menu opened while it loads (the account menu) stays open.
   if(view!==renderedView){leavePage();if(document.querySelector('#main[data-loaded-view]'))closePopover();document.querySelectorAll('#toast-tray .toast:not(.with-action)').forEach(t=>t.remove());renderedView=view;window.scrollTo(0,0);}  // a new page opens at its top
@@ -2764,7 +2914,9 @@ async function drawPage(live=false,readsBefore?:number){
       // A linked session is marked only after mounting; explicit detail links open the session panel (draft or published).
       if(view==='schedule'&&!schedSubPage()&&routeShift){const id=routeShift;requestAnimationFrame(()=>{
         if(serial===renderSerial&&routeShift===id){routeShift='';
-          const draftShift=scheduleCache.drafts.get(workspaceId)?.shifts.find(s=>String(s.id)===id);
+          // From the rota this draw shows: a live update may have emptied the cache since, which says nothing of the session.
+          const drawnHere=drawnDrafts.get(serial),drawn=drawnHere&&!partial(drawnHere)&&String(drawnHere.workspace.id)===workspaceId?heldDraft(drawnHere):scheduleCache.drafts.get(workspaceId);
+          const draftShift=drawn?.shifts.find(s=>String(s.id)===id);
           const publishedShift=!draftShift&&!workspaceId?exportSessions.find(s=>String(s.id)===id):undefined;
           const at=draftShift||publishedShift;
           const person=routePerson||(shiftLink?.id===id?shiftLink.person:'');
@@ -3147,7 +3299,11 @@ let checkTicker=0;
 const tickCheck=()=>{const held=document.querySelectorAll<HTMLElement>('[data-check-hold]'),clocks=document.querySelectorAll<HTMLElement>('[data-check-clock]');
   if(!held.length&&!clocks.length){clearInterval(checkTicker);checkTicker=0;return;}
   for(const n of clocks)n.textContent=clock(Date.now()-Number(n.dataset.checkClock));
-  for(const b of held)notYet(b,checkWait(Number(b.dataset.checkHold)),true);};
+  for(const b of held){
+    const entry=stepHoldEntry(b,'checking');
+    if(entry)addStepHold(b,'checking',{...entry,why:checkWait(Number(b.dataset.checkHold))});
+    else notYet(b,checkWait(Number(b.dataset.checkHold)),true);
+  }};
 const startTick=()=>{if(!checkTicker)checkTicker=window.setInterval(tickCheck,1000);};
 /** Someone is mid-task (a dialog, a popover, a field, a session panel): a redraw would rebuild it under them. */
 const checkBusy=()=>!!document.querySelector('dialog[open],.popover,.dock-panel:not([data-rota-targets]):not(.fix-side),[data-whole-loading]')||(!!document.activeElement?.matches('input,textarea,select')&&!document.activeElement.closest('[data-rota-targets]')&&!document.activeElement.matches('.wk-panel input[type=search]'))
@@ -3255,10 +3411,19 @@ function sayCheckEnded(key:string,w:Row,job:Row|null|undefined,proof:ReturnType<
   }
   for(const n of document.querySelectorAll<HTMLElement>('.fix-gate .fix-checking'))if(n.dataset.checkOwner===key){
     delete n.dataset.checkOwner;n.replaceChildren(icon(glyph),words);}
-  for(const b of document.querySelectorAll<HTMLButtonElement>('.rota-decisions [data-check-hold],.fix-bar [data-check-hold]'+(old?',.rota-decisions [data-step][aria-disabled="true"]':''))){delete b.dataset.checkHold;
+  for(const b of document.querySelectorAll<HTMLButtonElement>('.rota-decisions [data-check-hold],.fix-bar [data-check-hold]'+(old?',.rota-decisions [data-step][aria-disabled="true"]':''))){
+    const hadCheck=b.hasAttribute('data-check-hold')||hasStepHold(b,'checking');
+    delete b.dataset.checkHold;
+    const blocked=stepSaveBlock(String(w.id));
     // The Fix list's own Submit was drawn from the rota as it was: it waits for the redraw.
-    if(waiting&&proof==='current'&&b.closest('.rota-decisions'))releaseHold(b,b.dataset.stepTip||'');
-    else notYet(b,wait,true);}
+    if(waiting&&proof==='current'&&b.closest('.rota-decisions')){
+      if(hasStepHold(b))removeStepHold(b,'checking');
+      else if(!blocked)releaseHold(b,b.dataset.stepTip||'');
+      else notYet(b,blocked.words,true);
+    }else if(hasStepHold(b)){
+      // Scope #4137's ended check words strictly to the 'checking' reason (never overwriting 'saving'/'unconfirmed'/'redraw').
+      if(hadCheck||!waiting)addStepHold(b,'checking',{why:wait,shown:true});
+    }else notYet(b,blocked?.words||wait,true);}
   return true;
 }
 /** Set while an ended check's redraw waits for someone mid-task: asked at each mount (drawPage), before it is painted. */
@@ -4837,9 +5002,21 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // L11: out of date is the rota's one status (rotaStatusPill), not a second pill; the review strip's "?" says why.
     // #1041: one opening of the review per rota; a second press, or a redraw's button, joins it (held, busy) until it opens.
     const approveLabel=w.base_publication_id?'Approve changes':'Approve rota';
-    const openApproval=()=>joinRun(reviewRuns,reviewRun('approve',w.id),live=>withDraft(async d=>{if(!live())return;if(!decidesStep(d))return notDecider(d);const read=await readRotaReview(d);if(live())return approvalDialog(ctx(),d,form=>rotaReviewSummary(form,d,read,'approve'));})(),
-      ()=>notify(`${WAIT_WORDS.slow} the review…`,'info'));
-    const approveButton=()=>holdPress(button(approveLabel,openApproval,'primary keep-label'),reviewRuns.get(reviewRun('approve',w.id)),busyLabel(approveLabel));
+    const openApproval=()=>joinRun(reviewRuns,reviewRun('approve',w.id),live=>{
+      const blocked=stepSaveBlock(String(w.id));
+      if(blocked){refuseStep(w,blocked.words,{action:stepBlockAction(String(w.id),blocked),gone:()=>!stepSaveBlock(String(w.id))});return;}
+      endRefusal();
+      return withDraft(async d=>{if(!live())return;
+        const mid=stepSaveBlock(String(d.workspace.id));
+        if(mid)return refuseStep(d.workspace,mid.words,{action:stepBlockAction(String(d.workspace.id),mid),gone:()=>!stepSaveBlock(String(d.workspace.id))});
+        if(!decidesStep(d))return notDecider(d);
+        const read=await readRotaReview(d);
+        if(!live())return;
+        const after=stepSaveBlock(String(d.workspace.id));
+        if(after)return refuseStep(d.workspace,after.words,{action:stepBlockAction(String(d.workspace.id),after),gone:()=>!stepSaveBlock(String(d.workspace.id))});
+        return approvalDialog(ctx(),d,form=>rotaReviewSummary(form,d,read,'approve'));})();
+    },()=>notify(`${WAIT_WORDS.slow} the review…`,'info'));
+    const approveButton=()=>holdPress(button(approveLabel,openApproval,'primary keep-label',{'data-rota-step':'','data-step-rota':String(w.id)}),reviewRuns.get(reviewRun('approve',w.id)),busyLabel(approveLabel));
     // D25 (maintenance): Home's "Rota to review" (?approve=<rota>) opens the review at once, on a phone too; asked once.
     if(routeQuery.get('approve')===w.id){routeQuery.delete('approve');writeAddress(routeHash(view,routeParts,routeQuery));
       if(canDecide)void openApproval();}
@@ -4854,15 +5031,18 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // maintenance: your own draft merges into the period's rota instead of being submitted (a sandbox is never submitted).
     if(w.archived_at){
       if(lifecycleOf(w)==='workspace.restore')workflow.append(button('Restore',()=>restoreRota(w,restoredRota).catch(reportError),'secondary'));
-    }else if(sandbox&&draft&&rota)workflow.append(compact(button('Merge into rota…',()=>void mergePanel(w,{rota,time:x=>formatTime(x,zone()),day:x=>formatDay(x,zone()),
+    }else if(sandbox&&draft&&rota)workflow.append(compact(button('Merge into rota…',()=>{
+      const blocked=stepSaveBlock(String(w.id))||stepSaveBlock(String(rota.id));
+      if(blocked){refuseStep(w,blocked.words,{action:stepBlockAction(String(w.id),blocked),gone:()=>!stepSaveBlock(String(w.id))&&!stepSaveBlock(String(rota.id))});return;}
+      void mergePanel(w,{rota,time:x=>formatTime(x,zone()),day:x=>formatDay(x,zone()),
       ring:ids=>{for(const n of document.querySelectorAll('.cause-ring'))n.classList.remove('cause-ring');for(const id of ids)for(const n of document.querySelectorAll(`[data-session~="${CSS.escape(id)}"]`))n.classList.add('cause-ring');},
-      done:id=>chooseDraft(id),person:id=>name('people',id),before:(f=>f?{must:f.must,places_open:f.places_open}:null)(fixSummaryOf(rota.health?.summary))}),'secondary',{'aria-label':'Merge into rota…','data-step':''}),'fork'));
+      done:id=>chooseDraft(id),person:id=>name('people',id),before:(f=>f?{must:f.must,places_open:f.places_open}:null)(fixSummaryOf(rota.health?.summary))});},'secondary',{'aria-label':'Merge into rota…','data-step':'','data-step-rota':String(w.id)}),'fork'));
     // SW3-A-11 (D41): no rota for the period to merge into is said where Merge is, with who can fix it (never a missing
     // button). aria-disabled keeps its focus and tip; pressing it says why, with the setting for an admin.
     else if(sandbox&&draft&&permits(CAPABILITY.COORDINATOR)){const why=mergeBlocked();
       workflow.append(compact(button('Merge into rota…',()=>notify(why+'.','info',permits(CAPABILITY.ADMIN)&&!rotaCoordinatorIds.length?{label:'Choose Rota Coordinators',run:()=>navigate('configuration/'+addressOf('scheduling_groups'))}:undefined),'secondary',{'aria-label':'Merge into rota…','aria-disabled':'true','data-tip':why}),'fork'));}
-    else if(!sandbox&&permits(CAPABILITY.COORDINATOR)&&(w.status==='draft'||(w.status==='approved'&&!outdated)))workflow.append(compact(button(step,()=>openStep(w,open=>stepDraft().then(d=>d&&open(d))),'secondary',{'aria-label':step,'data-busy':'Checking…','data-rota-step':'',...(w.status==='draft'?{'data-step':''}:{}),'data-tip':w.status==='draft'?'Check it, then send it to an approver. Publish it here once approved.':'Check again, then publish to staff'}),'send'));
-    else if(w.status==='approved'&&!outdated&&permits(CAPABILITY.APPROVER))workflow.append(compact(button('Publish…',()=>openStep(w,open=>stepDraft().then(d=>d&&open(d))),'secondary',{'aria-label':'Publish…','data-busy':'Checking…','data-rota-step':''}),'send'));
+    else if(!sandbox&&permits(CAPABILITY.COORDINATOR)&&(w.status==='draft'||(w.status==='approved'&&!outdated)))workflow.append(compact(button(step,()=>openStep(w,open=>stepDraft().then(d=>d&&open(d))),'secondary',{'aria-label':step,'data-busy':'Checking…','data-rota-step':'','data-step-rota':String(w.id),...(w.status==='draft'?{'data-step':''}:{}),'data-tip':w.status==='draft'?'Check it, then send it to an approver. Publish it here once approved.':'Check again, then publish to staff'}),'send'));
+    else if(w.status==='approved'&&!outdated&&permits(CAPABILITY.APPROVER))workflow.append(compact(button('Publish…',()=>openStep(w,open=>stepDraft().then(d=>d&&open(d))),'secondary',{'aria-label':'Publish…','data-busy':'Checking…','data-rota-step':'','data-step-rota':String(w.id)}),'send'));
     if(mayReopen)workflow.append(outdated
       // Outdated: the reason is known, so the note is optional.
       ?button('Reopen as draft',()=>confirmAction('Reopen as draft','Rules, people or availability changed since it was submitted. Reopen it, check it and submit it again. Published rotas are not changed.',async reason=>{await command('workspace.reopen',{reason:reason==='Routine update'?'Rules, people or availability changed since it was submitted':reason},w.id,w.revision);notify('Reopened as a draft. Check it, then submit it again.');await refresh();},'Reopen as draft',undefined,true),'primary')
@@ -4963,8 +5143,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const pending=serverChecking(w.validation),since=saveCheckClock.since(String(w.id),w.validation?.stale_since,checkStarted);
     const waiting=['checking','provisional','waiting'].includes(kind)||kind!=='stalled'&&!cancelled&&!unfinished&&owned;
     const checkHold=reading||!draft||fresh&&!pending?'':waiting?checkWait(since):results?CHECK_RESULTS_WAIT:CHECK_INCOMPLETE;
-    if(checkHold){for(const b of workflow.querySelectorAll<HTMLElement>('[data-step]')){b.dataset.stepTip=b.dataset.tip||'';notYet(b,checkHold,true);if(waiting)b.dataset.checkHold=String(since);}
-      if(waiting)startTick();}
+    if(checkHold){for(const b of workflow.querySelectorAll<HTMLElement>('[data-step]')){b.dataset.stepTip=b.dataset.tip||'';addStepHold(b,'checking',{why:checkHold,shown:true,checkSince:waiting?since:0});}}
     // Overlaps: an undecided published rota on its days, or competing drafts. Both open the same overlap panel.
     const overlap=w.overlap||named?.overlap||work.find(r=>r.id===w.id)?.overlap;
     const conflicts=overlap?.publications?.length||0,competing=overlap?.drafts?.length||0;
@@ -5328,7 +5507,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Only this very revision's check: another revision's stop, failed start, Cancel or stall says nothing here.
   weekHooks.checkEnded=()=>!!w&&(!!checkStopFor(w)||checkUnstarted.startsWith(`${w.id}:${w.revision}:`)||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(`${w.id}:${w.revision}:`)||checkJob?.key.startsWith(`${w.id}:${w.revision}:`)===true&&checkStalled());
   // An edit's reply: a draft's held steps (data-step) wait at once on the one clock, before the page redraws.
-  weekHooks.edited=holdSteps;
+  weekHooks.edited=holdCheckSteps;
   // A returned leave record can add detail. Missing records never clear the published duty's own blocking conflicts;
   // when the leave read fails, keep it distinct from empty and tell staff their leave status is unknown.
   const person=me!.person_id;
@@ -6383,11 +6562,13 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
   // A press always ends in its dialog or in words. Stopped while the person is still on this rota, in the session and with
   // the access they pressed it in, it says so; only a page left, a sign-out or a withdrawn access ends it quietly.
   const session=sessionKey(),epoch=checkAccessEpoch,step=w.status==='approved'?'Publish':'Submit';
-  const stopped=(words=`The rota changed while it was being checked · press ${step} again.`,gone?:()=>boolean,now=w)=>{
-    if(!left()&&session===sessionKey()&&epoch===checkAccessEpoch)refuseStep(now,checked&&!manualAllowed(w)?'This action is no longer available.':words,{gone});};
-  const checking=`This rota is already being checked · press ${step} when the check ends.`;
-  // A rota check changes nothing, so it runs at once when the stored one is outdated (the button reads "Checking…").
+  // Declare the current manual check before saveBlocked/stopped can run synchronously.
   let checked:ManualPress|null=resumed?.checked??null,receipt:CheckReceipt|null=resumed?.receipt??null;
+  const stopped=(words=`The rota changed while it was being checked · press ${step} again.`,gone?:()=>boolean,now=w,action?:{label:string;run:()=>unknown})=>{
+    if(!left()&&session===sessionKey()&&epoch===checkAccessEpoch)refuseStep(now,checked&&!manualAllowed(w)?'This action is no longer available.':words,{gone,action});};
+  const saveBlocked=()=>{const b=stepSaveBlock(String(rota));if(!b)return false;stopped(b.words,()=>!stepSaveBlock(String(rota)),w,stepBlockAction(String(rota),b));return true;};
+  if(saveBlocked())return;
+  const checking=`This rota is already being checked · press ${step} when the check ends.`;
   // The draft's check generation (checkGeneration) this Submit started in, taken again once its own check was claimed
   // and given back. Any check request of the draft asked or given back since (a press, another Submit, a direct check,
   // even of the same revision and finished meanwhile), a page left (even for a moment), a reset or a withdrawn access
@@ -6445,6 +6626,7 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
   const read=await readRotaReview(data,w.status==='approved').catch(e=>{if(left()||sessionChanged(e)||gone()||!same()||superseded()){stopped();return null;}
     refuseStep(w,couldntLoad('the rota’s checks',e),{error:e,retry:()=>openStep(data.workspace,open=>open(data),opt,{generation,checked,receipt})});return null;});
   if(!read)return;
+  if(saveBlocked())return;
   if(left()||gone()||!same()||superseded(read))return stopped(checked&&read.fix.summary.check_status==='running'?checking:undefined);
   // The list and the rota on screen are one revision, and an approved rota is still approved for the rules, people and
   // availability of now: reviewed as it is now, never as it was.
@@ -6455,6 +6637,7 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     const newest=Number(now?.workspace.revision??read.fix.revision);knowRevision(String(rota),newest);
     if(!again&&!checked&&!outdated&&newest>Number(w.revision)&&(!now||now.workspace.status===w.status)){
       const d=await wholeRota(String(rota),false,true,true);if(left()||!same())return stopped();
+      if(saveBlocked())return;
       void refresh();
       return d.workspace.status===w.status?publishDialog(d,opt,undefined,live,true):stopped('This action is no longer available.',undefined,d.workspace);}
     void refresh();
@@ -6479,6 +6662,8 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     // SW-12: the long save says what it does and, past 3 s, for how long (loading.ts busy).
     queueMicrotask(()=>{const s=submit();if(choice)relabel(s,choice.verb(approved?'Publish':'Submit'));s.dataset.busy=approved?'Publishing…':'Submitting…';s.disabled=review.blocked();if(approved)armed(s,'Confirm publish?');});
     return async()=>{
+      const blocked=stepSaveBlock(String(w.id));
+      if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
       if(choice){const v=choice.value();if(v?.choice==='amend'){await applyOverlap(w,v);return;}await applyOverlap(w,v);w=(await rotaMeta(w.id)).workspace;}
       const why=routineReason(reason.input.value);
       if(!approved){const gaps=review.payload();await command('workspace.submit',{reason:why,...gaps},w.id,w.revision);notify(review.ack?`Submitted for review with ${plural(review.gaps,'acknowledged gap')}`:'Submitted for review');await refresh();return;}
@@ -7219,7 +7404,7 @@ function fixBar(data:WorkspaceData,openAuto?:(button:HTMLButtonElement)=>void){
   // ME-15: on the Fix list the panel opens beside it, in place; elsewhere the schedule opens with its panel.
   const auto:HTMLButtonElement|null=steps?compact(button('Auto-schedule',()=>{const s={...(schedulingByRota.get(w.id)||{...freshScheduling(w.id),...ownSetup(w.id)}),open:true};
     schedulingByRota.set(w.id,s);schedulingSettings=s;if(openAuto)openAuto(auto!);else toRota();},'secondary auto-button',{'aria-controls':'auto-panel','aria-expanded':'false'}),'sparkle'):null;
-  const submit=steps?compact(button('Submit for review…',()=>openStep(w,async open=>open(await knownDraft(data))),'secondary',{'data-busy':'Checking…','data-step':'','data-rota-step':''}),'send'):null;
+  const submit=steps?compact(button('Submit for review…',()=>openStep(w,async open=>open(await knownDraft(data))),'secondary',{'data-busy':'Checking…','data-step':'','data-rota-step':'','data-step-rota':String(w.id)}),'send'):null;
   if(submit&&serverChecking(w.validation)){
     const running=autoChecking&&autoCheckKey.startsWith(`${w.id}:${w.revision}:`)&&!checkStalled(),since=saveCheckClock.since(String(w.id),w.validation?.stale_since,checkStarted);
     notYet(submit,running?checkWait(since):CHECK_INCOMPLETE,true);
@@ -7948,7 +8133,7 @@ let keptAccess:Row|null=null,accessRead:Promise<Row>|null=null;
 // Reads that belong to the signed-in account: a sign-out or account switch (clearSessionState) forgets them, so the next
 // account never sees the last one's Access, leave, checks or counts.
 onSessionReset(()=>{keptAccess=null;accessRead=null;configNavScroll=null;baselineDriftCache.clear();rankCodeClashes=null;plannerViewsLast=[];forgetNames();recheckWait=null;academicCache.clear();liveChecks.clear();resetLiveCoverage();
-  resetManualChecks();saveCheckClock.clear();rotaWorkers.clear();rotaWorkerReads.clear();summaryRevisions.clear();for(const t of rotaWorkerTimers.values())window.clearTimeout(t.timer);rotaWorkerTimers.clear();checksFollowed.clear();
+  resetManualChecks();saveCheckClock.clear();deferringSaveCount.clear();rotaWorkers.clear();rotaWorkerReads.clear();summaryRevisions.clear();for(const t of rotaWorkerTimers.values())window.clearTimeout(t.timer);rotaWorkerTimers.clear();checksFollowed.clear();
   pillCounts.clear();draftChoice=null;draftMaps.clear();catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();});
 async function settingsSaved(result:Row,access?:Row|null){
   if(result.organisation)me!.organisation=result.organisation;if(result.department)me!.department=result.department;
@@ -13666,6 +13851,12 @@ window.addEventListener('undo-refresh-failed',e=>{
   if(!document.querySelector('#main>.stale-banner'))notify('The previous change was confirmed. Couldn’t refresh the page.','warning',{label:'Retry',run:retryRefresh},error);
 });
 let seenActivity:number|null=null;
+/** The activity each own reply led to (the latest 32): a pulse naming only own changes says nothing more at one of these. */
+const ownActivities=new Set<number>();
+/** The keys of the own saves whose reply says that they raised the input revisions (the latest 200): their pulse explains it. */
+const inputSaves=new Set<string>();
+/** The scopes that leave the input revisions alone: a pulse naming only these does not say why they moved. */
+const NO_INPUTS=new Set<LiveScope>(['workspace','jobs','inbox','feedback']);
 // The command reply updates the visible Undo target and Redo before a full planner redraw can finish.
 window.addEventListener('rota-saved',e=>{const {kind,result}=(e as CustomEvent).detail||{},w=result?.workspace;
   if(!w?.id||plannerRota?.id!==w.id&&kind!=='workspace.undo')return;
@@ -13680,8 +13871,10 @@ window.addEventListener('rota-saved',e=>{const {kind,result}=(e as CustomEvent).
 // The page's own change: its reply names the pulse value it leads to, so that pulse does not refresh a second time.
 // The page's own edit (not a run: job.* commands drop the jobs read) keeps the last jobs read current, so the redraw
 // after it does not read the jobs again (PL-03).
-window.addEventListener('rota-saved',e=>{const {activity:a,kind,result}=(e as CustomEvent).detail||{};if(typeof a==='number'&&seenActivity!==null){
+window.addEventListener('rota-saved',e=>{const {activity:a,kind,result,key}=(e as CustomEvent).detail||{};if(typeof a==='number'&&seenActivity!==null){
     if(lastJobs&&lastJobs.activity===seenActivity&&!String(kind).startsWith('job.'))lastJobs.activity=a;seenActivity=a;}
+  if(typeof a==='number'){ownActivities.delete(a);ownActivities.add(a);if(ownActivities.size>32)ownActivities.delete(ownActivities.values().next().value!);}
+  if(key&&result?.inputs_moved===true){inputSaves.add(key);if(inputSaves.size>200)inputSaves.delete(inputSaves.values().next().value!);}
   if(typeof result?.unread_total==='number'&&String(kind).startsWith('notification.'))setUnreadBaseline(result.unread_total);
   else if(['notification.ack','notification.acknowledge','notification.ack_all','notification.unack'].includes(String(kind)))setUnreadBaseline(null);});
 // Live updates: the server pushes the pulse when something changes (EventSource reconnects by itself). The periodic
@@ -13717,7 +13910,7 @@ function listen(){
     // The rule catalogue changed (its projection may be ready): a read waiting on it (api.ts projectionReady) reads again.
     if(pulse.changes===null||(pulse.changes as LiveChange[]).some(c=>c.scope==='catalogue'))window.dispatchEvent(new Event('catalogue-changed'));
     // Mark held catalogues stale at once (before the 300 ms burst debounce) so in-app navigation refreshes them.
-    if(seenActivity!==null&&!savingNow()&&hasListChange(pulse.changes as LiveChange[]|null,ownChange,LIST_SCOPES,pulse.activity>seenActivity))catalogueDirty++;
+    if(seenActivity!==null&&!savingNow()&&hasListChange(pulse.changes as LiveChange[]|null,ownChange,LIST_SCOPES,pulse.activity!==seenActivity))catalogueDirty++;
     if(pulse.changes?.length)queuePulse(pulse);else void onPulse(pulse);});
   source.addEventListener('ping',()=>{if(stream===source){streamSeen=Date.now();streamFailures=0;}});
   // The server's `error` (a failure it recovers from) or a connection the browser gave up on never signs out: only
@@ -13840,8 +14033,12 @@ const readerBusy=()=>editingNow()||savingNow()||!!document.querySelector('dialog
 /** Whether the page on screen shows what a live change touched (paths[view].live, .liveIds). */
 function liveNeeds(c:LiveChange){
   const route=paths[view]||paths.home,ids=route.liveIds?.()[c.scope];
-  return c.scope!=='jobs'&&route.live.includes(c.scope)&&(!c.id||!ids||ids.includes(c.id));
+  return c.scope!=='jobs'&&route.live.includes(c.scope)&&(!c.id||!ids||ids.includes(c.id)||c.scope==='workspace'&&newRota(c.id));
 }
+/** A rota this page never listed: a new one may cover the open rota's days (its footer counts them). Once per rota: one
+ *  this person may not see is never listed, and its edits must not redraw the open rota each time. */
+const heardRotas=new Set<string>();
+const newRota=(id:string)=>!heardRotas.has(id)&&!rotaRows.some(r=>r.id===id);
 async function onPulse(given?:Row){
   // One at a time: a pulse or read asked for meanwhile is kept and applied once this one finishes (finally), never
   // dropped. A kept pulse waits there already (deferredPulse: the 10 s check replays it).
@@ -13849,19 +14046,22 @@ async function onPulse(given?:Row){
   if(!me)return;polling=true;const drop=drops,session=sessionKey();
   // After a drop only a new probe can confirm recovery. A failed wake leaves that job to the next poll.
   const onlineWake=reconnectQueued,reconnecting=!given&&connectionInterrupted;reconnectQueued=false;
+  const asked=seenActivity;
   const replayed=!!given&&given===deferredPulse;
   if(replayed)deferredPulse=null;  // replayed now; a branch below keeps it again if it must wait
   try{const pulse:Row=given||await (reconnecting?freshBackground:background)<Row>('/api/pulse');
     if(session!==sessionKey()||drop!==drops)return;
     if(!given){noteDriftInputs(pulse.changes,pulse.input_revision);sayLiveChanges(pulse);}
-    if(seenActivity!==null&&pulse.activity<seenActivity)return;
     // A confirmed reconnect owes a fresh draw. Without a drop, an online event still clears a failed refresh
     // or a check left behind (issue 3287), but periodic checks must not keep redrawing the page.
     if(reconnecting&&navigator.onLine){connectionInterrupted=false;redrawOwed=true;}
     else if(onlineWake&&staleAfterOutage())redrawOwed=true;
     noticeNewVersion(pulse.build);if(typeof pulse.unread==='number')void inboxPulse(pulse.unread,pulse.push_enabled===true).catch(e=>{if(!sessionChanged(e))reportError(e);});const key=JSON.stringify([pulse.input_revision,pulse.availability_revision,pulse.roles]);
     // Someone else moved a rota, swap or request: refresh once (the first poll only records the starting point).
-    const moved=seenActivity!==null&&pulse.activity!==seenActivity;
+    // A poll that left before an own save and lands after its reply is older than the page: it moved nothing, unless it
+    // names a value between the two that no own reply led to.
+    const late=!given&&seenActivity!==null&&seenActivity!==asked&&pulse.activity<seenActivity;
+    const moved=seenActivity!==null&&pulse.activity!==seenActivity&&!(late&&(pulse.activity===asked||ownActivities.has(pulse.activity)));
     // A pulse that overtakes this page's own save waits for the save's reply (which names the value it leads to).
     if(moved&&savingNow()){deferPulse(pulse);return;}
     const opsWatch=view==='system'&&routeParts[0]==='operations'&&opsBusy;
@@ -13869,7 +14069,18 @@ async function onPulse(given?:Row){
     // lost connection or a busy worker on Operations still refresh in full.
     // An empty list on a moved state is a change nobody announced (the stream's periodic re-check): anything may have.
     const now=Date.now();for(const [id,at] of checkSettled)if(now-at>=15000)checkSettled.delete(id);
-    const rawChanges:LiveChange[]|null=Array.isArray(pulse.changes)&&!opsWatch?pulse.changes:null;
+    const named:LiveChange[]|null=Array.isArray(pulse.changes)&&!opsWatch?pulse.changes:null;
+    // A change this page's own write made (its command, api.ts ownChange), in whatever order or merge it arrives: drawn
+    // already, so it reads and redraws nothing (a redraw under the person rebuilt open menus and moved focus, once the
+    // stream opened at boot; issue 2435). A worker's completion (job_id) is still read.
+    const own=(c:LiveChange)=>!c.job_id&&ownChange(c);
+    // Only an own change may be skipped, so a pulse saying more than the changes it names is read like one naming none:
+    // inputs newer than this page read that no change here explains (an own save does if its reply says it raised them),
+    // or, beside own changes only, an activity no own reply named.
+    const inputsMoved=pulse.input_revision>me.organisation.input_revision||pulse.availability_revision>me.organisation.availability_revision;
+    const unsaid=!!named&&(inputsMoved&&!named.some(c=>own(c)?inputSaves.has(c.command!):!NO_INPUTS.has(c.scope))
+      ||moved&&named.every(own)&&!ownActivities.has(pulse.activity));
+    const rawChanges=unsaid?null:named;
     // A worker completion names its validation job on the workspace change.
     // The waiting check consumes that job's compact delta; do not spend a full
     // workspace refresh before the settle path applies it.
@@ -13879,16 +14090,14 @@ async function onPulse(given?:Row){
     // Another person's edit that carries its delta is drawn from memory (no read) when the held draft is at its base; a
     // reader busy with a form or popover keeps the whole pulse for later, as before (readerBusy, below).
     let drawn=false;
-    const remote=others&&moved&&!savingNow()&&!readerBusy()?others.filter(c=>{if(heldAlready(c))return true;const r=remoteEdit(c);return !!r&&applyRemoteEdit(r);}):[];
+    const remote=others&&!savingNow()&&!readerBusy()?others.filter(c=>{if(own(c))return false;if(heldAlready(c))return true;const r=remoteEdit(c);return !!r&&applyRemoteEdit(r);}):[];
     const changes=remote.length?others!.filter(c=>!remote.includes(c)):others;
-    // A change this page's own write made (its command, api.ts ownChange), in whatever order or merge it arrives: drawn
-    // already, so it reads and redraws nothing (a redraw under the person rebuilt open menus and moved focus, once the
-    // stream opened at boot; issue 2435). A worker's completion (job_id) is still read, as is activity the reply did not name.
-    const own=(c:LiveChange)=>!moved&&!c.job_id&&ownChange(c),ownPulse=!!changes?.length&&changes.every(own);
-    const foreign=others?.filter(c=>!own(c))??null;
+    const ownPulse=!!changes?.length&&changes.every(own),foreign=others?.filter(c=>!own(c))??null;
+    // Somebody else changed something: named, or (nothing named) a counter this page has not read.
+    const heard=foreign?foreign.length>0:moved||inputsMoved;
     // The next schedule view reads afresh; a pulse kept for later (a popover, dialog or field open) forgets when it is
     // applied, not now: the 10 s replay of a kept pulse wiped the cache and every filter change read the rota again (maintenance).
-    const forget=moved&&(!changes||changes.some(c=>paths.schedule.live.includes(c.scope))),busy=readerBusy();let held=false;
+    const forget=heard&&(!changes||changes.some(c=>!own(c)&&paths.schedule.live.includes(c.scope))),busy=readerBusy();let held=false;
     // So are the replies kept for opening pages (api.ts forgetReads: all of them, whatever this page shows); the
     // kept answers of each consumer by the scopes it names (naming none: all). Any non-own named change (including
     // people-only updates that leave pulse.activity unchanged) forgets kept replies when the pulse is applied.
@@ -13912,17 +14121,22 @@ async function onPulse(given?:Row){
     // not rebuild the app and drop an open form. A real change waits while a form is being edited (the server refuses
     // whatever the new roles no longer permit), then rebuilds and says why.
     const rolesChanged=Array.isArray(pulse.roles)&&JSON.stringify([...me.roles].sort())!==JSON.stringify([...pulse.roles].sort());
-    const stale=!!changes?.length||key!==loadedKey||moved||!connected||redrawOwed||opsWatch;
+    const stale=!!changes?.length||(late?inputsMoved:key!==loadedKey)||moved||!connected||redrawOwed||opsWatch;
     // Any non-own list change (including off-page or deferred pulses) dirties held catalogues so ensureCatalogues()
     // refreshes them on the next navigation instead of returning immediately on hydrated().
-    if(stale&&!rolesChanged&&!checkOnly&&hasListChange(changes,own,LIST_SCOPES,moved))catalogueDirty++;
+    if(stale&&!rolesChanged&&!checkOnly&&hasListChange(changes,own,LIST_SCOPES,heard))catalogueDirty++;
     // Revision-keyed caches (schedule windows, academic time) see the new revisions without reading the account.
-    const adopt=()=>{me!.organisation.input_revision=pulse.input_revision;me!.organisation.availability_revision=pulse.availability_revision;};
+    const adopt=()=>{const o=me!.organisation;o.input_revision=Math.max(o.input_revision,pulse.input_revision??0);o.availability_revision=Math.max(o.availability_revision,pulse.availability_revision??0);};
     // Nothing on this page changed: no read at all, only the counts in the navigation those changes can move. An update
     // still waiting (a form open) takes these changes with it.
-    const recordActivity=()=>{if(awaitingCheck)checkJob!.activity=pulse.activity;else seenActivity=pulse.activity;};
+    // A named change that arrives late leaves the newer activity an own reply named; the next pulse still compares.
+    // It goes down only for a poll no own save overtook (somebody deleted a draft), or every later poll would read again.
+    const see=()=>{if(seenActivity===null||pulse.activity>seenActivity||!given&&seenActivity===asked)seenActivity=pulse.activity;};
+    const recordActivity=()=>{if(awaitingCheck)checkJob!.activity=pulse.activity;else see();};
+    // A redraw still owed is paid by the next pulse, whatever that one names; a check's own completion draws by itself.
+    const owed=redrawOwed&&!checkOnly&&!awaitingCheck;
     if(checkOnly){adopt();recordActivity();}
-    else if(stale&&changes&&!rolesChanged&&!needed!.length){
+    else if(stale&&changes&&!rolesChanged&&!owed&&!needed!.length){
       if(deferredPulse)hold(pulse);
       else{adopt();recordActivity();const scopes=new Set(changes.map(c=>c.scope));
         // The Schedule's own edit: its check, once it lands, reads the counts (autoCheck settle), as the redraw did before.
@@ -13938,17 +14152,20 @@ async function onPulse(given?:Row){
     // Swaps and review routes redraw only when something moved (the activity counter covers swaps): an unconditional
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.
-    else if(stale&&(!needed||needed.length)){
+    else if(stale&&(!needed||needed.length||owed)){
+      const shown=needed?.length?needed:undefined,tell=()=>{if(!needed||shown)notifyChangedWhileEditing(shown??null);};
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
-      if(readerBusy()){hold(pulse);if(!replayed)notifyChangedWhileEditing(needed??null);}
-      else{deferredPulse=null;const before=seenActivity;seenActivity=pulse.activity;if(needed)adopt();const account=sessionKey();drawn=true;await refresh(true,needed?new Set(needed.map(c=>c.scope)):undefined,needed,false,steady);
-        if(refreshSkipped&&sessionKey()===account){deferPulse(pulse);notifyChangedWhileEditing(needed??null);}
+      if(readerBusy()){hold(pulse);if(!replayed)tell();}
+      else{deferredPulse=null;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;await refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady);
+        if(refreshSkipped&&sessionKey()===account){refreshHeard||=heard;deferPulse(pulse);tell();}
         // A dropped read failed the refresh: it paid nothing, so this pulse's activity is not counted as seen and the
         // redraw stays owed; the next pulse or reconnect reads again (issue 3287), never sooner. Unless a newer pulse or
         // save moved the activity on meanwhile.
-        else if(sessionKey()===account&&refreshFailed&&transientRead(drawFailure?.cause)&&seenActivity===pulse.activity){
-          seenActivity=before;redrawOwed=true;}}}
+        else if(sessionKey()===account&&refreshFailed&&transientRead(drawFailure?.cause)&&(seenActivity===pulse.activity||seenActivity===before)){
+          seenActivity=before;redrawOwed=true;}
+        // Only a draw that went through has shown a rota this page never listed.
+        else if(sessionKey()===account&&!refreshFailed)for(const c of shown||[])if(c.scope==='workspace'&&c.id)heardRotas.add(c.id);}}
     // A pushed pulse that moved neither activity nor the unread count changes nothing here; the periodic check (no
     // pulse given) still reads, since equal counts can hide a changed inbox (one read, another arrived).
     else if(view==='inbox'&&!changes&&(!given||JSON.stringify([pulse.activity,pulse.unread])!==inboxPulseKey)){
@@ -13959,7 +14176,7 @@ async function onPulse(given?:Row){
         const latestPath=inboxPath();
         const latest=await background<NotificationList>(latestPath);
         if(view!=='inbox'||serial!==renderSerial||me?.identity_id!==identity)return;
-        deferredPulse=null;seenActivity=pulse.activity;
+        deferredPulse=null;see();
         // Compare the same view: an older filter's reply can replace the list while Show more is loading.
         if(latestPath===inboxPath()&&inboxSig(latest.notifications)!==inboxSnapshot){inboxPending=latest;inboxPendingPath=latestPath;await renderPage();}
       }
@@ -13997,7 +14214,7 @@ installFeedback({me:()=>me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{c
 // Start-up waits like any page (N-26): the moving line alone, then "Still loading · 0:15" after 15 s; a read that never
 // answers ends (READ_TIMEOUT) in the start-up failure screen with Retry.
 readBranding();if(accountLink)void accountLinkPage(root,accountLink[1]);else if(initialConsent?.kind==='error')void agentConsentPage(root,initialConsent,{deployment:undefined,onBack:leaveConsentToApp});else if(!runProviderRecoveryTab()){
-  // The static start-up screen (index.html) keeps its emblem and name; its line becomes the shared wait, shown at once
-  // when the page has already waited past 300 ms for this module (no blink).
-  const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);if(performance.now()>SHOW_AFTER)wait.classList.remove('sk-wait');
+  // The static start-up screen (index.html) keeps its emblem and name; its line becomes the shared wait at once
+  // (no blink): the whole screen waits its 300 ms (startup.ts).
+  const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);wait.classList.remove('sk-wait');
   document.querySelector('#main.boot>.sk-boot')?.replaceWith(wait);void boot();}

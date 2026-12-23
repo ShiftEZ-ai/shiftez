@@ -12,6 +12,8 @@ from apps.api.serialization import effective_input_fingerprint
 from apps.api.settings import quota_policy_limit
 from packages.domain.input_manifest import FEASIBILITY_COMPONENTS, FORMAT, digest, feasibility_digest, toolchain
 from packages.domain.solver_rules import COMPILER_VERSION
+# Loaded before a test replaces a name in snapshots: on a first import it would keep the stand-in for good.
+import apps.api.services.jobs  # noqa: F401
 
 HINT = {'organisation': 7, 'department': 3}
 WORKSPACE = SimpleNamespace(id='w1')

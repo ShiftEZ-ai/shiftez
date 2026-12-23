@@ -860,6 +860,7 @@ export type BulkApplyResult = {
   "fix_list_delta"?: Record<string, unknown> | null;
   "receipt_id"?: string | null;
   "activity"?: number | null;
+  "inputs_moved"?: boolean | null;
   "message": string;
 };
 
@@ -3749,6 +3750,7 @@ export type NotificationReadResult = {
   "unread_total": number;
   "receipt_id"?: string | null;
   "activity"?: number | null;
+  "inputs_moved"?: boolean | null;
   "notification"?: Record<string, unknown> | null;
   "receipt"?: Record<string, unknown> | null;
   "acknowledged"?: number | null;

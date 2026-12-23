@@ -587,8 +587,9 @@ and a desktop window narrowed below it gets the same rule at once.
   arrives or leaves: a sheet keeps its height, and the room goes only once the person has scrolled up.
   `tests/test_browser_message_room.py` opens every phone page.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
-  shown a state stays at least 400 ms; content fades in (rows ~80 ms apart), never pops; waits are aria-busy and said once
-  in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
+  shown a state stays at least 400 ms; content fades in as one block, never pops.
+  No entrance starts invisible, as a busy browser may stay on its first frame: content in its place starts pale (opacity
+  .4), what floats over other content only moves. Waits are aria-busy and said once in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
   accent bar under the top bar (`topProgress`) only for a wait over 300 ms that the person started — opening a page or
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;
@@ -606,8 +607,8 @@ and a desktop window narrowed below it gets the same rule at once.
   from the skeleton's rows, so nothing moves, and never takes focus. A read the caller can replace offers Retry on the Still loading line (idempotent reads only; a late answer is dropped). The 15 s is one constant (`loading.ts` `RETRY_AFTER`), never a literal at a
   call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
   generated default before any code runs) and the app's name sit in the middle of the screen on both axes, with one
-  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). The screen fades in after
-  300 ms (a quick start never shows it) and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
+  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). For the first
+  300 ms only the background shows (a quick start never flashes the screen; a timer, no fade), then it stands there and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
   all, standing still, the line a full bar. Nothing else shows while it waits; past 15 s the Still loading line sits
   under the bar and moves nothing. The same 15 s applies before the app's code has run
   (`startup.ts`), so a module that never answers ends in the timeout with Retry (a reload); a module that fails, or a failed
@@ -743,8 +744,8 @@ and a desktop window narrowed below it gets the same rule at once.
     record ids (`Column.ids`, e.g. Requests' Person) and the contract names its field (`TABLE_CONDITION_DEFINITIONS`).
   - **Saved views** store each operand as chosen; the saved-view menu marks a view with relative values with a clock
     and today's range or "per viewer".
-  - Phone: the picker is the bottom sheet (48px rows, Relative first, Clear / Done). Popovers and pickers fade/slide in
-    120ms; reduced motion turns it off. Keys: ↑ ↓ Enter in lists and menus, Esc closes only what is open, Backspace in an
+  - Phone: the picker is the bottom sheet (48px rows, Relative first, Clear / Done). Popovers and pickers slide in,
+    120ms, never see-through; reduced motion turns it off. Keys: ↑ ↓ Enter in lists and menus, Esc closes only what is open, Backspace in an
     empty search takes back the last value chosen.
   The first row reads "Where"; later
   rows choose And / Or, one joiner per level — the second row's choice sets the level (as in Notion); choosing the

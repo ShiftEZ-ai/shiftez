@@ -180,6 +180,13 @@ def bump_snapshot_input_revisions(session, organisation_ids=(), *, availability=
             state['availability'].add(organisation_id)
 
 
+def inputs_moved(session, organisation_id):
+    """Whether this transaction itself has raised the organisation's input or availability revision."""
+    session.flush()
+    state = session.info.get('_snapshot_input_revisions')
+    return bool(state) and organisation_id in state['general'] | state['availability']
+
+
 def _snapshot_input_parent_paths(cls):
     from . import models as m
     if issubclass(cls, m.RotationAttachment):

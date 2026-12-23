@@ -2120,6 +2120,7 @@ class NotificationReadResult(Schema):
     unread_total: int = Field(ge=0)
     receipt_id: ID | None = None
     activity: int | None = None
+    inputs_moved: bool | None = None
     notification: dict[str, Any] | None = None
     receipt: dict[str, Any] | None = None
     acknowledged: int | None = None
@@ -12811,6 +12812,7 @@ class BulkApplyResult(Schema):
     fix_list_delta: dict[str, Any] | None = None
     receipt_id: ID | None = None
     activity: int | None = Field(default=None, ge=0)
+    inputs_moved: bool | None = None
     message: str
 
 

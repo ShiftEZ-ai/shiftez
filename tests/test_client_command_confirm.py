@@ -224,6 +224,30 @@ def test_updating_never_repeats_what_the_footer_already_says(client_modules):
     assert got['states'] and all(not sample['save'] or not sample['updating'] for sample in got['states'])
 
 
+def test_a_save_waiting_for_its_turn_counts_as_a_save_on_its_way(client_modules):
+    """A save of a draft waits until the one before it is answered and the edit is allowed. While it waits, a read that
+    turned slow is not "Updating…" beside "Saving…", and a live update waits for it too; a merge's worker job, held for as
+    long as no worker runs, is said as "Saving…" but keeps no live update waiting."""
+    got = run(client_modules, "(n)=>'ok'",
+              "let open;m.guardDraftEdits(()=>new Promise(r=>{open=r;}));const samples=[];"
+              "const look=()=>samples.push([m.ownSavingNow(),m.updatingNow(),m.savingNow()]);"
+              "for(const t of ['reads-updating','rota-save-pending'])window.addEventListener(t,look);"
+              "const save=n=>m.command('shift.update',{workspace_id:'ws-1',n},'shift-1',2).then(()=>'ok',e=>e.code);"
+              "const real=fetch;let read;globalThis.fetch=(p,o)=>String(p)==='/api/rota-refresh'?new Promise(r=>{read=()=>r(new Response('{}'));}):real(p,o);"
+              "const first=save(1);await new Promise(r=>realSetTimeout(r,5));"
+              # The first save is answered; the second one, still behind the guard, has not been sent when the read turns slow.
+              "let queued;window.addEventListener('rota-saved',()=>look(),{once:true});queued=save(2);open(true);await first;"
+              "const slow=m.background('/api/rota-refresh');await new Promise(r=>setTimeout(r,11000));look();const sent=keys.length,waiting=[...samples];"
+              "open(true);await queued;const after=[m.ownSavingNow(),m.updatingNow(),m.savingNow()];read();await slow;"
+              "const end=m.beginSaveHold('workspace.merge.apply',['ws-1'],{words:'x',label:'y',run(){}});"
+              "const merge=[m.ownSavingNow(),m.savingNow()];end();"
+              "console.log(JSON.stringify({waiting,sent,after,merge}));")
+    assert got['sent'] == 1 and len(got['waiting']) >= 5
+    assert all(sample == [True, False, True] for sample in got['waiting']), got['waiting']
+    assert got['after'] == [False, True, False]
+    assert got['merge'] == [True, False]
+
+
 def test_a_background_check_job_is_not_the_persons_save(client_modules):
     """maintenance: an effect check a review panel starts (job.create kind feasibility) or a rota check (validation) is not
     "Saving…": only the person's own change (an Assign) drives the save state."""

@@ -4,6 +4,7 @@ The aggregate ``WorkspaceBaseline.canonical_payload`` remains authoritative for
 planning. This module captures and exposes the additive evidence/index tables,
 and remains safe for older baselines that do not have a manifest row yet.
 """
+from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
@@ -12,6 +13,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import object_session
 
 from apps.api import models as m
+from apps.api.errors import require
 from apps.api.snapshots import SNAPSHOT_INPUT_BASELINE, snapshot_input_specs
 
 
@@ -108,7 +110,6 @@ def capture_manifest(db, baseline, payload, included_sources):
                          "mode": "derived", "field_scope": None, "history_id": None})
     deduped = {(item["source"], item["entity_kind"], item["entity_id"]): item for item in evidence}
     evidence = [deduped[key] for key in sorted(deduped)]
-    from collections import Counter
     modes = Counter(item["mode"] for item in evidence)
     sources = Counter(item["source"] for item in evidence)
     counts = {mode: modes.get(mode, 0) for mode in ("captured", "captured_safety", "live", "safety_overlay", "derived")}
@@ -137,13 +138,9 @@ def copy_manifest(db, source, copy):
     """Give ``copy``, a restored copy of the baseline ``source``, the same evidence as rows of its own.
 
     A baseline from before manifests existed has none, and neither does its copy."""
-    earlier = _manifest_of(db, source.id)
+    earlier, evidence = require_intact_manifest(db, source.id)
     if earlier is None:
         return None
-    evidence = _intact_evidence(db, earlier)
-    from .errors import require
-    require(evidence is not None,
-            "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
     manifest = m.WorkspaceBaselineManifest(
         department_id=copy.department_id, workspace_id=copy.workspace_id, baseline_id=copy.id,
         schema_version=earlier.schema_version, dependency_count=earlier.dependency_count,
@@ -171,6 +168,7 @@ def _dependency(row):
 
 
 def _intact_evidence(db, manifest):
+    """The manifest's rows while they still match its count and digest, else None."""
     if manifest is None:
         return None
     evidence = _evidence(db, manifest)
@@ -182,6 +180,19 @@ def _intact_evidence(db, manifest):
 def manifest_is_intact(db, manifest):
     """Recompute the immutable manifest digest from its child rows."""
     return _intact_evidence(db, manifest) is not None
+
+
+def require_intact_manifest(db, baseline_id):
+    """The baseline's manifest and its rows; (None, None) only for a baseline from before manifests existed.
+
+    A damaged manifest is refused here, so no caller can take it for a missing one."""
+    manifest = _manifest_of(db, baseline_id)
+    if manifest is None:
+        return None, None
+    evidence = _intact_evidence(db, manifest)
+    require(evidence is not None,
+            "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
+    return manifest, evidence
 
 
 # The records of one department, read by their own `department_id`. A kind in neither set is not shown: classify it here.
@@ -310,15 +321,13 @@ def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_fam
 
 
 def baseline_manifest_summary(baseline):
-    """The whole manifest in numbers, for a run's stored provenance and its check. A reader gets visible_manifest_summary."""
+    """The whole manifest in numbers, for a run's stored provenance and its check. A reader gets visible_manifest_summary.
+
+    None only for a baseline without a manifest; a damaged manifest is refused."""
     db = object_session(baseline)
     if db is None:
         return None
-    manifest = _manifest_of(db, baseline.id)
-    evidence = _intact_evidence(db, manifest)
-    if evidence is None:
+    manifest, evidence = require_intact_manifest(db, baseline.id)
+    if manifest is None:
         return None
-    from collections import Counter
-    counts = Counter(item["mode"] for item in evidence)
-    return manifest_projection(manifest, counts, manifest.dependency_count)
-
+    return manifest_projection(manifest, Counter(item["mode"] for item in evidence), len(evidence))

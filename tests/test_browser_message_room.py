@@ -236,8 +236,6 @@ def test_a_sheet_that_does_not_scroll_keeps_its_place_when_a_message_comes_and_g
                 const b = document.createElement('button'); b.className = 'button'; b.textContent = 'Last control'; body.append(b);});}""", lines)
         sheet, last = page.get_by_role('dialog', name='Short sheet'), page.get_by_role('button', name='Last control', exact=True)
         sheet.evaluate("n => Promise.all(n.getAnimations({subtree: true}).map(a => a.finished))")
-        expect(last).to_be_focused()  # until #4253: taken a frame after the sheet opens, which scrolls it to its end
-        sheet.locator('.dialog-body').evaluate('n => {n.scrollTop = 0;}')
         before = box(sheet), box(last)
         page.evaluate(SAY, ['Swap rota change in review'])
         page.evaluate(FRAMES)

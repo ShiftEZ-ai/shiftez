@@ -967,9 +967,7 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
             **({'evidence_state': finding['evidence_state']} if finding.get('evidence_state') else {}),
             'finding_key': finding.get('finding_key') or public_finding_key(finding),
         })
-    if projected:
-        disclose_leave(db, actor, projected, own_only=True)
-    return projected
+    return disclose_leave(db, actor, projected, own_only=True) if projected else projected
 
 
 def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_filter=None, *, session_id=None,
@@ -1087,6 +1085,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         findings = [f if f.get('finding_key') else materialize_finding_keys([f])[0] for f in findings]
         from packages.domain.rota_summary import rota_summary
         summary = rota_summary({'coverage': coverage, 'findings': findings}, shifts)
+        from .leave_disclosure import with_leave_wording
+        findings = with_leave_wording(db, actor, findings)
         by_session = {row['shift_id']: row for row in summary['sessions']}
         enriched = []
         for row in shifts:

@@ -759,7 +759,7 @@ HELD_REPLIES = r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
 const held=[];
 globalThis.fetch=(p,o)=>o?.method==='POST'?new Promise((ok,no)=>{
-  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),lose:()=>no(new TypeError('connection lost')),
+  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),answer:body=>ok(J(body)),lose:()=>no(new TypeError('connection lost')),
     refuse:(status=422)=>ok(J({error:{code:'SYNTHETIC',message:'Refused'}},status))});
   o.signal?.addEventListener('abort',()=>no(new DOMException('aborted','AbortError')));}):Promise.resolve(J({identity_id:'me'}));
 const signInAgain=async()=>(await api.probeSession()).adopt();await signInAgain();
@@ -841,15 +841,34 @@ console.log(JSON.stringify([first,await said(),held.length]));process.exit(0);""
     assert got == [[], ['One change was saved, one was not saved.'], 2]
 
 
-def test_an_undo_in_steps_says_the_step_it_never_sent(client_modules):
-    """Two changes are undone together, one after the other. The app starts again during the first."""
-    got = restarted(client_modules, r"""
-for(let i=0;i<2;i++){const saved=api.command('workspace.archive',{reason:'x'},'A',1);await until('archived',()=>held.length);held.shift().ok();await saved;}
-const now=Date.now;Date.now=()=>now()+60_000;  // both were said long ago
-const run=api.takeUndo().run().catch(e=>e.code);await until('the first step is sent',()=>held.length);
-startAgain('access');held[0].ok();await run;
+# `edits` changes are undone together, one step each. `restart` after so many answered steps, before the next one is sent.
+UNDO_RUN = r"""
+for(let i=0;i<edits;i++){const saved=api.command('workspace.archive',{reason:'x'},'A',1);await until('archived',()=>held.length);held.shift().ok();await saved;}
+const now=Date.now;Date.now=()=>now()+60_000;  // all were said long ago
+let answered=0;const restartAfter=n=>window.addEventListener('rota-saved',()=>{if(++answered===n)queueMicrotask(()=>startAgain('access'));});
+const undo=api.takeUndo(),next=async n=>{await until('step '+n+' is sent',()=>held.length===n);return held[n-1];};
+"""
+
+
+@pytest.mark.parametrize('edits, restart, said, sent', [
+    (2, "startAgain('access');await undo.run().catch(()=>{});", 'Two changes were not sent.', 0),
+    (2, "restartAfter(1);const run=undo.run().catch(()=>{});(await next(1)).ok();await run;", 'One change was saved, one was not sent.', 1),
+    (3, "restartAfter(2);const run=undo.run().catch(()=>{});(await next(1)).ok();(await next(2)).ok();await run;",
+     'Two changes were saved, one was not sent.', 2),
+    (3, "const run=undo.run().catch(()=>{});const step=await next(1);startAgain('access');step.ok();await run;", 'One change was saved, two were not sent.', 1),
+    # On its way: its own answer tells it, and it is not counted a second time.
+    (2, "const run=undo.run().catch(()=>{});(await next(1)).ok();const step=await next(2);startAgain('access');step.ok();await run;", 'Two changes were saved.', 2),
+    (2, "const run=undo.run().catch(()=>{});(await next(1)).ok();const step=await next(2);startAgain('access');step.refuse();await run;",
+     'One change was saved, one was not saved.', 2),
+    # Stopped on purpose: another approver is still to agree, so the next step was never meant to be sent.
+    (2, "restartAfter(1);const run=undo.run().catch(()=>{});(await next(1)).answer({record:{id:'A',revision:2},approval:{complete:false}});await run;",
+     'The change you were saving was saved.', 1)],
+    ids=['before the first', 'after the first of two', 'after the second of three', 'during the first of three', 'during the last, saved', 'during the last, refused', 'stopped on purpose'])
+def test_an_undo_in_steps_says_each_step_it_never_sent(client_modules, edits, restart, said, sent):
+    """What counts is whether a step was handed over to be sent, whichever step it is."""
+    got = restarted(client_modules, f"const edits={edits};" + UNDO_RUN + restart + r"""
 console.log(JSON.stringify([await said(),held.length]));process.exit(0);""")
-    assert got == [['One change was saved, one was not sent.'], 1]
+    assert got == [[said], sent]
 
 
 def test_closure_of_a_signed_out_account_says_nothing_to_the_next_person(client_modules):

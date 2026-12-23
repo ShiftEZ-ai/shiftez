@@ -1303,8 +1303,11 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
   if(!undoBatch.length)return null;
   const steps=undoBatch.slice().reverse().flatMap(u=>u.undo),said=undoBatch.at(-1)!.said,done=undoBatch.length===1?undoBatch[0].done:undefined,generation=sessionGeneration;
   undoBatch=[];window.clearTimeout(undoTimer);
+  // How many steps were handed over to be sent: each of those is told by its own answer. The app started again before the
+  // others were, so they are never sent.
+  let handed=0;const dropped=()=>{if(generation!==sessionGeneration)for(const _ of steps.slice(handed))saveOutlived(new Error(SAVE_OUTCOME.unsent));};
   return {said,done,run:async()=>{
-    requireSession(generation);
+    dropped();requireSession(generation);
     // A rota's Undo puts back its latest edit only: once the rota moved on (its Undo was already used from Recent runs or
     // the top bar, it was submitted, someone else changed it), this one is stale. Said once, with nothing sent, so no
     // conflict message and no "Not saved" for a change that never happened (G-17, G-28).
@@ -1321,7 +1324,7 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
     const seen=new Map<string,number>(),done:Undone=[];let kept='',active:Step|undefined;undoing=true;
     try{for(const c of steps){
       active=c;
-      requireSession(generation);
+      requireSession(generation);handed++;
       const r:any=await command(c.kind,c.payload,c.target_id??undefined,(c.target_id&&seen.get(c.target_id))||c.expected_revision||undefined);done.push({kind:c.kind,result:r});
       if(c.kind==='bulk.apply'&&c.payload?.undo_of){
         const pending=r?.items?.[0]?.results?.[0];
@@ -1330,9 +1333,7 @@ export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|nu
       if(awaitingApproval([r]).length)break;
       if(Number(r?.kept)>0)kept=`${Number(r.removed??r.reverted??0)} undone; ${r.kept} changed since and kept.`;
       for(const row of [r?.record,r?.workspace,r?.department,r?.view,...(r?.records||[])])if(row?.id)seen.set(row.id,row.revision);}}
-    catch(e){
-      // The app started again between the steps: the ones after this are never sent.
-      if(generation!==sessionGeneration&&steps.indexOf(active!)<steps.length-1)saveOutlived(new Error(SAVE_OUTCOME.unsent));
+    catch(e){dropped();
       if(sessionChanged(e))throw e;const why=undoRefused(e,active) as Error;throw done.length?new Error(`${done.length} of ${steps.length} undone. Stopped: ${why.message}`):why;}
     // The page shows what was undone before Undo reports done, so nobody acts on a page that is about to change.
     finally{if(generation===sessionGeneration){undoing=false;if(done.length)await applyUndone(done);}}

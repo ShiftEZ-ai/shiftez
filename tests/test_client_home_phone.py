@@ -281,11 +281,16 @@ def test_home_open_offer_rows_read_as_requests_and_never_print_null(client_modul
         "const rows={homeGive:home,homeSwap:{...home,kind:'exchange'},homeGiveNoFlag:(({open_offer,...r})=>r)(home),"
         "  requestsGive:{...home,recipient_person_id:null,proposer_person_id:'p1'},"
         "  homeTaken:{...home,status:'accepted',effective_status:'accepted',stage:'waiting',recipient_name:'Staff 02(test)'}};"
-        "console.log(JSON.stringify(Object.fromEntries(Object.entries(rows).map(([k,r])=>[k,[req.requestTitle(r),req.requestStageWord(r,viewer)]]))));"
+        "const as=id=>({me:{person_id:id}}),swap={...rows.homeTaken,kind:'exchange'};"
+        "console.log(JSON.stringify({own:[req.ownRequestTitle(swap,as('p1')),req.ownRequestTitle(swap,as('p2')),req.ownRequestTitle(rows.homeTaken,as('p1')),"
+        "  req.ownRequestTitle(rows.homeTaken,as('p2')),req.ownRequestTitle(home,as('p1'))],"
+        "  ...Object.fromEntries(Object.entries(rows).map(([k,r])=>[k,[req.requestTitle(r),req.requestStageWord(r,viewer)]]))}));"
     )
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
     got = json.loads(out.stdout)
     assert got.pop('homeTaken')[0] == 'Staff 01(test) and Staff 02(test)'
+    # On the reader's own Home: what it is and with whom, never their own name.
+    assert got.pop('own') == ['Swap with Staff 02(test)', 'Swap with Staff 01(test)', 'Give-away to Staff 02(test)', 'Give-away from Staff 01(test)', 'Open give-away']
     assert got == {
         'homeGive': ['Open give-away', 'Waiting for a colleague'],
         'homeSwap': ['Open swap', 'Waiting for a colleague'],
@@ -302,10 +307,11 @@ def test_home_phone_primary_aligns_with_phone_query_and_away_person_link_avoids_
     2. Away today renders linked people as button.link-button.person-link.truncate directly in li (no span.truncate
        wrapper clipping its focus ring), while Needs you keeps person-link inside small.truncate with tooltip fallback.
     3. A draft's check time wraps as a separate fact on phones and stays inline on desktop."""
-    from .test_client_home_rota_strip import HOME_DOM
+    from .test_client_home_rota_strip import AT_REST, HOME_DOM
 
     script = (
         HOME_DOM
+        + AT_REST
         + r"""
 let phoneViewport = false;
 const mqlListeners = new Set();
@@ -327,7 +333,7 @@ globalThis.Date = class extends RealDate {
   static now() { return fixedMs; }
 };
 
-globalThis.fetch = async url => {
+answers(async url => {
   const path = String(url);
   const reply = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   if (path.startsWith('/api/home/rotas')) return reply({ workspaces: [], limit: 100, offset: 0, has_more: false });
@@ -353,7 +359,7 @@ globalThis.fetch = async url => {
   });
   if (path.startsWith('/api/content')) return reply({ items: [] });
   return reply({});
-};
+});
 
 const runCase = async ({ roles, hooksPhone, matchesPhone }) => {
   phoneViewport = matchesPhone;
@@ -384,7 +390,7 @@ const runCase = async ({ roles, hooksPhone, matchesPhone }) => {
     phone: hooksPhone,
     reviewCount: () => {},
   });
-  for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+  await atRest(main);
   const actionBtn = main.querySelector('.section-head .actions button');
   const awayLis = main.querySelectorAll('.home-away-list li');
   const linkedLi = awayLis.find(li => li.querySelector('.person-link')) || null;

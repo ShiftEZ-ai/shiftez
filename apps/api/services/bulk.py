@@ -1571,7 +1571,11 @@ def governed_policy_undo(db, actor, command, result, receipt_id, settings):
     items = _reverse(command, {}, result, "Undo rule decision")
     # An Undo of more than one step (retire the new version, restore the one it replaced; or the versions a retire
     # brought back) is one bulk change: all of it, with the approvals each step needs, or none of it.
-    if len(items) < 2 and not _undoes_retirement_votes(items):
+    grouped_activation = any(
+        row.get("definition", {}).get("merged_ids")
+        for row in (result.get("records") or [result.get("record") or {}])
+    )
+    if len(items) < 2 and not _undoes_retirement_votes(items) and not grouped_activation:
         return None
     payload = {"items": items, "undo_of": receipt_id, "reason": "Undo rule decision"}
     # A grouped activation can also retire members its inverse returns implicitly. Count the versions

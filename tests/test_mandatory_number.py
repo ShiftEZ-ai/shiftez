@@ -13,6 +13,7 @@ from packages.domain.rule_numbers import lines_limit_nothing, missing_from, noti
 from .test_bulk import preview
 from .test_home import identity
 from .test_rule_catalogue_api import approve, entry, line, person, propose
+from .test_rule_family_consolidation import conflicts, consolidate, policy_row
 
 REFUSED = f'{NO_NUMBER} {NO_NUMBER_FIX}'
 WEEK = {'max_duties': {'window': 'week'}}
@@ -541,3 +542,61 @@ def test_the_notices_cost_two_reads_however_many_kinds_there_are(h, stored):
         assert count == expected, read
         if expected == 3:
             h.command('approver', 'policy.retire', {'reason': 'It limits nothing'}, stored['id'], stored['revision'])
+
+
+# Combining the rules of one family (#4358) ------
+
+CAP = 'duties_per_week'
+
+
+@pytest.fixture
+def rota_only(h):
+    """A stricter weekly cap of one rota: a second source of the same rule family."""
+    rota = h.workspace('Synthetic rota', '2026-10-04', '2026-10-11')
+    return h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'}, workspace_id=rota['id'])
+
+
+def combined(h, lines=None, status=200):
+    fields = {} if lines is None else {'lines': lines}
+    reply = consolidate(h, CAP, conflicts(h, CAP), status, **fields)
+    return reply['record'] if status == 200 else reply['error']
+
+
+@pytest.mark.parametrize('lines', ['no_limit', 'none_left'])
+def test_a_combined_rule_without_a_number_is_refused_at_proposal_and_approval(h, before, rota_only, lines):
+    approve(h, offer(h, [line(numbers=number('max', 5))], catalogue_id=CAP))
+    given = [line(numbers=NONE)] if lines == 'no_limit' else []
+    refused(combined(h, given, 422))
+    waiting = before(combined, h, given)
+    refused(h.command('approver', 'policy.activate', {'reason': 'Review'}, waiting['id'], waiting['revision'], status=422)['error'])
+    assert policy_row(h, rota_only['id'])['status'] == 'active'
+
+
+def test_a_combined_safety_rule_without_a_number_hears_that_reason_first(h):
+    """Not that it weakens a safety rule, which is true as well."""
+    entry_id = 'rest_between_duties'
+    rota = h.workspace('Synthetic rota', '2026-10-04', '2026-10-11')
+    h.policy({'kind': 'min_rest', 'hours': 11}, workspace_id=rota['id'])
+    approve(h, propose(h, entry_id, [line(numbers=number('min', 8))])['record'])
+    refused(consolidate(h, entry_id, conflicts(h, entry_id), 422, lines=[line(numbers=number('min', None))])['error'])
+
+
+@pytest.mark.parametrize('lines', ['everyone', 'one_person', 'no_line'])
+def test_a_rule_without_a_number_is_combined_away_and_does_not_come_back(h, before, rota_only, lines):
+    """Combining is a way out of it. Retiring the combined rule brings back what limits somebody, and says so before."""
+    given = {'everyone': [line(numbers=NONE)], 'one_person': [line(numbers=NONE, who=person(h.seed['people'][0]))], 'no_line': []}[lines]
+    old = before(lambda: approve(h, offer(h, given, catalogue_id=CAP)))
+    everyone = h.policy({'kind': 'max_duties', 'maximum': 6, 'window': 'week'})  # an older rule of the department
+    found = conflicts(h, CAP)
+    assert found['resolution']['supported'], found['resolution']
+    row = approve(h, combined(h))
+    numbers = [item['numbers']['max']['value'] for item in row['definition']['rule']['lines']]
+    assert sorted(set(numbers)) == [3, 6]
+    assert {policy_row(h, ident)['status'] for ident in (old['id'], everyone['id'], rota_only['id'])} == {'retired'}
+    assert h.get('coordinator', '/api/rules/catalogue')['rule_notices'] == []
+    plan = h.get('approver', f"/api/policies/{row['id']}/retirement")
+    assert ({item['id'] for item in plan['brings_back']}, plan['stays_retired']) == ({everyone['id'], rota_only['id']}, NO_NUMBER_RETURN)
+    done = h.command('approver', 'policy.retire', {'reason': 'Back to separate rules', 'brings_back': [
+        {'id': item['id'], 'revision': item['revision']} for item in plan['brings_back']]}, row['id'], row['revision'])
+    assert set(done['restored_ids']) == {everyone['id'], rota_only['id']}
+    assert policy_row(h, old['id'])['status'] == 'retired'

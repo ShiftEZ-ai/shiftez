@@ -1,4 +1,7 @@
 """A mandatory limit needs a number: the one refusal every way into force uses, and the stored rules without one."""
+from sqlalchemy import select
+
+from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
 from packages.contracts.schemas import NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_RETURN
@@ -15,44 +18,50 @@ def _refuse(refused, message=f'{NO_NUMBER} {NO_NUMBER_FIX}'):
     require(not refused, 'RULE_NUMBER_MISSING', message, 422)
 
 
-def _rows(db, policies):
-    return seeded_rows(db, [record(policy) for policy in policies])
+def _takes_away(db, actor, rule, day, replaced):
+    """Whether the rule takes a number that holds somebody away from the versions with these ids. One that keeps its own
+    number, as almost every rule does, is told without a read. A combined rule takes over what a rota-only one held."""
+    if not replaced or has_number(rule, day):
+        return False
+    from .rule_family import as_department_rules
+    rows = [record(policy) for policy in db.scalars(select(m.Policy).where(
+        m.Policy.department_id == actor.department_id, m.Policy.id.in_(replaced)))]
+    return takes_limit_away(rule, day, as_department_rules(db, actor, seeded_rows(db, [row for row in rows if judgeable(row)])))
 
 
 def require_number(db, actor, policy, replaced=()):
     """Refuse a rule that would come into force, or wait for approval, as a mandatory limit without a number. `replaced`:
-    the versions in force it takes over from. A rule that keeps its number, as almost every one does, is told without a read."""
+    the ids of the versions it takes over from."""
     rule = policy.definition['rule']
     day = today(db, actor.department_id)
     if lines_limit_nothing(rule, day):
         _refuse(True)
-    elif replaced and not has_number(rule, day) and takes_limit_away(rule, day, _rows(db, replaced)):
+    elif _takes_away(db, actor, rule, day, replaced):
         # A limit only for people who had left before it begins, with nothing placed since, takes nothing away.
         from .rule_effects import changed_periods
         _refuse(changed_periods(db, actor, [policy]))
 
 
-def check_warnings(db, rule, day, replaced, *, stored):
+def check_warnings(db, actor, rule, day, replaced, *, stored):
     """What the rule check says. The approver reads it of any version without a number, also of a new one without a line
     (`stored`); the editor when the change would be refused."""
-    said = (lacks_number(rule, day) if stored else lines_limit_nothing(rule, day)
-            or bool(replaced) and not has_number(rule, day) and takes_limit_away(rule, day, _rows(db, replaced)))
+    said = lacks_number(rule, day) if stored else lines_limit_nothing(rule, day) or _takes_away(db, actor, rule, day, replaced)
     return [{'kind': 'no_number', 'message': NO_NUMBER}] if said else []
 
 
-def without_number(db, department_id, policies, replaced=()):
+def without_number(db, actor, policies, replaced=()):
     """The earlier versions that would come back in force as limits without a number. One that is over limits nobody."""
     policies = [policy for policy in policies if missing_from(policy.definition['rule']) is not None]
     if not policies:
         return []
-    day, gone = today(db, department_id), _rows(db, replaced)
-    return [policy for policy, row in zip(policies, _rows(db, policies), strict=True)
+    day = today(db, actor.department_id)
+    return [policy for policy, row in zip(policies, seeded_rows(db, [record(policy) for policy in policies]), strict=True)
             if (rule := row['definition']['rule']) and not over(rule, day)
-            and (lines_limit_nothing(rule, day) or takes_limit_away(rule, day, gone))]
+            and (lines_limit_nothing(rule, day) or _takes_away(db, actor, rule, day, replaced))]
 
 
-def require_restore(db, department_id, policy, replaced=()):
-    _refuse(without_number(db, department_id, [policy], replaced))
+def require_restore(db, actor, policy, replaced=()):
+    _refuse(without_number(db, actor, [policy], replaced))
 
 
 def refuse_return():

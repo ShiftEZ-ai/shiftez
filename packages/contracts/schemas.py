@@ -7092,6 +7092,7 @@ class PolicyGroupInput(Decision):
 RULE_MIGRATION_REPORT_PREFIX = 'Not in the catalogue yet: '
 RULE_MIGRATION_REASONS = {
     'invalid_rule_settings': 'its settings do not fit a catalogue line',
+    'unreadable_rule': 'its stored settings cannot be read',
     'no_catalogue_slot': 'its settings have no matching line in the catalogue',
     'mixed_conditions': 'its conditions mix people and sessions under "any"',
     'too_many_conditions': 'more conditions than a line holds',
@@ -7106,6 +7107,9 @@ RULE_MIGRATION_REASONS = {
     'safety_review': 'Review this safety rule and approve a mandatory version before conversion',
     'pending_catalogue_proposal': 'a proposal for its catalogue entry is waiting for approval',
     'different_checks': 'its lines would not check exactly what it checks today',
+    'catalogue_conversion': 'it needs the reviewed department conversion to the current catalogue first',
+    'private_rota': 'its rota is private; share the rota first',
+    'outside_catalogue_dates': 'it applies on dates the catalogue rule does not',
     'fair_share_measure_missing': 'Fair-share target has no measure; open the rule',
     'pending_proposals': 'Resolve pending policy proposals before the department conversion',
     'selector_review': 'Rota-only rules and override chains require an exact reviewed selector mapping',
@@ -7203,6 +7207,71 @@ class RuleProposalInput(Decision):
     settings: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=8, json_schema_extra={"bulk": True})
     lines: list[RuleLine] = Field(default_factory=list, max_length=2000, json_schema_extra={"bulk": True})
     acknowledged_overlaps: list[ID] = Field(default_factory=list, max_length=2000, description='Ignored legacy input; ordered overrides need no acknowledgement.', json_schema_extra={"writeOnly": True})
+    consolidates: list[RevisionRef] = Field(default_factory=list, max_length=MAX_MERGED_RULES - 1, description='Rota-only or older rules of the same family this version takes over, as read from its conflicts. Approval retires them with the version before; retiring this version brings them all back. Omit lines to use the ones the conflicts read suggests.', json_schema_extra={"writeOnly": True})
+
+
+class RuleFamilyVersion(Schema):
+    """One rule in force in a policy family. `reason` says why a consolidation cannot take it over (none: it can)."""
+    policy_id: ID
+    revision: int = Field(ge=1)
+    name: str
+    kind: str
+    source: Literal['catalogue', 'rota_only', 'legacy']
+    workspace_id: ID | None
+    workspace_name: str | None
+    status: Literal['active', 'proposed']
+    effective_from: date | None
+    effective_to: date | None = Field(description='The first day it no longer applies; a rota-only rule ends with its rota.')
+    lines: int = Field(ge=0)
+    safety: bool
+    reason_code: RuleMigrationReasonCode | None
+    reason: str | None
+
+
+class RuleFamilyNote(Schema):
+    """What consolidating did where a source and the catalogue rule held the same line on the same dates."""
+    kind: Literal['covered', 'strictest', 'split', 'same_line']
+    policy_id: ID
+    line_id: ID
+    source_line_id: ID
+    message: str
+
+
+class RuleFamilyResolution(Schema):
+    """The one supported way out of a conflict: propose the catalogue rule with `consolidates`. `changed_lines` are its new
+    and changed lines and `removed_line_ids` those it drops; every other line stays as it is."""
+    action: Literal['consolidate']
+    supported: bool
+    reason: str | None
+    catalogue_version: Literal[1, 2]
+    expected_policy_id: ID | None
+    expected_revision: int | None
+    consolidates: list[RevisionRef]
+    changed_lines: list[dict[str, Any]]
+    removed_line_ids: list[ID]
+    notes: list[RuleFamilyNote]
+
+
+class RuleFamilyReplacedLine(Schema):
+    """What a replaced rule says today, and the lines that hold the same people, places and days in its place."""
+    was: dict[str, Any]
+    now: list[dict[str, Any]]
+
+
+class RuleFamilyReplacement(Schema):
+    policy: RuleFamilyVersion
+    lines: list[RuleFamilyReplacedLine]
+
+
+class RuleFamilyConflicts(Schema):
+    """The versions of one policy family that apply on the same dates (none: no conflict) and how to resolve them.
+    `replaces`: the rules the waiting proposal takes over, else those `resolution` would, with their old and new lines."""
+    catalogue_id: str
+    catalogue_version: Literal[1, 2]
+    day: date
+    versions: list[RuleFamilyVersion]
+    resolution: RuleFamilyResolution | None
+    replaces: list[RuleFamilyReplacement]
 
 
 class RuleMapCatalogueLine(Schema):

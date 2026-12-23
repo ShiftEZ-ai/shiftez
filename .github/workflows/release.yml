@@ -505,18 +505,25 @@ jobs:
 
       # Parallel layer uploads to GHCR can fail with "unknown blob". This restarts Docker, so it runs before Buildx starts.
       - name: Limit Docker concurrent layer uploads
+        env:
+          DAEMON_CONFIG: /etc/docker/daemon.json
         run: |
           set -euo pipefail
+          # Only root may be able to read the config, so every access uses sudo.
+          existing='{}'
+          if sudo test -e "${DAEMON_CONFIG}"; then
+            existing="$(sudo cat "${DAEMON_CONFIG}")"
+          fi
           updated="$(mktemp)"
-          python3 - > "${updated}" <<'PY'
-          import json
-          from pathlib import Path
-          path = Path("/etc/docker/daemon.json")
-          config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+          EXISTING="${existing}" python3 - > "${updated}" <<'PY'
+          import json, os
+          config = json.loads(os.environ["EXISTING"])
+          if not isinstance(config, dict):
+              raise SystemExit("The Docker daemon config is not a JSON object.")
           config["max-concurrent-uploads"] = 1
           print(json.dumps(config, indent=2))
           PY
-          sudo install -D -m 0644 "${updated}" /etc/docker/daemon.json
+          sudo install -D -m 0644 "${updated}" "${DAEMON_CONFIG}"
           sudo systemctl restart docker
           docker info >/dev/null
 

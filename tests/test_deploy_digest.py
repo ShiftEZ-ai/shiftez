@@ -1349,44 +1349,67 @@ def test_dispatch_fails_closed_unless_github_accepts_it(tmp_path, http, curl_exi
     assert f"was not accepted (HTTP {shown})" in proc.stderr
 
 
-@pytest.mark.skipif(not BASH, reason="bash is unavailable")
-@pytest.mark.parametrize(
-    "existing,docker_exit,code",
-    [
-        (None, 0, 0),
-        ('{"exec-opts": ["native.cgroupdriver=cgroupfs"], "max-concurrent-uploads": 5}', 0, 0),
-        ("{}", 1, 1),
-        ("not json", 0, 1),
-    ],
-)
-def test_docker_uploads_one_layer_at_a_time_before_buildx_starts(tmp_path, existing, docker_exit, code):
-    steps = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build-and-publish"]["steps"]
-    (index,) = [i for i, step in enumerate(steps) if step.get("name") == "Limit Docker concurrent layer uploads"]
-    (buildx,) = [i for i, step in enumerate(steps) if step.get("uses", "").startswith("docker/setup-buildx-action@")]
-    assert index < buildx
-    assert not any("docker" in step.get("run", "") + step.get("uses", "") for step in steps[:index])
-
+def _run_upload_limit(tmp_path: Path, *, existing: str | None, docker_exit: int = 0):
+    """Run the real upload limit step on a config only the stub sudo can read. Returns process, calls, config text."""
+    data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    (step,) = [step for step in data["jobs"]["build-and-publish"]["steps"]
+               if step.get("name") == "Limit Docker concurrent layer uploads"]
+    assert step["env"] == {"DAEMON_CONFIG": "/etc/docker/daemon.json"}
+    assert "/etc/" not in step["run"]
     bin_dir, calls, config = tmp_path / "bin", tmp_path / "calls", tmp_path / "docker" / "daemon.json"
     bin_dir.mkdir()
     calls.touch()
     if existing is not None:
         config.parent.mkdir()
         config.write_text(existing, encoding="utf-8")
-    _write_executable(bin_dir / "sudo", '#!/usr/bin/env bash\nexec "$@"\n')
+        config.chmod(0o000)
+    # Like root, the stub sudo can open the config; without it the file stays closed to the script.
+    _write_executable(bin_dir / "sudo", f"""#!/usr/bin/env bash
+echo "sudo $1" >> "{calls}"
+if [[ -e "{config}" ]]; then chmod 600 "{config}"; fi
+"$@"
+code=$?
+if [[ -e "{config}" ]]; then chmod 000 "{config}"; fi
+exit "$code"
+""")
     for name, exit_code in (("systemctl", 0), ("docker", docker_exit)):
         _write_executable(bin_dir / name, f'#!/usr/bin/env bash\necho "{name} $*" >> "{calls}"\nexit {exit_code}\n')
-    script = steps[index]["run"].replace("/etc/docker/daemon.json", str(config))
-    assert "/etc/" not in script
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)}
-    proc = subprocess.run([BASH, "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True,
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TMPDIR": str(tmp_path),
+           "DAEMON_CONFIG": str(config)}
+    proc = subprocess.run([BASH, "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True,
                           check=False, timeout=60)
-    assert (proc.returncode != 0) == bool(code), proc.stderr
-    if existing == "not json":
-        # An unreadable config is left as it is, and Docker is not restarted.
-        assert (config.read_text(encoding="utf-8"), calls.read_text(encoding="utf-8")) == (existing, "")
-        return
-    assert json.loads(config.read_text(encoding="utf-8")) == {**json.loads(existing or "{}"), "max-concurrent-uploads": 1}
-    assert calls.read_text(encoding="utf-8").splitlines() == ["systemctl restart docker", "docker info"]
+    config.chmod(0o600)
+    return proc, calls.read_text(encoding="utf-8").splitlines(), config.read_text(encoding="utf-8")
+
+
+def test_docker_upload_limit_runs_before_any_other_docker_step():
+    steps = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build-and-publish"]["steps"]
+    (index,) = [i for i, step in enumerate(steps) if step.get("name") == "Limit Docker concurrent layer uploads"]
+    (buildx,) = [i for i, step in enumerate(steps) if step.get("uses", "").startswith("docker/setup-buildx-action@")]
+    assert index < buildx
+    assert not any("docker" in step.get("run", "") + step.get("uses", "") for step in steps[:index])
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("docker_exit", [0, 1])
+@pytest.mark.parametrize(
+    "existing", [None, '{"exec-opts": ["native.cgroupdriver=cgroupfs"], "max-concurrent-uploads": 5}'])
+def test_docker_upload_limit_updates_a_root_only_config(tmp_path, existing, docker_exit):
+    proc, calls, config = _run_upload_limit(tmp_path, existing=existing, docker_exit=docker_exit)
+    # The job stops when Docker does not come back.
+    assert (proc.returncode == 0) == (docker_exit == 0), proc.stderr
+    assert json.loads(config) == {**json.loads(existing or "{}"), "max-concurrent-uploads": 1}
+    read = ["sudo cat"] if existing else []
+    assert calls == ["sudo test", *read, "sudo install", "sudo systemctl", "systemctl restart docker", "docker info"]
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("existing", ["not json", "", "[]", "null", '"text"'])
+def test_docker_upload_limit_leaves_an_invalid_config_alone(tmp_path, existing):
+    proc, calls, config = _run_upload_limit(tmp_path, existing=existing)
+    assert proc.returncode != 0
+    assert config == existing
+    assert calls == ["sudo test", "sudo cat"]
 
 
 def _run_image_push(tmp_path: Path, *, failures: int, digest: str = TARGET_DIGEST):

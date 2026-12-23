@@ -265,14 +265,21 @@ def test_a_slow_machine_is_a_remark_beside_a_failure_and_never_an_excuse(monkeyp
 
 
 def test_the_report_says_what_a_timed_out_save_waited_for():
-    wait = {"for": "the same rota", "holder_ms": 9000, "holder_writes": True}
-    waits = [{**wait, "at": 103.9, "waited_ms": 2800}, {**wait, "at": 104.0, "waited_ms": 900, "for": "the write lock"},
-             {**wait, "at": 101.0, "waited_ms": 2900, "for": "the write lock"}]  # Over long before this save gave up
+    wait = {"for": "the same rota", "holder_ms": 9000, "holder_writes": True, "pid": 1}
+    waits = [{**wait, "at": 103.0, "waited_ms": 1900}, {**wait, "at": 103.9, "waited_ms": 2800},
+             {**wait, "at": 104.0, "waited_ms": 3300, "for": "the write lock", "pid": 2},  # Another command: this one was still preparing
+             {**wait, "at": 104.0, "waited_ms": 5000, "pid": 3},  # Longer than a lock may take
+             {**wait, "at": 101.0, "waited_ms": 2900, "pid": 4}]  # Over long before this save gave up
     commands = [{"kind": "shift.create", "gave_up": 104.1}, {"kind": "shift.update", "gave_up": 108.0}, {"kind": "swap.offer"},
                 {"kind": "shift.create", "gave_up": 200.0}]
     found = load.explain_timeouts(commands, waits, 100.0, 110.0)
     assert found == [{"command": "shift.create", "for": "the same rota", "waited_ms": 2800, "holder_ms": 9000, "holder_writes": True},
                      {"command": "shift.update", "for": "not seen"}]
+    assert load.explain_timeouts(commands[:1], [*waits, {**wait, "at": 104.0, "waited_ms": 2800, "pid": 5}], 100.0, 110.0) == [
+        {"command": "shift.create", "for": "not clear: several waited"}]
+    writing = [{"kind": "shift.create", "gave_up": 104.1, "prepared": 101.0}]
+    assert load.explain_timeouts(writing, [{**waits[2], "waited_ms": 2900}, waits[1]], 100.0, 110.0)[0]["for"] == "the write lock"
+    assert load.explain_timeouts([{**writing[0], "locked": True}], waits[:2], 100.0, 110.0)[0]["for"] == "the same rota"
     table = "\n".join(load.timeout_table(found))
     assert "| shift.create | the same rota | 2.8 | writing, with the write lock | 9.0 |" in table and "| shift.update | not seen | - | - | - |" in table
     assert [load.waited_for(*seen) for seen in (("advisory", "SELECT pg_advisory_xact_lock($1)"), ("tuple", "UPDATE workspaces SET revision=$1"),

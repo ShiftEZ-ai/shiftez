@@ -8,6 +8,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, route_fetch, expect_loaded, wait_held, reconnect  # noqa: F401
 from .test_browser_fe_c4 import my_duties, PHONE, DESKTOP
+from .test_browser_offline_duties import OFFLINE_KEY
 from .test_browser_pwa import push  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -533,6 +534,9 @@ def test_the_cant_be_reached_screen_recovers_by_itself_when_the_connection_retur
     """SW3-C-19: after a reload while offline, "Rota can't be reached" stayed until Retry although the connection was back."""
     context, page = sign_in(browser, live_server, 'staff', PHONE, phone_notice=True)
     try:
+        # Home may have saved this person's duties by now, or save them before it goes: with a copy the reload shows that
+        # instead (test_browser_offline_duties.py). The new page starts without one.
+        page.add_init_script(f"localStorage.removeItem('{OFFLINE_KEY}')")
         page.route('**/api/me', lambda route: route.abort('internetdisconnected'))
         page.reload()
         expect(page.locator('.boot-failed')).to_contain_text('can’t be reached')

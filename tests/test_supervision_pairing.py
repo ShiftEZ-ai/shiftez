@@ -221,14 +221,10 @@ def test_saved_staffing_repairs_trainee_places_and_keeps_a_fixed_supervisor(
                    _recovering_checkpoint=recovering_checkpoint)
     assert completions == ([cp_model.INFEASIBLE] if recovering_checkpoint else [])
     assert len(probes) == 1 and probes[0] in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
     if stop_after_repair:
-        assert result['status'] == 'needs_more_time' and result['solver_status'] == 'FEASIBLE', result
-        assert not result['additions'] and not result['removals']
-        checkpoint = checkpoints[-1]
-        assert checkpoint['has_solution'] and checkpoint['provisional'] is False
-        result = checkpoint['result']
-    else:
-        assert result['status'] == 'candidate_feasible' and result['validation']['valid'], result
+        assert result['solver_status'] == 'FEASIBLE' and result['score_completed'] is False
+        assert checkpoints[-1]['has_solution'] and checkpoints[-1]['provisional'] is False
     assert current == before
     assert [row['person_id'] for row in result['removals']] == [first]
     [added] = [row['participant'] for row in result['additions']]

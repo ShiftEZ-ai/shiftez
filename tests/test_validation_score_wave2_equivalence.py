@@ -17,6 +17,7 @@ from packages.domain import (
     input_manifest,
     quotas,
     score,
+    solver_rules,
     validation,
     validation_scope,
 )
@@ -1062,11 +1063,15 @@ def test_is_universal_scope_rejects_unknown_falsy_keys():
         assert conditions.is_universal_scope({'conditions': cond}) is False, cond
 
 
-def test_recorded_origin_main_baseline_parity():
+def test_recorded_origin_main_baseline_parity(monkeypatch):
     """Prove exact bit-for-bit parity against unmodified origin/main (aed9ceb69f) recorded outputs (full & incremental)."""
     from collections import Counter
     import hashlib
 
+    # The recorded aed9ceb69f digests include engine_version and the input_manifest fingerprints, so pinning the
+    # versions they were recorded with checks exact domain-output parity without recording the digests again.
+    monkeypatch.setattr(validation, 'ENGINE_VERSION', 'manual-core-73')
+    monkeypatch.setattr(solver_rules, 'COMPILER_VERSION', 'cp-sat-69')
     d0 = _rich_department(n_people=10, n_days=7, shifts_per_day=2)
     d1 = copy.deepcopy(d0)
     sh = d1['shifts'][0]

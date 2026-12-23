@@ -524,7 +524,7 @@ function start(id:string,first:LiveHooks):Run{
     // Cancelled or failed: nothing to review; a grid that showed changes goes back to the draft.
     if(job.status!=='succeeded'||!job.result){dispose();if(view&&diff(base,shown,day).length)run.hooks.redraw();return;}
     const before=progress?.searched??0,counted=progress?.improvements??0;progress=liveProgress(job);
-    progress.searched=Number(job.result.phase_timings?.search_seconds??(progress.searched||before));paint();
+    progress.searched=Number(job.result.search_waited_seconds??job.result.phase_timings?.search_seconds??(progress.searched||before));paint();
     stopLinger=lingerDone(()=>{stopLinger=null;stripOver=true;strip.node.remove();});
     // The result is the truth: its additions and removals on the draft as it was.
     const byAssignment=new Map<string,string>();for(const s of first.data.shifts)for(const p of s.participants||[])byAssignment.set(String(p.id),String(p.person_id));

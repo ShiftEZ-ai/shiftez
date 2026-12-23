@@ -20,6 +20,7 @@ from packages.contracts.schemas import PERMISSIONS
 from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.date_sets import resolve_date_sets
+from packages.domain.finding_identity import DUTY_TURN_CODES, public_finding_key
 from packages.domain.time import aware, local_midnight
 from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
@@ -35,7 +36,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v3"
-_SESSIONS_ETAG_VERSION = "v6"
+_SESSIONS_ETAG_VERSION = "v7"  # v7: every finding carries its finding_key
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -817,7 +818,6 @@ _STAFF_SAFE_PERIOD_CODES = frozenset({
 })
 # One staff kind stands for every finding about the order of turns: same words, the whole day, no session.
 STAFF_DUTY_TURNS = 'DUTY_TURNS'
-_STAFF_DUTY_TURN_CODES = frozenset({'DUTY_ALTERNATION_PRIORITY', 'DUTY_ALTERNATION_SPLIT', 'DUTY_ALTERNATION_ORDER'})
 _STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
     'UNAVAILABLE',
     'TIME_OVERLAP',
@@ -891,7 +891,7 @@ def staff_finding_message(finding, person_id, own_shift_ids=None):
     code, sid = finding.get('code'), finding.get('shift_id')
     if not isinstance(code, str) or not isinstance(sid, str | None):
         return None
-    if code in _STAFF_DUTY_TURN_CODES:
+    if code in DUTY_TURN_CODES:
         code = STAFF_DUTY_TURNS
     if code not in (_STAFF_SAFE_PERIOD_CODES if sid is None else _STAFF_SAFE_SHIFT_CODES):
         return None
@@ -921,7 +921,7 @@ def staff_rows(db, actor, raw_findings, person_id, own_shift_ids=None):
         if message is None:
             continue
         shown = {'message': message, **{key: finding.get(key) for key in ('code', 'shift_id', 'start', 'end')}}
-        if shown['code'] in _STAFF_DUTY_TURN_CODES:
+        if shown['code'] in DUTY_TURN_CODES:
             zone = zone or db.get(m.Organisation, actor.organisation_id).timezone
             start, end = _whole_day(finding.get('start'), zone)
             shown.update(code=STAFF_DUTY_TURNS, severity='warning', shift_id=None, start=start, end=end)
@@ -964,6 +964,8 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
             'remediation_type': ('schedule' if code == STAFF_DUTY_TURNS else
                                  finding.get('remediation_type') or remediation_type_for(code, detail=raw_detail)),
             'detail': safe_detail,
+            **({'evidence_state': finding['evidence_state']} if finding.get('evidence_state') else {}),
+            'finding_key': finding.get('finding_key') or public_finding_key(finding),
         })
     return disclose_leave(db, actor, projected, own_only=True) if projected else projected
 
@@ -971,6 +973,7 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
 def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_filter=None, *, session_id=None,
              include_colleagues=False):
     """In-force published duties and their directory labels, with stored coverage and findings for planners."""
+    from packages.domain.validation import materialize_finding_keys
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     include_colleagues = include_colleagues and not planner and actor.permits('staff') and actor.person_id is not None
     zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues)
@@ -1078,6 +1081,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         for check in former_staff.publication_checks(db, {s["publication_id"] for s in shifts}).values():
             coverage += [r for r in (check or {}).get("coverage", []) if r.get("shift_id") in ids]
             findings += [f for f in (check or {}).get("findings", []) if f.get("shift_id") in ids]
+        # A check issued before findings had keys stays as it was stored; its reply names them like every other reader.
+        findings = [f if f.get('finding_key') else materialize_finding_keys([f])[0] for f in findings]
         from packages.domain.rota_summary import rota_summary
         summary = rota_summary({'coverage': coverage, 'findings': findings}, shifts)
         from .leave_disclosure import with_leave_wording

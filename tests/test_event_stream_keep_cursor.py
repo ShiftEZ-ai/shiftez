@@ -103,56 +103,157 @@ def test_kept_job_stream_preserves_cursor_across_unwatch_and_eviction(h, monkeyp
     assert pulse_data["activity"] > before["activity"]
 
 
-def test_terminal_job_topic_is_dropped_after_its_final_event(h, monkeypatch):
-    """A kept stream stops waiting on a job topic after the job leaves the running states."""
-    _, job = generation_job(h)
+def _job(h, workspace, kind="validation"):
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, workspace["id"])
+        job = m.Job(department_id=row.department_id, workspace_id=row.id, kind=kind, status="running",
+                    requested_by=row.created_by, input_fingerprint="f" * 64, input_snapshot={})
+        db.add(job)
+        db.flush()
+        return job.id
+
+
+def _ends(h, job_id, status="succeeded"):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Job, job_id).status = status
+
+
+def _tell_job(h, job_id):
+    live.changed(live.job_topic(h.seed["department_id"], job_id), scope="jobs", id=job_id)
+
+
+def _tell_department(h, record_id="leave"):
+    live.changed(h.seed["department_id"], scope="availability", id=record_id)
+
+
+def _on_stream(h, monkeypatch, job_ids, scenario):
+    """Runs `scenario(pulse)` on one open /api/events stream; `pulse()` is the changes the next pulse names."""
     cookie = h.client("coordinator").cookies["rota_session"]
     endpoint = next(route.endpoint for route in h.app.routes if route.path == "/api/events")
-    dept_id = h.seed["department_id"]
     real_sleep = asyncio.sleep
-
-    async def fast_sleep(_delay):
-        await real_sleep(0)
-
-    monkeypatch.setattr(asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(asyncio, "sleep", lambda _delay: real_sleep(0))  # no 300 ms burst pause
 
     async def receive():
         return {"type": "http.request", "body": b"", "more_body": False}
 
+    async def run():
+        live.attach(asyncio.get_running_loop())
+        request = Request({"type": "http", "path": "/api/events",
+                           "headers": [(b"cookie", f"rota_session={cookie}".encode())]}, receive)
+        body = (await endpoint(request, once=False, workspace_id=None, job_id=job_ids)).body_iterator
+
+        async def pulse():
+            event, data = _parse_sse(await asyncio.wait_for(anext(body), 30))
+            assert event == "pulse" and not [key for key in data if key.startswith("_")]
+            return data["changes"]
+
+        try:
+            assert await anext(body) == ": connected\n\n"
+            assert await pulse() is None
+            await scenario(pulse)
+        finally:
+            await body.aclose()
+            live.detach(asyncio.get_running_loop())
+
+    asyncio.run(run())
+
+
+LEAVE = {"scope": "availability", "id": "leave"}
+
+
+def test_terminal_job_topic_is_dropped_after_its_final_event(h, monkeypatch):
+    """The last watched job ends: its own event is named, no full refresh follows, and its topic is waited for no more."""
+    job = _job(h, h.workspace())
+
+    async def scenario(pulse):
+        _ends(h, job)
+        _tell_job(h, job)
+        assert await pulse() == [{"scope": "jobs", "id": job}]
+        _tell_job(h, job)  # still waited for, it would be named before or beside the leave
+        _tell_department(h)
+        assert await pulse() == [LEAVE]
+
+    _on_stream(h, monkeypatch, [job], scenario)
+
+
+def test_a_job_that_ends_while_the_pulse_is_read_is_named_in_it(h, monkeypatch):
+    workspace = h.workspace()
+    first, second = _job(h, workspace), _job(h, workspace)
+    captured = live.changes_since
+
+    async def scenario(pulse):
+        def then_it_ends(*args):
+            found = captured(*args)
+            monkeypatch.setattr(live, "changes_since", captured)
+            _ends(h, first)
+            _tell_job(h, first)
+            return found
+        monkeypatch.setattr(live, "changes_since", then_it_ends)
+        _tell_department(h)
+        assert await pulse() == [LEAVE, {"scope": "jobs", "id": first}]
+        _tell_job(h, second)  # the other one is still waited for
+        assert await pulse() == [{"scope": "jobs", "id": second}]
+
+    _on_stream(h, monkeypatch, [first, second], scenario)
+
+
+def test_a_job_end_only_the_periodic_check_finds_names_nothing(h, monkeypatch):
+    """Nobody announced it, so something else may have gone unannounced too: the page reads everything again."""
+    job, waited = _job(h, h.workspace()), live.wait
+
+    async def scenario(pulse):
+        async def tick(*_args):
+            monkeypatch.setattr(live, "wait", waited)
+        _ends(h, job, "failed")  # moves no counter of the pulse
+        monkeypatch.setattr(live, "wait", tick)  # the 20 s deadline: no version moved
+        assert await pulse() is None
+
+    _on_stream(h, monkeypatch, [job], scenario)
+
+
+def test_watched_jobs_keep_the_order_they_were_asked_for(h, monkeypatch):
+    workspace = h.workspace()
+    jobs = [_job(h, workspace) for _ in range(3)]
+
+    async def scenario(pulse):
+        for job in jobs:
+            _tell_job(h, job)
+            assert await pulse() == [{"scope": "jobs", "id": job}]
+
+    for order in (jobs, jobs[::-1]):
+        with monkeypatch.context() as patch:
+            _on_stream(h, patch, order, scenario)
+
+
+def test_a_finished_generation_is_still_heard_when_somebody_continues_it(h, monkeypatch):
+    """Continue anyway queues the same run again (requeue_conflicted_generation) and announces it on its own topic only."""
+    job = _job(h, h.workspace(), "generation")
+
+    async def scenario(pulse):
+        for status in ("succeeded", "queued"):
+            _ends(h, job, status)
+            _tell_job(h, job)
+            assert await pulse() == [{"scope": "jobs", "id": job}]
+
+    _on_stream(h, monkeypatch, [job], scenario)
+
+
+def test_a_listener_reconnect_is_never_hidden_by_the_next_named_event():
+    """The stream reads at that moment, on a topic nothing was heard on yet: what was missed stays missing."""
     async def scenario():
         live.attach(asyncio.get_running_loop())
         try:
-            request = Request(
-                {"type": "http", "path": "/api/events",
-                 "headers": [(b"cookie", f"rota_session={cookie}".encode())]},
-                receive,
-            )
-            response = await endpoint(request, once=False, workspace_id=None, job_id=[job["id"]])
-            body = response.body_iterator
-            try:
-                assert await anext(body) == ": connected\n\n"
-                _, initial = _parse_sse(await anext(body))
-                assert initial["changes"] is None
-
-                with transaction(h.app.state.engine, write=True) as db:
-                    db.get(m.Job, job["id"]).status = "succeeded"
-                live.changed(live.job_topic(dept_id, job["id"]), scope="jobs", id=job["id"])
-                await real_sleep(0)
-                event, final = _parse_sse(await anext(body))
-                assert event == "pulse"
-                assert final["changes"] == [{"scope": "jobs", "id": job["id"]}]
-
-                # A later event for the finished job must not wake this stream. The department topic remains live.
-                live.changed(live.job_topic(dept_id, job["id"]), scope="jobs", id=job["id"])
-                await real_sleep(0)
-                try:
-                    await asyncio.wait_for(anext(body), 0.1)
-                except asyncio.TimeoutError:
-                    pass
-                else:
-                    raise AssertionError("finished job topic remained subscribed")
-            finally:
-                await body.aclose()
+            for heard_before in (False, True):
+                topic = f"department-{heard_before}"
+                if heard_before:
+                    live._bump(topic, LEAVE)
+                seen = live.version((topic,))
+                live.invalidate()
+                live._bump(topic, LEAVE)
+                assert live.changes_since((topic,), seen) is None
+                seen = live.version((topic,))
+                live._bump(topic, LEAVE)
+                assert live.changes_since((topic,), seen) == [LEAVE]
         finally:
             live.detach(asyncio.get_running_loop())
 

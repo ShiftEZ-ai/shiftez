@@ -227,19 +227,15 @@ def job_topic(department_id, job_id):
     return f'job:{department_id}:{job_id}'
 
 
-def subscription_topics(state, workspace_id=None, job_ids=()):
+def subscription_topics(state, workspace_id=None, job_ids=(), ended=()):
+    """`ended`: the requested jobs that can run no more. Their topics leave a kept stream; the others stay as they are."""
     department = state['department_id']
-    # A kept stream may outlive a job panel. The pulse reader supplies the IDs
-    # that are still queued or running so terminal job topics leave the stream
-    # after their final event has been delivered.
-    if state.get('_active_job_ids') is not None:
-        job_ids = state['_active_job_ids']
     # Coordinators receive the private generation stream even before a rota is
     # selected; a selected rota adds its own topic so another rota cannot wake
     # this view. Staff stay on the department stream only.
     return (department, *([generation_topic(department, workspace_id)]
         if 'coordinator' in state['roles'] and (workspace_id or not job_ids) else []),
-        *(job_topic(department, job_id) for job_id in job_ids))
+        *(job_topic(department, job_id) for job_id in job_ids if job_id not in ended))
 
 
 def _bump(topic, change=None):
@@ -323,6 +319,10 @@ def receive(payload):
 
 def invalidate():
     """A listener reconnect may have missed commits, even if a later notification is scoped."""
+    global _sequence, _evicted_version
+    # A stream between two waits may hold a topic nothing was heard on yet: its next named event must not look continuous.
+    _sequence += 1
+    _evicted_version = _sequence
     for topic in set(_changes) | set(_events):
         _bump(topic)
 

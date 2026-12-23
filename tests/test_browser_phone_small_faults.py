@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 from .governance_support import identity, swap_automation
 from .test_browser import browser, live_server, navigate, new_context, reads_settled, sign_in  # noqa: F401
 from .test_browser_requests import new_request, published
+from .test_home import agreed_home_swap
 
 pytestmark = pytest.mark.browser
 SCREENS = [pytest.param(width, height, theme, id=f'{width}-{theme}') for width, height in ((320, 640), (390, 844)) for theme in ('light', 'dark')]
@@ -161,6 +162,26 @@ def test_inbox_messages_take_one_place_on_a_phone(browser, live_server, h, width
         expect(shown.nth(1).locator('span').first).to_have_text('Rota published · 2 more')
         shown.nth(1).get_by_role('button', name='Open inbox', exact=True).click()
         assert page.evaluate('window.__opened')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('width,height,theme', SCREENS)
+@pytest.mark.parametrize('prepared', [False, True], ids=['confirmed', 'in-review'])
+def test_home_shows_a_confirmed_swap_until_it_is_decided(browser, live_server, h, width, height, theme, prepared):
+    """Issue 4277: both people said yes and nobody has approved it, so it is not finished; Requests lists it too."""
+    swap_automation(h, prepare=prepared, publish=False)
+    swap = agreed_home_swap(h)
+    assert swap['status'] == ('reviewing' if prepared else 'accepted')
+    context, page = on_phone(browser, live_server, width, height, theme)
+    try:
+        navigate(page, 'home')
+        mine = page.get_by_role('region', name='My requests')
+        expect(mine).to_contain_text('1 waiting')
+        expect(mine.locator('.home-request-list li')).to_have_count(1)
+        expect(mine.locator('.home-request-list li .badge')).to_have_text('Waiting for approval')
+        other = next(p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people'] if p['id'] == swap['recipient_person_id'])
+        expect(mine.locator('.home-request-list li')).to_contain_text('Swap with ' + other)  # what it is and with whom; never the reader's own name
     finally:
         context.close()
 

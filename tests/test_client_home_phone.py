@@ -281,11 +281,16 @@ def test_home_open_offer_rows_read_as_requests_and_never_print_null(client_modul
         "const rows={homeGive:home,homeSwap:{...home,kind:'exchange'},homeGiveNoFlag:(({open_offer,...r})=>r)(home),"
         "  requestsGive:{...home,recipient_person_id:null,proposer_person_id:'p1'},"
         "  homeTaken:{...home,status:'accepted',effective_status:'accepted',stage:'waiting',recipient_name:'Staff 02(test)'}};"
-        "console.log(JSON.stringify(Object.fromEntries(Object.entries(rows).map(([k,r])=>[k,[req.requestTitle(r),req.requestStageWord(r,viewer)]]))));"
+        "const as=id=>({me:{person_id:id}}),swap={...rows.homeTaken,kind:'exchange'};"
+        "console.log(JSON.stringify({own:[req.ownRequestTitle(swap,as('p1')),req.ownRequestTitle(swap,as('p2')),req.ownRequestTitle(rows.homeTaken,as('p1')),"
+        "  req.ownRequestTitle(rows.homeTaken,as('p2')),req.ownRequestTitle(home,as('p1'))],"
+        "  ...Object.fromEntries(Object.entries(rows).map(([k,r])=>[k,[req.requestTitle(r),req.requestStageWord(r,viewer)]]))}));"
     )
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
     got = json.loads(out.stdout)
     assert got.pop('homeTaken')[0] == 'Staff 01(test) and Staff 02(test)'
+    # On the reader's own Home: what it is and with whom, never their own name.
+    assert got.pop('own') == ['Swap with Staff 02(test)', 'Swap with Staff 01(test)', 'Give-away to Staff 02(test)', 'Give-away from Staff 01(test)', 'Open give-away']
     assert got == {
         'homeGive': ['Open give-away', 'Waiting for a colleague'],
         'homeSwap': ['Open swap', 'Waiting for a colleague'],

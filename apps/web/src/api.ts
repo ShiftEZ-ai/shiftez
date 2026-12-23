@@ -590,13 +590,17 @@ const commandRotas=(kind:string,payload:Record<string,unknown>,target_id?:string
 };
 let ownInFlight=0;
 /** Global set of queued, in-flight, or retrying own saves that block Submit/Approve/Publish/Merge. */
-const pendingSaves=new Map<symbol,{kind:string;rotas:string[];generation:number}>();
-/** Unconfirmed own saves: per rota when known, or UNCONFIRMED_ALL ('*') when the rota ID was unknown. */
-const ownUnconfirmedRotas=new Set<string>();
+const pendingSaves=new Map<symbol,{kind:string;rotas:string[];generation:number;way?:WayOut}>();
+/** Unconfirmed own saves: per rota when known, or UNCONFIRMED_ALL ('*') when the rota ID was unknown; each with the
+ *  number of its newest mark. */
+const ownUnconfirmedRotas=new Map<string,number>();
+let unconfirmedMarks=0;
+/** The newest mark's number. A read takes it as it STARTS: its answer says nothing about a save marked after that. */
+export const unconfirmedMark=()=>unconfirmedMarks;
 /** Rotas freshly read since the current global '*' mark was recorded. */
 const unconfirmedWildcardRead=new Set<string>();
 /** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it. */
-const unconfirmedKeys=new Map<string,string[]>();
+const unconfirmedKeys=new Map<string,{rotas:string[];mark:number}>();
 const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);
 /** The person's own saves on their way (queued, in flight, or retrying). */
 export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;
@@ -607,21 +611,27 @@ export const ownUnconfirmedNow=(rotaId?:string)=>
   rotaId?ownUnconfirmedRotas.has(rotaId)||ownUnconfirmedRotas.has(UNCONFIRMED_ALL)&&!unconfirmedWildcardRead.has(rotaId)
     :ownUnconfirmedRotas.has(UNCONFIRMED_ALL)||ownUnconfirmedRotas.size>0;
 /** Known rota IDs currently marked unconfirmed (excludes the global '*' sentinel). */
-export const unconfirmedRotaIds=()=>[...ownUnconfirmedRotas].filter(id=>id!==UNCONFIRMED_ALL);
-/** Clears unconfirmed state for one rota after a successful server read. A global hold needs its own receipt. */
-export const clearUnconfirmedSave=(rotaId?:string)=>{
-  if(!rotaId){ownUnconfirmedRotas.clear();unconfirmedWildcardRead.clear();unconfirmedKeys.clear();return;}
-  ownUnconfirmedRotas.delete(rotaId);
-  if(ownUnconfirmedRotas.has(UNCONFIRMED_ALL))unconfirmedWildcardRead.add(rotaId);
+export const unconfirmedRotaIds=()=>[...ownUnconfirmedRotas.keys()].filter(id=>id!==UNCONFIRMED_ALL);
+/** Clears unconfirmed state for one rota after a successful server read. A global hold needs its own receipt.
+ *  `since`: unconfirmedMark() as that read started; a newer mark stands, since the read may have been answered before it. */
+export const clearUnconfirmedSave=(rotaId?:string,since=unconfirmedMarks)=>{
+  for(const [r,mark] of ownUnconfirmedRotas)if(mark<=since){
+    if(!rotaId||r===rotaId)ownUnconfirmedRotas.delete(r);
+    else if(r===UNCONFIRMED_ALL)unconfirmedWildcardRead.add(rotaId);
+  }
   // A global '*' receipt may cover several rotas. Reading one named rota cannot prove it is reconciled.
-  for(const [k,rs] of unconfirmedKeys){
-    const left=rs.filter(r=>r!==rotaId);
-    if(left.length)unconfirmedKeys.set(k,left);else unconfirmedKeys.delete(k);
+  for(const [k,{rotas,mark}] of unconfirmedKeys)if(mark<=since){
+    const left=rotaId?rotas.filter(r=>r!==rotaId):[];
+    if(left.length)unconfirmedKeys.set(k,{rotas:left,mark});else unconfirmedKeys.delete(k);
   }
 };
+/** What a long save says beside the steps it holds, and how to end it there (a merge job). */
+export type WayOut={words:string;label:string;run:()=>unknown};
+const pendingWay=()=>[...pendingSaves.values()].find(p=>p.way)?.way;
 /** Why a rota step (Submit, Approve, Publish, Merge) cannot proceed while an own save is pending or unconfirmed. */
-export const stepSaveBlock=(rotaId?:string,exclude?:symbol|null):{kind:'saving'|'unconfirmed';words:string}|null=>
-  otherPending(exclude)?{kind:'saving',words:confirmingNow()?'Checking whether your change saved · wait before continuing.':'Wait until your change finishes saving.'}
+export const stepSaveBlock=(rotaId?:string,exclude?:symbol|null):{kind:'saving'|'unconfirmed';words:string;way?:WayOut}|null=>
+  otherPending(exclude)&&pendingWay()?{kind:'saving',words:pendingWay()!.words,way:pendingWay()}
+  :otherPending(exclude)?{kind:'saving',words:confirmingNow()?'Checking whether your change saved · wait before continuing.':'Wait until your change finishes saving.'}
   :ownUnconfirmedNow(rotaId)?{kind:'unconfirmed',words:UNCONFIRMED_CHANGE_MESSAGE}
   :null;
 const stepDecisionBlock=(kind:string,payload:Record<string,unknown>,target_id?:string,exclude?:symbol|null)=>{
@@ -630,22 +640,25 @@ const stepDecisionBlock=(kind:string,payload:Record<string,unknown>,target_id?:s
   for(const r of rotas){const b=stepSaveBlock(r,exclude);if(b)return b;}
   return null;
 };
-/** Keep a save hold alive across a queued worker job whose command reply only contains the job id. */
-export type SaveHold=(()=>void)&{unconfirm:()=>void};
-export function beginSaveHold(kind:string,rotas:string[]):SaveHold{
+/** Keep a save hold alive across a queued worker job whose command reply only contains the job id. `held`: false once it
+ *  was released or its account signed out. `unconfirm`: the job can no longer be read, so its outcome is unknown. */
+export type SaveHold=(()=>void)&{unconfirm:()=>void;held:()=>boolean};
+export function beginSaveHold(kind:string,rotas:string[],way?:WayOut):SaveHold{
   const token=Symbol(kind),generation=sessionGeneration,detail={kind,payload:{},target_id:rotas[0],rotas};
-  pendingSaves.set(token,{kind,rotas,generation});ownInFlight++;
+  pendingSaves.set(token,{kind,rotas,generation,way});ownInFlight++;
   window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
   window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
   const release=(()=>{if(!pendingSaves.delete(token))return;ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));}) as SaveHold;
+  release.held=()=>pendingSaves.has(token);
   release.unconfirm=()=>{if(!pendingSaves.has(token))return;markUnconfirmed(rotas);window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));release();};
   return release;
 }
 function markUnconfirmed(rotas:string[],key?:string){
   const targets=rotas.length?rotas:[UNCONFIRMED_ALL];
   if(targets.includes(UNCONFIRMED_ALL))unconfirmedWildcardRead.clear();
-  for(const r of targets)ownUnconfirmedRotas.add(r);
-  if(key)unconfirmedKeys.set(key,targets);
+  const mark=++unconfirmedMarks;
+  for(const r of targets)ownUnconfirmedRotas.set(r,mark);
+  if(key)unconfirmedKeys.set(key,{rotas:targets,mark});
 }
 /** Count the one rota-writing workspace endpoint that is intentionally outside /api/commands. */
 function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string):Promise<T>{
@@ -660,8 +673,11 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
   const timer=setTimeout(()=>{timedOut=true;stop.abort();},SAVE_TIMEOUT_MS);
   if(options.signal){if(options.signal.aborted)stop.abort();else options.signal.addEventListener('abort',()=>stop.abort(),{once:true});}
   return sendRequest<T>(path,{...options,signal:stop.signal}).then(result=>{finish();window.dispatchEvent(new CustomEvent('rota-saved',{detail:{...detail,result}}));return result;},error=>{
+    // Signed out meanwhile: this save belongs to nobody here now, so nothing is marked or said.
+    if(!pendingSaves.has(token))throw error;
     const cause=timedOut?new ApiError('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.',0):error;
-    const unknown=unknownOutcome(cause);if(unknown)markUnconfirmed(rotas);
+    // Signed in again meanwhile: the reply is discarded whatever it was, so its outcome is unknown too (as sendCommand's).
+    const unknown=generation!==sessionGeneration||unknownOutcome(cause);if(unknown)markUnconfirmed(rotas);
     finish();window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:unknown?'SAVE_UNCONFIRMED':(cause as ApiError)?.code,message:unknown?UNCONFIRMED_CHANGE_MESSAGE:(cause as Error)?.message}}));
     throw unknown?new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0):cause;
   }).finally(()=>clearTimeout(timer));
@@ -686,7 +702,7 @@ function settlePendingOnSessionChange(convertToUnconfirmed:boolean):SessionPendi
 function announceSessionPendingSettlement(settled:SessionPendingSettlement){
   if(!settled.pending||typeof window==='undefined'||typeof window.dispatchEvent!=='function')return;
   try{window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{rotas:[]}}));}catch{/* listener failure cannot restore session state */}
-  if(settled.converted)try{window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind:'',payload:{},rotas:[...ownUnconfirmedRotas],code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));}catch{/* listener failure cannot restore session state */}
+  if(settled.converted)try{window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind:'',payload:{},rotas:[...ownUnconfirmedRotas.keys()],code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));}catch{/* listener failure cannot restore session state */}
 }
 /** Draft edits (each keeps the arrangement before it: `draftEdit` below) and bulk changes: the ones that change a draft's
  *  inputs, so an auto-schedule proposal made from them can no longer be applied. */
@@ -889,9 +905,9 @@ function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,rep
   // Only confirming the exact unconfirmed save (same Idempotency-Key / receipt) clears its unconfirmed hold;
   // another unrelated save confirming never silently dismisses an earlier unconfirmed change.
   if(key&&unconfirmedKeys.has(key)){
-    const cleared=unconfirmedKeys.get(key)!;
+    const cleared=unconfirmedKeys.get(key)!.rotas;
     unconfirmedKeys.delete(key);
-    const still=new Set([...unconfirmedKeys.values()].flat());
+    const still=new Set([...unconfirmedKeys.values()].flatMap(k=>k.rotas));
     for(const r of cleared)if(!still.has(r))ownUnconfirmedRotas.delete(r);
   }
   // The automatic rota check too: a reply kept before this answer, even one read while it ran, is read again.

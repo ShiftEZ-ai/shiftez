@@ -59,7 +59,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
+import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -268,8 +268,8 @@ function stepAccessRead(){const now=[CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,
 /** The Submit or Publish of a rota still opening here: from its press to its dialog or its words, or until it is dropped
  *  (the page or the rota left, a sign-out, a new sign-in, an access withdrawn). */
 const openingStep=(id:string)=>reviewRuns.get(reviewRun('submit',id))||reviewRuns.get(reviewRun('publish',id));
-const stepBlockAction=(rotaId:string,block:{kind:'saving'|'unconfirmed'})=>
-  block.kind==='unconfirmed'?{label:'Check the rota',run:()=>void checkRotaAfterUnconfirmed(rotaId)}:undefined;
+const stepBlockAction=(rotaId:string,block:NonNullable<ReturnType<typeof stepSaveBlock>>)=>
+  block.way?{label:block.way.label,run:block.way.run}:block.kind==='unconfirmed'?{label:'Check the rota',run:()=>void checkRotaAfterUnconfirmed(rotaId)}:undefined;
 /** Submit for review… and Publish…, from every button that has them: `start` hands the rota read to the dialog. */
 const openStep=(w:Row,start:(open:(d:WorkspaceData)=>unknown)=>unknown,opt?:{gaps?:boolean},resumed?:Parameters<typeof publishDialog>[2])=>
   joinRun(reviewRuns,reviewRun(w.status==='approved'?'publish':'submit',w.id),live=>{
@@ -1740,8 +1740,9 @@ const saveCheckClock=createSaveCheckClock();
 const deferringSaveCount=new Map<string,number>();
 const STEP_BUTTONS='.rota-decisions [data-rota-step],.rota-decisions [data-step],.fix-bar [data-rota-step],.fix-bar [data-step]';
 configureStepHolds({
-  // For a draft CHECK_DEFERS save (both 'saving' and 'checking' active, not confirming), display the continuous check clock.
-  pick:(b,map,picked)=>picked==='saving'&&map.has('checking')&&!confirmingNow()&&b.matches('[data-step]')?'checking':picked,
+  // For a draft CHECK_DEFERS save (both 'saving' and 'checking' active, not confirming), display the continuous check clock,
+  // but never over a save that can be ended here (a merge).
+  pick:(b,map,picked)=>picked==='saving'&&!map.get('saving')?.action&&map.has('checking')&&!confirmingNow()&&b.matches('[data-step]')?'checking':picked,
   onSync:(b,activeReason,activeEntry)=>{
     if(hasStepHold(b,'saving')||hasStepHold(b,'unconfirmed'))b.dataset.saveHold=b.dataset.stepTip||b.dataset.saveHold||'';
     else delete b.dataset.saveHold;
@@ -1761,7 +1762,10 @@ function applyStepSaveHolds(b:HTMLElement,rotaId:string){
   }
   removeStepHold(b,'unconfirmed');
   if(block?.kind==='saving'){
-    addStepHold(b,'saving',{why:block.words,shown:true});
+    // Drawn once per merge: a repaint must not take the focus from its Cancel.
+    const way=block.way;
+    if(!way||stepHoldEntry(b,'saving')?.meta?.way!==way)addStepHold(b,'saving',{why:block.words,shown:true,
+      ...(way?{more:[' ',button(way.label,way.run,'ghost small')],action:{label:way.label,run:way.run},meta:{way}}:{})});
     if(b.matches('[data-step]')&&(deferringSaveCount.get(rotaId)||0)>0){
       const existing=stepHoldEntry(b,'checking');
       if(!existing||existing.meta?.speculative){
@@ -1797,6 +1801,11 @@ const releaseSteps=(deferred=false,rota?:string)=>{
     applyStepSaveHolds(b,id);
   }
   if(!deferred&&!ownSavingNow()&&(!autoChecking||rota&&!autoCheckKey.startsWith(rota+':')))saveCheckClock.clear(rota);};
+/** The words of an unconfirmed save under a later refusal's in the footer. */
+let unconfirmedSaid='';
+/** A refused save's words end (its dialog closed, another page, a later save): a save still unconfirmed is said again. */
+const endSaveRefusal=()=>{if(saveUnconfirmed&&ownUnconfirmedNow())return;
+  saveError=ownUnconfirmedNow()?unconfirmedSaid:'';saveUnconfirmed=!!saveError;saveErrorIn=null;paintSave();};
 /** Reads the unconfirmed rota(s) fresh from the server from ANY page (Schedule, Fix list, Home…) and clears the
  *  unconfirmed hold ONLY after a successful read; leaves 'checking' intact if a rota check is still queued (#3996). */
 async function checkRotaAfterUnconfirmed(explicitRota?:string){
@@ -1805,6 +1814,8 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
   const targets=explicitRota?[explicitRota]:known.length?known:((id)=>id?[id]:[])(checkViewDraft()||workspaceId);
   const checkedRota=explicitRota||checkViewDraft()||workspaceId;
   let unreadable:string|undefined;
+  // The marks each read can answer for: those that stood as it started.
+  let since=unconfirmedMark();const read:[string,number][]=[];
   forgetSchedule();inPlace=false;
   // Start the visible page redraw before the fresh whole-rota reconciliation. A check may still be running, and its
   // current words and hold must remain on screen while the redraw waits for the authoritative read (#4137).
@@ -1812,7 +1823,8 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
   try{
     if(targets.length){
       for(const id of targets){
-        try{await wholeRota(id,true,true,true);}
+        since=unconfirmedMark();
+        try{await wholeRota(id,true,true,true);read.push([id,since]);}
         catch(e){
           if(e instanceof ApiError&&(e.status===403||e.status===404||e.code==='NOT_FOUND'))unreadable=id;
           throw e;
@@ -1824,16 +1836,17 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
       if(refreshFailed||pageFailed||readsDone()<=before)return;
     }
     if(session!==sessionKey())return;
-    if(targets.length)for(const id of targets)clearUnconfirmedSave(id);
-    else clearUnconfirmedSave();
-    if(!ownUnconfirmedNow(checkedRota)){saveError='';saveUnconfirmed=false;paintSave();}
+    if(targets.length)for(const [id,mark] of read)clearUnconfirmedSave(id,mark);
+    else clearUnconfirmedSave(undefined,since);
+    if(!ownUnconfirmedNow(checkedRota)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
     settleRefusal();
     if(targets.length)await redraw;
     releaseSteps(false,explicitRota);
   }catch(e){
     if(unreadable){
-      clearUnconfirmedSave(unreadable);
-      saveError='';saveUnconfirmed=false;paintSave();settleRefusal();releaseSteps(false,unreadable);return;
+      clearUnconfirmedSave(unreadable,since);
+      if(!ownUnconfirmedNow(unreadable)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
+      settleRefusal();releaseSteps(false,unreadable);return;
     }
     if(!sessionChanged(e))notify(couldntLoad('the rota',e),'error',undefined,e);
   }
@@ -1860,7 +1873,7 @@ window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as Cus
   bumpDefer(d||{},-1);
   // A held Apply wrote nothing: "Saving…" ends, but nothing is called saved.
   if(d?.kind==='generation.apply'&&!applyWrote(d.result)){paintSave();releaseSteps(false,d.payload?.workspace_id);settleRefusal();return;}
-  lastSaved=Date.now();if(!ownUnconfirmedNow()){saveError='';saveUnconfirmed=false;saveErrorIn=null;}paintSave();
+  lastSaved=Date.now();endSaveRefusal();paintSave();
   const ws=d?.result?.workspace;
   if(ws?.id&&CHECK_DEFERS.has(d.kind)){
     const deferred=d.result.workspace_reread_required!==true&&(serverChecking(d.result.validation)||serverChecking(ws.validation));
@@ -1875,13 +1888,13 @@ window.addEventListener('rota-recheck',()=>void checkRotaAfterUnconfirmed());
 // A save refused inside a dialog is said there; once that dialog closes (discarded) nothing is left unsaved (SW3-C-05).
 let saveErrorIn:Element|null=null;
 window.addEventListener('rota-save-failed',e=>{if(!ownSave(e))return;const d=(e as CustomEvent).detail||{};
-  if(ownUnconfirmedNow()&&d.code!=='SAVE_UNCONFIRMED'){paintSave();holdSteps();return;}
+  if(saveUnconfirmed)unconfirmedSaid=saveError;
   saveError=String(d.message||'the last change failed');
   // Not confirmed is not "nothing left unsaved": closing the dialog does not clear it, only a save or Check the rota.
-  saveUnconfirmed=d.code==='SAVE_UNCONFIRMED'||ownUnconfirmedNow();
+  saveUnconfirmed=d.code==='SAVE_UNCONFIRMED';
   const within=saveErrorIn=saveUnconfirmed?null:[...document.querySelectorAll('dialog[open]')].at(-1)||null;paintSave();
-  if(saveUnconfirmed)holdSteps();
-  within?.addEventListener('close',()=>{if(saveErrorIn===within){saveError='';saveErrorIn=null;paintSave();}},{once:true});});
+  if(ownUnconfirmedNow())holdSteps();
+  within?.addEventListener('close',()=>{if(saveErrorIn===within)endSaveRefusal();},{once:true});});
 window.setInterval(()=>{if(lastSaved&&!saveError)paintSave();},15000);
 // The automatic check that stopped says so itself, above the grid with its cause (B7 failed): no second message.
 // A refused rota decision carries the rota as it is now (api.ts): the page redraws in that state, and the dialog that
@@ -2689,7 +2702,7 @@ async function drawPage(live=false,readsBefore?:number){
   const tab=PAGE_TABS[view]?routeParts[0]||tabsFor(view)[0]?.key||'':'';if(view===renderedView&&tab!==renderedTab)leavePage();renderedTab=tab;
   // SW3-D-19: a failed save belongs to the page it was made on: another page does not carry its "Not saved".
   // An unconfirmed save ("Couldn’t confirm") stays visible across Home -> back until reconciled via Check the rota.
-  if(view!==renderedView&&saveError&&!saveUnconfirmed&&!ownUnconfirmedNow()){saveError='';saveUnconfirmed=false;paintSave();}
+  if(view!==renderedView&&saveError&&!saveUnconfirmed)endSaveRefusal();
   // A page change closes any open popover, the frame's too; the first page after start-up leaves none (only the loading
   // skeleton), so a frame menu opened while it loads (the account menu) stays open.
   if(view!==renderedView){leavePage();if(document.querySelector('#main[data-loaded-view]'))closePopover();document.querySelectorAll('#toast-tray .toast:not(.with-action)').forEach(t=>t.remove());renderedView=view;window.scrollTo(0,0);}  // a new page opens at its top

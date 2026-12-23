@@ -18,6 +18,7 @@ from apps.worker.main import process_one
 from .test_be18_command_latency import worker_up
 from .test_browser import browser, live_server, navigate, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_check_status_next_editor import FIRST, choose, month, open_editor
+from .test_browser_p2_groups import DESKTOP, fork, open_merge, put, real_rota, run_jobs
 
 pytestmark = pytest.mark.browser
 
@@ -507,6 +508,124 @@ def test_approve_publish_and_second_tab_isolation(browser, live_server, h):
             expect_tip='Wait until your change finishes saving.',
         )
         held.pop().abort('failed')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+@pytest.mark.parametrize('lost', ['a save of an unknown rota', 'a closure of this rota'])
+def test_read_answered_before_a_lost_save_keeps_submit_held(browser, live_server, h, lost):
+    """Check the rota reads the rota; the server answers, but the reply is still on its way when another save ends
+    unconfirmed. That older answer never opens Submit; the next check does. A later refused save is said in the footer."""
+    w, _, _ = month(h, 12)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
+                            route=f"schedule/month/{FIRST}?edit={w['id']}")
+    rota_read = re.compile(rf".*/api/workspaces/{re.escape(w['id'])}\?.*")
+    lose_closure = """id => window.importBundle('api.js').then(m =>
+        m.request(`/api/workspaces/${id}/reconcile-closures?expected_revision=1`, {method: 'POST'}).catch(e => e.code))"""
+    send = """([kind, payload]) => window.importBundle('api.js').then(m => m.command(kind, payload, undefined, 1).catch(e => e.code))"""
+    answers = {'availability.record': (422, 'SAVE_UNCONFIRMED'), 'shift.action': (422, 'INVALID')}
+
+    def answer(route):
+        status, code = answers.get(route.request.post_data_json.get('kind'), (0, ''))
+        if status:
+            route.fulfill(status=status, json={'error': {'code': code, 'message': 'Synthetic answer'}})
+        else:
+            route.continue_()
+
+    try:
+        page.locator('#schedule-view .team-box').first.wait_for()
+        submit = page.locator('.rota-decisions [data-rota-step]')
+        way_out = page.locator('.planner-bar .why-unavailable button.check-rota-btn')
+        expect(submit).not_to_have_attribute('aria-disabled', 'true')
+        page.route('**/reconcile-closures?*', lambda route: route.abort('failed'))
+        page.route('**/api/commands', answer)
+        assert page.evaluate(lose_closure, w['id']) == 'SAVE_UNCONFIRMED'
+        expect(way_out).to_be_visible()
+
+        held, delivering = [], []
+
+        def hold_answer(route):
+            if route.request.method != 'GET':
+                return route.fallback()
+            answered = route_fetch(route)
+            if delivering:
+                return route.fulfill(response=answered)
+            held.append((route, answered))
+
+        page.route(rota_read, hold_answer)
+        way_out.focus()
+        page.keyboard.press('Enter')
+        wait_held(page, held)
+        if lost.startswith('a closure'):
+            assert page.evaluate(lose_closure, w['id']) == 'SAVE_UNCONFIRMED'
+        else:
+            assert page.evaluate(send, ['availability.record', {'person_id': 'synthetic'}]) == 'SAVE_UNCONFIRMED'
+        way_out.evaluate("b => { b.dataset.__beforeRedraw = '1'; }")
+        delivering.append(True)
+        for route, answered in held:
+            route.fulfill(response=answered)
+        expect(page.locator('[data-__before-redraw]')).to_have_count(0, timeout=15000)
+        expect(way_out).to_be_visible()
+        expect(submit).to_have_attribute('aria-disabled', 'true')
+
+        way_out.focus()
+        page.keyboard.press('Enter')
+        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=15000)
+        assert page.evaluate(send, ['shift.action', {'workspace_id': w['id']}]) == 'INVALID'
+        expect(page.locator('#save-state')).to_contain_text('Not saved')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+@pytest.mark.parametrize('end', ['cancelled', 'succeeded', 'reloaded'])
+def test_merge_with_its_panel_closed_holds_submit_with_cancel_beside_it(browser, live_server, h, end):
+    """The worker is down and the merge panel closed: Submit says the drafts are being merged, with Cancel merge beside
+    it by keyboard, also after another page. The hold ends when the job has ended, and a reload holds nothing."""
+    rota, _, _ = real_rota(h)
+    draft = fork(h, rota)
+    draft = put(h, draft, h.detail(draft)['shifts'][0], [h.seed['people'][0]])
+    run_jobs(h)
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP, route=f"planner/{draft['id']}")
+    on_rota = f"schedule/week/2026-10-04?edit={rota['id']}"
+    try:
+        panel = open_merge(page, draft, h, navigate_to_draft=False)
+        panel.get_by_role('button', name=re.compile(r'^Merge \d+ change')).click()
+        expect(panel.locator('.merge-foot')).to_contain_text('Waiting to start', timeout=20000)
+        panel.get_by_role('button', name=re.compile('^Close')).first.click()
+        expect(page.locator('.merge-panel')).to_have_count(0)
+
+        navigate(page, on_rota)
+        submit = page.locator('.rota-decisions [data-rota-step]')
+        cancel = page.locator('.planner-bar .why-unavailable').get_by_role('button', name='Cancel merge', exact=True)
+        for _ in range(2):
+            expect(submit).to_have_attribute('data-tip', 'Drafts are being merged.', timeout=20000)
+            expect(submit).to_have_attribute('aria-disabled', 'true')
+            expect(cancel).to_be_visible()
+            navigate(page, 'home')
+            navigate(page, on_rota)
+        expect(cancel).to_be_visible(timeout=20000)
+
+        if end == 'reloaded':
+            page.reload()
+            expect(submit).to_be_visible(timeout=20000)
+            expect(cancel).to_have_count(0)
+        elif end == 'cancelled':
+            cancel.focus()
+            # A repaint of the holds leaves the focus where it is.
+            page.evaluate("() => window.dispatchEvent(new CustomEvent('rota-save-checking', {detail: {kind: 'shift.update'}}))")
+            expect(cancel).to_be_focused()
+            page.keyboard.press('Enter')
+            expect(page.locator('#toast-tray')).to_contain_text('The merge was cancelled. Nothing changed.', timeout=20000)
+            assert h.detail(draft)['workspace']['archived_at'] is None
+        else:
+            run_jobs(h)
+            expect(page.locator('#toast-tray')).to_contain_text(f"merged into {rota['name']}", timeout=20000)
+            assert f"edit={rota['id']}" in page.url
+            assert h.detail(draft)['workspace']['archived_at']
+        expect(cancel).to_have_count(0, timeout=20000)
+        expect(submit).not_to_have_attribute('data-step-holds', re.compile('saving'), timeout=20000)
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

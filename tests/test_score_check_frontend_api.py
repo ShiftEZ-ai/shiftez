@@ -17,7 +17,7 @@ from .test_score_check_ai import enable, profile
 
 
 def dto(value):
-    return {key: item for key, item in value.items() if key not in {'activity', 'receipt_id'}}
+    return {key: item for key, item in value.items() if key not in {'activity', 'inputs_moved', 'receipt_id'}}
 
 
 def upload(h, rows=None, *, role='coordinator', status=200, key=None):

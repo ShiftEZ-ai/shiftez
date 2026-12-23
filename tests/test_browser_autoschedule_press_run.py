@@ -13,6 +13,7 @@ from playwright.sync_api import expect
 from apps.worker.main import process_one
 from packages.domain.time import now as clock_now
 from .test_browser import browser, live_server, open_rota, open_scheduling, reads_settled, sign_in, wait_until  # noqa: F401
+from .test_browser_autoschedule_stop import _stopped
 from .test_browser_cp_sat import _apply, cp_server  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -143,10 +144,11 @@ def runs(h, w):
 
 
 @contextmanager
-def opened(browser, cp_server, h, searching=False):
-    """The panel open on a run: finished with one change to apply, or (`searching`) shown while it searches."""
+def opened(browser, cp_server, h, searching=False, unscored=False):
+    """The panel open on a run: finished with one change to apply, or (`searching`) shown while it searches. `unscored`: it
+    stopped before its score was calculated, so it can also be continued."""
     w = h.shift(h.workspace('Press and run'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
-    run = new_run(h, w)['id']
+    run = (_stopped(h, w, 'operator_stop') if unscored else new_run(h, w))['id']
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 1000}, has_touch=True)
     try:
         jobs = Jobs(page, h, w)
@@ -285,6 +287,54 @@ def test_a_run_control_confirmed_after_a_newer_run_began_sends_nothing(browser, 
         dialog.get_by_role('button', name=confirm, exact=True).click()
         expect(page.get_by_text('The panel now shows another run · nothing was done.').first).to_be_visible()
         assert sent == [] and runs(h, w) == before
+
+
+def test_continue_let_go_on_a_newer_run_starts_nothing(browser, cp_server, h):
+    with opened(browser, cp_server, h, unscored=True) as (page, panel, w, run, jobs):
+        sent = commands(page)
+        more = panel.locator('[data-run-continue]')
+        for pointer in HELD:
+            expect(more).to_be_enabled(timeout=15000)
+            reads_settled(page)
+            new_run(h, w)
+            jobs.hold()
+            before = runs(h, w)
+            press = Press(page, pointer, more)
+            jobs.draw()
+            press.replaced()
+            press.release()
+            refused(page, h, w, sent, before, CHANGED, press)
+            expect(more).to_have_count(0)  # the newer run has its score
+            _stopped(h, w, 'operator_stop')
+            jobs.answers = None
+            jobs.wake()
+
+
+def test_continue_confirmed_after_a_newer_run_began_starts_nothing(browser, cp_server, h):
+    with opened(browser, cp_server, h, unscored=True) as (page, panel, w, run, jobs):
+        jobs.hold()  # the panel stands still while the dialog is opened
+        panel.locator('[data-run-continue]').press('Enter')
+        dialog = page.get_by_role('dialog', name='Continue auto-schedule', exact=True)
+        dialog.get_by_label('Reason', exact=True).fill('Finish the score')
+        new_run(h, w)
+        jobs.answers = jobs.read()
+        jobs.draw()
+        expect(panel.locator('[data-run-continue]')).to_have_count(0)
+        before, sent = runs(h, w), commands(page)
+        dialog.get_by_role('button', name='Continue', exact=True).click()
+        expect(page.get_by_text('The panel now shows another run · nothing was done.').first).to_be_visible()
+        assert sent == [] and runs(h, w) == before
+
+
+def test_continue_of_the_run_shown_continues_that_run(browser, cp_server, h):
+    with opened(browser, cp_server, h, unscored=True) as (page, panel, w, run, jobs):
+        sent = commands(page)
+        panel.locator('[data-run-continue]').click()
+        dialog = page.get_by_role('dialog', name='Continue auto-schedule', exact=True)
+        dialog.get_by_label('Reason', exact=True).fill('Finish the score')
+        dialog.get_by_role('button', name='Continue', exact=True).click()
+        wait_until(page, lambda: sent, 'Continue was not sent')
+        assert sent == [('job.continue', run)]
 
 
 def test_cancel_still_asks_first(browser, cp_server, h):

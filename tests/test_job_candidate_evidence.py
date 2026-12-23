@@ -666,8 +666,8 @@ def department_generation_finish(scale_harness, monkeypatch):
             for sid in sorted(data['focus_ids'])[:512] for pid in sorted(data['people'])[:150]]
     assert len(rows) == 512 * 150
 
-    preparing_candidate, resume_candidate, saved_callback = Event(), Event(), Event()
-    callback_writing, save_waiting = Event(), Event()
+    preparing_candidate, resume_candidate = Event(), Event()
+    storing_candidate, saved_meanwhile = Event(), Event()
     preparing_finish, resume_finish, held = Event(), Event(), local()
     writer_work, prepared_work, finish_prepared_work = [], {}, {}
     finish_reads, timings, saves = [], [], []
@@ -688,9 +688,6 @@ def department_generation_finish(scale_harness, monkeypatch):
                             timings.append((timed, options.get('serialize', True), perf_counter() - started))
                 held.phase = phase
                 yield db
-                callback = db.info.get('saved_native_callback')
-            if callback:
-                saved_callback.set()
         finally:
             held.phase = previous
 
@@ -730,11 +727,9 @@ def department_generation_finish(scale_harness, monkeypatch):
     def reads(connection, _cursor, statement, _parameters, _context, _many):
         if getattr(held, 'phase', None) == 'finish' and statement.lstrip().startswith('SELECT'):
             finish_reads.append(statement)
-        if callback_writing.is_set() and statement.startswith('SELECT pg_advisory_xact_lock('):
-            if connection.info.get('rota_write', {}).get('context', {}).get('command_kind') == 'shift.create':
-                save_waiting.set()
 
-    prepare_candidate, checkpoint_job = worker.prepare_candidate_write, worker.checkpoint_job
+    prepare_candidate, store_candidate = worker.prepare_candidate_write, worker.store_generation_candidate
+    persist_candidate, heartbeat = worker.persist_generation_candidate, worker.heartbeat
     search, generate, dumps = cp_sat._search, cp_sat.generate, worker.json.dumps
 
     def pause_candidate(dialect, result):
@@ -743,16 +738,26 @@ def department_generation_finish(scale_harness, monkeypatch):
             assert resume_candidate.wait(30)
         return prepare_candidate(dialect, result)
 
-    def checkpoint_receipt(db, claim, state, **kwargs):
-        full_candidate = len((state.get('result') or {}).get('candidate_evidence', [])) == len(rows)
-        if full_candidate:
-            assert getattr(held, 'phase', None) == 'heartbeat'
-            callback_writing.set()
-            assert save_waiting.wait(10), 'The concurrent save did not reach the held writer'
-        alive = checkpoint_job(db, claim, state, **kwargs)
-        if full_candidate and alive:
-            db.info['saved_native_callback'] = True
-        return alive
+    def hold_candidate_write(*args, **kwargs):
+        stored = store_candidate(*args, **kwargs)
+        if getattr(held, 'phase', None) == 'stage_candidate':
+            storing_candidate.set()
+            assert saved_meanwhile.wait(30), 'A save of another rota waited for the finished result'
+        return stored
+
+    def persisted_candidate(engine, claim, result, **kwargs):
+        assert persist_candidate(engine, claim, result, **kwargs)
+        with transaction(engine) as db:
+            job = db.get(m.Job, job_id)
+            assert job.status == 'running' and job.result['candidate_evidence'] == rows
+            assert job.result_summary['evidence']['candidate_evidence']['all']['total'] == len(rows)
+        return True
+
+    def quiet_heartbeat(*args, **kwargs):
+        # A renewal waits for the held job row while it holds the shared writer; this test measures the save alone.
+        if preparing_candidate.is_set():
+            assert saved_meanwhile.wait(60)
+        return heartbeat(*args, **kwargs)
 
     def search_with_evidence(*args, **kwargs):
         result = search(*args, **kwargs)
@@ -762,17 +767,7 @@ def department_generation_finish(scale_harness, monkeypatch):
     def native(snapshot, *args, checkpoint=None, **kwargs):
         if checkpoint is None:
             return generate(snapshot, *args, **kwargs)
-
-        def receive(state):
-            checkpoint(state)
-            if len((state.get('result') or {}).get('candidate_evidence', [])) == len(rows):
-                assert saved_callback.wait(30), 'The native callback did not commit through the heartbeat'
-                with transaction(engine) as db:
-                    job = db.get(m.Job, job_id)
-                    assert job.status == 'running' and job.result['candidate_evidence'] == rows
-                    assert job.result_summary['evidence']['candidate_evidence']['all']['total'] == len(rows)
-
-        return generate(snapshot, *args, deterministic=True, checkpoint=receive, **kwargs)
+        return generate(snapshot, *args, deterministic=True, checkpoint=checkpoint, **kwargs)
 
     def inspect_json(value, *args, **kwargs):
         if getattr(held, 'phase', None) and isinstance(value, dict) and (
@@ -781,11 +776,10 @@ def department_generation_finish(scale_harness, monkeypatch):
             writer_work.append((held.phase, 'json.dumps'))
         return dumps(value, *args, **kwargs)
 
-    def save(start, end, *, writer_free=True):
+    def save(start, end):
         nonlocal other
-        if writer_free:
-            with engine.begin() as db:
-                assert db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': database.WRITE_LOCK_KEY})
+        with engine.begin() as db:
+            assert db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': database.WRITE_LOCK_KEY})
         payload = {'workspace_id': other['id'], 'assignment_type_id': pg.seed['type'],
                    'location_id': pg.seed['locations'][0], 'service_ids': [pg.seed['services'][0]],
                    'start': start, 'end': end, 'participants': [], 'attributes': {},
@@ -802,7 +796,9 @@ def department_generation_finish(scale_harness, monkeypatch):
     monkeypatch.setattr(database, 'transaction', tracked)
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .05)
     monkeypatch.setattr(worker, 'prepare_candidate_write', pause_candidate)
-    monkeypatch.setattr(worker, 'checkpoint_job', checkpoint_receipt)
+    monkeypatch.setattr(worker, 'store_generation_candidate', hold_candidate_write)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', persisted_candidate)
+    monkeypatch.setattr(worker, 'heartbeat', quiet_heartbeat)
     monkeypatch.setattr(worker.json, 'dumps', inspect_json)
     monkeypatch.setattr(cp_sat, '_search', search_with_evidence)
     monkeypatch.setattr(cp_sat, 'generate', native)
@@ -824,13 +820,14 @@ def department_generation_finish(scale_harness, monkeypatch):
                 assert preparing_candidate.wait(30)
                 save('2026-12-06T08:00:00+03:00', '2026-12-06T12:00:00+03:00')
                 resume_candidate.set()
-                assert callback_writing.wait(30)
-                save('2026-12-06T14:00:00+03:00', '2026-12-06T18:00:00+03:00', writer_free=False)
+                assert storing_candidate.wait(30)
+                save('2026-12-06T14:00:00+03:00', '2026-12-06T18:00:00+03:00')
+                saved_meanwhile.set()
                 assert preparing_finish.wait(30)
                 save('2026-12-07T08:00:00+03:00', '2026-12-07T12:00:00+03:00')
             finally:
                 resume_candidate.set()
-                save_waiting.set()
+                saved_meanwhile.set()
                 resume_finish.set()
             assert run.result(timeout=60)
     finally:

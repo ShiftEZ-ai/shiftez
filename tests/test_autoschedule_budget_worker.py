@@ -5,13 +5,14 @@ from dataclasses import replace
 from copy import deepcopy
 import threading
 import gc
+import re
 from types import SimpleNamespace
 from weakref import ref
 
 import pytest
 from ortools.sat.python import cp_model
 from sqlalchemy import event, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DataError, OperationalError
 
 from apps.api import models as m
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseReplyLost, DatabaseWriteTimeout, make_engine, retry_write,
@@ -772,6 +773,15 @@ def test_checkpoint_and_heartbeat_do_not_invert_postgres_writer_locks(pg, monkey
         def __init__(self):
             self.lock = threading.Lock()
 
+        def acquire(self, blocking=True):
+            if not blocking:
+                return self.lock.acquire(blocking=False)
+            self.__enter__()
+            return True
+
+        def release(self):
+            self.lock.release()
+
         def __enter__(self):
             if self.lock.acquire(blocking=False):
                 return
@@ -1072,7 +1082,44 @@ def test_a_finished_run_that_cannot_be_saved_within_its_lease_is_taken_up_again(
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_a_worker_killed_before_its_finished_run_is_saved_loses_none_of_its_places(budget_h, monkeypatch):
+def test_a_finished_run_whose_early_save_never_got_through_is_stored_by_the_finish(budget_h, monkeypatch):
+    """The early save stops with the lease it began under; the heartbeat has renewed that lease, so the finish has time."""
+    h, engine = budget_h, budget_h.app.state.engine
+    pool_wait = engine.get_execution_options()['rota_write_settings'].db_pool_timeout_seconds
+    monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', pool_wait + 3)
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    tries, stored = [], []
+
+    def written(_connection, _cursor, statement, *_):
+        if statement.startswith('UPDATE jobs SET') and re.search(r'[ ,]result=', statement):
+            stored.append(statement)
+
+    def busy(*args, **kwargs):
+        monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', 600)  # for the renewals from here on
+        tries.append(kwargs['deadline'])
+        raise DatabaseWriteTimeout()
+
+    monkeypatch.setattr(worker, 'persist_generation_candidate', busy)
+    event.listen(engine, 'before_cursor_execute', written)
+    try:
+        assert worker.process_one(engine)
+    finally:
+        event.remove(engine, 'before_cursor_execute', written)
+    assert len(tries) > 1 and len(set(tries)) == 1  # renewals never prolong the tries
+    assert len(stored) == 1
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None and row.attempts == 1
+        assert row.result['additions'] == results[0]['additions'] and row.result['validation']['valid']
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('killed_in, first_handover', [
+    pytest.param('review_allocation_quality', 'stored', id='review'),
+    pytest.param('persist_generation_candidate', 'stored', id='save'),
+    pytest.param('persist_generation_candidate', 'busy', id='save-after-a-busy-row')])
+def test_a_worker_killed_before_its_finished_run_is_saved_loses_none_of_its_places(budget_h, monkeypatch, killed_in,
+                                                                                  first_handover):
     """The save is where the whole result is encoded, so where a small container is most likely stopped."""
     h, engine = budget_h, budget_h.app.state.engine
     job_id, _, results = _finishing_run(h, monkeypatch)
@@ -1087,12 +1134,31 @@ def test_a_worker_killed_before_its_finished_run_is_saved_loses_none_of_its_plac
         return sorted((row['shift_id'], row['participant']['person_id'], row['participant'].get('supervisor_person_id'))
                       for row in rows)
 
+    generate, write, handovers = cp_sat.generate, worker.retry_write, []
+
+    def finishing(snapshot, *, checkpoint, **kwargs):
+        def handed_over(state):
+            if (state.get('result') or {}).get('validation') is not None:
+                handovers.append(first_handover)
+            checkpoint(state)
+
+        return generate(snapshot, checkpoint=handed_over, **kwargs)
+
+    def busy_once(*args, context=None, **kwargs):
+        if context and context['job_phase'] == 'checkpoint' and handovers == ['busy']:
+            handovers.append('tried')
+            raise DatabaseWriteTimeout()
+        return write(*args, context=context, **kwargs)
+
     monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', 3000)
     with monkeypatch.context() as patch:
-        patch.setattr(worker, 'persist_generation_candidate', killed)
+        patch.setattr(cp_sat, 'generate', finishing)
+        patch.setattr(worker, 'retry_write', busy_once)
+        patch.setattr(worker, killed_in, killed)
         with pytest.raises(SystemExit):
             worker.process_one(engine)
     finished, = results
+    assert handovers == (['stored'] if first_handover == 'stored' else ['busy', 'tried'])
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'running' and row.result is None
@@ -1105,6 +1171,61 @@ def test_a_worker_killed_before_its_finished_run_is_saved_loses_none_of_its_plac
         row = db.get(m.Job, job_id)
         assert row.status == 'succeeded' and row.error_code is None and row.attempts == 2
         assert row.result['validation']['valid'] and row.result['score'] >= finished['score']
+
+
+def test_an_error_between_the_solver_and_the_save_ends_the_run_as_failed(budget_h, monkeypatch):
+    h, engine = budget_h, budget_h.app.state.engine
+    job_id, solved, _ = _finishing_run(h, monkeypatch)
+    heartbeat, beaten, beats = worker.heartbeat_job, threading.Event(), []
+
+    def beat(*args, **kwargs):
+        alive = heartbeat(*args, **kwargs)
+        if solved.is_set():
+            beats.append(1)
+            if len(beats) > 2:
+                beaten.set()
+        return alive
+
+    def broken(*args, **kwargs):
+        assert beaten.wait(30)  # whatever a heartbeat would store is stored
+        raise RuntimeError('synthetic')
+
+    monkeypatch.setattr(worker, 'heartbeat_job', beat)
+    monkeypatch.setattr(worker, 'review_allocation_quality', broken)
+    assert worker.process_one(engine)
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'failed' and row.error_code == 'RuntimeError'
+        workspace_id = row.workspace_id
+    monkeypatch.undo()
+    workspace = h.detail(workspace_id)['workspace']
+    refused = h.command('coordinator', 'generation.apply', {
+        'workspace_id': workspace_id, 'job_id': job_id, 'reason': 'Synthetic apply'}, revision=workspace['revision'], status=409)
+    assert refused['error']['code'] == 'JOB_STATE'
+
+
+@pytest.mark.parametrize('error', [DatabaseWriteTimeout, DataError('synthetic', {}, Exception('string or blob too big'))],
+                         ids=['busy', 'refused'])
+def test_places_that_cannot_be_stored_never_fail_a_finished_run(budget_h, monkeypatch, error):
+    h, engine, owner = budget_h, budget_h.app.state.engine, threading.get_ident()
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', 1000)
+    monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', 3000)
+    store, refused = worker.checkpoint_job, []
+
+    def refuse(db, claim, state, **kwargs):
+        if (state.get('result') or {}).get('checkpointed') and db.get(m.Job, job_id).result is None:
+            refused.append(threading.get_ident())
+            raise error
+        return store(db, claim, state, **kwargs)
+
+    monkeypatch.setattr(worker, 'checkpoint_job', refuse)
+    assert worker.process_one(engine)
+    assert refused == [owner, owner]
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None and row.attempts == 1
+        assert row.result['additions'] == results[0]['additions']
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

@@ -563,13 +563,13 @@ def inactive_series_shift_ids(db, selected_ids):
     return inactive_ids
 
 
-def workspace_content(db, workspace) -> dict:
+def workspace_content(db, workspace, *, shifts=None) -> dict:
     # Batch commands disable autoflush. The ORM read must see pending session changes.
     read_shifts = full_shifts if db.autoflush else workspace_shifts
     # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
     return {"workspace": {**record(workspace, exclude=("validation", "submitted_fingerprint")),
                           "input_entries": json_value(workspace.input_entries)},
-            "shifts": read_shifts(db, workspace.id)}
+            "shifts": read_shifts(db, workspace.id) if shifts is None else shifts}
 
 
 def precondition_snapshot(db, workspace, *, for_series_expansion=False):
@@ -644,8 +644,7 @@ def _seed_baseline_hints(db, workspaces):
 
 def _verified_baseline(db, workspace):
     """Load and integrity-check one draft baseline once in this request/session."""
-    from .workspace_baselines import (CAPTURED_GENERATION_STATES, baseline_rows, frozen_department_settings,
-                                      latest_for_verified, verify_in_transaction)
+    from .workspace_baselines import baseline_rows, latest_for_verified, verify_in_transaction
 
     rows = baseline_rows(db)
     # Session edits only update their own sessions and workspace metadata. Their snapshots
@@ -658,6 +657,14 @@ def _verified_baseline(db, workspace):
         org_id = dept.organisation_id if dept is not None else None
         baseline = rows[row_key] = latest_for_verified(db, workspace.id, org_id)
     payload = verify_in_transaction(db, baseline)
+    remember_verified_baseline(db, workspace, baseline, payload)
+    return baseline, payload
+
+
+def remember_verified_baseline(db, workspace, baseline, payload):
+    """Answer this transaction's later baseline questions from the one already verified for this rota revision."""
+    from .workspace_baselines import CAPTURED_GENERATION_STATES, frozen_department_settings
+
     remember_baseline_hint(db, workspace, baseline.id if baseline else None, baseline.payload_hash if baseline else None)
     if baseline is not None and payload is not None and workspace.status in CAPTURED_GENERATION_STATES:
         memo = db.info.setdefault('read_projection_inputs', {})
@@ -666,7 +673,6 @@ def _verified_baseline(db, workspace):
             frozen = frozen_department_settings(payload, workspace.department_id, baseline.included_sources or ())
             memo[gen_key] = ({'generation_defaults': frozen['generation_defaults']}
                              if 'generation_defaults' in frozen else {})
-    return baseline, payload
 
 
 def _baseline_inputs_view(payload):
@@ -2295,7 +2301,7 @@ def _own_snapshot_shifts(db, workspace, *, window=None):
     return edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(db, workspace.id)
 
 
-def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
+def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
                     lead_balance: str | None = None, fact_overrides: list[dict] | None = None,
                     current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
                     current_openings: bool = False,
@@ -2542,6 +2548,19 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
             include_review=include_objectives and (current_mandatory or workspace.status in ('submitted', 'approved')))
         result['fingerprint'] = result['input_manifest']['token']
     return result
+
+
+def _domain_snapshot(db, workspace, *args, **kwargs):
+    """The snapshot a request decides on, assembled in its own transaction."""
+    return _gather_snapshot(db, workspace, *args, **kwargs)
+
+
+def prepared_edit_snapshot(db, workspace, own_shifts, sources):
+    """The admission snapshot of a session edit before its save, from ``own_shifts`` as the save would leave them.
+
+    It fills ``sources``, the memo every snapshot of one edit shares; the save assembles its own snapshot from it."""
+    return _gather_snapshot(db, workspace, own_shifts=own_shifts, complete_own_shifts=True, _edit_sources=sources,
+                              include_fairness=False, include_objectives=False)
 
 
 def preparation_stamp(db, workspace):

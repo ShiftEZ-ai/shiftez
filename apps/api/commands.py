@@ -1189,10 +1189,27 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # and the original command's revision and fingerprint still gate every pass.
         planning_plan = planning_preparation.prepare_then_replay(command.kind, prepare, deadline=deadline)
 
+    prepared_edit = None
+    if assignment_reply and command.kind == 'shift.update':
+        # Read and evaluate the edit without the writer lock. The save uses this only while its inputs are unchanged,
+        # so a refusal or a failure here leaves the save to decide, and to report, on its own.
+        reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
+                  if engine.dialect.name == 'postgresql' else engine)
+        try:
+            with transaction(reader, deadline=deadline) as db:
+                if engine.dialect.name == 'sqlite':
+                    db.execute(text('BEGIN'))
+                require_current_schema(db)
+                actor = authenticate(db, token, csrf, write=True, settings=settings)
+                require_role(actor, *command_roles(command))
+                prepared_edit = planning.prepare_assignment_edit(db, actor, command)
+        except (Problem, OperationalError):
+            pass
+
     changed_department = []
 
     def operation(db):
-        nonlocal fresh_activation
+        nonlocal fresh_activation, prepared_edit
         writer_started = time.monotonic() if activation_command else None
         require_current_schema(db)
         if command.kind == 'department.sessions' and db.get_bind().dialect.name == 'sqlite':
@@ -1209,6 +1226,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if assignment_reply and command.kind == 'shift.update':
             # The edit writes draft assignments, leaving the shared catalogue inputs intact.
             db.info['_assignment_reply_inputs'] = {}
+            # Taken once: a retried transaction reads and evaluates everything itself.
+            db.info['_prepared_edit'] = prepared_edit
+            prepared_edit = None
         if planning_plan is not None:
             planning_preparation.bind(db, planning_plan, replay=True)
         if generation_queue:

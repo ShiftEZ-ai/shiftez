@@ -618,17 +618,16 @@ def test_live_54_phone_schedule_toolbar_is_one_row_and_its_tools_open_in_reading
         bar = page.locator('#main .planner-toolbar')
         slots = bar.locator('> [data-toolbar-slot]:visible')
         # The dates and the button for Search, view and filters share one row; nothing else takes room before the duties.
-        expect(bar.locator('> .dt-fold')).to_have_count(2)
+        expect(bar.locator('> .dt-fold')).to_have_count(1)
         names = "ns => ns.map(n => n.dataset.toolbarSlot)"
-        assert slots.evaluate_all(names) == ['period', 'actions', 'actions']
+        assert slots.evaluate_all(names) == ['period', 'actions']
         tops = {round(slot.bounding_box()['y']) for slot in slots.all()}
         assert max(tops) - min(tops) <= 2, tops
         # Opened, Search takes its own row, then the view tools: on screen as the keyboard meets them.
-        for fold in bar.locator('> .dt-fold').all():
-            fold.click()
-        assert slots.evaluate_all(names) == ['period', 'actions', 'actions', 'search', 'saved', 'view']
+        bar.locator('> .dt-fold').click()
+        assert slots.evaluate_all(names) == ['period', 'actions', 'search', 'saved', 'view']
         assert slots.evaluate_all("ns => ns.every(n => getComputedStyle(n).order === '0')")
-        search, saved, view = (slot.bounding_box() for slot in slots.all()[3:])
+        search, saved, view = (slot.bounding_box() for slot in slots.all()[2:])
         assert search['y'] >= max(tops) + 40 and saved['y'] >= search['y'] + search['height'] - 2
         assert abs(saved['y'] - view['y']) < 4 and saved['x'] + saved['width'] <= view['x'] + 1
     finally:

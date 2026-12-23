@@ -388,9 +388,10 @@ CACHES = {
     "domain/conditions:_is_date_field": platform("Field metadata"),
     **_names("domain/conditions", "_bucket_descriptor _bucket_tree", scoped("departments")),
     "domain/date_sets:_resolved_entry": scoped("date_sets"),
+    "domain/fairness:_date_range": platform("Calendar arithmetic"),
     "domain/participation:_cached_presence_intervals": scoped("assignments"),
     **_names("domain/rule_lines", "_valid _sources _expanded", scoped("policies")),
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
-    **_names("domain/time", "_parsed local_midnight _local_stamp", platform("Calendar arithmetic")),
-    **_names("domain/validation", "_midnight _workload_windows", platform("Calendar arithmetic")),
+    **_names("domain/time", "_parsed local_midnight _local_stamp zone_info parse_date", platform("Calendar arithmetic")),
+    **_names("domain/validation", "_authority_intervals _workload_windows", platform("Calendar arithmetic")),
 }

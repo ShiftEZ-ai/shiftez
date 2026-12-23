@@ -317,14 +317,14 @@ def test_your_own_stop_or_add_time_on_a_queued_run_is_read_back_within_3_s(clien
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     count = cut(source, r"\n\s*(queuedPolls = running\?\.status === 'queued' \? queuedPolls \+ 1 : 0;)")
     poll = cut(source, r"\n\s*(rearmPoll = \(\) => \{.*?\n\s*\};\n\s*rearmPoll\(\);)\n")
-    stop = cut(source, r"(async \(reason\) => \{ await command\('job\.stop_keep_best'.*?await load\(\); \})")
-    add = cut(source, r"(async \(reason\) => \{ await command\('job\.add_time'.*?await load\(\); \})")
+    stop = cut(source, r"(async \(reason\) => \{ stillShown\(running\.id\); await command\('job\.stop_keep_best'.*?await load\(\); \})")
+    add = cut(source, r"(async \(reason\) => \{ stillShown\(running\.id\); await command\('job\.add_time'.*?await load\(\); \})")
     got = node(r"""
 let queuedPolls=0,timer,rearmPoll;
 const target={hidden:false},document={hidden:false},editable=true,searching=false,streamSeen=0,more={value:()=>15};
 const running={id:'run-1',kind:'generation',status:'queued'},response={jobs:[running]},sent=[],delays=[];
 const window={clearTimeout:()=>{},setTimeout:(_,delay)=>delays.push(delay)};
-const command=async kind=>{sent.push(kind);};
+const command=async kind=>{sent.push(kind);},stillShown=()=>{};
 // One poll of the open panel, as schedulingPanel's load: count the queued reads, then choose when to read next.
 async function load(){""" + count + poll + r"""}
 const stop=""" + stop + ",addTime=" + add + r""";

@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -17,6 +18,13 @@ ROOT = Path(__file__).resolve().parents[1]
 TESTS = [f"tests/test_{name}.py::test_{number}" for name in "abcdefghijkl" for number in range(3)]
 STRESS = "tests/test_big.py::test_scale[stress]"
 FINISHED = dict.fromkeys([*range(1, SHARDS + 1), *JOBS], 0)
+MACHINE = {"processor": "Synthetic CPU", "processors": 4, "alone_seconds": 0.26, "together_seconds": 0.5}
+measure_this_machine = ci_quality.machine_speed.measure
+
+
+@pytest.fixture(autouse=True)
+def synthetic_machine(monkeypatch):
+    monkeypatch.setattr(ci_quality.machine_speed, "measure", lambda: MACHINE)
 
 
 def row(seconds=1.0, outcome="passed", **properties):
@@ -81,8 +89,8 @@ def test_weekly_tests_are_known_by_name(name, weekly):
 
 
 def outer_environment():
-    """This process's environment without its own xdist worker, which the pytest runs started here do not belong to."""
-    return {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_XDIST")}
+    """This process's environment without its own xdist worker and CI run, which the pytest runs started here do not belong to."""
+    return {key: value for key, value in os.environ.items() if not key.startswith(("PYTEST_XDIST", "GITHUB_RUN_ID"))}
 
 
 SAMPLE = '''
@@ -210,6 +218,64 @@ def test_the_summary_lists_failed_slower_and_missing_tests_as_inert_text():
     assert "| `b` | `duration` | 8.00 | 2.00 | 1 |" in brief
     assert "planned but without a result" in brief and "| `lost` |" in brief and "| `old` |" in brief
     assert "needs attention" in brief and '{"people": 150}' in full and '{"people": 150}' not in brief
+
+
+def test_known_breaches_are_listed_apart_and_still_fail():
+    scale = "tests/test_backend_scale.py::test_department_interactive_paths_time"
+    failing = lambda *over, outcome="failed", message="": {**row(9, outcome, over_limit=list(over)), "message": message, "on": 3}
+    results = {f"{scale}[h]": failing("preview", "add"), f"{scale}[pg]": failing("preview", "copy", message="copy is new"),
+               "tests/test_new.py::test_slow": failing("read"), "load-ramp": failing("save time"),
+               "tests/test_replace_ranking.py::test_a_50_issue_replace_ranking_time": {**row(9, "failed"), "message": "wrong order"}}
+    result = found(results, lane="weekly")
+    machines = {"3": {**MACHINE, "alone_seconds": 0.32}}
+    brief, _ = render("weekly", RUN["url"], results, result, machines)
+    new, known = brief.split("### New failures")[1].split("### Known failures")
+    # Another breach in a known test, and any fault that is not a breach, are new.
+    assert not is_green(result) and "**New: 3. Known, with an open issue: 2.**" in brief
+    assert all(name in new for name in ("copy is new", "test_new.py", "wrong order")) and f"{scale}[h]" not in new
+    assert f"{scale}[h]" in known and "slow machine (0.32 s) | #4189 |" in known and "`load-ramp`" in known and "#110" in known
+    assert not is_green(found({f"{scale}[h]": failing("preview")}))
+    # A known weekly breach stays known in the daily report, and counts there too.
+    carried = found({"a": row()}, [past(1, "weekly", **{"load-ramp": failing("save time")})])
+    brief, _ = render("daily", RUN["url"], {"a": row()}, carried)
+    assert not is_green(carried) and "**New: 0. Known, with an open issue: 1.**" in brief and "Still failing since" not in brief
+
+
+def test_a_known_breach_that_gets_slower_is_still_shown():
+    failed = lambda seconds: {"a": row(9, "failed", over_limit=["read"], read_seconds=seconds)}
+    assert [name for _, name, *_ in found(failed(4), [past(1, "daily", **failed(2))])["slower"]] == ["read_seconds"]
+
+
+def test_known_breaches_name_tests_and_limits_that_exist():
+    for test, limits in ci_quality.KNOWN.items():
+        assert all(isinstance(issue, int) for issue in limits.values())
+        if test not in JOBS:
+            path, name = test.split("::")
+            source = (ROOT / path).read_text(encoding="utf-8")
+            assert f"def {name}(" in source and all(re.search(rf"\b{limit}\b", source) for limit in limits), test
+
+
+def test_the_speed_of_each_machine_is_recorded_and_kept(tmp_path, monkeypatch):
+    for name, value in {"QUALITY_RECORDS": str(tmp_path / "records"), "SHARD": "3", "GITHUB_RUN_ID": "1"}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("QUALITY_JOB", raising=False)
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    ci_quality.pytest_configure()
+    ci_quality.write(test="a", on=3, outcome="passed", seconds=1, properties={}, message="")
+    assert ci_quality.read_machines(tmp_path / "records") == {"3": MACHINE}
+    assert ci_quality.read_records(tmp_path / "records")[1].keys() == {"a"}
+    (tmp_path / "plan.json").write_text(json.dumps({"lane": "daily", "at": "2026-12-22T04:00:00+00:00", "runs": [], "problem": None}), encoding="utf-8")
+    ci_quality.report(tmp_path / "plan.json", tmp_path / "records", tmp_path / "saved", RUN)
+    assert json.loads((tmp_path / "saved/history.json").read_text(encoding="utf-8"))["runs"][0]["machines"] == {"3": MACHINE}
+    summary = (tmp_path / "saved/summary.md").read_text(encoding="utf-8")
+    assert "| `3` | `Synthetic CPU` | 0.26 | 0.5 |" in summary and "provisional" in summary
+
+
+def test_the_machine_is_measured_in_a_process_of_its_own():
+    measured = measure_this_machine()
+    assert {name: type(value) for name, value in measured.items()} == {
+        "processor": str, "processors": int, "alone_seconds": float, "together_seconds": float}
+    assert measured["processors"] == os.cpu_count()
 
 
 def test_history_keeps_each_lane_and_replaces_an_earlier_attempt():

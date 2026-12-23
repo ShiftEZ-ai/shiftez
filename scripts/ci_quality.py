@@ -27,6 +27,7 @@ import tempfile
 from textwrap import dedent
 import time
 
+from scripts import machine_speed
 from scripts.ci_shard_tests import pack, percentile_75
 
 SHARDS = 8
@@ -44,6 +45,16 @@ HIGHER_PEAK = 10  # MiB or connections.
 TIMING = re.compile(r"(?:seconds|_ms|_s|_cpu)(?:_median)?$")  # Recorded properties that are times.
 MESSAGE_LENGTH, PROPERTY_LENGTH, REPLAY_LENGTH, ISSUE_LENGTH = 400, 2000, 4000, 60_000
 REPLAY = re.compile(r"Falsifying (?:explicit )?example:|Failing (?:explicit )?test case:")  # Hypothesis, before and now.
+# Breaches with an open issue, by test and by the name of the limit. They still count as failed, but the report lists them
+# apart, so that a new one is seen at once. Take a line out when its issue is closed.
+KNOWN = {
+    "tests/test_backend_reads_scale.py::test_department_person_fairness_time": {"fairness": 694},
+    "tests/test_backend_scale.py::test_department_interactive_paths_time": {"preview": 4189, "add": 4189, "create": 4191},
+    "tests/test_draft_edit_scale.py::test_a_50_issue_batch_and_its_undo_time": {"preview": 4190, "undo": 4190},
+    "tests/test_replace_ranking.py::test_a_50_issue_replace_ranking_time": {"ranking": 4188},
+    # A change of a rota that waits too long for another change of the same rota.
+    "load-ramp": {"save time": 110}, "load-soak": {"save time": 110},
+}
 WORKFLOW = ".github/workflows/ci.yml"
 HISTORY = "quality-history"
 MARKER = "<!-- ci-quality-alert -->"
@@ -183,6 +194,12 @@ def pytest_collectreport(report):
         write(test=named(report.nodeid), outcome="error", seconds=0, properties={}, message=failure_message(report))
 
 
+def pytest_configure():
+    """Measure the machine while nothing else runs on it: before the first test, and before the workers of pytest-xdist."""
+    if "GITHUB_RUN_ID" in os.environ and "PYTEST_XDIST_WORKER" not in os.environ:
+        write(machine=machine_speed.measure(), on=source())
+
+
 phases = defaultdict(list)
 
 
@@ -199,7 +216,7 @@ def pytest_runtest_logreport(report):
     outcome = ("failed" if bad.when == "call" else "error") if bad else "skipped" if skipped else "passed"
     message = failure_message(bad or skipped) if bad or skipped else ""
     example = replay(bad) if bad else ""
-    write(test=named(report.nodeid), outcome=outcome, seconds=round(sum(phase.duration for phase in reports), 3),
+    write(test=named(report.nodeid), on=source(), outcome=outcome, seconds=round(sum(phase.duration for phase in reports), 3),
           properties=dict(report.user_properties), message=message, **({"replay": example} if example else {}))
 
 
@@ -245,6 +262,8 @@ def load_result(output, profile):
             for key, value in (("home p95_ms", step["home_p95_ms"]), ("save p95_ms", step["p95_ms"])):
                 if value is not None:
                     properties[f"{name} {key}"] = round(value, 1)
+    if report["failures"] and all("HTTP 503 COMMAND_WRITE_TIMEOUT" in name for name in report["failures"]):
+        properties["over_limit"] = ["save time"]
     message = "; ".join(f"{name} (x{count})" for name, count in report["failures"].items())
     return properties, message, (output / f"{profile}.md").read_text(encoding="utf-8")
 
@@ -276,6 +295,7 @@ def run_tool(output, now):
         command = ["-m", "scripts.performance_load_self", "--profile", profile, "--out", str(output)]
         result = lambda folder: load_result(folder, profile)
     write(planned=[job])
+    write(machine=machine_speed.measure(), on=job)
     started = time.monotonic()
     status = subprocess.run([sys.executable, *command]).returncode
     seconds = round(time.monotonic() - started, 3)
@@ -284,7 +304,7 @@ def run_tool(output, now):
     except (OSError, ValueError, KeyError) as error:
         properties, message, text = {}, f"No usable result: {type(error).__name__}", ""
         status = status or 1
-    write(test=job, outcome="failed" if status else "passed", seconds=seconds, properties=properties,
+    write(test=job, on=job, outcome="failed" if status else "passed", seconds=seconds, properties=properties,
           message=(message or f"Exit status {status}; see the job log")[:MESSAGE_LENGTH] if status else "", **extra)
     write(shard=job, status=int(bool(status)))
     if text:
@@ -303,11 +323,25 @@ def read_records(directory):
             row = json.loads(line)
             if "planned" in row:
                 planned.update(row["planned"])
+            elif "machine" in row:
+                continue
             elif "status" in row:
                 statuses[row["shard"]] = row["status"]
             else:
                 results[row.pop("test")] = row
     return planned, results, statuses
+
+
+def read_machines(directory):
+    """{shard or job: its machine}."""
+    rows = [json.loads(line) for path in sorted(Path(directory).rglob("*.jsonl")) for line in path.read_text(encoding="utf-8").splitlines()]
+    return {str(row["on"]): row["machine"] for row in rows if "machine" in row}
+
+
+def known_issues(test, row):
+    """The issues of a failure whose every breach is known. A new breach, or any other fault, in the same test is new."""
+    limits, over = KNOWN.get(test.partition("[")[0], {}), row["properties"].get("over_limit") or []
+    return sorted({limits[name] for name in over}) if over and row["outcome"] == "failed" and limits.keys() >= set(over) else []
 
 
 def short(properties):
@@ -335,8 +369,8 @@ def weekly_only(test):
 
 
 def measured(test, row):
-    """Whether its times mean something: a test that passed, or a tool that ran to its end, whatever it then found."""
-    return row["outcome"] == "passed" or (test in JOBS and bool(row["properties"]))
+    """Whether its times mean something: a test that passed or only missed a limit, or a tool that ran to its end."""
+    return row["outcome"] == "passed" or bool(row["properties"].get("over_limit")) or (test in JOBS and bool(row["properties"]))
 
 
 def lane_medians(runs, lane):
@@ -405,11 +439,16 @@ def replays(rows):
         f"### Replay {code(test)}", "", "~~~~text", text.replace("~~~~", "~ ~ ~ ~"), "~~~~", "")]
 
 
-def render(lane, run_url, results, found):
+def render(lane, run_url, results, found, machines=None):
     """The report without and with the table of all results. The first is short enough for an issue."""
     usual = lambda test: f"{found['medians'][test]['duration'][0]:.1f}" if test in found["medians"] else ""
     result_row = lambda test, row: (code(test), row["outcome"], f"{row['seconds']:.1f}", usual(test), code(row["message"]))
     headers = ("Test", "Result", "Seconds", "Median", "Message")
+    machines = machines or {}
+    on = lambda row: machine_speed.note(machines[str(row["on"])]) if str(row.get("on")) in machines else ""
+    red = {**found["carried"], **found["failed"]}
+    issues = {test: known for test, row in red.items() if (known := known_issues(test, row))}
+    new = {test: row for test, row in found["failed"].items() if test not in issues}
     counts = defaultdict(int)
     for row in results.values():
         counts[row["outcome"]] += 1
@@ -417,17 +456,25 @@ def render(lane, run_url, results, found):
     lines = [f"## Quality lane, {lane}: {'green' if is_green(found) else 'needs attention'}", "",
              f"[This run]({run_url}): {counted}, {len(found['unfinished'])} without a result.", "",
              *(f"- **{problem}**" for problem in found["problems"]), *([""] if found["problems"] else []),
-             *table("Failed", headers, [result_row(*item) for item in sorted(found["failed"].items())]),
+             *([f"**New: {len(new)}. Known, with an open issue: {len(issues)}.** Both count as failed.", ""] if red else []),
+             *table("New failures", (*headers, "Machine"), [(*result_row(test, row), on(row)) for test, row in sorted(new.items())]),
+             *table("Known failures", (*headers, "Machine", "Issue"), [
+                 (*result_row(test, red[test]), on(red[test]), " ".join(f"#{number}" for number in known))
+                 for test, known in sorted(issues.items())]),
              *replays({**found["carried"], **found["failed"]}),
              *table("Missing: planned but without a result", ("Test",), [(code(test),) for test in found["unfinished"]]),
              *table("Still failing since the last weekly run", headers,
-                    [result_row(*item) for item in sorted(found["carried"].items())]),
+                    [result_row(*item) for item in sorted(found["carried"].items()) if item[0] not in issues]),
              *table(f"Slower or higher than {SLOWER_RATIO} times the {lane} median (does not fail the lane)",
                     ("Test", "Measure", "Seconds, MiB or count", "Median", "Runs"),
                     [(code(test), code(name), f"{value:.2f}", f"{usual:.2f}", count)
                      for test, name, value, usual, count in found["slower"]]),
              *table("Missing: in the last run of this lane, no longer planned", ("Test",),
                     [(code(test),) for test in found["gone"]]),
+             *table(f"Machines (slow above {machine_speed.SLOW_SECONDS} s, a provisional limit; only a remark)",
+                    ("Shard or job", "Processor", "Fixed work alone, s", "On every processor at once, s"),
+                    [(code(name), code(machine["processor"]), machine["alone_seconds"], machine["together_seconds"])
+                     for name, machine in sorted(machines.items())]),
              *table("Skipped", headers, [result_row(*item) for item in sorted(found["skipped"].items())])]
     if not found["medians"]:
         lines += [f"No earlier {lane} run is recorded, so there is nothing to compare with yet.", ""]
@@ -450,16 +497,18 @@ def report(plan_path, records, output, run):
     except (OSError, ValueError) as error:
         planned_lane = {"lane": "daily", "at": None, "runs": [], "problem": f"There is no usable plan: {type(error).__name__}"}
     planned, results, statuses = read_records(records)
+    machines = read_machines(records)
     results = {test: {**row, "properties": short(row["properties"])} for test, row in results.items()}
     found = compare(planned, results, statuses, planned_lane)
-    brief, full = render(planned_lane["lane"], run["url"], results, found)
+    brief, full = render(planned_lane["lane"], run["url"], results, found, machines)
     output.mkdir(parents=True, exist_ok=True)
     (output / "summary.md").write_text(full, encoding="utf-8")
     (output / "alert.json").write_text(json.dumps({"green": is_green(found), "body": brief}), encoding="utf-8")
     if not planned_lane["problem"]:
         # Writing a new history over one that could not be read would lose it.
         # The time of planning, not of this report, says which week the run belongs to.
-        runs = extend(planned_lane["runs"], {**run, "lane": planned_lane["lane"], "at": planned_lane["at"], "tests": results})
+        runs = extend(planned_lane["runs"], {**run, "lane": planned_lane["lane"], "at": planned_lane["at"], "tests": results,
+                                               "machines": machines})
         (output / "history.json").write_text(json.dumps({"runs": sorted(runs, key=lambda run: run["at"])}),
                                              encoding="utf-8")
     return is_green(found)

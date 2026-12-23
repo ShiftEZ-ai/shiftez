@@ -70,7 +70,11 @@ Tests marked `cpu_budget` or `wall_benchmark` measure time, so no pull request o
 
 All data is synthetic. The **Every screen** report never holds pictures, only words and numbers. A failed **Core journeys** job uploads its failure pictures and traces, which are kept for 7 days. A failed load test uploads the server log for 7 days, shortened to warnings, errors and slow requests. The run checks that this log holds no password or session. A test in `tests/test_ci_quality.py` limits every artifact that can hold pictures to 7 days.
 
-The **Speed and scale report** job summary lists failed, slower and missing tests and every recorded value. "Slower or higher" means over 1.5 times the median of up to ten recent runs of the same lane. It covers durations, the p95 of each endpoint under load, and the peaks of memory and database connections. It is a note, not a failure, because hosted runners differ. The history is the `quality-history` artifact, kept for 30 days, the most this repository allows; the next run on the same branch reads the newest one that a scheduled or requested `ci.yml` run left. Each run copies the earlier runs forward.
+The **Speed and scale report** job summary lists failed, slower and missing tests and every recorded value. Breaches with an open issue (`KNOWN` in the script) are listed apart from new failures, with their issue, and still count as failed. Another breach in the same test is new.
+
+Each shard and job first measures its machine with a fixed piece of work (`scripts/machine_speed.py`), and the history keeps the number. "Slow machine" is a remark beside a result and never changes it. Its limit is provisional until the history holds enough machines.
+
+"Slower or higher" means over 1.5 times the median of up to ten recent runs of the same lane. It covers durations, the p95 of each endpoint under load, and the peaks of memory and database connections. It is a note, not a failure, because hosted runners differ. The history is the `quality-history` artifact, kept for 30 days, the most this repository allows; the next run on the same branch reads the newest one that a scheduled or requested `ci.yml` run left. Each run copies the earlier runs forward.
 
 A failed test, a missing result or lost history opens one alert issue. Later runs update that issue, and the next green run closes it. A daily run never clears a failure of a weekly-only test or job.
 
@@ -300,7 +304,7 @@ The recommended floors leave margin for allocator overhead, longer search budget
 
 Lost, duplicated or foreign data fails the run in every part. The numbers are assumptions, not measurements. They are in `NormalDay`, `BreakingPoint` and `Saturation` at the top of the script, with a reason for each.
 
-The report also shows where the time of a save goes, read from the server's own log.
+The report also shows where the time of a save goes, read from the server's own log, and what each command that gave up on a lock was waiting for.
 
 The run writes `<profile>.json` and `<profile>.md` to `--out` (default `reports/load-self`). A failed run also leaves a shortened `failed/server.log` there. On the normal day, wrong or lost data, data of another organisation, any 5xx and any unexpected refusal fail it. Times and growth are reported only. The solver uses one worker unless `ROTA_SOLVER_WORKERS` is set. `scripts/performance_load_200.py` remains the only harness for a deployed target.
 

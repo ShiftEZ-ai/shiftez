@@ -397,6 +397,12 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
     db.execute(text('SELECT pg_notify(:channel, :payload)'), {'channel': CHANNEL, 'payload': payload})
 
 
+def announce(db, department_id, kind, payload=None, result=None, *, target_id=None):
+    """Name what a command run on the host changed, as the command bus does for one from the app."""
+    for change in command_changes(kind, payload, result, target_id=target_id) or ():
+        signal(db, department_id, **change)
+
+
 def _deduplicate(changes):
     # Keys are unique per writer. An equal key from another writer must retain a separate invalidation.
     def command_scope(change):

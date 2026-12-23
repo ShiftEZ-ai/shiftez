@@ -1958,6 +1958,10 @@ const pageTitle=()=>el('div',{class:'department-title page-title'},el('h1',{titl
 const pageInfo=(text:string)=>el('button',{type:'button',class:'icon-button bare page-info','aria-label':'About this page','data-help':'','data-tip':text},icon('help'));
 /** Who and what the frame was drawn for: another person, role or department draws it anew. */
 const frameKey=()=>me?JSON.stringify([me.identity_id,me.display_name,me.roles,me.department.id,me.department.name,me.deployment,me.version,navGroups.map(([,ids])=>ids.filter(inNav))]):'';
+/** The frame without what the last page put in it: its title or planner bar, its actions and its footer status. */
+function bareFrame(f:NonNullable<typeof frame>){
+  f.top.classList.remove('has-planner');f.top.querySelector('.department-title, .planner-bar')?.replaceWith(pageTitle());f.actions.replaceChildren();
+  f.footer.querySelector('.page-status')?.replaceChildren();}
 function shell(){
   if(!me)return;
   const key=frameKey();
@@ -1965,8 +1969,7 @@ function shell(){
     const f=frame;
     f.nav.querySelectorAll<HTMLElement>('[data-route]').forEach(b=>{const on=b.dataset.route===view;b.classList.toggle('active',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
     f.drawer(false);f.sidebar.classList.remove('peek');
-    f.top.classList.remove('has-planner');f.top.querySelector('.department-title, .planner-bar')?.replaceWith(pageTitle());f.actions.replaceChildren();
-    f.footer.querySelector('.page-status')?.replaceChildren();
+    bareFrame(f);
     document.querySelector('#main')?.replaceWith(el('main',{id:'main',class:'page',tabindex:-1}));
     paintConnection();trackStatusFooter(f.footer);applyNavBadges();return;
   }
@@ -3032,6 +3035,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       redrawOwed=true;
       return;
     }
+    // A rota this person may no longer read, or that is gone: its name, steps, counts and open panel go with the grid.
+    if(keep&&frame&&(refused(e)||e instanceof ApiError&&e.status===404)){dockOutlived('');bareFrame(frame);}
     keptBanner?.remove();keptFailed?.remove();
     pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=failedNotice(retryRefresh);
     body.replaceChildren(failed,

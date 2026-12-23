@@ -224,6 +224,8 @@ def test_nothing_stays_of_a_rota_that_may_no_longer_be_read(desk, status, code):
     expect(d.page.locator('#schedule-view .pchip')).to_have_count(0)
     expect(d.page.locator('#main > .stale-banner')).to_have_count(0)
     expect(d.page.locator('.rota-decisions [data-step]')).to_have_count(0)
+    expect(d.page.locator('.app-footer .health-pill')).to_have_count(0)
+    expect(d.page.locator('body')).not_to_contain_text('Synthetic rota')
 
 
 @pytest.mark.parametrize('what,order', [(RULE, 'before'), (RULE, 'after'), (ABSENCE, 'before'), (DRAFT, 'after')])

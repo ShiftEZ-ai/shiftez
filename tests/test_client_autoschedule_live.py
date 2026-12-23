@@ -86,14 +86,15 @@ def test_configuration_preview_builds_rows_the_people_view_can_discover(client_m
     options = json.dumps((client_modules/'generation_options.js').as_uri())
     out = node(client_modules, 'autoschedule_live.js', (
         "const dataAttr=k=>'data-'+k.replace(/[A-Z]/g,c=>'-'+c.toLowerCase());"
-        "const made=[];globalThis.Node=class {constructor(){this.attrs={};this.style={setProperty(){}};"
+        "const made=[];globalThis.Node=class {constructor(tag=''){this.tagName=tag.toUpperCase();this.className='';this.textContent='';"
+        "this.children=[];this.attrs={};this.style={setProperty(){}};"
         "this.dataset=new Proxy(Object.create(null),{"
         "get:(_,k)=>this.attrs[dataAttr(k)],"
         "set:(_,k,v)=>{this.setAttribute(dataAttr(k),v);return true;},"
         "deleteProperty:(_,k)=>delete this.attrs[dataAttr(k)]});made.push(this);}"
         "setAttribute(k,v){this.attrs[k]=String(v);}getAttribute(k){return this.attrs[k]??null;}removeAttribute(k){delete this.attrs[k];}"
         "append(){}replaceChildren(){}querySelectorAll(){return [];}querySelector(){return null;}};"
-        "document.createElement=()=>new Node();document.createTextNode=()=>new Node();"
+        "document.createElement=tag=>new Node(tag);document.createTextNode=()=>new Node();"
         "globalThis.setTimeout=()=>0;globalThis.clearTimeout=()=>{};"
         "const host={replaceChildren(){}};"
         f"const settings=(await import({options})).animationSettings(undefined);m.preview(host,()=>settings);"

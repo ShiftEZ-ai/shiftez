@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from scripts.performance_load_200 import SafetyRefusal, _require_https_origin, p
 
 ROOT = Path(__file__).resolve().parents[1]
 OWN = "http://127.0.0.1:4321"
+MACHINE = {"processor": "Synthetic CPU", "processors": 4, "alone_seconds": 0.26, "together_seconds": 0.5}
 
 
 def running(code=None):
@@ -123,11 +125,11 @@ def finished_run(searching=False):
 
 
 def report_of(run, commands=(), **searches):
-    sampler = SimpleNamespace(error=None, samples=[
+    sampler = SimpleNamespace(error=None, waits=[], samples=[
         {"at": 80 + n, "api_memory_mb": 200.0 + 5 * n, "worker_memory_mb": 90.0, "database_connections": 9, "queued_jobs": 0,
          "queued_notices": 1} for n in range(40)])
     run.steady_from, run.steady_until = 80.0, 110.0
-    return load.build_report("ramp", load.PROFILES["ramp" if searches else "soak"], {"normal_day": run, **searches}, sampler, list(commands))
+    return load.build_report("ramp", load.PROFILES["ramp" if searches else "soak"], {"normal_day": run, **searches}, sampler, list(commands), MACHINE)
 
 
 def test_the_report_names_each_endpoint_and_server_peak():
@@ -142,7 +144,7 @@ def test_the_report_names_each_endpoint_and_server_peak():
     table = load.markdown(report)
     assert "| home: /api/home | 10 | 55 | 96 | 99 | 0.0% | 0 | 0.33 |" in table
     assert "| api memory mb | 350 | 222.5 to 327.5 (GROWING) |" in table
-    assert f"Machine: {os.cpu_count()} x {load.processor()}." in table
+    assert "Machine: 4 x Synthetic CPU, usual machine (0.26 s)" in table and "Load test: ramp: passed" in table
     assert "200 staff open a page about every 60 s, and about every 30 s in one busy spell of 180 s" in table
     assert "Breaking point" not in table and "Saturation" not in table
     json.dumps(report)
@@ -160,6 +162,7 @@ LOG = [
     ("one", 104.5, "write_phase_completed", {"command_kind": "shift.create", "phase": "cleanup", "phase_wait_ms": 1.0}),
     ("one", 104.6, "http_request", {"status": 200, "duration_ms": 3700.0}),
     ("two", 102.0, "command_handler_started", {"command_kind": "shift.update", "threadpool_wait_ms": 1.0}),
+    ("two", 104.9, "database_wait_timeout", {"error_code": "55P03", "phase": "statement"}),
     ("two", 105.0, "http_request", {"status": 503, "duration_ms": 3001.0}),
     ("three", 105.0, "command_handler_started", {"command_kind": "swap.offer", "threadpool_wait_ms": 1.0}),
     ("three", 105.0, "write_attempt_started", {"command_kind": "swap.offer"}), ("three", 105.0, "write_lock_acquired", {"command_kind": "swap.offer", "lock_wait_ms": 0.0}),
@@ -176,6 +179,8 @@ def test_the_server_log_shows_where_the_time_of_a_save_goes(tmp_path):
     assert times == {"stored": 1, "timed_out": {"preparing": 1}, "write_lock_held": {"swap": 0.2, "shift": 0.05},
                      "average_ms": {"queue_ms": 150, "prepare_ms": 2000, "lock_wait_ms": 1000, "lock_held_ms": 500, "other_ms": 50}}
     assert load.save_times([], 100.0, 110.0)["average_ms"] == {}
+    gave_up = {command["kind"]: command.get("gave_up") for command in load.command_times(tmp_path / "server.log")}
+    assert gave_up == {"shift.create": None, "shift.update": pytest.approx(104.9), "swap.offer": None}
 
 
 def test_a_failed_run_keeps_a_short_server_log_without_sign_in_secrets(tmp_path):
@@ -249,6 +254,58 @@ def test_the_breaking_point_reports_the_first_timeout_and_does_not_fail():
     breaking.fail("rota: 1 acknowledged duties are missing")
     failed = report_of(finished_run(), breaking_point=breaking)
     assert not failed["passed"] and list(failed["failures"]) == ["breaking point: rota: 1 acknowledged duties are missing"]
+
+
+def test_a_slow_machine_is_a_remark_beside_a_failure_and_never_an_excuse(monkeypatch):
+    monkeypatch.setitem(MACHINE, "alone_seconds", 0.32)
+    assert report_of(finished_run())["passed"] and "ramp: passed\n" in load.markdown(report_of(finished_run()))
+    run = finished_run()
+    run.fail("save duty: shift.create: HTTP 503 COMMAND_WRITE_TIMEOUT", capacity=True)
+    assert not report_of(run)["passed"] and "ramp: ShiftEZ FAILED on a slow machine\n" in load.markdown(report_of(run))
+
+
+def test_the_report_says_what_a_timed_out_save_waited_for():
+    wait = {"for": "the same rota", "holder_ms": 9000, "holder_writes": True}
+    waits = [{**wait, "at": 103.9, "waited_ms": 2800}, {**wait, "at": 104.0, "waited_ms": 900, "for": "the write lock"},
+             {**wait, "at": 101.0, "waited_ms": 2900, "for": "the write lock"}]  # Over long before this save gave up
+    commands = [{"kind": "shift.create", "gave_up": 104.1}, {"kind": "shift.update", "gave_up": 108.0}, {"kind": "swap.offer"},
+                {"kind": "shift.create", "gave_up": 200.0}]
+    found = load.explain_timeouts(commands, waits, 100.0, 110.0)
+    assert found == [{"command": "shift.create", "for": "the same rota", "waited_ms": 2800, "holder_ms": 9000, "holder_writes": True},
+                     {"command": "shift.update", "for": "not seen"}]
+    table = "\n".join(load.timeout_table(found))
+    assert "| shift.create | the same rota | 2.8 | writing, with the write lock | 9.0 |" in table and "| shift.update | not seen | - | - | - |" in table
+    assert [load.waited_for(*seen) for seen in (("advisory", "SELECT pg_advisory_xact_lock($1)"), ("tuple", "UPDATE workspaces SET revision=$1"),
+        ("transactionid", "SELECT 1 FROM people FOR UPDATE"))] == ["the write lock", "the same rota", "a row of people"]
+
+
+@pytest.mark.postgres
+def test_a_lock_wait_in_postgresql_is_seen_with_its_holder(pg):
+    from sqlalchemy import create_engine, text
+    engine = create_engine(pg.settings.database_url)
+    update = text("UPDATE workspaces SET revision = revision WHERE id = :id")
+    rota = pg.workspace()["id"]
+    try:
+        with engine.connect() as holder, engine.connect() as watcher:
+            holder.execute(update, {"id": rota})
+
+            def wait():
+                with engine.begin() as waiting:
+                    waiting.execute(update, {"id": rota})
+
+            thread = threading.Thread(target=wait)
+            thread.start()
+            try:
+                deadline, seen = time.monotonic() + 30, []
+                while not seen and time.monotonic() < deadline:
+                    seen = load.lock_waits(watcher)
+                    watcher.rollback()
+            finally:
+                holder.rollback()
+                thread.join()
+    finally:
+        engine.dispose()
+    assert [(row["for"], row["holder_writes"]) for row in seen] == [("the same rota", False)]
 
 
 def test_the_normal_day_fails_when_the_server_is_too_busy():
@@ -328,9 +385,9 @@ def test_every_part_of_a_profile_runs_and_is_reported(name, monkeypatch):
     data = {"password": "unused", "other_markers": (), "our_markers": (), "duties": [{}] * profile.day.staff}
     runs = asyncio.run(load.drive(load.OwnedInstance(OWN, [running()]), profile, data, set()))
     assert worked == [plan for plan in (profile, profile.breaking, profile.saturation) if plan]
-    report = load.build_report(name, profile, runs, SimpleNamespace(error=None, samples=[]), [])
+    report = load.build_report(name, profile, runs, SimpleNamespace(error=None, samples=[], waits=[]), [], MACHINE)
     assert [part for part in ("breaking_point", "saturation") if report[part]] == [*runs][1:]
-    assert f"Load test: {name} (FAILED)" in load.markdown(report)
+    assert f"Load test: {name}: ShiftEZ FAILED\n" in load.markdown(report)
 
 
 @pytest.mark.parametrize("status,body,failed", [
@@ -380,6 +437,8 @@ def test_smoke_profile_finds_no_lost_writes_or_server_faults(tmp_path, capfd):
     for part in (report, report["breaking_point"], report["saturation"]):
         assert part["passed"] and part["correctness"]["accepted_duty_writes"] > 0
     assert report["correctness"]["swaps_checked"] > 0 and len(report["spells"]) == 3
+    assert report["machine"].keys() == MACHINE.keys() and isinstance(report["machine"]["alone_seconds"], float)
+    assert isinstance(report["timeouts"], list)
     assert report["saves"]["stored"] > 0 and report["saves"]["average_ms"]["lock_held_ms"] > 0
     with capfd.disabled():  # Keep the numbers in the job log, also from an xdist worker.
         print(f"\n{(tmp_path / 'smoke.md').read_text(encoding='utf-8')}\n{time.monotonic() - started:.0f} s in all", file=sys.stderr)

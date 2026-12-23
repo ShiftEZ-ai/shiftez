@@ -256,7 +256,7 @@ def _in_force_inputs(db, actor, day, *, for_reach=True):
             m.Department.id == actor.department_id)).one()
     from apps.api.snapshots import scheduling_inputs, tag_data
     from packages.domain.time import local_midnight
-    data = {'organisation': {'timezone': organisation.timezone},
+    data = {'organisation': {'timezone': organisation.timezone, 'week_start': organisation.week_start},
             'tags': tag_data(db, [department.id]),
             **scheduling_inputs(db, [department.id])}
     zone = organisation.timezone
@@ -1418,6 +1418,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
             "families": [{"id": f, "name": n} for f, n in FAMILIES], "entries": entries,
             'not_on_catalogue': not_on_catalogue if catalogue_id is None else [], "day": str(day),
             "attention": issues, "attention_counts": attention_counts(pending),
+            "rule_notices": _rule_notices(db, actor, day, capture),
             **(source if capture is not None else
                {'_live_definitions': live_definitions} if shared_body else {'source_options': source_options})}
 
@@ -1497,11 +1498,13 @@ def _catalogue_stamp(db, actor):
         func.coalesce(func.sum(m.RuleAcknowledgement.revision), 0),
         func.max(m.RuleAcknowledgement.revision), func.max(m.RuleAcknowledgement.created_at)).where(
             m.RuleAcknowledgement.department_id == actor.department_id)).one()
+    facts = db.execute(select(func.count(m.SchedulingFact.id), func.coalesce(func.sum(m.SchedulingFact.revision), 0),
+        func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v9', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v12', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
-            tuple(acknowledgements))
+            tuple(acknowledgements), tuple(facts))
 
 
 def catalogue_stamp(db, actor):
@@ -1614,6 +1617,16 @@ def catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue
                 building.set()
 
 
+def _rule_notices(db, actor, day, capture=None, ended=False):
+    """Rule lines that do not do what they say. Apart from `attention`, because nobody can acknowledge them away."""
+    if capture is not None:
+        from packages.domain.duty_relative_dates import notices, within
+        rows = [*capture.policies, *capture.inputs['scheduling_facts']]
+        return [notice for row in rows if row['status'] == 'active' for notice in notices(row) if within(notice, day)]
+    from .duty_relative import department_notices
+    return department_notices(db, actor.department_id, day, waiting=can_read_rules(actor), ended=ended)
+
+
 def attention_counts(issues):
     return {'rules': len({issue['rule_id'] for issue in issues}),
             'lines': len({(issue['rule_id'], line) for issue in issues for line in issue['line_ids']})}
@@ -1658,7 +1671,9 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
                               workspace_id is not None or selected['id'] in in_force_ids or selected['status'] == 'proposed') else None
     if reached is not None and selected['id'] not in reached['reach']:
         reached = None
-    return {'entry': entry, 'check': found, 'reach': reached, 'day': str(day)}
+    shown = {row['id'] for row in (entry['rule'], entry['proposed'], *entry['also_in_force']) if row}
+    return {'entry': entry, 'check': found, 'reach': reached, 'day': str(day),
+            'rule_notices': [notice for notice in _rule_notices(db, actor, day, ended=True) if notice['rule_id'] in shown]}
 
 
 def _history_keys():

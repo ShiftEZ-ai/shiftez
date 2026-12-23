@@ -46,10 +46,12 @@ globalThis.fetch=async(path,opts={})=>{
 };
 const save=draftImpact(form,ctx,read,true);
 const calcBtn=form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact');
+// The button is free again only when the calculation has dealt with its reply, however late that comes.
+const answered=async()=>{while(calcBtn.disabled)await settle();};
 
 // A local form error is actionable and must never be presented as a server delay.
 supervisor='';
-calcBtn.click();await settle();
+calcBtn.click();await answered();
 assert.match(form.querySelector('.notice.error')?.textContent||'',/Choose a supervisor/);
 assert.equal(previewCalls.length,0);
 await assert.rejects(()=>save(),/Choose a supervisor/);
@@ -57,7 +59,7 @@ supervisor='sup1';
 form.dispatchEvent(new Event('input'));
 
 // 1. Busy 503 DATABASE_READ_TIMEOUT preview renders warning tone (never red save error) and does not block Save.
-calcBtn.click();await settle();
+calcBtn.click();await answered();
 assert.equal(previewCalls.length,1);
 assert.equal(form.querySelector('.notice.error'),null);
 const warn=form.querySelector('.notice.warning');
@@ -69,7 +71,7 @@ assert.match(warn.textContent,/The system is busy\. Try again\./);
 previewResponder=()=>new Response(
   JSON.stringify({error:{code:'RATE_LIMITED',message:'Too many requests.'}}),
   {status:429,headers:{'content-type':'application/json'}});
-calcBtn.click();await settle();
+calcBtn.click();await answered();
 assert.equal(form.querySelector('.notice.error'),null);
 assert.match(form.querySelector('.notice.warning')?.textContent||'',/Preview unavailable.*nothing has been saved/i);
 
@@ -87,7 +89,7 @@ assert.equal(reply.workspace.revision,5);
 // Resolving the aborted preview late must not overwrite the form or throw.
 pendingPreview.send(new Response(JSON.stringify({error:{code:'DOUBLE_BOOKED',message:'Stale refusal'}}),
   {status:409,headers:{'content-type':'application/json'}}));
-await settle();
+await answered();
 assert.equal(form.querySelector('.notice.error'),null);
 """)
 
@@ -128,6 +130,8 @@ globalThis.fetch=async(path,opts={})=>{
 };
 const save=draftImpact(form,ctx,read,false);
 const calcBtn=form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact');
+// The button is free again only when the calculation has dealt with its reply, however late that comes.
+const answered=async()=>{while(calcBtn.disabled)await settle();};
 
 // 1. A slow preview error that arrives after the user changed form values is ignored (out-of-order guard).
 previewMode='slow';
@@ -136,20 +140,20 @@ supervisor='sup2';
 form.dispatchEvent(new Event('input',{bubbles:true}));await settle();
 slowPreview.send(new Response(JSON.stringify({error:{code:'DOUBLE_BOOKED',message:'Late refusal for old values'}}),
   {status:409,headers:{'content-type':'application/json'}}));
-await settle();
+await answered();
 assert.equal(form.querySelector('.notice.error'),null);
 
 // 2. Preview succeeds with fingerprint, first Save hits 500, then preview turns busy (clearing fingerprint),
 // and Retry still sends the exact same expected_fingerprint so api.ts reuses the exact same Idempotency-Key.
 previewMode='ok';
-calcBtn.click();await settle();
+calcBtn.click();await answered();
 await assert.rejects(()=>save(),/Temporary failure/);
 form.dispatchEvent(new Event('input')); // Unchanged values must still use the same receipt.
 assert.equal(commandKeys.length,1);
 assert.equal(commandBodies[0].expected_fingerprint,'fp-exact-1');
 
 previewMode='busy';
-calcBtn.click();await settle();
+calcBtn.click();await answered();
 assert.match(form.querySelector('.notice.warning')?.textContent||'',/Preview unavailable/);
 
 // Coalesce concurrent retries onto a single request too.
@@ -1208,7 +1212,9 @@ console.log(JSON.stringify({out,replay,control}));
 
 def test_marked_reply_invalidates_fix_lists_and_a_late_read_cannot_restore_them(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    run(client_modules, ''.join(app_fn(source, name) for name in ('forgetDraftFixes', 'applyFixReply', 'fixListFor')) + r"""
+    freshness = ''.join(cut(source, rf'\n(const {name} ?=.*?;)\n(?=/\*\*|const |//)') + '\n' for name in ('fixInputs', 'freshFix', 'readFix'))
+    run(client_modules, ''.join(app_fn(source, name) for name in ('forgetDraftFixes', 'applyFixReply', 'fixListFor')) + freshness + r"""
+const me={organisation:{input_revision:1}};
 const {readFixList,forgetFixList,lastFixList,heldFixList,fixSummaryOf,fixDeltaOf,deltaWords}=await mod('fix_list.js');
 const fixCache=new Map(),fixReading=new Map(),fixKey=String,settleDone=()=>{},fixPanelRota='w';
 let fixDraws=0,reads=0;

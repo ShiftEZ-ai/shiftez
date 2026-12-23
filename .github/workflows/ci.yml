@@ -422,6 +422,31 @@ jobs:
                 | "| \($longest.group) shard skew (max/avg) | \($skew * 100 | round / 100)x | <= 1.35x | \(verdict($skew > 1.35; "straggler \($longest.name), \($longest.seconds)s against an average of \($average | round)s")) |")
           ' "$jobs" >> "$GITHUB_STEP_SUMMARY"
 
+  # A required check of its own, so no other job waits for it. A critical pull request, or one labelled needs-review,
+  # needs a maintainer's "VERDICT: GO (<sha>)" for its head commit. A comment or label starts no run: re-run this job.
+  review-gate:
+    name: review-gate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # Read the changed files, labels, comments and reviews
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check for a critical review
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          # Optional logins of reviewers whose organisation membership is private, which this token cannot see.
+          CI_REVIEW_APPROVERS: ${{ vars.CI_REVIEW_APPROVERS }}
+        run: python3 scripts/ci_review_gate.py
+
   # Runs only after ci-gate has failed on main; ci-gate never waits for it. It proposes a revert pull request or opens
   # an issue, and never pushes to main. A cancelled run also fails ci-gate, but says nothing about the commit.
   red-main-guard:
@@ -622,12 +647,16 @@ jobs:
               ;;
           esac
 
-  # Calling release.yml here releases exactly the commit this run verified, however far main has moved since. ci-gate
-  # never waits for it. These permissions are only a ceiling: each job in release.yml asks for the ones it needs.
+  # Calling release.yml here releases exactly the commit this run verified, however far its branch has moved since. A
+  # release/* hotfix is only built, scanned and attested: it requests no deploy and never moves main's LKGR. ci-gate
+  # never waits for this job. These permissions are only a ceiling: each job in release.yml asks for the ones it needs.
   release:
-    name: Release (verified main)
+    name: Release (verified push)
     needs: [ci-gate]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'success'
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
+      needs.ci-gate.result == 'success'
     permissions:
       contents: read
       packages: write

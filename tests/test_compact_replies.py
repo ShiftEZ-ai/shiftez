@@ -56,7 +56,7 @@ def test_an_edit_reply_carries_the_check_once_as_a_summary(h):
     detail = h.detail(w)
     assert detail['shifts'] == before and 'validation' not in undone['workspace']
     assert undone['validation'] == {k: detail['workspace']['validation'][k]
-                                    for k in CHECK_SUMMARY if k in detail['workspace']['validation']}
+                                    for k in (*CHECK_SUMMARY, 'score') if k in detail['workspace']['validation']}
     again = _post(h, 'workspace.undo', {'reason': 'A repeated Undo must not redo the edit'},
                  w['id'], undone['workspace']['revision'], status=409)
     assert again['error']['code'] == 'NO_UNDO' and h.detail(w)['shifts'] == before

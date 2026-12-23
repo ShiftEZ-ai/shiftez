@@ -4566,6 +4566,8 @@ export type PrintLayout = {
   "closed"?: boolean;
   "totals"?: boolean;
   "compact"?: boolean;
+  "bars"?: "hour" | "day";
+  "overnight"?: boolean;
 };
 
 export type PrintSettings = {
@@ -6021,6 +6023,7 @@ export type ScheduleParticipant = {
 export type SchedulePlace = {
   "id": string;
   "name": string;
+  "code"?: string;
 };
 
 export type ScheduleReadLeave = {

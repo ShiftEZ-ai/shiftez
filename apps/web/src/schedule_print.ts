@@ -11,7 +11,7 @@ import {absentFrom,addDays,isClosed} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dimensionReader,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
-import {dutyCode,propertiesOf,sessionCode,sessionPlace} from './schedule_item.js';
+import {propertiesOf,sessionCode,sessionPlace} from './schedule_item.js';
 import type {SortKey} from './table_view.js';
 import {BOX_CODES,statesShortfall,teamProblem,type TeamLayout} from './team_view.js';
 import {timeOfDayAt,timesOfDay} from './times_of_day.js';
@@ -673,8 +673,8 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   const service_hues:Record<string,string>={};
   for(const [id,s] of services)service_hues[id]=colourOf(s,id);
 
-  // A place's own short code, else its name's initials, as a duty type's.
-  const placeCode=(r:Row|undefined)=>r?dutyCode({name:labelOf(r),short_code:r.short_code}):'';
+  // A place's or service's short form comes finished from the server (whereabouts.short_label), the one rule for it.
+  const placeCode=(r:Row|undefined)=>String(r?.code||'');
   const read=dimensionReader(ctx.catalogues,fullNameOf);
   const sessions:PrintSession[]=inPeriod.map(s=>{
     const c=cover.get(s.id),base=sessionColour(s),day=dayOf(s),time=partOf(s),first=services.get(String(s.service_ids?.[0]||''));

@@ -5785,6 +5785,10 @@ button.tl-ag-item{cursor:pointer}
 .export-subtitle{color:var(--ink-2);font-weight:500}
 .export-status,.export-filters{color:var(--muted)}
 .export-status.draft{color:var(--err-text);font-weight:600}
+/* A later page's head stands in the top margin, 5mm from the paper's edge at the least: a wide or normal margin loses no row. */
+.export-run{display:flex;align-items:baseline;gap:var(--space-3);margin:max(5mm - var(--pm),-7mm) 0 var(--space-1-5);font-size:var(--text-xs);line-height:1.45}
+.export-run>:is(strong,h2){flex:1 1 auto;min-width:0;font-weight:600;color:var(--ink)}
+.export-run>.export-status{flex:none;margin-left:auto}
 .export-sign{display:grid;grid-template-columns:2fr 2fr 1fr;gap:var(--space-6);margin-top:var(--space-4);font-size:var(--text-2xs);color:var(--muted)}
 .export-sign>span{margin-top:var(--space-7);padding-top:var(--space-1);border-top:1px solid var(--ink)}
 /* Compact footer-baseline key: shares the bottom baseline with footer metadata and Page N of M (key wraps upward on the left). */
@@ -5942,6 +5946,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-table .xl-band{vertical-align:middle;padding:var(--space-px) 0}
 .xl-filled{display:block;height:3px;margin:0 var(--space-px);border-radius:var(--radius-2xs);background:color-mix(in srgb,var(--ok) 55%,var(--surface))}.view-legend .xl-filled.lg-mark{display:inline-block;width:18px;height:3px;padding:0;vertical-align:middle}
 .xl-lack{display:inline-block;min-width:15px;padding:0 var(--space-0-5);border-radius:var(--r-xs);background:var(--err-text);color:var(--surface);font-size:var(--text-2xs);line-height:15px;font-weight:700;text-align:center}
+.xl-lack.xl-much{background:var(--info-text)}.xl-cover.xl-over,.xl-cover.xl-over>small{color:var(--info-text)}
 .xl-ticks{display:flex;justify-content:space-around;font-weight:400;font-size:var(--text-3xs);color:var(--muted)}.xl-ticks>i{font-style:normal}
 /* The HTML file: the same table under a plain title block; the file carries these rules itself. */
 .xl-web{box-sizing:border-box;min-width:100%;width:max-content;padding:var(--space-6);background:var(--surface);color:var(--ink);font-family:var(--font);font-size:var(--text-sm);line-height:1.45}
@@ -5951,7 +5956,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-web.xl-text-small .xl-root{font-size:var(--text-2xs)}.xl-web.xl-text-large .xl-root{font-size:var(--text-lg)}
 .xl-web.grey{filter:grayscale(1)}
 .xl-web>.xl-mast{position:sticky;left:var(--space-6);max-width:calc(100vw - 48px)}.xl-web .xl-mast .export-title{font-size:var(--text-5xl)}
-.xl-web-part+.xl-web-part{margin-top:var(--space-6)}.xl-web-part>h2{margin:0 0 var(--space-2);font-size:var(--text-lg)}
+.xl-web-part+.xl-web-part{margin-top:var(--space-6)}.xl-web .export-run{position:sticky;left:var(--space-6);max-width:calc(100vw - 48px);margin:0 0 var(--space-2)}.xl-web .export-run>h2{margin:0;font-size:var(--text-lg)}
 .xl-web-key{position:sticky;left:var(--space-6);max-width:min(960px,calc(100vw - 48px));margin-bottom:var(--space-2-5)}
 .xl-web-key .view-legend{position:static;display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-3-5);margin:0;padding:0;border:0;overflow:visible;font-size:var(--text-xs);color:var(--ink-2)}
 .xl-web-key .view-legend li{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;max-width:100%}
@@ -5976,7 +5981,7 @@ button.tl-ag-item{cursor:pointer}
      counts keep their columns and scroll beside the names. */
   .xl-web{width:auto;padding:var(--space-4)}
   .xl-web:has(.xl-bars,.xl-counts){width:max-content}
-  .xl-web>.xl-mast,.xl-web-key{left:var(--space-4);max-width:calc(100vw - 32px)}.xl-web .xl-mast-side{align-items:flex-start;max-width:none;text-align:left}
+  .xl-web>.xl-mast,.xl-web .export-run,.xl-web-key{left:var(--space-4);max-width:calc(100vw - 32px)}.xl-web .xl-mast-side{align-items:flex-start;max-width:none;text-align:left}
   .xl-web .xl-table:not(.xl-bars,.xl-counts),.xl-web .xl-table:not(.xl-bars,.xl-counts) :is(tbody,tr,th,td){display:block;width:auto;max-width:none;border:0}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) thead{display:none}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-row{padding:var(--space-2) 0;border-bottom:1px solid var(--line)}
@@ -5988,7 +5993,7 @@ button.tl-ag-item{cursor:pointer}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-group>.xl-group-head{position:sticky;left:0;padding:var(--space-2) var(--space-1)}
   .xl-web .xl-table.xl-counts .xl-head{min-width:96px;max-width:120px}
   .xl-web .xl-bars{--head-web:var(--head-phone)}}
-@media print{.xl-web{width:auto;padding:0;print-color-adjust:exact;-webkit-print-color-adjust:exact}.xl-web .xl-table :is(th,td),.xl-web>.xl-mast,.xl-web-key{position:relative;left:auto;top:auto}}
+@media print{.xl-web{width:auto;padding:0;print-color-adjust:exact;-webkit-print-color-adjust:exact}.xl-web .xl-table :is(th,td),.xl-web>.xl-mast,.xl-web .export-run,.xl-web-key{position:relative;left:auto;top:auto}}
 .export-body{flex:none}
 .export-body .wk-grid{min-width:0}
 .export-body :is(.tl,.ppl,.wk-scroller,.week-scroller,.table-scroll,.calendar-scroll,.rc-scroll,.sd-tl-scroll){overflow:visible;max-height:none}

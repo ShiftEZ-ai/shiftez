@@ -1240,7 +1240,13 @@ and a desktop window narrowed below it gets the same rule at once.
 - **What is off is nowhere in the file**: no text, tip, name for a screen reader, tab title, file name, ZIP or contents row, and
   no column of the CSV, which has the page's own fields. A name made of nothing that is on is "Schedule". A view drawn as on
   screen (Year) goes into a file without its tips. One mark cannot be switched off: *Draft, not published* is on every page,
-  picture and part of a draft, and in its file name (never a CSV row, so an import is not broken).
+  picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). What a switch leaves out
+  (closed sessions) is counted in the dialog, not in the file. With *Status* off nothing says published or closed, so closed
+  sessions, which would read as open ones, are left out. With *Open places* off *Places filled* keeps its figure and counts
+  none that is open. A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
+- **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
+  left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It
+  stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.
 - *Layout*, chosen by a small picture of each in its own hues, with a name and no description: **As on screen** (the default, and what a preset saved before layouts
   reads as), **Services by day**, **Daily rota** (days down, services across), **Calendar** (weeks down; it takes the whole
   month), **People by day**, **Coverage bars**, **Totals** and **List**. Everything a layout can change sits
@@ -1265,22 +1271,26 @@ and a desktop window narrowed below it gets the same rule at once.
   the cell says its own. While a large sheet is laid out the last one is dimmed and Save waits.
 - One plain model (`export_layout.ts`) and one renderer (`export_render.ts`) feed the preview, print, PNG, HTML and CSV, from
   the sessions the Schedule already drew: an export never shows more than the screen. Every session in range is drawn, or
-  counted in words ("Not shown: 2 closed sessions."); open places and sessions with no one on them have rows of their own.
+  counted in the dialog ("2 closed sessions not shown"); open places and sessions with no one on them have rows of their own.
 - **Coverage bars**: one row per person, once, days across. Colour says the coverage chosen (duty type, service or location):
   on this sheet no two share a colour while one is free, each has two letters, and the key names both. Rows may group by rank,
   programme or tag, or by the coverage itself; not grouping is the default.
-  - *Up to 8 days* a bar runs from its true start to its true end by the clock, on a day the clocks change too, and one night
+  - *Up to 8 days* the bars go by hour or by day, as chosen. By hour a bar runs from its true start to its true end by the clock, on a day the clocks change too, and one night
     is one bar across midnight; the last one ends on a day of its own.
-  - *Longer* a bar fills its day, and neighbouring days join ("×3") only where duty, service, location, time and
-    marks are all the same, shown or not. A night is the dark shade of its coverage and runs on
-    into the next day when that is free. Duties on one day share the row's height. The key says "Bars show days, not hours";
+  - *By day*, and always on a longer sheet, a bar fills its day, whatever its hours, and neighbouring days join ("×3") only where duty, service, location, time and
+    marks are all the same, shown or not. A night is the dark shade of its coverage and runs half a day on
+    into the next when that is free, whenever it ends; *Overnight* off, it is a day like the others. Duties on one day share the row's height. The key says "Bars show days, not hours";
     the web page's tip and a screen reader have the fields that are on, also those with no room in the bar.
   - A bar says what fits inside it, clear of its edges, whole or not at all: letters, "×3", then the chosen fields. What does
     not fit is taken out of the page (a bar too short for its letters has them beside it where that side is free), and each page's key explains only what is drawn on it, as it is drawn.
+  - **One short form** of a service or place everywhere: the stored code, else from its name, finished by the server
+    (`whereabouts.short_label`) and sent with the sessions. A sheet of bars writes it where every bar has room, inside or
+    beside it; else, and always past 8 days, the whole sheet goes by two letters: a stored code of two, else two of the name.
+    The key says only the form drawn and the name. The same code twice on a sheet is numbered.
   - One kind of code on a sheet: the coverage's letters on every bar, published and closed ones too (or the duty's code where a
     group's heading says the coverage). The duty's code is a field to switch on. Grey alone says published or closed.
   - *Places filled* is a band over the days, from the check alone: a quiet line where all are, a number where some are open,
-    "?" where the check does not say. Open places have the first row, dashed. No one assigned, closed and published read-only
+    "+1" where there are more people than needed, "?" where the check does not say. Open places have the first row, dashed. No one assigned, closed and published read-only
     duties are neutral. Greyscale adds a pattern to each colour.
 - A drawing that takes over 2 s says for how long over the preview, with Cancel: the choices stay, nothing can be saved, and
   *Draw again* draws it.
@@ -1294,7 +1304,7 @@ and a desktop window narrowed below it gets the same rule at once.
   On a laptop a week or a month's calendar fits the window; on a phone a table of words becomes a list per row; bars and
   counts scroll beside their names. As on screen, it is the
   table that says what the view shows (`layoutOfView`).
-- **The CSV** of a layout holds the chosen rows, columns and fields; bars and lists give one row per duty or session with ISO
+- **The CSV** of a layout holds the chosen rows, columns and fields (for bars *Time* is on by default, as the field list shows); bars and lists give one row per duty or session with ISO
   dates and times in columns of their own. The rota download (By day, By person, By service, Excel) holds at most
   `SCHEDULE_EXPORT_MAX_SHIFTS` sessions: past it the dialog says so before Save and offers the List layout, which has no limit.
 - Several views (*What*, in the order picked) times several date ranges (*Range › Choose dates*) are sets: with two or

@@ -242,34 +242,47 @@ def test_the_key_of_bars_explains_what_is_drawn_and_no_more(browser, live_server
     assert any(p['read_only'] for p in pages) and any(p['nights'] for p in pages)
 
 
-DRAFTS = """async ({small, large}) => {
+HEADS = """async ({small, large}) => {
     const {pagesOf} = await window.importBundle('schedule_export.js'), {STANDARD} = await window.importBundle('print_presets.js'), x = await window.importBundle('export_layout.js'), out = [];
-    for (const {key, layout} of x.LAYOUTS) for (const data of [small, large]) {
-        const {doc} = pagesOf([{title: 'Own title', period: 'Own period', department: 'Own department', status: 'Own rota', draft: true, by: 'Coordinator', filters: [], view: document.createElement('div'),
-            schedule: data, layout, days: {asked: data.days, shown: data.days}}], {...STANDARD, layout, include: ['key'], ...(data === large ? {scale: 'custom', scale_percent: 130} : {})});
+    const cases = [[small, true, ['key'], 'normal'], [large, true, ['key'], 'normal'], [large, true, ['key', 'title', 'period'], 'narrow'], [large, false, ['key', 'title', 'period'], 'normal'], [large, false, ['key', 'status'], 'wide']];
+    for (const {key, layout} of x.LAYOUTS) for (const [data, draft, include, margins] of cases) {
+        const {doc} = pagesOf([{title: 'Own title', period: 'Own period', department: 'Own department', status: 'Own rota', draft, by: 'Coordinator', filters: [], view: document.createElement('div'),
+            schedule: data, layout, days: {asked: data.days, shown: data.days}}], {...STANDARD, layout, include, margins, ...(data === large ? {scale: 'custom', scale_percent: 130} : {})});
         document.body.append(doc);
-        try { out.push({key, large: data === large, pages: [...doc.querySelectorAll('.export-page')].map(p => { const box = p.getBoundingClientRect(), marks = [...p.querySelectorAll('.export-status.draft')].filter(n => {
-            const r = n.getBoundingClientRect(); return n.textContent === 'Draft, not published' && r.width > 40 && r.left >= box.left && r.right <= box.right + 1 && r.bottom <= box.bottom + 1; });
-            return {marks: marks.length, own: /Own (title|period|department|rota)/.test(p.outerHTML), over: p.scrollHeight - Math.round(p.offsetHeight)}; })}); } finally { doc.remove(); }
+        try { out.push({key, large: data === large, draft, named: include.includes('title'), pages: [...doc.querySelectorAll('.export-page')].map(p => {
+            const box = p.getBoundingClientRect(), mm = 96 / 25.4, body = p.querySelector('.export-body').getBoundingClientRect(), run = p.querySelector('.export-run'), at = run?.getBoundingClientRect();
+            const marks = [...p.querySelectorAll('.export-status.draft')].map(n => { const r = n.getBoundingClientRect(), c = getComputedStyle(n);
+                return {said: n.textContent, seen: r.width > 40 && r.left >= box.left && r.right <= box.right + 1 && r.top >= box.top + 5 * mm - 1 && r.bottom <= body.top, look: [c.fontSize, c.fontWeight, c.color].join(' ')}; });
+            return {marks, head: !!p.querySelector('.export-head'), run: run && {said: run.textContent, tall: at.height, clear: at.top - box.top >= 5 * mm - 1 && at.bottom <= body.top}, own: /Own (title|period|department|rota)/.test(p.outerHTML), over: p.scrollHeight - Math.round(p.offsetHeight)}; })}); } finally { doc.remove(); }
     }
     return out; }"""
 
 
-def test_every_page_of_a_draft_says_so_in_every_layout(browser, live_server, h):
-    """One page or many, with Title, Period and Status off: a page can be hung up alone. What is off is nowhere on it."""
+def test_every_page_says_at_its_head_what_it_is_when_and_that_it_is_a_draft(browser, live_server, h):
+    """A page can be hung up alone. One page or many, whatever the margins; what is off is nowhere on it, and a published page with
+    nothing to say has no head."""
     checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         navigate(page, 'planner'); settled(page)
         who, period = people(8), days('2026-12-07', 7)
         small = schedule([session(i, d, [f'p{i:03}']) for i, d in enumerate(period)], who, period)
-        got = page.evaluate(DRAFTS, {'small': small, 'large': busy(60, 300)})
+        got = page.evaluate(HEADS, {'small': small, 'large': busy(60, 300)})
     finally:
         context.close()
-    assert len(got) == 14
+    assert len(got) == 35
     for sheet in got:
-        assert len(sheet['pages']) >= 3 if sheet['large'] else len(sheet['pages']) == 1, (sheet['key'], len(sheet['pages']))
-        assert all(p['marks'] == 1 and not p['own'] and p['over'] <= 1 for p in sheet['pages']), sheet
+        pages, draft = sheet['pages'], sheet['draft']
+        assert len(pages) >= 3 if sheet['large'] else len(pages) == 1, (sheet['key'], len(pages))
+        assert all(p['over'] <= 1 for p in pages), sheet
+        assert all([m['said'] for m in p['marks']] == ['Draft, not published'] * draft and all(m['seen'] for m in p['marks']) for p in pages), sheet
+        assert len({m['look'] for p in pages for m in p['marks']}) == draft, sheet  # as large and as red as on the first page
+        if not sheet['named'] and draft:
+            assert not any(p['own'] for p in pages), sheet
+        said = ('Own title · Own period' if sheet['named'] else '') + ('Draft, not published' if draft else '')
+        assert pages[0]['head'] and any(not p['head'] for p in pages[1:]) == sheet['large'], sheet
+        for p in pages:  # a page that begins a part of the dates has the whole head, as the first has
+            assert (p['run'] is None) if p['head'] or not said else p['run'] and p['run']['said'] == said and p['run']['tall'] < 20 and p['run']['clear'], sheet
 
 
 def test_what_include_leaves_out_is_in_no_file_and_no_name(browser, live_server, h, tmp_path):
@@ -294,10 +307,18 @@ def test_what_include_leaves_out_is_in_no_file_and_no_name(browser, live_server,
                 assert '<title>Schedule (draft, not published)</title>' in web and 'Draft, not published' in web and 'Coverage bars' not in web and '<caption' not in web
             if suffix == '.csv':
                 head, *rows = csv.reader(io.StringIO(path.read_text(encoding='utf-8-sig')))
-                assert head[:3] == ['Person', 'Service', 'Date'] and 'Duty type' not in head and 'Start' not in head and rows
-            if suffix != '.csv':
-                expect(dialog).to_have_count(0)
-                dialog = open_dialog(page)
+                assert head[:6] == ['Person', 'Service', 'Start date', 'Start', 'End date', 'End'] and 'Duty type' not in head and rows
+            expect(dialog).to_have_count(0)
+            dialog = open_dialog(page)
+        # A PDF is called what the tab is called while it is made, and the tab has its own name again afterwards.
+        tab = page.title()
+        page.evaluate('() => { window.print = () => { window.__pdf = document.title; }; }')
+        choose(dialog, 'Format', 'Print / PDF')
+        dialog.get_by_role('button', name='Print…', exact=True).click()
+        page.wait_for_function('() => window.__pdf')
+        assert page.evaluate('() => window.__pdf') == 'Schedule (draft, not published)'
+        page.evaluate("() => window.dispatchEvent(new Event('afterprint'))")
+        assert page.title() == tab != 'Schedule (draft, not published)'
     finally:
         context.close()
 
@@ -545,5 +566,38 @@ def test_a_sheet_says_when_it_was_printed_on_the_departments_clock(browser, live
         choose(dialog, 'Format', 'Web page (HTML)')
         expect(preview.locator('.xl-web .xl-table')).to_be_visible()
         assert saved.search(save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8'))
+    finally:
+        context.close()
+
+
+def test_bars_go_by_hour_or_by_day_and_their_data_has_times(browser, live_server, h, tmp_path):
+    """A week offers the choice, a month is by day anyway; as data the bars' Time is on in the list of fields, and can be switched off."""
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 1000})
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        choose(dialog, 'Layout', 'Coverage bars')
+        expect(preview.locator('.xl-ticks').first).to_be_visible()
+        dialog.get_by_text('Customise', exact=True).click()
+        eye = lambda name: dialog.get_by_role('button', name=name, exact=True)
+        expect(eye('Show Time')).to_be_visible()
+        choose(dialog, 'Each bar', 'By day')
+        expect(preview.locator('.xl-ticks')).to_have_count(0)
+        expect(preview.locator('.xl-bar').first).to_be_visible()
+        assert set(preview.locator('.xl-table .xl-bar').evaluate_all('ns => ns.map(n => n.style.getPropertyValue("--from"))')) == {'0'}
+        choose(dialog, 'Format', 'Data (CSV)')
+        expect(eye('Hide Time')).to_be_visible()
+        eye('Hide Time').click()
+        expect(preview.locator('.export-csv')).not_to_contain_text('Start date')
+        eye('Show Time').click()
+        expect(preview.locator('.export-csv')).to_contain_text('Start date')
+        # What was chosen for the data is not carried to the page, nor the other way round.
+        choose(dialog, 'Format', 'Image (PNG)')
+        expect(eye('Show Time')).to_be_visible()
+        dialog.get_by_label('Range', exact=True).select_option('month')
+        expect(dialog.get_by_role('radiogroup', name='Each bar', exact=True)).to_be_hidden()
+        dialog.get_by_label('Range', exact=True).select_option('view')
+        expect(dialog.get_by_role('radiogroup', name='Each bar', exact=True)).to_be_visible()
     finally:
         context.close()

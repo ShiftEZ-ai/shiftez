@@ -66465,6 +66465,20 @@
             "default": false,
             "title": "Compact",
             "type": "boolean"
+          },
+          "bars": {
+            "default": "hour",
+            "enum": [
+              "hour",
+              "day"
+            ],
+            "title": "Bars",
+            "type": "string"
+          },
+          "overnight": {
+            "default": true,
+            "title": "Overnight",
+            "type": "boolean"
           }
         },
         "title": "PrintLayout",
@@ -69009,6 +69023,20 @@
           "compact": {
             "default": false,
             "title": "Compact",
+            "type": "boolean"
+          },
+          "bars": {
+            "default": "hour",
+            "enum": [
+              "hour",
+              "day"
+            ],
+            "title": "Bars",
+            "type": "string"
+          },
+          "overnight": {
+            "default": true,
+            "title": "Overnight",
             "type": "boolean"
           }
         },
@@ -106097,6 +106125,11 @@
           },
           "name": {
             "title": "Name",
+            "type": "string"
+          },
+          "code": {
+            "default": "",
+            "title": "Code",
             "type": "string"
           }
         },

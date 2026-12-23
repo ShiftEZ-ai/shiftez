@@ -11247,6 +11247,9 @@ class PrintLayout(Schema):
     totals: bool = Field(default=True, strict=True)
     # Cells in as few lines as they need: a session's people side by side, so a month can be one sheet.
     compact: bool = Field(default=False, strict=True)
+    # Bars: from their start to their end by the clock (up to a week or so), or whole days; and whether a night looks different.
+    bars: Literal["hour", "day"] = "hour"
+    overnight: bool = Field(default=True, strict=True)
 
     @model_validator(mode="after")
     def valid_print_layout(self):
@@ -12884,6 +12887,8 @@ class ScheduleContactLabel(CalendarPerson):
 class SchedulePlace(ReadProjection):
     id: str
     name: str
+    # The short form every view writes: the stored short code, else from the name (whereabouts.short_label).
+    code: str = ''
 
 
 class ScheduleReadSegment(ReadProjection):

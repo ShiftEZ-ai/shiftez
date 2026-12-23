@@ -18,8 +18,8 @@ import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPr
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
-import {LAYOUTS,axesFit,axisName,buildLayout,changeLayout,csvForm,fieldName,fieldsOf,hiddenWords,isPersonDim,isTimeAxis,layoutRows,layoutTitle,sameLayout,sheetFacts,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
-import {DRAFT,draftMark,drain,drawLayout,evenColumns,headingWidth,htmlFile,markWords,masthead,onlyShown,settleBars,usedCss,webPage} from './export_render.js';
+import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
+import {DRAFT,draftMark,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,usedCss,webPage} from './export_render.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -754,9 +754,9 @@ function sliceDayGrid(base:HTMLElement,kind:'people'|'week-dom',keep:ReadonlySet
 }
 /** A layout's model, built once for what is drawn and what the summary says of it. */
 const models=new WeakMap<PrintData,{key:string;model:LayoutModel}>();
-function modelOf(data:PrintData,layout:Layout):LayoutModel{
-  const key=JSON.stringify(layout),had=models.get(data);if(had?.key===key)return had.model;
-  const model=buildLayout(data,layout);models.set(data,{key,model});return model;
+function modelOf(data:PrintData,layout:Layout,include:readonly string[]):LayoutModel{
+  const status=include.includes('status'),key=JSON.stringify([layout,status]),had=models.get(data);if(had?.key===key)return had.model;
+  const model=buildLayout(data,layout,status);models.set(data,{key,model});return model;
 }
 /** A chosen layout as pages: whole when its columns fit the paper at a readable size, else in parts of whole columns (days
  *  by week), each with its rows, so nothing is shrunk past reading or cut at the edge. Every session is on one of them. */
@@ -764,12 +764,16 @@ function modelOf(data:PrintData,layout:Layout):LayoutModel{
 const sheetPeriod=(src:ExportSource)=>{const d=src.days?.asked;return /\d{4}/.test(src.period)||!d?.length?src.period:datesLabel(d[0],d.at(-1)!);};
 function* layoutSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,floor:number,defaultWeekStart:number):Generator<void,PreparedSlice[]>{
   if(!src.schedule)throw new Error('These days could not be read for this layout. Choose As on screen, or try again.');
-  const model=modelOf(src.schedule,src.layout!),keyed=s.include.includes('key'),facts=sheetFacts(model),when=sheetPeriod(src);yield;
-  const slice=function*(only:string[]|undefined,period:string,subtitle:string|null,zoom?:number){const b=yield* drawLayout(model,only,{key:!keyed,title:!s.include.includes('title')});
+  const model=modelOf(src.schedule,src.layout!,s.include),keyed=s.include.includes('key'),facts=sheetFacts(model),when=sheetPeriod(src);yield;
+  let codes=false;
+  const slice=function*(only:string[]|undefined,period:string,subtitle:string|null,zoom?:number){const b=yield* drawLayout(model,only,{key:!keyed,title:!s.include.includes('title'),codes});
     return {drawn:b.drawn,at:{src,owner,copy:b.root,legends:keyed?[b.legend]:[],dropDutyTypes:false,period,subtitle,zoom} as PreparedSlice};};
   // The size it is meant for, and the least it may shrink to before it takes more pages instead.
   const base=s.scale==='custom'?s.scale_percent!/100:TEXT[s.text_size],keys=model.columns.map(c=>c.key),shrinks=s.scale==='fit_width'||s.scale==='fit_page',least=shrinks?Math.min(floor,base):base;
-  const whole=yield* slice(undefined,when,null);whole.at.facts=facts;yield;
+  let whole=yield* slice(undefined,when,null);yield;
+  if(longCodes(model)){const probe=el('div',{class:'export-body'},whole.at.copy.cloneNode(true));probe.style.setProperty('width',box.width/base+'px');probe.style.setProperty('zoom',String(base));
+    host.replaceChildren(el('section',{class:'export-page export-sheet'},probe));codes=!lettersFit(probe);yield;if(codes)whole=yield* slice(undefined,when,null);}
+  whole.at.facts=facts;yield;
   // One layout tells every width: its columns are as narrow as their words allow once it is wider than the page. Bars have
   // days of one width, so their heading alone says it.
   const copy=whole.at.copy,trial=copy.cloneNode(model.layout.kind!=='bars') as HTMLElement;
@@ -888,9 +892,8 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   const {src,copy,legends,dropDutyTypes,period,subtitle}=slice;
   const inc=(k:Print['include'][number])=>s.include.includes(k);
   const warning=src.leavePartial?TERMS.leaveIncomplete:'';
-  const makeFooter=(keyEl:HTMLElement|null,meta:string,pageNum='',headed=false):{foot:HTMLElement;right:HTMLElement}=>{
-    // A page that has no title block of its own says here that it is a draft.
-    const right=el('div',{class:'export-foot-right'},src.draft&&!headed?draftMark():'',warning?el('strong',{},warning):'',meta?el('span',{class:'export-foot-meta'},meta):'',pageNum?el('span',{class:'export-page-num'},pageNum):'');
+  const makeFooter=(keyEl:HTMLElement|null,meta:string,pageNum=''):{foot:HTMLElement;right:HTMLElement}=>{
+    const right=el('div',{class:'export-foot-right'},warning?el('strong',{},warning):'',meta?el('span',{class:'export-foot-meta'},meta):'',pageNum?el('span',{class:'export-page-num'},pageNum):'');
     return {foot:el('footer',{class:'export-foot'},keyEl||'',right),right};
   };
   const isSplit=!!subtitle;
@@ -904,25 +907,31 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   const sign=inc('signature')?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null;
   const shown=legends.filter(n=>!n.hidden&&n.querySelector('li[data-lg-entry]'));
   const sampleKey=inc('key')&&shown.length?pageKey(shown,copy,dropDutyTypes):null;
-  const named=[inc('title')?src.title:'',inc('period')?period:''].filter(Boolean).join(' · ');
-  const sampleMeta=[named,inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ');
+  // Every later page says at its top what it is, when, and that it is a draft: one of them may be all that is hung up.
+  const named=[inc('title')?src.title:'',inc('period')?subtitle||period:''].filter(Boolean);
+  const run=runningHead(named.length?[...named,src.layout&&slice.part||'']:[],src.draft);
+  const sampleMeta=inc('printed_by')?`Printed ${printed} by ${src.by}`:'';
   const sampleFoot=makeFooter(sampleKey,sampleMeta,inc('page_numbers')?'Page 99 of 99':'').foot;
   host.replaceChildren(el('section',{class:'export-page export-sheet'},head||'',sign||'',sampleFoot));
   const page0=host.firstElementChild as HTMLElement,footH=page0.querySelector('footer')!.getBoundingClientRect().height+6;
   const headH=head?head.getBoundingClientRect().height+10:0,signH=sign?sign.getBoundingClientRect().height+16:0;
   const rows=box.height-footH-signH-4;  // a little slack for rounding between screen and print
+  // The running head stands in the top margin (app.css .export-run), so it takes only the room that margin has not.
+  let runH=0;if(run){const from=el('div'),at=el('div');host.replaceChildren(el('section',{class:'export-page export-sheet'},el('div',{},from,run.cloneNode(true),at)));
+    runH=Math.max(0,at.getBoundingClientRect().top-from.getBoundingClientRect().top);}
+  const later=rows-runH;
   // Heights in paper px (measured zoomed); scrollWidth is unzoomed (CSS Viewport: only client rects are scaled).
   const wide=(x:Measured,z:number)=>(x.width??x.copy.scrollWidth)*z>box.width+1;
   let z=slice.zoom||0,hitFloor=false,m:Measured|null=null;
   // A chosen layout: with even columns where they fit, else by its words.
   if(z)for(const even of slice.heading?[true,false]:[false]){
     const own=copy.cloneNode(true) as HTMLElement;if(even)evenColumns(own.querySelector('table')!,box.width/z,slice.heading!);yield;
-    m=yield* measureTable(own,box.width/z,host,z,rows,s.repeat_headers,rows-headH,slice.widths);yield;if(!wide(m,z))break;}
-  if(!m||wide(m,z)){({zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor));yield;m=measure(src.layout?copy.cloneNode(true) as HTMLElement:copy,box.width/z,host,z,rows,s.repeat_headers,rows-headH);}
+    m=yield* measureTable(own,box.width/z,host,z,later,s.repeat_headers,rows-headH,slice.widths);yield;if(!wide(m,z))break;}
+  if(!m||wide(m,z)){({zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor));yield;m=measure(src.layout?copy.cloneNode(true) as HTMLElement:copy,box.width/z,host,z,later,s.repeat_headers,rows-headH);}
   const clipped=wide(m,z);yield;
   let foot=footH;  // the footer the last plan left room for
   const plansOf=(m:Measured):Plan[]=>{
-    const planned=(foot:number)=>m.container?plan(m,{first:rows+footH-foot-headH,next:rows+footH-foot},s.repeat_headers,
+    const planned=(foot:number)=>m.container?plan(m,{first:rows+footH-foot-headH,next:later+footH-foot},s.repeat_headers,
     // Each group, or each week of a month (its week bands or calendar week rows; other views draw a week per chunk).
     i=>s.page_break==='group'?m.units[i].kind==='group':s.page_break==='week'&&m.units[i].owners.some(o=>o.matches('.mo-wk,.sp-mo-week'))):[{rows:[],carry:-1,first:true}];
     if(!(src.layout&&sampleKey))return planned(footH);
@@ -945,11 +954,12 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   if(src.layout&&(s.scale==='fit_width'||s.scale==='fit_page')&&sliceCount===1&&m.units.length<=140&&plans.length<=12){
     const at=function*(k:number):Generator<void,Measured|null>{for(const even of slice.heading?[true,false]:[false]){
       const own=copy.cloneNode(true) as HTMLElement;if(even)evenColumns(own.querySelector('table')!,box.width/k,slice.heading!);yield;
-      const x=yield* measureTable(own,box.width/k,host,k,rows,s.repeat_headers,rows-headH);yield;if(!wide(x,k))return x;}
+      const x=yield* measureTable(own,box.width/k,host,k,later,s.repeat_headers,rows-headH);yield;if(!wide(x,k))return x;}
       return null;};
     const used=(x:Measured)=>x.heights.reduce((a,b)=>a+b,0)+x.pre+x.post,room=()=>rows+footH-foot-headH,least=Math.min(floor,z),from=z;
+    const said=(x:Measured)=>x.copy.querySelectorAll('.xl-letter,.xl-beside').length;  // larger words never cost a bar its letters
     if(plans.length===1&&s.text_size!=='small'&&src.layout.kind!=='list'){
-      for(let k=from*Math.min(1.45,room()/Math.max(1,used(m))),n=0;n<3&&k>from*1.04;k=from+(k-from)*.6,n++){const x=yield* at(k),p=x&&plansOf(x);if(x&&p!.length===1){m=x;z=k;plans=p!;break;}}
+      for(let k=from*Math.min(1.45,room()/Math.max(1,used(m))),n=0;n<3&&k>from*1.04;k=from+(k-from)*.6,n++){const x=yield* at(k),p=x&&plansOf(x);if(x&&p!.length===1&&said(x)===said(m)){m=x;z=k;plans=p!;break;}}
     }else if(plans.length>1&&s.scale==='fit_width'&&s.text_size!=='large')for(const k of [from*.93,from*.86,least]){if(k<least||k>=z)continue;
       const x=yield* at(k),p=x&&plansOf(x);if(x&&p!.length<plans.length){m=x;z=k;plans=p!;if(p!.length===1)break;}}
     // A calendar or a table that nearly fills one page is drawn to its foot, so it reads as made for the paper.
@@ -963,9 +973,8 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
     const last=i===plans.length-1,body=el('div',{class:'export-body'},m.container?pageCopy(m,p,last,s.repeat_headers):m.copy.cloneNode(true));
     body.style.setProperty('width',box.width/z+'px');body.style.setProperty('zoom',String(z));
     const keyEl=inc('key')&&shown.length?pageKey(shown,body,dropDutyTypes):null;
-    const meta=[i>0?named:'',inc('printed_by')?`Printed ${printed} by ${src.by}`:''].filter(Boolean).join(' · ');
-    const {foot:footer,right}=makeFooter(keyEl,meta,'',i===0&&!!head);
-    const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},i===0&&head?head.cloneNode(true):'',body,last&&sign?sign.cloneNode(true):'',footer);
+    const {foot:footer,right}=makeFooter(keyEl,sampleMeta);
+    const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},(i?run:head)?.cloneNode(true)||'',body,last&&sign?sign.cloneNode(true):'',footer);
     sheets.push({page,foot:footer,right});owners.push(slice.owner);doc.append(page);
   }
   const floorLimited=s.scale==='fit_page'&&(sliceCount>1||(plans.length>1&&(hitFloor||s.page_break==='none')));
@@ -1043,18 +1052,20 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
 
 // ---- Output ----
 let printing:(()=>void)|null=null;
-/** PDF: the pages alone, each on a sheet of the chosen paper (no browser margins), light theme, then the print window. */
-function printPdf(doc:HTMLElement,s:Print,own=false){
+/** PDF: the pages alone, each on a sheet of the chosen paper (no browser margins), light theme, then the print window.
+ *  `name`: what the PDF is called, which a browser takes from the tab. Without one (Rules) the pages are their host's own. */
+function printPdf(doc:HTMLElement,s:Print,name=''){
   printing?.();  // an earlier export whose print window never reported back
   // A PDF keeps names meant for a screen reader: those of a view as on screen are not in it (a layout's are its fields').
-  if(!own)doc.querySelectorAll('.export-body').forEach(b=>{if(!b.querySelector('.xl-table'))onlyShown(b);});
+  if(name)doc.querySelectorAll('.export-body').forEach(b=>{if(!b.querySelector('.xl-table'))onlyShown(b);});
   const root=document.documentElement,theme=root.getAttribute('data-theme'),box=pageBox(s);
   root.setAttribute('data-theme','light');
   // The page size of this print alone (CSP allows constructed sheets; an inline <style> would be refused).
   const page=new CSSStyleSheet();page.replaceSync(`@page{size:${box.pw}mm ${box.ph}mm;margin:0}`);
   document.adoptedStyleSheets=[...document.adoptedStyleSheets,page];
+  const tab=document.title;if(name)document.title=name;
   const host=el('div',{id:'export-print'},doc);document.body.append(host);document.body.classList.add('exporting');
-  const done=printing=()=>{printing=null;host.remove();document.body.classList.remove('exporting');document.adoptedStyleSheets=document.adoptedStyleSheets.filter(x=>x!==page);
+  const done=printing=()=>{printing=null;if(name&&document.title===name)document.title=tab;host.remove();document.body.classList.remove('exporting');document.adoptedStyleSheets=document.adoptedStyleSheets.filter(x=>x!==page);
     if(theme===null)root.removeAttribute('data-theme');else root.setAttribute('data-theme',theme);};
   window.addEventListener('afterprint',done,{once:true});
   try{window.print();}catch(error){done();throw error;}
@@ -1146,8 +1157,8 @@ export const datesLabel=(a:string,b:string)=>a===b?formatDay(a,'UTC',true):`${fo
 export interface BundleItem{view:string;group?:string;asked:string[];shown:string[];page:number;pages:number;draft:boolean;ext:'png'|'html'|'csv'}
 /** The bundle's flat file list, numbered across the ZIP and zero-padded to the count so every file browser lists it in
  *  the dialog's order ("04 People · 7–13 Dec 2026 · page 4 of 15.png"), and its contents file (numbered 0, first), one
- *  row per file with every day asked for, shown or not. A title or dates left off the pages are in none of the names or
- *  rows; a draft is always one. */
+ *  row per file with every day asked for, shown or not. A title, dates or status left off the pages is in none of the names
+ *  or rows; only a draft's own name always says so. */
 export function bundleFiles(all:BundleItem[],include:readonly string[]=['title','period','status']):{names:string[];contentsName:string;contents:string}{
   const width=Math.max(2,String(all.length).length),titled=include.includes('title'),dated=include.includes('period');
   const items=all.map(it=>({...it,...(titled?{}:{view:'',group:''}),...(dated?{}:{asked:[],shown:[]})}));
@@ -1155,9 +1166,9 @@ export function bundleFiles(all:BundleItem[],include:readonly string[]=['title',
     it.ext==='png'?`page ${it.page} of ${it.pages}`:''].filter(Boolean).join(' · ')}${it.draft?' (draft, not published)':''}.${it.ext}`));
   const rows=items.map((it,i)=>{const on=new Set(it.shown),gone=it.asked.filter(d=>!on.has(d));
     return [names[i],it.view,it.group||'',it.asked[0]||'',it.asked.at(-1)||'',it.asked.filter(d=>on.has(d)).join(' '),gone.length?gone.join(' ')+' hidden by the view':'',
-      String(it.page),String(it.pages),it.draft?DRAFT:include.includes('status')?'Published':''];});
+      String(it.page),String(it.pages),...(include.includes('status')?[it.draft?DRAFT:'Published']:[])];});
   return {names,contentsName:`${'0'.repeat(width)} Contents.csv`,
-    contents:'﻿'+csvText([['File','View','Group','First day','Last day','Days shown','Days not shown','Page','Pages','Status'],...rows])};
+    contents:'﻿'+csvText([['File','View','Group','First day','Last day','Days shown','Days not shown','Page','Pages',...(include.includes('status')?['Status']:[])],...rows])};
 }
 /** The ZIP's name: the department and the first to the last day of every set, " (includes draft)" when one shows a draft. */
 export function bundleName(department:string,items:BundleItem[],include:readonly string[]=['title','period']):string{
@@ -1283,15 +1294,16 @@ const NOBODY='No one in the chosen groups for these days.';
 /** Sources that draw `layout` instead of the view, titled by it; several views in one download keep their own name too. */
 export const withLayout=(srcs:ExportSource[],layout:Layout|null,several=false):ExportSource[]=>!layout?srcs
   :srcs.map(z=>({...z,layout,title:[layoutTitle(layout),several?z.title:''].filter(Boolean).join(' · ')}));
-/** The CSV of a chosen layout: its own rows, columns and fields. A range drawn in several parts has one header. */
-export function layoutCsv(srcs:ExportSource[]):string|null{
-  const rows=srcs.flatMap((z,i)=>{const m=modelOf(z.schedule!,csvForm(z.layout!));return m.total?layoutRows(m,markWords).slice(i&&z.layout!.kind!=='grid'?1:0):[];});
+/** The CSV of a chosen layout: its own rows, columns and fields, and its status where that is on. A range drawn in several
+ *  parts has one header. */
+export function layoutCsv(srcs:ExportSource[],include:readonly string[]):string|null{
+  const rows=srcs.flatMap((z,i)=>{const m=modelOf(z.schedule!,csvForm(z.layout!),include);return m.total?layoutRows(m,markWords).slice(i&&z.layout!.kind!=='grid'?1:0):[];});
   return rows.length?csvText(rows):null;
 }
 /** Bars settled at the web page's own width, which is the same on every screen (app.css .xl-web .xl-bars). */
-function settleWeb(root:HTMLElement,s:Print){
+function settleWeb(root:HTMLElement,s:Print):boolean{
   const {host,done}=offscreen(`export-sheet xl-web xl-text-${s.text_size}`,true);
-  host.append(root);settleBars(root);root.remove();done();
+  host.append(root);const fit=lettersFit(root);root.remove();done();return fit;
 }
 /** The HTML file's page: the chosen layout, else the table that says what the view shows; a view with no sessions of its
  *  own to lay out (Year) as it is drawn. */
@@ -1299,13 +1311,13 @@ function* webSteps(srcs:ExportSource[],s:Print):Generator<void,HTMLElement>{
   const inc=(k:Include)=>s.include.includes(k),z=srcs[0],days=srcs.flatMap(x=>x.days?.shown||[]);
   const parts:Parameters<typeof webPage>[1]=[];
   for(const x of srcs){const l=x.layout||x.viewLayout;
-    if(x.schedule&&l){const m=modelOf(x.schedule,l);yield;const b=yield* drawLayout(m,undefined,{key:!inc('key'),title:!inc('title')});
-      if(l.kind==='bars'){yield;settleWeb(b.root,s);yield;}
+    if(x.schedule&&l){const m=modelOf(x.schedule,l,s.include);yield;const off={key:!inc('key'),title:!inc('title')};let b=yield* drawLayout(m,undefined,off);
+      if(l.kind==='bars'){yield;if(!settleWeb(b.root,s)&&longCodes(m)){b=yield* drawLayout(m,undefined,{...off,codes:true});settleWeb(b.root,s);}yield;}
       parts.push({period:x.period,root:b.root,legend:!inc('key')?null:l.kind==='bars'?pageKey([b.legend],b.root):b.legend,draft:x.draft});continue;}
     const copy=cleanCopy(x.view,s,true),keys=[...copy.querySelectorAll<HTMLElement>('.view-legend')];keys.forEach(n=>n.remove());onlyShown(copy);
     parts.push({period:x.period,root:el('div',{class:'export-body'},copy),legend:pageKey(keys,copy),draft:x.draft});yield;}
   const only=srcs.length===1&&z.schedule&&(z.layout||z.viewLayout);
-  return webPage({facts:inc('period')&&only?sheetFacts(modelOf(z.schedule!,only)):'',title:inc('title')?z.title:'',department:inc('title')?z.department:'',period:inc('period')?srcs.length>1&&days.length?datesLabel(days[0],days.at(-1)!):sheetPeriod(z):'',
+  return webPage({facts:inc('period')&&only?sheetFacts(modelOf(z.schedule!,only,s.include)):'',title:inc('title')?z.title:'',department:inc('title')?z.department:'',period:inc('period')?srcs.length>1&&days.length?datesLabel(days[0],days.at(-1)!):sheetPeriod(z):'',
     status:z.draft?DRAFT:inc('status')?z.status:'',draft:z.draft,filters:inc('filters')?z.filters:[],printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
     warning:srcs.some(x=>x.leavePartial)&&!z.layout?TERMS.leaveIncomplete:undefined},inc('period')?parts:parts.map(p=>({...p,period:''})),{grey:s.colour==='greyscale',text:s.text_size,sign:inc('signature')});
 }
@@ -1313,7 +1325,7 @@ function* webSteps(srcs:ExportSource[],s:Print):Generator<void,HTMLElement>{
 export const fileTitle=(src:Pick<ExportSource,'title'|'period'|'draft'>,s:Pick<Print,'include'>,between=' ')=>
   ([s.include.includes('title')?src.title:'',s.include.includes('period')?src.period:''].filter(Boolean).join(between)||'Schedule')+(src.draft?' (draft, not published)':'');
 /** The file itself: that page with the rules it needs, light and self-contained. */
-const htmlOf=async(srcs:ExportSource[],s:Print,stop:()=>boolean)=>{const page=await inSteps(webSteps(srcs,s),stop);return page&&htmlFile(fileTitle(srcs[0],s,' · '),page,usedCss(page));};
+export const htmlOf=async(srcs:ExportSource[],s:Print,stop:()=>boolean)=>{const page=await inSteps(webSteps(srcs,s),stop);return page&&htmlFile(fileTitle(srcs[0],s,' · '),page,usedCss(page));};
 
 // ---- The dialog ----
 /** A drawing that takes longer than this says how long it has been, with Cancel. */
@@ -1581,7 +1593,9 @@ export function exportDialog(host:ExportHost){
       const pct=field('Zoom (%)','number',s.scale_percent??100,{min:25,max:200,step:5});pct.wrap.hidden=s.scale!=='custom';
       pct.input.addEventListener('change',()=>{if(pct.input.reportValidity())change({scale_percent:Number(pct.input.value)});});
       const scale=sel('Scale','scale',SCALES);scale.querySelector('select')!.addEventListener('change',()=>{pct.wrap.hidden=s.scale!=='custom';});
-      const includes=INCLUDES.filter(([k])=>k!=='page_numbers'||exportFormat!=='html').map(([k,label])=>{const c=check(label,s.include.includes(k));
+      // Data has a name and rows, but no page: only what those can say.
+      const data=exportFormat==='csv';
+      const includes=INCLUDES.filter(([k])=>data?['title','period','status'].includes(k):k!=='page_numbers'||exportFormat!=='html').map(([k,label])=>{const c=check(label,s.include.includes(k));
         c.input.addEventListener('change',()=>change({include:c.input.checked?[...s.include,k]:s.include.filter(x=>x!==k)}));return c.wrap;});
       const repeat=check('Repeat column headers on every page',s.repeat_headers);repeat.input.addEventListener('change',()=>change({repeat_headers:repeat.input.checked}));
       const people=host.people,each=grouped();
@@ -1594,7 +1608,7 @@ export function exportDialog(host:ExportHost){
           el('div',{class:'export-pair'},scale,pct.wrap),...seg('Margins','margins',MARGINS),
           ...(exportFormat==='png'?[...segment('Image quality',Object.entries(PRINT_IMAGE_DPI),String(dpiOf(s)),k=>change({image_dpi:Number(k) as Print['image_dpi']},false)),pageSlot]:[]));
       const look=tabular?'':section('Appearance',...seg('Text size','text_size',TEXT_SIZES),...seg('Colour','colour',[['colour','Colour'],['greyscale','Greyscale']]));
-      const include=tabular?'':section('Include',el('div',{class:'export-checks'},...includes),web?'':repeat.wrap);
+      const include=tabular&&!data?'':section('Include',el('div',{class:'export-checks'},...includes),web||data?'':repeat.wrap);
       const preset=tabular?'':el('div',{class:'export-preset-row'},el('span',{class:'dt-pop-label'},'Preset'),presetButton);
       paintGroups();
       // A phone by group: the choices that make the groups first, every other setting in More settings in its usual order.
@@ -1604,7 +1618,9 @@ export function exportDialog(host:ExportHost){
       sync();
     }
     // ---- Layout: a few whole layouts to choose from, and behind one step everything each can change ----
-    let customOpen=false;
+    let customOpen=false,hoursBox:HTMLElement|null=null;
+    /** Sheets of more days than keep their hours are by day anyway: there is nothing to choose. */
+    const paintHours=()=>{if(hoursBox)hoursBox.hidden=!!sources.length&&sources.every(x=>(x.schedule?.days.length??0)>HOUR_BAR_DAYS);};
     const relayout=(layout:Layout|null,focus='',more:Partial<Print>={})=>{if(closed||bundling||saving)return;applyDefault=false;serverError='';s=normalise({...s,...more,layout});refresh();
       setTimeout(()=>{if(closed||bundling)return;build();if(focus)body.querySelector<HTMLElement>(focus)?.focus();});void draw();};
     /** A layout this role is offered: rank, programme and tag only where its Schedule offers them. */
@@ -1650,33 +1666,34 @@ export function exportDialog(host:ExportHost){
           axis('rows',pick('Rows','rows',[{value:'none',label:'Duties'},...dims.map(d=>many(d.key)),...times.map(many)])),
           el('div',{class:'export-axes-cells','aria-hidden':'true'},...Array.from({length:9},()=>el('i')))),
           ...seg2('Each cell shows',[['cards','Duties'],['counts','Counts']],l.cells,k=>({cells:k as Layout['cells']})));}
-      else if(l.kind==='bars')out.push(...seg2('Bars show',PRINT_COVERAGE_KEYS.map(k=>[k,PRINT_COLOUR_LABELS[k]] as [string,string]),l.colour_by,k=>({colour_by:k as Layout['colour_by']})));
+      else if(l.kind==='bars')out.push(...seg2('Bars show',PRINT_COVERAGE_KEYS.map(k=>[k,PRINT_COLOUR_LABELS[k]] as [string,string]),l.colour_by,k=>({colour_by:k as Layout['colour_by']})),
+        hoursBox=el('div',{class:'field'},...seg2('Each bar',[['hour','By hour'],['day','By day']],l.bars,k=>({bars:k as Layout['bars']}))));
       else out.push(...seg2('One line for',[['none','Each session'],['person','Each person']],l.rows,k=>({rows:k as Layout['rows']})));
       const groups=l.kind==='bars'?[...(L!.people?PRINT_TEAM_KEYS.map(one):[]),one(l.colour_by)]:dims.filter(d=>d.key!==l.rows&&(l.kind==='list'||d.key!==l.columns)&&(l.kind!=='list'||l.rows==='person'||!d.person)).map(d=>one(d.key));
       const sorts=Object.entries(PRINT_SORT_LABELS).filter(([k])=>k==='time'?l.rows==='none':!k.startsWith('hours')||l.rows==='person'&&l.kind!=='list');
       out.push(el('div',{class:'export-pair'},pick('Group by','group_by',[{value:'none',label:'No groups'},...groups]),
         l.kind==='grid'&&isTimeAxis(l.rows)?'':pick('Sort by','sort',sorts.map(([value,label])=>({value,label:value==='name'&&l.rows!=='person'?'Name A–Z':label})))));
       if(l.kind!=='bars'&&l.cells!=='counts')out.push(pick('Colour by','colour_by',Object.entries(PRINT_COLOUR_LABELS).map(([value,label])=>({value,label}))));
-      const fields=fieldsOf(l),keys=fields.map(f=>f.key),isOn=(k:FieldKey)=>fields.find(f=>f.key===k)!.on;
+      const data=exportFormat==='csv',fields=fieldsOf(l,data),keys=fields.map(f=>f.key),isOn=(k:FieldKey)=>fields.find(f=>f.key===k)!.on;
       if(fields.length){
-        const save=(next:{key:FieldKey;on:boolean}[],focus:string)=>set({properties:next.map(f=>({key:f.key,on:f.on}))},focus);
+        const save=(next:{key:FieldKey;on:boolean}[],focus:string,chosen:FieldKey)=>set({properties:chosenFields(l,next,chosen,data)},focus);
         const rowsBox=el('div',{class:'vs-sec export-fields'});
         orderRows(rowsBox,keys,{on:isOn,name:fieldName,example:()=>null,locked:()=>false,
-          move:(k,to,focus)=>{const list=fields.filter(f=>f.key!==k);list.splice(to,0,fields.find(f=>f.key===k)!);save(list,focus);},
-          toggle:k=>save(fields.map(f=>f.key===k?{...f,on:!f.on}:f),`[data-part="${k}"] .vs-eye`)});
+          move:(k,to,focus)=>{const list=fields.filter(f=>f.key!==k);list.splice(to,0,fields.find(f=>f.key===k)!);save(list,focus,k);},
+          toggle:k=>save(fields.map(f=>f.key===k?{...f,on:!f.on}:f),`[data-part="${k}"] .vs-eye`,k)});
         out.push(el('div',{class:'dt-pop-label'},l.kind==='bars'?'In each bar, where it fits':l.kind==='list'?'Columns shown':'Shown, in this order'),rowsBox);}
       // Names: the view's own label, or one of the plain forms of it.
       const NAMES:[string,string,Layout['label']][]=[['','As in the view',null],['full','Full name',{parts:['full'],honorific:'none'}],['short','Short name',{parts:['short'],honorific:'none'}],['code','Short code',{parts:['code'],honorific:'none'}],['level','Full name and rank',{parts:['full','level'],honorific:'none'}]];
       const names=select('Names',NAMES.map(([value,label])=>({value,label})),NAMES.find(([,,v])=>JSON.stringify(v?.parts)===JSON.stringify(l.label?.parts))?.[0]??'');
       names.input.addEventListener('change',()=>set({label:NAMES.find(([k])=>k===names.input.value)![2]},'select[name="Names"]'));
-      const flag=(label:string,k:'coverage'|'closed'|'totals'|'compact',hint='')=>{const c=check(label,l[k],hint);c.input.addEventListener('change',()=>set({[k]:c.input.checked} as Partial<Layout>,`input[name="${label}"]`));return c.wrap;};
+      const flag=(label:string,k:'coverage'|'closed'|'totals'|'compact'|'overnight',hint='')=>{const c=check(label,l[k],hint);c.input.addEventListener('change',()=>set({[k]:c.input.checked} as Partial<Layout>,`input[name="${label}"]`));return c.wrap;};
       const covers=L!.coverage&&l.kind!=='list'&&!(l.kind==='grid'&&(isPersonDim(l.columns)||isTimeAxis(l.rows))),unchecked=!!sources[0]?.schedule&&!sources[0].schedule.checked;
       out.push(names.wrap,el('div',{class:'export-flags'},covers?flag('Places filled / needed','coverage',unchecked?'Shown once the rota is checked':''):'',
-        l.kind!=='list'&&(l.rows==='person'||l.cells==='counts')?flag('Totals','totals'):'',flag('Closed sessions','closed'),l.kind==='grid'&&l.cells==='cards'?flag('Compact cells','compact'):''));
+        l.kind!=='list'&&(l.rows==='person'||l.cells==='counts')?flag('Totals','totals'):'',flag('Closed sessions','closed'),l.kind==='grid'&&l.cells==='cards'?flag('Compact cells','compact'):'',l.kind==='bars'?flag('Overnight','overnight'):''));
       const title=field('Title','text',l.title||'',{maxlength:160,placeholder:layoutTitle({...l,title:null})});
       title.input.addEventListener('change',()=>set({title:title.input.value.trim()||null},'input[name="Title"]'));
       out.push(title.wrap);
-      return out;
+      paintHours();return out;
     }
     const serverPayloadNow=():ScheduleExportInput|null=>{
       if(!serverCtx?.rota||!serverMode())return null;
@@ -1822,9 +1839,9 @@ export function exportDialog(host:ExportHost){
       f.input.addEventListener('change',()=>{if(closed||saving)return;[at,groupPage1]=f.input.value.split(':').map(Number) as [number,number];paintSets();showGroupPage();});
       groupSlot.replaceChildren(f.wrap);};
     /** How many sessions a chosen layout draws, and what it leaves out, for the summary. */
-    const layoutNotes=(srcs:ExportSource[])=>{if(!s.layout)return '';const ms=srcs.filter(z=>z.schedule).map(z=>modelOf(z.schedule!,z.layout!)),n=ms.reduce((a,m)=>a+m.drawn,0),closed=ms.reduce((a,m)=>a+m.hidden.closed,0);
-      return (s.format==='csv'?` · ${plural(n,'session')}`:'')+(closed?` · ${plural(closed,'closed session')} not shown`:'')+(ms[0]&&hiddenWords({...ms[0],hidden:{closed:0}})?' · '+hiddenWords({...ms[0],hidden:{closed:0}}):'');};
-    const csvNow=(srcs:ExportSource[])=>srcs[0].layout?layoutCsv(srcs):csvOf(srcs[0].view);
+    const layoutNotes=(srcs:ExportSource[])=>{if(!s.layout)return '';const ms=srcs.filter(z=>z.schedule).map(z=>modelOf(z.schedule!,z.layout!,s.include)),out=leftOut(ms);
+      return (s.format==='csv'?` · ${plural(ms.reduce((a,m)=>a+m.drawn,0),'session')}`:'')+(out?' · '+out:'');};
+    const csvNow=(srcs:ExportSource[])=>srcs[0].layout?layoutCsv(srcs,s.include):csvOf(srcs[0].view);
     /** Fits what the preview holds to its box, and again whenever the box changes size (a first draw can finish before the
      *  dialog has one; a phone turns). A web page is scaled while that stays readable. Sheets show one whole page where
      *  there is height for it, so a sheet is judged as a sheet; the rest scroll beneath. */
@@ -1897,7 +1914,7 @@ export function exportDialog(host:ExportHost){
         if(want!==drawn){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
           const next=await hostDraw(ask,active,want);
-          if(!next||!next.length||stale())return;sources=next;drawn=want;
+          if(!next||!next.length||stale())return;sources=next;drawn=want;paintHours();
           if(sets.some((y,j)=>info[j]?.state==='failed'&&wantOf(y,s)===want)){
             for(let j=0;j<sets.length;j++)if(info[j]?.state==='failed'&&wantOf(sets[j],s)===want)info[j]={...info[j],state:undefined,error:''};paintSets();}
         }
@@ -2006,7 +2023,9 @@ export function exportDialog(host:ExportHost){
           info[i]={...info[i],state:'ready',page:''};paintSets();
         }
         if(closed)return;
-        if(print.format==='print'){const laid=await pagesOfAsync(all,print,layoutOpts(()=>closed));if(!laid||closed)return;printPdf(laid.doc,print);close();return;}
+        if(print.format==='print'){const laid=await pagesOfAsync(all,print,layoutOpts(()=>closed));if(!laid||closed)return;
+          const one=new Set(all.map(z=>z.title)).size===1,on=all.flatMap(z=>z.days?.asked||[]).sort();
+          printPdf(laid.doc,print,fileTitle({title:one?all[0].title:all[0].department,period:on.length?dayRange(on[0],on.at(-1)!):all[0].period,draft:all.some(z=>z.draft)},print));close();return;}
         // Every group empty in every range: nothing to save, said where Save is.
         if(each&&!files.length){failed=NOBODY;return;}
         const list=bundleFiles(items,print.include),enc=new TextEncoder();
@@ -2062,7 +2081,7 @@ export function exportDialog(host:ExportHost){
         locked=lockControls();host.keep?.(print);
         // A paged host draws afresh for the settings as chosen: the text saved as a file, the pages printed.
         if(paged){const out=await paged.pages(print);if(closed)return;
-          if(out.text!==undefined)download(new Blob([out.text],{type:'text/plain;charset=utf-8'}),out.name);else if(out.doc)printPdf(out.doc,print,true);
+          if(out.text!==undefined)download(new Blob([out.text],{type:'text/plain;charset=utf-8'}),out.name);else if(out.doc)printPdf(out.doc,print);
           close();return;}
         // A draft's file says so in its name, as its page says "Draft, not published"; the CSV's columns stay as they are.
         const src=from[0],name=fileTitle(src,print);
@@ -2070,7 +2089,7 @@ export function exportDialog(host:ExportHost){
         else if(print.format==='csv'){const csv=csvNow(from);if(csv&&!closed)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+'.csv');}
         else if(print.format==='print'){
           const laid=await pagesOfAsync(from,print,layoutOpts(()=>closed));if(!laid||closed)return;
-          printPdf(laid.doc,print);
+          printPdf(laid.doc,print,name);
         }else{
           // Layout + PNG rendering tracked through one cancellable progress line ("Making images · i of N").
           const estTotal=page==='all'&&count>1?count:1;

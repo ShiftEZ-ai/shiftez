@@ -354,9 +354,10 @@ def test_a_bar_shows_hours_in_a_week_and_days_beyond_it(client_modules, length, 
     assert out['drawn'] == length
 
 
-@pytest.mark.parametrize('hours,spans', [(12, 1.3333), (24, 1.3333), (48, 2.3333), (62, 3)])
+@pytest.mark.parametrize('hours,spans', [(12, 1.5), (24, 1.5), (48, 2.5), (62, 2.5)])
 def test_a_duty_of_more_than_a_day_covers_its_days(client_modules, hours, spans):
-    """From 20:00 (or 08:00): on into the next morning, or over the whole days between and into the last, where they are free."""
+    """From 20:00 (or 08:00): on into the next morning, or over the whole days between and into the last, where they are free. How far
+    into it is half a day whenever it ends: a bar by day says nothing of the clock."""
     who, period = people(20), days('2026-12-07', 10)
     start = '20:00' if hours == 12 else '08:00'
     out = sheet(client_modules, [session(0, period[0], ['p018'], start, hours), session(1, period[3], ['p018'])], who, period)
@@ -513,7 +514,7 @@ def test_compact_cells_run_each_session_on_by_its_code_and_the_key_names_every_c
 def test_a_compact_cell_says_its_time_when_the_key_cannot(client_modules, key):
     """One time for a code: the key says it. Two: each cell says its own, and the data always does."""
     who, period = people(20), days('2026-12-07', 2)
-    code = 'const l = layout("' + key + '", {compact: true}), d = r.renderLayout(x.buildLayout(input, l));return [d.root.textContent, d.legend.textContent, layoutCsv([{schedule: input, layout: l}])];'
+    code = 'const l = layout("' + key + '", {compact: true}), d = r.renderLayout(x.buildLayout(input, l));return [d.root.textContent, d.legend.textContent, layoutCsv([{schedule: input, layout: l}], ["status"])];'
     same = [session(1, period[0], ['p018']), session(2, period[1], ['p019'])]
     cells, legend, data = run(client_modules, code, schedule(same, who, period), layoutCsv='schedule_export')
     assert '08:00' not in cells and '08:00–16:00' in legend and '08:00–16:00' in data
@@ -555,8 +556,8 @@ def test_closed_sessions_are_drawn_or_counted_and_unstaffed_ones_always_show(cli
         shown = draw(client_modules, data, key)
         assert (shown['drawn'], shown['hidden'], shown['note']) == (4, 0, ''), key
         less = draw(client_modules, data, key, closed=False)
-        assert (less['drawn'], less['hidden'], less['note']) == (3, 1, 'Not shown: 1 closed session.'), key
-        assert 'Not shown: 1 closed session.' in Page(less['html']).text and less['rows'][-1] == ['Not shown: 1 closed session.']
+        assert (less['drawn'], less['hidden'], less['note']) == (3, 1, ''), key
+        assert 'losed' not in Page(less['html']).text and 'losed' not in json.dumps(less['rows'])  # said in the dialog alone
     assert 'No one assigned' in draw(client_modules, data, 'people')['text'] and 'Open places' in draw(client_modules, data, 'people')['text']
     partial = draw(client_modules, {**data, 'people_partial': True}, 'services')
     assert 'No one assigned' not in partial['text'] and 'People not shown' in partial['text']
@@ -712,6 +713,7 @@ def test_a_draft_is_marked_in_every_part_of_the_web_page_and_in_every_name(clien
         const page = drafts => r.markup(r.webPage({title: "", department: "", period: "", status: drafts[0] ? r.DRAFT : "", draft: drafts[0], filters: [], printed: ""}, drafts.map(part), {grey: false, text: "normal", sign: false}));
         return [page([true]), page([true, true, true]), page([false, false])];""", schedule([session(0, period[0], ['p018'])], who, period))
     assert [h.count('Draft, not published') for h in html] == [1, 4, 0] and '<h2' not in html[1]
+    assert [h.count('export-run') for h in html] == [0, 3, 0]  # one part is under the title block; a part with nothing to say has no head
     source = {'title': 'Own title', 'period': 'December 2026', 'draft': True}
     file = {'view': 'Own title', 'group': 'Own group', 'asked': ['2026-12-07', '2026-12-08'], 'shown': ['2026-12-07'], 'page': 1, 'pages': 3, 'draft': True, 'ext': 'png'}
     code = 'return input.of.map(include => [fileTitle(input.source, {include}), bundleFiles([input.file, {...input.file, draft: false}], include), bundleName("Department", [input.file], include)]);'
@@ -720,4 +722,116 @@ def test_a_draft_is_marked_in_every_part_of_the_web_page_and_in_every_name(clien
     assert none[0] == 'Schedule (draft, not published)' and none[2] == 'Schedule (includes draft).zip'
     assert none[1]['names'] == ['01 Schedule · page 1 of 3 (draft, not published).png', '02 Schedule · page 1 of 3.png']
     rows = list(csv.reader(io.StringIO(none[1]['contents'].lstrip('\ufeff'))))
-    assert [row[1:7] for row in rows[1:]] == [[''] * 6] * 2 and [row[-1] for row in rows[1:]] == ['Draft, not published', '']
+    assert [row[1:7] for row in rows[1:]] == [[''] * 6] * 2 and 'Status' not in rows[0] and 'raft' not in json.dumps([row[1:] for row in rows])
+    assert list(csv.reader(io.StringIO(every[1]['contents'].lstrip('\ufeff'))))[1][-1] == 'Draft, not published'
+
+
+def test_each_part_of_the_web_page_has_what_and_when_and_draft_at_its_head(client_modules):
+    who, period = people(3), days('2026-12-07', 7)
+    html = run(client_modules, """const part = period => ({period, root: r.renderLayout(x.buildLayout(input, layout("people"))).root, legend: null, draft: true});
+        return r.markup(r.webPage({title: "People <by> day", department: "", period: "December 2026", status: r.DRAFT, draft: true, filters: [], printed: ""}, ["Week 1", "Week 2"].map(part), {grey: false, text: "normal", sign: false}));""",
+               schedule([session(0, period[0], ['p001'])], who, period))
+    heads = [re.sub(r'<[^>]+>', '|', h) for h in re.findall(r'<header class="export-run">(.*?)</header>', html)]
+    # The first is right under the page's own title; a later one says it again.
+    assert [[w for w in h.split('|') if w] for h in heads] == [['Week 1', 'Draft, not published'], ['People &lt;by&gt; day', ' · ', 'Week 2', 'Draft, not published']]
+
+
+def test_the_bars_as_data_have_their_times_until_switched_off(client_modules):
+    """Time is on for the bars' CSV alone, as its field list says; another field's choice carries it to no other format."""
+    who, period = people(2), days('2026-12-07', 7)
+    out = run(client_modules, """const l = layout("bars"), on = (l, data) => x.fieldsOf(l, data).filter(f => f.on).map(f => f.key), order = l => x.fieldsOf(l).map(f => f.key);
+        const flip = (l, k, data) => ({...l, properties: x.chosenFields(l, x.fieldsOf(l, data).map(f => f.key === k ? {...f, on: !f.on} : f), k, data)});
+        const both = l => [on(l, false), on(l, true)], head = l => x.layoutRows(x.buildLayout(input, x.csvForm(l)), r.markWords)[0];
+        const off = flip(l, "time", true), page = flip(l, "time", false), other = flip(l, "location", false), data = flip(l, "duty", true);
+        const list = x.fieldsOf(l, true), moved = {...l, properties: x.chosenFields(l, [list.find(f => f.key === "time"), ...list.filter(f => f.key !== "time")], "time", true)};
+        return {plain: both(l), off: both(off), again: both(flip(off, "time", true)), page: both(page), other: both(other), kept: both(flip(off, "location", false)), data: both(data), moved: order(moved)[0],
+            places: [order(l), order(other)], heads: [head(l), head(off)], people: [on(layout("people"), false), on(layout("people"), true)]};""", schedule([session(0, period[0], ['p001'])], who, period))
+    assert out['plain'] == [['open'], ['open', 'time']] == out['again']
+    assert out['off'] == [['open'], ['open']] and out['page'] == [['open', 'time'], ['open', 'time']]
+    assert out['other'] == [['open', 'location'], ['open', 'time', 'location']] and out['kept'] == [['open', 'location']] * 2
+    assert out['data'] == [['open', 'duty'], ['open', 'time', 'duty']] and out['moved'] == 'time' and out['places'][0] == out['places'][1]
+    assert out['people'][0] == out['people'][1]
+    assert out['heads'][0][:6] == ['Person', 'Service', 'Start date', 'Start', 'End date', 'End'] and 'Duty type' not in out['heads'][0]
+    assert 'Start' not in out['heads'][1] and 'Date' in out['heads'][1]
+
+
+def test_bars_by_day_have_nothing_of_the_clock_and_a_night_is_a_mark_of_its_own(client_modules):
+    """By day a week's bars are whole days: no hour above them, and no start, end or length by the clock in a style, a tip or the
+    key. A night is a shade and half a day into the morning, the same whenever it ends, and neither once Overnight is off."""
+    who, period = people(1), days('2026-12-07', 7)
+    at = lambda i, d, start, hours: session(i, period[d], ['p000'], start, hours)
+    data = schedule([at(0, 0, '07:10', 6.5), at(1, 2, '21:20', 11), at(2, 4, '19:40', 14), at(3, 6, '09:00', 8)], who, period, earlier=1)
+    out = run(client_modules, """return [{}, {bars: "day"}, {bars: "day", overnight: false}, {overnight: false}].map(next => { const m = x.buildLayout(input, layout("bars", next)), d = r.renderLayout(m), bars = d.root.querySelectorAll(".xl-bar");
+        return {of: bars.map(n => ["--from", "--span"].map(k => n.style.getPropertyValue(k)).join(" ")), ticks: d.root.querySelectorAll(".xl-ticks").length, night: bars.filter(n => n.classList.contains("xl-night")).length, said: r.markup(d.root) + d.legend.textContent, columns: x.barColumns(m, m.columns).length}; });""", data)
+    hours, by_day, plain, dark = out
+    assert hours['of'][0] == '0.2986 0.2708' and hours['ticks'] == 7 and hours['night'] == 2
+    assert by_day['of'] == ['0 1', '0 1.5', '0 1.5', '0 1'] and by_day['night'] == 2 and 'Overnight' in by_day['said'] and 'Bars show days, not hours' in by_day['said']
+    assert plain['of'] == ['0 1'] * 4 and plain['night'] == dark['night'] == by_day['ticks'] == plain['ticks'] == 0 and dark['of'] == hours['of']
+    for sheet_ in (by_day, plain):
+        assert sheet_['columns'] == 7 and not re.search(r'\d\d:\d\d|>(06|18)<|0\.\d', sheet_['said'])
+    for sheet_ in (plain, dark):
+        assert 'xl-night' not in sheet_['said'] and 'Overnight' not in sheet_['said'] and 'day before' not in sheet_['said']
+
+
+def test_a_duty_of_more_days_fills_them_however_long_it_is_by_the_clock(client_modules):
+    who, period = people(1), days('2026-12-07', 14)
+    data = schedule([session(0, period[0], ['p000'], '08:00', 48), session(1, period[6], ['p000'], '08:00', 24)], who, period)
+    spans = run(client_modules, 'return [true, false].map(overnight => r.renderLayout(x.buildLayout(input, layout("bars", {overnight}))).root.querySelectorAll(".xl-bar").map(n => n.style.getPropertyValue("--span")));', data)
+    assert spans == [['2.5', '1.5'], ['2', '1']]
+
+
+def test_with_open_places_off_the_places_filled_count_none_that_is_open(client_modules):
+    """Places filled is a switch of its own and keeps its figure; a day the figure cannot call full has no tick."""
+    who, period = people(2), days('2026-12-07', 3)
+    data = schedule([session(0, period[0], ['p000']), session(1, period[1], ['p001'], cover='short'),
+                     {**session(2, period[2], ['p000']), 'cover': {'required': 1, 'available': 1, 'open': 1}}], who, period)
+    out = run(client_modules, """return ["bars", "people", "services"].map(k => [true, false].map(on => { const l = layout(k), m = x.buildLayout(input, {...l, properties: x.fieldsOf(l).map(f => f.key === "open" ? {...f, on} : f)}), d = r.renderLayout(m);
+        return {band: d.root.querySelectorAll(".xl-cover").slice(-3).map(n => n.textContent), said: r.markup(d.root) + d.legend.textContent, facts: x.sheetFacts(m)}; }));""", data)
+    for on, off in out:
+        assert '2 open' in on['said'] and '3 open' in on['facts'] and '3 of 5 places filled' in off['facts']
+        assert not re.search(r'\bopen\b|Open place|Places open', off['said'] + off['facts']), off['said']
+        assert off['band'][1:] == ['1/3', '1/1'] and 'Places filled / needed' in off['said'] and 'All places filled' in off['said']
+
+
+@pytest.mark.parametrize('key', LAYOUTS)
+def test_with_status_off_nothing_says_published_or_closed_and_who_is_away_is_still_said(client_modules, key):
+    """A closed session would then read as one that is on, so it is left out; who is away stays with their other marks."""
+    who, period = people(20), days('2026-12-07', 4)
+    data = schedule([session(0, period[0], [{'person_id': 'p018', 'absent': True}], cover='short'), session(1, period[1], ['p018'], closed=True), session(2, period[2], ['p019'], context=True), session(3, period[3], [])], who, period)
+    on, off = run(client_modules, """return [true, false].map(status => { const l = layout(input.key), m = x.buildLayout(input.data, l, status), d = r.renderLayout(m), rows = x.layoutRows(x.buildLayout(input.data, x.csvForm(l), status), r.markWords);
+        return {drawn: m.drawn, left: x.leftOut([m]), page: r.markup(d.root) + d.legend.textContent, rows, widths: [...new Set(rows.map(x => x.length))]}; });""", {'data': data, 'key': key})
+    assert (on['drawn'], on['left'], off['drawn'], off['left']) == (4, '', 3, '1 closed session not shown')
+    for said in (off['page'], json.dumps(off['rows'])):
+        assert not re.search('losed|ublished|Status', said), said
+    if key != 'totals':
+        assert 'losed' in on['page'] and 'ublished' in on['page'] and 'away' in off['page'] and 'away' in json.dumps(off['rows'])
+    if key in ('bars', 'list'):
+        assert on['rows'][0][-1] == 'Status' and len(off['widths']) == 1
+    if key == 'bars':
+        assert off['rows'][0][-1] == 'Places filled / needed' and off['rows'][-1][-1]
+
+
+def test_bars_write_the_apps_own_code_and_two_letters_where_a_day_is_narrow(client_modules):
+    """The code comes finished with the data. A week writes it as it is, a month two letters: a stored code of two, else of the
+    name. The key says the form drawn and the name, and the same code twice is told apart."""
+    who, of = people(4), [('Paediatrics', 'Paed'), ('Imaging', 'Imaging'), ('Emergency', 'EM'), ('General Medicine', 'GM'), ('Genetic Medicine', 'GM')]
+    def data(count):
+        period = days('2026-12-07', count)
+        made = [session(i, period[i], ['p000'], service=i, service_name=name) for i, (name, _) in enumerate(of)]
+        return schedule([{**x, 'codes': {**x['codes'], 'service': code}} for x, (_, code) in zip(made, of)], who, period)
+    out = run(client_modules, """return [[input.week, {}], [input.week, {codes: true}], [input.month, {}]].map(([data, off]) => { const m = x.buildLayout(data, layout("bars")), d = r.renderLayout(m, undefined, off);
+        return {letters: d.root.querySelectorAll(".xl-letter").map(n => n.textContent), key: d.legend.querySelectorAll("li").map(n => n.textContent), long: r.longCodes(m)}; });""", {'week': data(7), 'month': data(14)})
+    week, tight, month = out
+    assert week['letters'] == ['Paed', 'Imaging', 'EM', 'GM-1', 'GM-2'] and week['long']
+    assert tight['letters'] == month['letters'] and month['letters'][:3] == ['PA', 'IM', 'EM'] and len(set(month['letters'])) == 5 and not month['long']
+    for sheet_ in out:
+        for letters, (name, _) in zip(sheet_['letters'], of):
+            assert [k for k in sheet_['key'] if name in k] == [letters + name], sheet_['key']
+
+
+def test_a_day_with_too_many_people_does_not_read_as_all_places_filled(client_modules):
+    who, period = people(3), days('2026-12-07', 2)
+    data = schedule([{**session(i, d, ['p000', 'p001']), 'cover': {'required': need, 'available': 2, 'open': 0}} for i, (d, need) in enumerate(zip(period, (1, 2)))], who, period)
+    bars, grid = run(client_modules, """return ["bars", "services"].map(k => { const d = r.renderLayout(x.buildLayout(input, layout(k))); return {band: d.root.querySelectorAll(".xl-cover").slice(-2).map(n => n.textContent), said: r.markup(d.root), key: d.legend.textContent}; });""", data)
+    assert bars['band'] == ['+1', ''] and '2 of 1 places filled, 1 over' in bars['said'] and 'More people than needed' in bars['key'] and bars['said'].count('xl-filled') == 1
+    assert grid['band'][0] == '2/1 over' and grid['band'][1].startswith('✓')

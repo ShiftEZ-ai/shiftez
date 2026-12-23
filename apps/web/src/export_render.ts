@@ -46,10 +46,15 @@ export function settleBars(root:Element){
   for(const {n,bar,after} of put){const of=(k:string)=>bar.style.getPropertyValue(k),b=el('b',{class:`xl-beside${after?'':' xl-before'} ${bar.className.match(/duty-\w+/)?.[0]||''}`,'aria-hidden':'true'},n.textContent!);
     b.style.setProperty('--from',String(Number(of('--from'))+(after?Number(of('--span')):0)));b.style.setProperty('--lane',of('--lane'));b.style.setProperty('--share',of('--share'));bar.after(b);}
 }
+/** Whether every bar of `root`, laid out, can say its coverage: inside it or beside it. Where one cannot, the whole sheet
+ *  goes by two letters, so no page mixes the two and no bar is left without. It settles the bars it is asked about. */
+export function lettersFit(root:Element):boolean{const n=()=>root.querySelectorAll('.xl-letter,.xl-beside').length,had=n();settleBars(root);return n()===had;}
+/** Whether a sheet of bars has codes longer than the two letters every bar has room for. */
+export const longCodes=(m:LayoutModel):boolean=>m.layout.kind==='bars'&&m.layout.group_by!==m.layout.colour_by&&m.groups.some(g=>g.lines.some(x=>x.bars.some(b=>b.item.letter!==b.item.short)));
 /** Runs steps to their end at once; a caller on screen takes them one at a time, so the page stays usable. */
 export function drain<T>(steps:Generator<void,T>):T{for(;;){const s=steps.next();if(s.done)return s.value;}}
 /** What the sheet goes without: its key, or its title. What is off is in no tip and no name for a screen reader either. */
-export interface Off{key?:boolean;title?:boolean}
+export interface Off{key?:boolean;title?:boolean;/** Bars say two letters, for the codes do not all fit (`lettersFit`). */codes?:boolean}
 /** Draws the layout, or a page's part of it: only the columns `only` names, when it is wider than the page. */
 export const renderLayout=(m:LayoutModel,only?:readonly string[],off?:Off):Rendered=>drain(drawLayout(m,only,off));
 /** The same in steps: a pause after every few rows. */
@@ -121,13 +126,13 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
 
   // ---- Cover: words and a number, never colour alone ----
   const coverCell=(c:Cover|null,col:Column):HTMLElement=>{
-    const n=weekend(el('td',{class:'xl-cover'+(col.weekend?' weekend':'')+(!c?'':!c.known?' xl-unknown':c.open?' xl-short':'')}),col);if(!c)return n;
+    const n=weekend(el('td',{class:'xl-cover'+(col.weekend?' weekend':'')+(!c?'':!c.known?' xl-unknown':c.open||c.have<c.need?' xl-short':c.have>c.need?' xl-over':'')}),col);if(!c)return n;
     if(!c.known){n.append(el('span',{'aria-label':'Cover not known'},'?'));return key.mark(n,'cover-unknown',el('b',{class:'lg-mark','aria-hidden':'true'},'?'),'Cover not known',LEGEND_ORDER.state);}
     // Every place filled is a tick, so the days that are short stand out; the numbers are in its name and in the data.
-    if(c.need>0&&c.have===c.need&&!c.open){n.append(el('span',{class:'xl-full','aria-hidden':'true'},'✓'),el('span',{class:'sr-only'},`${c.have} of ${c.need} places filled`));
+    if(c.need>0&&c.have===c.need&&c.full){n.append(el('span',{class:'xl-full','aria-hidden':'true'},'✓'),el('span',{class:'sr-only'},`${c.have} of ${c.need} places filled`));
       return key.mark(n,'cover-full',el('span',{class:'xl-full lg-mark','aria-hidden':'true'},'✓'),'All places filled',LEGEND_ORDER.state);}
     // Narrow days break "300/312" after its stroke, and leave the open count to the numbers.
-    const [have,need]=coverWords(c).split('/');n.append(el('b',{},have+'/',el('wbr'),need),...(c.open&&!dense?[' ',el('small',{},`${c.open} open`)]:[]));if(c.open)n.setAttribute('aria-label',`${c.have} of ${c.need} places filled, ${c.open} open`);
+    const [have,need]=coverWords(c).split('/');n.append(el('b',{},have+'/',el('wbr'),need),...(c.open&&!dense?[' ',el('small',{},`${c.open} open`)]:!c.open&&c.have>c.need&&!dense?[' ',el('small',{},'over')]:[]));if(c.open)n.setAttribute('aria-label',`${c.have} of ${c.need} places filled, ${c.open} open`);
     return key.mark(n,'cover',el('b',{class:'lg-mark','aria-hidden':'true'},'2/3'),'Places filled / needed',LEGEND_ORDER.state);};
 
   // ---- Bars ----
@@ -141,7 +146,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const codes=!!l.properties||!m.dayBars||kinds.size<=CODES_KEYED;
   const spanWords=(days:readonly string[])=>days.length>1?`${dayWords(days[0])} – ${dayWords(days.at(-1)!)}`:dayWords(days[0]);
   // Its coverage by name where a heading or the key says it, else as the letters drawn.
-  const covers=(i:Item)=>grouped||!without.key?i.colourName:i.letter;
+  const letterOf=(i:Item)=>without.codes?i.short:i.letter,covers=(i:Item)=>grouped||!without.key?i.colourName:letterOf(i);
   /** What a bar stands for, a line for each different duty. */
   const tip=(items:readonly Item[],days:readonly string[]):string=>{
     const said=new Map<string,string[]>();for(const i of items){const own=i.self?[...i.self.marks.map(k=>markItem(k)?.label||''),i.self.state?STATE_WORDS[i.self.state]:'',...i.self.tags.map(t=>'#'+t.name)].filter(Boolean):[];
@@ -151,19 +156,19 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const barNode=(items:Item[],days:string[],at:{from:number;span:number;lane:number;share:number},overnight:boolean):HTMLElement=>{
     const i=items[0],off=i.state==='closed'||i.context,all=<T>(f:(x:Item)=>T|undefined|'')=>{const v=f(i);return v&&items.every(x=>f(x)===v)?v:undefined;},words=tip(items,days);
     for(const x of items)drawn.add(x.id);
-    const n=el('span',{class:`xl-bar ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.state==='open'?' xl-gap':i.state==='none'?' xl-none':''}${overnight&&!off&&i.state==='duty'?' xl-night':''}${i.self?.state?' xl-'+i.self.state:''}`,
+    const n=el('span',{class:`xl-bar ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.state==='open'?' xl-gap':i.state==='none'?' xl-none':''}${overnight&&l.overnight&&!off&&i.state==='duty'?' xl-night':''}${i.self?.state?' xl-'+i.self.state:''}`,
       'data-shift':items.map(x=>x.id).join(' '),role:'img',title:words,'aria-label':words},el('i',{class:'xl-strut'}));
     n.style.setProperty('--from',String(Math.round(at.from*1e4)/1e4));n.style.setProperty('--span',String(Math.round(at.span*1e4)/1e4));n.style.setProperty('--lane',String(at.lane));n.style.setProperty('--share',String(at.share));
     const say=(x:Child|undefined)=>{if(x)n.append(x as Node);};
-    if(!grouped&&i.letter){say(el('b',{class:'xl-letter'},i.letter));
+    const letters=letterOf(i);if(!grouped&&letters){say(el('b',{class:'xl-letter'},letters));
       const times=typed?new Set(typeTimes.get(i.colourKey)):null;
-      key.mark(n,entry('c',i.colourKey),el('b',{class:`xl-code duty-${i.hue}`},i.letter),(i.colourName||'No '+axisName(l.colour_by,false).toLowerCase())+(times?.size===1?' · '+[...times][0]:''),LEGEND_ORDER.colour);}
+      key.mark(n,entry('c',i.colourKey),el('b',{class:`xl-code duty-${i.hue}`},letters),(i.colourName||'No '+axisName(l.colour_by,false).toLowerCase())+(times?.size===1?' · '+[...times][0]:''),LEGEND_ORDER.colour);}
     if(i.state==='closed')closed(n);else if(i.context)context(n);
     const open_=items.reduce((a,x)=>a+x.open,0)/days.length;
     if(i.state==='open'||open_>0){key.mark(n,'gap',el('span',{class:'xl-bar xl-gap lg-mark','aria-hidden':'true'}),'Open places',LEGEND_ORDER.state);if(open_>1)say(el('b',{},String(open_)));}
     if(i.self?.state)say(el('em',{},STATE_WORDS[i.self.state]));
     if(days.length>1)say(key.mark(el('span',{class:'xl-run'},'×'+days.length),'times',el('b',{class:'xl-times lg-mark','aria-hidden':'true'},'×3'),'Days in a row',LEGEND_ORDER.state));
-    if(overnight&&!off&&i.state==='duty')key.mark(n,'night',el('span',{class:`xl-bar xl-night duty-${i.hue} lg-mark`,'aria-hidden':'true'}),'Overnight',LEGEND_ORDER.state);
+    if(overnight&&l.overnight&&!off&&i.state==='duty')key.mark(n,'night',el('span',{class:`xl-bar xl-night duty-${i.hue} lg-mark`,'aria-hidden':'true'}),'Overnight',LEGEND_ORDER.state);
     for(const k of m.fields){
       if(k==='code'){const c=codes&&!(typed&&!grouped)&&all(x=>x.code);if(c)say(codeMark(el('span',{},c),i));continue;}
       if(k==='time'){say(all(x=>timeWords(x.start,x.end,m.zone))&&el('span',{},timeWords(i.start,i.end,m.zone)));continue;}
@@ -173,7 +178,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   /** A row's bars by the column each starts in. */
   const lineBars=(line:Line):{high:number;by:Map<string,HTMLElement[]>}=>{
     const by=new Map<string,HTMLElement[]>(),put=(day:string,n:HTMLElement)=>by.set(day,[...(by.get(day)||[]),n]),shown=new Set(columns.map(c=>c.key));
-    if(m.dayBars){const blocks=dayBlocks(line,columns.map(c=>c.key),m.zone);
+    if(m.dayBars){const blocks=dayBlocks(line,columns.map(c=>c.key),m.zone,l.overnight);
       for(const b of blocks)put(b.days[0],barNode(b.items,b.days,{from:0,span:b.days.length+b.into,lane:b.lane,share:b.share},b.overnight));
       return {high:Math.max(1,...blocks.map(b=>b.share)),by};}
     for(const b of line.bars)if(shown.has(b.day))put(b.day,barNode([b.item],[b.day],{from:b.left,span:b.width,lane:b.lane,share:line.lanes},isOvernight(b.item,m.zone)));
@@ -185,6 +190,9 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     const words=`${c.have} of ${c.need} places filled${c.open?`, ${c.open} open`:''}`;
     if(c.open){n.append(el('b',{class:'xl-lack','aria-label':words,title:words},String(c.open)));return key.mark(n,'lack',el('b',{class:'xl-lack lg-mark','aria-hidden':'true'},'2'),'Places open that day',LEGEND_ORDER.state);}
     if(c.known<c.sessions){n.append(el('span',{'aria-label':words+', the rest not known'},'?'));return key.mark(n,'cover-unknown',el('b',{class:'lg-mark','aria-hidden':'true'},'?'),'Cover not known',LEGEND_ORDER.state);}
+    if(!c.full)return coverCell(c,col);  // open places are off: the figure that Places filled gives, and no count of what is open
+    // Too many is not "all filled": how many more than needed, as the Schedule's own "over".
+    if(c.have>c.need){const over=`${c.have} of ${c.need} places filled, ${c.have-c.need} over`;n.append(el('b',{class:'xl-lack xl-much','aria-label':over,title:over},`+${c.have-c.need}`));return key.mark(n,'much',el('b',{class:'xl-lack xl-much lg-mark','aria-hidden':'true'},'+1'),'More people than needed',LEGEND_ORDER.state);}
     n.append(el('i',{class:'xl-filled',role:'img','aria-label':words,title:words}));return key.mark(n,'filled',el('i',{class:'xl-filled lg-mark','aria-hidden':'true'}),'All places filled',LEGEND_ORDER.state);};
 
   // ---- The table ----
@@ -193,7 +201,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const table=el('table',{class:`xl-table xl-${l.kind}${counts?' xl-counts':''}${dense?' xl-dense':''}${l.compact?' xl-compact':''}${m.personRows&&!bars&&!counts?' xl-persons':''}${isTimeAxis(l.rows)&&isTimeAxis(l.columns)?' xl-calendar':''}`}),body=el('tbody'),caption=without.title?null:el('caption',{class:'sr-only'},m.title);
   // Bars need days of one width; the least one holds a coverage's letters, or a duty's code where those are what bars say.
   table.style.setProperty('--cols',String(Math.max(1,columns.length)));
-  if(bars){let letters=1,word=0;const lengths:number[]=[0];each(i=>{letters=Math.max(letters,grouped?field.has('code')?Math.min(4,i.code.length):1:i.letter.length);});
+  if(bars){let letters=1,word=0;const lengths:number[]=[0];each(i=>{letters=Math.max(letters,grouped?field.has('code')?Math.min(4,i.code.length):1:Math.min(m.dayBars?4:3,letterOf(i).length));});
     for(const g of m.groups)for(const [name,own] of [[g.name,false],...g.lines.map(x=>[x.name,true])] as [string,boolean][]){if(own)lengths.push(name.length);for(const w of name.split(/[\s-]+/))word=Math.max(word,Math.min(22,w.length));}
     table.style.setProperty('--totals',String(totals.length));
     table.style.setProperty('--day-min',`${m.dayBars?8+letters*8:Math.max(40,12+letters*8)}px`);
@@ -201,7 +209,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     // The names' column holds its longest word whole, and most names on one line.
     table.style.setProperty('--head',`${Math.round(Math.min(210,Math.max(120,14+word*8,14+lengths.sort((a,b)=>a-b)[Math.floor((lengths.length-1)*(m.dayBars?.85:1))]*6.2)))}px`);
     table.style.setProperty('--head-phone',`${Math.round(Math.min(190,Math.max(112,14+word*9)))}px`);}
-  const ticks=bars&&columns.length<=8;
+  const ticks=bars&&!m.dayBars&&columns.length<=8;
   // The month is said where it begins: on the page's first day, and on the first of a month.
   // A sheet of bars within one month has that month in its title.
   const oneMonth=m.dayBars&&new Set(columns.map(c=>c.key.slice(0,7))).size===1;
@@ -214,7 +222,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     const facts=m.fields.filter(k=>!['lead','overtime','supervisor','tags','people'].includes(k)),people=l.rows==='person'||field.has('people');
     const cols:(FieldKey|'date'|'person'|'status')[]=['date'];for(const k of m.fields)if(k==='people')cols.push('person');else if(facts.includes(k))cols.push(k);
     if(l.rows==='person')cols.splice(1,0,'person');
-    let status=false;each(i=>{if(i.context||i.state!=='duty')status=true;});if(status)cols.push('status');
+    let status=false;each(i=>{if(i.context||i.state!=='duty')status=true;});if(status&&m.status)cols.push('status');
     width=cols.length;
     table.append(...(caption?[caption]:[]),el('thead',{},el('tr',{},...cols.map(k=>el('th',{scope:'col',class:'xl-col'},k==='date'?'Date':k==='person'?l.rows==='person'?'Person':'People':k==='status'?'Status':fieldName(k))))),body);
     for(const g of m.groups){
@@ -375,6 +383,12 @@ const LONG_KEY=24;
 /** Said on every page, picture and part of a draft, whatever else is switched off: one of them may be all that is passed on. */
 export const DRAFT='Draft, not published';
 export const draftMark=()=>el('span',{class:'export-status draft'},DRAFT);
+/** The slim head of a later page or part, which may be hung up alone: what it is and when, as far as they are on, and at
+ *  the right that it is a draft. Nothing where there is nothing to say. */
+export function runningHead(said:string[],draft:boolean,heading=false):HTMLElement|null{
+  const name=said.filter(Boolean).join(' · ');
+  return name||draft?el('header',{class:'export-run'},name?el(heading?'h2':'strong',{},words(name)):null,draft?draftMark():null):null;
+}
 /** A sheet's masthead, on paper and in the file: what it is and when, large; whose it is, what is on it and whether it is
  *  published, beside it. */
 export function masthead(h:Omit<WebHead,'printed'|'warning'>&{part?:string},paper=false):HTMLElement|null{
@@ -392,8 +406,8 @@ export function webPage(head:WebHead,parts:{period:string;root:HTMLElement;legen
   return el('main',{class:`export-sheet xl-web xl-text-${o.text}${o.grey?' export-doc grey':''}`},
     masthead(head),
     // The key leads its table, unless it is so long that the table would start off the screen: then it follows.
-    ...parts.map(p=>{const n=p.legend?.querySelectorAll('li').length||0,key=n?el('div',{class:'xl-web-key'},p.legend!):null;
-      return el('section',{class:'xl-web-part'},parts.length>1&&p.period?el('h2',{},p.period):null,parts.length>1&&p.draft?draftMark():null,...(n>LONG_KEY?[p.root,key]:[key,p.root]));}),
+    ...parts.map((p,i)=>{const n=p.legend?.querySelectorAll('li').length||0,key=n?el('div',{class:'xl-web-key'},p.legend!):null;
+      return el('section',{class:'xl-web-part'},parts.length>1?runningHead([i?head.title:'',p.period],!!p.draft,true):null,...(n>LONG_KEY?[p.root,key]:[key,p.root]));}),
     o.sign?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null,
     head.printed||head.warning?el('footer',{class:'xl-web-foot'},head.warning?el('strong',{},head.warning):null,head.warning&&head.printed?' ':null,head.printed):null);
 }

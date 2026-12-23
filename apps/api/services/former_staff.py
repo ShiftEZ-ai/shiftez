@@ -49,6 +49,14 @@ def _mentioned(value, ids):
     return {value} if isinstance(value, str) and value in ids else set()
 
 
+def without_patches(value):
+    """`value` without the patches of a Fix list. A part of a changed row can hold a name with no person's id beside it, and
+    a digest of the whole list goes with it, so nothing in one is reworded: its reader reads the list again."""
+    if isinstance(value, dict):
+        return {key: without_patches(child) for key, child in value.items() if key != 'lean_patch'}
+    return [without_patches(child) for child in value] if isinstance(value, list) else value
+
+
 def with_current_labels(db, value, people, *, gone=None):
     """A copy of `value` for a reader. `people`: the recorded id -> name, or person row, of the same record."""
     gone = left(db, people or ()) if gone is None else {pid: name for pid, name in gone.items() if pid in people}
@@ -82,7 +90,8 @@ def with_current_labels(db, value, people, *, gone=None):
             if words is None and key == 'sources':
                 return {name: entry(child, name) for name, child in item.items()}
             result = {name: person(name, child) if name in gone and names[name] and _name(child) == names[name]
-                      else shown(child, words, name, (name,) if name in names else owner) for name, child in item.items()}
+                      else shown(child, words, name, (name,) if name in names else owner)
+                      for name, child in item.items() if name != 'lean_patch'}  # as without_patches
             pid = next((item[name] for name in ('person_id', 'id') if isinstance(item.get(name), str) and item[name] in gone), None)
             for name in ('display_name', 'person_name'):
                 if pid and result.get(name):
@@ -106,7 +115,10 @@ def of_run(db, actor, job, answer):
     """A job's answer for a reader. The people it recorded are read only where the answer is about one who left."""
     P, H, organisation = m.Person, m.DefinitionHistory, actor.organisation_id
     erased = set(db.scalars(erased_people(organisation)))
-    gone = left(db, _mentioned(answer, erased)) if erased else {}
+    if not erased:
+        return answer
+    answer = without_patches(answer)
+    gone = left(db, _mentioned(answer, erased))
     if not gone:
         return answer
     people = db.scalar(select(m.Job.input_snapshot['people']).where(m.Job.id == job.id))

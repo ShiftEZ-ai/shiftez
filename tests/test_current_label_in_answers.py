@@ -33,6 +33,8 @@ from .test_published_changes import change
 from .test_staff_swaps import _build_source_pair, fixed_clock  # noqa: F401
 from .test_swap_name_privacy import SUFFIX, published_swap
 
+# A changed row of a Fix list patch says the new sentence only: no person's id is beside the name.
+PATCH = {'base': '0' * 64, 'result': '1' * 64, 'rows': {'cause': {'in': {'sentence': {'set': FIRST + ' needs more duties.'}}}}, 'place': []}
 BACKENDS = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 SECOND = 'Synthetic Zebedee and Sons'  # " and " also joins the two names of a swap
 
@@ -214,24 +216,41 @@ def test_a_finished_run_and_its_parts(h):
                 'prior': 0, 'earlier': 0, 'turns': 1, 'links': []}
         # A run keeps its evidence only where a place stays open: make it for this one, as the solver does.
         evidence = [candidate_evidence(job.input_snapshot, ident, job.input_snapshot['shifts'][0]) for ident in people]
-        job.result = {**{key: value for key, value in job.result.items() if key != CANDIDATE_EVIDENCE_REF}, 'candidate_evidence': evidence, 'validation': {**job.result['validation'], 'ranked_turns': {'decision': 'proven', 'reason': 'OPTIMAL', 'rows': [turn]}}}
+        job.result = {**{key: value for key, value in job.result.items() if key != CANDIDATE_EVIDENCE_REF}, 'candidate_evidence': evidence, 'validation': {
+            **job.result['validation'], 'fix_list_delta': {**job.result['validation'].get('fix_list_delta', {}), 'lean_patch': PATCH}, 'ranked_turns': {'decision': 'proven', 'reason': 'OPTIMAL', 'rows': [turn]}}}
     path = '/api/jobs/' + run
     details, parts = (path, path + '?full=true'), (path + '/status', path + '/evidence', path + '/ranked-turns', '/api/jobs?workspace_id=' + workspace['id'])
     evidence, turns = (h.get('coordinator', part) for part in parts[1:3])
     assert people[0] in {row['person_id'] for row in evidence['candidates']} and turns['rows'][0]['person_id'] == people[0]
     kept = {part: h.client('coordinator').get(part).text for part in details}
     assert all(FIRST in text and SECOND in text for text in kept.values())
+    assert 'lean_patch' in kept[details[1]]
     before = saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot')
     label = leave(h, people[0])
     for role in ('coordinator', 'admin'):
         for part in details:
             text = h.client(role).get(part).text
-            assert FIRST not in text and label in text and SECOND in text, (role, part)
+            assert FIRST not in text and label in text and SECOND in text and 'lean_patch' not in text, (role, part)
             assert json.loads(text)['job']['proposal_identity'] == json.loads(kept[part])['job']['proposal_identity']
         for part in parts:
             reply = h.client(role).get(part)
             assert reply.status_code == 200 and FIRST not in reply.text, (role, part)
     assert saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot') == before
+
+
+def test_a_patch_is_the_only_place_with_the_name(h):
+    """Nobody is mentioned by id, and the reader still gets no patch. Where nobody was removed, it is passed on as it is."""
+    ident = h.seed['people'][0]
+    person(h, ident, display_name=FIRST)
+    answer = {'result': {'validation': {'findings': [], 'fix_list_delta': {'changed': ['cause'], 'lean_patch': PATCH}}}}
+
+    def shown():
+        with transaction(h.app.state.engine) as db:
+            organisation = db.get(m.Person, ident).organisation_id
+            return former_staff.of_run(db, SimpleNamespace(organisation_id=organisation), SimpleNamespace(id='no-such-run'), answer)
+    assert shown() is answer
+    leave(h, ident)
+    assert shown() == {'result': {'validation': {'findings': [], 'fix_list_delta': {'changed': ['cause']}}}}
 
 
 JOBS_WITHOUT_A_NAME = {

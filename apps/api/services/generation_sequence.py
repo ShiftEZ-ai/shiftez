@@ -50,11 +50,9 @@ def step_key(sequence_id, index):
 
 
 def sequence_actor(db, sequence):
-    from apps.api.db import bind_organisation
     department = db.get(m.Department, sequence.department_id)
     identity = db.get(m.Identity, sequence.requested_by)
     require(identity is not None and not identity.disabled, 'ACCESS_REVOKED', 'The requester no longer has access', 403)
-    bind_organisation(db, department.organisation_id)
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
                   current_roles(db, identity.id, department.id), identity.person_id, 'worker')
     require(actor.permits('coordinator'), 'ACCESS_REVOKED', 'The requester no longer has access', 403)

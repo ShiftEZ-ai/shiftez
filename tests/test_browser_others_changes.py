@@ -11,6 +11,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 
+from .api_command_cases import CASES
 from .governance_support import retirement_vote
 from .test_browser import browser, live_server, navigate, open_rota, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_live_scopes import command
@@ -358,3 +359,42 @@ def test_ten_colleagues_saving_together_are_read_together(desk):
     d.settle()
     print('READS ten colleagues', len(d.reads), sorted(d.reads))
     assert d.reads.count('/api/workspaces') <= 2
+
+
+@pytest.mark.parametrize('kind', ['tag.members', 'catalogue.update:people', 'bulk.apply', 'policy.retire', 'department.settings',
+                                  'publication.changes.prepare', 'request.decide', 'workspace.share', 'shift.create'])
+def test_the_update_of_ones_own_save_does_not_draw_the_page_again(browser, live_server, h, kind):
+    """The page has the reply already. A second draw under the person would take their place, focus or open field."""
+    change = CASES[kind](h, kind)
+    context, page = sign_in(browser, live_server, change.role)
+    reads, key = [], None
+    try:
+        context.add_init_script(PULSES)
+        page.reload()
+        navigate(page, 'people')
+        page.wait_for_function('() => window.live.seen.length > 0', timeout=15_000)
+        reads_settled(page)
+        page.evaluate('() => {window.live.held = true;}')
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST') as reply:
+            page.evaluate(SEND, [kind.split(':')[0], change.payload, change.target, change.revision])
+        assert reply.value.ok, reply.value.text()
+        key = reply.value.request.headers['idempotency-key']
+        page.wait_for_function('key => window.live.came.some(c => c.command === key)', arg=key, timeout=15_000)
+        reads_settled(page)
+        page.evaluate("""() => {const main = document.querySelector('#main'), b = window.mine = main.querySelector('table button'); b.focus();
+            window.draws = 0;  // every page drawn says so
+            new MutationObserver(all => {window.draws += all.length;}).observe(document.body, {subtree: true, attributeFilter: ['data-loaded-tab']});}""")
+        page.on('request', lambda r: reads.append(urlsplit(r.url).path) if r.method == 'GET' and '/api/' in r.url else None)
+        page.evaluate('() => window.live.release()')
+        for _ in range(3):
+            page.clock.run_for(500)
+            reads_settled(page)
+        with page.expect_response('**/api/pulse'):  # nor at the page's periodic check
+            page.clock.run_for(61_000)
+        reads_settled(page)
+        again = page.evaluate('() => window.draws')
+        print('OWN', kind, 'redraws', again, 'reads', len([r for r in reads if r != '/api/pulse']))
+        assert not again and '/api/me' not in reads and '/api/catalogues' not in reads
+        assert page.evaluate('() => window.mine.isConnected && document.activeElement === window.mine')
+    finally:
+        context.close()

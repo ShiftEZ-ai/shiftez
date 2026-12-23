@@ -5,10 +5,15 @@ target, revision and payload) as
 1. nobody, a sign-in without the CSRF token, a former member and every role outside the reviewed table;
 2. the same role in another organisation and in a sibling department;
 3. a colleague with the same role, when the request belongs to one member of staff;
-4. its rightful actor, against another and then the current revision.
+4. its rightful actor, against another and then the current revision. That reply says whether the save raised the input
+   revisions, which the sender's page relies on.
 Everything up to the last request leaves every stored record unchanged; the last one succeeds, which proves that
 the refusals were about who asked, and changes nothing in the other organisation or the sibling department.
 """
+from sqlalchemy import select
+
+from apps.api import models as m
+
 from .api_command_cases import CASES
 from .api_refusal_sweep import Expected, headers, older, refuse_then_accept
 from .test_api_write_and_command_sweep import COMMAND_ROLE_EXPECTATIONS
@@ -122,12 +127,22 @@ def cases(file):
     return [name for name in sorted(CASES) if (name.partition('.')[0] in named if named else name.partition('.')[0] not in others)]
 
 
+def input_revisions(world):
+    with world.owner.connect() as db:
+        return db.execute(select(m.Organisation.id, m.Organisation.input_revision, m.Organisation.availability_revision)
+                          .order_by(m.Organisation.id)).all()
+
+
 def check_command(prepared, name):
     world, change = prepared(CASES[name], name)
     body = request_body(name, change)
 
     def send(client, value, csrf):
-        return client.post('/api/commands', headers=headers(world, client, csrf), json=value)
+        before = input_revisions(world)
+        reply = client.post('/api/commands', headers=headers(world, client, csrf), json=value)
+        if reply.status_code < 300:
+            assert reply.json()['inputs_moved'] is (input_revisions(world) != before), name
+        return reply
 
     stale = {**body, **change.stale} if change.stale else older(body)
     refuse_then_accept(world, change.role, body, stale if stale != body else None, send,

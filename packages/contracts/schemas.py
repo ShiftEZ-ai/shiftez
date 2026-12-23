@@ -5459,6 +5459,8 @@ class ScoreReview(Schema):
     score: ScheduleScore
     total_lost_points: float = Field(ge=0)
     lines: list[ScoreReviewLine]
+    # A published rota whose rules are not all known (PUBLISHED_RULES_UNKNOWN), on a check made after publishing.
+    rules_note: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
 
 
 class FindingObservationSummary(Schema):
@@ -5641,6 +5643,8 @@ class FixListLeanCause(Schema):
 class FixListLeanSummary(Schema):
     must: int = Field(ge=0)
     could: int = Field(ge=0)
+    # A published rota whose rules are not all known (PUBLISHED_RULES_UNKNOWN), on a check made after publishing.
+    rules_note: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
     checking: bool = False
     check_status: CheckStatus | None = None
     check_queued_at: datetime | None = None
@@ -5716,6 +5720,8 @@ class FixListDetail(Schema):
 class FixListSummary(Schema):
     submission_issue: RotaSubmissionIssue | None = None
     population_note: str | None = None
+    # A published rota whose rules are not all known (PUBLISHED_RULES_UNKNOWN), on a check made after publishing.
+    rules_note: str | None = Field(default=None, max_length=200, exclude_if=lambda value: value is None)
     must: int = Field(ge=0)
     could: int = Field(ge=0)
     checking: bool = False
@@ -6041,6 +6047,8 @@ LIVE_RECHECK_BASIS = "today's availability and safety rules"
 CURRENT_ASSESSMENT_LABEL = "Current safety assessment"
 ISSUED_ASSESSMENT_LABEL = "Issued assessment"
 ISSUED_ASSESSMENT_BASIS = "As issued at publication, from the publication record. Not re-run."
+PUBLISHED_RULES_UNKNOWN = ('Some rules this rota was checked with are not known. '
+                           'Publish a change to it to check it again.')
 
 
 class JobPlanningContext(Schema):
@@ -7442,6 +7450,8 @@ class RulesExplainedResponse(Schema):
     who: str | None = None
     rules: list[ExplainedRule] = Field(default_factory=list, max_length=2000)
     conflicts: list[ExplainedConflict] = Field(default_factory=list, max_length=2000)
+    # A published rota from before its rules were kept with it, when they are not all known.
+    rules_note: str | None = Field(default=None, max_length=200)
 
 
 class RuleLineEffectInput(Schema):

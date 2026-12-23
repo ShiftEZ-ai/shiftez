@@ -19,6 +19,7 @@ import pytest
 from playwright._impl._sync_base import SyncBase
 from playwright.sync_api import expect, Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 from .conftest import BROWSER_CLEANUP_SECONDS, TEST_PASSWORD, browser_cleanup_call
+from . import two_api_processes
 from .governance_support import identity
 from packages.contracts.schemas import ROLE_NAMES
 from packages.domain.time import now as clock_now
@@ -116,7 +117,9 @@ def live_server(h,monkeypatch,tmp_path,request):
     """The real API over real HTTP (uvicorn) in its own process, as a deployment runs it, forked from this test worker
     (which has already imported everything) instead of started as a new interpreter: no seconds of start-up per test.
     Where fork does not exist (Windows) it is served from a thread of this worker instead.
-    PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher."""
+    PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher.
+    API_PROCESSES=2 (two_api_processes) starts a second one on the same port: each request has its own connection, and
+    the system spreads the connections over both."""
     import multiprocessing
     import logging
     import threading
@@ -142,7 +145,9 @@ def live_server(h,monkeypatch,tmp_path,request):
         logging.getLogger("uvicorn").removeHandler(handler)
         handler.close()
     request.addfinalizer(close_log)
-    sock=socket.socket();sock.bind(("127.0.0.1",0))
+    socks=two_api_processes.shared_port() if two_api_processes.wanted() else [socket.socket()]
+    sock=socks[0]
+    if len(socks)==1:sock.bind(("127.0.0.1",0))
     origin=f"http://127.0.0.1:{sock.getsockname()[1]}"
     for key,value in _live_server_env(h,origin).items():
         monkeypatch.setenv(key,value)
@@ -185,12 +190,16 @@ def live_server(h,monkeypatch,tmp_path,request):
         return instance
     process=None
     if forked:
-        process=multiprocessing.get_context("fork").Process(target=lambda:server().run(sockets=[sock]),daemon=True)
-        process.start()
-        alive=process.is_alive
+        twins=[multiprocessing.get_context("fork").Process(target=lambda own=own:server().run(sockets=[own]),daemon=True)
+               for own in socks]
+        for twin in twins:twin.start()
+        process=twins[0]
+        alive=lambda:all(twin.is_alive() for twin in twins)
         def stop():
-            process.terminate();process.join(15)
-            if process.is_alive():process.kill();process.join()
+            for twin in twins:twin.terminate()
+            for twin in twins:
+                twin.join(15)
+                if twin.is_alive():twin.kill();twin.join()
     else:
         instance=server()
         thread=threading.Thread(target=instance.run,kwargs={"sockets":[sock]},name="live-server",daemon=True)
@@ -202,9 +211,11 @@ def live_server(h,monkeypatch,tmp_path,request):
     try:
         _wait_for_live_server(origin,alive,log_path,process=process)
         yield origin
+        if two_api_processes.wanted():
+            two_api_processes.require_both(log_path)
     finally:
         stop()
-        sock.close()
+        for own in socks:own.close()
 
 # A synthetic storage prefix of a previous web bundle (storage_names.ts), never a real one.
 PRIOR_APP="prior_app"

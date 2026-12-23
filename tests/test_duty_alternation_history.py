@@ -110,3 +110,31 @@ def test_history_is_read_once_with_the_balance_goals(world, monkeypatch):
         assert db.get(m.Workspace, w['id']) is not None
         fairness_service.history(db, data, [])
     assert len(calls) == 1
+
+
+def test_ranked_fair_turns_and_alternation_read_the_same_record_without_changing_each_other(world, monkeypatch):
+    from packages.contracts import schemas
+    from packages.domain.ranked_turns import ranked_goals
+
+    h, a, b = world
+    monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', True)
+    tier = {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [a, b]}]}
+    order = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'service_ids': [h.seed['services'][0]],
+                      'aim': schemas.RANKED_TURNS, 'turn_period': 'rota', 'history_length': 2, 'history_unit': 'months',
+                      'tiers': [tier]})
+
+    def recorded():
+        data = h.snapshot(next_rota(h))  # a rota keeps the rules it was created with
+        assert [p['id'] for p in ranked_goals(data)] == [order['id']]
+        turns = {alternation_history_key(p) for p in duty_alternation_policies(data)}
+        history = data['fairness_history']
+        return {key: row for key, row in history.items() if key not in turns}, {key: history[key] for key in turns}
+
+    alone, none = recorded()
+    rule = alternation(h, (a, b), sequence_starts_on='2026-10-05')
+    ranked, turns = recorded()
+    assert none == {} and ranked == alone
+    # The order counts the duties of its own two months (from 6 October), the alternation its turns before 5 November.
+    assert [{pid: row['value'] for pid, row in entry['people'].items() if row['value']} for entry in ranked.values()] == [{a: 3, b: 1}]
+    assert [{pid: row['value'] for pid, row in entry['people'].items()} for entry in turns.values()] == [{a: 3, b: 1}]
+    assert first_turns(h.snapshot(next_rota(h)))[rule['id']] == {a: 4, b: 1}

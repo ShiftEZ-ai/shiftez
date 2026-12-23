@@ -132,3 +132,12 @@ def test_a_ranked_preview_is_refused_before_any_snapshot_or_proof(h, monkeypatch
     allowed = h.client('coordinator').post('/api/fairness/preview', json={'workspace_id': draft, 'definition': ordinary})
     assert allowed.status_code == 200, allowed.text
     assert 'score' in allowed.json() and 'ranked_turns' not in allowed.json() and built == [1]
+
+
+def test_a_pending_order_changes_the_saved_checks_stamp():
+    """The stamp says whether a stored answer is still the current one, so it reads the pending mark of both strict orders."""
+    from apps.api.services.workspace_reads import _validation_stamp_summary
+    check = {'findings': [], 'coverage': [], 'valid': True, 'engine_version': 'synthetic'}
+    stamps = [_validation_stamp_summary({**check, **mark})
+              for mark in ({}, {'_rounds_pending': True}, {'_ranked_pending': True})]
+    assert all(a != b for n, a in enumerate(stamps) for b in stamps[:n])

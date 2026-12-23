@@ -632,3 +632,24 @@ def test_a_ranked_stage_never_moves_a_shortfall_the_earlier_stages_left(supervis
     applied = evaluate(apply(data, result))['ranked_turns']
     assert (generated['decision'], generated['reason']) == (applied['decision'], applied['reason']) == ('proven', 'OPTIMAL')
     assert ranked_rows(generated) == ranked_rows(applied)
+
+
+@pytest.mark.parametrize('ranked', [True, False])
+def test_a_stopped_run_delivers_a_found_rota_but_never_an_unproven_order(supervision, ranked):
+    """A schedule found before Stop always arrives, except where it would claim a strict order nobody proved."""
+    data, supervisor, pool = three_duties(supervision)
+    if ranked:
+        data['policies'].append(ranked_rule(data, supervisor, [pool[:2], pool[2:]]))
+    update = {}
+
+    def progress(row):
+        if row['stage'] == 'improving':
+            update['stop'] = True
+
+    result = generate(data, 20, deterministic=True, progress=progress, search_control=lambda: update)
+    assert update and result['search_stop']['reason'] == 'operator_stop'
+    if ranked:
+        assert result['status'] == 'needs_more_time' and result['additions'] == result['removals'] == []
+        assert not result['optimality_proven'] and 'validation' not in result
+    else:
+        assert result['status'] == 'candidate_feasible' and result['additions'] and result['validation']['valid']

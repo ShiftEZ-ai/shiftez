@@ -7952,7 +7952,11 @@ function copySelected(data:WorkspaceData){
     inlineCheck(target,()=>ids.length>100?`Copy up to 100 sessions at a time (${ids.length} selected).`:'');
     const reason=routineNote();
     form.append(target.wrap,presets,reason.wrap);
-    const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,dateValue(target.input)),reason:routineReason(reason.input.value)}}));
+    const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,dateValue(target.input)),reason:routineReason(reason.input.value)}}),
+      false,undefined,undefined,undefined,undefined,undefined,
+      // Only the day can be refused here: a named supervisor is copied too, and has to be available on it.
+      ()=>data.shifts.some(s=>ids.includes(s.id)&&s.participants.some(p=>p.supervisor_person_id))
+        ?()=>'A named supervisor in these sessions can’t be kept on the new day. Choose another day, or change the supervisor in the session first.':undefined);
     return async()=>{await save();selected.clear();};
   },'Copy into draft');
 }

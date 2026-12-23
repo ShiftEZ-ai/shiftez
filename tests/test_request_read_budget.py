@@ -61,8 +61,8 @@ def test_foreground_endpoint_select_budgets(request, backend):
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_warm_home_and_requests_query_and_criteria_budgets(request, backend, monkeypatch):
+    h = request.getfixturevalue(backend)  # before the clock stops: a first use builds the shared template
     freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=timezone.utc))
-    h = request.getfixturevalue(backend)
     populated_reads(h)
     client = h.client('coordinator')
     home, requests = '/api/home', '/api/requests/all'
@@ -118,8 +118,8 @@ def test_warm_home_and_requests_query_and_criteria_budgets(request, backend, mon
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_home_and_requests_keep_role_response_bytes(request, backend, monkeypatch):
+    h = request.getfixturevalue(backend)  # before the clock stops: a first use builds the shared template
     freeze_clock(monkeypatch, datetime(2026, 10, 4, tzinfo=timezone.utc))
-    h = request.getfixturevalue(backend)
     populated_reads(h)
     draft = private(h)
     with transaction(h.app.state.engine, write=True) as db:

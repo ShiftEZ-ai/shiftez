@@ -98,7 +98,7 @@ def test_a_catalogue_answering_another_day_still_draws_that_days_questions(clien
 def test_boot_starts_the_rules_reads_before_it_waits_for_the_lists(client_modules):
     """app.ts wires it: boot starts readRulesAhead beside the lists (not after them), and the next draw takes it."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    boot = re.findall(r'\nasync function boot\(card\) \{(.*?)\n\}', source, re.S)
+    boot = re.findall(r'\nasync function boot\(card, shown\) \{(.*?)\n\}', source, re.S)
     assert len(boot) == 1
     start, lists = boot[0].find('readRulesAhead(ctx())'), boot[0].find('await Promise.all([loadCatalogues(')
     assert 0 <= start < lists, (start, lists)

@@ -280,7 +280,7 @@ def test_composable_hold_reasons_visible_way_out_and_cross_page_reconcile(client
                               ('rule_check_api.js', 'createSaveCheckClock,CHECK_WAIT')) + r"""
 const calls=[];
 let view='schedule',workspaceId='w1',saveState=null,autoChecking=false,autoCheckKey='',checkAccessEpoch=1,session=1;
-let unconfirmedIds=[],wholeReads=[],wholeFails=false,refreshFailed=false,pageFailed=false,readsCount=0;
+let unconfirmedIds=[],wholeReads=[],wholeFails=false,refreshFailed=false,pageFailed=false,readsCount=0,bootAttempt=0;
 let saveError='',saveUnconfirmed=false,inPlace=true;
 const WHOLE_LOADING='Loading the whole rota…';
 const schedSubPage=()=>false,onSessionReset=()=>{},routeQuery=new URLSearchParams();
@@ -835,11 +835,25 @@ mark([]);console.log(JSON.stringify({first,read,again:[kind('X'),kind('W')]}));
 CHECK_FRAGMENT = r'\n(let unconfirmedSaid = .*?\nasync function checkRotaAfterUnconfirmed\(.*?\n\})\n'
 CHECK_STUBS = r"""
 const {sessionKey,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,ownUnconfirmedNow,sessionChanged,ApiError}=api;
-let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,workspaceId='X',during=()=>{},reads=0,unreadable=false;
+let saveError='',saveUnconfirmed=false,inPlace=true,refreshFailed=false,pageFailed=false,bootAttempt=0,workspaceId='X',during=()=>{},reads=0,unreadable=false;
 const checkViewDraft=()=>workspaceId,forgetSchedule=()=>{},paintSave=()=>{},settleRefusal=()=>{},releaseSteps=()=>{},holdSteps=()=>{};
 const notify=()=>{},couldntLoad=x=>x,readsDone=()=>reads,refresh=async()=>{await null;if(!workspaceId)during();reads++;};
 const wholeRota=async()=>{during();if(unreadable)throw new ApiError('NOT_FOUND','gone',404);};
 """
+
+
+@pytest.mark.parametrize('where', ['rota', 'unreadable', 'home'])
+def test_a_check_overtaken_by_a_new_start_clears_nothing(client_modules, where):
+    """The rota answered, was no longer readable, or (on a page without one) the refresh was the reading, after the page
+    started again for other roles: the save stays unconfirmed, with its words and the hold, until the next check."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS.replace('releaseSteps=()=>{}', 'releaseSteps=()=>{released++;}') + "let saveErrorIn=null,released=0;\n" + cut(source, CHECK_FRAGMENT)
+                  + f"const where={json.dumps(where)};" + r"""
+workspaceId=where==='home'?'':'X';unreadable=where==='unreadable';mark(where==='home'?[]:['X']);saveError='Couldn’t confirm';saveUnconfirmed=true;
+during=()=>{bootAttempt++;during=()=>{};};const now=()=>[kind('X'),saveError,saveUnconfirmed,released];
+await checkRotaAfterUnconfirmed(workspaceId||undefined);const overtaken=now();await checkRotaAfterUnconfirmed(workspaceId||undefined);
+console.log(JSON.stringify([overtaken,now()]));process.exit(0);""")
+    assert got == [['unconfirmed', 'Couldn’t confirm', True, 0], [None, '', False, 1]]
 
 
 def test_read_answered_before_a_mark_never_clears_it(client_modules):

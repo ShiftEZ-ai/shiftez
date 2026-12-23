@@ -630,7 +630,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       ||expected_revision===undefined||workspace.revision!==expected_revision+1)return;
     release();
     rememberUndo(kind,payload,receipt.result);
-    return announceSave(kind,payload,receipt.result,true);
+    return announceSave(kind,payload,receipt.result,true,key);
   });
   const own=!automatic(kind,payload);inFlight++;
   // The person's save may change what any page shows: no reply kept from before it is shown as current (keptReads).
@@ -687,15 +687,15 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     ownKeys.add(key);if(ownKeys.size>200)ownKeys.delete(ownKeys.values().next().value!);
   }
   inFlight--;if(own)ownInFlight--;
-  return announceSave(kind,payload,result,replayed);
+  return announceSave(kind,payload,result,replayed,key);
 }
-function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,replayed:boolean){
+function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,replayed:boolean,key:string){
   // The automatic rota check too: a reply kept before this answer, even one read while it ran, is read again.
   if(changesPages(kind))keptEpoch++;
   if(!automatic(kind,payload))clearKeptEntries();
   // `activity` is the pulse value this change leads to: the page already shows it, so that pulse is not a reason to refresh.
   // `replayed`: confirmed after an unknown outcome; the page reads the rota again so it shows what the server has.
-  window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,result,activity:(result as {activity?:number})?.activity,replayed}}));return result;
+  window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,result,activity:(result as {activity?:number})?.activity,replayed,key}}));return result;
 }
 
 /* Undo, in one place. Each reversible command kind maps to the command(s) that put it back, built from what the

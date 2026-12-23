@@ -259,8 +259,11 @@ def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_af
         context.set_offline(True)
         page.evaluate("() => window.dispatchEvent(new Event('offline'))")
         _assert_step_held_and_blocked(page, submit, commands, expect_tip=unconfirmed_tip, expect_way_out=True)
+        # Coming back online draws the bar again, once: the press is for the button drawn then, not the one it replaces.
+        _mark_step_for_redraw(submit)
         context.set_offline(False)
         page.evaluate("() => window.dispatchEvent(new Event('online'))")
+        _wait_step_redrawn(submit)
         _assert_step_held_and_blocked(page, submit, commands, expect_tip=unconfirmed_tip, expect_way_out=True)
 
         # Fix list bar also shows Submit held + visible 'Check the rota' button.

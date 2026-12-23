@@ -428,6 +428,24 @@ def test_sign_out_clears_pending_keys_under_both_names(client_modules):
     assert got == {'held': [True, True], 'left': [None, None]}
 
 
+def test_an_unconfirmed_command_is_confirmed_only_by_its_own_receipt(client_modules):
+    """Issue 3851: after an unknown outcome, the caller asks whether THIS command committed (its kept key's receipt), never
+    whether something else on the same record did. Editor A's first try commits and its reply is lost; editor B's
+    command on the same record never commits, while another key's receipt for that record exists."""
+    got = run(client_modules, "(n)=>n===1?'hang':'html502'", """
+const a=await m.command('shift.update',{assignments:['person-a']},'shift-1',3).catch(e=>e);
+const mine=await m.committedCommand(a);
+committed.set('another-editor',{reconciliation:{status:'applied'}});
+answer=()=>'html502';
+const b=await m.command('shift.update',{assignments:['person-b']},'shift-1',3).catch(e=>e);
+const theirs=await m.committedCommand(b);
+const unrelated=await m.committedCommand(new Error('not a command'));
+console.log(JSON.stringify({a:a.code,mine,b:b.code,theirs,unrelated:unrelated===undefined,receipts,
+  sends:[...new Set(keys)]}));""")
+    assert got['a'] == got['b'] == 'SAVE_UNCONFIRMED'
+    assert got['mine'] == {'status': 'committed', 'result': {'workspace': {'id': 'ws-1', 'revision': 2, 'content_revision': 1}}}
+    assert got['theirs'] is None and got['unrelated'] is True
+    assert got['receipts'] == got['sends'] and len(got['sends']) == 2
 def test_whole_undo_batch_is_checked_before_any_patch_and_redo_keeps_its_receipt(client_modules):
     got = run(client_modules, """(n,key)=>{
       committed.set(key,{workspace:{id:'ws-1',revision:2,content_revision:1,undo_change_id:'redo'},

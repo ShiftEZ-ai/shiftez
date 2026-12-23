@@ -540,6 +540,14 @@ function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON
  *  stays unknown). A change of account meanwhile is said as itself. */
 const committedReceipt=<T>(key:string)=>request<{status:string;result:T}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store'})
   .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;});
+/** The operation key of a command whose outcome stayed unknown (no answer, or a server fault): the key is kept, so the
+ *  same command sent again is the same operation, and its receipt says whether this exact command committed. */
+const unconfirmedErrors=new WeakMap<object,string>();
+/** This exact command's committed receipt after an unknown outcome (`e` as sendCommand threw it): null when the
+ *  server says it never committed, undefined when that cannot be known (no kept key, or the receipt is unreadable).
+ *  Another person's or another tab's command with the same target is never this receipt. */
+export const committedCommand=<T>(e:unknown)=>{const key=e&&typeof e==='object'?unconfirmedErrors.get(e):undefined;
+  return key?committedReceipt<T>(key):Promise.resolve(undefined);};
 const bodyId=async(body:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 // Commands on their way or waiting for their turn: a live update that would redraw the page waits for them (see onPulse),
 // never for a merge's worker job (`way`), which can last as long as no worker runs.
@@ -888,6 +896,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     let e=sessionRefusal(caught,kind,payload,false,!!current);
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
     if(e instanceof ApiError && e.status>0 && e.status<500)release();
+    else if(e&&typeof e==='object')unconfirmedErrors.set(e,key);
     // SW3-B-03b/21: a rota decision refused because the rota moved on (returned, reopened, approved elsewhere) reads the
     // rota again, so the refusal can say what it is now and the page can show it (details.current; dom.ts settledWords).
     if(e instanceof ApiError&&e.code==='STALE_REVISION'&&target_id&&ROTA_DECISIONS.has(kind)){const stale=e;

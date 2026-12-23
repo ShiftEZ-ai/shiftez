@@ -1014,10 +1014,10 @@ def test_schedule_caches_respect_etag_version_and_4048_staff_finding_allowlist(h
     assert pub_sources and pub_sources[0]["operational"]["fingerprint"] != "STALE_PRE_4048"
 
     # Bumping _DAYS_ETAG_VERSION also invalidates warm days If-None-Match immediately.
-    monkeypatch.setattr(schedule_view, "_DAYS_ETAG_VERSION", "days-v3")
-    r_days_v3 = staff.get(days_url, headers={"If-None-Match": etag_days_v4})
-    assert r_days_v3.status_code == 200
-    assert r_days_v3.headers["etag"] != etag_days_v4
+    monkeypatch.setattr(schedule_view, "_DAYS_ETAG_VERSION", schedule_view._DAYS_ETAG_VERSION + "-next")
+    r_days_next = staff.get(days_url, headers={"If-None-Match": etag_days_v4})
+    assert r_days_next.status_code == 200
+    assert r_days_next.headers["etag"] != etag_days_v4
 
 
 def test_schedule_caches_never_serve_stale_data_across_undo_restore_and_different_edit(h, monkeypatch):

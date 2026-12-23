@@ -1074,7 +1074,7 @@ def test_receipts_project_only_while_their_rows_are_current_and_live_subscribers
     edits = [change for change in signals if change.get('scope') == 'workspace' and change.get('id') == w['id']]
     received = [live._change(change['scope'], change['id'], change.get('job_id'), delta=change.get('delta'),
                              workspace=change.get('workspace'), validation=change.get('validation'),
-                             health=change.get('health'), fix_list_delta=change.get('fix_list_delta'))
+                             health=change.get('health'), fix_list_delta=change.get('fix_list_delta'), shared=True)
                 for change in edits]
     assert received and all(set(change) == {'scope', 'id'} or 'delta' not in change for change in received)
     theirs = next(row for row in h.get('second-coordinator', '/api/workspaces/' + w['id'])['shifts']

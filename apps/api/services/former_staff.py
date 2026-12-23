@@ -1,0 +1,149 @@
+"""People who have left and whose details were removed (leavers.anonymise), as readers of a frozen record see them.
+
+A publication and its check keep what they recorded; nothing here writes to them. When an answer is made from one, each
+such person carries today's label instead of the recorded name. A person who was only renamed keeps the issued name."""
+import re
+
+from sqlalchemy import select
+
+from apps.api import models as m
+from .audit_log import erased_people, former_staff_label
+
+# Recorded on a person's row beside the name; each describes them.
+DETAILS = ('given_name', 'family_name', 'title', 'work_email', 'work_phone', 'work_extension', 'staff_number', 'pager',
+           'directory_section', 'short_code', 'rota_name', 'colour')
+
+# Beside words, a record holds codes and references. They are never rewritten, whatever they contain.
+NOT_WORDS = ('id', 'ids', 'code', 'key', 'keys', 'kind', 'status', 'hash', 'fingerprint', 'token', 'at', 'on')
+
+
+def left(db, person_ids):
+    """Those of these people whose details were removed, with the name they carry now. The audited removal decides, as in
+    audit_log.erased_people, not the wording of a name."""
+    P, ids = m.Person.__table__.c, sorted(set(person_ids))
+    if not ids:
+        return {}
+    organisation = select(P.organisation_id).where(P.id == ids[0]).scalar_subquery()
+    return {pid: name for start in range(0, len(ids), 500) for part in (ids[start:start + 500],) for pid, name in db.execute(
+        select(P.id, P.display_name).where(P.id.in_(part), P.organisation_id == organisation, P.id.in_(erased_people(organisation, part))))}
+
+
+def of_publication(db, publication):
+    """Those people of one publication, read once per request."""
+    held = db.info.setdefault('former_staff', {})
+    if publication.id not in held:
+        held[publication.id] = left(db, publication.snapshot.get('people') or ())
+    return held[publication.id]
+
+
+def _name(recorded):
+    name = recorded.get('display_name') if isinstance(recorded, dict) else recorded
+    return name if isinstance(name, str) else ''
+
+
+def _mentioned(value, ids):
+    if isinstance(value, dict):
+        return {key for key in value if key in ids}.union(*(_mentioned(item, ids) for item in value.values()))
+    if isinstance(value, list):
+        return set().union(*(_mentioned(item, ids) for item in value))
+    return {value} if isinstance(value, str) and value in ids else set()
+
+
+def with_current_labels(db, value, people, *, gone=None):
+    """A copy of `value` for a reader. `people`: the recorded id -> name, or person row, of the same record."""
+    gone = left(db, people or ()) if gone is None else {pid: name for pid, name in gone.items() if pid in people}
+    if not gone:
+        return value
+    names = {pid: _name(row) for pid, row in people.items()}
+
+    def words_of(ids):
+        pids = {pid for pid in ids if names[pid]}
+        kept = {names[pid] for pid in pids if pid not in gone}  # a colleague of the same name: the words stay
+        shown_as = {}
+        for pid in sorted(pids):
+            if pid in gone and names[pid] not in kept:
+                shown_as[names[pid]] = gone[pid] if names[pid] not in shown_as else former_staff_label()  # two of one name
+        return [(re.compile(rf'(?<!\w){re.escape(name)}(?!\w)'), text)
+                for name, text in sorted(shown_as.items(), key=lambda pair: (-len(pair[0]), pair[0]))]
+
+    def person(pid, row):
+        if not isinstance(row, dict):
+            return gone[pid]
+        return {**row, 'display_name': gone[pid], **{key: '' for key in DETAILS if row.get(key)}}
+
+    def shown(item, words=None, key='', owner=()):
+        """`words` is None outside every entry. A list there holds entries, such as findings, rows or sessions: the names in
+        the words of one belong to the people it mentions by id, and to the `owner` under whose id the list is kept."""
+        if isinstance(item, dict):
+            result = {name: person(name, child) if name in gone and names[name] and _name(child) == names[name]
+                      else shown(child, words, name, (name,) if name in names else owner) for name, child in item.items()}
+            pid = next((item[name] for name in ('person_id', 'id') if isinstance(item.get(name), str) and item[name] in gone), None)
+            for name in ('display_name', 'person_name'):
+                if pid and result.get(name):
+                    result[name] = gone[pid]
+            return result
+        if isinstance(item, list):
+            return [shown(child, words_of({*owner, *_mentioned(child, names.keys())}) if words is None else words, key) for child in item]
+        if words and isinstance(item, str) and key.rpartition('_')[2] not in NOT_WORDS:
+            for pattern, text in words:
+                item = pattern.sub(lambda _match, text=text: text, item)
+        return item
+    return shown(value)
+
+
+def checked(db, validation, people=None):
+    """A saved check for a reader. `people`: those of its publication; without them, the ones it recorded itself."""
+    return with_current_labels(db, validation, people or ((validation or {}).get('fix_list_context') or {}).get('people'))
+
+
+def of_publications(db, publication_ids):
+    """publication id -> those of its people who left, with their names now. One query, for a key as well as for a reader."""
+    PP, person, ids = m.PublicationPerson, m.Person, sorted(set(publication_ids))
+    if not ids:
+        return {}
+    organisation = select(m.Department.organisation_id).join(m.Publication, m.Publication.department_id == m.Department.id).where(
+        m.Publication.id == ids[0]).scalar_subquery()
+    found = {}
+    for ident, pid, name in db.execute(select(PP.publication_id, person.id, person.display_name).join(person, person.id == PP.person_id)
+            .where(PP.publication_id.in_(ids), person.organisation_id == organisation, person.id.in_(erased_people(
+                organisation, select(PP.person_id).where(PP.publication_id.in_(ids)))))
+            .distinct().order_by(PP.publication_id, person.id)):
+        found.setdefault(ident, {})[pid] = name
+    return found
+
+
+def publication_checks(db, publication_ids, *, gone=None):
+    """publication id -> its issued check for a reader. The snapshots are read only where somebody has left."""
+    P, ids = m.Publication, sorted(set(publication_ids))
+    checks = db.execute(select(P.id, P.validation).where(P.id.in_(ids)).order_by(P.id)).all()
+    gone = of_publications(db, ids) if gone is None else gone
+    people = dict(db.execute(select(P.id, P.snapshot['people']).where(P.id.in_(ids), P.id.in_(gone))).all()) if gone else {}
+    return {ident: with_current_labels(db, check, people[ident] or {}, gone=gone[ident]) if ident in people else check
+            for ident, check in checks}
+
+
+def published_check(db, workspace, validation):
+    """A rota's saved check for a reader, once it is published. Until then a name in it also ties an acknowledged gap to
+    its cause, so it is passed on as it is."""
+    from .schedule import LIVE
+    if workspace.status in LIVE or not validation:
+        return validation
+    P = m.Publication
+    if (people := (validation.get('fix_list_context') or {}).get('people')) is None:
+        people = db.scalar(select(P.snapshot['people']).where(P.workspace_id == workspace.id).order_by(P.sequence.desc()).limit(1))
+    return with_current_labels(db, validation, people or {})
+
+
+def without_removed_names(db, changes):
+    """What changed since publication, without the earlier name of a person whose details were removed."""
+    gone = left(db, [row['id'] for row in changes if row.get('kind') == 'people'])
+    result = []
+    for row in changes:
+        if row.get('kind') != 'people' or row['id'] not in gone:
+            result.append(row)
+            continue
+        kept = [change for change in row['changes'] if change['field'] not in ('display_name', *DETAILS)]
+        if kept or not row['changes']:
+            name = gone[row['id']]
+            result.append({**row, 'name': name, 'changes': kept, 'message': row['message'].replace(row['name'] or name, name)})
+    return result

@@ -343,6 +343,27 @@ class LivePulse(Schema):
     generation_progress: int | None = None
 
 
+class ReviewedRule(Schema):
+    id: ID | None
+    revision: int | None
+    name: str | None
+
+
+class ChangedRule(ReviewedRule):
+    change: Literal['changed', 'added', 'removed']
+
+
+RULES_NOT_KNOWN = 'Some rules this rota was checked with are not known.'
+
+
+class ReviewedRuleChanges(Schema):
+    """For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.
+    `same`: compared, and nothing changed. `unknown`: what was stored cannot be compared; `changed` then lists what is known."""
+    state: Literal['same', 'changed', 'unknown']
+    changed: list[ChangedRule]
+    not_checked: list[ReviewedRule]
+
+
 class WorkspaceCompactDetail(Schema):
     view: Literal['compact'] = 'compact'
     workspace: dict[str, Any]
@@ -359,6 +380,7 @@ class WorkspaceCompactDetail(Schema):
     swap_id: ID | None
     approvals: list[dict[str, Any]]
     planning_context: dict[str, Any] | None = None
+    rule_changes: ReviewedRuleChanges | None = None
 
 
 class WorkspacePartQuery(Schema):
@@ -6047,8 +6069,7 @@ LIVE_RECHECK_BASIS = "today's availability and safety rules"
 CURRENT_ASSESSMENT_LABEL = "Current safety assessment"
 ISSUED_ASSESSMENT_LABEL = "Issued assessment"
 ISSUED_ASSESSMENT_BASIS = "As issued at publication, from the publication record. Not re-run."
-PUBLISHED_RULES_UNKNOWN = ('Some rules this rota was checked with are not known. '
-                           'Publish a change to it to check it again.')
+PUBLISHED_RULES_UNKNOWN = RULES_NOT_KNOWN + ' Publish a change to it to check it again.'
 
 
 class JobPlanningContext(Schema):

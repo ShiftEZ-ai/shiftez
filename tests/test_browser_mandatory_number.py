@@ -150,27 +150,53 @@ def test_several_are_one_short_notice_that_leaves_submit_in_view(browser, live_s
         context.close()
 
 
-def test_the_publisher_reads_the_notice_first_then_the_rule_changes(browser, live_server, h, before):  # noqa: F811
+CHANGED = 'Rules changed since this rota was approved: Days in a row. A change may not affect this rota.'
+
+
+@pytest.mark.parametrize('numberless,changed', [(True, False), (False, True), (True, True), (False, False)],
+                         ids=['notice', 'rule_change', 'both', 'neither'])
+def test_the_publisher_reads_each_line_once_and_can_publish(browser, live_server, h, before, numberless, changed):  # noqa: F811
     flag(h, legacy=False)
-    before(lambda: approve(h, offer(h, [line(numbers=NONE)])))
+    before(lambda: approve(h, offer(h, [line(numbers=NONE if numberless else NUMBER)])))
     rota = approved(h)
-    approve(h, offer(h, [line(numbers={'max': {'value': 6, 'level': 'medium'}})], catalogue_id='days_in_a_row'))
+    if changed:
+        approve(h, offer(h, [line(numbers={'max': {'value': 6, 'level': 'medium'}})], catalogue_id='days_in_a_row'))
     context, page = sign_in(browser, live_server, 'coordinator', WIDE)
     try:
         open_rota(page, rota['id'])
         page.get_by_role('button', name='Publish…', exact=True).click()
         dialog = page.get_by_role('dialog', name=re.compile('^Publish'))
-        notice = dialog.locator('.rule-problem')
-        changes = dialog.get_by_text('Rules changed since this rota was approved: Days in a row. A change may not affect this rota.')
-        expect(notice).to_have_count(1)
-        expect(notice).to_contain_text(WORDS)
-        expect(changes).to_have_count(1)
-        assert notice.bounding_box()['y'] < changes.bounding_box()['y']
-        expect(dialog.get_by_text('Weekends in a row')).to_have_count(0)  # not named a second time as a change
         publish = dialog.get_by_role('button', name='Publish', exact=True)
         expect(publish).to_be_enabled()
         expect(publish).to_be_in_viewport(ratio=1)
-        shot(page, 'publish-both', full_page=False)
+        notice, change = dialog.locator('.rule-problem'), dialog.get_by_text(CHANGED)
+        expect(notice).to_have_count(int(numberless))
+        expect(change).to_have_count(int(changed))
+        expect(dialog.get_by_text('Rules changed since')).to_have_count(int(changed))
+        expect(dialog.get_by_text('Weekends in a row')).to_have_count(0)  # it did not change
+        if numberless:
+            expect(notice).to_contain_text(WORDS)
+        if numberless and changed:
+            assert notice.bounding_box()['y'] < change.bounding_box()['y']
+            shot(page, 'publish-both', full_page=False)
+    finally:
+        context.close()
+
+
+def test_a_rota_that_is_out_of_date_is_reopened_not_published(browser, live_server, h, before):  # noqa: F811
+    """Its own words come first: neither line offers a way to publish it."""
+    flag(h, legacy=False)
+    before(lambda: approve(h, offer(h, [line(numbers=NONE)])))
+    rota = approved(h)
+    approve(h, offer(h, [line(numbers={'max': {'value': 6, 'level': 'mandatory'}})], catalogue_id='days_in_a_row'))
+    assert h.get('coordinator', f"/api/workspaces/{rota['id']}")['review_progress']['stale_inputs']
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        open_rota(page, rota['id'])
+        expect(page.get_by_role('button', name=re.compile('^Reopen'))).to_be_visible()
+        expect(page.get_by_role('button', name='Publish…', exact=True)).to_have_count(0)
+        expect(page.get_by_text('Rules changed since')).to_have_count(0)
+        shot(page, 'publish-outdated', full_page=False)
     finally:
         context.close()
 

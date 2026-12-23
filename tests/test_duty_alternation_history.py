@@ -6,10 +6,13 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import fairness as fairness_service
+from apps.worker.main import process_one
 from packages.domain.cp_sat import generate as solve_cpsat
 from packages.domain.generation import generate as solve_greedy
 from packages.domain.patterns import alternation_history_key, duty_alternation_policies, rotation_decision_rationale
 from packages.domain.validation import evaluate, finding_observations
+from tests.test_autoschedule_budget_api import budget_h  # noqa: F401
+from tests.test_autoschedule_unknown_continue import counts, frozen_checkpoint, row_state
 
 
 def booked(h, w, day, person, hour=8):
@@ -110,3 +113,25 @@ def test_history_is_read_once_with_the_balance_goals(world, monkeypatch):
         assert db.get(m.Workspace, w['id']) is not None
         fairness_service.history(db, data, [])
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('world', ['h'], indirect=True)
+def test_checkpoint_from_before_recorded_turns_is_refused_and_a_fresh_run_counts_them(budget_h, world):  # noqa: F811
+    """cp-sat-69 did not count turns older than the snapshot, so its saved model must not continue under the new counts."""
+    h, a, b = world
+    alternation(h, (a, b), sequence_starts_on='2026-10-05')
+    h.policy({'kind': 'restriction'}, {'person_id': h.seed['people'][2]})  # only the two who alternate can take it
+    engine = h.app.state.engine
+    workspace, job, frozen = frozen_checkpoint(h, 'compiler', 'cp-sat-69', next_rota(h))
+    with transaction(engine) as db:
+        before = counts(db)
+    refused = h.command('coordinator', 'job.continue', {'minutes': 10, 'reason': 'Continue the earlier model'},
+                        job['id'], status=409)
+    assert refused['error']['code'] == 'STALE_SCHEDULER'
+    with transaction(engine) as db:
+        assert row_state(db.get(m.Job, job['id'])) == frozen and counts(db) == before
+    fresh = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                      revision=workspace['revision'])['job']
+    assert process_one(engine, settings=h.settings)
+    with transaction(engine) as db:
+        assert [row['participant']['person_id'] for row in db.get(m.Job, fresh['id']).result['additions']] == [b]

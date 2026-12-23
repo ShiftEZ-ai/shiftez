@@ -185,6 +185,38 @@ def refusal(status, code):
     return {'status': status, 'json': {'error': {'code': code, 'message': 'Synthetic failure.'}}}
 
 
+ROTA_LIST = re.compile(r'/api/workspaces\?')
+
+
+def unlisted(d):
+    """The list of rotas no longer names the open one, as when it is not this person's to read any more."""
+    def reply(route):
+        answer = route_fetch(route)
+        body = answer.json()
+        route.fulfill(response=answer, json={**body, 'workspaces': [w for w in body['workspaces'] if w['id'] != d.id]})
+    d.page.route(ROTA_LIST, reply)
+
+
+def types(d):
+    d.page.get_by_role('button', name='Send feedback', exact=True).click()
+    d.page.locator('dialog[open] textarea').first.press_sequentially('My own words')
+
+
+def given_back(d):
+    """The words someone typed, and no other window."""
+    given = d.page.get_by_role('dialog', name='What you typed', exact=True)
+    expect(given.get_by_role('textbox')).to_have_value('My own words')
+    expect(d.page.locator('dialog[open]')).to_have_count(1)
+
+
+def nothing_stays(d):
+    expect(d.page.locator('#schedule-view .pchip')).to_have_count(0)
+    expect(d.page.locator('#main > .stale-banner')).to_have_count(0)
+    expect(d.page.locator('.rota-decisions [data-step]')).to_have_count(0)
+    expect(d.page.locator('.app-footer .health-pill')).to_have_count(0)
+    expect(d.page.locator('body')).not_to_contain_text('Synthetic rota')
+
+
 def unreadable(d, status, code):
     """Every read of the open rota is refused from now on, then a colleague's change asks for one."""
     d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(status, code)))
@@ -284,21 +316,93 @@ def test_nothing_stays_of_a_rota_that_may_no_longer_be_read(desk, status, code, 
         d.change(ABSENCE)
         d.page.clock.run_for(500)
         wait_held(d.page, held)
-        d.page.get_by_role('button', name='Send feedback', exact=True).click()
-        d.page.locator('dialog[open] textarea').first.press_sequentially('My own words')
+        types(d)
         d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(status, code)))
         for route in held:
             route.fulfill(**refusal(status, code))
-        given = d.page.get_by_role('dialog', name='What you typed', exact=True)
-        expect(given.get_by_role('textbox')).to_have_value('My own words')
-        expect(d.page.locator('dialog[open]')).to_have_count(1)
+        given_back(d)
     else:
         unreadable(d, status, code)
-    expect(d.page.locator('#schedule-view .pchip')).to_have_count(0)
-    expect(d.page.locator('#main > .stale-banner')).to_have_count(0)
-    expect(d.page.locator('.rota-decisions [data-step]')).to_have_count(0)
-    expect(d.page.locator('.app-footer .health-pill')).to_have_count(0)
-    expect(d.page.locator('body')).not_to_contain_text('Synthetic rota')
+    nothing_stays(d)
+
+
+def test_a_window_opened_after_the_rota_was_refused_does_not_keep_it(desk):
+    d = desk()
+    held, later = [], re.compile(r'/api/schedule/sessions')  # read after the rota
+    d.page.route(later, lambda route: held.append(route))
+    unlisted(d)
+    d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(403, 'FORBIDDEN')))
+    d.change(ABSENCE)
+    d.page.clock.run_for(500)
+    wait_held(d.page, held)
+    types(d)
+    d.page.route(later, lambda route: route.continue_())
+    for route in held:
+        route.continue_()
+    given_back(d)
+    nothing_stays(d)
+
+
+def open_again(d, way, *reads):
+    """The rota's page left and opened again: shown at once from the replies kept, which are asked for again (`reads`: held)."""
+    navigate(d.page, 'home')
+    d.settle()
+    d.page.clock.run_for(6_000)  # a reply checked in the last 5 s is shown without asking again
+    def hold(read):
+        at = []
+        d.page.route(read, lambda route: at.append(route))
+        return at
+    held = [hold(read) for read in reads]
+    if way == 'back':
+        d.page.go_back()
+    else:
+        d.page.locator('nav [data-route="schedule"]').click()
+    expect(d.page.locator('#schedule-view .pchip').first).to_be_visible()
+    for at in held:
+        wait_held(d.page, at)
+    return held
+
+
+@pytest.mark.parametrize('status,code,way,typing', [
+    (403, 'FORBIDDEN', 'link', False), (404, 'NOT_FOUND', 'back', False), (403, 'FORBIDDEN', 'back', True), (404, 'NOT_FOUND', 'link', True)])
+def test_nothing_stays_of_a_kept_rota_refused_when_its_page_opens_again(desk, status, code, way, typing):
+    """A list that fails after the refusal does not hide it, and neither Back nor a reload brings the rota again."""
+    d = desk()
+    rota, lists = open_again(d, way, rota_reads(d), ROTA_LIST)
+    if typing:
+        types(d)
+    d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(status, code)))
+    d.page.route(ROTA_LIST, lambda route: route.continue_()) if way == 'back' else unlisted(d)
+    for route in rota:
+        with d.page.expect_response(route.request.url):
+            route.fulfill(**refusal(status, code))
+    for route in lists:
+        route.fulfill(**refusal(500, 'INTERNAL_ERROR'))
+    if typing:
+        given_back(d)
+        d.page.keyboard.press('Escape')
+    nothing_stays(d)
+    navigate(d.page, 'home')
+    d.settle()
+    d.page.go_back()
+    d.settle()
+    nothing_stays(d)
+    d.page.reload()
+    d.settle()
+    nothing_stays(d)
+
+
+def test_a_list_refused_beside_a_kept_rota_is_not_the_rota(desk):
+    """The refusal is said on the page, and what someone types stays with it (#4263)."""
+    d = desk()
+    lists, = open_again(d, 'back', ROTA_LIST)
+    types(d)
+    d.page.route(ROTA_LIST, lambda route: route.fulfill(**refusal(403, 'FORBIDDEN')))
+    for route in lists:
+        route.fulfill(**refusal(403, 'FORBIDDEN'))
+    expect(d.page.locator('#main > .redraw-failed')).to_be_visible()
+    expect(d.page.locator('dialog[open] textarea').first).to_have_value('My own words')
+    assert d.page.locator('#schedule-view .pchip').count()
 
 
 @pytest.mark.parametrize('what,order', [(RULE, 'before'), (RULE, 'after'), (ABSENCE, 'before'), (DRAFT, 'after')])

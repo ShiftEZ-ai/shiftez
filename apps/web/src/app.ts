@@ -62,7 +62,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {notReadable,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -400,6 +400,8 @@ let scheduleEpoch=0,windowOnScreen=false;
 const wholeSeen=new Set<string>(),wholeReads=new Map<string,{epoch:number;read:Promise<WorkspaceData>;seen:boolean;stale:boolean;since:number}>();
 const forgetSchedule=()=>{plannerMemo=null;scheduleCache.drafts.clear();scheduleCache.windows.clear();checkRefresh.clear();publishedCache=null;
   for(const entry of wholeReads.values())entry.stale=true;wholeReads.clear();scheduleEpoch++;};
+/** A rota that is no longer the person's to read: no copy or kept reply shows it again (Back, a link). */
+const forgetRota=(id:string)=>{forgetReads(null);forgetSchedule();forgetDraftFixes(id);};
 /** Invalidates any in-flight whole-rota read for `id` so a later reader never reuses a request begun before an edit
  *  or completed check landed, and its delayed reply never replaces the newer copy held. */
 function forgetWholeRead(id:string){
@@ -2294,7 +2296,11 @@ function openPage():Promise<void>{
   if(feedVisit&&view!=='home')feedVisit.shown=null;
   forgetLastBatch();
   const serial=renderSerial+1;
-  return keptReads(renderPage,error=>{if(renderSerial!==serial||!me)return;
+  return keptReads(renderPage,error=>{if(!me)return;
+    // Something kept is no longer theirs to read, or gone: nothing kept answers any more, and the page is drawn from the
+    // server, where a refusal decides what may stay (drawPage). Also when it was drawn again from memory meanwhile.
+    if(notReadable(error)){forgetReads(null);forgetSchedule();if(renderSerial===serial||view==='schedule')void renderPage(true);return;}
+    if(renderSerial!==serial)return;
     if(error){pageReadsFrom=-1;refreshFailed=true;showStale(true,error);return;}  // the kept replies are the page's data
     if(shiftLink?.serial===serial&&!routeShift)routeShift=shiftLink.id;  // re-resolved against the fresh replies
     if(readerBusy()){redrawOwed=true;return;}
@@ -2942,6 +2948,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   // must not be wiped by a background check or pulse that started reading earlier. Explicit navigation and resize still win.
   const savedMeanwhile=ownSaveCount!==savesAtStart;
   const holdPlanner=keep&&quiet&&(!!document.querySelector('dialog[open]')||plannerEditingNow()||savedMeanwhile);
+  // The rota was refused and a window opened, or typing began, before this draw ended: it goes all the same (below).
+  if(serial===renderSerial&&holdPlanner&&sameRota&&!workspaceId&&lostRota)throw lostRota;
   if(serial===renderSerial&&(holdPlanner||(frameShown||homeNow)&&(readerBusy()||savedMeanwhile))){
     if(homeNow)homeStays(homeNow);
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
@@ -3040,7 +3048,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     }
     // Its name, steps, counts, panels and windows go with the grid; the words someone typed are given back alone.
     const typed=lost?typedWords([document]):[];
-    if(lost){dropHoverCard();closePopover();closeDialogs();closeDock();scheduleCache.drafts.delete(workspaceId);if(frame)bareFrame(frame);}
+    if(lost){dropHoverCard();closePopover();closeDialogs();closeDock();forgetRota(workspaceId);if(frame)bareFrame(frame);}
     keptBanner?.remove();keptFailed?.remove();
     pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=failedNotice(retryRefresh);
     body.replaceChildren(failed,
@@ -4681,7 +4689,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A rota that fails to load is this page's failure (This page didn't load, Retry, Show the schedule without this rota),
   // never "Couldn't refresh" over the page still on screen, which is another rota or view (S-28).
   // A rota read still behind its newest known revision after a fresh read (wholeRota, ROTA_CHANGED) fails the same way.
-  const rotaFailed=(e:unknown)=>{if(e instanceof ApiError&&[403,404].includes(e.status))lostRota=e;return e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;};
+  lostRota=null;
+  const rotaFailed=(e:unknown)=>{if(notReadable(e))lostRota=e;return e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;};
   const readDraft=(id:string,seen=true)=>wholeRota(id,false,seen).catch(e=>{throw rotaFailed(e);});
   // Week, Day and Month on a rota not yet read whole this visit (no link to one session, no comparison, proposal or
   // selection, no panel requested, not on a phone): the window first. A linked review or rule panel needs the
@@ -4741,7 +4750,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // A rota past the list's first page is read through the draft cache (readDraft), as every other draft is: a plain read
     // here was never kept, so each filter, search or layout redraw read the whole draft again (maintenance, seconds at scale).
     const first=await earlyData;
-    selectedData=first||await (earlyError&&earlyId===workspaceId?Promise.reject(earlyError):readDraft(workspaceId)).catch(e=>{if(e===lostRota&&plannerRota?.id===workspaceId&&readerBusy())throw e;if(e instanceof ApiError&&[403,404,422].includes(e.status)){notify('That rota is not available. Showing the schedule without it.','warning');return undefined;}throw e;});
+    selectedData=first||await (earlyError&&earlyId===workspaceId?Promise.reject(earlyError):readDraft(workspaceId)).catch(e=>{if(e===lostRota&&plannerRota?.id===workspaceId&&readerBusy())throw e;if(e===lostRota)forgetRota(workspaceId);if(e instanceof ApiError&&[403,404,422].includes(e.status)){notify('That rota is not available. Showing the schedule without it.','warning');return undefined;}throw e;});
     if(selectedData)work.unshift(selectedData.workspace);else{workspaceId='';draftNone=true;}
   }
   // A published rota is the published layer, not a draft: an old link to one opens the schedule on its days.

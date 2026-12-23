@@ -545,9 +545,11 @@ def _project_records(db, actor, collection, source):
     if collection == "issues":
         from .issues import issue_key
         from packages.domain.rota_summary import normalized_check
-        return [{**finding, "id": str(uuid5(NAMESPACE_URL, row["id"] + issue_key(finding))), "issue_key": issue_key(finding),
-                 "workspace_id": row["id"], "revision": row["revision"], "status": row.get("status")}
-                for row in records for finding in (normalized_check(row["validation"]) or {}).get("findings", [])]
+        from .leave_disclosure import with_leave_wording
+        return with_leave_wording(db, actor, [
+            {**finding, "id": str(uuid5(NAMESPACE_URL, row["id"] + issue_key(finding))), "issue_key": issue_key(finding),
+             "workspace_id": row["id"], "revision": row["revision"], "status": row.get("status")}
+            for row in records for finding in (normalized_check(row["validation"]) or {}).get("findings", [])])
     if collection == "sessions":
         by_id = {row["id"]: row for row in records}
         for row in records:

@@ -703,3 +703,40 @@ def test_supervision_balance_survives_an_incumbent_without_complete_score_values
     [loads] = _loads(data, result, supervisors, trainees)
     assert sum(loads) == 4
     assert not result['optimality_proven']
+
+
+@pytest.mark.parametrize(('holders', 'before', 'after'), [
+    ('ab', (1, 0), None),  # one of two duties: a second would even the shares, but it is an extra duty
+    ('aab', (1, 1, 0), 2),  # both duties under one supervisor: one may move to the other
+])
+def test_supervision_balance_moves_single_supervisor_duties_without_adding_any(holders, before, after):
+    """No score objective is passed, as when the weighted stage stopped before proving that extra work costs score."""
+    model, sessions, attending, choices, pairings, solution = cp_model.CpModel(), {}, {}, {}, {}, []
+    for index, (supervisor, booked) in enumerate(zip(holders, before, strict=True)):
+        sid = f's{index}'
+        sessions[sid] = {'week': 'week', 'eligible': {supervisor: ['trainee']}}
+        attending[sid] = {supervisor, *(['trainee'] if booked else [])}
+        choices[sid, supervisor] = model.new_bool_var('')
+        choices[sid, 'trainee'] = model.new_bool_var('')
+        pairings[sid, 'trainee', supervisor] = model.new_bool_var('')
+        model.add(choices[sid, supervisor] == 1)
+        model.add(pairings[sid, 'trainee', supervisor] == choices[sid, 'trainee'])
+        solution += [1, booked, booked]
+    solves = []
+
+    def solve(candidate, stage):
+        solver = cp_model.CpSolver()
+        solver.parameters.num_workers = 1
+        assert solver.solve(candidate) == cp_model.OPTIMAL
+        solves.append(stage)
+        return True, list(solver.response_proto.solution)
+
+    data = {'policies': [], 'shifts': [{'id': sid, 'participants': []} for sid in sessions]}
+    _, balanced, _ = balance_supervision(data, sessions, attending, {}, pairings, choices, model=model,
+                                         solution=solution, released=[], release_flags=[], protected=[], solve=solve)
+    assert solves == ['weekly_supervision_spread_tiebreak']
+    duties = [balanced[choices[sid, 'trainee'].index] for sid in sessions]
+    pairs = [balanced[pair.index] for pair in pairings.values()]
+    assert sum(duties) == sum(before) and pairs == duties
+    if after is not None:
+        assert duties[after] == 1  # the only split closer to the supervisors' two sessions and one

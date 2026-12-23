@@ -2,7 +2,7 @@
 
 These stages never choose who works. Attendance is fixed first, so they cannot drop or swap a trainee the schedule
 score wanted. The one exception moves a trainee between duties that each have a single supervisor: there is nobody to
-re-pair on such a duty, the score must stay exactly tied and every trainee keeps their number of duties.
+re-pair on such a duty, the score may not get worse and every trainee keeps exactly their number of duties.
 
 Order: a first trainee for each supervisor before anyone's second, the level within each session, then each
 supervisor's share per supervisable session over the week and over the rota. Low-strength supervisor preferences yield
@@ -220,9 +220,10 @@ def balance_supervision(data, sessions, attending, counted, pairings, choices, *
         peers = [pid for pid in present if set(sessions[sid]['eligible'][pid]) & on_duty]
         if len(peers) > 1 and paired > 1:
             groups.append(({pid: loads[sid][pid] for pid in peers}, paired))
-    for trainee, places in movable.items():
+    # Exact totals: an unproven score could still gain from an extra duty, which is not this step's to add.
+    for places in movable.values():
         for terms in ([choice for _, choice, _ in places], [total for _, _, total in places]):
-            program.model.add(sum(terms) >= program.value(sum(terms)))
+            program.model.add(sum(terms) == program.value(sum(terms)))
 
     counted_loads = level_counted(tallied, week_counts, rota_counts, week_loads, rota_loads)
     rows = []

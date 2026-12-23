@@ -1471,25 +1471,44 @@ function because<T extends Disableable>(b:T,why:string,more:Child[]=[],at?:HTMLE
   reasons.set(b,{why,more,at,quiet});sayReason(b);return b;
 }
 /** Each held control's reason now: a press says the words it is described with at that moment. */
-const heldWhy=new WeakMap<HTMLElement,{why:string;action?:{label:string;run:()=>unknown}}>();
-/** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its
- *  focus and its tip, with `why` as its description; a press only says why again and never runs later. A field is
- *  read-only meanwhile. A temporary button hold can be released in place. */
-export function notYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
+const heldWhy=new WeakMap<HTMLElement,{why:string;more?:Child[];action?:{label:string;run:()=>unknown}}>();
+function applyNotYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
   n.setAttribute('aria-disabled','true');n.dataset.tip=why;if(n instanceof HTMLInputElement)n.readOnly=true;
   // A menu item's reason is its tip and its press (a menu holds only items). `shown`: the reason is beside it in words
   // (a rota step waiting for its check), never in a live region.
   if(!n.matches('[role^=menuitem]')){sayWhy(n,why,more);whyOf.get(n)!.classList.toggle('sr-only',!shown);}
   // Held again (its reason moved on, e.g. the check started): the words change, the one press listener stays.
-  const held=heldWhy.has(n);heldWhy.set(n,{why,action});if(held)return n;
+  const held=heldWhy.has(n);heldWhy.set(n,{why,more,action});if(held)return n;
   // Capture, on the control itself: before its own click handler (and the footer's delegated one), which never runs.
   n.addEventListener('click',e=>{const h=heldWhy.get(n);if(!h?.why)return;e.preventDefault();e.stopImmediatePropagation();notify(h.why,'info',h.action);},true);
   return n;
 }
-/** Releases a temporary hold without replacing the control or its focus. */
-export function releaseHold(n:HTMLElement,tip:string){
+function applyReleaseHold(n:HTMLElement,tip:string){
   heldWhy.set(n,{why:''});n.removeAttribute('aria-disabled');sayWhy(n,'');
   if(tip)n.dataset.tip=tip;else delete n.dataset.tip;
+}
+/** A control in place but not usable yet (DL-007; D59: the whole rota still loading): aria-disabled, so it keeps its
+ *  focus and its tip, with `why` as its description; a press only says why again and never runs later. A field is
+ *  read-only meanwhile. A temporary button hold can be released in place. */
+export function notYet<T extends HTMLElement>(n:T,why:string,shown=false,more:Child[]=[],action?:{label:string;run:()=>unknown}):T{
+  const map=stepHoldsMap.get(n);
+  if(map&&map.size){
+    map.set('existing',{why,shown,more,action,priority:100});
+    syncStepHolds(n);
+    return n;
+  }
+  return applyNotYet(n,why,shown,more,action);
+}
+/** Releases a temporary hold without replacing the control or its focus. */
+export function releaseHold(n:HTMLElement,tip:string){
+  const map=stepHoldsMap.get(n);
+  if(map&&map.size){
+    stepHoldBaseTip.set(n,tip);
+    map.delete('existing');
+    syncStepHolds(n);
+    return;
+  }
+  applyReleaseHold(n,tip);
 }
 /** A button drawn again while the press of the one it replaced is still at work (`run`, from joinRun): it takes over the
  *  busy look and `words`, a press says them, and it is itself again when the run ends or is given up. */
@@ -1535,7 +1554,10 @@ function syncStepHolds(b:HTMLElement){
   const map=stepHoldsMap.get(b);
   if(!map||!map.size){
     delete b.dataset.stepHolds;
-    if(stepHoldBaseTip.has(b))releaseHold(b,stepHoldBaseTip.get(b)!);
+    const hadTip=stepHoldBaseTip.has(b),tip=stepHoldBaseTip.get(b)||'';
+    stepHoldsMap.delete(b);
+    stepHoldBaseTip.delete(b);
+    if(hadTip)applyReleaseHold(b,tip);
     stepHoldSyncHook?.(b,null,null);
     return;
   }
@@ -1547,20 +1569,20 @@ function syncStepHolds(b:HTMLElement){
   }
   if(stepHoldActiveOverride)picked=stepHoldActiveOverride(b,map,picked);
   const entry=map.get(picked)!;
-  notYet(b,entry.why,entry.shown??false,entry.more,entry.action);
+  applyNotYet(b,entry.why,entry.shown??false,entry.more,entry.action);
   stepHoldSyncHook?.(b,picked,entry);
 }
 export function addStepHold(b:HTMLElement,reason:string,entry:string|StepHoldEntry):void{
   const normalized:StepHoldEntry=typeof entry==='string'?{why:entry}:entry;
-  if(!stepHoldBaseTip.has(b))stepHoldBaseTip.set(b,normalized.adopt?(b.dataset.stepTip||''):(b.dataset.stepTip||b.dataset.tip||''));
   let map=stepHoldsMap.get(b);
-  if(!map){
+  if(!map||!map.size){
     map=new Map();stepHoldsMap.set(b,map);
+    stepHoldBaseTip.set(b,normalized.adopt?(b.dataset.stepTip||''):(b.dataset.stepTip||b.dataset.tip||''));
     // Preserve any pre-existing non-step-hold aria-disabled reason (e.g. sessionsHeld on .primary) unless adopting it.
     if(!normalized.adopt&&b.getAttribute('aria-disabled')==='true'&&b.getAttribute('aria-busy')!=='true'){
       const prev=heldWhy.get(b);
       const shown=!!whyOf.get(b)&&!whyOf.get(b)!.classList.contains('sr-only');
-      map.set('existing',{why:prev?.why||b.dataset.tip||'',shown,action:prev?.action,priority:100});
+      map.set('existing',{why:prev?.why||b.dataset.tip||'',shown,more:prev?.more,action:prev?.action,priority:100});
     }
   }
   map.set(reason,normalized);

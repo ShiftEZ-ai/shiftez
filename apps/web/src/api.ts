@@ -621,9 +621,11 @@ function markUnconfirmed(rotas:string[],key?:string){
   for(const r of targets)ownUnconfirmedRotas.add(r);
   if(key)unconfirmedKeys.set(key,targets);
 }
-function settlePendingOnSessionChange(convertToUnconfirmed:boolean){
+type SessionPendingSettlement={pending:boolean;converted:boolean};
+function settlePendingOnSessionChange(convertToUnconfirmed:boolean):SessionPendingSettlement{
+  const pending=pendingSaves.size>0;
   let converted=false;
-  if(convertToUnconfirmed&&pendingSaves.size){
+  if(convertToUnconfirmed&&pending){
     for(const entry of pendingSaves.values()){
       markUnconfirmed(entry.rotas);
       converted=true;
@@ -633,10 +635,13 @@ function settlePendingOnSessionChange(convertToUnconfirmed:boolean){
   ownInFlight=0;
   inFlight=0;
   confirming=0;
-  if(typeof window!=='undefined'){
-    window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{rotas:[]}}));
-    if(converted)window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind:'',payload:{},rotas:[...ownUnconfirmedRotas],code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));
-  }
+  return {pending,converted};
+}
+/** Session teardown must finish clearing all account state even when a page listener is absent or broken. */
+function announceSessionPendingSettlement(settled:SessionPendingSettlement){
+  if(!settled.pending||typeof window==='undefined'||typeof window.dispatchEvent!=='function')return;
+  try{window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{rotas:[]}}));}catch{/* listener failure cannot restore session state */}
+  if(settled.converted)try{window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind:'',payload:{},rotas:[...ownUnconfirmedRotas],code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));}catch{/* listener failure cannot restore session state */}
 }
 /** Draft edits (each keeps the arrangement before it: `draftEdit` below) and bulk changes: the ones that change a draft's
  *  inputs, so an auto-schedule proposal made from them can no longer be applied. */
@@ -1483,7 +1488,7 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=
 const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();}};
 /** Any change of the signed-in identity starts with no diagnostics or prior session caches: a sign-out that failed or
  *  timed out leaves the previous account's trace in the feedback context and kept reads in memory, so sign-in clears both. */
-const signedIn=<T>(reply:T):T=>{nextSession();settlePendingOnSessionChange(true);sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
+const signedIn=<T>(reply:T):T=>{nextSession();const settled=settlePendingOnSessionChange(true);sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();announceSessionPendingSettlement(settled);return reply;};
 const startSession=<T>(path:string,body:string)=>sessionDeadline(path,signal=>
   sessionLock(()=>request<T>(path,{method:'POST',body,signal}).then(signedIn),signal));
 export const login=(username:string,password:string,departmentId?:string,rememberMe=false)=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe}));
@@ -1562,7 +1567,7 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;ad
     const next=probed.binding;
     const changed=!next||sessionBinding?.id!==next.id;
     if(changed)signedIn(null);
-    else{nextSession();settlePendingOnSessionChange(true);inflight.clear();}
+    else{nextSession();const settled=settlePendingOnSessionChange(true);inflight.clear();announceSessionPendingSettlement(settled);}
     if(next)sessionBinding=next;
     notifySession(sessionChanges,account as Me);
   }};
@@ -1663,4 +1668,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
-export function clearSessionState(){nextSession();ownUnconfirmedRotas.clear();unconfirmedKeys.clear();settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);}
+export function clearSessionState(){nextSession();ownUnconfirmedRotas.clear();unconfirmedKeys.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}

@@ -1801,12 +1801,15 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
   const known=unconfirmedRotaIds();
   const targets=explicitRota?[explicitRota]:known.length?known:((id)=>id?[id]:[])(checkViewDraft()||workspaceId);
   forgetSchedule();inPlace=false;
+  // Start the visible page redraw before the fresh whole-rota reconciliation. A check may still be running, and its
+  // current words and hold must remain on screen while the redraw waits for the authoritative read (#4137).
+  const redraw=refresh();
   try{
     if(targets.length){
       for(const id of targets)await wholeRota(id,true,true,true);
     }else{
       const before=readsDone();
-      await refresh();
+      await redraw;
       if(refreshFailed||pageFailed||readsDone()<=before)return;
     }
     if(session!==sessionKey())return;
@@ -1814,7 +1817,7 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
     else clearUnconfirmedSave();
     if(!ownUnconfirmedNow()){saveError='';saveUnconfirmed=false;paintSave();}
     settleRefusal();
-    if(targets.length)await refresh();
+    if(targets.length)await redraw;
     releaseSteps(false,explicitRota);
   }catch(e){
     if(!sessionChanged(e))notify(couldntLoad('the rota',e),'error',undefined,e);

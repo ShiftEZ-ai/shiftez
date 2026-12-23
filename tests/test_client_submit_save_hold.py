@@ -559,3 +559,104 @@ process.exit(0);
     assert got['afterCheckingCleared'] == {
         'disabled': 'true', 'reasons': ['redraw'], 'tip': 'The page is being updated. Try again in a moment.'
     }
+
+
+def test_step_holds_compose_with_plain_not_yet_and_release_hold_across_repeated_rounds(client_modules):
+    """Plain notYet/releaseHold compose cleanly with named step holds in ALL orders across repeated rounds on the same button:
+    1. plain notYet -> addStepHold('redraw') -> releaseHold -> removeStepHold('redraw') (run twice consecutively)
+    2. plain notYet -> addStepHold('redraw') -> removeStepHold('redraw') -> releaseHold (run twice consecutively)
+    3. addStepHold('redraw') -> plain notYet -> removeStepHold('redraw') -> releaseHold (run twice consecutively)
+    Asserts aria-disabled, visible words (.why-unavailable text + sr-only/hidden), and data-tip at every step."""
+    got = node(PAGE + modules(client_modules,
+                              ('dom.js', 'el,notYet,releaseHold,addStepHold,removeStepHold,stepHoldReasons')) + r"""
+const REDRAW='The page is being updated. Try again in a moment.';
+const snap=b=>{
+  const why=b.parentElement.querySelector('.why-unavailable');
+  return {
+    disabled:b.getAttribute('aria-disabled'),
+    tip:b.dataset.tip||'',
+    whyText:why?.textContent||'',
+    whyVisible:!!why&&!why.hidden&&!why.classList.contains('sr-only'),
+    reasons:stepHoldReasons(b),
+  };
+};
+const mk=tip=>{
+  const b=el('button',{type:'button','data-tip':tip},'Submit');
+  document.body.append(el('div',{class:'rota-decisions'},b));
+  mirror(document.body);
+  return b;
+};
+
+// Order 1: plain notYet -> addStepHold('redraw') -> releaseHold -> removeStepHold('redraw'), TWICE on same button.
+const b1=mk('Initial tip 1'), o1=[];
+for(const round of [1,2]){
+  const plain=`Plain hold R${round}`, rest=`Restored tip R${round}`;
+  notYet(b1,plain,true);
+  const s1=snap(b1);
+  addStepHold(b1,'redraw',REDRAW);
+  const s2=snap(b1);
+  releaseHold(b1,rest);
+  const s3=snap(b1);
+  removeStepHold(b1,'redraw');
+  const s4=snap(b1);
+  o1.push({round,s1,s2,s3,s4});
+}
+
+// Order 2: plain notYet -> addStepHold('redraw') -> removeStepHold('redraw') -> releaseHold, TWICE on same button.
+const b2=mk('Initial tip 2'), o2=[];
+for(const round of [1,2]){
+  const plain=`Plain hold R${round}`, rest=`Restored tip R${round}`;
+  notYet(b2,plain,true);
+  const s1=snap(b2);
+  addStepHold(b2,'redraw',REDRAW);
+  const s2=snap(b2);
+  removeStepHold(b2,'redraw');
+  const s3=snap(b2);
+  releaseHold(b2,rest);
+  const s4=snap(b2);
+  o2.push({round,s1,s2,s3,s4});
+}
+
+// Order 3: addStepHold('redraw') -> plain notYet -> removeStepHold('redraw') -> releaseHold, TWICE on same button.
+const b3=mk('Initial tip 3'), o3=[];
+for(const round of [1,2]){
+  const plain=`Later plain R${round}`, rest=`Final tip R${round}`;
+  addStepHold(b3,'redraw',REDRAW);
+  const s1=snap(b3);
+  notYet(b3,plain,true);
+  const s2=snap(b3);
+  removeStepHold(b3,'redraw');
+  const s3=snap(b3);
+  releaseHold(b3,rest);
+  const s4=snap(b3);
+  o3.push({round,s1,s2,s3,s4});
+}
+
+console.log(JSON.stringify({o1,o2,o3}));
+process.exit(0);
+""")
+    redraw = 'The page is being updated. Try again in a moment.'
+    for r in got['o1']:
+        plain, rest = f"Plain hold R{r['round']}", f"Restored tip R{r['round']}"
+        assert r['s1'] == {'disabled': 'true', 'tip': plain, 'whyText': plain, 'whyVisible': True, 'reasons': []}
+        assert r['s2'] == {'disabled': 'true', 'tip': redraw, 'whyText': redraw, 'whyVisible': False, 'reasons': ['existing', 'redraw']}
+        # releaseHold MUST NOT open the button while 'redraw' is active, and MUST drop 'existing' so removing 'redraw' opens cleanly.
+        assert r['s3'] == {'disabled': 'true', 'tip': redraw, 'whyText': redraw, 'whyVisible': False, 'reasons': ['redraw']}
+        assert r['s4'] == {'disabled': None, 'tip': rest, 'whyText': '', 'whyVisible': False, 'reasons': []}
+
+    for r in got['o2']:
+        plain, rest = f"Plain hold R{r['round']}", f"Restored tip R{r['round']}"
+        assert r['s1'] == {'disabled': 'true', 'tip': plain, 'whyText': plain, 'whyVisible': True, 'reasons': []}
+        assert r['s2'] == {'disabled': 'true', 'tip': redraw, 'whyText': redraw, 'whyVisible': False, 'reasons': ['existing', 'redraw']}
+        # Removing 'redraw' reveals the plain hold with its visible words & tip intact (even on Round 2!).
+        assert r['s3'] == {'disabled': 'true', 'tip': plain, 'whyText': plain, 'whyVisible': True, 'reasons': ['existing']}
+        assert r['s4'] == {'disabled': None, 'tip': rest, 'whyText': '', 'whyVisible': False, 'reasons': []}
+
+    for r in got['o3']:
+        plain, rest = f"Later plain R{r['round']}", f"Final tip R{r['round']}"
+        assert r['s1'] == {'disabled': 'true', 'tip': redraw, 'whyText': redraw, 'whyVisible': False, 'reasons': ['redraw']}
+        # Plain notYet while 'redraw' is active records 'existing' without displacing higher-priority 'redraw'.
+        assert r['s2'] == {'disabled': 'true', 'tip': redraw, 'whyText': redraw, 'whyVisible': False, 'reasons': ['redraw', 'existing']}
+        # Removing 'redraw' keeps button held under the plain notYet with its visible words & tip intact.
+        assert r['s3'] == {'disabled': 'true', 'tip': plain, 'whyText': plain, 'whyVisible': True, 'reasons': ['existing']}
+        assert r['s4'] == {'disabled': None, 'tip': rest, 'whyText': '', 'whyVisible': False, 'reasons': []}

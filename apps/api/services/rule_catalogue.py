@@ -29,7 +29,7 @@ from apps.api.serialization import record
 from .policies import create_policy, grouping_proof, policies_with_status
 from .catalogue_version import catalogue_state
 from apps.api.settings import Settings
-from . import independence
+from . import independence, rule_numbers
 
 
 _catalogue_cache = OrderedDict()
@@ -1352,7 +1352,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                         "proposed": waiting and {**waiting, "diff": diff,
                                                                          'created_by_name': authors.get(waiting.get('created_by')),
                                                                          "check": {
-                                                                             **{k: found[k] for k in ("duplicates", "overlaps", "warnings", "issues", "counting_attention")},
+                                                                             **{k: found[k] for k in ("duplicates", "overlaps", "warnings", "issues", "counting_attention", "inherited")},
                                                                              **({'applied_strengths': strengths.get(waiting['id'], {})}
                                                                                 if strengths is not None else {})},
                                                                          "line_specificity": found.get('line_specificity', {}),
@@ -1511,7 +1511,7 @@ def _catalogue_stamp(db, actor):
         func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v12', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v14', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 
@@ -1630,8 +1630,12 @@ def _rule_notices(db, actor, day, capture=None, ended=False):
     """Rule lines that do not do what they say. Apart from `attention`, because nobody can acknowledge them away."""
     if capture is not None:
         from packages.domain.duty_relative_dates import notices, within
-        rows = [*capture.policies, *capture.inputs['scheduling_facts']]
-        return [notice for row in rows if row['status'] == 'active' for notice in notices(row) if within(notice, day)]
+        policies, facts = ([row for row in rows if row['status'] == 'active']
+                           for rows in (capture.policies, capture.inputs['scheduling_facts']))
+        numberless = rule_numbers.described([row for row in policies if row['kind'] == 'catalogue'], facts,
+                                            lambda: [row['definition']['rule'] for row in policies if row.get('active', True)])
+        return ([notice for row in [*policies, *facts] for notice in notices(row) if within(notice, day)]
+                + rule_numbers.true_on(numberless, day))
     from .duty_relative import department_notices
     return department_notices(db, actor.department_id, day, waiting=can_read_rules(actor), ended=ended)
 
@@ -2133,6 +2137,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                              "numbers": bad, "inherited": {k: got[k]["value"] for k in bad},
                              "message": f"Line {n + 1} inherits " + " and ".join(f"{k} {got[k]['value']:g}" for k in bad)
                                         + f" from line {source + 1}, which contradicts its own numbers; give it None"})
+        warnings.extend(rule_numbers.check_warnings(db, definition['rule'], today, [current] if current else [], stored=stored))
         for k, n, count in both:
             warnings.append({"kind": "both", "line": n, "line_id": lines[n]["id"], "other": k, "other_id": lines[k]["id"], "people": count,
                              "message": f"Lines {k + 1} and {n + 1} both apply to {count} {'person' if count == 1 else 'people'} today: "
@@ -2298,6 +2303,7 @@ def propose(db, actor, command):
                     'advisory_catalogue_slot': c.get('_advisory_catalogue_slot', False)}), reference_rows=reference_rows)
         if line.get("calendar_entry_id"):
             scoped(db, m.ProgrammeCalendarEntry, line["calendar_entry_id"], actor)
+    rule_numbers.require_number(db, definition["rule"], independence.today(db, actor.department_id), [current] if current else [])
     row = m.Policy(department_id=actor.department_id, kind="catalogue", status="proposed", created_by=actor.identity_id,
                    name=entry["name"], owner=current.owner if current else "Department", source=value.reason,
                    starts_on=current.starts_on if current else date.fromisoformat(conversion['effective_on']) if conversion else independence.today(db, actor.department_id),

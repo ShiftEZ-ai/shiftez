@@ -26,7 +26,7 @@ from apps.api.snapshots import (DomainSnapshot, domain_snapshot, fingerprint, fe
 from .common import scoped, expected, bump_inputs, history, history_many, history_version
 from .date_sets import check_policy_references
 from .reviews import person_key
-from . import common, independence
+from . import common, independence, rule_numbers
 
 ACTIVATION_PHASES = (
     'receipts',
@@ -1059,8 +1059,10 @@ def _activation_inputs(db, actor, commands):
             source_ids = [*(policy.definition.get('merged_ids') or []), *value.replaces_ids]
             if policy.definition.get('replaces_id'):
                 source_ids.append(policy.definition['replaces_id'])
-            sources = [scoped(db, m.Policy, ident, actor).id for ident in set(source_ids)]
-            require(seed_line_ids(db, sources) <= set(policy.definition.get('seeded_line_ids') or []),
+            sources = [scoped(db, m.Policy, ident, actor) for ident in set(source_ids)]
+            rule_numbers.require_number(db, policy.definition['rule'], independence.today(db, actor.department_id),
+                                        [old for old in sources if old.status == 'active'])
+            require(seed_line_ids(db, [old.id for old in sources]) <= set(policy.definition.get('seeded_line_ids') or []),
                     'STALE_REVISION', 'This rule changed since it was proposed; reload and propose it again', 409)
         checked = check_policy(db, actor, policy.definition, preview=False)
         require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
@@ -1381,6 +1383,8 @@ def restore_proposal(db, actor, command):
         current = catalogue_version(db, actor, policy.definition["rule"]["id"], "active")
         require(current is None or current.id in (policy.definition.get("merged_ids") or []), "STALE_REVISION",
                 "This rule changed since you opened it; reload and try again", 409)
+        rule_numbers.require_number(db, policy.definition["rule"], independence.today(db, actor.department_id),
+                                    [current] if current else [])
         if db.info.get("bulk"):
             # Release any earlier waiting proposal in the database before restoring this one.
             db.flush()
@@ -1563,7 +1567,7 @@ def policy_transition(db, actor, command, *, start_retirement=False):
     # Undo a grouping: the rules this template retired apply again, as they were approved. An Undo's retire (its own
     # reason) brings back nothing, unless it names what it brings back: the Undo of a restore. An Undo reverses only its
     # own change: it brings back what this rule itself retired, never what an earlier version of it did.
-    restoring, before = retirement_plan(
+    restoring, before, _ = retirement_plan(
         db, actor, policy, retirement_reason or value.reason, value.brings_back,
         nothing=retirement_reason is not None and value.brings_back is None,
         own_only=bool((db.info.get("bulk") or {}).get("undo_source")))
@@ -1612,15 +1616,20 @@ def retirement_plan(db, actor, policy, reason, shown=None, *, nothing=False, own
     confirmation (GET /api/policies/{id}/retirement). Refused while personal targets depend on it (or on what it replaced),
     when it would bring back other versions than `shown` (STALE_PREVIEW), a version no longer admitted after a catalogue
     conversion, one whose approved state before its retirement is unavailable or whose date sets are gone. `nothing`: it
-    brings nothing back (an Undo's own retire). Returns the versions it brings back, each with its retirement, and the
-    state each had before it."""
+    brings nothing back (an Undo's own retire). A version that would be a mandatory limit without a number stays retired:
+    the retire still goes through, but an Undo, or a retire that names that version, is refused. Returns the versions it
+    brings back, each with its retirement, the state each had before it, and the versions that stay retired for that."""
     from .scheduling_facts import guard_goal_change
     guard_goal_change(db, actor, [policy.id])
     restoring = [] if nothing else retirement_brings_back(db, actor, policy, reason, own_only=own_only)
+    numberless = rule_numbers.without_number(db, [old for old, _ in restoring], independence.today(db, actor.department_id), [policy])
+    if numberless and own_only or {old.id for old in numberless}.intersection(version.id for version in shown or ()):
+        rule_numbers.refuse_return()
+    restoring = [row for row in restoring if row[0] not in numberless]
     returning = [old for old, _ in restoring]
     require_shown(shown, returning)
     if not returning:
-        return restoring, {}
+        return restoring, {}, numberless
     # A predecessor could have been restored independently while its successor was grouped.
     related = restore_related(db, actor, returning)
     require_restorable(returning, [], [row for row in related if row.id != policy.id])
@@ -1628,7 +1637,7 @@ def retirement_plan(db, actor, policy, reason, shown=None, *, nothing=False, own
     before = states_before_retirement(db, actor, returning)
     from .date_sets import check_policy_references_many
     check_policy_references_many(db, actor, [old.definition for old in returning])
-    return restoring, before
+    return restoring, before, numberless
 
 
 class RetireDecision(s.Decision):
@@ -2021,6 +2030,8 @@ def restoration_plan(db, actor, policy, shown=None):
     leaving = [old for old, _ in returning]
     require_shown(shown, leaving)
     require_restorable([policy], leaving, related)
+    if previous.snapshot['active']:
+        rule_numbers.require_restore(db, policy, independence.today(db, actor.department_id), leaving)
     check_policy_references(db, actor, policy.definition)
     if leaving:
         from .scheduling_facts import guard_goal_change

@@ -785,14 +785,15 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall');
     const split=new Set(warnings.filter(w=>w.kind==='split_order').map(w=>w.line_id)).size;
     const idle=new Set(warnings.filter(w=>String(w.kind).startsWith('companion_')).map(w=>w.line_id)).size;
+    const bare=count('no_number')>0&&!dateNotices.some(n=>n.effect==='no_number');  // about the rule, not a line; a stored one is said above
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
-      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
+      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
     if(!parts.length){issues.replaceChildren();if(onlyAffected){onlyAffected=false;table.refresh(true);}return;}
     const toggle=button(onlyAffected?'Show all lines':'Show these lines',()=>{onlyAffected=!onlyAffected;table.refresh(true);summary();},'',{class:'link-button'});
     const more:HTMLButtonElement|null=general.length?button('Details',()=>popover(more!,(panel)=>panel.append(el('ul',{class:'rc-diff rc-twin'},...general.map(x=>el('li',{},x.message)))),{label:'Other problems'}),'',{class:'link-button'}):null;
-    issues.replaceChildren(el('span',{},'⚠ '+parts.join(' · ')),toggle,more||'');
+    issues.replaceChildren(el('span',{},'⚠ '+parts.join(' · ')),bare&&parts.length===1?'':toggle,more||'');
   }
   const paint=()=>{const n=changes();
     headFacts.textContent=[family,isOn(e)?`reaches ${plural(reach,'person','people')}`:''].filter(Boolean).join(' · ');
@@ -1292,13 +1293,15 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
   relax?:{done:()=>void;rota?:{adjustment:Adjustment;workspace_id:string;name?:string;revision?:number}}}){
   let id:string|null=null,dock:Dock|null=null,position:PanelPosition|undefined;
   let reached:LineReach|null=null,editing:RuleLine|null=null;
-  let checkedLine:{key:string;messages:string[];applied:AppliedLine|undefined}|null=null;
+  let checkedLine:{key:string;messages:string[];applied:AppliedLine|undefined;bare:boolean}|null=null;
+  // No tick beside a line while the rule has no number left.
+  const leftBare=(l:RuleLine)=>checkedLine?.key===JSON.stringify(l)?checkedLine.bare:!!s.current?.()?.warnings.some(x=>x.kind==='no_number');
   const applied=(l:RuleLine)=>checkedLine?.key===JSON.stringify(l)?checkedLine.applied:s.applied?.(l.id);
   const lineMessages=(l:RuleLine)=>JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&s.checkState()==='checked'?s.issues(l.id):
     checkedLine?.key===JSON.stringify(l)?checkedLine.messages:[];
   const earlyMatches=(l:RuleLine)=>earlyLineCheck(e,l,draft.lines,s.day);
   const title=(l:RuleLine)=>{const said=lineMessages(l),current=checkedLine?.key===JSON.stringify(l)||
-    JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&s.checkState()==='checked',ok=current&&!said.length;
+    JSON.stringify(l)===JSON.stringify(draft.lines.find(x=>x.id===l.id))&&s.checkState()==='checked',ok=current&&!said.length&&!leftBare(l);
     const side=(k:'who'|'where',none:string)=>(l[k]?.conditions.some(c=>'conditions' in c)&&reached?.now()?reached.noun(k):countWords(l[k],names,none))+(hasEach(l[k])?' (each)':'');
     return el('span',{},`${side('who','Everyone')} at ${side('where','all clinics')} · ${numbersText(l,s.inherited(l.id),appliesWord(e),unitText(e,l,draft.settings),applied(l))||'no number'}`,ok?el('span',{class:'rc-lp-ok',role:'img','aria-label':'No duplicate or overlap','data-tip':'No duplicate or overlap'},icon('check')):'');};
   const status=(lineId:string)=>{const l=editing?.id===lineId?editing:draft.lines.find(x=>x.id===lineId),said=l?lineMessages(l):s.issues(lineId);return said.length?el('span',{class:'warn-text',role:'alert'},'⚠ '+said.join(' · ')):s.checkState()==='unavailable'?el('span',{class:'muted'},'Check unavailable'):'';};
@@ -1352,7 +1355,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         const mode=e.modes?select('Mode',e.modes.map(v=>({value:v,label:words(v)})),modeText(e,w,draft.settings).toLowerCase().replaceAll(' ','_'),true):null;
         // The section says Mode; its field label stays for assistive technology only.
         if(mode){mode.input.disabled=!s.editable||bound;mode.wrap.querySelector('label')?.classList.add('sr-only');}
-        let numberRead:(()=>void)[]=[],refreshStrengths=()=>{};
+        let numberRead:(()=>void)[]=[],refreshStrengths=()=>{},sayBare=(_:boolean)=>{};
         const staffing=combinationSlot(e);
         const combinations=staffing?staffingCombinationEditor(w,
           ruleConditionFields(ctx).filter(f=>!SESSION_FIELDS.includes(f.key)).map(withInactive),
@@ -1364,7 +1367,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
             :e.measures?Object.keys(e.numbers).filter(k=>k!=='apply'):['min'];
           const fields=numberFields({...e,numbers:Object.fromEntries(keys.map(k=>[k,e.numbers[k]]))},w,s.editable,numberRead,s.inherited(next),s.from,
             fresh?k=>broaderStrength(w,draft.lines,k,tier):undefined,()=>applied(w),!s.relax?.rota);
-          numbers.replaceChildren(fields.node);refreshStrengths=fields.refreshStrengths;};
+          numbers.replaceChildren(fields.node);refreshStrengths=fields.refreshStrengths;sayBare=fields.sayBare;};
         drawNumbers();read.push(()=>{for(const r of numberRead)r();});
         // B3: what this line does to the broader line with the same where (one row under "This line says") and its effect
         // on the drafts its dates overlap, from the server's check of the lines as edited (the same request reach makes).
@@ -1459,7 +1462,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
               const canon=fresh?((c as {lines?:RuleLine[]}).lines||[]).find(l=>l.id===w.id):undefined;
               if(canon){if(!w.settings||!Object.keys(w.settings).length)w.settings=canon.settings;
                 for(const [k,x] of Object.entries(canon.numbers||{}))if(w.numbers?.[k]&&!w.numbers[k].level&&x?.level)w.numbers[k]={...w.numbers[k],level:x.level};}
-              checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
+              checkedLine={key:JSON.stringify(w),applied:c.applied_strengths?.[w.id],bare:c.warnings.some(x=>x.kind==='no_number'),messages:[...c.issues.filter(x=>lineOfIssue(x)===withW().findIndex(l=>l.id===w.id)).map(x=>String(x.message)),
                 ...c.duplicates.filter(x=>x.line_ids.includes(w.id)).map(x=>checkWords(e,withW,names).same(x)),
                 ...c.warnings.filter(x=>x.line_id===w.id||x.kind==='both'&&x.other_id===w.id).map(x=>checkWords(e,withW,names).warn(x))]};
               const rel=relationOf(c,w.id);
@@ -1472,7 +1475,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
                 sameWhere:canonicalConditionTree(w.where)===canonicalConditionTree(otherLine.where),
                 sameWho:canonicalConditionTree(w.who)===canonicalConditionTree(otherLine.who)}:null;
               serverCheckedKey=JSON.stringify(w);
-              refreshStrengths();paint();
+              refreshStrengths();sayBare(checkedLine.bare);paint();
               paintOverlap();
               paintRelation(rel);
               paintGivesWay(c.overlaps||[],rel);
@@ -1712,14 +1715,16 @@ export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:
   const own=(k:string)=>l.numbers?.[k],n=(k:string)=>own(k)?own(k)!.value??null:inh?.[k]?.value??null;
   const min=n('min'),max=n('max'),target=n('target'),main=max??min??target,key=max!=null?'max':min!=null?'min':'target';
   const level=strengthOf(e,key,l,inh,applied);
+  // None is a decision; a number not given yet is not.
+  const noNumber=Object.values(l.numbers||{}).some(x=>x.value==null)?'no number':'no number yet';
   if(allowedRanksApply(e)){
     const only=!!l.numbers?.apply,ranks=MODE_LABELS.allowed_ranks;
     if(isZeroMax(min,max,target))return {main:0,level,text:only?`No trainees; ${ranks.toLowerCase()}`:'No trainees'};
     if(max!=null)return {main:max,level,text:only?`Up to ${max}; ${ranks.toLowerCase()}`:`Up to ${max}`};
     if(only)return {main:null,level:strengthOf(e,'apply',l,inh,applied),text:ranks};
-    return {main:null,level:undefined,text:`${e.name.toLowerCase()} — no number yet`};
+    return {main:null,level:undefined,text:`${e.name.toLowerCase()} — ${noNumber}`};
   }
-  if(main==null)return {main:null,level:l.numbers?.apply?strengthOf(e,'apply',l,inh,applied):undefined,text:l.numbers?.apply?(e.modes?.includes('no_duties')?'no duties':`${e.name.toLowerCase()} applies ${goalUnit(e,l,rule)}`.trim()):`${e.name.toLowerCase()} ${numbersText(l)||'— no number yet'}`.trim()};
+  if(main==null)return {main:null,level:l.numbers?.apply?strengthOf(e,'apply',l,inh,applied):undefined,text:l.numbers?.apply?(e.modes?.includes('no_duties')?'no duties':`${e.name.toLowerCase()} applies ${goalUnit(e,l,rule)}`.trim()):`${e.name.toLowerCase()} ${numbersText(l)||`— ${noNumber}`}`.trim()};
   if(key==='target'&&e.default_settings?.balance_goal){
     const goal=goalOf(l,rule);
     return {main,level,text:goal.metric?`about ${main} ${goalMeasure(goal,main)}`:`${numberLabel(e,key,true)} ${main}`};
@@ -1832,6 +1837,8 @@ const defaultNumberLevel=(e:RuleCatalogueEntry,k:string)=>hardSafetyNumber(e,k)?
 const LONG_LABELS:Record<string,string>={min:'Minimum',max:'Maximum',target:'Target'};
 /** A number a line sets to None: "No maximum" (its None chip, a cleared personal number). */
 export const noNumberText=(label:string)=>'No '+label.toLowerCase();
+/** Said beside None, and above the lines, while the check finds no number in any line (the server's `no_number`). */
+const NO_NUMBER_LEFT='No number left: the rule limits nothing';
 const INHERIT='inherit';
 export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],inh:Inherited|undefined,from:(id:string)=>string,
   /** D8: a new number's strength from the broader line with the same where (else the rule's default). */broader?:(k:string)=>string|null,
@@ -1860,21 +1867,23 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
     const strength=!hasNumber?null:safety?levelBadge('mandatory',safety):options.length>1?chip:null;
     if(k==='apply'){
       const c=check(label,!!own);c.input.disabled=!editable||!!w.source_bindings?.[k];
-      return {node:el('div',{class:'rc-lp-num rc-lp-num-apply'},el('div',{class:'rc-lp-num-box'},c.wrap,strength)),read:()=>c.input.checked?{value:null,level}:null,k,paintChip};
+      return {node:el('div',{class:'rc-lp-num rc-lp-num-apply'},el('div',{class:'rc-lp-num-box'},c.wrap,strength)),read:()=>c.input.checked?{value:null,level}:null,k,paintChip,sayBare:undefined};
     }
     const f=field(label,'number',own?.value==null?'':String(own.value),{step:'any',placeholder:got?.value!=null?`${shown(got)}↰`:'—'});f.input.readOnly=!editable;
     if(got?.value!=null)f.input.title=`↰ ${shown(got)} from ${from(got.from)}`;
     const unit=columnUnit(e,k),box=el('div',{class:'rc-lp-num-box'});f.input.before(box);box.append(f.input,...(unit?[el('span',{class:'rc-num-unit muted'},unit)]:[]),...(strength?[strength]:[]));
-    let none=!!own&&own.value==null;
+    let none=!!own&&own.value==null,bare=false;
+    const alone=el('small',{class:'warn-text rc-none-alone',role:'status'});
     const inherits=got?.value!=null;
     const toggle=el('button',{type:'button',class:'chip-toggle rc-none','aria-pressed':String(none),disabled:!editable,'data-tip':inherits?`${noNumberText(label)} for this line: don't take ${shown(got!)}`:`${noNumberText(label)} for this line`},'None');
     // A strength belongs to a number: with none typed (and none inherited) the chip waits, its place kept.
-    const sync=()=>{toggle.setAttribute('aria-pressed',String(none));f.input.disabled=none;if(none)f.input.value='';strength?.classList.toggle('is-idle',!none&&f.input.value===''&&!inherits);};
+    const sync=()=>{toggle.setAttribute('aria-pressed',String(none));f.input.disabled=none;if(none)f.input.value='';strength?.classList.toggle('is-idle',!none&&f.input.value===''&&!inherits);alone.textContent=none&&bare?NO_NUMBER_LEFT:'';};
     f.input.addEventListener('input',sync);
-    toggle.addEventListener('click',()=>{none=!none;sync();});sync();
-    if((own||inherits)&&(editable||none))f.wrap.append(toggle);
+    // A press changes the line like typing does: what it says and its check follow.
+    toggle.addEventListener('click',()=>{none=!none;sync();toggle.dispatchEvent(new Event('change',{bubbles:true}));});sync();
+    if((own||inherits)&&(editable||none))f.wrap.append(toggle,alone);
     f.wrap.classList.add('rc-lp-num');
-    return {node:f.wrap,read:()=>none?{value:null,level}:f.input.value===''?null:{value:Number(f.input.value),level},k,paintChip};
+    return {node:f.wrap,sayBare:(on:boolean)=>{bare=on;sync();},read:()=>none?{value:null,level}:f.input.value===''?null:{value:Number(f.input.value),level},k,paintChip};
   });
   read.push(()=>{const numbers:RuleLine['numbers']={};for(const x of cells){const v=x.read();if(v)numbers[x.k]=v as RuleLine['numbers'][string];
     else if(w.source_bindings?.[x.k])numbers[x.k]={value:null,level:w.numbers[x.k]?.level??null};}w.numbers=numbers;});
@@ -1892,7 +1901,8 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
       else if(w.apply_max_deficit!=null)w.apply_max_deficit=null;
     });
   }
-  return {node:el('div',{class:'rc-lp-numbers'},...cells.map(x=>x.node),limit?.wrap),refreshStrengths:()=>cells.forEach(x=>x.paintChip())};
+  return {node:el('div',{class:'rc-lp-numbers'},...cells.map(x=>x.node),limit?.wrap),refreshStrengths:()=>cells.forEach(x=>x.paintChip()),
+    /** Whether the check finds no number in any line of the rule. */sayBare:(on:boolean)=>cells.forEach(x=>x.sayBare?.(on))};
 }
 export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;
   /** Lines whose counting period ends before they stop applying (rule_lines.counting_attention). */counting_attention?:(CountingEnd&{line_id:string})[];inherited?:Record<string,Inherited>;line_specificity?:Record<string,number>;
@@ -1908,7 +1918,7 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
-    warn:(w:Row)=>w.kind==='pool_shortfall'||w.kind==='split_order'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
+    warn:(w:Row)=>w.kind==='no_number'?String(w.message).replace(/\.$/,''):w.kind==='pool_shortfall'||w.kind==='split_order'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: give it None`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
@@ -2519,6 +2529,20 @@ function capped(items:HTMLElement[],noun:[string,string],limit=20):HTMLElement[]
   return [...items.slice(0,limit),more];
 }
 const lineScopeChanged=(c:Change)=>!!c.was&&(lineJSON(c.was.who)!==lineJSON(c.line.who)||lineJSON(c.was.where)!==lineJSON(c.line.where));
+/** The numbers a change leaves without a value, in words ("≥ 11 hours"), or '': the line's own, or the broader line's that its
+ *  None removes (the server's line_replaces). A number left out is the broader line's while one sets it (`inherited`). */
+export function numbersGone(e:RuleCatalogueEntry,c:Change,lines:readonly RuleLine[],p:{line_replaces?:Record<string,RuleLineReplacement[]>;check?:{inherited?:Record<string,Inherited>}}|null|undefined,rule:Settings={},beforeRule:Settings=rule):string{
+  if(c.kind==='removed')return '';
+  const now=c.line.numbers||{},value=(l:RuleLine|undefined,k:string)=>l?.numbers?.[k]?.value??null;
+  const said=(l:RuleLine,keys:string[],settings:Settings)=>keys.length?numbersText({numbers:Object.fromEntries(keys.map(k=>[k,{value:value(l,k)}]))} as RuleLine,undefined,appliesWord(e),unitText(e,l,settings)||unitWords(e,l)):'';
+  const own=Object.keys(c.was?.numbers||{}).filter(k=>value(c.was,k)!=null&&value(c.line,k)==null&&(k in now||p?.check?.inherited?.[c.line.id]?.[k]?.value==null));
+  const fresh=Object.keys(now).filter(k=>k!=='apply'&&value(c.line,k)==null&&!own.includes(k)&&!(c.was?.numbers&&k in c.was.numbers));
+  const taken=(p?.line_replaces?.[c.line.id]||[]).flatMap(r=>{const l=lines.find(x=>x.id===r.replaced_line_id);
+    return l?[said(l,r.numbers.filter(k=>fresh.includes(k)&&value(l,k)!=null),rule)]:[];});
+  return [...new Set([c.was?said(c.was,own,beforeRule):'',...taken].filter(Boolean))].join(', ');
+}
+/** "≥ 11 hours → no number", as the change table and the approver's review draw it. */
+const goneNode=(gone:string)=>el('span',{class:'rc-prop-gone'},el('s',{},gone),' → no number');
 const applyLimitWords=(line:RuleLine)=>line.apply_max_deficit==null?'No Apply deficit limit':`Apply deficit limit ${line.apply_max_deficit}`;
 /** A change in words, [was, now]. A changed who or where reads in full on both sides, so a change past the shortened
  *  lists (the fifth person E → F) shows even when a number changed too. */
@@ -2663,6 +2687,13 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         if(r&&other)box.append(el('p',{class:'rc-relation'},...(relationParts(e,names,r,c.line,other,()=>{d.close();o2(other.id);}) as (Node|string)[])));
         return box;}));
       drawSays({});
+      // What the change takes away, and for whom: each number that becomes none, and each line that goes.
+      const settings=(p.definition.rule.settings||{}) as Settings,proposal=p as unknown as Parameters<typeof numbersGone>[3];
+      const gone=[...focus,...lineChanges(before,now).filter(c=>c.kind==='removed')].flatMap(c=>{
+        const l=c.line,removed=c.kind==='removed',words=removed?numbersText(l,undefined,appliesWord(e),unitText(e,l,settingsOf(e))||unitWords(e,l)):numbersGone(e,c,now,proposal,settings,settingsOf(e));
+        const whose=l.where?.conditions.length?lineScopeWords(l,names,4):treeText(l.who,names,'Everyone',4);
+        return words?[el('li',{},el('b',{},whose+': '),removed?el('span',{},el('s',{},words),' → line removed'):goneNode(words))]:[];});
+      const bare=(p.check as Check|undefined)?.warnings.find(w=>w.kind==='no_number');
       const list=el('ul',{class:'rc-lp-list rc-effect'});
       const approveWhy=el('small',{class:'why-unavailable'});
       const protection=note(TERMS.reducesSafetyProtection,'warning');
@@ -2781,7 +2812,8 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         }).catch(err=>{if(sessionChanged(err)){if(d.body.isConnected)d.close();return;}throw err;});
       };
       d.body.classList.add('rc-lp-body');
-      d.body.append(says,protection,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
+      d.body.append(says,...(gone.length?[section('Taken away',el('ul',{class:'rc-gone-list'},...capped(gone,['number','numbers'])))]:[]),
+        ...(bare?[note(String(bare.message),'warning')]:[]),protection,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
         section(el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine)),effect),canApprove?acknowledgement:'',
         // Using a self-approval permission is said before deciding, as it is recorded.
         el('footer',{class:'rc-lp-foot rc-decide-foot'},decline||'',el('span',{class:'grow'}),selfApproval||'',canApprove?approveWhy:'',canApprove?approve:''));
@@ -2871,7 +2903,7 @@ function backWords(rows:Row[],policy:Row,me:string|undefined,one:(named:string)=
 /** A retire's confirmation words for what it brings back (`back`: the server's answer, GET /api/policies/{id}/retirement):
  *  each returning version named as its history names it and whether it applies again, or that none comes back.
  *  `returning` names them again. */
-export function retireWords(policy:Row,back:Row[],me?:string):{words:string;returning:string}{
+export function retireWords(policy:Row,back:Row[],me?:string,/** Why an earlier version stays retired, when the server says so. */stays?:string):{words:string;returning:string}{
   const replaced=(policy.definition?.merged_ids||[]).length,returning=versionsNamed(back,policy,me);
   // A rule that applies to no rota now (inactive or switched off) does not stop applying: it is retired as it is.
   const [one,many]=applies(policy)?['This version stops applying','It stops applying to rotas being planned']
@@ -2879,8 +2911,9 @@ export function retireWords(policy:Row,back:Row[],me?:string):{words:string;retu
   const words=[safetyRetirement(policy)?SAFETY_RETIREMENT_NOTICE:'',
     back.length===1&&applies(back[0])?`${one} and the version it replaced applies again, as approved: ${returning}.`
       :back.length?`${back.length===1?one:many}. ${backWords(back,policy,me,()=>'')}`
+      :stays?`${many}.`
       :replaced?`${many}. No earlier version comes back: ${replaced===1?'the version it replaced stays':`the ${plural(replaced,'rule')} it replaced stay`} retired.`
-      :`${many}.`,
+      :`${many}.`,stays||'',
     'Published rotas keep the rules they were approved under.'].filter(Boolean).join(' ');
   return {words,returning};
 }
@@ -2922,8 +2955,8 @@ export type RetireConfirmation={words:string;intro?:HTMLElement;
  *  what it asks (`describe`, the page's own history cue). `retire` sends what was shown: the server refuses, changing
  *  nothing, when the retire would do otherwise (its reason or the rules changed). */
 export async function retireConfirmation(policy:Row,me:string|undefined,describe:(version:Row)=>Child):Promise<RetireConfirmation>{
-  const {brings_back:back}=await get<{brings_back:Row[]}>(`/api/policies/${encodeURIComponent(policy.id)}/retirement`,{fresh:true});
-  return {words:retireWords(policy,back,me).words,intro:versionsIntro(back,policy,me,describe,'What comes back:','What comes back, rule by rule:'),
+  const {brings_back:back,stays_retired:stays}=await get<{brings_back:Row[];stays_retired?:string}>(`/api/policies/${encodeURIComponent(policy.id)}/retirement`,{fresh:true});
+  return {words:retireWords(policy,back,me,stays).words,intro:versionsIntro(back,policy,me,describe,'What comes back:','What comes back, rule by rule:'),
     returned:reply=>returnedWords(policy,back,reply.restored||[],me),
     retire:reason=>command<RetireReply>('policy.retire',{reason,brings_back:shownVersions(back)},policy.id,policy.revision)};
 }
@@ -2949,7 +2982,7 @@ export function personFixMenu(ctx:Context,t:RelaxTarget&{policy?:Row},o:{findDut
  *  line's differing cells carry "was …" beneath. "Show N unchanged lines" adds the rest, muted, on demand. */
 export function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleLine[],names:Namer,openTag:(tag:Row)=>void,rule:Settings={},key?:RuleViewKey):HTMLElement{
   const proposed=(e.proposed?.check as Check|undefined)?.applied_strengths;
-  const beforeSettings=settingsOf(e);
+  const beforeSettings=settingsOf(e),lines=(e.proposed?.definition.rule.lines||[]) as RuleLine[];
   const unitFor=(l:RuleLine,s:Settings=rule)=>e.measures&&l.numbers.apply||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,s)||unitWords(e,l);
   const unitCell=(l:RuleLine,s:Settings=rule)=>{const u=unitFor(l,s);return u?el('small',{class:'muted'},' '+u):'';};
   const KIND={added:['Added','ok'],changed:['Changed','warn'],removed:['Removed','err']} as const;
@@ -2959,13 +2992,15 @@ export function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleL
     const rowSettings=kind==='removed'?beforeSettings:rule;
     const applied=(kind==='removed'?e.applied_strengths:proposed)?.[l.id];
     const numberWords=(x:RuleLine,levels?:AppliedLine,s:Settings=rowSettings)=>numbersText(x,undefined,appliesWord(e),unitFor(x,s),levels);
+    const gone=kind==='same'?'':numbersGone(e,{kind,line:l,was},lines,e.proposed as {line_replaces?:Entry['line_replaces'];check?:Check}|null,rule,beforeSettings),bare=!numberWords(l,applied);
     const same=was&&['who','where','numbers','apply_max_deficit','weekdays','start_time','end_time','starts_on','ends_on'].every(k=>JSON.stringify((l as Record<string,unknown>)[k]??null)===JSON.stringify((was as Record<string,unknown>)[k]??null));
     return el('tr',{class:'rc-prop-'+kind},
       el('td',{},kind==='same'?el('span',{class:'muted'},'Unchanged'):badge(KIND[kind][0],KIND[kind][1]),same&&!combinationSlot(e)?el('small',{class:'rc-prop-note'},'note or settings'):''),
       el('td',{},pills(ctx,l.who,names,'Everyone',openTag,'Who',2,key),t(x=>treeText(x.who,names,'Everyone'))),
       el('td',{},pills(ctx,l.where,names,'All clinics',openTag,'Where',2,key),t(x=>treeText(x.where,names,'All clinics'))),
-      el('td',{},numbersNode(l,undefined,()=>'a broader line',appliesWord(e),key,applied),unitCell(l,rowSettings),
-        wasText(numberWords(l,applied,rowSettings),was&&numberWords(was,e.applied_strengths?.[was.id],beforeSettings)),
+      el('td',{},...(bare?[]:[numbersNode(l,undefined,()=>'a broader line',appliesWord(e),key,applied),unitCell(l,rowSettings)]),
+        gone?goneNode(gone):bare?el('span',{class:'muted'},'No number'):'',
+        gone&&bare?'':wasText(numberWords(l,applied,rowSettings),was&&numberWords(was,e.applied_strengths?.[was.id],beforeSettings)),
         l.apply_max_deficit!=null||was?.apply_max_deficit!=null?el('div',{},applyLimitWords(l),t(applyLimitWords)):'',
         kind==='same'?'':combinationChangeList({kind,line:l,was},names)),
       el('td',{class:'rc-col-narrow'},whenCell(daysText(l)),t(daysText)),

@@ -573,6 +573,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(sw instanceof HTMLInputElement)sw.addEventListener('change',()=>{if(!turn(e,sw.checked))sw.checked=!sw.checked;});
     const picked=el('span',{class:'rt-picked'},mine&&ls.length?`${mine} of ${ls.length} selected`:'');picks.push([picked,e]);
     const changes=ruleChanges(e),att=attentionWords(issuesOf(e)),shownLines=x.lines.map(i=>i.line);
+    const bare=!!e.rule&&(data.rule_notices||[]).some(n=>n.effect==='no_number'&&n.rule_id===e.rule!.id);
     const title=el('div',{class:'rt-title'},
       // The safety lock in every grouping: drawn here, once per rule row, never per grouping path.
       safe(e)?ruleMark(el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyRuleProtection,'data-tip':TERMS.safetyRuleProtection},icon('lock')),'safety'):'',
@@ -585,6 +586,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       canEdit&&!on?badge('Off','neutral','rt-off'):'',
       // Waiting on someone else is information, not a call to act: info with a clock.
       e.proposed?badge(WAITING,'info','rt-waiting-chip',{icon:'clock','data-rule-mark':'waiting'}):'',changes?badge(plural(changes,'change'),'info'):'',
+      bare?badge('⚠ Limits nothing, number missing',statusTone('attention'),'rt-bare'):'',
       att?badge(`⚠ ${att}`,statusTone('attention'),'rt-att',{as:'button',onclick:()=>{open('attention',{rule:[e.name]});},'data-rule-mark':'attention'}):'',picked);
     const meta=el('div',{class:'rt-meta'},ruleCounts(shownLines,names,data.day,on,effective));
     const item=el('li',{class:'rt-item'+(d.on?'':' is-off'),'data-rule':e.id},
@@ -638,11 +640,12 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // Measure and period read in the unit words ("duties per calendar week"), not columns of their own.
     // shortcut: the unit shown is the in-force rule's, so a draft that changes the unit shows the old unit here (its page shows the new); upgrade when the catalogue sends each line's effective unit (a server field).
     const unit=e.measures&&l.numbers.apply||mode||allowedRanksApply(e)&&l.numbers.apply?'':unitText(e,l,settingsOf(e))||unitWords(e,l,e.inherited?.[l.id]);
-    const num=numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':ranksOnly?numberLabel(e,'apply'):appliesWord(e)),undefined,applied,unit);
+    const bare=!numbersText(l,e.inherited?.[l.id],appliesWord(e));
+    const num=bare?el('span',{class:'muted'},'No number'):numbersNode(l,e.inherited?.[l.id],from,mode||(noDuties?'No duties':ranksOnly?numberLabel(e,'apply'):appliesWord(e)),undefined,applied,unit);
     // Put strength after the measure in a mixed-strength rule. Blank-strength candidates for an active line that
     // reaches no one today stay available on its rule page and in the pack, and are skipped from the rule's summary too.
     const levels=[...num.querySelectorAll<HTMLElement>('.rc-level')];for(const b of levels){if(b.previousSibling?.textContent===' ')b.previousSibling.remove();b.remove();}
-    if(unit)num.append(el('small',{class:'muted'},' '+unit));
+    if(unit&&!bare)num.append(el('small',{class:'muted'},' '+unit));
     // 12 + C1: a safety line (no duties, …) carries its lock.
     const lock=noDuties||e.mixed_safety&&setsSafety(e,l)?[safetyLock(),' ']:[];
     marks.numbers(num);

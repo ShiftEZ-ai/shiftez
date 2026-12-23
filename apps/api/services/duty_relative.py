@@ -1,9 +1,12 @@
-"""Stored rules with a date relative to the duty: found for the Rules pages, a rota and the host. Reads only."""
+"""Stored rules with a date relative to the duty: found for the Rules pages, a rota and the host. Reads only. The pages get
+the rules without a number (rule_numbers.py) in the same list."""
 from sqlalchemy import Text, cast, or_, select
 
 from apps.api import models as m
 from packages.contracts.schemas import DUTY_RELATIVE_TOKENS
 from packages.domain.duty_relative_dates import notices, within
+
+from . import rule_numbers
 
 _POLICY = ('id', 'department_id', 'name', 'kind', 'status', 'active', 'starts_on', 'ends_on', 'definition')
 _FACT = ('id', 'department_id', 'kind', 'person_id', 'status', 'on', 'starts_on', 'ends_on', 'data', 'request_id')
@@ -33,14 +36,19 @@ def _public(notice):
 
 def department_notices(db, department_id, day, *, waiting=True, ended=False):
     """In force or waiting, for the Rules pages; a line whose dates have passed is left out (not on its own rule's page, which
-    an older rota opens: `ended`), and so is a rule of one rota."""
-    return [_public(notice) for notice in stored(db, [department_id], statuses=('active', 'proposed') if waiting else ('active',))
-            if (ended or within(notice, day)) and notice['workspace_id'] is None]
+    an older rota opens: `ended`), and so is a rule of one rota. With the rules that have no number (rule_numbers.py)."""
+    statuses = ('active', 'proposed') if waiting else ('active',)
+    return ([_public(notice) for notice in stored(db, [department_id], statuses=statuses)
+             if (ended or within(notice, day)) and notice['workspace_id'] is None]
+            + [notice for notice in rule_numbers.true_on(rule_numbers.stored(db, department_id, statuses), day)
+               if notice['workspace_id'] is None])
 
 
 def rota_notices(db, department_id, workspaces):
     """{rota id: the rules in force that can apply on its days}: one read for any number of rotas. The rules as they are
     now, so a corrected or retired one is gone at once, before the rota is checked again."""
-    found = stored(db, [department_id], statuses=('active',))
-    return {workspace.id: [_public(notice) for notice in found if within(notice, workspace.starts_on, workspace.ends_on)
-                           and notice['workspace_id'] in (None, workspace.id)] for workspace in workspaces}
+    found, numberless = stored(db, [department_id], statuses=('active',)), rule_numbers.stored(db, department_id, ('active',))
+    return {workspace.id: [notice for notice in
+                           [_public(notice) for notice in found if within(notice, workspace.starts_on, workspace.ends_on)]
+                           + rule_numbers.true_on(numberless, workspace.starts_on, workspace.ends_on)
+                           if notice['workspace_id'] in (None, workspace.id)] for workspace in workspaces}

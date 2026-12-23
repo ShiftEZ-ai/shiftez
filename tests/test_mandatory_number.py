@@ -1,0 +1,415 @@
+"""A mandatory limit needs a number: "no number" is an exception beside a number, and refused as all a rule says."""
+from datetime import date, timedelta
+
+import pytest
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services import independence, rule_numbers
+from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES
+from packages.contracts.schemas import NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_RETURN
+from packages.domain.rule_numbers import limits_nothing, missing_from, notice
+from .test_bulk import preview
+from .test_home import identity
+from .test_rule_catalogue_api import approve, entry, line, person, propose
+
+REFUSED = f'{NO_NUMBER} {NO_NUMBER_FIX}'
+WEEK = {'max_duties': {'window': 'week'}}
+# The seven rules this was first seen with: entry, number, a value, settings of the line.
+SEEN = {'workload_limit': ('max', 5, WEEK), 'days_in_a_row': ('max', 6, {}), 'weekends_in_a_row': ('max', 2, {}),
+        'people_per_session': ('min', 1, {}), 'team_leads': ('min', 1, {}), 'supervision': ('max', 2, {}),
+        'duties_per_week': ('max', 5, {})}
+NUMBER = {'max': {'value': 2, 'level': 'mandatory'}}
+NONE = {'max': {'value': None, 'level': 'mandatory'}}
+RULE = 'weekends_in_a_row'
+
+
+def number(key, value):
+    return {key: {'value': value, 'level': 'mandatory'}}
+
+
+def version(catalogue_id):
+    return 1 if catalogue_id == 'duties_per_week' else 2
+
+
+def offer(h, lines, current=None, status=200, catalogue_id=RULE, **more):
+    reply = propose(h, catalogue_id, lines, status, current and current['revision'], policy_id=current and current['id'],
+                    catalogue_version=version(catalogue_id), **more)
+    return reply['record'] if status == 200 else reply['error']
+
+
+def refused(error):
+    assert (error['code'], error['message']) == ('RULE_NUMBER_MISSING', REFUSED)
+
+
+@pytest.fixture
+def before(monkeypatch):
+    """Run a step as it ran before this check existed."""
+    def run(step, *args, **more):
+        with monkeypatch.context() as patch:
+            patch.setattr(rule_numbers, 'limits_nothing', lambda *args: False)
+            return step(*args, **more)
+    return run
+
+
+@pytest.fixture
+def stored(h, before):
+    """A rule in force without a number."""
+    return before(lambda: approve(h, offer(h, [line(numbers=NONE)])))
+
+
+def in_force(h, catalogue_id=RULE):
+    return entry(h, catalogue_id)['rule']
+
+
+def today(h):
+    return date.fromisoformat(h.get('coordinator', '/api/rules/catalogue?version=2')['day'])
+
+
+# Which numbers are limits ------
+
+LIMITS = [(v, ident, key) for v, entries in CATALOGUE_REGISTRIES.items() for ident, e in entries.items() for key in e['numbers']]
+NEEDS_NONE = {'days_off_together', 'weekend_shape', 'shift_order', 'not_after', 'rest_after_series', 'together_apart', 'protected_time',
+              'keep_off', 'allocation_order', 'preferences', 'overtime_offers', 'fair_share', 'duty_alternation', 'absence_closure'}
+
+
+@pytest.mark.parametrize('v,ident,key', LIMITS)
+def test_the_catalogue_says_which_numbers_are_limits(v, ident, key):
+    """Red when a new entry with a mandatory number is added and does not take part."""
+    def rule(value, level='mandatory', **more):
+        return {'kind': 'catalogue', 'id': ident, 'catalogue_version': v, 'on': True, 'settings': {}, **more,
+                'lines': [{'id': 'a', 'numbers': {key: {'value': value, 'level': level}}}]}
+    advisory = key in ('target', 'apply') or (ident, key) == ('days_in_a_row', 'min')
+    limit = ident not in NEEDS_NONE and not advisory
+    assert (missing_from(rule(None)) == '') == limit
+    assert missing_from(rule(3)) is None and missing_from(rule(None, on=False)) is None
+    assert limits_nothing(rule(None), '2026-10-05') == limit
+    if limit:
+        other = {'id': 'b', 'numbers': {key: {'value': 3, 'level': 'mandatory'}}}
+        assert missing_from({**rule(None), 'lines': [*rule(None)['lines'], other]}) is None
+        ending = {**rule(None), 'lines': [*rule(None)['lines'], {**other, 'ends_on': '2026-11-01'}]}
+        assert missing_from(ending) == '2026-11-01'
+        assert [limits_nothing(ending, day) for day in ('2026-10-31', '2026-11-01')] == [False, True]
+
+
+# Every way into force ------
+
+@pytest.mark.parametrize('ident', SEEN)
+def test_a_rule_with_none_as_its_only_number_is_refused_and_an_exception_is_not(h, ident):
+    key, value, settings = SEEN[ident]
+    only = line(numbers=number(key, None), settings=settings)
+    refused(offer(h, [only], catalogue_id=ident, status=422))
+    lines = [line(numbers=number(key, value), settings=settings), line(numbers=number(key, None), settings=settings, who=person(h.seed['people'][0]))]
+    if ident == 'team_leads':
+        lines[1] = line(numbers=number(key, None), where={'conditions': [{'field': 'assignment_type_ids', 'values': [h.seed['type']]}]})
+    row = approve(h, offer(h, lines, catalogue_id=ident))
+    assert row['definition']['rule']['lines'][1]['numbers'][key] == {'value': None, 'level': 'mandatory'}
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+    refused(offer(h, lines[1:], row, 422, ident))
+
+
+@pytest.mark.parametrize('change', ['none', 'removed', 'left_out', 'ended', 'no_line', 'switched_on'])
+def test_a_change_that_takes_the_last_number_away_is_refused(h, change):
+    first, exception = line(numbers=NUMBER), line(numbers=NONE, who=person(h.seed['people'][0]))
+    row = approve(h, offer(h, [first, exception], on=change != 'switched_on'))
+    if change == 'switched_on':  # a rule switched off may keep lines without a number, until it is switched on
+        row = approve(h, offer(h, [exception], row, on=False))
+    lines = {'none': [{**first, 'numbers': NONE}, exception], 'removed': [exception],
+             'left_out': [{**first, 'numbers': {'max': {'level': 'mandatory'}}}, exception],
+             'ended': [{**first, 'ends_on': today(h).isoformat()}, exception], 'no_line': [], 'switched_on': [exception]}[change]
+    refused(offer(h, lines, row, 422, on=True))
+    # Still possible: a number that ends later, and switching the rule off.
+    later = {**first, 'ends_on': (today(h) + timedelta(days=30)).isoformat()}
+    waiting = offer(h, [later, exception], row)
+    h.command('approver', 'policy.decline', {'reason': 'Not needed'}, waiting['id'], waiting['revision'])
+    offer(h, [exception], row, on=False)
+
+
+def test_a_new_rule_may_start_without_a_line_and_says_so_before_it_is_approved(h):
+    waiting = offer(h, [])
+    assert {'kind': 'no_number', 'message': NO_NUMBER} in entry_v2(h)['proposed']['check']['warnings']
+    row = approve(h, waiting)
+    [said] = h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices']
+    assert (said['rule_id'], said['effect'], said['message'], said['correction']) == (row['id'], 'no_number', NO_NUMBER, NO_NUMBER_FIX)
+    row = approve(h, offer(h, [line(numbers=NUMBER)], row))
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+
+
+def entry_v2(h, ident=RULE):
+    return next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2')['entries'] if e['id'] == ident)
+
+
+@pytest.mark.parametrize('kind', ['policy.activate', 'policy.activate_many'])
+def test_a_proposal_made_before_the_update_is_refused_at_the_approval(h, before, kind):
+    """It can be declined, withdrawn, and proposed again with a number."""
+    waiting = before(offer, h, [line(numbers=NONE)])
+    assert {'kind': 'no_number', 'message': NO_NUMBER} in entry_v2(h)['proposed']['check']['warnings']
+    if kind == 'policy.activate':
+        reply = h.command('approver', kind, {'reason': 'Review'}, waiting['id'], waiting['revision'], status=422)
+    else:
+        reply = h.command('approver', kind, {'reason': 'Review', 'items': [{'policy_id': waiting['id'], 'expected_revision': waiting['revision']}]}, status=422)
+    refused(reply['error'])
+    assert in_force(h) is None
+    role = 'approver' if kind == 'policy.activate' else 'coordinator'  # declined by another person, or withdrawn
+    declined = h.command(role, 'policy.decline', {'reason': 'No number'}, waiting['id'], waiting['revision'])['record']
+    refused(h.command('approver', 'policy.restore_proposal', {'reason': 'Undo'}, declined['id'], declined['revision'], status=422)['error'])
+    assert approve(h, offer(h, [line(numbers=NUMBER)]))['status'] == 'active'
+
+
+def test_a_restore_that_brings_one_back_is_refused(h, stored):
+    gone = h.command('approver', 'policy.retire', {'reason': 'It limits nothing'}, stored['id'], stored['revision'])['record']
+    refused(h.client('approver').get(f"/api/policies/{gone['id']}/restoration").json()['error'])
+    refused(h.command('approver', 'policy.restore', {'reason': 'Undo'}, gone['id'], gone['revision'], status=422)['error'])
+
+
+def activate_in_bulk(h, waiting):
+    reply = h.command('approver', 'bulk.apply', {'item_kind': 'policy.activate', 'reason': 'Independent review',
+        'items': [{'target_id': waiting['id'], 'expected_revision': waiting['revision'], 'payload': {'reason': 'Independent review'}}]})
+    return in_force(h, waiting['definition']['rule']['id']), reply['undo']
+
+
+@pytest.mark.parametrize('empty', [False, True])
+def test_the_version_before_does_not_come_back_without_a_number(h, before, empty):
+    old = before(lambda: approve(h, offer(h, [] if empty else [line(numbers=NONE)])))
+    new, undo = activate_in_bulk(h, offer(h, [line(numbers=NUMBER)], old))
+    assert NO_NUMBER_RETURN in str(h.command('approver', **undo, status=422))
+    assert in_force(h)['id'] == new['id']
+    # A retire goes through. Its confirmation says before that nothing comes back, and why.
+    plan = h.get('approver', f"/api/policies/{new['id']}/retirement")
+    assert plan == {'brings_back': [], 'stays_retired': NO_NUMBER_RETURN}
+    revision = new['revision']
+    named = h.command('approver', 'policy.retire', {'reason': 'Not needed', 'brings_back': [{'id': old['id'], 'revision': old['revision'] + 1}]},
+                      new['id'], revision, status=422)
+    assert named['error']['message'] == NO_NUMBER_RETURN
+    done = h.command('approver', 'policy.retire', {'reason': 'Not needed', 'brings_back': []}, new['id'], revision)
+    assert done['restored_ids'] == [] and in_force(h) is None
+
+
+def test_an_undo_to_a_version_with_a_number_still_works(h):
+    old = approve(h, offer(h, [line(numbers=NUMBER)]))
+    new = offer(h, [line(numbers={'max': {'value': 1, 'level': 'mandatory'}})], old)
+    _, undo = activate_in_bulk(h, new)
+    h.command('approver', **undo)
+    assert in_force(h)['id'] == old['id']
+
+
+def test_a_rule_whose_time_has_passed_is_over_not_without_a_number(h):
+    """Its retirement can be undone, and nothing is said about it."""
+    day = today(h)
+    row = approve(h, offer(h, [line(numbers=NUMBER, ends_on=(day + timedelta(days=1)).isoformat())]))
+    with transaction(h.app.state.engine, write=True) as db:
+        kept = db.get(m.Policy, row['id'])
+        rule = kept.definition['rule']
+        kept.definition = {**kept.definition, 'rule': {**rule, 'lines': [{**rule['lines'][0], 'ends_on': day.isoformat()}]}}
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+    gone = h.command('approver', 'policy.retire', {'reason': 'It has ended'}, row['id'], row['revision'])['record']
+    assert h.command('approver', 'policy.restore', {'reason': 'Undo'}, gone['id'], gone['revision'])['record']['status'] == 'active'
+
+
+# Bulk changes and personal limits ------
+
+def bulk(h, body, status=200):
+    return h.command('coordinator', 'bulk.apply', {'item_kind': 'rule.propose', 'reason': 'Change the numbers', **body}, status=status)
+
+
+def test_a_bulk_change_cannot_take_the_last_number_away(h):
+    first, exception = line(numbers=NUMBER), line(numbers=NUMBER, who=person(h.seed['people'][0]))
+    row = approve(h, offer(h, [first, exception]))
+
+    def none(*ids):
+        body = {'item_kind': 'rule.propose', 'reason': 'Change the numbers', 'selection': {'collection': 'policy_lines', 'include_ids': list(ids)},
+                'changes': [{'field': 'numbers', 'how': 'set', 'value': {'max': {'value': None}}}]}
+        return body, preview(h, 'coordinator', body)
+    _, checked = none(first['id'], exception['id'])
+    assert REFUSED in str(checked['items'][0]) and checked['counts']['waiting'] == 0
+    body, checked = none(exception['id'])  # an exception beside a number
+    reply = h.command('coordinator', 'bulk.apply', body, expected_fingerprint=checked['source_fingerprint'])
+    assert reply['items'][0]['result'] == 'waiting'
+
+
+def test_lines_added_in_bulk_need_a_number_somewhere(h):
+    empty = approve(h, offer(h, []))
+    body = {'items': [{'target_id': empty['id'], 'expected_revision': empty['revision'], 'payload': {'add_lines': [line(numbers=NONE)]}}]}
+    assert REFUSED in str(bulk(h, body, 422))
+
+
+def personal(h, numbers, **more):
+    return {'kind': 'workload', 'catalogue_id': 'workload_limit', 'catalogue_version': 2, 'person_id': h.seed['people'][0],
+            'reason': 'Personal limit', 'line': line(numbers=numbers, settings=WEEK, **more)}
+
+
+def test_a_personal_limit_without_a_number_needs_a_department_rule_with_one(h, before):
+    refused(h.command('coordinator', 'person.workload.propose', personal(h, NONE), status=422)['error'])
+    # One proposed before the update: refused at the approval, and when its decline is undone.
+    fact = before(lambda: h.command('coordinator', 'person.workload.propose', personal(h, NONE))['fact'])
+    refused(h.command('approver', 'person.workload.activate', {'reason': 'Review'}, fact['id'], fact['revision'], status=422)['error'])
+    fact = h.command('approver', 'person.workload.decline', {'reason': 'No number'}, fact['id'], fact['revision'])['fact']
+    refused(h.command('approver', 'person.workload.restore_proposal', {'reason': 'Undo'}, fact['id'], fact['revision'], status=422)['error'])
+
+    rule = approve(h, offer(h, [line(numbers={'max': {'value': 5, 'level': 'mandatory'}}, settings=WEEK)], catalogue_id='workload_limit'))
+    fact = h.command('coordinator', 'person.workload.propose', personal(h, NONE))['fact']
+    fact = h.command('approver', 'person.workload.activate', {'reason': 'Review'}, fact['id'], fact['revision'])['fact']
+    path = f"/api/people/{h.seed['people'][0]}/scheduling-facts"
+    assert h.get('coordinator', path)['rule_notices'] == [] == h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices']
+    # The department rule can still be retired; what is left alone says so, and its own retirement cannot be undone.
+    h.command('approver', 'policy.retire', {'reason': 'Not needed'}, rule['id'], rule['revision'])
+    for read in (path, '/api/rules/catalogue?version=2'):
+        [said] = h.get('coordinator', read)['rule_notices']
+        assert (said['rule_id'], said['source_kind'], said['person_id'], said['effect']) == (fact['id'], 'fact', h.seed['people'][0], 'no_number')
+    assert 'rule_notices' not in h.get('staff', path)
+    fact = h.command('approver', 'person.workload.retire', {'reason': 'It limits nothing'}, fact['id'], fact['revision'])['fact']
+    refused(h.command('approver', 'person.workload.undo', {'reason': 'Undo'}, fact['id'], fact['revision'], status=422)['error'])
+
+
+def test_a_personal_change_is_not_undone_to_one_without_a_number(h, before):
+    def decide(fact):
+        return h.command('approver', 'person.workload.activate', {'reason': 'Review'}, fact['id'], fact['revision'])['fact']
+    body = personal(h, NONE)
+    old = before(lambda: decide(h.command('coordinator', 'person.workload.propose', body)['fact']))
+    new = decide(h.command('coordinator', 'person.workload.propose', {**body, 'line': {**body['line'], 'numbers': NUMBER},
+                                                                      'replaces_id': old['id'], 'expected_revision': old['revision']})['fact'])
+    refused(h.command('approver', 'person.workload.undo', {'reason': 'Undo'}, new['id'], new['revision'], status=422)['error'])
+
+
+# One already stored ------
+
+@pytest.mark.parametrize('ident', SEEN)
+def test_a_stored_one_is_named_and_can_be_put_right_or_retired(h, before, ident):
+    key, value, settings = SEEN[ident]
+    row = before(lambda: approve(h, offer(h, [line(numbers=number(key, None), settings=settings)], catalogue_id=ident)))
+    page = f'/api/rules/catalogue?version={version(ident)}'
+    [said] = h.get('coordinator', page)['rule_notices']
+    assert (said['rule_id'], said['name'], said['effect'], said['mandatory']) == (row['id'], row['name'], 'no_number', True)
+    assert h.get('coordinator', f'/api/rules/catalogue/{ident}/detail?version={version(ident)}')['rule_notices'] == [said]
+    fixed = approve(h, offer(h, [line(numbers=number(key, value), settings=settings)], row, catalogue_id=ident))
+    assert h.get('coordinator', page)['rule_notices'] == []
+    assert fixed['definition']['rule']['lines'][0]['numbers'][key]['value'] == value
+
+
+def test_a_stored_one_can_be_retired_and_other_rules_change_as_before(h, stored):
+    other = approve(h, offer(h, [line(numbers={'max': {'value': 6, 'level': 'mandatory'}})], catalogue_id='days_in_a_row'))
+    approve(h, offer(h, [line(numbers={'max': {'value': 5, 'level': 'mandatory'}})], other, catalogue_id='days_in_a_row'))
+    h.command('approver', 'policy.retire', {'reason': 'It limits nothing'}, stored['id'], stored['revision'])
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+
+
+def test_only_readers_of_the_rules_are_told_and_it_counts_once_beside_the_date_notices(h, stored):
+    identity(h, 'programme', ['programme_lead'])
+    for role in ('coordinator', 'approver', 'auditor', 'programme', 'staff', 'credentialer'):
+        home = h.get(role, '/api/home')
+        said = [row for row in home['attention'] if row['key'] == 'rule_problems']
+        if role in ('staff', 'credentialer'):
+            assert said == [] and stored['id'] not in str(home) and stored['name'] not in str(home), role
+        else:
+            assert [(row['count'], [n['effect'] for n in row['sample']]) for row in said] == [(1, ['no_number'])], role
+    h.get('staff', '/api/rules/catalogue', status=403)
+    h.get('staff', '/api/workspaces', status=403)
+
+
+STATES = {'draft': 'validate', 'submitted': 'submit', 'approved': 'approve', 'published': 'publish'}
+
+
+def test_no_rota_loses_its_verdict_in_any_state(h, stored, monkeypatch):
+    """The same check, counts and score with the notice and without it, and every step goes through."""
+    rota = h.shift(h.workspace())['workspace']
+    paths = [f"/api/workspaces/{rota['id']}", f"/api/workspaces/{rota['id']}/fix-list", f"/api/workspaces/{rota['id']}/fix-list?view=lean"]
+
+    def verdict():
+        detail, *lists = (h.get('coordinator', path) for path in paths)
+        said = [reply.pop('rule_notices') for reply in lists]
+        for reply in lists:
+            for key in ('as_of', 'checked_at', 'worker_liveness'):
+                reply.pop(key, None)
+        return detail['workspace']['validation'], detail['workspace']['status'], lists, said
+    for state, action in STATES.items():
+        rota = h.lifecycle(rota, action, 'approver' if action == 'approve' else 'coordinator')['workspace']
+        *checked, said = verdict()
+        with monkeypatch.context() as patch:
+            patch.setattr(rule_numbers, 'stored', lambda *args: [])
+            *unnamed, silent = verdict()
+        assert checked == unnamed and silent == [[], []], state
+        assert checked[1] == state and checked[0]['valid'] is True and checked[0]['error_count'] == 0
+        assert not [f for f in checked[0]['findings'] if f['rule_id'] == stored['id']]
+        assert [[(n['rule_id'], n['effect']) for n in notices] for notices in said] == [[(stored['id'], 'no_number')]] * 2, state
+        [listed] = [row for row in h.get('coordinator', '/api/workspaces')['workspaces'] if row['id'] == rota['id']]
+        assert [n['effect'] for n in listed['rule_notices']] == ['no_number'], state
+
+
+def test_a_rota_is_judged_from_its_first_day(h, before):
+    """A number that starts later is still to come; one that ended before the rota leaves it without."""
+    exception = line(numbers=NONE, who=person(h.seed['people'][0]))
+    approve(h, offer(h, [line(numbers=NUMBER, starts_on='2026-11-01', ends_on='2026-12-01'), exception]))
+    inside, after = h.workspace(), h.workspace(start='2026-12-06', end='2026-12-13')
+    assert h.get('coordinator', f"/api/workspaces/{inside['id']}/fix-list")['rule_notices'] == []
+    [said] = h.get('coordinator', f"/api/workspaces/{after['id']}/fix-list")['rule_notices']
+    assert (said['effect'], said['starts_on'], said['ends_on']) == ('no_number', '2026-12-01', None)
+
+
+@pytest.mark.parametrize('path,module,name', [
+    ('/api/workspaces', 'workspace_reads', 'workspace-list-3'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-4')])
+def test_a_reply_a_page_kept_from_before_the_update_is_read_again(h, stored, monkeypatch, path, module, name):
+    from apps.api.services import conditional_reads, workspace_reads
+    owner = {'workspace_reads': workspace_reads, 'conditional_reads': conditional_reads}[module]
+    path, client, tagged = path.format(rota=h.shift(h.workspace())['workspace']['id']), h.client('coordinator'), owner.revision_etag
+    number_ = int(name[-1])
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, 'revision_etag', lambda kind, *values: tagged(kind.replace(name, f'{name[:-1]}{number_ - 1}'), *values))
+        kept = client.get(path).headers['ETag']
+    assert client.get(path).headers['ETag'] != kept
+    reply = client.get(path, headers={'If-None-Match': kept})
+    assert reply.status_code == 200 and 'no_number' in reply.text
+
+
+def test_the_rules_list_stored_before_the_update_is_built_again(h, stored, monkeypatch):
+    """No rule changes with the release: the stored list, and the tag an open page holds, must not hide the warning."""
+    from apps.api.services import rule_catalogue
+    path, client, stamp = '/api/rules/catalogue?version=2', h.client('coordinator'), rule_catalogue._catalogue_stamp
+    with monkeypatch.context() as patch:
+        patch.setattr(rule_catalogue, '_catalogue_stamp', lambda *args: ('rules-in-force-v13', *stamp(*args)[1:]))
+        patch.setattr(rule_numbers, 'stored', lambda *args: [])
+        old = client.get(path)
+        assert old.json()['rule_notices'] == []
+    rule_catalogue._catalogue_cache.clear()  # another process after the release: only the database still holds the old list
+    reply = client.get(path, headers={'If-None-Match': old.headers['ETag']})
+    assert reply.status_code == 200 and [n['effect'] for n in reply.json()['rule_notices']] == ['no_number']
+
+
+def test_the_rules_a_draft_was_planned_with_say_it_too(h, stored):
+    draft = h.workspace()
+    [said] = h.get('coordinator', f"/api/rules/catalogue?version=2&workspace_id={draft['id']}")['rule_notices']
+    assert (said['rule_id'], said['effect']) == (stored['id'], 'no_number')
+
+
+def test_describing_a_rule_never_changes_it():
+    from copy import deepcopy
+    row = {'id': 'r', 'name': 'Rule', 'status': 'active', 'active': True, 'starts_on': '2026-01-01', 'ends_on': None, 'definition': {
+        'rule': {'kind': 'catalogue', 'id': RULE, 'catalogue_version': 2, 'on': True, 'settings': {}, 'lines': [{'id': 'a', 'numbers': NONE}]}}}
+    kept = deepcopy(row)
+    assert notice(row)['effect'] == 'no_number' and row == kept
+    assert notice({**row, 'active': False}) is None
+
+
+@pytest.mark.parametrize('size,shape', [('micro', 'clinic'), ('s', 'multi-site')])
+def test_every_rule_of_a_healthy_department_has_its_number(size, shape):
+    from scripts.golden_department import load_department
+    rules = [row['payload'] for row in load_department(size, shape=shape)['commands'] if row['kind'] == 'rule.propose']
+    assert rules and not [rule['catalogue_id'] for rule in rules
+                          if notice({'id': 'r', 'definition': {'rule': {'kind': 'catalogue', 'id': rule['catalogue_id'], **rule}}})]
+
+
+@pytest.mark.parametrize('damage', [
+    {'id': 'unknown'}, {'lines': None}, {'lines': ['x']}, {'lines': [{'id': 'a', 'numbers': {'max': None}}]},
+    {'lines': [{'id': 'a', 'numbers': NONE, 'settings': 'x'}]}, {'id': None}])
+def test_a_damaged_rule_does_not_stop_the_pages_that_name_the_others(h, before, damage):
+    """What is said about a damaged rule is not decided here; Home and the rota list read as they did."""
+    rows = before(lambda: [approve(h, offer(h, [line(numbers=number(SEEN[ident][0], None))], catalogue_id=ident))
+                           for ident in (RULE, 'days_in_a_row')])
+    h.workspace()
+    with transaction(h.app.state.engine, write=True) as db:
+        broken = db.get(m.Policy, rows[0]['id'])
+        broken.definition = {**broken.definition, 'rule': {**broken.definition['rule'], **damage}}
+    with transaction(h.app.state.engine) as db:
+        found = rule_numbers.true_on(rule_numbers.stored(db, h.seed['department_id'], ('active',)), independence.today(db, h.seed['department_id']))
+    # A rule whose number can still be read is named, whatever else is damaged.
+    named = [rows[0]['id']] if 'settings' in str(damage) else []
+    assert {said['rule_id'] for said in found} == {*named, rows[1]['id']}

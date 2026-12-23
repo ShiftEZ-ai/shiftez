@@ -1,4 +1,5 @@
-/** A stored rule whose date is compared with the duty itself does not do what it says (the server's `rule_notices`). One
+/** A stored rule that does not do what it says (the server's `rule_notices`): its date is compared with the duty itself,
+ *  or it is a mandatory limit without a number. One
  *  source for every page: the short mark ("1 rule protects no one", a press opens the rule) wherever a page would else
  *  say that all is well, and the whole explanation on the rule itself. It never blocks a rota. */
 import {button,el,footerAct,formatDate,icon,popover} from './dom.js';
@@ -13,6 +14,7 @@ type Open=(n:RuleNotice,all:RuleNotice[])=>unknown;
 // The strongest first: a mandatory rule that protects nobody.
 const KINDS:[(n:RuleNotice)=>boolean,(n:number)=>string][]=[
   [n=>n.effect==='never'&&n.mandatory,n=>n===1?'1 rule protects no one':`${n} rules protect no one`],
+  [n=>n.effect==='no_number',n=>n===1?'1 rule limits nothing, number missing':`${n} rules limit nothing, number missing`],
   [n=>n.effect==='never_met',n=>n===1?'1 rule can never be met':`${n} rules can never be met`],
   [n=>n.effect==='every_date',n=>n===1?'1 rule applies on every date':`${n} rules apply on every date`],
   [n=>n.effect==='never',n=>n===1?'1 rule never applies':`${n} rules never apply`],
@@ -49,7 +51,8 @@ export function ruleProblemDetails(list:Notices,page?:{openLine:(lineId:string)=
   const groups=new Map<string,RuleNotice[]>();
   for(const n of [...list||[]].sort((a,b)=>kindOf(a)-kindOf(b)))groups.set(n.message,[...(groups.get(n.message)||[]),n]);
   return [...groups].map(([message,items])=>el('div',{class:'notice warning rule-problem-details',role:'note'},el('strong',{},message),
-    el('ul',{},...items.map(n=>el('li',{},el('span',{},[n.source_kind==='fact'?'':n.line!=null?`Line ${n.line+1}`:page?n.name:'',dates(n)].filter(Boolean).join(' · ')),
+    // One rule without a number on its own page: its name and dates say nothing more.
+    page&&items.length===1&&items[0].effect==='no_number'?' ':el('ul',{},...items.map(n=>el('li',{},el('span',{},[n.source_kind==='fact'?'':n.line!=null?`Line ${n.line+1}`:page||n.effect==='no_number'&&items.length>1?n.name:'',dates(n)].filter(Boolean).join(' · ')),
       page&&n.line_id&&n.status!=='proposed'&&page.has(n.line_id)?button('Open line',()=>page.openLine(n.line_id!),'secondary small',{'aria-label':`Open line ${n.line!+1}`}):''))),
     el('span',{},items[0].correction)));
 }

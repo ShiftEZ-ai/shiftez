@@ -1,0 +1,128 @@
+"""A mandatory limit needs a number: the editor says so beside None, the approver sees what goes and for whom."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from apps.api import models as m
+from apps.api.db import transaction
+from .test_browser import browser, live_server, navigate, open_rota, sign_in  # noqa: F401
+from .test_browser_rule_catalogue import flag, shot
+from .test_mandatory_number import NONE, NUMBER, RULE, before, offer  # noqa: F401
+from .test_rule_catalogue_api import approve, line, person
+
+pytestmark = pytest.mark.browser
+
+WIDE = {'width': 1440, 'height': 900}
+ALONE = 'No number left: the rule limits nothing'
+WORDS = '1 rule limits nothing, number missing'
+
+
+def test_the_editor_says_beside_none_that_the_rule_then_limits_nothing(browser, live_server, h):
+    flag(h, legacy=False)
+    everyone, exception = line(numbers=NUMBER, note='Everyone'), line(numbers=NUMBER, who=person(h.seed['people'][0]), note='One person')
+    approve(h, offer(h, [everyone, exception]))
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        navigate(page, f'rules/{RULE}/{exception["id"]}')
+        panel, bar = page.locator('.rc-line-panel'), page.locator('#main .rc-checkbar')
+        none, said = panel.get_by_role('button', name='None', exact=True), panel.locator('.rc-none-alone')
+        # An exception beside a number: healthy, and nothing is said.
+        with page.expect_response(lambda reply: f'/{RULE}/check' in reply.url):
+            none.click()
+        expect(none).to_have_attribute('aria-pressed', 'true')
+        expect(panel.locator('.rc-says')).to_contain_text('no number')
+        expect(said).to_have_text('')
+        panel.get_by_role('button', name='Keep change').click()
+        expect(bar).not_to_contain_text(ALONE)
+        # None on the only line that still has a number.
+        page.locator('#main tbody tr[data-row]').filter(has_text='Everyone').first.locator('td[data-col="who"]').click()
+        expect(panel.get_by_label('Maximum', exact=True)).to_have_value('2')
+        none.click()
+        expect(said).to_have_text(ALONE)
+        expect(panel.locator('.rc-lp-ok')).to_have_count(0)
+        shot(page, 'editor-none', full_page=False)
+        none.click()
+        expect(said).to_have_text('')
+        none.click()
+        panel.get_by_role('button', name='Keep change').click()
+        expect(bar).to_contain_text(ALONE)
+        page.locator('.topbar').get_by_role('button', name=re.compile('^Propose 2 changes')).click()
+        dialog = page.get_by_role('dialog', name=re.compile('^Propose'))
+        dialog.get_by_label('Reason', exact=True).fill('No limit for anyone')
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        expect(page.get_by_text('This rule has no number, so it limits nothing. Enter one, or retire the rule.').first).to_be_visible()
+        shot(page, 'editor-refused', full_page=False)
+    finally:
+        context.close()
+
+
+def test_the_approver_sees_each_number_that_goes_and_for_whom(browser, live_server, h, before):  # noqa: F811
+    flag(h, legacy=False)
+    first, second = h.seed['people'][:2]
+    with transaction(h.app.state.engine) as db:
+        names = {ident: db.get(m.Person, ident).display_name for ident in (first, second)}
+    changed = line(numbers={'max': {'value': 3, 'level': 'mandatory'}}, who=person(first))
+    row = approve(h, offer(h, [line(numbers=NUMBER), changed]))
+    waiting = offer(h, [line(numbers=NUMBER, id=row['definition']['rule']['lines'][0]['id']), {**changed, 'numbers': NONE},
+                        line(numbers=NONE, who=person(second))], row)
+    context, page = sign_in(browser, live_server, 'approver', WIDE)
+    try:
+        navigate(page, f'rules/{RULE}')
+        table = page.locator('#main .rc-prop-table')
+        expect(table.locator('tr.rc-prop-changed .rc-prop-gone')).to_have_text('≤ 3 weekends → no number')
+        expect(table.locator('tr.rc-prop-added .rc-prop-gone')).to_have_text('≤ 2 weekends → no number')
+        shot(page, 'approval-table', full_page=False)
+        page.get_by_role('button', name='Review and approve').click()
+        gone = page.locator('.rc-gone-list li')
+        expect(gone).to_have_count(2)
+        expect(gone.filter(has_text=names[first])).to_have_text(f'{names[first]}: ≤ 3 weekends → no number')
+        expect(gone.filter(has_text=names[second])).to_have_text(f'{names[second]}: ≤ 2 weekends → no number')
+        expect(page.get_by_text('This rule has no number')).to_have_count(0)
+        shot(page, 'approval-panel', full_page=False)
+        page.get_by_role('button', name='Approve and activate').click()
+        expect(page.get_by_text('the change is active')).to_be_visible()
+    finally:
+        context.close()
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == [] and waiting['id'] != row['id']
+
+
+def test_a_stored_one_is_said_on_the_rules_pages_and_at_every_step_of_a_rota(browser, live_server, h, before):  # noqa: F811
+    flag(h, legacy=False)
+    row = before(lambda: approve(h, offer(h, [line(numbers=NONE)])))
+    rota = h.lifecycle(h.shift(h.workspace())['workspace'], 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        navigate(page, 'rules')
+        item = page.locator(f'#main .rt-item[data-rule="{RULE}"]')
+        expect(item).to_contain_text('Limits nothing, number missing')
+        shot(page, 'stored-rules', full_page=False)
+        page.locator('#main button.dt-saved').click()
+        page.get_by_role('menuitemradio', name=re.compile(r'^Needs attention.*[1-9]')).click()
+        mark = page.locator('#main .notice.rule-problem')
+        expect(mark).to_contain_text(WORDS)
+        shot(page, 'stored-attention', full_page=False)
+        mark.get_by_role('button').click()
+        expect(page.locator('#main .rule-problem-details')).to_have_text('This rule has no number, so it limits nothing. Enter one, or retire the rule.')
+        shot(page, 'stored-rule-page', full_page=False)
+        open_rota(page, rota['id'])
+        pill = page.locator('.health-pill.rule-problem')
+        expect(pill).to_contain_text(WORDS)
+        page.get_by_role('button', name='Submit for review…', exact=True).click()
+        dialog = page.get_by_role('dialog', name=re.compile('^Submit'))
+        expect(dialog.locator('.rule-problem')).to_contain_text(WORDS)
+        shot(page, 'stored-submit', full_page=False)
+        dialog.get_by_role('button', name='Submit for review', exact=True).click()
+        expect(dialog).to_have_count(0)
+        rota = h.detail(rota)['workspace']
+        assert rota['status'] == 'submitted'
+        h.lifecycle(rota, 'approve', 'approver')
+        page.reload()
+        open_rota(page, rota['id'])
+        page.get_by_role('button', name='Publish…', exact=True).click()
+        dialog = page.get_by_role('dialog', name=re.compile('^Publish'))
+        expect(dialog.locator('.rule-problem')).to_contain_text(WORDS)
+        shot(page, 'stored-publish', full_page=False)
+    finally:
+        context.close()
+    assert row['status'] == 'active'

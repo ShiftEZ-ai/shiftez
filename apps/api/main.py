@@ -2658,7 +2658,7 @@ def create_app(settings: Settings | None = None, engine=None):
                           include_evidence, cause_id, evidence_hash)
             if view != 'full':
                 tag_values += (view, revision, fingerprint)
-            tag = revision_etag("workspace-fix-list-3", *tag_values)
+            tag = revision_etag("workspace-fix-list-4", *tag_values)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -4180,11 +4180,12 @@ def create_app(settings: Settings | None = None, engine=None):
             require(policy.status == 'active', 'WORKFLOW_STATE', 'Only an active policy can be retired', 409)
             # The retire's own plan: what it brings back and every check it makes before a vote (personal targets,
             # catalogue conversion, the state each had before its retirement, date sets).
-            restoring, before = retirement_plan(db, actor, policy, None)
+            restoring, before, numberless = retirement_plan(db, actor, policy, None)
             back = [old for old, _ in restoring]
             # Each comes back as approved before its retirement: in force, or inactive (as the retire sets it).
             return {"brings_back": policy_version_rows(db, actor, back,
-                                                       {old.id: before[old.id].snapshot["active"] for old in back})}
+                                                       {old.id: before[old.id].snapshot["active"] for old in back}),
+                    **({"stays_retired": s.NO_NUMBER_RETURN} if numberless else {})}
 
     @app.get("/api/policies/{policy_id}/restoration")
     def restoration_read(policy_id: str, request: Request):

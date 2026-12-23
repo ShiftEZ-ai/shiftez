@@ -781,7 +781,7 @@ def test_a_refusal_for_a_page_left_meanwhile_is_not_shown_on_the_next_one(client
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
-let me={}, drops=0, page='people/', refuse, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead,
+let me={}, bootAttempt=0, drops=0, page='people/', refuse, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead,
   inPlace=true, refreshSkipped, refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, drawFailure=null;
 const savedKinds=new Set(), routeParts=[], shown=[];
 const pageStep=()=>page, sessionKey=()=>1, view='people', refused=e=>e.status===403, failedPageName=()=>'People';

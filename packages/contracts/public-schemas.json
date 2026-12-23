@@ -9538,6 +9538,167 @@
         "title": "DeclinedWish",
         "type": "object"
       },
+      "DutyRelativeDateNotice": {
+        "additionalProperties": false,
+        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "properties": {
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "source_kind": {
+            "enum": [
+              "policy",
+              "fact"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "effect": {
+            "enum": [
+              "never",
+              "never_met",
+              "every_date",
+              "no_effect"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "correction": {
+            "title": "Correction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "source_kind",
+          "effect",
+          "mandatory",
+          "message",
+          "correction"
+        ],
+        "title": "DutyRelativeDateNotice",
+        "type": "object"
+      },
       "FixList": {
         "additionalProperties": false,
         "properties": {
@@ -9606,6 +9767,13 @@
             ],
             "default": null,
             "title": "Planning Context"
+          },
+          "rule_notices": {
+            "items": {
+              "$ref": "#/$defs/DutyRelativeDateNotice"
+            },
+            "title": "Rule Notices",
+            "type": "array"
           }
         },
         "required": [
@@ -14288,6 +14456,19 @@
         ],
         "default": null,
         "title": "Supervisor Person Id"
+      },
+      "person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Person Id"
       }
     },
     "required": [
@@ -27035,6 +27216,167 @@
   },
   "RotaSummary": {
     "$defs": {
+      "DutyRelativeDateNotice": {
+        "additionalProperties": false,
+        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "properties": {
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "source_kind": {
+            "enum": [
+              "policy",
+              "fact"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "effect": {
+            "enum": [
+              "never",
+              "never_met",
+              "every_date",
+              "no_effect"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "correction": {
+            "title": "Correction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "source_kind",
+          "effect",
+          "mandatory",
+          "message",
+          "correction"
+        ],
+        "title": "DutyRelativeDateNotice",
+        "type": "object"
+      },
       "FindingCause": {
         "additionalProperties": false,
         "properties": {
@@ -27843,6 +28185,13 @@
             ],
             "default": null,
             "title": "Planning Context"
+          },
+          "rule_notices": {
+            "items": {
+              "$ref": "#/$defs/DutyRelativeDateNotice"
+            },
+            "title": "Rule Notices",
+            "type": "array"
           }
         },
         "required": [
@@ -85751,6 +86100,167 @@
   },
   "FixList": {
     "$defs": {
+      "DutyRelativeDateNotice": {
+        "additionalProperties": false,
+        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "properties": {
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "source_kind": {
+            "enum": [
+              "policy",
+              "fact"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "effect": {
+            "enum": [
+              "never",
+              "never_met",
+              "every_date",
+              "no_effect"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "correction": {
+            "title": "Correction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "source_kind",
+          "effect",
+          "mandatory",
+          "message",
+          "correction"
+        ],
+        "title": "DutyRelativeDateNotice",
+        "type": "object"
+      },
       "FixListAction": {
         "additionalProperties": false,
         "properties": {
@@ -86601,6 +87111,13 @@
         ],
         "default": null,
         "title": "Planning Context"
+      },
+      "rule_notices": {
+        "items": {
+          "$ref": "#/$defs/DutyRelativeDateNotice"
+        },
+        "title": "Rule Notices",
+        "type": "array"
       }
     },
     "required": [
@@ -86612,6 +87129,167 @@
   },
   "FixListLean": {
     "$defs": {
+      "DutyRelativeDateNotice": {
+        "additionalProperties": false,
+        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "properties": {
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "source_kind": {
+            "enum": [
+              "policy",
+              "fact"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "effect": {
+            "enum": [
+              "never",
+              "never_met",
+              "every_date",
+              "no_effect"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "correction": {
+            "title": "Correction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "source_kind",
+          "effect",
+          "mandatory",
+          "message",
+          "correction"
+        ],
+        "title": "DutyRelativeDateNotice",
+        "type": "object"
+      },
       "FixListGroup": {
         "additionalProperties": false,
         "properties": {
@@ -87603,6 +88281,13 @@
         ],
         "default": null,
         "title": "Planning Context"
+      },
+      "rule_notices": {
+        "items": {
+          "$ref": "#/$defs/DutyRelativeDateNotice"
+        },
+        "title": "Rule Notices",
+        "type": "array"
       }
     },
     "required": [

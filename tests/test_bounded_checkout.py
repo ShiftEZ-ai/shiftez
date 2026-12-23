@@ -164,13 +164,24 @@ def _small_pool(h, pool_timeout=5, **limits):
 
 
 class _Clock:
-    """The database module's clock, moved forward by the test instead of waiting; every other function is real."""
+    """The database module's clock, moved forward by the test instead of waiting; every other function is real.
+
+    ``hold`` stops it and ``run`` lets it go on from there in real time: a request whose budget must end in one wait
+    then spends none of it before that wait, however slow the machine is."""
 
     def __init__(self):
-        self.offset = 0.0
+        self.offset, self._now = 0.0, monotonic
 
     def monotonic(self):
-        return monotonic() + self.offset
+        return self._now() + self.offset
+
+    def hold(self):
+        moment = self._now()
+        self._now = lambda: moment
+
+    def run(self):
+        behind = self._now() - monotonic()
+        self._now = lambda: monotonic() + behind
 
     def __getattr__(self, name):
         return getattr(time, name)
@@ -229,6 +240,7 @@ def test_preview_checkout_after_a_check_uses_the_remaining_deadline(h, monkeypat
     settings, engine = _small_pool(h, command_write_budget_ms=2000)
     evaluate = planning.evaluate
     write_deadline, requested, saturated = planning_preparation.write_deadline, [], []
+    clock = _controlled_clock(monkeypatch)
 
     def remember_deadline(engine):
         requested.append(write_deadline(engine))
@@ -249,8 +261,10 @@ def test_preview_checkout_after_a_check_uses_the_remaining_deadline(h, monkeypat
                 holder.execute(text('SELECT 1'))
                 # Returned before the pool's own five seconds end, so only the request's deadline ends the wait first.
                 saturated.append(resources.enter_context(_held(holder.close, seconds=4)))
+                clock.run()
             return result
 
+        clock.hold()  # the first pass and its check spend nothing: the whole budget is left for the full pool
         monkeypatch.setattr(planning, 'evaluate', fill_pool_after_check)
         monkeypatch.setattr(planning_preparation, 'write_deadline', remember_deadline)
         response = client.post('/api/planner/preview', json=move_command(workspace, source, target))

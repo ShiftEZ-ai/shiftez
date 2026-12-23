@@ -405,3 +405,28 @@ def test_saved_nonmember_reselection_respects_sharing_and_slot_rules(h):
         refused = h.command('coordinator', 'shift.update', {**payload, 'workspace_id': workspace['id'],
             'shift_id': shift_id, 'participants': bad}, revision=workspace['revision'], status=404)
         assert refused['error']['code'] == 'NOT_FOUND'
+
+
+def test_a_removed_session_is_a_stale_revision_never_the_not_found_of_a_supervisor_who_left(h):
+    """Both are not found by themselves, in words that say nothing more. The session editor tells them apart by the
+    rota's revision, so removing a session has to move it, and the revision the editor opened with has to be refused."""
+    person, left, _ = h.seed['people']
+    workspace = h.shift(h.workspace(), people=[person])['workspace']
+    session = h.detail(workspace)['shifts'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.Assignment).where(m.Assignment.shift_id == session['id'])).supervisor_person_id = left
+        for membership in db.scalars(select(m.Membership).where(m.Membership.person_id == left)):
+            membership.ends_on = date(2026, 10, 5)
+    times = {'start': '2026-10-05T08:00:00+02:00', 'end': '2026-10-05T12:00:00+02:00'}
+    payload = {**{key: session[key] for key in s.ShiftInput.model_fields}, **times, 'workspace_id': workspace['id'],
+               'shift_id': session['id'], 'participants': [{'person_id': person, 'supervisor_person_id': left, **times}]}
+
+    def refused(revision, status):
+        return h.command('coordinator', 'shift.update', payload, revision=revision, status=status)['error']['code']
+
+    assert refused(workspace['revision'], 404) == 'NOT_FOUND'
+    assert h.detail(workspace)['workspace']['revision'] == workspace['revision']
+    h.command('coordinator', 'workspace.undo', {'reason': 'Synthetic undo'}, workspace['id'], workspace['revision'])
+    now = h.detail(workspace)
+    assert not now['shifts'] and now['workspace']['revision'] > workspace['revision']
+    assert refused(workspace['revision'], 409) == 'STALE_REVISION'

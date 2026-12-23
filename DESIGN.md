@@ -393,6 +393,11 @@ and a desktop window narrowed below it gets the same rule at once.
   that affects them with its winning line and a source chip (person, rank or programme, tag or skill, everyone); a
   safety kind lists every matching line; outranked lines expand under the winner; the view has an "as of" date. It is
   a view of Rules, never a second store (issue 378).
+- **Ranked fair turns** (issue 3851) are switched off in this version (`CANDIDATE_TIER_WRITES` in
+  `packages/contracts/schemas.py`, a release constant, not a setting): neither rule editor offers them, and a rule stored
+  earlier reads in plain words, says what it blocks and offers no change. Known limit: on a department-sized rota (150
+  people, 532 sessions, 60 s of search) the order is not proven in time and the run ends without a proposal, so the
+  switch stays off until such a run works.
 - Screens show the work, not the configuration. Secondary settings live behind icon
   buttons that open popovers (Notion-style); labels collapse to icons when space is tight.
 - Sidebar auto-hides to an icon rail and expands on hover or focus; users can pin it (kept). Every
@@ -510,7 +515,8 @@ and a desktop window narrowed below it gets the same rule at once.
   toolbar and data under one banner, "Couldn’t refresh · showing data from HH:MM" (a server error adds the server's message when it is a sentence for people, its problem detail, never a bare status phrase such as "Service unavailable") with Retry inside it (app.ts
   `showStale`); a page that showed nothing shows `readFailed()` (above): "Couldn’t load <page>." with the same server-message rule and Retry inside it, plus Report this problem on a 5xx or lost connection. In a tab still
   running an older bundle than the pulse's `build`, that failure reloads once onto the new one ("Updated to the latest
-  version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. An
+  version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. A
+  reload waits for a save of the person's own; one that was refused or not confirmed keeps the page and its reason. An
   error message, an error notice or an uncaught error there (a bug or server fault) takes the same one step
   (`stale_bundle.ts` `updateAfter`, once per bundle).
 - Feedback (`feedback.ts`): one dialog from the account menu, the footer, Ctrl Shift F, Ctrl K
@@ -582,8 +588,13 @@ and a desktop window narrowed below it gets the same rule at once.
   arrives or leaves: a sheet keeps its height, and the room goes only once the person has scrolled up.
   `tests/test_browser_message_room.py` opens every phone page.
 - Loading, one helper (`loading.ts`; the approved light and dark loading mockups): nothing shows for a wait under 300 ms; once
-  shown a state stays at least 400 ms; content fades in (rows ~80 ms apart), never pops; waits are aria-busy and said once
-  in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
+  shown a state stays at least 400 ms; content fades in as one block, never pops.
+  What a page says never waits for an animation, as a busy browser may stay on its first frame. So no entrance starts
+  invisible: content in its place starts pale (opacity .4; in Auto-schedule's live view .6 and nearly in place) and what
+  floats over other content only moves. In the live view what left is gone at once, and names, counts, the step and the
+  time bar show their new value at once. Paper shows every animation finished, and the start screen without its wait. Two
+  movements still start elsewhere (#4232): a chip that flies in the live grid, from its old cell, and the phone menu, from
+  outside the screen. Waits are aria-busy and said once in one polite live region; reduced motion keeps every state without movement; colours from tokens only. Pages: a 2 px
   accent bar under the top bar (`topProgress`) only for a wait over 300 ms that the person started — opening a page or
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;
@@ -601,8 +612,8 @@ and a desktop window narrowed below it gets the same rule at once.
   from the skeleton's rows, so nothing moves, and never takes focus. A read the caller can replace offers Retry on the Still loading line (idempotent reads only; a late answer is dropped). The 15 s is one constant (`loading.ts` `RETRY_AFTER`), never a literal at a
   call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
   generated default before any code runs) and the app's name sit in the middle of the screen on both axes, with one
-  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). The screen fades in after
-  300 ms (a quick start never shows it) and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
+  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). For the first
+  300 ms only the background shows (a quick start never flashes the screen; a timer, no fade), then it stands there and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
   all, standing still, the line a full bar. Nothing else shows while it waits; past 15 s the Still loading line sits
   under the bar and moves nothing. The same 15 s applies before the app's code has run
   (`startup.ts`), so a module that never answers ends in the timeout with Retry (a reload); a module that fails, or a failed
@@ -611,7 +622,9 @@ and a desktop window narrowed below it gets the same rule at once.
   account's roles waits, like every live update, until no form is open or unsaved before the app starts afresh. A long check or job is one
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
   cause in words ("… stopped after 2:33. <person> added a wish for <date> while it ran.") with Check again, and one the server
-  refused before it ran says "The check didn’t run." with no elapsed time, and a
+  refused before it ran says "The check didn’t run." with no elapsed time. A stopped run or check says what happened,
+  whether anything changed and what to do next, by its stored code: run it again, do something first, or report it. The
+  contract's `JOB_STOPS` is the one source (`job_stops.ts`), and a button that is the next step is not repeated in words. A
   cancelled check keeps the last results marked "Not checked" (grey). A check that ends while its results wait for an open
   form stops its clock at once ("Check finished · awaiting results", counts marked as the last check's; "Newer rota
   information to load" when rules, people or availability moved on from what is drawn). Offline says "Offline · retrying" and "Not
@@ -738,8 +751,8 @@ and a desktop window narrowed below it gets the same rule at once.
     record ids (`Column.ids`, e.g. Requests' Person) and the contract names its field (`TABLE_CONDITION_DEFINITIONS`).
   - **Saved views** store each operand as chosen; the saved-view menu marks a view with relative values with a clock
     and today's range or "per viewer".
-  - Phone: the picker is the bottom sheet (48px rows, Relative first, Clear / Done). Popovers and pickers fade/slide in
-    120ms; reduced motion turns it off. Keys: ↑ ↓ Enter in lists and menus, Esc closes only what is open, Backspace in an
+  - Phone: the picker is the bottom sheet (48px rows, Relative first, Clear / Done). Popovers and pickers slide in,
+    120ms, never see-through; reduced motion turns it off. Keys: ↑ ↓ Enter in lists and menus, Esc closes only what is open, Backspace in an
     empty search takes back the last value chosen.
   The first row reads "Where"; later
   rows choose And / Or, one joiner per level — the second row's choice sets the level (as in Notion); choosing the

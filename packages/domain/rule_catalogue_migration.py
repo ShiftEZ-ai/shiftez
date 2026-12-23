@@ -94,7 +94,9 @@ def _fields(tree):
 
 def numbers_of(entry, rule, d, field):
     """A line's numbers and its own settings (by old kind) from the old rule it checks."""
-    kind, level = rule['kind'], 'mandatory' if d['severity'] == 'mandatory' else d.get('strength') or 'medium'
+    # A ranked line is a strict order without a strength of its own: rule_lines makes it mandatory again.
+    ranked = rule.get('aim') == schemas.RANKED_TURNS
+    kind, level = rule['kind'], 'mandatory' if d['severity'] == 'mandatory' and not ranked else d.get('strength') or 'medium'
     numbers, used = {}, {'kind'}
     if kind == 'block_quota':
         comparison = rule['comparison']

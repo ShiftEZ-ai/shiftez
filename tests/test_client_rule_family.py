@@ -26,6 +26,16 @@ def test_a_version_names_its_source_rota_revision_dates_and_why_it_stays(client_
     assert stays.startswith('Older rule “Night cap”') and stays.endswith('stays: it has person exceptions')
 
 
+def test_a_replaced_line_says_its_old_and_its_new_number(client_modules):
+    entry = {'id': 'duties_per_week', 'catalogue_version': 1, 'numbers': {'min': [], 'max': [], 'target': []}, 'unit': 'duties'}
+    was, stricter = ({'id': ident, 'who': None, 'where': None, 'numbers': {'max': {'value': value, 'level': 'mandatory'}}}
+                     for ident, value in (('a', 5), ('b', 3)))
+    changed, kept, gone = run(client_modules, "i.lines.map(l=>m.replacedLineWords(i.entry,l,{label:(k,v)=>v,tag:()=>undefined}))", {
+        'entry': entry, 'lines': [{'was': was, 'now': [stricter]}, {'was': was, 'now': [was]}, {'was': was, 'now': []}]})
+    assert len(changed) == 1 and '5 → ' in changed[0] and '3' in changed[0].split('→')[1]
+    assert kept[0].endswith('(kept)') and gone[0].endswith('→ no line for the same people, places and dates')
+
+
 def test_the_joined_lines_keep_their_place_and_new_ones_follow(client_modules):
     saved = [{'id': 'a', 'n': 1}, {'id': 'b', 'n': 1}, {'id': 'c', 'n': 1}]
     lines = run(client_modules, 'm.familyLines(i.saved,i.resolution)', {'saved': saved, 'resolution': {

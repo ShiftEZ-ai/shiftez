@@ -180,6 +180,13 @@ def bump_snapshot_input_revisions(session, organisation_ids=(), *, availability=
             state['availability'].add(organisation_id)
 
 
+def inputs_moved(session, organisation_id):
+    """Whether this transaction itself has raised the organisation's input or availability revision."""
+    session.flush()
+    state = session.info.get('_snapshot_input_revisions')
+    return bool(state) and organisation_id in state['general'] | state['availability']
+
+
 def _snapshot_input_parent_paths(cls):
     from . import models as m
     if issubclass(cls, m.RotationAttachment):
@@ -517,7 +524,7 @@ def _role_input_organisations(session, organisation_ids):
 def guard_supervision_formats(session, _flush_context, _instances):
     # Inspect changed JSON only. A retained future record remains readable,
     # but a lifecycle transition must not silently strip its approved settings.
-    if s.SUPERVISION_WRITES and s.OVERTIME_LINE_LIMIT_WRITES:
+    if s.SUPERVISION_WRITES and s.CANDIDATE_TIER_WRITES and s.OVERTIME_LINE_LIMIT_WRITES:
         return
     from . import models as m
     from .errors import require_compatible_overtime_lines, require_compatible_supervision
@@ -529,7 +536,10 @@ def guard_supervision_formats(session, _flush_context, _instances):
 
     for row in (*session.new, *session.dirty):
         if isinstance(row, m.Policy):
-            require_compatible((row.definition, tuple(inspect(row).attrs.definition.history.deleted)))
+            changed = tuple(inspect(row).attrs.definition.history.deleted)
+            # A stored rule retired with its definition unchanged leaves a format this version only reads.
+            retained = row in session.dirty and not changed
+            require_compatible(({'status': row.status if retained else None, 'definition': row.definition}, changed))
         if not isinstance(row, (m.WorkspaceBaseline, m.Workspace, m.WorkspaceForkBase, m.WorkspaceMergeProposal,
                                 m.Publication, m.Job, m.JobFeasibilityResult, m.CatalogueConversion,
                                 m.CommandReceipt, m.AuditEvent, m.DefinitionHistory, m.BulkStaged, m.ChangeSet, m.PolicySeedLine)):

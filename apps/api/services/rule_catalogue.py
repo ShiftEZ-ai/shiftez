@@ -27,7 +27,7 @@ from apps.api.auth import can_read_rules, require_catalogue_read, require_permis
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from .policies import create_policy, grouping_proof, policies_with_status
-from .catalogue_version import catalogue_state
+from .catalogue_version import catalogue_state, older_form_refusal
 from apps.api.settings import Settings
 from . import independence
 
@@ -53,13 +53,19 @@ class RulesCapture(NamedTuple):
     inputs: dict
 
 
-def migration_inputs(db, actor, *, rota_only=True, proposal=None, activating=()):
+def migration_inputs(db, actor, *, rota_only=True, proposal=None, activating=(), unreadable=None):
     """The department's active and proposed rules, the rules that must stay as they are (`rota_only`: a rule of one rota
-    too), and the first weekday. `proposal`: read them as if it were not there; `activating`: as if these were approved."""
+    too), and the first weekday. `proposal`: read them as if it were not there; `activating`: as if these were approved.
+    `unreadable`: a list that takes the rules whose stored settings do not read, instead of failing on them."""
     department = db.get(m.Department, actor.department_id)
     week_start = db.get(m.Organisation, department.organisation_id).week_start
     rows = [{**record(p), **({"status": "active"} if p.id in activating else {})}
             for p in policies_with_status(db, actor, "active", "proposed") if proposal is None or p.id != proposal.id]
+    if unreadable is not None:
+        from packages.domain.rule_family import readable
+        unreadable += [row for row in rows if not readable(row)]
+        damaged = {row["id"] for row in unreadable}
+        rows = [row for row in rows if row["id"] not in damaged]
     from .scoring_defaults import seeded_rows
     rows = seeded_rows(db, rows)
     exceptions = set(db.scalars(select(m.PolicyException.policy_id).where(
@@ -1143,6 +1149,15 @@ def rules_source(db, actor, workspace_id, *, baseline_id=None) -> RulesCapture:
     return RulesCapture(workspace.id, baseline.id, captured_at, policies, inputs)
 
 
+def source_stamp(db, actor):
+    """What the page tag adds for _source_options(): a draft can capture its settings without a new revision."""
+    baseline = m.WorkspaceBaseline
+    return tuple(db.execute(select(func.count(baseline.id), func.max(baseline.created_at)).join(
+        m.Workspace, m.Workspace.id == baseline.workspace_id).where(
+            m.Workspace.department_id == actor.department_id, m.Workspace.status == 'draft',
+            m.Workspace.archived_at.is_(None))).one())
+
+
 def _source_options(db, actor, live):
     """List the live rules source and readable draft baselines for this department."""
     options = [{'workspace_id': None, 'label': 'Live', 'captured_at': None, 'changed': 0}]
@@ -1267,7 +1282,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
               and not p['definition'].get('workspace_id')]
     registry = RULE_CATALOGUE_V2 if version == 2 else RULE_CATALOGUE
     if version == 1 and capture is None and catalogue_id is None:
-        department, native = catalogue_state(db, actor.department_id, rows)
+        department, native, _ = catalogue_state(db, actor.department_id, rows)
         if department == 1:
             registry = _mixed_registry(RULE_CATALOGUE, RULE_CATALOGUE_V2, rows, native)
     entry_ids = {entry['id'] for entry in registry}
@@ -2188,18 +2203,25 @@ def propose(db, actor, command):
         **current_rule, 'balance_between_people': current_definition.get('balance_between_people', True),
     }) if current else {}
     version = inherited.get('catalogue_version', value.catalogue_version)
+    state = (catalogue_state(db, actor.department_id) if value.catalogue_id != 'team_leads'
+             and (version == 2 or current_rule.get('catalogue_version') == 2) else None)
+    if state and version == 2 and current and current_rule.get('catalogue_version', 1) != 2:
+        # One rule per entry: the older rule holds this one, switched off or ended as well. Every other older rule would
+        # refuse it next, except for a line entry beside a native rule.
+        alone = state.native and value.catalogue_id in NATIVE_LINE_ENTRIES
+        raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED',
+                      older_form_refusal(db, actor, [record(current)] if alone else state.older))
     if value.catalogue_id in NATIVE_LINE_ENTRIES:
         require(not current or current_rule.get('catalogue_version', 1) == version,
                 'DEPARTMENT_CONVERSION_REQUIRED', 'Keep the current rule version or use reviewed department conversion', 409)
-    if value.catalogue_id != 'team_leads' and (version == 2 or current_rule.get('catalogue_version') == 2):
-        department, native = catalogue_state(db, actor.department_id)
-        if value.catalogue_id in native:
+    if state:
+        if value.catalogue_id in state.native:
             require(version == 2, 'DEPARTMENT_CONVERSION_REQUIRED',
                     'Keep the current rule version or use reviewed department conversion', 409)
-        elif version == 2 and department == 1 and not (native and value.catalogue_id in NATIVE_LINE_ENTRIES):
+        elif version == 2 and state.version == 1 and not (state.native and value.catalogue_id in NATIVE_LINE_ENTRIES):
             # A stored v2 default can coexist with legacy rules. Keep the legacy entry for callers omitting the version.
-            require('catalogue_version' in inherited and catalogue_entry(value.catalogue_id, value.catalogue_version) is not None,
-                    'DEPARTMENT_CONVERSION_REQUIRED', 'Convert the department through one reviewed proposal before authoring v2 rules', 409)
+            if 'catalogue_version' not in inherited or catalogue_entry(value.catalogue_id, value.catalogue_version) is None:
+                raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED', older_form_refusal(db, actor, state.older))
             inherited.pop('catalogue_version')
     if inherited:
         value = s.RuleProposalInput.model_validate({**inherited, **command.payload})
@@ -2272,7 +2294,6 @@ def propose(db, actor, command):
             line['numbers'] = checked_line['numbers']
             line['settings'] = checked_line['settings']
     require(not found["issues"], "SOLVER_RULE_INCOMPATIBLE", "Adjust the highlighted lines before proposing", 422, found["issues"])
-    require(not found["duplicates"], "DUPLICATE_LINES", "Two lines are the same line; remove one or change its dates or days", 422, found["duplicates"])
     from apps.api.errors import require_compatible_overtime_lines, require_compatible_supervision
     require_compatible_supervision((current_definition, command.payload, body))
     require_compatible_overtime_lines((current_definition, command.payload, body))
@@ -2306,6 +2327,7 @@ def propose(db, actor, command):
     if superseded:
         from .rule_family import require_safety_kept
         require_safety_kept(db, actor, current, superseded, row)
+    require(not found["duplicates"], "DUPLICATE_LINES", "Two lines are the same line; remove one or change its dates or days", 422, found["duplicates"])
     db.add(row)
     db.flush()
     from .rule_family import captured, proposed_family, remaining

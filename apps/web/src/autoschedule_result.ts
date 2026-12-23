@@ -5,6 +5,7 @@ import {issueKey} from './findings.js';
 import {command,applyWrote,get,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
 import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityReceipt,type DecisionSkippedPerson,type GenerationOutcome as Outcome,type GenerationSummary,type LeadSelectedPerson,type RotationSelectedPerson} from './generated.js';
+import {jobStop} from './job_stops.js';
 import {shownScore,scoreDelta} from './score.js';
 import {currency} from './planning_context.js';
 import type {Row} from './types.js';
@@ -97,7 +98,7 @@ export function solverReceipt(job:Row):HTMLElement|null{
   const value=typeof saved==='number'?saved:saved&&typeof saved==='object'?(saved.score??saved.uncapped_score):null;
   // A missing score or stop reason drops its clause: only what the run row says is said (#2270).
   const changes=r.change_count??(Array.isArray(r.additions)?r.additions.length+(r.removals||[]).length:null);
-  const score=value!=null?`score: ${value}`:r.score_completed===false&&String(r.status).startsWith('candidate_')?'score unfinished':changes===0?'no score: nothing placed':'';
+  const score=value!=null?`score: ${value}`:r.score_completed===false&&String(r.status).startsWith('candidate_')?'score not calculated yet':changes===0?'no score: nothing placed':'';
   return el('div',{class:'solver-receipt',role:'status'},
     el('p',{},el('span',{},'Solver status: '),badge(status,STATUS_TONES[status]||'neutral'),el('span',{},[stop&&` · Stop reason: ${stop}`,score&&` · ${score}`].filter(Boolean).join('')),
       ...(model&&model!==status?[el('span',{},' '),helpButton('About Solver status',`The solver's own model ended ${model}, but the final proposal after checks is ${status}${status==='OPTIMAL'?'':', so it is not proven best'}.`)]:[])),
@@ -114,7 +115,7 @@ export function keptExisting(job:Row|null|undefined):boolean{
  *  the run's details). When kept existing assignments blocked improvement, says so plainly. */
 export function nothingWhy(r:Row|null|undefined,kept=false):string{
   const status=String(r?.status||''),valid=r?.validation;
-  if(['translation_error','implementation_error','model_invalid'].includes(status))return `The run's result failed the final rule check${valid?.error_count?` (${mustWords(valid.error_count)})`:''}, so it was not offered. Run auto-schedule again; if it happens again, open the run details and send feedback.`;
+  if(['translation_error','implementation_error','model_invalid'].includes(status))return `The run's result failed the final rule check${valid?.error_count?` (${mustWords(valid.error_count)})`:''}, so it was not offered. ${jobStop('generation',status).next}`;
   if(status==='requirements_conflict')return 'Some places can’t be filled by anyone, so nothing else was changed. Review the run to see who and why.';
   if(status==='unknown_time_limit'||status==='needs_more_time'){
     if(r&&stopReason(r)==='operator_stop')return `The search ${GENERATION_STOP_REASONS.operator_stop} before it found a usable rota. Continue the search.`;
@@ -136,6 +137,9 @@ function stageName(name:string):string{
     const tie:Record<string,string>={lighter_sessions:'Lighter sessions',lighter_supervisors:'Lighter supervisor loads',distinct_trainees:'Different trainees',distinct_links:'Different trainee and supervisor pairs'};
     return tie[group]||`Weekly trainee place ${group}${order?` · priority ${order}`:''}`;
   }
+  if(kind==='turn_volume')return `${labels[kind]} · ${stageName(group)}`;
+  if(kind==='ranked_tier')return `${labels[kind]} ${group}`;
+  if(kind==='ranked_turns')return `${labels[kind]} ${group} · turn ${order}`;
   if(kind!=='fill')return labels[name]||name.replaceAll('_',' ');
   if(group==='fixed'&&order)return `${labels[order]||order.replaceAll('_',' ')} · fixed`;
   const base=labels[group]||group.replaceAll('_',' ');

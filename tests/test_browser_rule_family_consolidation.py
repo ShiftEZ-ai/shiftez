@@ -25,6 +25,9 @@ def test_a_rota_only_rule_is_named_and_combined_into_one_proposed_version(browse
         conflict.get_by_role('button', name='Combine into one version…').click()
         dialog = page.get_by_role('dialog', name='Combine into one version of Duties per week')
         expect(dialog).to_contain_text('only on the dates both apply')
+        expect(dialog).to_contain_text(f'“{only["name"]}”')
+        expect(dialog).to_contain_text('≤ 3')
+        expect(dialog).to_contain_text('Published rotas keep the rules they were approved under.')
         shot(page, 'rule-family-dialog', full_page=False)
         dialog.get_by_label('Reason').fill('One version for this family')
         dialog.get_by_role('button', name='Propose', exact=True).click()
@@ -32,6 +35,19 @@ def test_a_rota_only_rule_is_named_and_combined_into_one_proposed_version(browse
         expect(page.locator('.rc-family')).to_have_count(0)  # a waiting change is decided first
         [entry] = [e for e in h.get('approver', '/api/rules/catalogue')['entries'] if e['id'] == 'duties_per_week']
         assert entry['proposed']['definition']['merged_ids'] == [current['id'], only['id']]
+        expect(page.locator('.rc-waiting .rc-replaces')).to_contain_text(f'“{only["name"]}”')
         assert not errors
+    finally:
+        context.close()
+    # The approver reads the replaced rule, its old and new number and which rotas follow, where they decide.
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'rules/duties_per_week')
+        page.get_by_role('button', name='Review and approve').click()
+        replaced = page.locator('.rc-line-panel .rc-replaces')
+        expect(replaced).to_contain_text(f'“{only["name"]}”')
+        expect(replaced).to_contain_text('≤ 3')
+        expect(replaced).to_contain_text('Published rotas keep the rules they were approved under.')
+        shot(page, 'rule-family-approver', full_page=False)
     finally:
         context.close()

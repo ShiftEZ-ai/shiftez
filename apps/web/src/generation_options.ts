@@ -1,5 +1,6 @@
 import {probeValidity,el,field,select,check,button,armed,tabs,plural,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,type DurationField,type Tone} from './dom.js';
 import {serverNow} from './api.js';
+import {RETRY_AFTER} from './loading.js';
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,AUTO_SCHEDULE_LIMITS,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,SCORE_WEIGHT_HELP,STRENGTH_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,MAX_SCORE_INPUT,MAX_WISH_POINTS,WISH_PRIORITY_FIELDS,type GenerationOptions,type RotaSummary,type ScoringSettings} from './generated.js';
 import type {Row} from './types.js';
 import {GENERATION_FILL_FIELDS} from './generated.js';
@@ -329,7 +330,7 @@ const pairs=(list:AutoscheduleLivePair[]|undefined):LivePair[]=>(list||[]).map(x
 export function searchClock(job:Row){
   const p:Row=job.progress||{};
   const limit=Number(job.search_control?.minutes||job.effective_options?.search_minutes)*60||Number(p.time_limit_seconds)||0;
-  const searched=Math.max(0,Number(p.search_elapsed_seconds??(p.search_started_seconds==null?0:Number(p.elapsed_seconds||0)-Number(p.search_started_seconds))));
+  const searched=Math.max(0,Number(p.search_waited_seconds??p.search_elapsed_seconds??(p.search_started_seconds==null?0:Number(p.elapsed_seconds||0)-Number(p.search_started_seconds))));
   return {limit,searched};
 }
 /** The latest complete solution a job's progress carries (`progress.solution`), for catching up after missed events. */
@@ -397,7 +398,7 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
 // screen readers hear a stage change, not a ticking clock.
 const AIMS:Record<string,string>={targets:'staffing targets',coverage:'staffing cover',rules:'advisory rules and targets',preferences:'preferences',soft:'preferences and a fair spread',changes:'fewer changes',balance:'a fair spread of work',feasibility:'a valid schedule'};
 export function generationPhaseTimings(timings:Row,format=duration):string[]{
-  const phases:Record<string,string>={preparation_seconds:'Preparing assignments',search_seconds:'Searching',diagnostic_seconds:'Explaining conflicts',validation_seconds:'Final checks',summary_seconds:'Preparing the result'};
+  const phases:Record<string,string>={preparation_seconds:'Preparing assignments',search_seconds:'Searching',diagnostic_seconds:'Explaining conflicts',validation_seconds:'Final checks',minimum_repair_seconds:'Filling required minimums',summary_seconds:'Preparing the result'};
   return Object.entries(phases).filter(([key])=>timings[key]!=null).map(([key,label])=>`${label} ${format(Number(timings[key]))}`);
 }
 
@@ -493,7 +494,10 @@ export function generationProgress(job:Row,elapsed:number,diagnostic=false,annou
     else progressPeak.pct=Math.max(progressPeak.pct,rawPct);
     pct=progressPeak.pct;
   }
-  const when=queued?'':before?(going!=null?duration(going):''):`${duration(searched)} used${search&&limit&&!liveness.nonresponding?` · up to ${duration(Math.max(0,limit-searched))} left`:''}`;
+  // After the search its clock stands still; the checks that follow run on their own, named time. Once that is a long
+  // wait (RETRY_AFTER, as for a page that loads), the line says that it can go on: a large department's take minutes.
+  const checks=GENERATION_SEARCH_FINISHED_STAGES.includes(stage)&&going!=null&&p.checks_started_seconds!=null?Math.max(0,going-Number(p.checks_started_seconds)):null;
+  const when=queued?'':before?(going!=null?duration(going):''):`${duration(searched)} used${search&&limit&&!liveness.nonresponding?searched>=limit&&p.first_solution_seconds==null?' · still looking for a first schedule':` · up to ${duration(Math.max(0,limit-searched))} left`:checks!=null?` · final checks ${duration(checks)}${checks*1000>=RETRY_AFTER&&!liveness.nonresponding?', can take a few minutes':''}`:''}`;
   const valueText=`${line}, ${pct}%${when?', '+when:''}${liveness.label?', '+liveness.label:''}`;
   return el('div',{class:'auto-progress'+(liveness.nonresponding?' is-stalled':''),'data-liveness':liveness.state},
     el('p',{class:'auto-stage',tabindex:'-1'},el('strong',announce?{role:'status'}:{},line),queued?'':el('span',{class:'muted auto-time'},` · ${pct}%${when?' · '+when:''}`)),

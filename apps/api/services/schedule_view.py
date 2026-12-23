@@ -13,13 +13,14 @@ from sqlalchemy import Integer, String, case, cast, false, func, literal, or_, s
 from apps.api import models as m
 from apps.api.auth import department_person
 from apps.api.snapshots import shift_records, workspace_shifts, project_series_shifts, frozen_series_states
-from apps.api.services import schedule
+from apps.api.services import former_staff, schedule
 from apps.api.services.events import schedule_occurrences
 from apps.api.services.date_sets import data as date_set_data
 from packages.contracts.schemas import PERMISSIONS
 from packages.contracts import schemas as s
 from packages.domain import conditions
 from packages.domain.date_sets import resolve_date_sets
+from packages.domain.finding_identity import DUTY_TURN_CODES, public_finding_key
 from packages.domain.time import aware, local_midnight
 from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
@@ -34,8 +35,8 @@ _SUMMARIES_LOCK = Lock()
 _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
-_DAYS_ETAG_VERSION = "days-v2"
-_SESSIONS_ETAG_VERSION = "v5"
+_DAYS_ETAG_VERSION = "days-v3"
+_SESSIONS_ETAG_VERSION = "v7"  # v7: every finding carries its finding_key
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -281,7 +282,7 @@ def _session_open_split(check, sessions):
     return split
 
 
-def summary(db, kind, row, zone):
+def summary(db, kind, row, zone, former=None):
     """Read source facts once; viewer and collection filters are applied after the shared memo."""
     S, A = m.Shift, m.Assignment
     clauses = (schedule.in_force_clause(row, zone) if kind == 'published' else S.workspace_id == row.id,
@@ -295,7 +296,8 @@ def summary(db, kind, row, zone):
         .where(*clauses).order_by(S.start, S.id)))
     model = m.Publication if kind == 'published' else m.Workspace
     from packages.domain.rota_summary import normalized_check, rota_summary
-    check = normalized_check(db.scalar(select(model.validation).where(model.id == row.id))) or {}
+    check = normalized_check(former_staff.publication_checks(db, [row.id], gone={row.id: former} if former else {})[row.id] if kind == 'published'
+                             else db.scalar(select(model.validation).where(model.id == row.id))) or {}
     if any(r.project for r in found):
         if kind == 'published':
             closed = {r['shift_id'] for r in check.get('coverage', []) if r['status'] == 'closed'}
@@ -520,8 +522,10 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                 _operational_cache.move_to_end(op_key)
                 while len(_operational_cache) > 128:
                     _operational_cache.popitem(last=False)
+    # The summaries repeat words of the saved checks, whose keys do not move when a person's details are removed.
+    former = former_staff.of_publications(db, [s['id'] for s, _, _ in rows if s['kind'] == 'published'])
     tag = etag(_DAYS_ETAG_VERSION, start, end, actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
-               sorted(actor.roles), planner, zone, include_colleagues,
+               sorted(actor.roles), planner, zone, include_colleagues, former,
                [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
                events, markers, filtering['signature'])
     if not writing:
@@ -554,7 +558,8 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
         for shift in _filter_shifts(shifts, filtering, collection_filter):
             allowed_by_source.setdefault(shift.get('publication_id') or shift['workspace_id'], set()).add(shift['id'])
     for source, row, version in rows:
-        key = (engine_ref, actor.organisation_id, actor.department_id, source['id'], version, zone)
+        key = (engine_ref, actor.organisation_id, actor.department_id, source['id'], version, zone,
+               tuple(sorted(former.get(source['id'], {}).items())))
         found = None
         if not writing:
             with _SUMMARIES_LOCK:
@@ -562,7 +567,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                 if found is not None and isinstance(_summaries, OrderedDict):
                     _summaries.move_to_end(key)
         if found is None:
-            found = summary(db, source['kind'], row, zone)
+            found = summary(db, source['kind'], row, zone, former.get(source['id']))
             if not writing:
                 with _SUMMARIES_LOCK:
                     for old_key in [k for k in _summaries
@@ -813,7 +818,6 @@ _STAFF_SAFE_PERIOD_CODES = frozenset({
 })
 # One staff kind stands for every finding about the order of turns: same words, the whole day, no session.
 STAFF_DUTY_TURNS = 'DUTY_TURNS'
-_STAFF_DUTY_TURN_CODES = frozenset({'DUTY_ALTERNATION_PRIORITY', 'DUTY_ALTERNATION_SPLIT', 'DUTY_ALTERNATION_ORDER'})
 _STAFF_SAFE_SHIFT_CODES = _STAFF_SAFE_PERIOD_CODES | frozenset({
     'UNAVAILABLE',
     'TIME_OVERLAP',
@@ -887,7 +891,7 @@ def staff_finding_message(finding, person_id, own_shift_ids=None):
     code, sid = finding.get('code'), finding.get('shift_id')
     if not isinstance(code, str) or not isinstance(sid, str | None):
         return None
-    if code in _STAFF_DUTY_TURN_CODES:
+    if code in DUTY_TURN_CODES:
         code = STAFF_DUTY_TURNS
     if code not in (_STAFF_SAFE_PERIOD_CODES if sid is None else _STAFF_SAFE_SHIFT_CODES):
         return None
@@ -917,7 +921,7 @@ def staff_rows(db, actor, raw_findings, person_id, own_shift_ids=None):
         if message is None:
             continue
         shown = {'message': message, **{key: finding.get(key) for key in ('code', 'shift_id', 'start', 'end')}}
-        if shown['code'] in _STAFF_DUTY_TURN_CODES:
+        if shown['code'] in DUTY_TURN_CODES:
             zone = zone or db.get(m.Organisation, actor.organisation_id).timezone
             start, end = _whole_day(finding.get('start'), zone)
             shown.update(code=STAFF_DUTY_TURNS, severity='warning', shift_id=None, start=start, end=end)
@@ -960,15 +964,16 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
             'remediation_type': ('schedule' if code == STAFF_DUTY_TURNS else
                                  finding.get('remediation_type') or remediation_type_for(code, detail=raw_detail)),
             'detail': safe_detail,
+            **({'evidence_state': finding['evidence_state']} if finding.get('evidence_state') else {}),
+            'finding_key': finding.get('finding_key') or public_finding_key(finding),
         })
-    if projected:
-        disclose_leave(db, actor, projected, own_only=True)
-    return projected
+    return disclose_leave(db, actor, projected, own_only=True) if projected else projected
 
 
 def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_filter=None, *, session_id=None,
              include_colleagues=False):
     """In-force published duties and their directory labels, with stored coverage and findings for planners."""
+    from packages.domain.validation import materialize_finding_keys
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     include_colleagues = include_colleagues and not planner and actor.permits('staff') and actor.person_id is not None
     zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues)
@@ -1073,12 +1078,15 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     shifts = duty_ranks(db, actor.department_id, shifts, zone)
     if planner:
         ids = {s["id"] for s in shifts}
-        P = m.Publication
-        for check in db.scalars(select(P.validation).where(P.id.in_({s["publication_id"] for s in shifts}))):
+        for check in former_staff.publication_checks(db, {s["publication_id"] for s in shifts}).values():
             coverage += [r for r in (check or {}).get("coverage", []) if r.get("shift_id") in ids]
             findings += [f for f in (check or {}).get("findings", []) if f.get("shift_id") in ids]
+        # A check issued before findings had keys stays as it was stored; its reply names them like every other reader.
+        findings = [f if f.get('finding_key') else materialize_finding_keys([f])[0] for f in findings]
         from packages.domain.rota_summary import rota_summary
         summary = rota_summary({'coverage': coverage, 'findings': findings}, shifts)
+        from .leave_disclosure import with_leave_wording
+        findings = with_leave_wording(db, actor, findings)
         by_session = {row['shift_id']: row for row in summary['sessions']}
         enriched = []
         for row in shifts:
@@ -1117,8 +1125,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
             pub_ids = ({s["publication_id"] for s in shifts if s["id"] in own_shift_ids}
                        | ({row.id for _, row, _ in rows} if session_id is None else set()))
             if pub_ids:
-                P = m.Publication
-                raw_findings = [f for check in db.scalars(select(P.validation).where(P.id.in_(pub_ids)))
+                raw_findings = [f for check in former_staff.publication_checks(db, pub_ids).values()
                                 for f in (check or {}).get("findings", [])]
                 findings = staff_safe_findings(db, actor, raw_findings, own_shift_ids=own_shift_ids)
     colleague_ids = set()

@@ -4,7 +4,7 @@ import {ruleReview} from './rule_review.js';
 import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
-import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {readOutcome,command,get,instant,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
@@ -30,7 +30,7 @@ import {DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
-import {goalBuilder,goalPreview,STRENGTHS} from './balance_goal.js';
+import {goalBuilder,goalPreview,RANKED_OFF,RANKED_TURNS,rankedSentence,turnSettings,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,dateValue,dayOf,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
 import {addDays,needsClinic} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
@@ -817,7 +817,7 @@ export function defaultNewRotaDates(
  *  "Start" for one month or Schedule's viewed period (`fromView`) gives them (`ends_on` is the day after the last). */
 export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset){
   const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
-  const previous:Row[]=list.workspaces;
+  const previous:Row[]=[...list.workspaces];  // an older rota is added below: never to the kept reply (api.ts `kept`)
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
     // An amendment keeps the published rota's name, as the session-panel and swap amendments do; the status says Amendment.
     const name=field('Rota name','text',base?base.name||`Rota version ${base.sequence}`:preset?.name||'',{required:true,maxlength:160});
@@ -1496,7 +1496,8 @@ export function availabilityEditForm(ctx:Context,r:Row,done:()=>Promise<void>|vo
   formDialog('Change leave record','Published rotas are not changed automatically.',form=>{  // a behaviour fact, as on Record leave
     const kinds=RECORD_AS.some(k=>k.value===r.kind)?RECORD_AS:[...RECORD_AS,{value:String(r.kind),label:r.kind==='approved_leave'?'Approved leave':String(r.kind).replaceAll('_',' ')}];
     const kind=select('Record as',kinds,String(r.kind)),leaveType=leaveTypePicker(r);
-    const start=field('Unavailable from','datetime-local',toLocal(String(r.start),zone),{required:true}),end=field('Unavailable until','datetime-local',toLocal(String(r.end),zone),{required:true});
+    const was={start:toLocal(String(r.start),zone),end:toLocal(String(r.end),zone)};
+    const start=field('Unavailable from','datetime-local',was.start,{required:true}),end=field('Unavailable until','datetime-local',was.end,{required:true});
     const reason=area('Reason','');reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;reason.wrap.classList.add('span-2');
     const checkReason=()=>{const trimmed=reason.input.value.trim();reason.input.setCustomValidity(reason.input.value&&trimmed.length<3?(trimmed?'At least 3 characters':'Add a reason'):'');};
     reason.input.addEventListener('input',checkReason);
@@ -1504,7 +1505,8 @@ export function availabilityEditForm(ctx:Context,r:Row,done:()=>Promise<void>|vo
     const sync=()=>{leaveType.wrap.hidden=!isLeave();leaveType.input.disabled=!isLeave();};kind.input.addEventListener('change',sync);sync();
     form.append(kind.wrap,leaveType.wrap,start.wrap,end.wrap,reason.wrap);
     return async()=>{
-      const [from,until]=await Promise.all([instant(dateValue(start.input)),instant(dateValue(end.input))]);
+      // A time left as it was keeps its stored instant (one that a clock change repeats cannot be read back from its clock).
+      const [from,until]=await Promise.all([dateValue(start.input)===was.start?String(r.start):instant(dateValue(start.input)),dateValue(end.input)===was.end?String(r.end):instant(dateValue(end.input))]);
       const type=isLeave()?leaveType.input.value||null:null;
       const patch:Record<string,unknown>={...(kind.input.value!==r.kind?{kind:kind.input.value}:{}),...(Date.parse(from)!==Date.parse(String(r.start))?{start:from}:{}),
         ...(Date.parse(until)!==Date.parse(String(r.end))?{end:until}:{}),...(type!==(r.leave_type_id||null)?{leave_type_id:type}:{})};
@@ -1547,7 +1549,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       many.wrap.addEventListener('change',showApproval);showApproval();
     }
     // Whole days (most leave): pick dates only; it runs from the first day's start to the end of the last day.
-    const editAllDay=!!edit&&initialStart<initialEnd&&atLocalMidnight(initialStart,edit.start)&&atLocalMidnight(initialEnd,edit.end);
+    const editAllDay=!!edit&&initialStart<initialEnd&&atLocalMidnight(edit.start,zone)&&atLocalMidnight(edit.end,zone);
     const allDay=check('All day',editAllDay);
     // All day swaps the two times for one range of days (the shared date picker), carrying the days across.
     const first=field('First day','date',initialStart.slice(0,10),{required:true});
@@ -1585,7 +1587,7 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       const from=whole?fDay&&fDay+'T00:00':dateValue(start.input);
       const until=whole?lDay&&nextDay(lDay)+'T00:00':dateValue(end.input);
       const saved=whole===editAllDay?edit:undefined;
-      return {from,until,savedStart:saved&&from===initialStart?String(saved.start):undefined,
+      return {from,until,whole,savedStart:saved&&from===initialStart?String(saved.start):undefined,
         savedEnd:saved&&until===initialEnd?String(saved.end):undefined};
     };
     const fields=()=>({person:String(edit?.person_id||person.input.value),...dates(),
@@ -1607,10 +1609,10 @@ export function availabilityFields(ctx:Context,form:HTMLElement,requestOnly:bool
       await ctx.refresh();};
 }
 
-type RequestDates={from:string;until:string;savedStart?:string;savedEnd?:string};
-const atLocalMidnight=(local:string,instant:string)=>local.endsWith('T00:00')&&instant.slice(16)===':00+00:00';
-async function resolveRequestInterval({from,until,savedStart,savedEnd}:RequestDates){
-  const [start,end]=await Promise.all([savedStart??instant(from),savedEnd??instant(until)]);
+type RequestDates={from:string;until:string;whole:boolean;savedStart?:string;savedEnd?:string};
+const atLocalMidnight=(value:string,zone:string)=>value.slice(16)===':00+00:00'&&startsDay(value,zone);
+async function resolveRequestInterval({from,until,whole,savedStart,savedEnd}:RequestDates){
+  const [start,end]=await Promise.all([savedStart??instant(from,whole),savedEnd??instant(until,whole)]);
   return {start,end};
 }
 
@@ -1672,7 +1674,7 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
     const range=interval.data;
     const lo=range?Date.parse(range.start):NaN,hi=range?Date.parse(range.end):NaN;
     if(!range||!(lo<hi)){if(turn===asked&&alive(wrap))wrap.replaceChildren();return false;}
-    const endsAtMidnight=atLocalMidnight(x.until,range.end);
+    const endsAtMidnight=atLocalMidnight(range.end,zone);
     const windows=calendarWindows(x.from,x.until,endsAtMidnight);
     const readCalendar=async():Promise<Row[]|null>=>{
       if(!windows)return null;
@@ -2341,20 +2343,32 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
             balance_target_mode:targetMode.input.value,balance_target_share:Number(targetShare.input.value)/100,
           };
         };
+      }else if(value==='balance_goal'&&scope.rule?.aim===RANKED_TURNS&&!ctx.me.candidate_tier_writes){
+        // A saved strict order keeps its severity, tiers and every setting exactly; no strength applies.
+        const stored={...scope.rule};
+        severity.input.value='mandatory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
+        strength.input.value='medium';strength.input.disabled=true;
+        config.append(note(rankedSentence(stored,(kind,id)=>labelOf(lookup(ctx,kind,id)||{name:id}))+' '+RANKED_OFF,'info'),
+          turnSettings(stored,{readOnly:true,weekStart:ctx.me.organisation.week_start,today:departmentToday()}).root);
+        readRule=()=>stored;
       }else if(value==='balance_goal'){
         allowed.input.checked=false;allowed.input.disabled=true;
         const partnerFields=personFields;
-        let goal:{root:HTMLElement;read:()=>Record<string,any>}|null=null;
+        // A strict order is mandatory with no strength; only a maximum share may choose; every other aim stays advisory.
+        let goal:ReturnType<typeof goalBuilder>|null=null;
         const syncGoalSeverity=()=>{
           if(!goal)return;
-          const current=goal.read();
-          const canBeMandatory=current.distribution==='share'&&current.share_bound==='maximum';
+          const current:Record<string,any>=goal.read(),strict=goal.ranked();
+          const canBeMandatory=!strict&&current.distribution==='share'&&current.share_bound==='maximum';
           severity.input.disabled=!canBeMandatory;
-          if(!canBeMandatory)severity.input.value='advisory';
+          if(strict)severity.input.value='mandatory';else if(!canBeMandatory)severity.input.value='advisory';
+          if(strict)strength.input.value='medium';
+          strength.input.disabled=strict;
         };
+        // Ranked fair turns are offered only once this version may save them; their tiers name people, never sessions.
         goal=goalBuilder(scope.rule||{},{types:options(all(ctx,'assignment_types')),services:options(all(ctx,'services')),partners:partnerFields,within:fields},strength.input,
           rows=>perPersonEditor(ctx,value,rows,{label:'Target',dates:false,hint:'Optional. A listed person aims for their own amount over the period; everyone else in Scope aims for the amount above.'}),
-          syncGoalSeverity);
+          syncGoalSeverity,ctx.me.candidate_tier_writes?{fields:personFields,weekStart:ctx.me.organisation.week_start,today:departmentToday()}:undefined);
         syncGoalSeverity();
         config.append(goal.root,goalPreview(()=>readPolicy().definition,()=>name.input.value,scope.workspace_id));
         readRule=goal.read;

@@ -14,17 +14,22 @@ PRIOR = 'prior_app'
 # `answer(n,key)` returns how the n-th request is answered: 'drop' (committed, response lost), 'html502' (not reached),
 # 'html503', 'html200' (a 200 with a proxy's page), 'hang' (no answer: committed, nothing comes back until aborted),
 # 'slow' (a 200 after 12 s), 'refuse' (a JSON 422), 'stale' (a JSON 409 STALE_REVISION, nothing committed), 'busy' (the server's own 503: not saved), or 'ok'. Timers run on a virtual clock (Date.now too):
-# the earliest is fired 20 ms of real time after the last one, so an answer that does come always beats its timeout.
+# the earliest fires once no answer and no digest is being worked on and the client has had 50 turns of the event loop to
+# take them up. Turns, never real time: an answer that does come beats every timer, however busy the machine is. `answer`
+# may return a promise, to answer when the test says so; 'hang' and 'slow' leave the time to the virtual clock.
 # Backoff delays (`delays`) and command timeouts (`timeouts`) are recorded.
 HARNESS = """const PREFIX=%s;
 globalThis.document={cookie:'rota_csrf=fictional',querySelector:q=>q==='meta[name="rota-legacy-client-prefix"]'&&PREFIX?{content:PREFIX}:null,createElement:()=>({classList:{contains:()=>false,add(){},remove(){}},setAttribute(){}})};
 const store=new Map();globalThis.sessionStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};
 const realSetTimeout=setTimeout,delays=[],timeouts=[],BACKOFF=[1000,2000,4000,8000,15000,30000];
 let clock=1e6,seq=0,pumping=false;const timers=new Map();Date.now=()=>clock;
+let working=0;const atWork=async p=>{working++;try{return await p;}finally{working--;}};
+const digest=crypto.subtle.digest.bind(crypto.subtle);crypto.subtle.digest=(...a)=>atWork(digest(...a));
+const soon=(turns=50)=>{setImmediate(()=>working?soon():turns?soon(turns-1):pump());};
 const pump=()=>{pumping=false;let next=null;for(const [id,t] of timers)if(!next||t.at<next[1].at)next=[id,t];if(!next)return;
-  timers.delete(next[0]);clock=Math.max(clock,next[1].at);next[1].run();if(timers.size&&!pumping){pumping=true;realSetTimeout(pump,20);}};
+  timers.delete(next[0]);clock=Math.max(clock,next[1].at);next[1].run();if(timers.size&&!pumping){pumping=true;soon();}};
 globalThis.setTimeout=(fn,ms=0,...args)=>{if(ms>=1000)(BACKOFF.includes(ms)?delays:timeouts).push(ms);
-  const id=++seq;timers.set(id,{at:clock+ms,run:()=>fn(...args)});if(!pumping){pumping=true;realSetTimeout(pump,20);}return id;};
+  const id=++seq;timers.set(id,{at:clock+ms,run:()=>fn(...args)});if(!pumping){pumping=true;soon();}return id;};
 globalThis.clearTimeout=id=>{timers.delete(id);};
 const committed=new Map(),keys=[],receipts=[];let n=0;
 globalThis.fetch=async(path,options)=>{
@@ -32,7 +37,7 @@ globalThis.fetch=async(path,options)=>{
   if(String(path).startsWith('/api/commands/')){const k=decodeURIComponent(String(path).slice(14));receipts.push(k);
     return committed.has(k)?new Response(JSON.stringify({status:'committed',result:committed.get(k)}),{headers:{'Content-Type':'application/json'}})
       :new Response(JSON.stringify({error:{code:'RECEIPT_NOT_FOUND',message:'No committed receipt was found for this operation key'}}),{status:404,headers:{'Content-Type':'application/json'}});}
-  const key=new Headers(options.headers).get('Idempotency-Key');keys.push(key);const how=answer(++n,key);
+  const key=new Headers(options.headers).get('Idempotency-Key');keys.push(key);let how=answer(++n,key);if(how instanceof Promise)how=await atWork(how);
   if(how==='html502'||how==='html503')return new Response('<html>Bad gateway</html>',{status:how==='html502'?502:503,headers:{'Content-Type':'text/html'}});
   if(how==='slow')await new Promise(done=>setTimeout(done,12000));  // a slow answer that succeeds (past the old 10 s alarm)
   if(how==='html200')return new Response('<html>Signed out by the proxy</html>',{status:200,headers:{'Content-Type':'text/html'}});
@@ -224,6 +229,30 @@ def test_updating_never_repeats_what_the_footer_already_says(client_modules):
     assert got['states'] and all(not sample['save'] or not sample['updating'] for sample in got['states'])
 
 
+def test_a_save_waiting_for_its_turn_counts_as_a_save_on_its_way(client_modules):
+    """A save of a draft waits until the one before it is answered and the edit is allowed. While it waits, a read that
+    turned slow is not "Updating…" beside "Saving…", and a live update waits for it too; a merge's worker job, held for as
+    long as no worker runs, is said as "Saving…" but keeps no live update waiting."""
+    got = run(client_modules, "(n)=>'ok'",
+              "let open;m.guardDraftEdits(()=>new Promise(r=>{open=r;}));const samples=[];"
+              "const look=()=>samples.push([m.ownSavingNow(),m.updatingNow(),m.savingNow()]);"
+              "for(const t of ['reads-updating','rota-save-pending'])window.addEventListener(t,look);"
+              "const save=n=>m.command('shift.update',{workspace_id:'ws-1',n},'shift-1',2).then(()=>'ok',e=>e.code);"
+              "const real=fetch;let read;globalThis.fetch=(p,o)=>String(p)==='/api/rota-refresh'?new Promise(r=>{read=()=>r(new Response('{}'));}):real(p,o);"
+              "const first=save(1);await new Promise(r=>realSetTimeout(r,5));"
+              # The first save is answered; the second one, still behind the guard, has not been sent when the read turns slow.
+              "let queued;window.addEventListener('rota-saved',()=>look(),{once:true});queued=save(2);open(true);await first;"
+              "const slow=m.background('/api/rota-refresh');await new Promise(r=>setTimeout(r,11000));look();const sent=keys.length,waiting=[...samples];"
+              "open(true);await queued;const after=[m.ownSavingNow(),m.updatingNow(),m.savingNow()];read();await slow;"
+              "const end=m.beginSaveHold('workspace.merge.apply',['ws-1'],{words:'x',label:'y',run(){}});"
+              "const merge=[m.ownSavingNow(),m.savingNow()];end();"
+              "console.log(JSON.stringify({waiting,sent,after,merge}));")
+    assert got['sent'] == 1 and len(got['waiting']) >= 5
+    assert all(sample == [True, False, True] for sample in got['waiting']), got['waiting']
+    assert got['after'] == [False, True, False]
+    assert got['merge'] == [True, False]
+
+
 def test_a_background_check_job_is_not_the_persons_save(client_modules):
     """maintenance: an effect check a review panel starts (job.create kind feasibility) or a rota check (validation) is not
     "Saving…": only the person's own change (an Assign) drives the save state."""
@@ -244,9 +273,11 @@ def test_a_background_check_job_is_not_the_persons_save(client_modules):
     assert got['auto'] == [True, True, False, True, True, True, False, True] and got['saved'] == 6
 
 
-def test_automatic_background_commands_do_not_drop_pending_undo(client_modules):
-    """An automatic validation/read-only command finishing after a reversible draft edit must not wipe its unclaimed Undo."""
-    got = run(client_modules, "(n)=>'ok'",
+@pytest.mark.parametrize('late_ms', [0, 60])
+def test_automatic_background_commands_do_not_drop_pending_undo(client_modules, late_ms):
+    """An automatic validation/read-only command finishing after a reversible draft edit must not wipe its unclaimed Undo.
+    `late_ms`: the Submit that ends the Undo is answered late, as by a busy machine; no timer overtakes it."""
+    got = run(client_modules, f"(n)=>n===5?new Promise(r=>realSetTimeout(r,{late_ms},'ok')):'ok'",
               "const unclaimed=[];window.addEventListener('undo-unclaimed',e=>unclaimed.push(e.detail));"
               "await assign(m);"
               "await m.command('job.create',{workspace_id:'ws-1',kind:'validation',automatic:true},undefined,2);"
@@ -404,6 +435,24 @@ def test_sign_out_clears_pending_keys_under_both_names(client_modules):
     assert got == {'held': [True, True], 'left': [None, None]}
 
 
+def test_an_unconfirmed_command_is_confirmed_only_by_its_own_receipt(client_modules):
+    """Issue 3851: after an unknown outcome, the caller asks whether THIS command committed (its kept key's receipt), never
+    whether something else on the same record did. Editor A's first try commits and its reply is lost; editor B's
+    command on the same record never commits, while another key's receipt for that record exists."""
+    got = run(client_modules, "(n)=>n===1?'hang':'html502'", """
+const a=await m.command('shift.update',{assignments:['person-a']},'shift-1',3).catch(e=>e);
+const mine=await m.committedCommand(a);
+committed.set('another-editor',{reconciliation:{status:'applied'}});
+answer=()=>'html502';
+const b=await m.command('shift.update',{assignments:['person-b']},'shift-1',3).catch(e=>e);
+const theirs=await m.committedCommand(b);
+const unrelated=await m.committedCommand(new Error('not a command'));
+console.log(JSON.stringify({a:a.code,mine,b:b.code,theirs,unrelated:unrelated===undefined,receipts,
+  sends:[...new Set(keys)]}));""")
+    assert got['a'] == got['b'] == 'SAVE_UNCONFIRMED'
+    assert got['mine'] == {'status': 'committed', 'result': {'workspace': {'id': 'ws-1', 'revision': 2, 'content_revision': 1}}}
+    assert got['theirs'] is None and got['unrelated'] is True
+    assert got['receipts'] == got['sends'] and len(got['sends']) == 2
 def test_whole_undo_batch_is_checked_before_any_patch_and_redo_keeps_its_receipt(client_modules):
     got = run(client_modules, """(n,key)=>{
       committed.set(key,{workspace:{id:'ws-1',revision:2,content_revision:1,undo_change_id:'redo'},

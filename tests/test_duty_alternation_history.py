@@ -6,10 +6,13 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import fairness as fairness_service
+from apps.worker.main import process_one
 from packages.domain.cp_sat import generate as solve_cpsat
 from packages.domain.generation import generate as solve_greedy
 from packages.domain.patterns import alternation_history_key, duty_alternation_policies, rotation_decision_rationale
 from packages.domain.validation import evaluate, finding_observations
+from tests.test_autoschedule_budget_api import budget_h  # noqa: F401
+from tests.test_autoschedule_unknown_continue import counts, frozen_checkpoint, row_state
 
 
 def booked(h, w, day, person, hour=8):
@@ -110,3 +113,53 @@ def test_history_is_read_once_with_the_balance_goals(world, monkeypatch):
         assert db.get(m.Workspace, w['id']) is not None
         fairness_service.history(db, data, [])
     assert len(calls) == 1
+
+
+def test_ranked_fair_turns_and_alternation_read_the_same_record_without_changing_each_other(world, monkeypatch):
+    from packages.contracts import schemas
+    from packages.domain.ranked_turns import ranked_goals
+
+    h, a, b = world
+    monkeypatch.setattr(schemas, 'CANDIDATE_TIER_WRITES', True)
+    tier = {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [a, b]}]}
+    order = h.policy({'kind': 'balance_goal', 'metric': 'duties', 'service_ids': [h.seed['services'][0]],
+                      'aim': schemas.RANKED_TURNS, 'turn_period': 'rota', 'history_length': 2, 'history_unit': 'months',
+                      'tiers': [tier]})
+
+    def recorded():
+        data = h.snapshot(next_rota(h))  # a rota keeps the rules it was created with
+        assert [p['id'] for p in ranked_goals(data)] == [order['id']]
+        turns = {alternation_history_key(p) for p in duty_alternation_policies(data)}
+        history = data['fairness_history']
+        return {key: row for key, row in history.items() if key not in turns}, {key: history[key] for key in turns}
+
+    alone, none = recorded()
+    rule = alternation(h, (a, b), sequence_starts_on='2026-10-05')
+    ranked, turns = recorded()
+    assert none == {} and ranked == alone
+    # The order counts the duties of its own two months (from 6 October), the alternation its turns before 5 November.
+    assert [{pid: row['value'] for pid, row in entry['people'].items() if row['value']} for entry in ranked.values()] == [{a: 3, b: 1}]
+    assert [{pid: row['value'] for pid, row in entry['people'].items()} for entry in turns.values()] == [{a: 3, b: 1}]
+    assert first_turns(h.snapshot(next_rota(h)))[rule['id']] == {a: 4, b: 1}
+
+
+@pytest.mark.parametrize('world', ['h'], indirect=True)
+def test_checkpoint_from_before_recorded_turns_is_refused_and_a_fresh_run_counts_them(budget_h, world):  # noqa: F811
+    """cp-sat-69 did not count turns older than the snapshot, so its saved model must not continue under the new counts."""
+    h, a, b = world
+    alternation(h, (a, b), sequence_starts_on='2026-10-05')
+    h.policy({'kind': 'restriction'}, {'person_id': h.seed['people'][2]})  # only the two who alternate can take it
+    engine = h.app.state.engine
+    workspace, job, frozen = frozen_checkpoint(h, 'compiler', 'cp-sat-69', next_rota(h))
+    with transaction(engine) as db:
+        before = counts(db)
+    refused = h.command('coordinator', 'job.continue', {'minutes': 10, 'reason': 'Continue the earlier model'},
+                        job['id'], status=409)
+    assert refused['error']['code'] == 'STALE_SCHEDULER'
+    with transaction(engine) as db:
+        assert row_state(db.get(m.Job, job['id'])) == frozen and counts(db) == before
+    fresh = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
+                      revision=workspace['revision'])['job']
+    assert process_one(engine, settings=h.settings)
+    with transaction(engine) as db:
+        assert [row['participant']['person_id'] for row in db.get(m.Job, fresh['id']).result['additions']] == [b]

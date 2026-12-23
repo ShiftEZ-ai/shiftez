@@ -28,6 +28,7 @@ from apps.api.serialization import record, records_many
 from packages.contracts import schemas as s
 from packages.domain import fairness as f
 from packages.domain import leadership
+from packages.domain import ranked_turns
 from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, conditions_match, tag_scope, with_tags
 from packages.domain.patterns import alternation_history_goal, alternation_history_key, duty_alternation_policies
 from packages.domain.rota_summary import normalized_check
@@ -98,9 +99,11 @@ def _dashboard_inputs(db, actor, workspace_id, *, with_publications=False, with_
         # Automatic checks replace the score without advancing either revision.
         # Published rotas cannot be rechecked and share the unnamed planner body.
         if planner_goals and workspace.status in UNPUBLISHED_ROTA_STATES:
-            from apps.api.snapshots import remember_baseline_hint
+            from apps.api.snapshots import context_draft_hint, remember_baseline_hint
             baseline = remember_baseline_hint(db, workspace, revisions.baseline_id, revisions.payload_hash)
-            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline)
+            # The earlier draft this rota is planned from decides, with its own duties, whether the check is current.
+            target = (*target, revisions.validation_stamp or check_stamp(db, workspace), *baseline,
+                      *context_draft_hint(db, workspace).values())
     else:
         workspace = None
         revisions = db.execute(query).one()
@@ -160,7 +163,7 @@ def _goals_scope(actor):
 
 def _goals_tag(actor, workspace_id, who, first, last, inputs):
     from .conditional_reads import revision_etag
-    return revision_etag("fairness-goals-v5", actor.department_id, *_goals_scope(actor),
+    return revision_etag("fairness-goals-v6", actor.department_id, *_goals_scope(actor),
                          workspace_id, who, first, last, *inputs)
 
 
@@ -202,6 +205,8 @@ def _goal_rows(data, publication, starts_on):
             'other_person_id': None, 'bucket': starts_on}
     rows = []
     for policy in f.balance_goals(data):
+        if f.ranked_turns(policy):
+            continue  # A strict order keeps its own report; it has no weighted goal score to receipt.
         report = f.goal_report(data, policy)
         key = 'goal:' + f.goal_identity(policy)
         rows.append({**base, 'person_id': None, 'metric_key': key, 'value': report['score'], 'expected': 100.0})
@@ -498,9 +503,12 @@ def history(db, data, policies, alternations=None):
     data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_person_rows': index_person_rows(data),
             '_fair_share_eligibility': {}}
     department = data['workspace']['department_id']
-    groups = f.goal_groups(data, policies)
+    groups = f.goal_groups(data, policies, ranked=None)
     goals = {f.goal_identity(p): p for group in groups for p in group}
     goals.update({f.goal_identity(p): p for group in groups if len(group) > 1 for p in [f.comparison_goal(group)]})
+    # Ranked fair turns read each turn period's published history and elapsed work as their own intervals.
+    goals.update({f.goal_identity(p): p for p in ranked_turns.history_probes(
+        data, [p for group in groups for p in group if f.ranked_turns(p)])})
     requests = {}
     for key, policy in goals.items():
         raw = f.history_windows(data, policy, preload=True)
@@ -528,7 +536,9 @@ def history(db, data, policies, alternations=None):
     P = m.Publication
     query = current_publications(db, [department], start, end, as_query=True)
     query = query.options(defer(P.validation)).execution_options(yield_per=1)
+    spans = []
     for publication in db.scalars(query):
+        spans.append((publication.starts_on, publication.effective_until or publication.ends_on))
         snapshot = in_force_snapshot(db, publication)
         qualifications = snapshot.get('fairness_qualification') or {}
         context = {**data, **{key: qualifications[key] for key in FAIRNESS_QUALIFICATION_KEYS if key in qualifications},
@@ -649,6 +659,11 @@ def history(db, data, policies, alternations=None):
         result[key] = {'people': people if rule['metric'] != 'pair_exposure' else {},
                        'pairs': {pid: dict(request['pairs'].get(pid, {})) for pid in request['eligible']}
                        if rule['metric'] == 'pair_exposure' else {}}
+        if f.ranked_turns(request['policy']):
+            # Strict order: a gap or an overlap in the published record is unknown history, never zero.
+            first, _ = f.rota_dates(data)
+            start, stop = request['policy']['_period_override']
+            result[key]['coverage'] = ranked_turns.ledger_coverage(spans, (start, min(stop, first)))
     return result
 
 
@@ -671,7 +686,7 @@ def _legacy_history(db, data, policies):
         for _, snapshot in snapshots or [] for shift in snapshot['shifts']
         if counts_in_workload_targets(data, shift, policies=closure_policies)]
     requests, distributions = [], []
-    groups = f.goal_groups(data, policies)
+    groups = f.goal_groups(data, policies, ranked=None)
     comparisons = [f.comparison_goal(group) for group in groups if len(group) > 1]
     sources = {f.goal_identity(p): p for group in groups for p in group}
     for policy in [*sources.values(), *comparisons]:
@@ -1120,7 +1135,9 @@ def schedule(db, workspace, *, focus_ids=None):
     fresh = (reusable_check(workspace.validation, current, defaults)
              and {row['shift_id'] for row in workspace.validation['coverage']} == set(focus_ids)
              and (not live_amendment(workspace) or saved_check_fresh(db, workspace, current)))
-    return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components', 'why')}, 'fresh': fresh}
+    from .former_staff import published_check
+    words = published_check(db, workspace, {'fix_list_context': workspace.validation.get('fix_list_context'), 'why': score.get('why')})
+    return {**{k: score.get(k) for k in ('score', 'publishable', 'gate', 'components')}, 'why': words['why'], 'fresh': fresh}
 
 
 def score_trend(db, department_id, first, last):
@@ -1622,6 +1639,14 @@ def preview(db, actor, value):
     workspace = scoped(db, m.Workspace, value.get('workspace_id'), actor)
     definition = s.PolicyDefinition.model_validate(value.get('definition') or {}).model_dump(mode='json')
     require(definition['rule']['kind'] == 'balance_goal', 'VALUE_INVALID', 'Preview is for balance goals')
+    if f.ranked_turns({'definition': definition}):
+        # A strict order is proved by a whole-rota CP-SAT search. It never runs inside this read transaction, so it is
+        # refused before any snapshot or proof. ponytail: no preview yet; the draft's Check shows the order. Upgrade:
+        # an admitted, time-bounded proof outside pinned DB transactions.
+        from apps.api.errors import require_ranked_turn_writer
+        require_ranked_turn_writer()
+        require(False, 'RANKED_PREVIEW_UNAVAILABLE',
+                'A ranked turn order has no preview. Check the draft rota to review its turn order.', 409)
     # A definition-only preview has no activation date: include its configured historical period.
     policy = {'id': 'preview', 'name': str(value.get('name') or 'Balance goal')[:160], 'status': 'active', 'active': True,
               'department_id': workspace.department_id, 'kind': 'balance_goal', 'revision': 1,

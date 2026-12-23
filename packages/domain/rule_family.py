@@ -30,6 +30,31 @@ def family_of(policy, version=1):
     return CATALOGUE_MAPPING.get(entry_id) if version == 2 else entry_id
 
 
+def readable(policy):
+    """Whether this stored rule reads as a rule at all: damaged settings must not stop the reading of the others."""
+    try:
+        rule = policy['definition']['rule']
+        if rule['kind'] == 'catalogue':
+            return isinstance(rule['id'], str) and all(isinstance(line['id'], str) for line in rule.get('lines') or [])
+        normal(policy['definition'])
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
+def unread(policy):
+    """A stand-in for a rule that is not `readable`: its kind and its rota, as far as they are known."""
+    definition = policy['definition'] if isinstance(policy['definition'], dict) else {}
+    rota = definition.get('workspace_id')
+    return {**policy, 'definition': {'rule': {'kind': policy['kind']}, 'listed_only': True,
+                                     'workspace_id': rota if isinstance(rota, str) else None}}
+
+
+def may_hold(entry_id, version, kind):
+    """Whether a rule of this kind can belong to the entry; which one it is in can need settings that do not read."""
+    return any(slot['kind'] == kind for slots in catalogue_entry(entry_id, version)['numbers'].values() for slot in slots)
+
+
 def as_applied(policy, rota=None):
     """A source as a department rule on the dates it really applies: a rota-only rule ends with its rota."""
     dates = rota or {}
@@ -101,6 +126,11 @@ def _split(line, other, numbers):
         after = {**deepcopy(line), 'starts_on': other['ends_on']}
         parts.append({**after, 'id': _derived('family-after', line['id'], other['id'])} if parts[0]['id'] == line['id'] else after)
     return parts
+
+
+def in_its_place(rule, line):
+    """The lines of `rule` that say the same thing for the same people, places and days as `line`, on dates they share."""
+    return [new for new in rule.get('lines') or [] if duplicates({**rule, 'lines': [new, line]})]
 
 
 def combine(rule, added):

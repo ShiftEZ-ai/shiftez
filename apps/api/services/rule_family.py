@@ -10,10 +10,10 @@ from packages.domain.rule_catalogue_migration import Kept
 from packages.domain.rule_lines import weakens_safety_rules
 from apps.api import models as m
 from apps.api.auth import can_read_rules, require_catalogue_read
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from . import independence
-from .catalogue_version import catalogue_state
+from .catalogue_version import catalogue_state, older_form_refusal
 from .workspace_access import shared_clause
 
 NOTES = {
@@ -37,14 +37,23 @@ def _offer_limits(db, actor, rows):
     return {ident for value in settings for ident in value.get('required_policy_ids') or []}
 
 
+def _conversion_reason(db, actor, older):
+    """The step rule.propose names; its preview is for rule managers and needs every rule of the department to read."""
+    try:
+        return older_form_refusal(db, actor, older)
+    except (Problem, AttributeError, KeyError, TypeError, ValueError):
+        return s.RULE_MIGRATION_REASONS['catalogue_conversion']
+
+
 class Family:
     """The sources of one entry in force on or after `day`, each as it applies, with why one cannot be taken over.
     `proposal` and `activating`: see migration_inputs."""
 
     def __init__(self, db, actor, catalogue_id, version, day, *, proposal=None, activating=()):
         from .rule_catalogue import NATIVE_LINE_ENTRIES, migration_inputs
+        damaged = []
         rows, held, self.week_start = migration_inputs(db, actor, rota_only=False, proposal=proposal,
-                                                        activating=activating)
+                                                        activating=activating, unreadable=damaged)
         self.entry_id, self.day = catalogue_id, day
         self.current = next((row for row in rows if row['status'] == 'active' and row['kind'] == 'catalogue'
                              and row['definition']['rule']['id'] == catalogue_id), None)
@@ -53,6 +62,11 @@ class Family:
         self.version = self.current['definition']['rule'].get('catalogue_version', 1) if self.current else version
         members = [row for row in rows if row['status'] == 'active' and row.get('active', True)
                    and row is not self.current and family.family_of(row, self.version) == catalogue_id]
+        # One that does not read is named beside them and stays: nobody can say what taking it over would change.
+        damaged = [family.unread(row) for row in damaged if row['status'] == 'active' and row.get('active', True)
+                   and family.may_hold(catalogue_id, self.version, row['kind'])]
+        members += damaged
+        held = {**held, **{row['id']: 'unreadable_rule' for row in damaged}}
         # The reader's own access decides which rotas (and so which rota-only rules) are here at all.
         named = {row['definition']['workspace_id'] for row in members if row['definition'].get('workspace_id')}
         self.rotas = {rota.id: record(rota) for rota in db.scalars(select(m.Workspace).where(
@@ -77,10 +91,11 @@ class Family:
             if code:
                 self.blocked[row['id']] = code
         # A first version of the current catalogue needs a department that authors in it already (rule.propose).
-        self.needs_conversion = False
+        self.needs_conversion = None
         if self.version == 2 and self.current is None and self.sources:
-            department, native = catalogue_state(db, actor.department_id)
-            self.needs_conversion = department == 1 and not (native and catalogue_id in NATIVE_LINE_ENTRIES)
+            state = catalogue_state(db, actor.department_id, [row for row in [*rows, *damaged] if row['status'] == 'active'])
+            if state.version == 1 and not (state.native and catalogue_id in NATIVE_LINE_ENTRIES):
+                self.needs_conversion = _conversion_reason(db, actor, state.older)
 
     def _within_current(self, applied):
         """A new version keeps its rule's dates: a source it would not cover from today on would stop applying."""
@@ -147,6 +162,26 @@ class Family:
                 'reason': s.RULE_MIGRATION_REASONS[code] if code else None}
 
 
+def _shown(rule, line):
+    return {**line, **workload_fields({**rule, 'settings': {}}, line)}
+
+
+def replacements(found, idents, rule):
+    """Each rule that goes, with what it says on the dates it applies and what `rule` says there instead."""
+    return [{'policy': found.view(found.sources[ident]), 'lines': [
+        {'was': _shown(rule, line), 'now': [_shown(rule, new) for new in family.in_its_place(rule, line)]}
+        for line in found.lines_of(ident) or []]} for ident in found.ordered(idents)]
+
+
+def as_department_rules(db, actor, rows):
+    """Rules about to be replaced by a department version, a rota-only one as what it is there: a rule on its rota's
+    dates. One whose rota cannot be read stays as it is, so nothing counts as keeping it."""
+    named = {row['definition']['workspace_id'] for row in rows if row['definition'].get('workspace_id')}
+    rotas = {rota.id: record(rota) for rota in db.scalars(select(m.Workspace).where(
+        m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(named)))} if named else {}
+    return [family.as_applied(row, rotas[rota]) if (rota := row['definition'].get('workspace_id')) in rotas else row for row in rows]
+
+
 def proposed_family(db, actor, proposal, activating=()):
     """The family a catalogue proposal joins, read as if the proposal were not waiting."""
     rule = proposal.definition['rule']
@@ -177,17 +212,20 @@ def captured(found, proposal):
                        if found.stored[row['id']]['definition'].get('workspace_id') in {None, *found.shared}]}
 
 
+def consolidation_of(db, actor, policy):
+    """What this version was proposed to replace (`captured`), or None: it consolidates nothing."""
+    from .common import history_version
+    first = history_version(db, actor, 'policy', policy.id, 1)
+    return first.snapshot.get('consolidation') if first else None
+
+
 def require_as_proposed(db, actor, proposal, activating=()):
     """Approve a consolidation only against the versions it was proposed for: one that changed (or whose rota did) may
-    need other lines, and one that came since would apply beside it. `activating`: the rules approved with it."""
-    from .common import history_version
-    first = history_version(db, actor, 'policy', proposal.id, 1)
-    before = first and first.snapshot.get('consolidation')
+    need other lines, and one that came since would apply beside it. `activating`: the rules approved with it. False:
+    the proposal consolidates nothing (a reviewed grouping of the first catalogue does not either)."""
+    before = consolidation_of(db, actor, proposal)
     if before is None:
-        # Reviewed department groupings of the first catalogue carry no capture; every version-2 consolidation does.
-        require(proposal.definition['rule'].get('catalogue_version', 1) == 1, 'STALE_REVISION',
-                'The rules this version replaces are not on record. Decline it and combine them again', 409)
-        return
+        return False
     found = proposed_family(db, actor, proposal, activating)
     now = captured(found, proposal)
     stale = [ident for ident in proposal.definition['merged_ids']
@@ -200,6 +238,20 @@ def require_as_proposed(db, actor, proposal, activating=()):
     added = [found.sources[state['id']] for state in now['beside'] if state not in before['beside']]
     require(not added, 'CONSOLIDATION_CONFLICT', 'Now also applies on the same dates: ' + ', '.join(f'“{row["name"]}”' for row in added)
             + '. Decline this proposal and combine the rules again', 409, {'versions': [found.view(row) for row in added]})
+    return True
+
+
+def require_all_back(db, actor, policy, missing, members):
+    """Retiring a consolidation (its Undo too) brings back every rule it replaced, or changes nothing: some of them
+    alone would leave dates nobody rules. `missing`: those that cannot come back as they were retired."""
+    if not missing or consolidation_of(db, actor, policy) is None:
+        return
+    names = sorted(f'“{members[ident].name}”' for ident in missing if ident in members)
+    hidden = len(missing) - len(names)
+    names += ['a rule that is no longer shared' if hidden == 1 else f'{hidden} rules that are no longer shared'] if hidden else []
+    require(False, 'STALE_REVISION', f'Changed since “{policy.name}” replaced it: ' + ', '.join(names) + '. Nothing was changed, '
+            'because the rules it replaced come back together or not at all. Propose the rules you need, or retire it as ended '
+            '(bringing nothing back)', 409, {'policy_ids': sorted(missing)})
 
 
 def conflicts(db, actor, catalogue_id, version=1, day=None):
@@ -210,28 +262,38 @@ def conflicts(db, actor, catalogue_id, version=1, day=None):
     day = day or independence.today(db, actor.department_id)
     found = Family(db, actor, catalogue_id, version, day)
     overlapping = found.overlapping()
-    result = {'catalogue_id': catalogue_id, 'catalogue_version': found.version, 'day': day, 'versions': [], 'resolution': None}
+    waiting = db.get(m.Policy, found.waiting['id']) if found.waiting and can_read_rules(actor) else None
+    replaces = []
+    if waiting:
+        taken = proposed_family(db, actor, waiting)
+        replaces = replacements(taken, [ident for ident in waiting.definition.get('merged_ids') or () if ident in taken.sources],
+                                waiting.definition['rule'])
+    result = {'catalogue_id': catalogue_id, 'catalogue_version': found.version, 'day': day, 'versions': [], 'resolution': None,
+              'replaces': replaces}
     if not overlapping:
         return result
     order = found.ordered(overlapping)
     lines, notes = found.combined(order)
     before = {line['id']: line for line in found.current['definition']['rule'].get('lines') or []} if found.current else {}
-    rule = {'id': catalogue_id, 'catalogue_version': found.version}
+    rule = {**(found.live['definition']['rule'] if found.live else {}), 'kind': 'catalogue', 'id': catalogue_id,
+            'catalogue_version': found.version, 'lines': lines}
     ready = [ident for ident in order if ident not in found.blocked]
     reason = (s.RULE_MIGRATION_REASONS['pending_catalogue_proposal'] if found.waiting else
-              s.RULE_MIGRATION_REASONS['catalogue_conversion'] if found.needs_conversion else
+              found.needs_conversion if found.needs_conversion else
               'none of these rules can be taken over as they are' if not ready else
               next((note['message'] for note in notes if note['kind'] == 'same_line'), None))
     kept = {line['id'] for line in lines}
     result['versions'] = [*([found.view(found.live)] if found.live else []),
-                          *([found.view(found.waiting, 'proposed')] if found.waiting and can_read_rules(actor) else []),
+                          *([found.view(found.waiting, 'proposed')] if waiting else []),
                           *(found.view(overlapping[ident]) for ident in order)]
     result['resolution'] = {
         'action': 'consolidate', 'supported': reason is None, 'reason': reason, 'catalogue_version': found.version,
         'expected_policy_id': found.current and found.current['id'], 'expected_revision': found.current and found.current['revision'],
         'consolidates': [{'id': ident, 'revision': overlapping[ident]['revision']} for ident in ready],
-        'changed_lines': [{**line, **workload_fields({**rule, 'settings': {}}, line)} for line in lines if before.get(line['id']) != line],
+        'changed_lines': [_shown(rule, line) for line in lines if before.get(line['id']) != line],
         'removed_line_ids': [ident for ident in before if ident not in kept], 'notes': notes}
+    if not waiting:
+        result['replaces'] = replacements(found, ready, rule)
     return result
 
 

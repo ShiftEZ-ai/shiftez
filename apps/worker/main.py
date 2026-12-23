@@ -48,7 +48,7 @@ from apps.api.services.generation_resume import (clear_clash_candidate_evidence,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  damaged_checkpoint, damaged_generation_result, damaged_generation_resume,
                                                  damaged_search_control,
-                                                 generation_search_receipt, search_seconds)
+                                                 generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
                                          queued_job_admission)
@@ -61,7 +61,7 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS
 from apps.process_memory import memory_probe as _memory_probe, release_memory
-from .failure_logging import job_exception_fields
+from .failure_logging import failure_code, job_exception_fields
 
 log = logging.getLogger("rota.worker")
 
@@ -193,7 +193,9 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             'infeasible': 'Auto-schedule found conflicting requirements',
             'failed': 'Auto-schedule could not finish',
         }[event.payload['outcome']]
-        return title, 'Open Auto-schedule to review the run.'
+        # An event written before its cause was kept has no advice to give.
+        stop = event.payload.get('stop_code')
+        return title, s.job_stop('generation', stop)['message'] if stop else 'Open Auto-schedule to review the run.'
     if event.kind == "feedback":
         status = event.payload["status"]
         message = f"Your report {event.payload['feedback_id']} is {status.replace('_', ' ')}"
@@ -605,8 +607,12 @@ def queue_generation_outcome(db, job):
         event_key = f'generation-finished:{job.id}'
         if job.attempts > 1 or job.status == 'failed':
             event_key += f':{job.status}:{job.attempts}'
+        # The code its page and the API take the advice from (job_recovery): a fault its result names goes first.
+        stop = s.job_stop_code(job.error_code if job.status == 'failed' else None,
+                               job.result.get('status') if isinstance(job.result, Mapping) else None)
         db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
-                        payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome}))
+                        payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome,
+                                 **({'stop_code': stop} if stop else {})}))
 
 
 def resume_days(db, claim=None):
@@ -620,12 +626,12 @@ def stale_generation_compiler(snapshot, *, check_policies=False):
     """Whether this build may not continue, recover or finish the run: compiler or frozen toolchain changed."""
     from apps.api.services.jobs import frozen_toolchain_stale
     from packages.domain.solver_rules import COMPILER_VERSION
-    from packages.domain.generation import requires_weekly_solver
+    from packages.domain.generation import requires_strict_proof
 
     if frozen_toolchain_stale(snapshot) or damaged_generation_context(snapshot, check_policies=check_policies):
         return True
     if snapshot.get('generation_engine', 'legacy') == 'legacy' and not snapshot.get('_deferred_generation'):
-        return requires_weekly_solver(snapshot)
+        return requires_strict_proof(snapshot)
     version = snapshot.get('compiler_version')
     return (snapshot.get('generation_engine') == 'cp_sat' and version != COMPILER_VERSION
             and not (version is None and snapshot.get('_deferred_generation')))
@@ -821,8 +827,8 @@ def recover_saved_checkpoint(job, terminal, *, cache_expired=False):
     except (KeyError, TypeError, ValueError, OSError, EOFError, zlib.error):
         return None
     # A checkpoint contains attendance and pairs, but no proof that every
-    # strict weekly stage finished. Resume the search before offering edits.
-    if prepared is None or any(name.startswith('weekly_round:') for name in prepared['objective_order']):
+    # strict weekly or ranked turn stage finished. Resume the search before offering edits.
+    if prepared is None or any(name.startswith(('weekly_round:', 'ranked_')) for name in prepared['objective_order']):
         return None
     selected = set(selected_session_ids(snapshot))
     shifts = {shift['id']: shift for shift in snapshot['shifts'] if shift['id'] in selected
@@ -1007,7 +1013,7 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
         job = db.get(m.Job, claim['id'], with_for_update=True,
                      options=[load_only(m.Job.status, m.Job.attempts, m.Job.worker_id, m.Job.input_fingerprint, m.Job.result,
                                         m.Job.revision, m.Job.department_id, m.Job.requested_by, m.Job.kind, m.Job.workspace_id,
-                                        m.Job.search_control, m.Job.read_metadata, m.Job.supersedes)])
+                                        m.Job.search_control, m.Job.read_metadata, m.Job.supersedes, m.Job.resume_checkpoint)])
         if not owns_running_attempt(job, claim) or job.input_fingerprint != claim.get('input_fingerprint'):
             return False
         if generation_refusal(db, job, snapshot=claim['input']):
@@ -1015,6 +1021,8 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
         if (damaged_generation_result(job.result) or staged_generation_result(job.result or {})
                 or not generation_candidate_current(db, job, claim)):
             return False
+        if result.get('score_completed') is False and not checkpoint_belongs(job.resume_checkpoint, result):
+            clear_generation_resume(db, job_id=job.id)  # Continue must never go on from another schedule.
         store_generation_candidate(job, prepared, key, projections=projections)
         job.revision += 1
         live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
@@ -1977,13 +1985,16 @@ def _renew_locked_job(db, claim, job, progress):
 
 
 RESUME_CHECKPOINT_FIELDS = frozenset({'hint', 'has_solution', 'result', 'checkpoint_assignments', 'provisional',
-                                      'search_elapsed_seconds', 'diagnostic_proposal', 'strict_conflict', 'confirmed'})
+                                      'search_elapsed_seconds', 'diagnostic_proposal', 'strict_conflict', 'confirmed',
+                                      'proposal'})
 
 
 def checkpoint_fields(state, fingerprint):
     checkpoint = {key: value for key, value in state.items()
-                  if key != 'result' and (key in RESUME_CHECKPOINT_FIELDS or key == 'key')}
+                  if key not in {'result', 'proposal'} and (key in RESUME_CHECKPOINT_FIELDS or key == 'key')}
     candidate = state.get('result')
+    if validated_proposal(candidate, fingerprint):
+        checkpoint['proposal'] = proposal_digest(candidate)
     if unvalidated_checkpoint(candidate) and matching_proposal(candidate, fingerprint):
         checkpoint['result'] = candidate
     return checkpoint
@@ -2408,6 +2419,12 @@ def prepare_deferred_generation(engine, claim, settings):
             snapshot['generation_engine'] = 'cp_sat'
         else:
             snapshot['generation_engine'] = settings.generation_engine
+        from packages.domain.ranked_turns import requires_ranked_solver
+        if requires_ranked_solver(snapshot):
+            # Its result carries the ranked report, so it needs the writer switch and the proving scheduler.
+            from apps.api.errors import require_ranked_turn_writer
+            require_ranked_turn_writer()
+            snapshot['generation_engine'] = 'cp_sat'
         require(not value.diagnostic_proposal or snapshot['generation_engine'] == 'cp_sat',
                 'DIAGNOSTIC_ENGINE_REQUIRED', 'Diagnostic proposals require the CP-SAT scheduler')
         snapshot['diagnostic_proposal'] = value.diagnostic_proposal
@@ -2551,7 +2568,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 currency = copy.deepcopy(generation_currency_inputs(claim['input']))
                 claim[JOB_GENERATION_CURRENCY] = currency, digest(currency)
         except Exception as exc:
-            error = getattr(exc, 'code', type(exc).__name__)
+            error = failure_code(exc)
             if deferred_generation:
                 from apps.api.errors import PROBLEM_DETAIL_LIMIT, problem_payload
                 if isinstance(exc, Problem) and exc.details is not None:
@@ -2637,9 +2654,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                     improvement_offset + update.get('improvements_found', 0))}
                 else:
                     progress = dict(update)
-        def persist_checkpoint():
+        def persist_checkpoint(wait=True):
             nonlocal search_controls
-            with checkpoint_write_lock:
+            if not checkpoint_write_lock.acquire(blocking=wait):
+                return  # the heartbeat is writing one at this moment; see hand_over_places
+            try:
                 snapshot = checkpoint_snapshot()
                 if snapshot is None:
                     return
@@ -2656,8 +2675,30 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                 search_seconds(state['search_elapsed_seconds']))}
                 else:
                     stopped.set()
+            finally:
+                checkpoint_write_lock.release()
+        def hand_over_places():
+            """Store the places of a finished run, small and quick: a worker killed from here on resumes from them.
+
+            It never waits for a heartbeat that is writing at this moment. That one writes these places or, if it began
+            before the final check, older ones; then the next call or heartbeat stores these. A failure here never ends
+            the run, as in the heartbeat: the finished result is still to be saved."""
+            try:
+                persist_checkpoint(wait=False)
+            except DatabaseCommitUnconfirmed:
+                pass  # attempt_write stopped this attempt: its next write raises this again, and the stored one decides
+            except DatabaseWriteTimeout:
+                log.warning('job_checkpoint_write_timeout', extra={'job_id': claim['id'], 'kind': claim['kind']})
+            except Exception as exc:
+                log.warning('generation_checkpoint_refused', extra={'job_id': claim['id'], 'error_code': type(exc).__name__})
         def checkpoint(state):
             nonlocal pending_checkpoint, encoded_preparation
+            if ((state.get('result') or {}).get('score_completed')
+                    and validated_proposal(state['result'], claim.get('input_fingerprint'))):
+                # The run is over and stores this result itself (store_candidate). A copy kept here would be encoded and
+                # written by the heartbeat at the same moment: twice the memory, and both wait for one row.
+                hand_over_places()
+                return
             # Serialise callbacks and heartbeat retries so an older snapshot cannot overwrite the newest hint.
             with checkpoint_lock:
                 # A rebuild emits the full model even if only the mutable checkpoint's key was stale.
@@ -2677,6 +2718,24 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     pass  # attempt_write stopped the solve; the stored checkpoint decides.
                 except DatabaseWriteTimeout:
                     log.warning('job_checkpoint_write_timeout', extra={'job_id': claim['id'], 'kind': claim['kind']})
+        def store_candidate(result):
+            """Store a finished result before its presentation is worked out, trying again within the lease as the finish does."""
+            until, delay = lease_deadline, .1  # as it stands now: the heartbeat's renewals never prolong the tries
+            hand_over_places()  # again, for the case that the first time met a heartbeat or a busy row
+            while True:
+                try:
+                    return attempt_write(persist_generation_candidate, engine, claim, result, deadline=until)
+                except DatabaseCommitUnconfirmed:
+                    raise  # it may be saved, so it is never written again
+                except DatabaseWriteTimeout:
+                    remaining = until - time.monotonic()
+                    if remaining <= 0:
+                        # The finish stores the same result while the lease lasts; after that the job is taken up again.
+                        log.warning('generation_candidate_write_timeout', extra={'job_id': claim['id'],
+                                                                                 'error_code': 'DatabaseWriteTimeout'})
+                        return False
+                    time.sleep(min(delay, remaining))
+                    delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
         def checkpoint_snapshot(current_progress=None):
             with checkpoint_lock:
                 state, prepared = pending_checkpoint, encoded_preparation
@@ -2802,13 +2861,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 if claim['input'].get('generation_scope') is not None:
                     identity = proof_identity.identity()
                     if identity is None or identity['source_digest'] != claim['input'].get('generation_scope_source'):
-                        raise ValueError('Scheduler source changed; restart matching API and worker and request a fresh job')
+                        raise Problem(409, 'STALE_SCHEDULER',
+                                      'Scheduler source changed; restart matching API and worker and request a fresh job')
                 if claim['input'].get('generation_engine', 'legacy') not in {'legacy', 'cp_sat'}:
                     raise ValueError('Unsupported scheduling engine')
                 if claim['input'].get('generation_engine') == 'cp_sat':
                     from packages.domain.solver_rules import COMPILER_VERSION
                     if claim['input'].get('compiler_version') != COMPILER_VERSION:
-                        raise ValueError('Scheduler version changed; request a fresh job')
+                        raise Problem(409, 'STALE_SCHEDULER', 'Scheduler version changed; request a fresh job')
                     # Heartbeats can verify the saved candidate's binding without hashing the frozen inputs under the writer.
                     claim['generation_preparation_key'] = generation_preparation_key(claim['input'])
                 native_cp_sat = scheduler is None and claim['input'].get('generation_engine') == 'cp_sat'
@@ -2841,25 +2901,44 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     result['phase_timings'] = {**(result.get('phase_timings') or {}),
                                                'request_preparation_seconds': preparation_elapsed}
                 result = with_generation_continuation(claim['input'], result)
-                if native_cp_sat and (result.get('status') in GENERATION_RUN_ERROR_RESULTS or (
+                # A schedule delivered without a score can be continued. A stored proposal accepts no checkpoint, so its last
+                # one is stored in one write with this proposal: an interruption leaves both or neither. When that write
+                # fails, the proposal is stored alone below, any other checkpoint goes and Continue is not offered.
+                unscored = (result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}
+                            and result.get('score_completed') is False)
+                if native_cp_sat and (unscored or result.get('status') in GENERATION_RUN_ERROR_RESULTS or (
                         result.get('status') in RESUMABLE_GENERATION_RESULTS
                         and result.get('stop_reason') == 'operator_stop')):
                     try:
+                        if unscored:
+                            with checkpoint_lock:
+                                if pending_checkpoint is not None:
+                                    pending_checkpoint = {**pending_checkpoint, 'result': result}
                         persist_checkpoint()
-                        with checkpoint_write_lock:
-                            attempt_write(persist_generation_terminal, engine, claim, result, deadline=lease_deadline)
+                        if not unscored:
+                            with checkpoint_write_lock:
+                                attempt_write(persist_generation_terminal, engine, claim, result, deadline=lease_deadline)
                     except DatabaseCommitUnconfirmed:
                         raise  # The attempt defers below; the stored checkpoint or receipt decides.
                     except DatabaseWriteTimeout:
                         log.warning('generation_terminal_receipt_write_timeout',
                                     extra={'error_code': 'DatabaseWriteTimeout'})
+                    except Exception as exc:
+                        if not unscored:
+                            raise
+                        with checkpoint_lock:
+                            pending_checkpoint = encoded_preparation = None  # refused as it is: never tried again
+                        log.warning('generation_checkpoint_refused', extra={
+                            'job_id': claim['id'], 'error_code': type(exc).__name__})
                 if isinstance(result.get('validation'), dict) and {'findings', 'coverage'} <= result['validation'].keys():
                     presentation_error = result.pop('_fix_list_presentation_error', None)
                     if validated_proposal(result, claim.get('input_fingerprint')):
                         # Do not block behind an in-flight heartbeat's checkpoint_write_lock; DB writer locking and
                         # monotonic checkpoint_job guards protect the canonical candidate while attempt_write +
                         # renew's unconfirmed check stop any write after an unconfirmed commit.
-                        attempt_write(persist_generation_candidate, engine, claim, result, deadline=lease_deadline)
+                        if store_candidate(result) and unscored:
+                            with checkpoint_lock:
+                                pending_checkpoint = encoded_preparation = None  # none is accepted any more
                     from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
                     try:
                         projection = generation_fix_lists(claim['input'], result,
@@ -3051,13 +3130,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             # A write may be saved (a staged candidate among them): never reported as failed or written again here.
             unconfirmed.set()
         except Exception as exc:
-            coded_failure = (isinstance(exc, InteractiveWriteRefused)
-                             or claim['kind'] in {'catalogue_proof', 'validation', 'planner_preview',
-                                                  'fill_options', 'merge_preview', 'merge_apply'})
             superseded_validation = (claim['kind'] == 'validation' and 'source_changed' in locals()
                                      and source_changed[0])
-            error = error or ('STALE_INPUTS' if superseded_validation else
-                              getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
+            error = error or ('STALE_INPUTS' if superseded_validation else failure_code(exc))
             log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
                 **job_exception_fields(exc)})
         finally:
@@ -3159,7 +3234,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         raise
                     # Settle a failed completion with the solver receipt from this attempt.
                     claim.pop('_generation_finish', None)
-                    error = type(exc).__name__
+                    error = failure_code(exc)
                     log.warning('generation_finish_failed', extra={'job_id': claim['id'], 'error_code': error,
                                                                   **job_exception_fields(exc)})
             else:

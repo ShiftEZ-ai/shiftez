@@ -52,6 +52,7 @@ class SolverControl:
         self.close_search = close_search
         self.checkpoint_solution = checkpoint_solution
         self.flush_checkpoint_solution = None
+        self.release_memory = lambda: None
         self.checkpoint_provisional = False
         self.full_model_witness = False
         self.search_budget = None

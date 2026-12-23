@@ -1469,8 +1469,11 @@ function shortcutsDialog(){
 }
 type About={version:string;release:string;commit:string|null;build_date:string|null;image_digest:string|null;dev_build?:string|null;deployment:string;migration:string;
   engines:Record<'compiler'|'validator'|'greedy'|'score'|'fairness',string>;worker:{release:string|null;last_seen_at:string}|null};
-/** Reload, pressed: an own save still open ends first (the button is busy meanwhile). */
-const reloadToUpdate=(reload:()=>void=()=>location.reload())=>openSaveNow()?afterSaves().then(reload):reload();
+/** Reload, pressed: with something unsaved the page's own question comes first (`discard`: answered), also for what was
+ *  typed while an own save still open ended (the button is busy meanwhile). */
+const reloadToUpdate=(reload:()=>void=()=>location.reload(),discard=false):unknown=>
+  !discard&&reloadLoses()?void leaveGuard('',()=>void reloadToUpdate(reload,true),'Your changes on this page are lost if you reload it.')
+  :openSaveNow()?afterSaves().then(()=>reloadToUpdate(reload,discard)):(reloadAgreed=discard,reload());
 const WEB_RELEASE=APP_VERSION+(WEB_COMMIT?`+${WEB_COMMIT}`:'');
 /** What is running (GET /api/about): one image carries the API, worker and web client, so any difference is a stale
  *  page or a worker still on another image during a deploy. Builds compare as version+commit (two DEV builds of one
@@ -2145,7 +2148,9 @@ function leaving(then?:()=>void,where='another page'){
   return false;
 }
 // Staged Sheet cells (the Bulk editor's and every list's Sheet) live only in this tab: a reload or close asks first.
-window.addEventListener('beforeunload',e=>{if(leaveCheck?.()||sheetStagedCount())e.preventDefault();});
+// `reloadAgreed`: Discard changes already answered for this one reload (reloadToUpdate).
+let reloadAgreed=false;
+window.addEventListener('beforeunload',e=>{const agreed=reloadAgreed;reloadAgreed=false;if(!agreed&&(leaveCheck?.()||sheetStagedCount()))e.preventDefault();});
 /** Closing or leaving the tab would drop an own save, or its "Check the rota": asked only while there is one. The listener
  *  exists only then, so it never keeps the page out of the browser's back/forward cache. */
 const askBeforeLeaving=(e:BeforeUnloadEvent)=>e.preventDefault();

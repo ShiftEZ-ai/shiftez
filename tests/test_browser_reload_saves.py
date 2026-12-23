@@ -7,8 +7,10 @@ from playwright.sync_api import expect
 
 from .rules_support import rule_action, rule_row
 from .test_browser import browser, live_server, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser_about import open_about
 from .test_browser_audit_schedule_resize import DESKTOP, _rules_rota, _wait_planner_ready
 from .test_browser_planner import _two_strengths_rota
+from .test_browser_render_serial_pages import CATALOGUES
 
 pytestmark = pytest.mark.browser
 
@@ -30,19 +32,27 @@ def rota(h):
     return w
 
 
-def open_rota(browser, live_server, w, route=None):
-    """The rota, in a tab whose server can be updated under it (`deploy`): pulses only from /api/pulse, which says the build."""
-    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='home')
-    page.newer = []
+def open_page(browser, live_server, role, route):
+    """A page in a tab whose server can be updated under it (`deploy`): pulses only from /api/pulse, which says the build."""
+    context, page = sign_in(browser, live_server, role, viewport=DESKTOP, route='home')
+    page.newer, page.changed, page.moved = [], [], []
 
     def pulse(route):
         reply = route_fetch(route)
         body = reply.json()
-        route.fulfill(response=reply, json={**body, 'build': body['build'] + ''.join(page.newer)})
+        if page.changed:
+            page.moved.append(page.changed.pop(0))
+            body['changes'] = [{'scope': page.moved[-1], 'id': None}]
+        route.fulfill(response=reply, json={**body, 'activity': body['activity'] + len(page.moved), 'build': body['build'] + ''.join(page.newer)})
     page.route('**/api/events*', lambda route: route.abort())
     page.route('**/api/pulse', pulse)
-    page.goto(f"{live_server}/#{route or 'schedule/week/2026-10-04?edit=' + w['id']}")
+    page.goto(f'{live_server}/#{route}')
     page.reload()
+    return context, page
+
+
+def open_rota(browser, live_server, w, route=None):
+    context, page = open_page(browser, live_server, 'coordinator', route or f"schedule/week/2026-10-04?edit={w['id']}")
     page.locator('.planner-main .wk').wait_for()
     _wait_planner_ready(page)
     page.evaluate('() => {window.sameDocument = true;}')
@@ -53,6 +63,12 @@ def deploy(page):
     page.newer.append('-next')
     page.evaluate("() => {dispatchEvent(new Event('online'));}")
     expect(page.locator('.update-bar')).to_be_visible(timeout=15000)
+
+
+def someone_changes(page, scope):
+    page.changed.append(scope)
+    page.evaluate("() => {dispatchEvent(new Event('online'));}")
+    wait_until(page, lambda: not page.changed, f'the {scope} pulse was never read')
 
 
 def own_reload(page):
@@ -182,4 +198,71 @@ def test_the_own_reload_keeps_a_typed_form(browser, live_server, h, form):
         assert page.evaluate('() => window.sameDocument') is True
         expect(box).to_have_value(typed)
     finally:
+        context.close()
+
+
+@pytest.mark.parametrize('button', ['bar', 'about', 'failed'])
+def test_a_pressed_reload_asks_first_when_something_is_typed(browser, live_server, h, button):
+    """Typed after the update was offered: the update bar's Reload, and Reload to update in About and on a page that failed,
+    ask with the page's own question. Keep editing keeps the text, Discard changes reloads (the browser does not ask
+    again), and with nothing typed the press reloads at once."""
+    context, page = open_page(browser, live_server, 'admin', 'configuration/department')
+    asked, held = [], []
+    page.on('dialog', lambda dialog: (asked.append(dialog.type), dialog.accept()))
+    page.route('**/api/about', h.route_json('admin', '/api/about', lambda body: {**body, 'release': '9.9.9+synthetic'}))
+    typed, field = 'Fictional unsaved department', page.get_by_label('Department name', exact=True)
+    saved = h.get('admin', '/api/me')['department']['name']
+    question = page.get_by_role('dialog', name='Leave this page?', exact=True)
+
+    def offered(typing):
+        """The button, on a page drawn anew. A page that failed has it only with something unsaved, or a window open."""
+        page.reload()
+        expect(field).to_have_value(saved, timeout=20000)
+        page.evaluate('() => {window.sameDocument = true;}')
+        deploy(page)
+        if button == 'bar':
+            return page.locator('.update-bar').get_by_role('button', name='Reload', exact=True)
+        if button == 'failed':  # a live update draws the page again, and its read is refused meanwhile
+            field.focus()
+            someone_changes(page, 'people')
+            field.blur()
+            page.route(CATALOGUES, lambda route: held.append(route))
+            someone_changes(page, 'settings')
+            wait_held(page, held)
+            page.unroute(CATALOGUES)
+            if typing:
+                field.fill(typed)
+            else:
+                about = open_about(page)
+            while held:
+                held.pop().fulfill(status=422, json={'error': {'code': 'SCHEMA_INVALID', 'message': 'Synthetic refusal'}})
+            again = page.locator('#main > .redraw-failed').get_by_role('button', name='Reload to update', exact=True)
+            expect(again).to_be_visible(timeout=15000)
+            if not typing:
+                page.keyboard.press('Escape')
+                expect(about).to_have_count(0)
+            return again
+        return page.get_by_role('button', name='Reload to update', exact=True)
+
+    def press(again):
+        if button == 'about' and not again.count():
+            open_about(page)
+        again.click()
+
+    try:
+        press(offered(typing=False))
+        page.wait_for_function('() => !window.sameDocument')
+        again = offered(typing=True)
+        field.fill(typed)
+        press(again)
+        expect(question).to_contain_text('Your changes on this page are lost if you reload it.')
+        question.get_by_role('button', name='Keep editing', exact=True).click()
+        expect(question).to_have_count(0)
+        expect(field).to_have_value(typed)
+        press(again)
+        question.get_by_role('button', name='Discard changes', exact=True).click()
+        page.wait_for_function('() => !window.sameDocument')
+        assert asked == []
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()

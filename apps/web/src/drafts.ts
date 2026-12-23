@@ -205,7 +205,7 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
           window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind:'workspace.merge.apply',payload,result,replayed:!open}}));
           if(open)closeDock();notify(`${plural(merging(),'change')} merged into ${h.rota.name}. ${w.name} is archived.`);if(open)await h.done(h.rota.id);}
         catch(e){
-          if(!body.isConnected){if(!sessionChanged(e))notify((e as Error).message,(e as ApiError).code==='CANCELLED'?'info':'error');return;}
+          if(!body.isConnected){if((e as ApiError).code==='CANCELLED')notify((e as Error).message,'info');else notify((e as Error).message,'error',undefined,e);return;}
           label();dismiss.hidden=false;slot.replaceChildren(UNDO);
           // Said where the button is; the draft and these choices stay, and a new preview keeps them.
           if(!sessionChanged(e))body.querySelector('.merge-foot')?.before(el('div',{class:'merge-error'},note((e as Error).message,'error',e),

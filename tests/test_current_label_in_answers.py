@@ -212,18 +212,103 @@ def test_every_fixed_sentence_in_the_inbox(h):
         assert sorted((note.id, note.title, note.message, note.revision) for note in db.scalars(select(m.Notification))) == rows
 
 
-@pytest.mark.parametrize('kind,step', [(kind, step) for kind, steps in names.SWAP_STEP.items() for step in (*steps, 'another')])
-def test_both_people_of_a_swap(kind, step):
+# Every sentence a release has written about a swap. Stored messages keep theirs, so a line never leaves this list: a changed
+# sentence is added here, and its earlier form in names.EARLIER_STEP.
+WRITTEN = (
+    ('exchange', 'offered', '{a} offered a duty to {b}. {b} can offer a duty in return.'),
+    ('exchange', 'counteroffer', '{b} offered a duty in return. {a} confirms the exact pair.'),
+    ('exchange', 'counteroffer', '{b} offered a duty in return. Confirmation from {a} is still needed.'),
+    ('exchange', 'confirm', '{a} and {b} agreed the pair. The published duties change only after review and publication.'),
+    ('exchange', 'prepare', 'The swap between {a} and {b} is waiting for approval.'),
+    ('exchange', 'prepare_refused', 'The agreed swap between {a} and {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment.'),
+    ('exchange', 'publish_refused', 'The swap between {a} and {b} was approved but could not be published automatically. A coordinator can read the reason; published duties have not changed.'),
+    ('exchange', 'published', 'The swap between {a} and {b} is now in the published rota.'),
+    ('exchange', 'withdraw', 'The swap between {a} and {b} was withdrawn.'),
+    ('exchange', 'reject', 'The swap between {a} and {b} was closed without changes.'),
+    ('exchange', 'reopened', 'A step on the swap between {a} and {b} was undone; the swap is open again where it was before.'),
+    ('exchange', 'another', 'A swap between {a} and {b} changed.'),
+    ('give', 'offered', '{a} offered a duty to {b}. {b} can accept without offering a duty in return.'),
+    ('give', 'accept', '{b} accepted the duty from {a}. Confirmation from {a} is still needed.'),
+    ('give', 'confirm', '{a} and {b} agreed the duty transfer. The published duty changes only after review and publication.'),
+    ('give', 'prepare', 'The duty transfer from {a} to {b} is waiting for approval.'),
+    ('give', 'prepare_refused', 'The agreed duty transfer from {a} to {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment.'),
+    ('give', 'publish_refused', 'The duty transfer from {a} to {b} was approved but could not be published automatically. A coordinator can read the reason; the published duty has not changed.'),
+    ('give', 'published', 'The duty transfer from {a} to {b} is now in the published rota.'),
+    ('give', 'withdraw', 'The give-away from {a} to {b} was withdrawn.'),
+    ('give', 'reject', 'The give-away from {a} to {b} was closed without changes.'),
+    ('give', 'reopened', 'A step on the give-away from {a} to {b} was undone; the give-away is open again where it was before.'),
+    ('give', 'another', 'A swap between {a} and {b} changed.'))
+
+
+def test_no_sentence_about_a_swap_is_changed_without_its_earlier_form():
+    now = {(kind, step, names.swap_step(kind, step)[1]) for kind, steps in names.SWAP_STEP.items() for step in (*steps, 'another')}
+    assert not now - set(WRITTEN), 'Add the changed sentence to WRITTEN, and its earlier form to names.EARLIER_STEP'
+
+
+@pytest.mark.parametrize('to_reader', [names.swap_text, names._earlier_swap_text])
+@pytest.mark.parametrize('kind,step,text', WRITTEN)
+def test_both_people_of_a_swap(kind, step, text, to_reader):
     pair, old, new, gone = ('a', 'b'), {'a': FIRST, 'b': SECOND}, {'a': former_staff_label('a'), 'b': SECOND}, {'a'}
-    text = names.swap_step(kind, step)[1]
     for reader in (None, 'a', 'b'):
         def said(people):
-            return names.swap_text(text, *('you' if pid == reader else people[pid] for pid in pair))
+            return to_reader(text, *('you' if pid == reader else people[pid] for pid in pair))
         assert names._swap(said(old), kind, step, pair, new, gone, reader) == {'message': said(new)}
         # A colleague who stays and has another name today keeps the one in the sentence, here a name that ends in one place.
         told = {**old, 'b': 'Synthetic Quill'}
         assert names._swap(said(told), kind, step, pair, {**new, 'b': 'Synthetic Renamed'}, gone, reader) == {'message': said({**new, 'b': told['b']})}
     assert names._swap('A sentence of an earlier release', kind, step, pair, new, gone, None) == {}
+
+
+@pytest.mark.parametrize('leaver', [0, 1], ids=['who offered has left', 'who answered has left'])
+def test_a_stored_message_of_each_release(h, leaver):
+    """The coordinator and the colleague who stays read a step that was worded otherwise when it was stored."""
+    people, was = h.seed['people'][:2], [FIRST, STAYS]
+    for ident, name in zip(people, was):
+        person(h, ident, display_name=name)
+    publication, first, _, _ = _build_source_pair(h)
+    swap = h.command('staff', 'swap.offer', {'publication_id': publication, 'assignment_id': first, 'reason': 'Synthetic',
+        'recipient_person_id': people[1], 'expires_at': (m.now() + timedelta(hours=6)).isoformat()})['swap']['id']
+    readers = {'coordinator': None, ('staff_two', 'staff')[leaver]: 1 - leaver}
+    forms = [(write, text) for kind, step, text in WRITTEN if step == 'counteroffer' for write in (names.swap_text, names._earlier_swap_text)]
+
+    def said(write, text, role, called):
+        return write(text, *('you' if index == readers[role] else name for index, name in enumerate(called)))
+    with transaction(h.app.state.engine, write=True) as db:
+        for index, (write, text) in enumerate(forms):
+            outbox = m.Outbox(department_id=h.seed['department_id'], kind='swap', event_key=f'synthetic:{index}:counteroffer',
+                              payload={'swap_id': swap}, state='available_in_app')
+            db.add(outbox)
+            db.flush()
+            for role in readers:
+                db.add(m.Notification(outbox_id=outbox.id, identity_id=h.seed['identities'][role], title='Swap: duty offered in return',
+                                      message=said(write, text, role, was)))
+
+    def messages(role):
+        return sorted(message for title, message in inbox(h, role).values() if title == 'Swap: duty offered in return')
+    for role in readers:
+        assert messages(role) == sorted(said(*form, role, was) for form in forms)
+    label = leave(h, people[leaver])
+    now = [label if index == leaver else name for index, name in enumerate(was)]
+    for role in readers:
+        assert messages(role) == sorted(said(*form, role, now) for form in forms), role
+
+
+ABOUT_ONE = (
+    ('title', 'Absence approved for {a}'), ('title', 'Leave or absence recorded for {a}'), ('title', 'Leave or absence removed for {a}'),
+    ('title', 'Weekly unavailability to approve for {a}'), ('title', "{a}'s weekly unavailability was approved"),
+    ('title', "{a}'s weekly unavailability was declined"), ('title', 'New leave request from {a}'), ('title', "{a}'s leave request was approved"),
+    ('title', 'New availability for overtime request from {a}'), ('title', "{a} can't make this duty"), ('title', '{a} decided their own work'),
+    ('message', '{a} sent it back to draft. Open Schedule to change it, check it and submit it again.'),
+    ('message', '{a} sent it back to draft: “Synthetic”. Open Schedule to change it, check it and submit it again.'),
+    ('message', '2 published duties affected for {a}. Clinic · Tue 20 Oct 2026 08:00–12:00. Open Schedule to arrange cover.'))
+
+
+@pytest.mark.parametrize('field,text', ABOUT_ONE)
+def test_a_sentence_about_one_person_stays_readable(field, text):
+    """As WRITTEN: stored messages keep these words, so a line never leaves this list."""
+    note = SimpleNamespace(**{'title': '', 'message': '', field: text.format(a=SECOND)})
+    kind = 'credential_impact' if 'affected' in text else ''
+    assert names._one_name(note, kind, {'sessions': [{'type': 'Clinic'}]}, 'Label') == {field: text.format(a='Label')}
 
 
 def test_a_sentence_that_can_be_read_in_two_ways():

@@ -7,30 +7,23 @@ import json
 import subprocess
 import pytest
 
+from .client_clock import CLOCK
+
 # A synthetic previous storage prefix, as a deployment in the prefix transition serves it (storage_names.ts).
 PRIOR = 'prior_app'
 
 # A fictional server: a command is committed once per Idempotency-Key and its receipt replayed (apps/api/commands.py).
 # `answer(n,key)` returns how the n-th request is answered: 'drop' (committed, response lost), 'html502' (not reached),
 # 'html503', 'html200' (a 200 with a proxy's page), 'hang' (no answer: committed, nothing comes back until aborted),
-# 'slow' (a 200 after 12 s), 'refuse' (a JSON 422), 'stale' (a JSON 409 STALE_REVISION, nothing committed), 'busy' (the server's own 503: not saved), or 'ok'. Timers run on a virtual clock (Date.now too):
-# the earliest fires once no answer and no digest is being worked on and the client has had 50 turns of the event loop to
-# take them up. Turns, never real time: an answer that does come beats every timer, however busy the machine is. `answer`
-# may return a promise, to answer when the test says so; 'hang' and 'slow' leave the time to the virtual clock.
+# 'slow' (a 200 after 12 s), 'refuse' (a JSON 422), 'stale' (a JSON 409 STALE_REVISION, nothing committed), 'busy' (the server's own 503: not saved), or 'ok'. Timers run on the
+# virtual clock (client_clock.py): an answer that does come beats every timer, however busy the machine is. `answer` may
+# return a promise, to answer when the test says so; 'hang' and 'slow' leave the time to the virtual clock.
 # Backoff delays (`delays`) and command timeouts (`timeouts`) are recorded.
 HARNESS = """const PREFIX=%s;
 globalThis.document={cookie:'rota_csrf=fictional',querySelector:q=>q==='meta[name="rota-legacy-client-prefix"]'&&PREFIX?{content:PREFIX}:null,createElement:()=>({classList:{contains:()=>false,add(){},remove(){}},setAttribute(){}})};
 const store=new Map();globalThis.sessionStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};
-const realSetTimeout=setTimeout,delays=[],timeouts=[],BACKOFF=[1000,2000,4000,8000,15000,30000];
-let clock=1e6,seq=0,pumping=false;const timers=new Map();Date.now=()=>clock;
-let working=0;const atWork=async p=>{working++;try{return await p;}finally{working--;}};
-const digest=crypto.subtle.digest.bind(crypto.subtle);crypto.subtle.digest=(...a)=>atWork(digest(...a));
-const soon=(turns=50)=>{setImmediate(()=>working?soon():turns?soon(turns-1):pump());};
-const pump=()=>{pumping=false;let next=null;for(const [id,t] of timers)if(!next||t.at<next[1].at)next=[id,t];if(!next)return;
-  timers.delete(next[0]);clock=Math.max(clock,next[1].at);next[1].run();if(timers.size&&!pumping){pumping=true;soon();}};
-globalThis.setTimeout=(fn,ms=0,...args)=>{if(ms>=1000)(BACKOFF.includes(ms)?delays:timeouts).push(ms);
-  const id=++seq;timers.set(id,{at:clock+ms,run:()=>fn(...args)});if(!pumping){pumping=true;soon();}return id;};
-globalThis.clearTimeout=id=>{timers.delete(id);};
+""" + CLOCK + """virtualClock=true;const delays=[],timeouts=[],BACKOFF=[1000,2000,4000,8000,15000,30000],onClock=setTimeout;
+globalThis.setTimeout=(fn,ms=0,...args)=>{if(ms>=1000)(BACKOFF.includes(ms)?delays:timeouts).push(ms);return onClock(fn,ms,...args);};
 const committed=new Map(),keys=[],receipts=[];let n=0;
 globalThis.fetch=async(path,options)=>{
   // The receipt read (GET /api/commands/{key}): committed, or RECEIPT_NOT_FOUND. Not a send: not counted in keys.

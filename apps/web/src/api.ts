@@ -768,6 +768,15 @@ async function writeDraft<T>(writes:DraftWrites,id:string,kind:string,payload:Re
   writes.workspace=workspace;
   return result;
 }
+/** An own save counts from the moment it is asked for, while it waits in the queue too, until it has ended: it holds the
+ *  rota's steps (stepSaveBlock). `run` sends it, with the token it is counted by (none for what is not a save). */
+function countedSave<T>(kind:string,payload:Record<string,unknown>,target_id:string|undefined,run:(token:symbol|null)=>Promise<T>):Promise<T>{
+  if(!isStepBlockingSave(kind,payload))return run(null);
+  const token=Symbol(kind),rotas=commandRotas(kind,payload,target_id),detail={kind,payload,target_id,rotas};
+  pendingSaves.set(token,{kind,rotas,generation:sessionGeneration});
+  if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
+  return run(token).finally(()=>{if(pendingSaves.delete(token)&&typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));});
+}
 export function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean):Promise<T> {
   // Send-boundary refusal: never queue or dispatch Submit, Approve, Publish, or Merge while an own save is pending or unconfirmed.
   if(STEP_DECISIONS.has(kind)){
@@ -776,18 +785,7 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
   }
   const undo=kind==='workspace.undo'||kind==='workspace.redo';
   const id=payload.workspace_id??(kind.startsWith('workspace.')?target_id:undefined);
-  const blocks=isStepBlockingSave(kind,payload);
-  const rotas=blocks?commandRotas(kind,payload,target_id):[];
-  const generation=sessionGeneration,token=blocks?Symbol(kind):null;
-  if(token){
-    pendingSaves.set(token,{kind,rotas,generation});
-    if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-pending',{detail:{kind,payload,target_id,rotas}}));
-  }
-  const settlePending=()=>{
-    if(!token||!pendingSaves.delete(token))return;
-    if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
-  };
-  const run=():Promise<T>=>{
+  return countedSave<T>(kind,payload,target_id,token=>{
     if(typeof id!=='string'||!id||!DRAFT_EDITS.has(kind)&&!undo)
       return sendCommand<T>(kind,payload,target_id,expected_revision,expected_fingerprint,undefined,token);
     return queueDraft(id,writes=>{
@@ -797,8 +795,7 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
       if(!undo&&!exact&&revision!==undefined&&followsOwnWrites(writes,revision))revision=writes.workspace!.revision;
       return writeDraft<T>(writes,id,kind,payload,target_id,revision,expected_fingerprint,current,token);
     });
-  };
-  return run().finally(settlePending);
+  });
 }
 async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,token?:symbol|null):Promise<T> {
   const generation=sessionGeneration;
@@ -1241,7 +1238,7 @@ export const staleUndoWords=(target?:UndoTarget)=>{
 };
 /** The toolbar's Undo follows this tab's queued edits. A confirmation always stays bound to the edit it named. */
 export function undoLatestDraft(id:string,edit:UndoEdit):Promise<{edit:UndoEdit;done:Undone}>{
-  return queueDraft(id,async writes=>{
+  return countedSave('workspace.undo',{reason:'Undo'},id,token=>queueDraft(id,async writes=>{
     let target=edit;
     if(edit.own&&followsOwnWrites(writes,edit.revision)&&writes.workspace!.revision!==edit.revision){
       const latest=writes.workspace!;
@@ -1249,10 +1246,10 @@ export function undoLatestDraft(id:string,edit:UndoEdit):Promise<{edit:UndoEdit;
       if(!latest.undo_edit?.own)throw new Error(STALE_UNDO);
       target=latest.undo_edit;
     }
-    const kind='workspace.undo',result=await writeDraft(writes,id,kind,{reason:'Undo',undo_of:target.id},id,target.revision)
+    const kind='workspace.undo',result=await writeDraft(writes,id,kind,{reason:'Undo',undo_of:target.id},id,target.revision,undefined,undefined,token)
       .catch(error=>{throw undoRefused(error,kind);});
     return {edit:target,done:[{kind,result}]};
-  });
+  }));
 }
 /** An Undo's (or Redo's) own commands: those of an Undo run, a draft's undo/redo, and the reverse commands (reason "Undo…"). */
 const isUndo=(kind:string,payload:Record<string,unknown>)=>undoing||kind==='workspace.undo'||kind==='workspace.redo'||/^(Undo|Redo)\b/.test(String(payload.reason||''));

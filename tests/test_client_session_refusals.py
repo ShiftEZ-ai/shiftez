@@ -328,7 +328,7 @@ for(const [kind,view] of [['draft.swap','Exchange'],['shift.copy','Copy']]){
 @pytest.mark.parametrize('phase', ['preview', 'command'])
 @pytest.mark.parametrize('code', ['NOT_FOUND', 'SUPERVISOR_UNAVAILABLE'])
 def test_exchange_and_copy_hold_the_form_when_their_one_stale_retry_is_refused(client_modules, phase, code):
-    # A stale Exchange or Copy is checked again and saved once more (#3953). A record or supervisor that became
+    # A stale Exchange or Copy is checked again and saved once more (#3953), an unseen Exchange on the next press. A record or supervisor that became
     # unavailable meanwhile ends it like any refusal: guidance only, the form kept, and nothing sent again.
     run(client_modules, f"const phase='{phase}',code='{code}';" + REFUSE + r"""
 const {draftImpact}=await mod('draft_impact.js');
@@ -350,6 +350,11 @@ for(const [kind,view] of [['draft.swap','Exchange'],['shift.copy','Copy']]){
   });
   const form=main.querySelector('form'),reason=form.querySelector('textarea');
   change(reason,'Keep this');submit(form);
+  // An exchange that was not checked before the press shows its new check first; the next press sends it.
+  if(kind==='draft.swap'&&phase==='command'){
+    await until(()=>form.textContent.includes('before this exchange was checked')&&!form.querySelector('[aria-busy]'));
+    assert.equal(writes.length,1);submit(form);
+  }
   await until(()=>form.querySelector('[role=alert]')&&!form.querySelector('[aria-busy]'));
   const sends=phase==='preview'?1:2;
   assert.equal(previews.splice(0).length,1);assert.equal(writes.length,sends);
@@ -1041,12 +1046,15 @@ const done=async()=>{await until(()=>closed||!saveButton.hasAttribute('aria-busy
 const alerts=()=>form.querySelectorAll('[role=alert]').map(n=>n.textContent);
 """
 DIALOG_KINDS = ['shift.copy', 'draft.swap', 'series.expand', 'series.reconcile']
+# An exchange saves once more by itself only when its check was on screen: a second one would undo the first.
+UNSEEN_KINDS = [kind for kind in DIALOG_KINDS if kind != 'draft.swap']
 EDITED = ('The rota changed, and you edited this meanwhile. The earlier changes were not saved. '
           'Save again to save what is here now.')
 
 
-@pytest.mark.parametrize('kind', DIALOG_KINDS)
-@pytest.mark.parametrize('during', ['rota read', 'check', 'refused check', 'refused save'])
+# An exchange that was not checked before the press sends no second save by itself.
+@pytest.mark.parametrize('kind,during', [(kind, during) for kind in DIALOG_KINDS for during in ['rota read', 'check', 'refused check', 'refused save']
+    if (kind, during) != ('draft.swap', 'refused save')])
 def test_the_one_stale_retry_never_saves_values_edited_since(client_modules, kind, during):
     run(client_modules, f"const kind='{kind}',during='{during}',edited={json.dumps(EDITED)};" + DIALOG + r"""
 const held=hold(),reached=hold();
@@ -1067,11 +1075,34 @@ assert.equal(writes.length,sent+1);assert.equal(writes.at(-1).payload.reason,'Se
 """)
 
 
-@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('kind', UNSEEN_KINDS)
 def test_the_one_stale_retry_still_saves_untouched_values_by_itself(client_modules, kind):
     run(client_modules, f"const kind='{kind}';" + DIALOG + r"""
 change(reason,'First');submit(form);await until(()=>closed);
 assert.deepEqual(writes.map(q=>[q.expected_revision,q.payload.reason]),[[4,'First'],[5,'First']]);assert.equal(previews.at(-1).expected_revision,5);
+""")
+
+
+def test_an_exchange_nobody_saw_checked_waits_for_a_press_once_the_rota_changed(client_modules):
+    """Somebody else, or the person in another tab, may have made this very exchange: saved again it would undo it."""
+    run(client_modules, "const kind='draft.swap';" + REVIEW + r"""
+found=()=>json(preview);change(reason,'First');await press();
+assert.ok(!closed);assert.deepEqual(stored,[]);assert.equal(writes.length,1);assert.equal(previews.at(-1).expected_revision,5);
+assert.match(form.textContent,/The rota changed before this exchange was checked, so nothing was saved\. These two may have been exchanged already\./);
+await tick(900);await settle();assert.equal(writes.length,1,'nothing is sent by itself');
+await press();assert.ok(closed);assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[5,'First']]);
+""")
+
+
+@pytest.mark.parametrize('moved', ['the rota', 'only its inputs'])
+def test_an_exchange_still_saves_by_itself_when_nothing_changed_for_it(client_modules, moved):
+    """Its check was on screen and is the same for the newer rota, or the rota did not change at all."""
+    run(client_modules, f"const kind='draft.swap',inputs={str(moved != 'the rota').lower()};" + REVIEW + r"""
+found=()=>json(preview);change(reason,'First');rota.revision=4;
+if(inputs){const store=first;first=()=>refusal(409,'STALE_INPUTS');second=store;}
+else{calcBtn.click();await until(()=>previews.length===1);await settle();rota.revision=5;}
+await press();assert.ok(closed);assert.equal(writes.length,2);
+assert.deepEqual(stored.map(q=>q.expected_revision),[inputs?4:5]);
 """)
 
 
@@ -1086,8 +1117,9 @@ assert.equal(reason.value,'Second');
 """)
 
 
-@pytest.mark.parametrize('kind', DIALOG_KINDS)
-@pytest.mark.parametrize('stage', ['preview', 'save', 'rota read', 'second check', 'second save'])
+# An exchange that was not checked before the press sends no second save by itself.
+@pytest.mark.parametrize('kind,stage', [(kind, stage) for kind in DIALOG_KINDS for stage in ['preview', 'save', 'rota read', 'second check', 'second save']
+    if (kind, stage) != ('draft.swap', 'second save')])
 @pytest.mark.parametrize('closed_by', ['no longer a draft', 'access ended'])
 def test_a_rota_closed_to_the_dialog_holds_it_for_good(client_modules, kind, stage, closed_by):
     run(client_modules, f"const kind='{kind}',stage='{stage}',ended={str(closed_by == 'access ended').lower()};" + DIALOG + r"""
@@ -1130,7 +1162,7 @@ let stored=[];
 first=second=()=>{const q=writes.at(-1);if(q.expected_revision!==rota.revision)return refusal(409,'STALE_REVISION');
   stored.push(q);return json({workspace:{...rota,revision:rota.revision+1},shifts:[]});};
 const press=async()=>{submit(form);await done();await settle();};
-const review=/Nothing was saved. Review the updated impact and try saving again/;
+const review=/Nothing was saved. Review the updated impact and try saving again|^What this changesCalculate draft impactThe rota changed before this exchange was checked, so nothing was saved\./;
 """
 
 
@@ -1233,8 +1265,8 @@ submit(form);await until(()=>closed);assert.deepEqual(stored.map(q=>[q.expected_
 """)
 
 
-@pytest.mark.parametrize('kind', DIALOG_KINDS)
-@pytest.mark.parametrize('stale', ['check', 'save'])
+@pytest.mark.parametrize('kind,stale', [(kind, stale) for kind in DIALOG_KINDS for stale in ['check', 'save']
+    if (kind, stale) != ('draft.swap', 'save')])
 def test_a_save_retries_once_at_most_on_a_rota_that_keeps_changing(client_modules, kind, stale):
     run(client_modules, f"const kind='{kind}',where='{stale}';" + REVIEW + r"""
 first=second=()=>{rota.revision++;return refusal(409,'STALE_REVISION');};
@@ -1274,7 +1306,7 @@ def test_a_read_that_fails_during_the_retry_does_not_count_as_a_save_that_may_ha
     run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
 found=()=>json(preview);const known=read;read=async()=>fail(503);
 change(reason,'First');await press();assert.ok(!closed);assert.deepEqual(stored,[]);
-read=known;submit(form);await until(()=>closed);
+read=known;await press();if(kind==='draft.swap'){assert.match(form.textContent,/before this exchange was checked/);assert.doesNotMatch(form.textContent,/could not be confirmed/);await press();}assert.ok(closed);
 assert.equal(stored.length,1);assert.equal(stored[0].expected_revision,5);
 """)
 
@@ -1286,7 +1318,7 @@ def test_a_definite_refusal_is_never_taken_for_a_save_that_may_have_gone_through
 found=()=>json(preview);const save=first;first=()=>refusal(status,code);
 change(reason,'First');await press();assert.ok(!closed);assert.deepEqual(stored,[]);assert.equal(writes.length,1);
 // The rota moved on through somebody else: the ordinary retry saves these values, without a word about an earlier save.
-change(reason,'Second');submit(form);await until(()=>closed);
+change(reason,'Second');await press();if(kind==='draft.swap'){assert.match(form.textContent,/before this exchange was checked/);assert.doesNotMatch(form.textContent,/could not be confirmed/);await press();}assert.ok(closed);
 assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[5,'Second']]);
 assert.doesNotMatch(form.textContent,/may be in the rota|could not be confirmed/);
 """)
@@ -1372,6 +1404,7 @@ api.clearUnconfirmedSave('w1');assert.ok(!api.ownUnconfirmedNow('w1'));
 if(opened==='after the rota was read again'){
   // It shows that save already. Somebody else then moves the rota on: the ordinary retry.
   other=open(5);rota.revision=6;change(other.note,'Second');await other.press();
+  if(kind==='draft.swap'){assert.doesNotMatch(other.form.textContent,warned);await other.press();}
   assert.ok(other.closed);assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[4,'First'],[6,'Second']]);
 }else{
   change(other.note,'Second');await other.press();

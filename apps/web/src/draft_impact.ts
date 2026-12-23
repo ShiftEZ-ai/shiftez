@@ -471,7 +471,10 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const freshSnap=snapshotPreview(preview);
       // A review at a revision that has moved on again is made anew, never carried over.
       const maybeSaved=mayLackOwnSave(freshW.id,value.expected_revision??0);
-      const changed=maybeSaved||checkedAt!==undefined&&value.expected_revision===checkedAt||(seen
+      // The same exchange a second time undoes the first one, and its check finds nothing wrong with that. Without a check on
+      // screen before the press, nobody saw who stood where: these two may have been exchanged meanwhile.
+      const unseenExchange=!seen&&value.kind==='draft.swap'&&freshW.revision!==value.expected_revision;
+      const changed=maybeSaved||unseenExchange||checkedAt!==undefined&&value.expected_revision===checkedAt||(seen
         ?(!capturedPreview||!samePreview(capturedPreview,freshSnap))
         :(!freshSnap.valid||freshSnap.errorCount>0||freshSnap.warningCount>0||freshSnap.findings.length>0));
       if(changed){
@@ -479,6 +482,8 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         output.replaceChildren(
           note(maybeSaved
             ?'The rota changed, and an earlier save of yours could not be confirmed: it may be in the rota already. Look at the rota first, then save again only if it is missing.'
+            :unseenExchange
+            ?'The rota changed before this exchange was checked, so nothing was saved. These two may have been exchanged already. See below what would change now, and save again only if you still want it.'
             :seen
             ?'The rota changed while you were working and the draft impact no longer matches what you reviewed. Nothing was saved. Review the updated impact and try saving again.'
             :'The rota changed while you were working and this edit now has new checks to review. Nothing was saved. Review the updated impact and try saving again.','warning'),

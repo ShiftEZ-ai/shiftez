@@ -324,3 +324,42 @@ def test_a_dialog_opened_while_the_rota_is_read_again_stores_nothing_by_itself(b
         press_and_nothing_more_is_stored(page, h, w, dialog, save, once)
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('checked', [False, True], ids=['typed-and-pressed', 'check-on-screen'])
+def test_the_same_exchange_open_in_a_second_tab_is_not_swapped_back(browser, live_server, h, checked):
+    """The first tab exchanges the two. The second one still shows them as before, and one press there sends that exchange
+    again: for the rota as it is now it would undo the first."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        w, dialog, save, kind, _ = open_exchange(page, h)
+        other = context.new_page()
+        other.goto(live_server)
+        show(other, f"schedule/week/2026-10-14?edit={w['id']}")
+        twin = other.get_by_role('dialog', name='Exchange two assignments')
+        fill_exchange(other, twin)
+        impact = twin.get_by_role('columnheader', name='Changed fields', exact=True)
+        expect(impact).to_be_visible()  # its own check, made while both tabs show the same rota
+        save.click()
+        expect(dialog).to_have_count(0)
+        once = stored(h, w)
+        assert once[0] == w['revision'] + 1
+        sent = []
+        other.on('request', lambda r: sent.append(r.post_data_json['expected_revision'])
+                 if r.url.endswith('/api/commands') and r.post_data_json['kind'] == kind else None)
+        if not checked:  # typing takes that check off the screen, and the press comes before the next one
+            twin.get_by_label('Change reason', exact=True).fill('Typed just now')
+        twin.get_by_role('button', name='Exchange', exact=True).click()
+        other.wait_for_function("""() => {const open = document.querySelector('dialog[open]');
+            return !open || /The rota changed/.test(open.textContent);}""")
+        assert stored(h, w) == once, 'swapped back without a second press'
+        assert sent == [w['revision']]
+        expect(twin).to_contain_text('Nothing was saved. Review the updated impact' if checked else
+                                     'The rota changed before this exchange was checked, so nothing was saved. '
+                                     'These two may have been exchanged already.')
+        expect(impact).to_be_visible()  # what would change now
+        twin.get_by_role('button', name='Exchange', exact=True).click()  # the person's own decision
+        expect(twin).to_have_count(0)
+        assert stored(h, w)[0] == once[0] + 1
+    finally:
+        context.close()

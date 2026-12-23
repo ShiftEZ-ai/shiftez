@@ -36,7 +36,7 @@ _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
 _DAYS_ETAG_VERSION = "days-v3"
-_SESSIONS_ETAG_VERSION = "v6"
+_SESSIONS_ETAG_VERSION = "v7"  # v7: every finding carries its finding_key
 
 
 def _sessions_representation(planner: bool) -> str:
@@ -975,6 +975,7 @@ def staff_safe_findings(db, actor, raw_findings, *, own_shift_ids=None, person_i
 def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_filter=None, *, session_id=None,
              include_colleagues=False):
     """In-force published duties and their directory labels, with stored coverage and findings for planners."""
+    from packages.domain.validation import materialize_finding_keys
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     include_colleagues = include_colleagues and not planner and actor.permits('staff') and actor.person_id is not None
     zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues)
@@ -1082,6 +1083,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
         for check in former_staff.publication_checks(db, {s["publication_id"] for s in shifts}).values():
             coverage += [r for r in (check or {}).get("coverage", []) if r.get("shift_id") in ids]
             findings += [f for f in (check or {}).get("findings", []) if f.get("shift_id") in ids]
+        # A check issued before findings had keys stays as it was stored; its reply names them like every other reader.
+        findings = [f if f.get('finding_key') else materialize_finding_keys([f])[0] for f in findings]
         from packages.domain.rota_summary import rota_summary
         summary = rota_summary({'coverage': coverage, 'findings': findings}, shifts)
         by_session = {row['shift_id']: row for row in summary['sessions']}

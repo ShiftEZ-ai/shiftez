@@ -6,7 +6,7 @@ from io import StringIO
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -710,8 +710,6 @@ def test_receipt_from_before_finding_keys_is_checked_again(h):
 
 
 def test_one_finding_key_reads_everywhere_and_targets_the_same_finding(h):
-    import io
-    import zipfile
     from packages.domain.rota_summary import issue_key
     person = h.seed['people'][0]
     rule = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {}, severity='advisory')
@@ -757,10 +755,50 @@ def test_one_finding_key_reads_everywhere_and_targets_the_same_finding(h):
                       adjusted['id'], adjusted['revision'])['workspace']
         assert not w['rule_adjustments']
 
-    # Published: staff and every export give the same key.
-    pub_id = h.publish(w)['publication_id']
-    staff = h.get('staff', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')['findings']
-    assert [f['finding_key'] for f in staff if f['rule_id'] == rule['id']] == [key]
+    # Published: planners, staff and every export give the same key.
+    _assert_published_readers_give(h, h.publish(w)['publication_id'], rule['id'], key)
+
+
+def test_rota_published_before_finding_keys_reads_with_the_same_key_everywhere(h):
+    from packages.domain.validation import finding_observations
+    person = h.seed['people'][0]
+    rule = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {}, severity='advisory')
+    w = h.workspace('Synthetic rota published before finding keys')
+    for day in ('04', '05'):
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[person])['workspace']
+    [key] = [f['finding_key'] for f in w['validation']['findings'] if f['rule_id'] == rule['id']]
+    stored = []
+
+    def issue_as_before(_mapper, _connection, publication):
+        # An issued check cannot be edited, so it is written the way the earlier version wrote it.
+        old = _stored_before_keys({**publication.validation, 'engine_version': 'manual-core-74'})
+        first = next(f for f in old['findings'] if f['rule_id'] == rule['id'])
+        old['findings'].append({**first, 'code': 'UNAVAILABLE', 'rule_id': None, 'detail': {'derived_findings': [first]}})
+        publication.validation = old
+        stored.append(deepcopy(old))
+
+    event.listen(m.Publication, 'before_insert', issue_as_before)
+    try:
+        pub_id = h.publish(w)['publication_id']
+    finally:
+        event.remove(m.Publication, 'before_insert', issue_as_before)
+    [old] = stored
+    assert 'finding_key' not in json.dumps(old)
+
+    _assert_published_readers_give(h, pub_id, rule['id'], key)
+    planner = h.get('coordinator', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')['findings']
+    assert all(f['finding_key'] == public_finding_key(f) for f in finding_observations({'findings': planner}))
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Publication, pub_id).validation == old  # Reading never rewrites the issued check.
+
+
+def _assert_published_readers_give(h, pub_id, rule_id, key):
+    """Planner and staff schedules, both prints, CSV and XLSX all name the rule's one finding by `key`."""
+    import io
+    import zipfile
+    for reader in ('coordinator', 'staff'):
+        shown = h.get(reader, '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')['findings']
+        assert [f.get('finding_key') for f in shown if f['rule_id'] == rule_id] == [key]
     for reader in ('coordinator', 'staff'):
         printed = h.client(reader).get(f'/api/reports/{pub_id}?format=print&layout=week&on=2026-10-04')
         assert f'data-finding-key="{key}"' in printed.text

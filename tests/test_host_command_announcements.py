@@ -9,7 +9,8 @@ from apps.api.db import transaction
 from apps.api.services.jobs import create_job
 from apps.api.services.policies import activate_policies, duplicate_groups, group_rules, policy_transition
 from apps.api.settings import Settings
-from scripts import catalogue_rules, group_rules as grouping, system_command
+from scripts import catalogue_rules, group_rules as grouping, repair_rule_definitions, system_command
+from .test_repair_rule_definitions import dirty
 from .test_rule_catalogue_guard import legacy_rules
 from .test_rule_simplification import quota
 from .test_rule_templates import activate, propose
@@ -79,6 +80,17 @@ def test_a_reviewed_department_conversion_on_the_host_announces_the_rules(h, hea
     acting(h, catalogue_rules, 'coordinator', lambda db, actor: catalogue_rules._v2_command(
         db, actor, {'kind': 'rule.migrate_to_catalogue', 'payload': {'version': 2, 'reason': REASON, 'plan_hash': 'a' * 64}}))
     assert heard() == {'rules'}
+
+
+def test_removing_private_rule_metadata_on_the_host_announces_the_rules(h, heard):
+    dirty(h, h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'}))
+    heard()
+
+    def repaired(**given):
+        return repair_rule_definitions.run(h.app.state.engine, h.seed['identities']['admin'], h.seed['department_id'], **given)['count']
+    assert repaired() == 1 and heard() == set()  # a look changes nothing
+    assert repaired(apply=True, reason=REASON) == 1 and heard() == {'rules'}
+    assert repaired(apply=True, reason=REASON) == 0 and heard() == set()  # nothing left to repair
 
 
 def test_a_maintenance_command_announces_what_it_changed_and_no_more(h, heard):

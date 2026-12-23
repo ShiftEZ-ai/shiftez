@@ -24,7 +24,7 @@ DRAW = """
     const page = r.webPage({title: m.title, department: 'Dept', period: 'P', status: 'Published', draft: false, filters: [], printed: 'Saved'}, [{period: 'P', root: d.root, legend: d.legend}], {grey: false, text: 'normal', sign: false});
     const cells = d.root.querySelectorAll('[data-shift]').flatMap(n => n.dataset.shift.split(' '));
     const out = {title: m.title, total: m.total, drawn: d.drawn.size, hidden: m.hidden.closed, note: x.hiddenWords(m), html: r.htmlFile(m.title, page, '.xl-table{color:red}'),
-        rows: x.layoutRows(m, r.markWords), text: d.root.textContent, shifts: [...new Set(cells)].length, columns: m.columns.length, key: d.legend.textContent};
+        rows: x.layoutRows(x.buildLayout(input.data, x.csvForm(l)), r.markWords), text: d.root.textContent, shifts: [...new Set(cells)].length, columns: m.columns.length, key: d.legend.textContent};
 """
 
 
@@ -71,6 +71,56 @@ def test_nothing_leaves_in_a_file_that_the_sheet_does_not_show(client_modules):
                 assert 'SECRET' not in said and 'p018' not in said and 'data-shift' not in said, (key, kind)
                 if chosen.get('properties') is off:
                     assert 'Tagged' not in said and 'with Person 018' not in said and '1 open' not in said, (key, kind)
+    # Year has no layout of its own and says more in its days' names than it shows: those names are not in the file.
+    year = run(client_modules, """globalThis.innerWidth = 1280; const at = document.createElement("div"), day = (source, more) => ({source, sessions: 2, errors: 0, warnings: 0, unassigned: 0, ...more});
+        const data = {sources: [{id: "SECRET-id", kind: "published", name: "SECRET-rota", checked: true}, {id: "d", kind: "draft", name: "SECRET-draft", checked: true, starts_on: "2026-03-02"}],
+            days: {"2026-03-02": [day("SECRET-id")], "2026-03-03": [day("SECRET-id"), day("d")]}, date_set_markers: {"2026-03-02": [{name: "SECRET-date", date_set: "SECRET-set"}]}};
+        const seen = n => JSON.stringify([n, ...n.querySelectorAll("*")].flatMap(e => e.attributes.map(a => a.value)));
+        return calendarDays({me: {organisation: {timezone: "UTC", week_start: 0}, permissions: []}}, at, {view: "year", anchor: "2026-03-02", today: "2026-03-02", selected: "2026-03-02", drafts: ["d"], read: async () => data, pick() {}, open() {}})
+            .then(() => { const drawn = at.querySelector(".sd-year"), screen = seen(drawn), copy = drawn.cloneNode(true); r.onlyShown(copy); return [screen, r.htmlFile("Year", copy, ""), drawn.textContent === copy.textContent]; });""",
+        None, calendarDays='schedule')
+    assert 'SECRET-rota' in year[0] and 'SECRET-date' in year[0]  # on screen they are there to find
+    assert 'SECRET' not in year[1] and '<h2>March</h2>' in year[1] and year[2]
+    assert not [a for a in Page(year[1]).attrs if a[1] in ('title', 'alt') or a[1].startswith('aria-') and a[1] != 'aria-hidden']
+
+
+# What each field says, in words nothing else on the sheet has.
+SAID = {'time': '03:17', 'code': 'CODEX', 'duty': 'Dutyname', 'service': 'Servicename', 'location': 'Placename', 'people': 'Person 019', 'lead': 'Team lead', 'overtime': 'Overtime',
+        'supervisor': 'Supervisor', 'tags': 'Tagged', 'open': '2 open', 'places': '2/4 places', 'hours': '8.4 h'}
+
+
+@pytest.mark.parametrize('key', LAYOUTS)
+def test_a_field_switched_off_is_in_no_part_of_a_file(client_modules, key):
+    """Each field off once with every other on, the key off too: it is in no text, tip or name for a screen reader of the web
+    page, and in no cell of the data. With all of them on, each is there to find."""
+    who, period = people(20), days('2026-12-07', 10)
+    for p in who.values():
+        p['tags'] = [{'id': 't', 'name': 'Tagged', 'colour': 'teal'}]
+    dims = {'rank': ['Rank 1'], 'programme': [], 'tag': []}
+    team = [{'person_id': 'p018', 'participation': 'supervisor', 'team_lead': True, 'overtime': True, 'dims': dims}, {'person_id': 'p019', 'participation': 'trainee', 'supervisor_person_id': 'p018', 'dims': dims}]
+    data = schedule([session(i, period[i], team, start='03:17', hours=8.4, cover='short', type_name='Dutyname', type_code='CODEX', service_name='Servicename', location_name='Placename') for i in (0, 1, 4)], who, period)
+    offered = run(client_modules, 'return x.fieldsOf(layout(input)).map(f => f.key);', key)
+    words = {**SAID, **({'open': 'Open places'} if key == 'list' else {})}  # a column of numbers: its heading
+    assert offered and set(offered) <= set(words)
+    code = ('return [null, ...input.offered].map(off => { const l = layout(input.key, {coverage: false, totals: false, properties: input.offered.map(key => ({key, on: key !== off}))});'
+            'const d = r.renderLayout(x.buildLayout(input.data, l), undefined, {key: true}), page = r.webPage({title: "T", department: "", period: "", status: "", draft: false, filters: [], printed: ""}, [{period: "", root: d.root, legend: null}], {grey: false, text: "normal", sign: false});'
+            'return [r.htmlFile("T", page, ""), JSON.stringify(x.layoutRows(x.buildLayout(input.data, x.csvForm(l)), r.markWords))]; });')
+    (html, rows), *without = run(client_modules, code, {'data': data, 'key': key, 'offered': offered})
+    # A count has no fields but its hours, which are its last column.
+    if key != 'totals':
+        assert not [k for k in offered if words[k] not in html], [k for k in offered if words[k] not in html]
+        assert not [k for k in offered if k not in ('open', 'tags', 'hours', 'time') and words[k] not in rows]
+    for off, files in zip(offered, without):
+        for kind, text in zip(('web page', 'data'), files):
+            # Bars by service say the service: with it off it is in no bar, and is still their column of the data.
+            assert words[off] not in text or (key, off, kind) == ('bars', 'service', 'data'), (off, kind)
+
+
+def test_a_sheet_without_its_key_or_title_has_them_nowhere(client_modules):
+    who, period = people(20), days('2026-12-07', 10)
+    out = run(client_modules, 'const m = x.buildLayout(input, layout("bars", {title: "Own title"}));return [{}, {key: true, title: true}].map(off => r.markup(r.renderLayout(m, undefined, off).root));',
+              schedule([session(i, d, ['p018']) for i, d in enumerate(period)], who, period))
+    assert 'Service 0' in out[0] and 'Own title' in out[0] and 'Service 0' not in out[1] and 'Own title' not in out[1] and 'aria-label="V0 · Mon 7 Dec' in out[1]
 
 
 def test_every_session_and_name_survives_in_every_layout_at_every_size(client_modules):
@@ -252,7 +302,7 @@ def test_a_month_has_each_person_once_and_joins_days_of_one_coverage_into_a_bar(
     who, period = people(20), days('2026-12-07', 14)
     at = lambda i, d, service=0, **more: session(i, period[d], ['p018'], service=service, **more)
     night = {'start': '20:00', 'hours': 12}
-    out = sheet(client_modules, [at(0, 0), at(1, 1, kind=1, start='12:00', hours=6), at(2, 2), at(3, 3, 1), at(4, 5), at(5, 7, **night), at(6, 8, **night), at(7, 10, **night), at(8, 11)], who, period)
+    out = sheet(client_modules, [at(0, 0), at(1, 1), at(2, 2), at(3, 3, 1), at(4, 5), at(5, 7, **night), at(6, 8, **night), at(7, 10, **night), at(8, 11)], who, period)
     assert out['days'] and out['groups'] == [] and [n for n, _ in out['rows']] == ['Person 018 Sample']
     bars = out['rows'][0][1]
     assert [(b[0][:4], b[4], b[5]) for b in bars] == [
@@ -262,9 +312,29 @@ def test_a_month_has_each_person_once_and_joins_days_of_one_coverage_into_a_bar(
     assert out['drawn'] == out['total'] == 9
     for words in ('Bars show days, not hours', 'Overnight', 'Days in a row'):
         assert words in out['key']
-    # The tip, and a screen reader, have what the bar has no room for: each duty with its days and times.
-    tip = out['tips'][0]
-    assert tip[0] == tip[1] and 'Mon 7 Dec, Wed 9 Dec: Service 0 · Duty 0 · 08:00–16:00' in tip[0] and 'Tue 8 Dec: Service 0 · Duty 1 · 12:00–18:00' in tip[0]
+    # The tip, and a screen reader, have what the bar has no room for, of the fields that are on.
+    assert out['tips'][0] == ['Service 0 · Mon 7 Dec – Wed 9 Dec'] * 2
+    out = sheet(client_modules, [at(0, 0), at(1, 1)], who, period, properties=[{'key': 'duty', 'on': True}, {'key': 'time', 'on': True}])
+    assert out['tips'][0] == ['Service 0 · Duty 0 · 08:00–16:00 · Mon 7 Dec – Tue 8 Dec'] * 2
+
+
+@pytest.mark.parametrize('other', [{'location': 1}, {'kind': 1}, {'start': '09:00'}, {'hours': 9.0}, {'service': 1}, {'who': {'overtime': True}}, {'who': {'team_lead': True}}, {}], ids=lambda o: ' '.join(o) or 'nothing')
+def test_days_join_only_where_a_sheet_could_say_the_same_of_each(client_modules, other):
+    """A joined bar, or a cell across days, hides no other place, duty, service, time or mark, whether or not that field is on."""
+    who, period = people(20), days('2026-12-07', 14)
+    more = {k: v for k, v in other.items() if k != 'who'}
+    data = [session(0, period[0], ['p018']), session(1, period[1], [{'person_id': 'p018', 'dims': {'rank': ['Rank 0'], 'programme': [], 'tag': []}, **other.get('who', {})}], **more), session(2, period[2], ['p018'])]
+    ((_, bars),) = sheet(client_modules, data, who, period)['rows']
+    assert [b[5] for b in bars] == ([['s0'], ['s1'], ['s2']] if other else [['s0', 's1', 's2']])
+    spans = run(client_modules, 'return r.renderLayout(x.buildLayout(input, layout("people", {group_by: "none"}))).root.querySelectorAll(".xl-cell").filter(n => n.querySelector(".xl-item")).length;', schedule(data, who, period))
+    assert spans == (3 if other else 1)
+
+
+def test_open_places_join_over_days_only_where_they_are_the_same_ones(client_modules):
+    who, period = people(20), days('2026-12-07', 14)
+    data = [session(i, period[i], [], cover='short', location=int(i == 2)) for i in range(4)]
+    ((name, bars), *_) = sheet(client_modules, data, who, period)['rows']
+    assert name == 'Open places' and [b[5] for b in bars] == [['s0', 's1'], ['s2'], ['s3']]
 
 
 def test_a_bar_over_the_edge_of_a_page_is_in_two_parts_with_every_session(client_modules):
@@ -633,3 +703,21 @@ def test_a_page_of_some_columns_holds_their_sessions_and_the_pages_together_hold
         # A bar joined over the page's edge is in two parts, one on each page.
         assert both == total and (apart >= whole if key == 'bars' else apart == whole), key
     assert LONG_SESSION in {x['type_name'] for x in data['sessions']}
+
+
+def test_a_draft_is_marked_in_every_part_of_the_web_page_and_in_every_name(client_modules):
+    """Whatever Include leaves out: a part, or a file, may be all that is passed on."""
+    who, period = people(20), days('2026-12-07', 7)
+    html = run(client_modules, """const part = draft => ({period: "", root: r.renderLayout(x.buildLayout(input, layout("people"))).root, legend: null, draft});
+        const page = drafts => r.markup(r.webPage({title: "", department: "", period: "", status: drafts[0] ? r.DRAFT : "", draft: drafts[0], filters: [], printed: ""}, drafts.map(part), {grey: false, text: "normal", sign: false}));
+        return [page([true]), page([true, true, true]), page([false, false])];""", schedule([session(0, period[0], ['p018'])], who, period))
+    assert [h.count('Draft, not published') for h in html] == [1, 4, 0] and '<h2' not in html[1]
+    source = {'title': 'Own title', 'period': 'December 2026', 'draft': True}
+    file = {'view': 'Own title', 'group': 'Own group', 'asked': ['2026-12-07', '2026-12-08'], 'shown': ['2026-12-07'], 'page': 1, 'pages': 3, 'draft': True, 'ext': 'png'}
+    code = 'return input.of.map(include => [fileTitle(input.source, {include}), bundleFiles([input.file, {...input.file, draft: false}], include), bundleName("Department", [input.file], include)]);'
+    every, none = run(client_modules, code, {'of': [['title', 'period', 'status'], []], 'source': source, 'file': file}, fileTitle='schedule_export', bundleFiles='schedule_export', bundleName='schedule_export')
+    assert every[0] == 'Own title December 2026 (draft, not published)' and 'Own title' in every[1]['names'][0] and 'Department' in every[2] and '2026-12-08' in every[1]['contents']
+    assert none[0] == 'Schedule (draft, not published)' and none[2] == 'Schedule (includes draft).zip'
+    assert none[1]['names'] == ['01 Schedule · page 1 of 3 (draft, not published).png', '02 Schedule · page 1 of 3.png']
+    rows = list(csv.reader(io.StringIO(none[1]['contents'].lstrip('\ufeff'))))
+    assert [row[1:7] for row in rows[1:]] == [[''] * 6] * 2 and [row[-1] for row in rows[1:]] == ['Draft, not published', '']

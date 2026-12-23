@@ -13,6 +13,7 @@ from playwright.sync_api import expect
 from packages.contracts import schemas as s
 from packages.domain.reports import schedule_print
 
+from .governance_support import identity
 from .export_layout_support import busy, days, people, schedule, session
 from .test_browser import browser, holding, live_server, navigate, planner_tool, sign_in, wait_held  # noqa: F401
 from .test_browser_qa_planner import checked_rota, settled
@@ -239,6 +240,113 @@ def test_the_key_of_bars_explains_what_is_drawn_and_no_more(browser, live_server
     if not next_:  # one kind of code on the sheet: the coverage's
         assert not [w for p in pages for w in p['said'] if re.match(r'(WR|PMA|RPM|A)\d', w)]
     assert any(p['read_only'] for p in pages) and any(p['nights'] for p in pages)
+
+
+DRAFTS = """async ({small, large}) => {
+    const {pagesOf} = await window.importBundle('schedule_export.js'), {STANDARD} = await window.importBundle('print_presets.js'), x = await window.importBundle('export_layout.js'), out = [];
+    for (const {key, layout} of x.LAYOUTS) for (const data of [small, large]) {
+        const {doc} = pagesOf([{title: 'Own title', period: 'Own period', department: 'Own department', status: 'Own rota', draft: true, by: 'Coordinator', filters: [], view: document.createElement('div'),
+            schedule: data, layout, days: {asked: data.days, shown: data.days}}], {...STANDARD, layout, include: ['key'], ...(data === large ? {scale: 'custom', scale_percent: 130} : {})});
+        document.body.append(doc);
+        try { out.push({key, large: data === large, pages: [...doc.querySelectorAll('.export-page')].map(p => { const box = p.getBoundingClientRect(), marks = [...p.querySelectorAll('.export-status.draft')].filter(n => {
+            const r = n.getBoundingClientRect(); return n.textContent === 'Draft, not published' && r.width > 40 && r.left >= box.left && r.right <= box.right + 1 && r.bottom <= box.bottom + 1; });
+            return {marks: marks.length, own: /Own (title|period|department|rota)/.test(p.outerHTML), over: p.scrollHeight - Math.round(p.offsetHeight)}; })}); } finally { doc.remove(); }
+    }
+    return out; }"""
+
+
+def test_every_page_of_a_draft_says_so_in_every_layout(browser, live_server, h):
+    """One page or many, with Title, Period and Status off: a page can be hung up alone. What is off is nowhere on it."""
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner'); settled(page)
+        who, period = people(8), days('2026-12-07', 7)
+        small = schedule([session(i, d, [f'p{i:03}']) for i, d in enumerate(period)], who, period)
+        got = page.evaluate(DRAFTS, {'small': small, 'large': busy(60, 300)})
+    finally:
+        context.close()
+    assert len(got) == 14
+    for sheet in got:
+        assert len(sheet['pages']) >= 3 if sheet['large'] else len(sheet['pages']) == 1, (sheet['key'], len(sheet['pages']))
+        assert all(p['marks'] == 1 and not p['own'] and p['over'] <= 1 for p in sheet['pages']), sheet
+
+
+def test_what_include_leaves_out_is_in_no_file_and_no_name(browser, live_server, h, tmp_path):
+    """Title, Period and Status off, for a draft in the real dialog: each format's name and content are neutral, and still a draft's."""
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'planner'); settled(page)
+        dialog, preview = open_export(page)
+        choose(dialog, 'Layout', 'Coverage bars')
+        expect(preview.locator('.xl-bars')).to_be_visible()
+        for name in ('Title', 'Period', 'Status'):
+            dialog.get_by_role('checkbox', name=name, exact=True).uncheck()
+        expect(preview.locator('.export-title')).to_have_count(0)
+        expect(preview.locator('.export-page .export-status.draft')).to_have_text('Draft, not published')
+        for kind, button, suffix in (('Image (PNG)', 'Save PNG', '.png'), ('Web page (HTML)', 'Save HTML', '.html'), ('Data (CSV)', 'Save CSV', '.csv')):
+            choose(dialog, 'Format', kind)
+            path = save(page, dialog, button, tmp_path)
+            assert path.name == f'Schedule (draft, not published){suffix}'
+            if suffix == '.html':
+                web = path.read_text(encoding='utf-8')
+                assert '<title>Schedule (draft, not published)</title>' in web and 'Draft, not published' in web and 'Coverage bars' not in web and '<caption' not in web
+            if suffix == '.csv':
+                head, *rows = csv.reader(io.StringIO(path.read_text(encoding='utf-8-sig')))
+                assert head[:3] == ['Person', 'Service', 'Date'] and 'Duty type' not in head and 'Start' not in head and rows
+            if suffix != '.csv':
+                expect(dialog).to_have_count(0)
+                dialog = open_dialog(page)
+    finally:
+        context.close()
+
+
+def test_a_year_in_the_web_page_has_no_words_that_only_a_tip_said(browser, live_server, h, tmp_path):
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'schedule/year/2026-10-04')
+        assert page.locator('#schedule-view .sd-yday').first.get_attribute('aria-label')
+        dialog = open_dialog(page)
+        choose(dialog, 'Format', 'Web page (HTML)')
+        expect(dialog.locator('.export-preview .sd-year')).to_be_visible()
+        web = save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')
+    finally:
+        context.close()
+    body = web[web.index('<body>'):]
+    assert body.count('sd-yday') >= 365 and 'October' in body
+    # The key's own name is all that is left: it is on, and says no more than what it is.
+    assert re.findall(r' (?:title|aria-label|aria-description|alt)="[^"]*"', body) == [' aria-label="Published and draft days"']
+
+
+@pytest.mark.parametrize('role', ['approver', 'programme_lead', 'auditor'])
+def test_what_each_planning_role_is_offered_and_one_file(browser, live_server, h, tmp_path, role):
+    """The dialog offers what that role's Schedule has: the same sheets, groups and formats as a coordinator's, and a file of them."""
+    checked_rota(h); _published_two_session_rota(h)
+    if role == 'programme_lead':
+        identity(h, role, [role])
+    seen = h.get(role, '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')
+    names = {seen['people'][p]['display_name'] for x in seen['shifts'] for p in [a['person_id'] for a in x['participants']] if p in seen['people']}
+    context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'schedule/week/2026-10-04')
+        expect(page.locator('#schedule-view')).to_be_visible()
+        dialog = open_dialog(page); preview = dialog.get_by_role('img', name='Preview of the pages', exact=True)
+        radios = lambda group: dialog.get_by_role('radiogroup', name=group, exact=True).get_by_role('radio').all_inner_texts()
+        assert [x.strip() for x in radios('Format')] == ['Print / PDF', 'Image (PNG)', 'Web page (HTML)', 'Data (CSV)', 'Excel (.xlsx)']
+        assert [x.strip() for x in radios('Layout')] == ['As on screen', 'Services by day', 'Daily rota', 'Calendar', 'People by day', 'Coverage bars', 'Totals', 'List']
+        choose(dialog, 'Format', 'Web page (HTML)'); choose(dialog, 'Layout', 'People by day')
+        expect(preview.locator('.xl-table')).to_be_visible()
+        dialog.get_by_text('Customise', exact=True).click()
+        groups = dialog.get_by_label('Group by', exact=True).locator('option').evaluate_all('ns => ns.map(n => n.value)')
+        assert {'none', 'rank', 'programme', 'tag', 'service', 'location'} <= set(groups)
+        expect(dialog.get_by_role('checkbox', name='Places filled / needed', exact=True)).to_have_count(1)
+        web = save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')
+    finally:
+        context.close()
+    # Everyone this role reads on its Schedule, no ids, and nothing the server kept from it.
+    assert names and all(n in web for n in names) and not [p for p in seen['people'] if p in web]
 
 
 def test_a_bar_too_short_for_its_letters_has_them_beside_it(browser, live_server, h):

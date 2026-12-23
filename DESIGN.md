@@ -1237,6 +1237,10 @@ and a desktop window narrowed below it gets the same rule at once.
   landscape · 49 sessions") and the action. On a phone the page stays pinned above its controls and the foot below them.
   Settings last for the session; closing never asks. A sheet for the wall is two clicks: a sheet, then Print or Save.
 - Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
+- **What is off is nowhere in the file**: no text, tip, name for a screen reader, tab title, file name, ZIP or contents row, and
+  no column of the CSV, which has the page's own fields. A name made of nothing that is on is "Schedule". A view drawn as on
+  screen (Year) goes into a file without its tips. One mark cannot be switched off: *Draft, not published* is on every page,
+  picture and part of a draft, and in its file name (never a CSV row, so an import is not broken).
 - *Layout*, chosen by a small picture of each in its own hues, with a name and no description: **As on screen** (the default, and what a preset saved before layouts
   reads as), **Services by day**, **Daily rota** (days down, services across), **Calendar** (weeks down; it takes the whole
   month), **People by day**, **Coverage bars**, **Totals** and **List**. Everything a layout can change sits
@@ -1257,8 +1261,8 @@ and a desktop window narrowed below it gets the same rule at once.
   its own card or heading names is not in the key again; a group of one is not counted. Whatever is grouped
   is counted, every mark is in the key and has its words for a screen reader, and the CSV keeps one full value per cell.
 - *Compact cells* (on for Daily rota, Calendar and People by day, offered for every sheet of sessions) run each session on in one line by its
-  short code; the key gives its name and time, and where one code has several times the cell says its own. The CSV always
-  has the names and times. While a large sheet is laid out the last one is dimmed and Save waits.
+  short code; the key gives its name and, where *Time* is on, its time; where one code has several times, or there is no key,
+  the cell says its own. While a large sheet is laid out the last one is dimmed and Save waits.
 - One plain model (`export_layout.ts`) and one renderer (`export_render.ts`) feed the preview, print, PNG, HTML and CSV, from
   the sessions the Schedule already drew: an export never shows more than the screen. Every session in range is drawn, or
   counted in words ("Not shown: 2 closed sessions."); open places and sessions with no one on them have rows of their own.
@@ -1267,9 +1271,10 @@ and a desktop window narrowed below it gets the same rule at once.
   programme or tag, or by the coverage itself; not grouping is the default.
   - *Up to 8 days* a bar runs from its true start to its true end by the clock, on a day the clocks change too, and one night
     is one bar across midnight; the last one ends on a day of its own.
-  - *Longer* a bar fills its day, and neighbouring days of one coverage join ("×3"). A night is the dark shade of its coverage and runs on
+  - *Longer* a bar fills its day, and neighbouring days join ("×3") only where duty, service, location, time and
+    marks are all the same, shown or not. A night is the dark shade of its coverage and runs on
     into the next day when that is free. Duties on one day share the row's height. The key says "Bars show days, not hours";
-    the web page's tip and a screen reader have every duty in full.
+    the web page's tip and a screen reader have the fields that are on, also those with no room in the bar.
   - A bar says what fits inside it, clear of its edges, whole or not at all: letters, "×3", then the chosen fields. What does
     not fit is taken out of the page (a bar too short for its letters has them beside it where that side is free), and each page's key explains only what is drawn on it, as it is drawn.
   - One kind of code on a sheet: the coverage's letters on every bar, published and closed ones too (or the duty's code where a

@@ -139,7 +139,7 @@ def run(client_modules, body, payload=None, **named):
         # Deeply frozen: a reader that changed what the Schedule gave it would throw.
         "const freeze = o => { if (o && typeof o === 'object') { Object.freeze(o); Object.values(o).forEach(freeze); } return o; };\nfreeze(input);\n"
         "const layout = (key, next = {}) => { const base = x.LAYOUTS.find(l => l.key === key).layout; return x.normaliseLayout({ ...base, ...next }); };\n"
-        f"const out = (() => {{{body}}})();\nprocess.stdout.write(JSON.stringify(out));")
+        f"const out = await (() => {{{body}}})();\nprocess.stdout.write(JSON.stringify(out));")
     done = subprocess.run(['node', '--input-type=module', '-e', script], input=json.dumps(payload), capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr[-3000:]
     return json.loads(done.stdout)

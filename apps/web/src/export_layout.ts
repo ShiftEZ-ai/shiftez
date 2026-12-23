@@ -46,7 +46,7 @@ export const LAYOUTS:{key:string;name:string;layout:Layout;person:boolean}[]=[
 ];
 const FIELDS:FieldKey[]=['time','code','duty','service','location','people','lead','overtime','supervisor','tags','open','places','hours'];
 const DEFAULTS:Record<'sessions'|'compact'|'person'|'personCompact'|'bars'|'counts'|'list',FieldKey[]>={
-  sessions:['time','duty','people','lead','supervisor','open'],compact:['code','people','lead','supervisor','open'],person:['code','time','lead','supervisor','open'],personCompact:['code','lead','supervisor','open'],bars:['code','open'],counts:['hours'],
+  sessions:['time','duty','people','lead','supervisor','open'],compact:['code','time','people','lead','supervisor','open'],person:['code','time','lead','supervisor','open'],personCompact:['code','time','lead','supervisor','open'],bars:['code','open'],counts:['hours'],
   list:['time','duty','service','location','people','lead','supervisor','open']};
 /** The fields this layout can say, in the order given (its own defaults until chosen): what the axes already say, and
  *  what a person's own row makes plain, is left out rather than said twice. */
@@ -59,6 +59,8 @@ export function fieldsOf(l:Layout):{key:FieldKey;on:boolean}[]{
   const saved=l.properties||[],have=new Set(saved.map(p=>p.key)),on=new Set<string>(DEFAULTS[kind].filter(k=>k!=='code'||kind!=='bars'||l.group_by===l.colour_by));
   return [...saved.map(p=>({key:p.key,on:p.on!==false})),...[...DEFAULTS[kind],...FIELDS.filter(k=>!DEFAULTS[kind].includes(k))].filter(k=>!have.has(k)).map(key=>({key,on:on.has(key)}))].filter(f=>FIELDS.includes(f.key)&&can(f.key));
 }
+/** The layout as data: the page's own fields and no other, each cell in full. */
+export const csvForm=(l:Layout):Layout=>({...l,compact:false,properties:fieldsOf(l)});
 /** Names a field here: "People" and the contract's own words. */
 export const fieldName=(k:FieldKey)=>VIEW_PROPERTY_DEFINITIONS[k as keyof typeof VIEW_PROPERTY_DEFINITIONS].label.replace(/ \(.*\)$/,'');
 
@@ -125,7 +127,8 @@ export function layoutTitle(l:Layout):string{
 export interface Person{id:string;name:string;full:string;marks:('lead'|'ot'|'ext'|'sup'|'tr')[];tags:{name:string;colour:string}[];depth:number;state:''|'absent'|'leaving'|'proposed'}
 /** One thing drawn in a cell: a session (its people inside) or one person's duty on it. */
 export interface Item{id:string;state:'duty'|'open'|'none'|'closed';context:boolean;hue:string;colourKey:string;colourName:string;colourCode:string;/** Its coverage's few letters inside a bar. */letter:string;code:string;typeName:string;
-  start:string;end:string;hours:number;date:string;facts:{key:FieldKey|'date';text:string}[];people:Person[]|null;others:number;self:Person|null;lead:string;open:number;fields:FieldKey[]}
+  start:string;end:string;hours:number;date:string;facts:{key:FieldKey|'date';text:string}[];people:Person[]|null;others:number;self:Person|null;lead:string;open:number;fields:FieldKey[];
+  /** All a sheet shows or could show of it but its day: days join into one only where this is the same. */same:string}
 export interface Column{key:string;head:string;sub:string;label:string;weekend:boolean;
   /** Its short name beside a cell of its own (a phone's list). */brief?:string;
   /** A day no duty here starts on, drawn because one runs into it. */tail?:boolean}
@@ -237,7 +240,8 @@ export function buildLayout(data:PrintData,layout:Layout):LayoutModel{
       else if(k==='hours'&&!own)facts.push({key:k,text:hoursWords(hours)});
       else if(k==='places'&&data.tallies&&data.checked&&s.cover&&!s.closed&&!s.context)facts.push({key:k,text:`${s.cover.available}/${s.cover.required} places`});}
     const lead=p?.supervisor_person_id&&has('supervisor')?names.get(p.supervisor_person_id)||'':'';
-    return {id:s.id,state:u.state,context:!!s.context,hue:s.closed?'slate':hueOf.get(colourId(s))||s.hues?.[by]||s.colour,...colourOf(s),letter:letterOf.get(colourId(s))||'',code:codeOf(s),typeName:s.type_name,start,end,hours,date:s.day,facts,fields,
+    const alike=JSON.stringify([typeId(s),s.service_ids,s.location_id,timeWords(start,end,zone),hours,facts.filter(f=>f.key!=='date'),openOf(s),!!p?.team_lead,!!p?.overtime,!!p?.external,p?.participation,p?.supervisor_person_id]);
+    return {id:s.id,same:alike,state:u.state,context:!!s.context,hue:s.closed?'slate':hueOf.get(colourId(s))||s.hues?.[by]||s.colour,...colourOf(s),letter:letterOf.get(colourId(s))||'',code:codeOf(s),typeName:s.type_name,start,end,hours,date:s.day,facts,fields,
       people:!personItems&&l.kind!=='bars'&&u.state!=='closed'&&has('people')?people(s,only):null,others:!p&&has('people')?s.hidden_count||0:0,
       self:p?person(s,p,0,p.absent?'absent':p.proposed_remove?'leaving':p.id?'':'proposed'):null,lead,open:showOpen&&u.state!=='closed'&&(u.state==='open'||!byPerson)?openOf(s):0};};
 
@@ -336,19 +340,21 @@ function barsOf(list:{u:Unit;i:Item}[],from:string,zone:string):{bars:Bar[];lane
 }
 /** Whether a duty works through to the next morning, by the clock. */
 export const isOvernight=(i:Item,zone:string)=>i.state!=='closed'&&dayAt(i.end,i.date,zone)>=1+OVERNIGHT;
-/** A line's bars over whole days, for the days a page draws: neighbours alike in coverage, night and state are one. Open
- *  places of one coverage are one a day, their number added up. Every item is in exactly one block. */
+/** A line's bars over whole days, for the days a page draws: neighbours alike in all a sheet could say of them are one, so
+ *  a joined bar hides no other place, service, duty or time. Open places of one coverage are one a day, their number added
+ *  up, and join the next day's only where those are the same ones. Every item is in exactly one block. */
 export function dayBlocks(line:Line,days:readonly string[],zone:string):Block[]{
-  const by=new Map<string,Item[]>(),out:(Block&{key:string})[]=[];for(const b of line.bars)by.set(b.day,[...(by.get(b.day)||[]),b.item]);
+  const by=new Map<string,Item[]>(),out:(Block&{key:string;last:string})[]=[];for(const b of line.bars)by.set(b.day,[...(by.get(b.day)||[]),b.item]);
   const like=(i:Item)=>JSON.stringify([i.colourKey,i.state,i.context,isOvernight(i,zone),i.self?.state||'']);
-  let before:(Block&{key:string})[]=[];
+  const all=(x:readonly Item[])=>x.map(i=>i.same).sort().join();
+  let before:(Block&{key:string;last:string})[]=[];
   for(const [n,day] of days.entries()){
     const own=by.get(day)||[],slots:{key:string;items:Item[]}[]=[];
     for(const i of line.pseudo?[...own].sort((a,b)=>collator.compare(a.colourName,b.colourName)):own){const key=like(i),had=line.pseudo&&slots.find(s=>s.key===key);if(had)had.items.push(i);else slots.push({key,items:[i]});}
-    const next=n>0&&addDay(days[n-1],1)===day,open=(x:readonly Item[])=>x.reduce((a,i)=>a+i.open,0);
+    const next=n>0&&addDay(days[n-1],1)===day;
     before=slots.map((s,lane)=>{const b=before[lane];
-      if(next&&b&&b.key===s.key&&b.share===slots.length&&(!line.pseudo||open(b.items)/b.days.length===open(s.items))){b.days.push(day);b.items.push(...s.items);return b;}
-      const made={key:s.key,days:[day],items:[...s.items],lane,share:slots.length,into:0,overnight:isOvernight(s.items[0],zone)};out.push(made);return made;});}
+      if(next&&b&&b.key===s.key&&b.share===slots.length&&b.last===all(s.items)){b.days.push(day);b.items.push(...s.items);return b;}
+      const made={key:s.key,last:all(s.items),days:[day],items:[...s.items],lane,share:slots.length,into:0,overnight:isOvernight(s.items[0],zone)};out.push(made);return made;});}
   // A night's end shows in the next morning where nothing else is drawn there.
   // A duty of more days fills them.
   for(const b of out)if(b.overnight){const last=b.days.at(-1)!;let left=Math.max(...b.items.filter(i=>i.date===last).map(i=>dayAt(i.end,last,zone)))-1;
@@ -375,6 +381,8 @@ export const sheetFacts=(m:LayoutModel):string=>!m.total?'':[plural(m.drawn,'ses
 
 // ---- Words (CSV cells, accessible names) ----
 export const STATE_WORDS:Record<Exclude<Person['state'],''>,string>={absent:'away',leaving:'leaving',proposed:'proposed'};
+/** A session of which nothing chosen is known here: it is still counted, and its name stays out. */
+export const UNSAID='Session';
 export const openWords=(n:number)=>`${n} open ${n===1?'place':'places'}`;
 export const personWords=(p:Person,mark:(k:Person['marks'][number])=>string)=>[p.name,...p.tags.map(t=>'#'+t.name)].join(' ')+([...p.marks.map(mark),...(p.state?[STATE_WORDS[p.state]]:[])].filter(Boolean).length?` (${[...p.marks.map(mark),...(p.state?[STATE_WORDS[p.state]]:[])].filter(Boolean).join(', ')})`:'');
 /** An item in one line: its facts, its people, what is open, and any state, in the fields' order. */
@@ -387,7 +395,7 @@ export function itemWords(i:Item,mark:(k:Person['marks'][number])=>string,none:s
   if(i.open)parts.push(openWords(i.open));else if(i.state==='none')parts.push(none);
   if(i.state==='closed')parts.push('Closed');
   if(i.context)parts.push('published');
-  return parts.join(' · ')||i.typeName;
+  return parts.join(' · ')||UNSAID;
 }
 /** Places filled of needed, as drawn; a file of data says "3 of 4", which no spreadsheet turns into a date. */
 export const coverWords=(c:Cover|null,data=false)=>!c?'':c.known?data?`${c.have} of ${c.need}`:`${c.have}/${c.need}`:data?'Not known':'?';
@@ -407,17 +415,16 @@ export function layoutRows(m:LayoutModel,mark:(k:Person['marks'][number])=>strin
     }
     if(m.cover)out.push([...(grouped?['']:[]),'Places filled / needed',...factKeys.map(()=>''),...m.cover.map(c=>coverWords(c,true)),...totals.map(()=>'')]);
   }else{
-    const people=l.kind==='bars'||l.rows==='person',facts=m.fields.filter(k=>!['time','open','people','lead','overtime','supervisor','tags'].includes(k));
-    if(l.kind==='bars'&&!facts.includes('duty'))facts.push('duty');
-    const colour=l.kind==='bars'&&l.colour_by!=='type'&&l.colour_by!==l.group_by?[PRINT_COLOUR_LABELS[l.colour_by]]:[];
-    out.push([...(grouped?[m.groupHead]:[]),...(people?['Person']:[]),...colour,'Start date','Start','End date','End',...facts.map(fieldName),...(!people&&m.fields.includes('people')?['People']:[]),...(people?['Marks']:[]),...(m.fields.includes('open')||l.kind==='bars'?['Open places']:[]),'Status']);
+    const people=l.kind==='bars'||l.rows==='person',timed=m.fields.includes('time'),facts=m.fields.filter(k=>!['time','open','people','lead','overtime','supervisor','tags'].includes(k));
+    const colour=l.kind==='bars'&&!(l.colour_by==='type'&&facts.includes('duty'))&&l.colour_by!==l.group_by?[PRINT_COLOUR_LABELS[l.colour_by]]:[];
+    out.push([...(grouped?[m.groupHead]:[]),...(people?['Person']:[]),...colour,...(timed?['Start date','Start','End date','End']:['Date']),...facts.map(fieldName),...(!people&&m.fields.includes('people')?['People']:[]),...(people?['Marks']:[]),...(m.fields.includes('open')?['Open places']:[]),'Status']);
     for(const g of m.groups)for(const {line,i} of g.lines.flatMap(line=>[...line.bars.map(b=>b.item),...[...line.cells.values()].flat()].map(i=>({line,i})))){
-      const a=toLocal(i.start,m.zone),b=toLocal(i.end,m.zone),said=new Map(i.facts.map(f=>[f.key,f.text]));said.set('duty',i.typeName);
+      const a=toLocal(i.start,m.zone),b=toLocal(i.end,m.zone),said=new Map(i.facts.map(f=>[f.key,f.text]));
       const own=i.self?[...i.self.marks.map(mark),i.lead&&'with '+i.lead].filter(Boolean).join(', '):'';
       out.push([...(grouped?[g.name]:[]),...(people?[i.self?i.self.name:line.name||(i.state==='open'?'Open places':i.state==='closed'?'Closed':m.none)]:[]),...(colour.length?[i.colourName]:[]),
-        a.slice(0,10),a.slice(11),b.slice(0,10),b.slice(11),...facts.map(k=>said.get(k)||''),
+        ...(timed?[a.slice(0,10),a.slice(11),b.slice(0,10),b.slice(11)]:[i.date]),...facts.map(k=>said.get(k)||''),
         ...(!people&&m.fields.includes('people')?[[...(i.people||[]).map(p=>personWords(p,mark)),...(i.others?[`+${plural(i.others,'other')}`]:[])].join('; ')]:[]),...(people?[own]:[]),
-        ...(m.fields.includes('open')||l.kind==='bars'?[i.open?String(i.open):'']:[]),
+        ...(m.fields.includes('open')?[i.open?String(i.open):'']:[]),
         [i.state==='closed'?'Closed':i.state==='none'?m.none:'',i.self?.state?STATE_WORDS[i.self.state]:'',i.context?'Published':''].filter(Boolean).join(', ')]);
     }
     const width=out[0].length;if(m.groups.some(g=>g.cover)||m.cover)for(const [name,cover] of [...m.groups.filter(g=>g.cover).map(g=>[g.name,g.cover!] as const),...(m.cover?[['All',m.cover] as const]:[])])

@@ -4260,6 +4260,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             raise
         if approval_error is not None:
             raise approval_error
+        from .approved_rules import compare
+        rule_changes = compare(db, workspace, checked={row['id'] for row in acquired['policies']})
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
         from .published_changes import change_list, draft_changes, materialize_absences, on_published
@@ -4336,6 +4338,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                 'gap_acknowledgements': acknowledged_gaps.audit_rows(workspace),
                 'review_items': acknowledged_gaps.review_items(workspace),
                 'review_item_decisions': result.get('review_item_decisions', []),
+                'rule_changes': rule_changes,
                 "message": "Publication committed. Notifications are queued, not acknowledged."}
     workspace.revision += 1
     if workspace.status != 'draft':

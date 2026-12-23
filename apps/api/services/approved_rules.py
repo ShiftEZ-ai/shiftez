@@ -1,0 +1,93 @@
+"""Rules changed since a rota was submitted or approved, and rules in force that its check does not use.
+
+Both are said to the person who can publish; neither stops them. A change that asks for a new approval makes the review
+out of date (`reviews.inputs_match`), which has its own words, so it is not repeated here."""
+import json
+
+from sqlalchemy import func, select
+
+from apps.api import models as m
+from apps.api.auth import can_read_rules
+from apps.api.input_changes import POLICY_INPUT_FIELDS
+from apps.api.snapshots import domain_snapshot, policies_as_of
+from packages.contracts import schemas as s
+
+
+def _reviewed_at(db, workspace):
+    """When the last person decided on this rota as it is: its approval, else its submission."""
+    if workspace.status == 'approved':
+        for model in (m.ReviewDecision, m.Approval):
+            decided = db.scalar(select(func.max(model.created_at)).where(
+                model.workspace_id == workspace.id, model.content_revision == workspace.content_revision))
+            if decided:
+                return decided
+    return workspace.submitted_at
+
+
+def _in_force(policies, workspace):
+    """The department's rules that reach this rota's days: not another rota's own rule."""
+    first, last = workspace.starts_on.isoformat(), workspace.ends_on.isoformat()
+    return {row['id']: row for row in policies
+            if row['definition'].get('workspace_id') in (None, workspace.id) and row.get('active', True)
+            and str(row['starts_on']) < last and (not row.get('ends_on') or first < str(row['ends_on']))}
+
+
+def _content(row):
+    return json.dumps([row.get(field) for field in POLICY_INPUT_FIELDS], sort_keys=True, default=str)
+
+
+def _earlier_versions(row):
+    """What a new version stands in for: the rule it replaces or merges, or its catalogue entry."""
+    definition = row['definition']
+    return {definition.get('replaces_id'), *(definition.get('merged_ids') or ())} - {None}
+
+
+def _recorded_rules(db, workspace):
+    """The rules the stored check used, as it recorded them (`rota_summary.fix_list_context`); not the whole check."""
+    sources = db.scalar(select(m.Workspace.validation['fix_list_context']['sources']).where(m.Workspace.id == workspace.id))
+    return {json.loads(key)[0] for key in sources or {}}
+
+
+def compare(db, workspace, *, checked=None):
+    """{'changed': [...], 'not_checked': [...]} for a submitted or approved rota. `checked`: the rules of a check just made;
+    without them, the rules of the stored check, and of the check Publish would make where that leaves a question."""
+    since, department = _reviewed_at(db, workspace), [workspace.department_id]
+    today = _in_force(policies_as_of(db, None, m.now(), department_ids=department), workspace)
+    then = _in_force(policies_as_of(db, None, since, department_ids=department), workspace) if since else today
+    if checked is None:
+        checked = _recorded_rules(db, workspace)
+        if today.keys() - checked:
+            checked = {row['id'] for row in domain_snapshot(db, workspace)['policies']}
+    not_checked = [today[ident] for ident in today.keys() - checked]
+    left_out = {row['id'] for row in not_checked}
+    replaced, catalogue = set(), set()
+    changed = []
+    for ident, row in today.items():
+        if ident in then and _content(row) == _content(then[ident]):
+            continue
+        entry = row['definition']['rule'].get('id')
+        before = ident in then or bool(_earlier_versions(row) & then.keys()) or bool(entry) and any(
+            old['definition']['rule'].get('id') == entry for old in then.values())
+        replaced |= _earlier_versions(row)
+        catalogue |= {entry} - {None}
+        if ident not in left_out:
+            changed.append({'id': ident, 'name': row['name'], 'change': 'changed' if before else 'added'})
+    changed += [{'id': ident, 'name': row['name'], 'change': 'removed'} for ident, row in then.items()
+                if ident not in today and ident not in replaced and row['definition']['rule'].get('id') not in catalogue]
+    order = {'changed': 0, 'added': 1, 'removed': 2}
+    return {'changed': sorted(changed, key=lambda row: (order[row['change']], row['name'], row['id'])),
+            'not_checked': sorted(({'id': row['id'], 'name': row['name']} for row in not_checked),
+                                  key=lambda row: (row['name'], row['id']))}
+
+
+def for_reader(db, actor, workspace, *, outdated):
+    """The comparison for someone who may publish this rota, or None. Names only for those who may read rules."""
+    if (workspace.status not in ('submitted', 'approved') or workspace.archived_at is not None or outdated
+            or not actor.permits(*s.PERMISSIONS['workspace.publish'])):
+        return None
+    found = compare(db, workspace)
+    if not any(found.values()):
+        return None
+    if can_read_rules(actor):
+        return found
+    return {key: [{**row, 'id': None, 'name': None} for row in rows] for key, rows in found.items()}

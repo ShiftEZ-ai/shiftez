@@ -1,0 +1,139 @@
+"""Whoever can publish a rota is told which rules changed since its review, and which rules in force its check does not use."""
+import pytest
+from sqlalchemy import select
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.services import approved_rules
+from .governance_support import identity
+from .test_mandatory_rule_after_draft import BOTH, FRIDAY, SATURDAY, step
+from .test_rule_catalogue_api import approve, line, propose
+
+LIMIT = {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}
+
+
+def weekly_limit(h, maximum=1, previous=None):
+    """An advisory rule from the rule catalogue, or a new version of it."""
+    row = line(numbers={'max': {'value': maximum, 'level': 'medium'}})
+    version = {'policy_id': previous['id'], 'revision': previous['revision']} if previous else {}
+    return approve(h, propose(h, 'duties_per_week', [row], **version)['record'])
+
+
+def fair_share(h, people):
+    row = line(who={'conditions': [{'field': 'person_ids', 'values': people}]}, numbers={'apply': {'value': None, 'level': 'medium'}},
+               settings={'balance_goal': {'metric': 'duties', 'period': 'rota', 'share_by': 'equal'}})
+    return approve(h, propose(h, 'fair_share', [row])['record'])
+
+
+def replacement(h, rule, **numbers):
+    """A new version of a rule from an "Add rule" form."""
+    definition = rule['definition']
+    saved = h.command('coordinator', 'policy.create', {'name': rule['name'], 'owner': 'Synthetic owner', 'source': 'Synthetic source',
+        'starts_on': '2020-01-01', 'definition': {**{key: definition[key] for key in ('scope', 'severity', 'exception_allowed')},
+                                                  'rule': {**definition['rule'], **numbers}, 'replaces_id': rule['id']}})['record']
+    return h.command('approver', 'policy.activate', {'reason': 'Independent review'}, saved['id'], saved['revision'])['record']
+
+
+def draft(h):
+    rota = h.workspace()
+    for day in (FRIDAY, SATURDAY):
+        rota = h.shift(rota, *day)['workspace']
+    return rota
+
+
+def approved(h, rota=None):
+    rota = rota or draft(h)
+    step(h, rota, 'submit', status=200)
+    return step(h, rota, 'approve', 'approver', status=200)['workspace']
+
+
+def told(h, rota, role='coordinator'):
+    """What the page and the Publish dialog read; both are the same."""
+    path = f"/api/workspaces/{rota['id']}"
+    whole, compact = h.get(role, path).get('rule_changes'), h.get(role, path + '?view=compact').get('rule_changes')
+    assert whole == compact
+    return whole
+
+
+def names(found, key):
+    return [(row['name'], row['change']) if key == 'changed' else row['name'] for row in (found or {}).get(key, [])]
+
+
+@BOTH
+def test_rules_changed_since_the_approval_are_named_and_recorded(h, monkeypatch):
+    kept, gone = (h.policy({'kind': 'run_length', 'maximum': days}, severity='advisory') for days in (5, 6))
+    weekly = weekly_limit(h, 5)
+    rota = approved(h)
+    # Nothing changed: nothing is said, and no second look at the rota's inputs is needed.
+    with monkeypatch.context() as patch:
+        patch.setattr(approved_rules, 'domain_snapshot', lambda *_: pytest.fail('read the inputs again'))
+        assert told(h, rota) is None
+    weekly_limit(h, 1, weekly)
+    fair_share(h, h.seed['people'][:2])
+    h.command('approver', 'policy.retire', {'reason': 'Synthetic retirement'}, gone['id'], gone['revision'])
+    found = told(h, rota)
+    assert names(found, 'changed') == [('Duties per week', 'changed'), ('Fair share', 'changed'), (gone['name'], 'removed')]
+    assert names(found, 'not_checked') == [] and kept['name'] not in str(found)
+    assert told(h, rota, 'approver') == found
+    published = step(h, rota, 'publish', status=200)
+    with transaction(h.app.state.engine) as db:
+        entry = db.scalar(select(m.AuditEvent).where(m.AuditEvent.action == 'workspace.publish', m.AuditEvent.target_id == rota['id']))
+        assert entry.detail['rule_changes'] == found == published['rule_changes']
+
+
+@BOTH
+def test_rules_the_check_does_not_use_are_named_however_old_they_are(h):
+    rota = draft(h)
+    # Added after the draft and before the approval, in the forms "Add a rule for this person" and "Add a rule for Fridays".
+    person = h.policy(LIMIT, {'person_id': h.seed['people'][0]}, severity='advisory')
+    fridays = h.policy(LIMIT, {'weekdays': [4]}, severity='advisory')
+    approved(h, rota)
+    found = told(h, rota)
+    assert names(found, 'changed') == [] and names(found, 'not_checked') == sorted([person['name'], fridays['name']])
+    # A new version is named once, under the name people know it by.
+    replacement(h, person, maximum=2)
+    assert names(told(h, rota), 'changed') == []
+    assert names(told(h, rota), 'not_checked') == sorted([person['name'], fridays['name']])
+    # Taken in, they are part of the check and nothing is said.
+    step(h, rota, 'reopen', status=200)
+    h.refresh_draft_baseline(h.detail(rota)['workspace'])
+    step(h, rota, 'submit', status=200)
+    assert told(h, rota) is None
+
+
+@BOTH
+def test_only_rules_that_reach_this_rota_count_and_a_new_name_is_no_change(h):
+    rule = h.policy({'kind': 'run_length', 'maximum': 6}, severity='advisory')
+    rota, other = draft(h), h.workspace('Synthetic other rota', '2026-11-01', '2026-11-08')
+    approved(h, rota)
+    h.policy(LIMIT, severity='advisory', workspace_id=other['id'])
+    later = h.command('coordinator', 'policy.create', {'name': 'Synthetic later rule', 'owner': 'Synthetic owner', 'source': 'Synthetic source',
+        'starts_on': '2026-10-11', 'definition': {'rule': LIMIT, 'scope': {}, 'severity': 'advisory', 'exception_allowed': False}})['record']
+    h.command('approver', 'policy.activate', {'reason': 'Independent review'}, later['id'], later['revision'])
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Policy, rule['id']).name = 'Synthetic new name'
+    assert told(h, rota) is None
+
+
+@BOTH
+def test_who_is_told_and_when(h):
+    rota = approved(h)
+    h.policy(LIMIT, severity='advisory')
+    for role in ('programme_lead', 'auditor'):
+        if role not in h.seed['identities']:
+            identity(h, role, [role])
+        assert told(h, rota, role) is None
+    assert told(h, rota) and told(h, rota, 'admin')
+    # A change that asks for a new approval has its own words, and these lines are left out.
+    h.policy({'kind': 'max_duties', 'maximum': 9, 'window': 'week'})
+    assert h.get('coordinator', f"/api/workspaces/{rota['id']}")['review_progress']['stale_inputs']
+    assert told(h, rota) is None
+    step(h, rota, 'reopen', status=200)
+    assert told(h, rota) is None
+
+
+def test_names_are_only_for_those_who_may_read_rules(h, monkeypatch):
+    rota = approved(h)
+    weekly_limit(h)
+    monkeypatch.setattr(approved_rules, 'can_read_rules', lambda _actor: False)
+    assert told(h, rota) == {'changed': [{'id': None, 'name': None, 'change': 'added'}], 'not_checked': []}

@@ -26280,6 +26280,112 @@
     "type": "object"
   },
   "WorkspaceCompactDetail": {
+    "$defs": {
+      "ChangedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "change": {
+            "enum": [
+              "changed",
+              "added",
+              "removed"
+            ],
+            "title": "Change",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "change"
+        ],
+        "title": "ChangedRule",
+        "type": "object"
+      },
+      "ReviewedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "ReviewedRule",
+        "type": "object"
+      },
+      "ReviewedRuleChanges": {
+        "additionalProperties": false,
+        "description": "For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.",
+        "properties": {
+          "changed": {
+            "items": {
+              "$ref": "#/$defs/ChangedRule"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "not_checked": {
+            "items": {
+              "$ref": "#/$defs/ReviewedRule"
+            },
+            "title": "Not Checked",
+            "type": "array"
+          }
+        },
+        "required": [
+          "changed",
+          "not_checked"
+        ],
+        "title": "ReviewedRuleChanges",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "view": {
@@ -26379,6 +26485,17 @@
         ],
         "default": null,
         "title": "Planning Context"
+      },
+      "rule_changes": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReviewedRuleChanges"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [

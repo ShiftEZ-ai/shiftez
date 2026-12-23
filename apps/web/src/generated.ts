@@ -1329,6 +1329,12 @@ export type ChangedInputFact = {
   "after"?: Record<string, unknown> | null;
 };
 
+export type ChangedRule = {
+  "id": string | null;
+  "name": string | null;
+  "change": "changed" | "added" | "removed";
+};
+
 export type CheckItem = {
   "id": string;
   "section": "missing" | "unknown" | "unsure" | "cell";
@@ -5530,6 +5536,16 @@ export type ReviewStep = {
   "escalation_role"?: "approver" | "programme_lead" | null;
 };
 
+export type ReviewedRule = {
+  "id": string | null;
+  "name": string | null;
+};
+
+export type ReviewedRuleChanges = {
+  "changed": Array<ChangedRule>;
+  "not_checked": Array<ReviewedRule>;
+};
+
 export type RevisionRef = {
   "id": string;
   "revision": number;
@@ -8190,6 +8206,7 @@ export type WorkspaceCompactDetail = {
   "swap_id": string | null;
   "approvals": Array<Record<string, unknown>>;
   "planning_context"?: Record<string, unknown> | null;
+  "rule_changes"?: ReviewedRuleChanges | null;
 };
 
 export type WorkspaceForkInput = {

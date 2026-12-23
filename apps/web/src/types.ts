@@ -1,5 +1,5 @@
 import type {QuotaReport} from './quotas.js';
-import type { TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession } from './generated.js';
+import type { TypeDefinition, SeriesDefinition, DateSetMarker, PublishedScheduleSummary, ScheduleSession, ReviewedRuleChanges } from './generated.js';
 /** A named date on a day (date_set_markers of the schedule and calendar reads). */
 export type {DateSetMarker};
 
@@ -53,6 +53,8 @@ export interface WorkspaceData {/** An edit's reply named newer scheduling input
   participantsFiltered?: boolean;
   /** The server's contributor test for the viewer (any edit, swap party or alias): approving is self-approval. */
   reviewer_involved?: boolean;
+  /** For whoever can publish it: rules changed since its review, and rules in force that its check does not use. */
+  rule_changes?: ReviewedRuleChanges | null;
   /** The swap this amendment carries out; its check's scope is `published_changes`. */
   swap_id?: string | null;
   /** The department's named dates in view, by day (date_sets.ts dateMarks): from the published window's read. */

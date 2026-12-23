@@ -343,6 +343,21 @@ class LivePulse(Schema):
     generation_progress: int | None = None
 
 
+class ReviewedRule(Schema):
+    id: ID | None
+    name: str | None
+
+
+class ChangedRule(ReviewedRule):
+    change: Literal['changed', 'added', 'removed']
+
+
+class ReviewedRuleChanges(Schema):
+    """For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use."""
+    changed: list[ChangedRule]
+    not_checked: list[ReviewedRule]
+
+
 class WorkspaceCompactDetail(Schema):
     view: Literal['compact'] = 'compact'
     workspace: dict[str, Any]
@@ -359,6 +374,7 @@ class WorkspaceCompactDetail(Schema):
     swap_id: ID | None
     approvals: list[dict[str, Any]]
     planning_context: dict[str, Any] | None = None
+    rule_changes: ReviewedRuleChanges | None = None
 
 
 class WorkspacePartQuery(Schema):

@@ -727,16 +727,15 @@ def department_generation_finish(scale_harness, monkeypatch):
         if getattr(held, 'phase', None) == 'finish' and statement.lstrip().startswith('SELECT'):
             finish_reads.append(statement)
 
-    persist_portion, persist_candidate = worker.persist_evidence_portion, worker.persist_generation_candidate
+    store_portion, persist_candidate = generation_evidence.store_evidence_portion, worker.persist_generation_candidate
     store_candidate, insert_evidence = worker.store_generation_candidate, generation_evidence._insert_evidence
     search, generate, dumps = cp_sat._search, cp_sat.generate, worker.json.dumps
 
     def pause_evidence(*args, first, **kwargs):
-        stored = persist_portion(*args, first=first, **kwargs)
-        if first:
+        store_portion(*args, first=first, **kwargs)
+        if first:  # its rows are written; its transaction stays open for a save, which must not need to wait for its end
             storing_evidence.set()
-            assert resume_evidence.wait(30)
-        return stored
+            resume_evidence.wait(60)
 
     def written_evidence(*args):
         evidence_phases.append(getattr(held, 'phase', None))
@@ -792,7 +791,9 @@ def department_generation_finish(scale_harness, monkeypatch):
 
     monkeypatch.setattr(database, 'transaction', tracked)
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .05)
-    monkeypatch.setattr(worker, 'persist_evidence_portion', pause_evidence)
+    for limit in ('EVIDENCE_PORTION_SECONDS', 'EVIDENCE_SECONDS'):
+        monkeypatch.setattr(worker, limit, 600)  # the first portion waits for a whole save
+    monkeypatch.setattr(generation_evidence, 'store_evidence_portion', pause_evidence)
     monkeypatch.setattr(generation_evidence, '_insert_evidence', written_evidence)
     monkeypatch.setattr(worker, 'store_generation_candidate', candidate_write)
     monkeypatch.setattr(worker, 'persist_generation_candidate', persisted_candidate)
@@ -858,6 +859,7 @@ def test_department_generation_finish_prepares_before_the_writer(department_gene
     # Count writer phases only; durations stay in the wall benchmark below.
     phases = [phase for phase, _, _ in timings]
     assert phases.count('shift.create') >= len(saves)
+    assert phases.index('shift.create') < phases.index('stage_evidence')  # saved while a portion was being written
     assert 0 < len(finish_reads) <= 12
     assert not any(re.search(r'jobs\.(?:input_snapshot|result)\b|FROM workspace_baselines', sql)
                                     for sql in finish_reads)

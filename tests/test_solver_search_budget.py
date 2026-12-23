@@ -266,6 +266,10 @@ def test_a_large_preparation_is_encoded_in_pieces_of_the_same_json(monkeypatch, 
     assert ''.join(pieces) == json.dumps(state, ensure_ascii=False, separators=(',', ':'))
     if piece < 1000:
         assert max(map(len, pieces)) < len(json.dumps(state)) / 4
+        encoded, dumps = [], json.dumps
+        monkeypatch.setattr(solver_resume.json, 'dumps', lambda *args, **kwargs: encoded.append(dumps(*args, **kwargs)) or encoded[-1])
+        solver_resume.compress_state(state)
+        assert max(map(len, encoded)) < len(dumps(state)) / 4
 
 
 def test_prepared_state_compression_roundtrip_and_legacy_raw_support(monkeypatch):

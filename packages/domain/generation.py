@@ -2094,7 +2094,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             active = ctx['active_tier'].get(sid, [])
             if active and pid not in active:
                 tier_miss += 1
-            turns = defaultdict(int)
+            turns = defaultdict(int, ctx['prior_turns'])
             prev_worked = {}
             earlier_today = set()
             target_unit_tier = []

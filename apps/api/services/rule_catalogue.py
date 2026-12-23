@@ -1862,6 +1862,97 @@ def _companion_supervision_warnings(db, actor, data, row, lines, a, b):
     return found
 
 
+def _fixed_places(tree, locations):
+    """The places (with everything inside them) a line's Where limits it to; None: any place."""
+    from packages.domain.fairness import places_within
+    if not tree:
+        return None
+    limits = [_fixed_places(c, locations) if 'conditions' in c else
+              set(places_within(locations, c['values'])) if c['field'] == 'location_ids' and c.get('op', 'any') in ('any', 'is') else None
+              for c in tree.get('conditions') or ()]
+    if tree.get('match', 'all') != 'all':
+        return None if not limits or None in limits else set().union(*limits)
+    limits = [places for places in limits if places is not None]
+    return set.intersection(*limits) if limits else None
+
+
+def _split_order_warnings(db, actor, data, row, lines, would, a, b):
+    """Mandatory placement-order lines whose positions are never compared with others that rank the same people.
+
+    Positions are compared only inside one rule and one order scope (fill_priority.mandatory_order_groups). A department
+    has one rule that can hold a mandatory order, so a split is either two order scopes inside it or another active rule
+    that also ranks places. Nothing is merged: the author decides."""
+    from packages.contracts.rule_catalogue import catalogue_entry
+    from packages.domain.fill_priority import allocation_order_rules
+    from packages.domain.rule_lines import _overlap, expand
+
+    def order_lines(policy):
+        return [c for c in allocation_order_rules(expand(policy, outrank=False)) if c.get('active', True)]
+
+    def scope_of(copy):
+        return copy['definition']['rule'].get('order_scope', 'location')
+
+    def places(copy):
+        return None if scope_of(copy) == 'department' else _fixed_places(where[copy['template_line']['id']], data['locations'])
+
+    def shared(ours, theirs, reached):
+        """People both lines rank at places and dates they have in common."""
+        here, there = places(ours), places(theirs)
+        if (here is not None and there is not None and not here & there
+                or not _overlap((ours.get('starts_on'), ours.get('ends_on')), (theirs.get('starts_on'), theirs.get('ends_on')))):
+            return set()
+        return would.get(ours['template_line']['id'], set()) & reached.get(theirs['template_line']['id'], set())
+
+    mine = [c for c in order_lines(row) if c['definition']['severity'] == 'mandatory']
+    if not mine:
+        return []
+    position = {line['id']: n for n, line in enumerate(lines)}
+    where = {line['id']: line.get('where') for line in lines}
+    found = []
+
+    def warn(ours, people, message, **other):
+        line_id = ours['template_line']['id']
+        found.append({'kind': 'split_order', 'line': position[line_id], 'line_id': line_id, 'people': len(people),
+                      'message': message.format(people=f"{len(people)} of the same {'person' if len(people) == 1 else 'people'}"),
+                      **other})
+
+    for ours in mine:
+        for theirs in mine:
+            if scope_of(ours) != scope_of(theirs) and (people := shared(ours, theirs, would)):
+                other_id = theirs['template_line']['id']
+                warn(ours, people, 'Another mandatory line ranks {people} with a different order scope. Positions are only '
+                     'compared within one order scope, so neither order is checked against the other. Give both lines the '
+                     'same order scope to rank their places together', other=position[other_id], other_id=other_id)
+    for policy in policies_with_status(db, actor, 'active'):
+        rule = policy.definition['rule']
+        if not policy.active or policy.definition.get('workspace_id'):
+            continue
+        other = record(policy)
+        if rule['kind'] == 'catalogue':
+            entry = catalogue_entry(rule['id'], rule.get('catalogue_version', 1))
+            if rule['id'] == row['definition']['rule']['id'] or 'session_priority' not in (entry or {}).get('numbers', {}):
+                continue
+        elif rule['kind'] == 'allocation_preference' and rule.get('session_priority'):
+            try:
+                entry_id, own = migration.lines_of(other)
+            except (migration.Kept, ValueError, KeyError):
+                continue  # Rules that cannot be read as lines are listed apart on the Rules page.
+            other = {**other, 'definition': {**other['definition'], 'rule': {'kind': 'catalogue', 'id': entry_id, 'lines': own}}}
+        else:
+            continue
+        [other] = _tagged(data, [other])
+        theirs = order_lines(other)
+        where.update({line['id']: line.get('where') for line in other['definition']['rule']['lines'] if line['id'] not in where})
+        reached = _reach(data, [other], a, b, include_held=False)[0] if theirs else {}
+        for ours in mine:
+            if people := set().union(*(shared(ours, copy, reached) for copy in theirs)):
+                warn(ours, people, 'Another rule, “' + policy.name.replace('{', '{{').replace('}', '}}') + '”, also ranks places '
+                     'for {people}. Positions are only compared within one rule, so this mandatory order is not checked '
+                     'against it. To rank these places together, put the lines in one rule',
+                     other_rule_id=policy.id, other_rule_name=policy.name)
+    return found
+
+
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
            strength_context=None):
     from pydantic import ValidationError
@@ -2007,6 +2098,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                     'message': staffing_pool_message(entry['name'], required, pool)})
         if catalogue_id == 'companion_cover':
             warnings.extend(_companion_supervision_warnings(db, actor, data, row, lines, a, b))
+        if catalogue_id == 'allocation_order':
+            warnings.extend(_split_order_warnings(db, actor, data, row, lines, would, a, b))
         by_number = outranking_by_number(row)
         outranked, both = outranking(row, by_number=by_number), _both(row, would, same=duplicate_pairs if rule == definition['rule'] else None)
         line_overlaps = _line_overlaps(row, would, outranked=outranked, both=both)

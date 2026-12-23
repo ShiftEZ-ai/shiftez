@@ -127,6 +127,9 @@ def cases(file):
     return [name for name in sorted(CASES) if (name.partition('.')[0] in named if named else name.partition('.')[0] not in others)]
 
 
+SAVES_NOTHING = ('workspace.baseline.refresh.preview', 'workspace.input.preview')  # a preview's reply has no save to speak of
+
+
 def input_revisions(world):
     with world.owner.connect() as db:
         return db.execute(select(m.Organisation.id, m.Organisation.input_revision, m.Organisation.availability_revision)
@@ -141,7 +144,11 @@ def check_command(prepared, name):
         before = input_revisions(world)
         reply = client.post('/api/commands', headers=headers(world, client, csrf), json=value)
         if reply.status_code < 300:
-            assert reply.json()['inputs_moved'] is (input_revisions(world) != before), name
+            moved, said = input_revisions(world) != before, reply.json()
+            if name in SAVES_NOTHING:
+                assert 'inputs_moved' not in said and not moved, name
+            else:
+                assert said['inputs_moved'] is moved, name
         return reply
 
     stale = {**body, **change.stale} if change.stale else older(body)

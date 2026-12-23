@@ -5665,7 +5665,9 @@ class FixListPagination(Schema):
     raw_finding_count: int = Field(ge=0)  # evidence rows before any grouping
     unique_finding_key_count: int = Field(ge=0)  # distinct published `finding_key` values among them
     merged_finding_count: int = Field(ge=0)  # exactly raw_finding_count - unique_finding_key_count
-    deduplicated: bool  # some cause stands for more than one evidence row (raw_finding_count > total)
+    deduplicated: bool = Field(description=(
+        'True when causes group findings (raw_finding_count > total) or a canonical finding_key repeats, within one '
+        'cause or across causes (merged_finding_count > 0).'))
 
 
 class FixListLeanSummary(Schema):

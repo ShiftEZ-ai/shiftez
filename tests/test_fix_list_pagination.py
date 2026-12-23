@@ -129,6 +129,15 @@ def test_causes_of_one_finding_each_are_not_called_deduplicated(listed):
     assert (nothing['total'], nothing['has_more'], nothing['deduplicated']) == (0, False, False)
 
 
+def test_a_key_repeated_across_causes_counts_as_deduplicated(listed):
+    # As many findings as causes, so only the repeated key says that two findings were merged.
+    alone = [c for c in listed(51)['causes'] if len(c['evidence']) == 1][:3]
+    causes = [alone[0], {**alone[1], 'evidence': alone[0]['evidence']}, alone[2]]
+    at = service.fix_list_page({**listed(51), 'causes': causes})['pagination']
+    assert (at['total'], at['raw_finding_count'], at['unique_finding_key_count']) == (3, 3, 2)
+    assert (at['merged_finding_count'], at['deduplicated']) == (1, True)
+
+
 def refused(value, **asked):
     with pytest.raises(Problem) as error:
         service.fix_list_page(value, **asked)
@@ -138,8 +147,13 @@ def refused(value, **asked):
 def test_a_cursor_works_only_for_the_view_and_list_it_was_cut_from(listed):
     value = listed(51)
     cursor = service.fix_list_page(value, limit=10)['pagination']['next_cursor']
-    for other in ({'level': 'must'}, {'remediation_type': 'schedule'}, {'sort': 'new'}, {'group_version_id': 'group'}):
+    for other in ({'level': 'must'}, {'remediation_type': 'schedule'}, {'sort': 'new'}, {'group_version_id': 'group'},
+                  {'view': 'lean'}, {'include_evidence': False}):
         assert refused(value, limit=10, cursor=cursor, **other) == (422, 'INVALID_CURSOR')
+    lean_cursor = service.fix_list_page(value, limit=10, view='lean', include_evidence=False)['pagination']['next_cursor']
+    for other in ({'view': 'full', 'include_evidence': False}, {'view': 'lean', 'include_evidence': True},
+                  {'view': 'full', 'include_evidence': True}):
+        assert refused(value, limit=10, cursor=lean_cursor, **other) == (422, 'INVALID_CURSOR')
     assert refused({**value, 'workspace_id': 'other-rota'}, cursor=cursor) == (422, 'INVALID_CURSOR')
     # A cause gone, added, changed or moved since the first page would skip or repeat one.
     causes = value['causes']
@@ -189,6 +203,23 @@ def test_existing_callers_keep_the_whole_list_and_gain_only_its_counts(h, rota):
     # One cause's evidence is still read on its own.
     detail = h.get('coordinator', f"{path}?view=detail&cause_id={full['causes'][50]['id']}")
     assert detail['cause'] == full['causes'][50]
+
+
+READS = ('view=lean&include_evidence=false', 'view=lean&include_evidence=true',
+         'view=full&include_evidence=false', 'view=full&include_evidence=true')
+
+
+def test_a_cursor_never_changes_what_a_read_shows(h, rota):
+    """A cursor from a read without evidence opens no page with it, nor the other way round."""
+    path = rota(51)
+    cursors = {read: h.get('coordinator', f'{path}?{read}&limit=50')['pagination']['next_cursor'] for read in READS}
+    for made_by, cursor in cursors.items():
+        for read in READS:
+            reply = h.get('coordinator', f'{path}?{read}&limit=50&cursor={cursor}', status=200 if read == made_by else 422)
+            if read == made_by:
+                assert len(reply['causes']) == 1
+            else:
+                assert reply['error']['code'] == 'INVALID_CURSOR', (made_by, read)
 
 
 def test_the_route_refuses_bad_page_requests(h, rota):

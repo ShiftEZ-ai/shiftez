@@ -167,7 +167,7 @@ def cause_reconciliation(causes):
     raw = sum(len(cause['evidence']) for cause in causes)
     unique = len({row['finding_key'] for cause in causes for row in cause['evidence']})
     return {'raw_finding_count': raw, 'unique_finding_key_count': unique,
-            'merged_finding_count': raw - unique, 'deduplicated': raw > len(causes)}
+            'merged_finding_count': raw - unique, 'deduplicated': raw > len(causes) or raw > unique}
 
 
 def fix_list(check, places, accepted_issues=(), *, context=None):

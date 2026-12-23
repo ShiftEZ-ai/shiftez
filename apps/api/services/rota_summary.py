@@ -485,11 +485,11 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
 
 
 def fix_list_page(value, *, group_version_id=None, limit=None, cursor=None, level=None, remediation_type=None,
-                  sort='priority'):
+                  sort='priority', view='full', include_evidence=True):
     """The matching causes, one page of them when asked, with counts that reconcile over every page.
 
-    A cursor names the view it was made for and the exact list it was cut from. Another filter or rota refuses it, and
-    so does a list that changed since: carrying on would skip a cause or show one twice.
+    A cursor names the read it was made for and the exact list it was cut from. Another rota, filter, `view` or
+    `include_evidence` refuses it, and so does a list that changed since: carrying on would skip a cause or show one twice.
     """
     import base64
     import json
@@ -502,20 +502,21 @@ def fix_list_page(value, *, group_version_id=None, limit=None, cursor=None, leve
     if cursor is not None:
         limit = limit or FIX_LIST_PAGE_SIZE
     if limit is not None:
-        view = digest([value['workspace_id'], group_version_id, level, remediation_type, sort])[:16]
+        asked = digest([value['workspace_id'], group_version_id, level, remediation_type, sort, view,
+                        include_evidence])[:16]
         content = digest([[cause['id'], cause['evidence_hash']] for cause in causes])[:16]
     if cursor is not None:
         try:
             made_for, cut_from, after = json.loads(base64.b64decode(cursor.encode('ascii'), altchars=b'-_', validate=True))
         except (ValueError, TypeError, RecursionError):
             made_for = cut_from = after = None
-        require(made_for == view, 'INVALID_CURSOR', 'This page is not part of this Fix list view; open the list again')
+        require(made_for == asked, 'INVALID_CURSOR', 'This page is not part of this Fix list view; open the list again')
         require(cut_from == content, 'FIX_LIST_CHANGED', 'The Fix list changed; open it again from the first page', 409)
         start = next((n for n, cause in enumerate(causes, 1) if cause['id'] == after), None)
         require(start is not None, 'INVALID_CURSOR', 'This page is not part of this Fix list view; open the list again')
     page = causes[start:start + limit] if limit is not None else causes
     has_more = start + len(page) < len(causes)
-    following = (base64.urlsafe_b64encode(json.dumps([view, content, page[-1]['id']]).encode()).decode()
+    following = (base64.urlsafe_b64encode(json.dumps([asked, content, page[-1]['id']]).encode()).decode()
                  if has_more else None)
     return {**value, 'causes': page, 'pagination': {
         'total': len(causes), 'shown': len(page), 'has_more': has_more, 'next_cursor': following, 'limit': limit,

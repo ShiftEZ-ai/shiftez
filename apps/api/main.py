@@ -2698,7 +2698,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 return {'workspace_id': result.get('workspace_id'), 'revision': result.get('revision'),
                         'fingerprint': result.get('fingerprint'), 'cause': causes[0]}
             result = fix_list_page({**result, 'causes': causes}, group_version_id=group_version_id, limit=limit,
-                                   cursor=cursor, level=level, remediation_type=remediation_type, sort=sort)
+                                   cursor=cursor, level=level, remediation_type=remediation_type, sort=sort,
+                                   view=view, include_evidence=include_evidence)
             if view == 'lean':
                 from .services.rota_summary import lean_fix_list
                 # Keep optional lean fields genuinely omitted while full/detail retain their existing defaults.

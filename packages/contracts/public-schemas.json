@@ -10565,6 +10565,7 @@
             "type": "integer"
           },
           "deduplicated": {
+            "description": "True when causes group findings (raw_finding_count > total) or a canonical finding_key repeats, within one cause or across causes (merged_finding_count > 0).",
             "title": "Deduplicated",
             "type": "boolean"
           }
@@ -30426,6 +30427,7 @@
             "type": "integer"
           },
           "deduplicated": {
+            "description": "True when causes group findings (raw_finding_count > total) or a canonical finding_key repeats, within one cause or across causes (merged_finding_count > 0).",
             "title": "Deduplicated",
             "type": "boolean"
           }
@@ -89144,6 +89146,7 @@
             "type": "integer"
           },
           "deduplicated": {
+            "description": "True when causes group findings (raw_finding_count > total) or a canonical finding_key repeats, within one cause or across causes (merged_finding_count > 0).",
             "title": "Deduplicated",
             "type": "boolean"
           }
@@ -90680,6 +90683,7 @@
             "type": "integer"
           },
           "deduplicated": {
+            "description": "True when causes group findings (raw_finding_count > total) or a canonical finding_key repeats, within one cause or across causes (merged_finding_count > 0).",
             "title": "Deduplicated",
             "type": "boolean"
           }

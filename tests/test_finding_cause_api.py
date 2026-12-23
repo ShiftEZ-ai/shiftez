@@ -587,7 +587,7 @@ def test_fix_list_pages_real_findings_and_keeps_filter_and_sort(h):
     assert cursor is None and sorted(c['id'] for c in seen) == sorted(c['id'] for c in causes)
     keys = {key for cause in seen for key in cause['canonical_finding_keys']}
     assert keys == {row['finding_key'] for row in rows} and len(keys) == at['unique_finding_key_count']
-    assert at['merged_finding_count'] == len(rows) - len(keys) and at['deduplicated'] is (len(rows) > len(causes))
+    assert at['merged_finding_count'] == len(rows) - len(keys) and at['deduplicated'] is (len(rows) > min(len(causes), len(keys)))
     assert not any('evidence' in cause for cause in seen)
     detail = h.get('coordinator', f"{path}?view=detail&cause_id={seen[0]['id']}")['cause']
     assert detail['evidence'] and {row['finding_key'] for row in detail['evidence']} == set(seen[0]['canonical_finding_keys'])

@@ -197,13 +197,13 @@ def test_how_a_save_ended_is_said_once_in_every_order(browser, live_server, h, e
         """The server has taken the role; the page has not heard of it."""
         page.evaluate('() => {live.held = true}')
         reader.lose('coordinator')
-        page.wait_for_function("() => live.waiting.some(d => !JSON.parse(d).roles.includes('coordinator'))")
+        page.wait_for_function("() => live.waiting.some(d => !JSON.parse(d).roles.includes('coordinator'))", timeout=RELOADED)
 
     def save():
         duty(page, h, 0).click()
         page.locator('.dock-panel').get_by_role('button', name=re.compile('^Change .* on this session$')).first.click()
         page.get_by_role('menuitem', name=re.compile('^Mark absent')).first.click()
-        page.wait_for_function('() => gate.answers.length === 1')
+        page.wait_for_function('() => gate.answers.length === 1', timeout=RELOADED)
         assert page.evaluate('gate.answers') == [ends]
 
     own = 'marked absent' if ends == 200 else REFUSED

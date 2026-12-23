@@ -1198,3 +1198,144 @@ def test_schedule_revision_stamp_is_one_query_and_never_reads_shifts(h, monkeypa
         lowered = sql[0].lower()
         assert "from shifts" not in lowered and "join shifts" not in lowered
         assert "from assignments" not in lowered and "from shift_services" not in lowered
+
+
+def test_schedule_revision_stamp_builds_its_statement_once_and_binds_each_readers_values(h, monkeypatch):
+    """Readers share the statement (#4299), never its values: each department and window keeps its own stamp."""
+    from dataclasses import replace
+    from apps.api.auth import authenticate
+
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    _publish_single_shift(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic other department")
+        db.add(other)
+        db.flush()
+        other_id = other.id
+        db.add(m.Availability(
+            department_id=h.seed["department_id"], person_id=h.seed["people"][0], kind="approved_leave",
+            start=datetime(2027, 2, 10, 9, tzinfo=timezone.utc), end=datetime(2027, 2, 10, 11, tzinfo=timezone.utc),
+            counts_as_unavailable=True, retracted=False, private_reason="",
+            recorded_by=h.seed["identities"]["coordinator"]))
+    client = h.client("coordinator")
+    february, april = (date(2027, 2, 1), date(2027, 3, 1)), (date(2027, 4, 1), date(2027, 5, 1))
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, client.cookies["rota_session"])
+        org = db.get(m.Organisation, actor.organisation_id)
+
+        def stamp(window, department_id=actor.department_id):
+            department = db.get(m.Department, department_id)
+            return schedule_view._schedule_revision_stamp(
+                db, replace(actor, department_id=department_id), "UTC", *window, org, department, [])
+
+        asked = [(february,), (april,), (february, other_id)]
+        fresh = []
+        for args in asked:
+            schedule_view._revision_stamp_query.cache_clear()
+            fresh.append(stamp(*args))
+        assert len(set(fresh)) == 3
+
+        def rebuilt(*_args):
+            raise AssertionError("the stamp's statement was built again")
+
+        monkeypatch.setattr(schedule_view, "union_all", rebuilt)
+        assert [stamp(*args) for args in asked] == fresh
+        assert [stamp(*args) for args in reversed(asked)] == fresh[::-1]
+
+
+def test_days_without_a_published_source_skip_the_stamp_and_are_never_out_of_date(h, monkeypatch):
+    """With no projection to reuse the tag itself is the currency check (#4299): 304 only while the answer is the same."""
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    stamps, original = [], schedule_view._schedule_revision_stamp
+    monkeypatch.setattr(schedule_view, "_schedule_revision_stamp",
+                        lambda *a, **kw: (stamps.append(1), original(*a, **kw))[1])
+    url = "/api/schedule/days?start=2027-02-01&end=2027-03-01"
+    planner, staff = h.client("coordinator"), h.client("staff")
+    workspace = fast_workspace(h, "Draft only", start="2027-02-01", end="2027-03-01")
+    first = fast_shift(h, workspace, "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00")["workspace"]
+
+    def read(client, tag=None):
+        response = client.get(url, headers={"If-None-Match": tag} if tag else {})
+        if tag is None or response.status_code == 304:
+            return response
+        assert response.status_code == 200 and response.headers["etag"] != tag
+        assert client.get(url, headers={"If-None-Match": response.headers["etag"]}).status_code == 304
+        return response
+
+    def draft_days(response):
+        return {day: rows[0]["sessions"] for day, rows in response.json()["days"].items()}
+
+    before, empty = read(planner), read(staff)
+    assert draft_days(before) == {"2027-02-12": 1} and empty.json()["sources"] == [] == list(empty.json()["days"])
+    assert read(planner, before.headers["etag"]).status_code == 304
+    assert read(staff, empty.headers["etag"]).status_code == 304
+
+    second = fast_shift(h, first, "2027-02-13T08:00:00+00:00", "2027-02-13T12:00:00+00:00")["workspace"]
+    edited = read(planner, before.headers["etag"])
+    assert draft_days(edited) == {"2027-02-12": 1, "2027-02-13": 1}
+    # A draft is private to planners: the member of staff on it learns nothing, not even that something changed.
+    assert read(staff, empty.headers["etag"]).status_code == 304
+    undone = h.command("coordinator", "workspace.undo", {"reason": "Undo the second duty"},
+                       target=workspace["id"], revision=second["revision"])["workspace"]
+    restored = read(planner, edited.headers["etag"])
+    assert draft_days(restored) == {"2027-02-12": 1}
+    h.configure("date_sets", {"name": "Synthetic dates", "entries": [
+        {"name": "Synthetic day", "first_day": "2027-02-20", "last_day": "2027-02-20"}]})
+    marked = read(planner, restored.headers["etag"])
+    assert list(marked.json()["date_set_markers"]) == ["2027-02-20"]
+    assert not stamps
+
+    # The first publication turns the stamp on, and reaches everyone who held an earlier answer.
+    fast_publish(h, undone)
+    published = read(planner, marked.headers["etag"])
+    assert published.json()["sources"][0]["kind"] == "published"
+    assert read(staff, empty.headers["etag"]).json()["days"]
+    assert stamps
+
+
+def test_readers_in_turn_see_only_their_own_published_duties_and_the_amended_ones(h, monkeypatch):
+    """One warm published source: every reader gets their own duties, and an amendment moves a duty between them at once."""
+    from dataclasses import replace
+    from apps.api.auth import authenticate
+
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    people = h.seed["people"][:3]
+    workspace = fast_workspace(h, "Shared source", start="2027-02-01", end="2027-03-01")
+    for index, person in enumerate(people):
+        day = f"2027-02-{12 + index}"
+        workspace = fast_shift(h, workspace, f"{day}T08:00:00+00:00", f"{day}T12:00:00+00:00",
+                               people=[person])["workspace"]
+    publication = fast_publish(h, workspace)["publication_id"]
+    client = h.client("staff")
+    with transaction(h.app.state.engine) as db:
+        actor = replace(authenticate(db, client.cookies["rota_session"]), roles=frozenset({"staff"}))
+
+    def read(person, tag=None):
+        with transaction(h.app.state.engine) as db:
+            new_tag, body = schedule_view.days(db, replace(actor, person_id=person), date(2027, 2, 1), date(2027, 3, 1),
+                                               if_none_match=tag)
+        return new_tag, body and {day: [duty["shift_id"] for row in rows for duty in row["duties"]]
+                                  for day, rows in body["days"].items()}
+
+    warm = [read(person) for person in people]
+    assert [list(days) for _, days in warm] == [["2027-02-12"], ["2027-02-13"], ["2027-02-14"]]
+    assert len({shift for _, days in warm for shifts in days.values() for shift in shifts}) == 3
+    assert [read(person)[1] for person in people] == [days for _, days in warm]
+    assert [read(person, tag) for person, (tag, _) in zip(people, warm)] == [(tag, None) for tag, _ in warm]
+    # Another reader's tag never answers for this one.
+    assert read(people[1], warm[0][0]) == warm[1]
+
+    amendment = fast_workspace(h, "Move one duty", start="2027-02-01", end="2027-03-01", base=publication)
+    duty = next(row for row in h.detail(amendment)["shifts"] if row["start"].startswith("2027-02-12"))
+    kept = {key: duty["participants"][0][key] for key in s.ParticipantInput.model_fields if key in duty["participants"][0]}
+    amendment = h.command("coordinator", "shift.update", {
+        "workspace_id": amendment["id"], "shift_id": duty["id"], "assignment_type_id": duty["assignment_type_id"],
+        "location_id": duty["location_id"], "service_ids": duty["service_ids"], "start": duty["start"], "end": duty["end"],
+        "attributes": duty["attributes"], "participants": [{**kept, "person_id": people[1]}],
+        "override_reason": "Synthetic move between readers",
+    }, revision=amendment["revision"])["workspace"]
+    # Unpublished, it stays private to planners.
+    assert [read(person)[1] for person in people] == [days for _, days in warm]
+    fast_publish(h, amendment)
+    moved = [read(person, tag)[1] for person, (tag, _) in zip(people, warm)]
+    assert [list(days) for days in moved] == [[], ["2027-02-12", "2027-02-13"], ["2027-02-14"]]

@@ -280,7 +280,7 @@ globalThis.fetch=async(path,opts={})=>{
   throw new Error('Unexpected fetch: '+url);
 };
 const {ownErrors}=await mod('api.js');
-const save=draftImpact(form,ctx,()=>({kind:'shift.copy',expected_revision:4,payload:{workspace_id:'w1',shift_ids:['s1'],offset_days:7,reason:'Copy'}}));
+const save=draftImpact(form,ctx,()=>({kind:'series.expand',expected_revision:4,payload:{workspace_id:'w1',series_ids:['r1']}}));
 const retried=await ownErrors(save);
 assert.equal(retried.workspace.revision,6);
 assert.deepEqual(commandCalls.map(c=>[c.expected_revision,c.expected_fingerprint]),[[4,undefined],[5,'fp-prev-5']]);

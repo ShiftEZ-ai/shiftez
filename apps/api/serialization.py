@@ -118,8 +118,11 @@ def generation_defaults_record(options):
 def compact_reply(result):
     """A command reply (and its stored receipt) carries the rota check once, as a summary: at department scale the
     full findings are about 0.5 MB and were sent twice per edit. The full check stays on the rota (GET the workspace)."""
+    # An edit's delta replaces the findings and coverage the page holds; the score they lead to must come with them.
+    fields = (*CHECK_SUMMARY, 'score') if isinstance(result.get('delta'), dict) else CHECK_SUMMARY
+
     def summary(check):
-        return {k: check[k] for k in CHECK_SUMMARY if k in check} if isinstance(check, dict) else check
+        return {k: check[k] for k in fields if k in check} if isinstance(check, dict) else check
     workspace = result.get('workspace')
     if isinstance(workspace, dict) and 'validation' in workspace:
         workspace = {k: v for k, v in workspace.items() if k != 'validation'} if 'validation' in result else {

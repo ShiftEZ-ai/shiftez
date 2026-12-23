@@ -7,6 +7,8 @@ from uuid import uuid4
 import pytest
 from playwright.sync_api import expect
 
+from .api_command_cases import CASES
+from .api_command_sweep import request_body
 from .test_browser import browser, live_server, reads_settled, sign_in  # noqa: F401
 from .test_browser_planner import needing_type
 from .test_client_app_fragments import node
@@ -50,6 +52,51 @@ def test_the_patched_copy_has_the_score_a_full_read_has(h, client_modules):
         assert patched['workspace']['validation']['score'] == held['workspace']['validation']['score'], name
         blocking.append(held['workspace']['validation']['score']['blocking_count'])
     assert blocking == [0, 1, 0, 1, 0]
+
+
+def send(h, body, role='coordinator'):
+    reply = h.client(role).post('/api/commands', headers={'idempotency-key': str(uuid4())}, json=body)
+    assert reply.status_code == 200, reply.text
+    return reply.json()
+
+
+def says_what_a_full_read_says(h, reply):
+    """Of every edit the reply carries for the page to draw. Whether its check was made at once."""
+    check, rota = reply['validation'], read(h, reply['workspace']['id'])['workspace']
+    if check.get('scope') == 'command_changes':  # the whole rota's check follows
+        assert 'score' not in check
+        return False
+    assert isinstance(reply['delta'], dict) and rota['revision'] == reply['workspace']['revision']
+    assert check.get('score') == rota['validation'].get('score')
+    return True
+
+
+# Every command that edits a rota's sessions. A change list of a published rota has no score, here as in a full read.
+@pytest.mark.parametrize('name,scored', [*((name, True) for name in (
+    'shift.create', 'shift.update', 'shift.action', 'shift.copy', 'draft.swap', 'draft.move', 'issues.resolve', 'generation.apply',
+    'workspace.reconcile_closures')), ('publication.change', False), ('swap.prepare', False)])
+def test_the_reply_to_an_edit_its_undo_and_its_redo_says_the_score_a_full_read_says(h, name, scored):
+    change = CASES[name](h, name)
+    reply = send(h, request_body(name, change), change.role)
+    assert says_what_a_full_read_says(h, reply) and ('score' in reply['validation']) is scored
+    for step in ('workspace.undo', 'workspace.redo') if scored else ():
+        reply = send(h, {'kind': step, 'payload': {'reason': 'Synthetic'}, 'target_id': reply['workspace']['id'],
+                         'expected_revision': reply['workspace']['revision']})
+        assert says_what_a_full_read_says(h, reply) and 'score' in reply['validation'], step
+
+
+@pytest.mark.parametrize('kind', ['shift.create', 'shift.update', 'shift.action'])
+def test_the_reply_to_a_bulk_edit_says_it_too(h, kind):
+    typ, rota = two_sessions(h)
+    session = {'workspace_id': rota['id'], 'assignment_type_id': typ, 'location_id': h.seed['locations'][0],
+               'service_ids': [h.seed['services'][0]], 'start': '2026-10-06T08:00:00+02:00', 'end': '2026-10-06T12:00:00+02:00',
+               'participants': []}
+    first = read(h, rota['id'])['shifts'][0]['id']
+    payload = {'shift.create': session, 'shift.update': {**session, 'shift_id': first}, 'shift.action': {
+        'workspace_id': rota['id'], 'action': 'cancel', 'reason': 'Synthetic', 'shift_ids': [first]}}[kind]
+    reply = send(h, {'kind': 'bulk.apply', 'payload': {'item_kind': kind, 'reason': 'Synthetic', 'items': [
+        {'expected_revision': rota['revision'], 'payload': payload}]}, 'target_id': None, 'expected_revision': None})
+    assert says_what_a_full_read_says(h, reply) and 'score' in reply['validation']
 
 
 @pytest.mark.parametrize('scope,kept', [(None, None), ('command_changes', {'score': 100})])

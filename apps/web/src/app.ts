@@ -4976,7 +4976,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Staff have no catalogues: names come with the window (only what it shows).
   const sctx=():Context=>({...ctx(),catalogues:{...catalogues,people:merged(rows('people'),layer?.people) as PersonRow[],locations:merged(rows('locations'),layer?.locations),services:merged(rows('services'),layer?.services)}});
   // SX-04 (D38): the published grid counts the change list as staged (an absence's open place shows at once).
-  const {evaluation:liveCheck,unavailable:liveUnavailable}=liveCoverageState(layer,!draftData&&!staffBrowsing&&!source);
+  const {evaluation:liveCheck,unavailable:liveUnavailable,rulesNote}=liveCoverageState(layer,!draftData&&!staffBrowsing&&!source);
   const shown=layered(draftData||null,layer,layerMode,period,zoneNow,liveCheck?stagedCoverage(liveCheck as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
   // Bounded self-heal when SPA navigation races a server/client SSE pulse and renders a newly created clinic, place,
   // duty type, or person before catalogues refresh. Only permitted catalogue readers refresh, and IDs still absent
@@ -5887,7 +5887,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   })()
     :noDraft&&absent.length&&(!scope.hidePlanningBadges||scope.ownOnly)?absencePill(absent,live,layer?.people,scope.ownOnly):null;
   const liveFooter=noDraft&&liveUnavailable&&!scope.hidePlanningBadges&&schedView!=='year'&&!(failed&&!draftData)
-    ?liveCoverageFooterPill(publishedChecks):'';
+    ?liveCoverageFooterPill(publishedChecks):rulesNote&&noDraft&&!scope.hidePlanningBadges
+    ?el('span',{class:'health-pill warn',role:'status','data-ctip':rulesNote},icon('alert'),el('span',{class:'label'},'Some rules not known')):'';
   const unitPerson=scope.ownOnly?me?.person_id:(schedFilters.person_ids?.length===1?schedFilters.person_ids[0]:null);
   target.append(footerStatus(rotaHealth||publishedHealth,liveFooter,!scope.hidePlanningBadges&&attention>0?el('span',{class:'health-pill warn'},icon('alert'),el('span',{class:'num'},String(attention)),el('span',{class:'label'},` day${attention>1?'s':''} need${attention>1?'':'s'} attention`)):'',
     el('span',{class:'muted footer-total'},schedView==='year'||failed&&!draftData?'':(scope.footerUnit==='duty'?plural(live.length,'duty','duties'):plural(live.length,'session'))+' in view'),
@@ -6090,7 +6091,7 @@ async function academicBand(days:string[]):Promise<HTMLElement[]>{
     })))];
 }
 // Published days in view (planners): the stored check first, then the live coverage against today's availability.
-type PublishedLiveState={key:string;outcome:ReadOutcome<Evaluation>};
+type PublishedLiveState={key:string;rulesNote?:string;outcome:ReadOutcome<Evaluation>};
 let publishedLive:PublishedLiveState|null=null;
 let liveInFlight:{key:string;token:number;signal:AbortSignal;retrying:boolean}|null=null;
 let liveToken=0;
@@ -6100,7 +6101,7 @@ const liveKey=(layer:ScheduleLayer|null)=>layer?[...layer.sources.map(s=>s.id),l
 // One live check per publication (and account, rules and availability), whichever days are in view: moving between
 // Week and Month filters it again instead of asking again. Only the current check of the publications in view is held:
 // each is a whole publication's evaluation (megabytes for a published year) and every change elsewhere outdates it.
-type LiveDutyCheck=DutyRevisions&{evaluation:Evaluation};
+type LiveDutyCheck=DutyRevisions&{evaluation:Evaluation;rules_note?:string|null};
 const liveChecks=new Map<string,{key:string;signal:AbortSignal;read:Promise<LiveDutyCheck>}>();
 function resetLiveCoverage(){
   publishedLive=null;
@@ -6108,13 +6109,13 @@ function resetLiveCoverage(){
   liveToken++;
   liveChecks.clear();
 }
-function liveCoverageState(layer:ScheduleLayer|null,enabled:boolean):{evaluation:Evaluation|null;unavailable:unknown}{
+function liveCoverageState(layer:ScheduleLayer|null,enabled:boolean):{evaluation:Evaluation|null;unavailable:unknown;rulesNote?:string}{
   if(!enabled||!layer)return {evaluation:null,unavailable:null};
   const key=liveKey(layer);
   if(!key||publishedLive?.key!==key)return {evaluation:null,unavailable:null};
   return publishedLive.outcome.status==='unavailable'
     ?{evaluation:null,unavailable:publishedLive.outcome.error}
-    :{evaluation:publishedLive.outcome.data,unavailable:null};
+    :{evaluation:publishedLive.outcome.data,unavailable:null,rulesNote:publishedLive.rulesNote};
 }
 function liveCoverageBanner(layer:ScheduleLayer,error:unknown,publishedChecks:boolean):HTMLElement{
   const banner=unavailableNote('live coverage',error,{
@@ -6153,9 +6154,9 @@ function liveOf(id:string,key:string,fresh:boolean){
   const signal=pageReadSignal();
   const read=Promise.resolve(held?.read).catch(()=>{}).then(async()=>{
     if(liveChecks.get(id)!==mine)throw new ApiError('PAGE_LEFT','',0);
-    const r=await request<{evaluation:Evaluation;input_revision:number;availability_revision:number}>(
+    const r=await request<{evaluation:Evaluation;input_revision:number;availability_revision:number;rules_note?:string|null}>(
       '/api/publications/'+id+'/coverage',{signal});
-    return {evaluation:r.evaluation,current_input_revision:r.input_revision,current_availability_revision:r.availability_revision};
+    return {evaluation:r.evaluation,rules_note:r.rules_note,current_input_revision:r.input_revision,current_availability_revision:r.availability_revision};
   });
   const mine:{key:string;signal:AbortSignal;read:Promise<LiveDutyCheck>}={key,signal,read};liveChecks.set(id,mine);
   read.catch(()=>{if(liveChecks.get(id)===mine)liveChecks.delete(id);});
@@ -6190,7 +6191,7 @@ function loadLiveCoverage(layer:ScheduleLayer,retry=false):Promise<void>{
     const results=outcome.data;
     const findings=results.flatMap(r=>r.evaluation.findings.filter(f=>!f.shift_id||ids.has(f.shift_id))),coverage=results.flatMap(r=>r.evaluation.coverage.filter((c:Row)=>ids.has(c.shift_id)));
     const evaluation:Evaluation={valid:!findings.some(f=>f.severity==='error'),error_count:findings.filter(f=>f.severity==='error').length,warning_count:findings.filter(f=>f.severity!=='error').length,findings,coverage};
-    publishedLive={key,outcome:{status:'loaded',data:evaluation}};
+    publishedLive={key,rulesNote:results.map(r=>r.rules_note).find(Boolean)||'',outcome:{status:'loaded',data:evaluation}};
     if(view==='schedule'&&!workspaceId)void redraw();
   }).catch(e=>{
     if(!sessionChanged(e))throw e;

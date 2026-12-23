@@ -2837,6 +2837,7 @@ export type FixListLeanCause = {
 export type FixListLeanSummary = {
   "must": number;
   "could": number;
+  "rules_note"?: string | null;
   "checking"?: boolean;
   "check_status"?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "not_started" | null;
   "check_queued_at"?: string | null;
@@ -2867,6 +2868,7 @@ export type FixListMissing = {
 export type FixListSummary = {
   "submission_issue"?: RotaSubmissionIssue | null;
   "population_note"?: string | null;
+  "rules_note"?: string | null;
   "must": number;
   "could": number;
   "checking"?: boolean;
@@ -6186,6 +6188,7 @@ export type RulesExplainedResponse = {
   "who"?: string | null;
   "rules"?: Array<ExplainedRule>;
   "conflicts"?: Array<ExplainedConflict>;
+  "rules_note"?: string | null;
 };
 
 export type RulesViewSettings = {
@@ -6773,6 +6776,7 @@ export type ScoreReview = {
   "score": ScheduleScore;
   "total_lost_points": number;
   "lines": Array<ScoreReviewLine>;
+  "rules_note"?: string | null;
 };
 
 export type ScoreReviewLine = {

@@ -1208,7 +1208,7 @@ let ownChange=()=>false;
 // The settle's failed redraw left "Checking the rota" in the footer (the check itself has finished).
 let footerLeft=true,dropping=true,server={activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null};
 const document={visibilityState:'visible',querySelector:s=>s==='.app-footer [data-check-line]'&&footerLeft?{}:null,querySelectorAll:()=>[]};
-const refreshes=[],refresh=async()=>{refreshes.push(seenActivity);redrawOwed=false;
+const asked=[],refreshes=[],refresh=async(_,scopes)=>{asked.push(scopes?[...scopes]:null);refreshes.push(seenActivity);redrawOwed=false;
   if(dropping){refreshFailed=true;drawFailure={what:'the rota',cause:new ApiError('READ_UNAVAILABLE','Connection lost.',0)};}
   else{refreshFailed=false;footerLeft=false;}};
 let session=1,background=async()=>({...server}),freshBackground=path=>background(path);
@@ -1244,6 +1244,18 @@ me.organisation.input_revision=2;await onPulse({...pulse});
 console.log(JSON.stringify([moved,refreshes.length]));
 """)
     assert got == reads  # unexplained: read once, and not again once the page has read those inputs
+
+
+def test_an_owed_redraw_is_paid_in_full_by_an_update_that_names_one_kind(client_modules):
+    """What the failed refresh or the lost connection left unread may be of another kind than the next update."""
+    got = reconnect_pulse(client_modules, r"""
+const heldAlready=()=>false,forgetDraftFixes=nothing;showConnection=(ok,error)=>{if(!ok)throw error;};
+refreshFailed=footerLeft=dropping=false;
+const named=activity=>({...server,activity,changes:[{scope:'workspace',id:'w1'}]});
+await onPulse(named(6));await onPulse(named(7));
+console.log(JSON.stringify(asked));
+""")
+    assert got == [None, ['workspace']]  # everything once, then only what is named
 
 
 def connection_footer(client_modules, body):

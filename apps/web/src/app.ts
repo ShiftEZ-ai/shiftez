@@ -13945,7 +13945,8 @@ async function onPulse(given?:Row){
     // redraw every 10 s took keyboard focus away. Operations follows the worker only while it has work (opsBusy);
     // imports run inside their command, so Imports redraws on a change like every other page.
     else if(stale&&(!needed||needed.length||owed)){
-      const shown=needed?.length?needed:undefined,tell=()=>{if(!needed||shown)notifyChangedWhileEditing(shown??null);};
+      // An owed redraw may owe more than this update names: it reads everything.
+      const shown=!owed&&needed?.length?needed:undefined,tell=()=>{if(!needed||needed.length)notifyChangedWhileEditing(needed??null);};
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
       if(readerBusy()){hold(pulse);if(!replayed)tell();}
@@ -13957,7 +13958,7 @@ async function onPulse(given?:Row){
         else if(sessionKey()===account&&refreshFailed&&transientRead(drawFailure?.cause)&&(seenActivity===pulse.activity||seenActivity===before)){
           seenActivity=before;redrawOwed=true;}
         // Only a draw that went through has shown a rota this page never listed.
-        else if(sessionKey()===account&&!refreshFailed)for(const c of shown||[])if(c.scope==='workspace'&&c.id)heardRotas.add(c.id);}}
+        else if(sessionKey()===account&&!refreshFailed)for(const c of needed||[])if(c.scope==='workspace'&&c.id)heardRotas.add(c.id);}}
     // A pushed pulse that moved neither activity nor the unread count changes nothing here; the periodic check (no
     // pulse given) still reads, since equal counts can hide a changed inbox (one read, another arrived).
     else if(view==='inbox'&&!changes&&(!given||JSON.stringify([pulse.activity,pulse.unread])!==inboxPulseKey)){

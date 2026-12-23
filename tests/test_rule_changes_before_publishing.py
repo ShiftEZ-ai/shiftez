@@ -251,6 +251,20 @@ def test_what_cannot_be_compared_is_never_told_as_no_change(h, missing):
 
 
 @BOTH
+def test_a_rule_of_a_later_release_is_named_and_the_comparison_is_not_known(h):
+    rota = approved(h)
+    later = h.policy(LIMIT, severity='advisory')
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Policy, later['id'])
+        row.definition = {**row.definition, 'rule': {'kind': 'synthetic_later_kind'}}
+        db.add(m.DefinitionHistory(department_id=row.department_id, kind='policy', object_id=row.id, object_revision=row.revision + 1,
+            actor_id=h.seed['identities']['coordinator'], reason='Synthetic later release',
+            snapshot={**later, 'revision': row.revision + 1, 'definition': row.definition}))
+    found = told(h, rota)
+    assert found['state'] == 'unknown' and names(found, 'changed') == [(later['name'], 'added')] and found['not_checked'] == []
+
+
+@BOTH
 def test_of_two_people_who_publish_at_once_one_does_and_the_log_holds_the_rules_once(h):
     rota = approved(h)
     added = weekly_limit(h)

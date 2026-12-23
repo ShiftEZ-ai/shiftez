@@ -11,6 +11,7 @@ from apps.api.auth import can_read_rules
 from apps.api.input_changes import POLICY_INPUT_FIELDS
 from apps.api.snapshots import domain_snapshot, policies_as_of
 from packages.contracts import schemas as s
+from packages.domain.solver_rules import definition_issues
 
 
 def _reviewed_at(db, workspace):
@@ -27,6 +28,12 @@ def _reviewed_at(db, workspace):
 def _readable(policies):
     return [row for row in policies if isinstance(row.get('definition'), dict) and isinstance(row['definition'].get('rule'), dict)
             and all(row.get(field) for field in ('id', 'revision', 'name', 'starts_on'))]
+
+
+def _supported(row):
+    """Whether this release knows the rule: a later release's kind or setting cannot be compared with a check."""
+    return not any(issue['code'] in ('UNSUPPORTED_SOLVER_RULE', 'INVALID_RULE_DEFINITION')
+                   for issue in definition_issues(row['definition'], historical=True, defer_goals=True))
 
 
 def _in_force(policies, workspace):
@@ -65,7 +72,8 @@ def _recorded_rules(db, workspace):
 def compare(db, workspace, *, checked=None):
     """{'state', 'changed': [...], 'not_checked': [...]} for a submitted or approved rota. `checked`: the rules of a check just
     made; without them, the rules of the stored check, and of the check Publish would make where that leaves a question.
-    Without the time of the review, a readable version of each rule or the stored check's rules, `state` is 'unknown'."""
+    Without the time of the review, a readable version of each rule or the stored check's rules, or with a rule in force that
+    this release does not know, `state` is 'unknown'."""
     since, department = _reviewed_at(db, workspace), [workspace.department_id]
     now_rows = policies_as_of(db, None, m.now(), department_ids=department)
     then_rows = policies_as_of(db, None, since, department_ids=department) if since else now_rows
@@ -73,7 +81,7 @@ def compare(db, workspace, *, checked=None):
     known = since is not None and all(len(_readable(rows)) == len(rows) for rows in (now_rows, then_rows))
     if checked is None:
         checked = _recorded_rules(db, workspace)
-        if checked is None or not known:
+        if checked is None or not known or not all(_supported(today[ident]) for ident in today.keys() - checked):
             known, checked = False, today.keys()
         elif today.keys() - checked:
             # Only the rules: no duty, colleague's rota or fairness history is read for them.

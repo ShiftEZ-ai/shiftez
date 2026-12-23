@@ -32,6 +32,7 @@ PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = w
   live.release = () => {live.held = false; live.waiting.splice(0).forEach(live.app);};})()"""
 # A command of the page's own, sent by the page's own code.
 SEND = """async args => (await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'api.js'))).command(...args)"""
+CLOSE = SEND.replace('command(...args)', 'reconcileClosures(args[0], new URLSearchParams({expected_revision: args[1]}))')
 RULE, ABSENCE, DRAFT = 'a_rule_retired', 'an_absence', 'a_new_draft'
 
 
@@ -386,11 +387,16 @@ def test_ten_colleagues_saving_together_are_read_together(desk):
 
 
 @pytest.mark.parametrize('kind', ['tag.members', 'catalogue.update:people', 'bulk.apply', 'policy.retire', 'department.settings',
-                                  'publication.changes.prepare', 'request.decide', 'workspace.share', 'shift.create'])
+                                  'publication.changes.prepare', 'request.decide', 'workspace.share', 'shift.create', 'reconcile-closures'])
 def test_the_update_of_ones_own_save_does_not_draw_the_page_again(browser, live_server, h, kind):
     """The page has the reply already. A second draw under the person would take their place, focus or open field."""
-    change = CASES[kind](h, kind)
-    context, page = sign_in(browser, live_server, change.role)
+    if kind == 'reconcile-closures':  # the one save beside the command endpoint
+        rota = h.workspace()
+        role, path, send, args = 'coordinator', '/reconcile-closures', CLOSE, [rota['id'], rota['revision']]
+    else:
+        change = CASES[kind](h, kind)
+        role, path, send, args = change.role, '/api/commands', SEND, [kind.split(':')[0], change.payload, change.target, change.revision]
+    context, page = sign_in(browser, live_server, role)
     reads, key = [], None
     try:
         context.add_init_script(PULSES)
@@ -399,8 +405,8 @@ def test_the_update_of_ones_own_save_does_not_draw_the_page_again(browser, live_
         page.wait_for_function('() => window.live.seen.length > 0', timeout=15_000)
         reads_settled(page)
         page.evaluate('() => {window.live.held = true;}')
-        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST') as reply:
-            page.evaluate(SEND, [kind.split(':')[0], change.payload, change.target, change.revision])
+        with page.expect_response(lambda r: urlsplit(r.url).path.endswith(path) and r.request.method == 'POST') as reply:
+            page.evaluate(send, args)
         assert reply.value.ok, reply.value.text()
         key = reply.value.request.headers['idempotency-key']
         page.wait_for_function('key => window.live.came.some(c => c.command === key)', arg=key, timeout=15_000)

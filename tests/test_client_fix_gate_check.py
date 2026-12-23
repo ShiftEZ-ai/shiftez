@@ -257,6 +257,7 @@ def manual_check_harness(client_modules):
     return (f"const {{compareCheckedAt}} = await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
             f"const {{joinRun,dropRun}} = await import({json.dumps((client_modules / 'loading.js').as_uri())});") + r"""
 const onSessionReset = () => {};
+let stepSaveBlock = () => null;
 const CAPABILITY = {COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead'}, TERMS = {needsCheck:'Needs a check'};
 // An account adopted by refreshOnce carries its own roles; the test's own account follows `roles`.
 let roles = ['coordinator'], session = 1, me = {identity_id:'u1'};

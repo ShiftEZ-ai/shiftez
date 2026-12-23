@@ -3277,6 +3277,20 @@ export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close(
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
  *  runs now, before the next page reads the state). */
 export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))closeDialog(d);}
+/** Text fields someone types in from empty: only those words are certainly their own (a field that came
+ *  filled in, a pick from a list or a search may name other people). */
+const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])',typedIn=new WeakMap<Element,boolean>();
+globalThis.document?.addEventListener?.('beforeinput',e=>{const t=e.target;
+  if((t instanceof HTMLTextAreaElement||t instanceof HTMLInputElement)&&t.matches(TYPED_FIELD)&&(!t.value||!typedIn.has(t)))typedIn.set(t,!t.value);},true);
+/** The words typed in the fields of these windows or panels, before they close without asking. */
+export const typedWords=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
+  .filter(f=>typedIn.get(f)).map(f=>f.value.trim()).filter(Boolean);
+/** Gives them back once the form around them had to go: the words alone. */
+export function showTyped(why:string,words:string[]){
+  const {dialog}=showDialog('What you typed',why+' The form you had open was closed. Copy what you still need.',body=>
+    body.append(...words.map(w=>{const box=el('textarea',{readonly:true,rows:Math.min(8,w.split('\n').length+1),'aria-label':'What you typed'});box.value=w;return box;})));
+  dialog.dataset.typed='';
+}
 /** Leaving a page (Back, a link, the menu) while an open form dialog holds unsaved changes: that dialog asks its own
  *  "Close anyway?" and nothing else happens; Discard changes closes it and goes on to `then`. Windows above it, unchanged,
  *  close first so the question can be answered. False when no open form has unsaved changes (leaving closes them all). */

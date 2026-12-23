@@ -205,7 +205,12 @@ function nextSession(){
   if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('rota-session-changed'));
   notifySession(sessionChanges,null);
 }
-function requireSession(generation:number){if(generation!==sessionGeneration)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);}
+function requireSession(generation:number,said=SESSION_CHANGED_MESSAGE){if(generation!==sessionGeneration)throw new ApiError('SESSION_CHANGED',said,0);}
+/** How a save ended whose reply came after the session it was sent in: the reply is dropped, its outcome can be said. */
+export const SAVE_OUTCOME={saved:'The change you were saving was saved.',refused:'The change you were saving was not saved.',
+  unknown:'It is not known whether the change you were saving was saved. Check the page.'} as const;
+/** For the same person on a page started again (app.ts sayEnded); nobody else listens. */
+const saveOutlived=(e:unknown)=>typeof window!=='undefined'&&window.dispatchEvent(new CustomEvent('rota-save-outlived',{detail:{message:(e as Error).message}}));
 function csrf():string {
   const legacy='rota_csrf=';
   const cookies=document.cookie.split(';').map(cookie=>cookie.trimStart());
@@ -344,7 +349,8 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
     if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
   }}
-  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
+  // Only a save's outcome is kept past its session, never its reply.
+  requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
     try{const p=JSON.parse(text);if(p?.state==='updating')busy=p;}catch{/* not the envelope: read below as any 202 */}
@@ -685,7 +691,7 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
   const headers=new Headers(options.headers);headers.set('Idempotency-Key',key);
   return sendRequest<T>(path,{...options,headers,signal:stop.signal}).then(result=>{ownKey(key);finish();return announceSave(detail.kind,detail.payload,result,false,rota,key);},error=>{
     // Signed out meanwhile: this save belongs to nobody here now, so nothing is marked or said.
-    if(!pendingSaves.has(token))throw error;
+    if(!pendingSaves.has(token)){saveOutlived(error);throw error;}
     const cause=timedOut?new ApiError('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.',0):error;
     // Signed in again meanwhile: the reply is discarded whatever it was, so its outcome is unknown too (as sendCommand's).
     const unknown=generation!==sessionGeneration||unknownOutcome(cause);if(unknown)markUnconfirmed(rotas);
@@ -885,6 +891,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       if(own)ownInFlight=Math.max(0,ownInFlight-1);
       if(token)pendingSaves.delete(token);
       if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
+      if(own)saveOutlived(caught);
     }
     let e=sessionRefusal(caught,kind,payload,false,!!current);
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.

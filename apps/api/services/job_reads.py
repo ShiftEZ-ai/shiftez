@@ -14,7 +14,7 @@ from .generation_resume import generation_boolean, generation_flag
 
 
 def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=None):
-    """Include ordered page visibility when the caller might reuse a cached history."""
+    """With `history`, also the ordered page visibility and the rotas of its runs, for a caller that might reuse it."""
     from .job_slots import expired_validation
     scope = (m.Job.department_id == department_id if department_id is not None
              else m.Job.workspace_id == workspace_id)
@@ -25,13 +25,32 @@ def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=No
     filters, offset, limit = history
     stamp = totals.subquery()
     versions = history_versions(db)
-    page = select(*versions, m.Job.id, m.Job.revision, m.Job.attempts,
+    page = select(*versions, case((m.Job.kind == 'generation', m.Job.workspace_id)).label('run_workspace_id'),
+                  m.Job.id, m.Job.revision, m.Job.attempts,
                   m.Job.created_at, m.Job.seq).where(*filters).order_by(
                       m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit).subquery()
-    rows = db.execute(select(stamp, page.c.id, page.c.revision, page.c.attempts, *(page.c[v.name] for v in versions))
+    rows = db.execute(select(stamp, page.c.run_workspace_id, page.c.id, page.c.revision, page.c.attempts, *(page.c[v.name] for v in versions))
                       .select_from(stamp.outerjoin(page, true()))
                       .order_by(page.c.created_at.desc(), page.c.seq.desc())).all()
-    return tuple(rows[0][:5]), [tuple(row[5:]) for row in rows if row[5] is not None]
+    return tuple(rows[0][:5]), [tuple(row[6:]) for row in rows if row[6] is not None], {row[5] for row in rows if row[5]}
+
+
+def currency_stamp(db, actor, workspace_ids):
+    """What decides, besides a run's own row, whether the runs of these rotas are current: the marks of a stored
+    fingerprint, each rota's own. The rotas and their baselines are one read, the linked earlier drafts at most one."""
+    from apps.api.snapshots import context_draft_hints, remember_baseline_hint
+    from apps.api.workspace_baselines import latest_baseline_id
+    from .workspace_reads import fingerprint_environment
+    if not workspace_ids:
+        return None
+    W, B = m.Workspace, m.WorkspaceBaseline
+    rotas = db.execute(select(W.id, W.department_id, W.revision, W.content_revision, W.status, W.starts_on, W.context_draft_id,
+                              B.id.label('baseline_id'), B.payload_hash).outerjoin(B, B.id == latest_baseline_id())
+                       .where(W.id.in_(workspace_ids), W.department_id == actor.department_id).order_by(W.id)).all()
+    contexts = context_draft_hints(db, rotas)
+    return [fingerprint_environment(db, actor), *(
+        (rota.id, rota.revision, rota.content_revision, rota.status,
+         remember_baseline_hint(db, rota, rota.baseline_id, rota.payload_hash), contexts.get(rota.id)) for rota in rotas)]
 
 
 def history_versions(db):

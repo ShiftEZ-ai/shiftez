@@ -371,7 +371,7 @@ CACHES = {
     "api/services/rule_masks:_MASKS": scoped("workspaces"),
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
-    **_names("api/services/staffing", "_WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
+    **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures", platform("Worker timers")),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),

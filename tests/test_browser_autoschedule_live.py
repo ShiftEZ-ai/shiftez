@@ -359,6 +359,35 @@ def test_the_live_grid_is_true_while_its_animations_stand_still(browser, cp_serv
         context.close()
 
 
+# How much of a text can be seen: its own opacity and its box's, and the part of its height inside the box that clips it.
+SEEN = """n=>{const box=n.parentElement,t=n.getBoundingClientRect(),b=box.getBoundingClientRect();
+  return {opacity:getComputedStyle(n).opacity*getComputedStyle(box).opacity,
+    inside:(Math.min(t.bottom,b.bottom)-Math.max(t.top,b.top))/t.height};}"""
+
+
+def test_a_rolling_text_never_shares_its_box_with_the_old_one(browser, cp_server, h):
+    """With every animation held at its first frame, the step and a changed name each stand alone in their box, readable."""
+    a, b, _ = h.seed['people'][:3]
+    save(h, {'mode': 'roll'})
+    context, page, stream, w, (session,) = start_run(browser, cp_server, h, [(4, 8, [a])], view='Week')
+    try:
+        step = page.locator('.asl-stepbox > *')
+        expect(step).to_have_text(['2/5 Preparing'])
+        hold_frames(page)
+        stream.progress = {'stage': 'improving', 'elapsed_seconds': 9, 'search_started_seconds': 3, 'time_limit_seconds': 120}
+        stream.event(adds=[(session, b)], removes=[(session, a)])
+        name = page.locator(f'#schedule-view .pchip[data-shift="{session}"][data-person="{b}"] .pchip-name')
+        expect(name.first).to_be_visible()
+        expect(step.first).to_have_text('3/5 Searching')
+        for text in (step, name):
+            assert text.count() == 1, text.all_text_contents()
+            seen = text.evaluate(SEEN)
+            assert seen['opacity'] >= .35 and seen['inside'] >= .5, seen
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_the_week_view_moves_a_person_between_sessions(browser, cp_server, h):
     a = h.seed['people'][0]
     context, page, stream, w, (s1, s2) = start_run(browser, cp_server, h, [(4, 8, [a]), (4, 13, [])], view='Week')

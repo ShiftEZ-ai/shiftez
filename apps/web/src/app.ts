@@ -2463,6 +2463,8 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
   catch(e){if(sessionChanged(e)||stale())return;refreshHeard||=heard;
     // The person sees the same wherever the refusal lands: the reason, their typed text, and the question before leaving.
     // A page opened since asks for what it needs itself: a refusal for the page they left is not shown on it.
+    // Either way nothing was read: "Check the rota" must not take it for a reading (checkRotaAfterUnconfirmed).
+    if(refused(e))refreshFailed=true;
     if(refused(e)&&pageStep()!==asked)return;
     if(refused(e)){foregroundRender=!quiet;await renderPage(quiet,readsBefore,e);return;}
     drawFailure={what:failedPageName(),cause:e};refreshFailed=true;showConnection(false,e);

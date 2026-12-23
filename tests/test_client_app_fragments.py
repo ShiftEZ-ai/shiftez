@@ -751,10 +751,10 @@ const background=()=>new Promise((_,reject)=>{refuse=()=>reject(Object.assign(ne
 """ + refresh + r"""
 const runs=[];
 for(const next of ['home/','people/']){
-  shown.length=0;page='people/';refreshForeground=""" + json.dumps(foreground) + r"""?page:null;
-  const run=refreshOnce();page=next;refuse();await run;runs.push([...shown]);}
+  shown.length=0;refreshFailed=false;page='people/';refreshForeground=""" + json.dumps(foreground) + r"""?page:null;
+  const run=refreshOnce();page=next;refuse();await run;runs.push([...shown,refreshFailed]);}
 console.log(JSON.stringify(runs));""")
-    assert got == [[], ['Not available for your role.']]
+    assert got == [[True], ['Not available for your role.', True]]  # and never counts as a refresh that read
 
 
 def test_schedule_does_not_choose_its_opening_rota_from_a_kept_list(client_modules):

@@ -5516,6 +5516,13 @@ FIX_ACTION_GROUPS = {
 }
 
 
+# One page of Fix-list causes: the rows a screen draws at once and an API page's size when only a cursor is sent.
+FIX_LIST_PAGE_SIZE = 50
+FIX_LIST_PAGE_MAX = 200
+FixListLevel = Literal['must', 'could']
+FixListSort = Literal['priority', 'new']  # `priority`: the server's one cause order; `new`: new causes first, then it.
+
+
 class FixListAction(Schema):
     kind: Literal[tuple(FIX_ACTION_LABELS)]
     scope: dict[str, Any]
@@ -5636,6 +5643,29 @@ class FixListLeanCause(Schema):
     exception_allowed: bool | None = None
     acknowledgement: dict[str, Any] | None = None
     attribution: FixListLeanAttribution | None = None
+    # The published `finding_key` of every finding in the cause. Only a page or a filtered read carries it; the plain
+    # lean list stays as small as it was.
+    canonical_finding_keys: list[str] | None = None
+
+
+class FixListPagination(Schema):
+    """Where these rows sit in the matching causes, and how those causes account for their findings.
+
+    Every count covers all matching causes, not only this page, so the pages together add up to it. The list's own
+    `summary` stays that of the whole rota, whatever the filter.
+    """
+    total: int = Field(ge=0)  # causes that match
+    shown: int = Field(ge=0)  # causes in this reply
+    has_more: bool
+    next_cursor: str | None = None
+    limit: int | None = Field(default=None, ge=1, le=FIX_LIST_PAGE_MAX)
+    level: FixListLevel | None = None
+    remediation_type: RemediationType | None = None
+    sort: FixListSort = 'priority'
+    raw_finding_count: int = Field(ge=0)  # evidence rows before any grouping
+    unique_finding_key_count: int = Field(ge=0)  # distinct published `finding_key` values among them
+    merged_finding_count: int = Field(ge=0)  # exactly raw_finding_count - unique_finding_key_count
+    deduplicated: bool  # some cause stands for more than one evidence row (raw_finding_count > total)
 
 
 class FixListLeanSummary(Schema):
@@ -5701,6 +5731,7 @@ class FixListLean(Schema):
     fingerprint: str | None = None
     summary: FixListLeanSummary
     causes: list[FixListLeanCause]
+    pagination: FixListPagination | None = None
     review_items: list[RotaReviewItem] = Field(default_factory=list)
     planning_context: dict[str, Any] | None = None
     rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)
@@ -5744,6 +5775,7 @@ class FixList(Schema):
     fingerprint: str | None = None
     summary: FixListSummary
     causes: list[FixListCause]
+    pagination: FixListPagination | None = None
     review_items: list[RotaReviewItem] = Field(default_factory=list)
     planning_context: dict[str, Any] | None = None
     rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)

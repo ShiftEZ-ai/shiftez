@@ -5,7 +5,7 @@
  *  - Fix list › Group: Scheduling group: Mine to fix · Linked to <group> · Other groups (quiet, no actions) · No group.
  *  - A group row: initials · group · owner · state ("3 must fix" / "Ready"), the same in the Fix list, Submit and Approve. */
 import {el,badge,plural,icon,type Child,needText,legend,avatar} from './dom.js';
-import {fixRow,mustWords,checkedAgo,type FixCause,type FixHooks} from './fix_list.js';
+import {causeRows,fixRow,mustWords,checkedAgo,type FixCause,type FixHooks} from './fix_list.js';
 
 export type Classification='mine'|'coupling'|'other_pending'|'unassigned';
 export type Attribution={classification:Classification;group_ids?:string[];responsible_group_ids?:string[];required_group_ids?:string[];complete?:boolean};
@@ -51,22 +51,23 @@ export function groupSections(causes:FixCause[],p:PlanningContext,h:FixHooks,o:{
   // One key for every section's rows (every mark has one): the caller's (the Fix list's), else this view's own.
   const own=h.key?null:legend('Key'),out:HTMLElement[]=[];if(own)h={...h,key:own};
   const mine=of('mine'),linked=of('coupling');
-  if(mine.length)out.push(section('Mine to fix',mine.filter(c=>c.level==='must').length,'err',el('ul',{class:'fix-list'},...mine.map(c=>fixRow(c,h)))));
+  const rows=(id:string,list:FixCause[])=>causeRows(id,[{causes:list}],h,c=>fixRow(c,h));
+  if(mine.length)out.push(section('Mine to fix',mine.filter(c=>c.level==='must').length,'err',...rows('mine',mine)));
   // One section per other group a linked cause needs ("Linked to Residents"), each cause once.
   const by=new Map<string,FixCause[]>();
   for(const c of linked){const other=(attributionOf(c)?.required_group_ids||attributionOf(c)?.group_ids||[]).find(id=>id!==o.mine)||'';by.set(other,[...(by.get(other)||[]),c]);}
   // The held line (sessions another group relies on keep their people) closes the linked sections, or stands alone.
   const held=p.held?.count?el('p',{class:'g-held',role:'note'},icon('lock'),`${plural(p.held.count,'session')} another group relies on keep their people`):'';
-  [...by].forEach(([id,list],i)=>out.push(section(`Linked to ${id?name(id):'another group'}`,list.filter(c=>c.level==='must').length,'err',el('ul',{class:'fix-list'},...list.map(c=>fixRow(c,h))),i===by.size-1?held:'')));
+  [...by].forEach(([id,list],i)=>out.push(section(`Linked to ${id?name(id):'another group'}`,list.filter(c=>c.level==='must').length,'err',...rows('linked:'+id,list),i===by.size-1?held:'')));
   if(held&&!by.size)out.push(held);
   // Other groups: their state and their causes, quiet (no actions): they are someone else's to fix.
   const pending=of('other_pending'),quiet={...h,act:undefined,fixes:undefined};
   const others=(p.groups||[]).filter(g=>g.group_id!==o.mine);
   if(others.length)out.push(section('Other groups',0,'neutral',el('ul',{class:'group-rows'},...others.map(g=>{
     const theirs=pending.filter(c=>(attributionOf(c)?.responsible_group_ids||attributionOf(c)?.group_ids||[]).includes(g.group_id));
-    return el('li',{},groupRow(g),theirs.length?el('ul',{class:'fix-list g-quiet'},...theirs.map(c=>fixRow(c,quiet))):'');}))));
+    return el('li',{},groupRow(g),...(theirs.length?causeRows('group:'+g.group_id,[{causes:theirs}],quiet,c=>fixRow(c,quiet),{cls:'fix-list g-quiet'}):[]));}))));
   const none=of('unassigned');
-  if(none.length)out.push(section('No group',none.filter(c=>c.level==='must').length,'err',el('ul',{class:'fix-list'},...none.map(c=>fixRow(c,h)))));
+  if(none.length)out.push(section('No group',none.filter(c=>c.level==='must').length,'err',...rows('none',none)));
   if(own)out.push(own.root);
   return out;
 }

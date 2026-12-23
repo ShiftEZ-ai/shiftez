@@ -2651,8 +2651,13 @@ def create_app(settings: Settings | None = None, engine=None):
                                evidence_hash: str | None = Query(None, max_length=64),
                                view: Literal['full', 'lean', 'detail'] = 'full',
                                revision: int | None = Query(None, ge=0),
-                               fingerprint: str | None = Query(None, max_length=128)):
-        from .services.rota_summary import workspace_summary
+                               fingerprint: str | None = Query(None, max_length=128),
+                               limit: int | None = Query(None, ge=1, le=s.FIX_LIST_PAGE_MAX),
+                               cursor: str | None = Query(None, max_length=300),
+                               level: s.FixListLevel | None = None,
+                               remediation_type: s.RemediationType | None = None,
+                               sort: s.FixListSort = 'priority'):
+        from .services.rota_summary import fix_list_page, workspace_summary
         from .services.conditional_reads import conditional_response, revision_etag
         from .services.workspace_reads import fast_etag
         with transaction(engine) as db:
@@ -2661,10 +2666,10 @@ def create_app(settings: Settings | None = None, engine=None):
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
             tag_values = (fast_etag(db, actor, workspace, include_check_state=True), group_version_id,
-                          include_evidence, cause_id, evidence_hash)
+                          include_evidence, cause_id, evidence_hash, limit, cursor, level, remediation_type, sort)
             if view != 'full':
                 tag_values += (view, revision, fingerprint)
-            tag = revision_etag("workspace-fix-list-3", *tag_values)
+            tag = revision_etag("workspace-fix-list-4", *tag_values)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -2672,8 +2677,11 @@ def create_app(settings: Settings | None = None, engine=None):
             db.refresh(workspace, attribute_names=("validation", "review_snapshot"))
             result = workspace_summary(db, actor, workspace, group_version_id=group_version_id)['fix_list']
             causes = result['causes']
+            narrowed = any(v is not None for v in (limit, cursor, level, remediation_type)) or sort != 'priority'
             require(view != 'detail' or cause_id is not None, 'CAUSE_REQUIRED',
                     'A cause id is required for detail view', 422)
+            require(cause_id is None or not narrowed, 'CAUSE_NOT_PAGED',
+                    'Ask for one cause, or for a page of causes, not both', 422)
             require(revision is None or revision == result['revision'], 'STALE_REVISION',
                     'The Fix list changed; refresh it before opening details', 409)
             require(fingerprint is None or fingerprint == result['fingerprint'], 'STALE_INPUTS',
@@ -2686,15 +2694,18 @@ def create_app(settings: Settings | None = None, engine=None):
             if evidence_hash is not None:
                 require(cause_id is not None and all(cause['evidence_hash'] == evidence_hash for cause in causes),
                         'FIX_LIST_CHANGED', 'The Fix list changed; refresh it before opening details', 409)
-            if view == 'lean':
-                from .services.rota_summary import lean_fix_list
-                # Keep optional lean fields genuinely omitted while full/detail retain their existing defaults.
-                payload = s.FixListLean.model_validate(lean_fix_list({**result, 'causes': causes}))
-                return JSONResponse(content=payload.model_dump(mode='json', exclude_unset=True), headers=dict(cached))
             if view == 'detail':
                 return {'workspace_id': result.get('workspace_id'), 'revision': result.get('revision'),
                         'fingerprint': result.get('fingerprint'), 'cause': causes[0]}
-            return {**result, 'causes': causes if include_evidence else [{**cause, 'evidence': []} for cause in causes]}
+            result = fix_list_page({**result, 'causes': causes}, group_version_id=group_version_id, limit=limit,
+                                   cursor=cursor, level=level, remediation_type=remediation_type, sort=sort)
+            if view == 'lean':
+                from .services.rota_summary import lean_fix_list
+                # Keep optional lean fields genuinely omitted while full/detail retain their existing defaults.
+                payload = s.FixListLean.model_validate(lean_fix_list(result, canonical_keys=narrowed))
+                return JSONResponse(content=payload.model_dump(mode='json', exclude_unset=True), headers=dict(cached))
+            return result if include_evidence else {
+                **result, 'causes': [{**cause, 'evidence': []} for cause in result['causes']]}
 
     @app.get("/api/workspaces/{workspace_id}/summary", response_model=s.RotaSummary | s.RotaCauseSummary)
     def get_workspace_summary(workspace_id: str, request: Request, response: Response, group_version_id: s.ID | None = None,

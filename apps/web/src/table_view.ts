@@ -1161,6 +1161,10 @@ function roveRows(tbody:HTMLElement){
   return ()=>sync();  // rows appended later join the one Tab stop
 }
 function save(id:string,v:View){if(!tableAccount)return;try{localStorage.setItem('rota.table.'+tableAccount+id,JSON.stringify({filters:v.filters,conditions:v.conditions||null,group:v.group,then:v.then,wrap:v.wrap,order:v.order,sort:v.sort,then_sort:v.then_sort||[],timeline:v.timeline||null,layout:v.layout,hidden:v.hidden,collapsed:v.collapsed,widths:v.widths||{},group_sort:v.group_sort||[],viewId:v.viewId,chosen:v.chosen,preset:v.preset||''}));}catch{/* not persisted */}}
+/** What a page that draws its own list keeps on this device beside the tables' states: the same account scope, and gone
+ *  with them at sign-out. Null: nothing kept, or storage is off. */
+export function keepPageState(id:string,state:unknown){if(tableAccount)try{localStorage.setItem('rota.table.'+tableAccount+'page:'+id,JSON.stringify(state));}catch{/* private mode: this visit only */}}
+export const keptPageState=<T>(id:string):T|null=>{if(!tableAccount)return null;try{return JSON.parse(localStorage.getItem('rota.table.'+tableAccount+'page:'+id)||'null');}catch{return null;}};
 /** Keeps a list's whole state as it is now (in memory and on this device) and returns how to put it back exactly, as often
  *  as asked: a passing change (Print or export's Columns) never stays with the list. The same View, no second schema. */
 export function holdTableState(id:string):()=>void{

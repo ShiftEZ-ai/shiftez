@@ -484,8 +484,47 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
                               if workspace.id in (gap['before_workspace_id'], gap['after_workspace_id'])]}
 
 
-def lean_fix_list(value):
+def fix_list_page(value, *, group_version_id=None, limit=None, cursor=None, level=None, remediation_type=None,
+                  sort='priority'):
+    """The matching causes, one page of them when asked, with counts that reconcile over every page.
+
+    A cursor names the view it was made for and the exact list it was cut from. Another filter or rota refuses it, and
+    so does a list that changed since: carrying on would skip a cause or show one twice.
+    """
+    import base64
+    import json
+    from apps.api.errors import require
+    from packages.contracts.schemas import FIX_LIST_PAGE_SIZE
+    from packages.domain.input_manifest import digest
+    from packages.domain.rota_summary import cause_reconciliation, matching_causes
+    causes = matching_causes(value['causes'], level=level, remediation_type=remediation_type, sort=sort)
+    start = 0
+    if cursor is not None:
+        limit = limit or FIX_LIST_PAGE_SIZE
+    if limit is not None:
+        view = digest([value['workspace_id'], group_version_id, level, remediation_type, sort])[:16]
+        content = digest([[cause['id'], cause['evidence_hash']] for cause in causes])[:16]
+    if cursor is not None:
+        try:
+            made_for, cut_from, after = json.loads(base64.b64decode(cursor.encode('ascii'), altchars=b'-_', validate=True))
+        except (ValueError, TypeError, RecursionError):
+            made_for = cut_from = after = None
+        require(made_for == view, 'INVALID_CURSOR', 'This page is not part of this Fix list view; open the list again')
+        require(cut_from == content, 'FIX_LIST_CHANGED', 'The Fix list changed; open it again from the first page', 409)
+        start = next((n for n, cause in enumerate(causes, 1) if cause['id'] == after), None)
+        require(start is not None, 'INVALID_CURSOR', 'This page is not part of this Fix list view; open the list again')
+    page = causes[start:start + limit] if limit is not None else causes
+    has_more = start + len(page) < len(causes)
+    following = (base64.urlsafe_b64encode(json.dumps([view, content, page[-1]['id']]).encode()).decode()
+                 if has_more else None)
+    return {**value, 'causes': page, 'pagination': {
+        'total': len(causes), 'shown': len(page), 'has_more': has_more, 'next_cursor': following, 'limit': limit,
+        'level': level, 'remediation_type': remediation_type, 'sort': sort, **cause_reconciliation(causes)}}
+
+
+def lean_fix_list(value, *, canonical_keys=False):
     """Bounded reader projection over the canonical Fix-list causes."""
+    from packages.domain.rota_summary import canonical_finding_keys
     from packages.contracts.schemas import FIX_ACTION_LABELS
     summary = value['summary']
     summary_keys = ('must', 'could', *NO_CHECK_JOB, 'population_note', 'since', 'checked_at',
@@ -560,13 +599,14 @@ def lean_fix_list(value):
             'adjustable': rule.get('adjustable'), 'exception_allowed': rule.get('exception_allowed'),
             'attribution': attribution(cause),
             'acknowledgement': cause.get('acknowledgement'),
+            **({'canonical_finding_keys': canonical_finding_keys(cause)} if canonical_keys else {}),
         }
 
     return {**{key: value.get(key) for key in ('workspace_id', 'revision', 'fingerprint')},
             'summary': {key: summary.get(key) for key in summary_keys},
             'causes': [cause_row(cause) for cause in value['causes']],
             'review_items': value.get('review_items', []), 'planning_context': value.get('planning_context'),
-            **({'rule_notices': value['rule_notices']} if 'rule_notices' in value else {})}
+            **{key: value[key] for key in ('rule_notices', 'pagination') if key in value}}
 
 
 def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):

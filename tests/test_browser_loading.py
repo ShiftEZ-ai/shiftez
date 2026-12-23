@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .conftest import TEST_PASSWORD
-from .test_browser import browser, live_server, sign_in, new_context, open_app, navigate, open_rota, pause_clock  # noqa: F401
+from .test_browser import browser, live_server, sign_in, new_context, open_app, navigate, open_rota, pause_clock, holding, wait_held, wait_until  # noqa: F401
 from .test_browser_operator_footer import wait_for_held_route
 
 pytestmark = pytest.mark.browser
@@ -390,5 +390,67 @@ def test_enter_submits_each_sign_in_step(browser, live_server, width, scheme):
         with page.expect_request(lambda r: r.method == 'POST' and r.url.endswith('/auth/login')):
             password.press('Enter')
         expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible()
+    finally:
+        context.close()
+
+
+# Every word of the page that a person could not see: under an ancestor at opacity 0, hidden or not displayed.
+UNSEEN = """() => {const main=document.querySelector('#main'),walk=document.createTreeWalker(main,NodeFilter.SHOW_TEXT);let seen=0,faded=0;
+  while(walk.nextNode()){if(!walk.currentNode.textContent.trim())continue;let n=walk.currentNode.parentElement;
+    if(!n.checkVisibility())continue;for(;n&&Number(getComputedStyle(n).opacity)>.05;n=n.parentElement);n?faded++:seen++;}
+  return {seen,faded};}"""
+
+
+def hold_frames(page):
+    """No animation gets past its first frame, as when the browser holds a page's frames (a busy machine, a tab behind)."""
+    page.emulate_media(reduced_motion='no-preference')
+    session = page.context.new_cdp_session(page)
+    session.send('Animation.enable')
+    session.send('Animation.setPlaybackRate', {'playbackRate': 0})
+
+
+@pytest.mark.parametrize('route,read', [('people', '**/api/catalogues*'), ('requests', '**/api/requests/all*'), ('schedule', '**/api/workspaces?*')])
+def test_a_page_is_seen_even_when_its_fade_never_runs(browser, live_server, h, route, read):
+    """The page faded in from opacity 0 after its skeleton: with the frames held it stayed blank beside a full footer."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, route)
+        hold_frames(page)
+        with holding(page) as held:
+            held.hold(read)
+            page.reload()
+            wait_held(page, held[read])
+            expect(page.locator('#main .loading.page-sk:not(.sk-wait)')).to_be_visible()  # shown, so the page fades in after it
+            held.release(read)
+        expect(page.locator(f'#main[data-loaded-view={route}]')).to_have_count(1)
+        expect(page.locator('#main .fade-in').first).to_be_attached()
+        wait_until(page, lambda: page.evaluate(UNSEEN)['faded'] == 0, 'the page stayed at opacity 0', 5)
+        assert page.evaluate(UNSEEN)['seen'] > 5
+    finally:
+        context.close()
+
+
+def test_the_next_week_is_seen_even_when_its_fade_never_runs(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule')
+    try:
+        hold_frames(page)
+        page.get_by_role('button', name=re.compile('^Next ')).first.click()
+        expect(page.locator('.pv-next').first).to_be_attached()  # it slides in
+        wait_until(page, lambda: page.locator('.pv-next').count() == 0, 'the next week stayed at its first frame', 5)
+        assert page.evaluate(UNSEEN)['faded'] == 0
+    finally:
+        context.close()
+
+
+def test_the_page_that_cannot_be_reached_is_seen_even_when_its_fade_never_runs(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        hold_frames(page)
+        page.route('**/api/me*', lambda r: r.abort())
+        page.reload()
+        failed = page.locator('#main.boot-failed')
+        expect(failed).to_contain_text('can’t be reached')
+        assert failed.evaluate('n=>getComputedStyle(n).opacity') == '1'
+        expect(failed.get_by_role('button', name='Retry', exact=True)).to_be_visible()
     finally:
         context.close()

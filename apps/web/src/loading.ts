@@ -243,9 +243,15 @@ export function settle(sk:Element|null):Promise<boolean>{
   if(age<SHOW_AFTER){done();return Promise.resolve(false);}
   return new Promise(ok=>setTimeout(()=>{done();ok(true);},Math.max(0,SHOW_AFTER+MIN_SHOWN-age)));
 }
+/** How long an entrance (a fade, a slide) may last before its content is simply shown. */
+const ENTERED_AFTER=400;
+/** An entrance decorates content that is already there; it never decides whether it is seen. On a busy machine a browser
+ *  may hold a fade at its first frame, or run all of it inside one late frame and go on painting the first: a whole page
+ *  at opacity 0 beside a full footer. A timer takes the animation away, whatever it did. */
+export const entered=(end:()=>void)=>void setTimeout(end,ENTERED_AFTER);
 /** Content that replaced a shown skeleton fades in as one block (P-07: staggered rows left the table half blank). */
 export function reveal(content:Element){
-  for(const p of content.children){p.classList.add('fade-in');(p as HTMLElement).style.setProperty('--i','0');}
+  for(const p of content.children as HTMLCollectionOf<HTMLElement>){p.classList.add('fade-in');p.style.setProperty('--i','0');entered(()=>{p.style.animation='none';});}
 }
 /** Put `content` where a skeleton is, once settle() allows, fading in if the skeleton showed. A host that changed
  *  meanwhile (its skeleton gone) is left alone. */

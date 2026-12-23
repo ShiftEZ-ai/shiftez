@@ -1,6 +1,6 @@
 /** What whoever can publish a rota is told about rules (the server's `rule_changes`): which changed since its review, and
- *  which are in force and not part of its check. At most two lines; neither stops publishing. */
-import type {ReviewedRuleChanges} from './generated.js';
+ *  which are in force and not part of its check, or that this cannot be compared. At most two lines; neither stops publishing. */
+import {RULES_NOT_KNOWN,type ReviewedRuleChanges} from './generated.js';
 
 const SHOWN=3;
 /** Up to three names, then how many more; without the right to read rules, only how many there are. */
@@ -14,8 +14,9 @@ function named(rules:readonly {name:string|null}[]):string{
 export function ruleChangeLines(found:ReviewedRuleChanges|null|undefined,status:string,{warns,reopens}:{warns?:ReadonlySet<string>;reopens:boolean}):string[]{
   if(!found)return [];
   const first=(r:{id:string|null})=>r.id&&warns?.has(r.id)?0:1,changed=[...found.changed].sort((a,b)=>first(a)-first(b)),lines:string[]=[];
-  if(changed.length)lines.push(`Rules changed since this rota was ${status==='approved'?'approved':'submitted'}: ${named(changed)}.`);
-  if(found.not_checked.length){const one=found.not_checked.length===1;
+  if(changed.length)lines.push(`Rules changed since this rota was ${status==='approved'?'approved':'submitted'}: ${named(changed)}. A change may not affect this rota.`);
+  if(found.state==='unknown')lines.push(`${RULES_NOT_KNOWN} They can’t be compared with today’s rules.`);
+  else if(found.not_checked.length){const one=found.not_checked.length===1;
     lines.push(`Not in this rota’s check: ${named(found.not_checked)}. To include ${one?'it':'them'}, ${reopens?'reopen the rota':'ask a coordinator to reopen the rota'} and take in the department changes.`);}
   return lines;
 }

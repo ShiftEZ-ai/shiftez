@@ -22,7 +22,7 @@ def test_the_publisher_reads_two_short_lines_and_can_publish(browser, live_serve
         unused = [h.policy({**LIMIT, 'maximum': number}, severity='advisory')['name'] for number in (2, 3, 4, 5, 6)]
         page.reload()
         shown = sorted(unused)[:3]
-        lines = ('Rules changed since this rota was approved: Duties per week.',
+        lines = ('Rules changed since this rota was approved: Duties per week. A change may not affect this rota.',
                  f"Not in this rota’s check: {', '.join(shown)} and 2 more. To include them, reopen the rota and take in the department changes.")
         for line in lines:
             expect(strip).to_contain_text(line, timeout=30000)

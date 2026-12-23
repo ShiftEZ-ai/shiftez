@@ -1,8 +1,12 @@
 """Whoever can publish a rota is told which rules changed since its review, and which rules in force its check does not use."""
 import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from threading import Barrier
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -11,6 +15,7 @@ from .governance_support import identity
 from .test_mandatory_rule_after_draft import BOTH, FRIDAY, SATURDAY, step
 from .test_rule_catalogue_api import approve, line, propose
 
+SAME = {'state': 'same', 'changed': [], 'not_checked': []}
 LIMIT = {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}
 
 
@@ -85,7 +90,7 @@ def test_rules_changed_since_the_approval_are_named_and_recorded(h, monkeypatch)
     # Nothing changed: nothing is said, and no second look at the rota's inputs is needed.
     with monkeypatch.context() as patch:
         patch.setattr(approved_rules, 'domain_snapshot', lambda *_, **__: pytest.fail('read the inputs again'))
-        assert told(h, rota) is None
+        assert told(h, rota) == SAME
     weekly_limit(h, 1, weekly)
     fair_share(h, h.seed['people'][:2])
     h.command('approver', 'policy.retire', {'reason': 'Synthetic retirement'}, gone['id'], gone['revision'])
@@ -94,7 +99,7 @@ def test_rules_changed_since_the_approval_are_named_and_recorded(h, monkeypatch)
     assert names(found, 'not_checked') == [] and kept['name'] not in str(found)
     assert told(h, rota, 'approver') == found
     entry, _ = published(h, rota)
-    assert entry == {'changed': [{key: row[key] for key in ('id', 'revision', 'change')} for row in found['changed']]}
+    assert found['state'] == 'changed' and entry == {'state': 'changed', 'changed': [{key: row[key] for key in ('id', 'revision', 'change')} for row in found['changed']]}
 
 
 @BOTH
@@ -114,7 +119,7 @@ def test_rules_the_check_does_not_use_are_named_however_old_they_are(h):
     step(h, rota, 'reopen', status=200)
     h.refresh_draft_baseline(h.detail(rota)['workspace'])
     step(h, rota, 'submit', status=200)
-    assert told(h, rota) is None
+    assert told(h, rota) == SAME
 
 
 @BOTH
@@ -128,7 +133,7 @@ def test_only_rules_that_reach_this_rota_count_and_a_new_name_is_no_change(h):
     h.command('approver', 'policy.activate', {'reason': 'Independent review'}, later['id'], later['revision'])
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Policy, rule['id']).name = 'Synthetic new name'
-    assert told(h, rota) is None
+    assert told(h, rota) == SAME
 
 
 @BOTH
@@ -139,7 +144,7 @@ def test_who_is_told_and_when(h):
         if role not in h.seed['identities']:
             identity(h, role, [role])
         assert told(h, rota, role) is None
-    assert told(h, rota) and told(h, rota, 'admin')
+    assert told(h, rota)['state'] == told(h, rota, 'admin')['state'] == 'changed'
     # A change that asks for a new approval has its own words, and these lines are left out.
     h.policy({'kind': 'max_duties', 'maximum': 9, 'window': 'week'})
     assert h.get('coordinator', f"/api/workspaces/{rota['id']}")['review_progress']['stale_inputs']
@@ -152,7 +157,7 @@ def test_names_are_only_for_those_who_may_read_rules(h, monkeypatch):
     rota = approved(h)
     weekly_limit(h)
     monkeypatch.setattr(approved_rules, 'can_read_rules', lambda _actor: False)
-    assert told(h, rota) == {'changed': [{'id': None, 'revision': None, 'name': None, 'change': 'added'}], 'not_checked': []}
+    assert told(h, rota) == {'state': 'changed', 'changed': [{'id': None, 'revision': None, 'name': None, 'change': 'added'}], 'not_checked': []}
 
 
 @BOTH
@@ -191,4 +196,109 @@ def test_taking_in_the_department_changes_settles_every_kind(h, kind):
     step(h, rota, 'reopen', status=200)
     h.refresh_draft_baseline(h.detail(rota)['workspace'])
     approved(h, rota)
-    assert told(h, rota) is None
+    assert told(h, rota) == SAME
+
+
+@BOTH
+def test_a_publication_without_a_change_says_so_in_the_audit_log(h):
+    rota = approved(h)
+    assert told(h, rota) == SAME
+    assert published(h, rota)[0] == {'state': 'same'}
+
+
+def without_time(_db, rota):
+    rota.status, rota.submitted_at = 'submitted', None
+
+
+def unreadable_version(db, rota):
+    rule = db.scalar(select(m.Policy).where(m.Policy.department_id == rota.department_id, m.Policy.status == 'active'))
+    db.add(m.DefinitionHistory(department_id=rota.department_id, kind='policy', object_id=rule.id, object_revision=rule.revision + 1,
+                               actor_id=rota.created_by, reason='Synthetic unreadable version', created_at=rota.submitted_at - timedelta(seconds=1),
+                               snapshot={'id': rule.id, 'status': 'active', 'definition': None}))
+
+
+def stored(change):
+    def edit(_db, rota):
+        check = json.loads(json.dumps(rota.validation))
+        rota.validation = change(check)
+    return edit
+
+
+def sources(value):
+    return stored(lambda check: {**check, 'fix_list_context': {**check['fix_list_context'], 'sources': value}})
+
+
+NOT_KNOWN = {
+    'no list': stored(lambda check: {key: value for key, value in check.items() if key != 'fix_list_context'}),
+    'an empty place': sources(None), 'another shape': sources(['rule']), 'unreadable keys': sources({'rule': {}}),
+    'keys of another shape': sources({'"rule"': {}}), 'a version that cannot be read': unreadable_version, 'no time of the review': without_time}
+
+
+@BOTH
+@pytest.mark.parametrize('missing', NOT_KNOWN)
+def test_what_cannot_be_compared_is_never_told_as_no_change(h, missing):
+    weekly = weekly_limit(h, 5)
+    rota = approved(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        NOT_KNOWN[missing](db, db.get(m.Workspace, rota['id']))
+    assert told(h, rota) == {**SAME, 'state': 'unknown'}
+    if missing in ('no list', 'unreadable keys'):
+        # A change that is known is still named, and Publish, which makes a new check, compares with that one.
+        weekly_limit(h, 1, weekly)
+        found = told(h, rota)
+        assert found['state'] == 'unknown' and names(found, 'changed') == [('Duties per week', 'changed')]
+        assert published(h, rota)[0]['state'] == 'changed'
+
+
+@BOTH
+def test_of_two_people_who_publish_at_once_one_does_and_the_log_holds_the_rules_once(h):
+    rota = approved(h)
+    added = weekly_limit(h)
+    now = h.detail(rota)['workspace']
+    people = ('coordinator', 'approver')
+    for role in people:
+        h.client(role)
+    start = Barrier(len(people))
+
+    def publish(role):
+        start.wait(30)
+        return h.client(role).post('/api/commands', headers={'idempotency-key': str(uuid4())}, json={
+            'kind': 'workspace.publish', 'payload': {'reason': 'Synthetic publication'}, 'target_id': now['id'], 'expected_revision': now['revision']})
+    with ThreadPoolExecutor(len(people)) as pool:
+        replies = list(pool.map(publish, people))
+    assert sorted(reply.status_code for reply in replies) == [200, 409], [reply.text for reply in replies]
+    with transaction(h.app.state.engine) as db:
+        entries = db.scalars(select(m.AuditEvent.detail).where(m.AuditEvent.action == 'workspace.publish')).all()
+    assert [[row['id'] for row in entry['rule_changes']['changed']] for entry in entries] == [[added['id']]]
+
+
+@BOTH
+def test_the_number_of_statements_does_not_grow_with_the_number_of_rules(h):
+    rota = approved(h)
+    first = h.policy(LIMIT, {'weekdays': [4]}, severity='advisory')
+
+    def more(count):
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.Policy, first['id'])
+            version = db.scalar(select(m.DefinitionHistory).where(m.DefinitionHistory.object_id == row.id).order_by(m.DefinitionHistory.object_revision.desc()))
+            fields = lambda source, skip: {c.key: getattr(source, c.key) for c in source.__table__.columns if c.key not in skip}
+            for _ in range(count):
+                ident = m.uid()
+                db.add(m.Policy(**fields(row, {'id', 'seq'}), id=ident))
+                db.add(m.DefinitionHistory(**{**fields(version, {'id', 'seq'}), 'object_id': ident, 'snapshot': {**version.snapshot, 'id': ident}}))
+
+    def cost():
+        statements = []
+        note = lambda _connection, _cursor, statement, *_: statements.append(statement)
+        event.listen(h.app.state.engine, 'before_cursor_execute', note)
+        try:
+            with transaction(h.app.state.engine) as db:
+                found = approved_rules.compare(db, db.get(m.Workspace, rota['id']))
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', note)
+        return len(statements), len(found['not_checked'])
+    more(4)
+    few, named = cost()
+    assert named == 5
+    more(495)
+    assert cost() == (few, 500)

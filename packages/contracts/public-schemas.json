@@ -26385,8 +26385,17 @@
       },
       "ReviewedRuleChanges": {
         "additionalProperties": false,
-        "description": "For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.",
+        "description": "For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.\n`same`: compared, and nothing changed. `unknown`: what was stored cannot be compared; `changed` then lists what is known.",
         "properties": {
+          "state": {
+            "enum": [
+              "same",
+              "changed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
           "changed": {
             "items": {
               "$ref": "#/$defs/ChangedRule"
@@ -26403,6 +26412,7 @@
           }
         },
         "required": [
+          "state",
           "changed",
           "not_checked"
         ],

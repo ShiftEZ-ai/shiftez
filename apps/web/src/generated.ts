@@ -5554,6 +5554,7 @@ export type ReviewedRule = {
 };
 
 export type ReviewedRuleChanges = {
+  "state": "same" | "changed" | "unknown";
   "changed": Array<ChangedRule>;
   "not_checked": Array<ReviewedRule>;
 };
@@ -8315,6 +8316,7 @@ export const SCHEDULE_DETAIL_FIELDS = {"session": ["series_snapshot", "series_re
 export const ROLE_NAMES = ["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator", "installation_admin"] as const;
 export type JobCurrency = "current" | "revalidation_required" | "unknown" | "preparing" | "superseded";
 export const RUN_SUPERSEDED = "RUN_SUPERSEDED" as const;
+export const RULES_NOT_KNOWN = "Some rules this rota was checked with are not known." as const;
 export const LIVE_RECHECK_BASIS = "today's availability and safety rules" as const;
 export const DRAFT_CONFIG_DEFAULTS = {"safety_change": "stricter_only", "safety_use_default": "allowed", "editors": "department_roles", "non_safety_approval": "free", "rules_source": "own_snapshot", "duties_source": "own_snapshot", "score_source": "own_snapshot", "auto_source": "own_snapshot", "display_source": "own_snapshot", "default_change": "notify", "reason_required": "safety_only"} as const;
 export const DRAFT_CONFIG_LIMITS = {"items": 200, "entries": 2000} as const;

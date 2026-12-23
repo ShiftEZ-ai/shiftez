@@ -353,8 +353,13 @@ class ChangedRule(ReviewedRule):
     change: Literal['changed', 'added', 'removed']
 
 
+RULES_NOT_KNOWN = 'Some rules this rota was checked with are not known.'
+
+
 class ReviewedRuleChanges(Schema):
-    """For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use."""
+    """For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.
+    `same`: compared, and nothing changed. `unknown`: what was stored cannot be compared; `changed` then lists what is known."""
+    state: Literal['same', 'changed', 'unknown']
     changed: list[ChangedRule]
     not_checked: list[ReviewedRule]
 

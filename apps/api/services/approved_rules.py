@@ -24,6 +24,11 @@ def _reviewed_at(db, workspace):
     return workspace.submitted_at
 
 
+def _readable(policies):
+    return [row for row in policies if isinstance(row.get('definition'), dict) and isinstance(row['definition'].get('rule'), dict)
+            and all(row.get(field) for field in ('id', 'revision', 'name', 'starts_on'))]
+
+
 def _in_force(policies, workspace):
     """The department's rules that reach this rota's days: not another rota's own rule."""
     first, last = workspace.starts_on.isoformat(), workspace.ends_on.isoformat()
@@ -43,20 +48,34 @@ def _earlier_versions(row):
 
 
 def _recorded_rules(db, workspace):
-    """The rules the stored check used, as it recorded them (`rota_summary.fix_list_context`); not the whole check."""
+    """The rules the stored check used, as it recorded them (`rota_summary.fix_list_context`); not the whole check.
+    None when it holds no list of them, or one that cannot be read."""
     sources = db.scalar(select(m.Workspace.validation['fix_list_context']['sources']).where(m.Workspace.id == workspace.id))
-    return {json.loads(key)[0] for key in sources or {}}
+    if not isinstance(sources, dict):
+        return None
+    try:
+        keys = [json.loads(key) for key in sources]
+    except ValueError:
+        return None
+    if not all(isinstance(key, list) and key and isinstance(key[0], str) for key in keys):
+        return None
+    return {key[0] for key in keys}
 
 
 def compare(db, workspace, *, checked=None):
-    """{'changed': [...], 'not_checked': [...]} for a submitted or approved rota. `checked`: the rules of a check just made;
-    without them, the rules of the stored check, and of the check Publish would make where that leaves a question."""
+    """{'state', 'changed': [...], 'not_checked': [...]} for a submitted or approved rota. `checked`: the rules of a check just
+    made; without them, the rules of the stored check, and of the check Publish would make where that leaves a question.
+    Without the time of the review, a readable version of each rule or the stored check's rules, `state` is 'unknown'."""
     since, department = _reviewed_at(db, workspace), [workspace.department_id]
-    today = _in_force(policies_as_of(db, None, m.now(), department_ids=department), workspace)
-    then = _in_force(policies_as_of(db, None, since, department_ids=department), workspace) if since else today
+    now_rows = policies_as_of(db, None, m.now(), department_ids=department)
+    then_rows = policies_as_of(db, None, since, department_ids=department) if since else now_rows
+    today, then = (_in_force(_readable(rows), workspace) for rows in (now_rows, then_rows))
+    known = since is not None and all(len(_readable(rows)) == len(rows) for rows in (now_rows, then_rows))
     if checked is None:
         checked = _recorded_rules(db, workspace)
-        if today.keys() - checked:
+        if checked is None or not known:
+            known, checked = False, today.keys()
+        elif today.keys() - checked:
             # Only the rules: no duty, colleague's rota or fairness history is read for them.
             checked = {row['id'] for row in domain_snapshot(db, workspace, own_shifts=[], include_external=False,
                 include_fairness=False, include_objectives=False, include_manifest=False)['policies']}
@@ -77,7 +96,8 @@ def compare(db, workspace, *, checked=None):
     changed += [{'id': ident, 'revision': row['revision'], 'name': row['name'], 'change': 'removed'} for ident, row in then.items()
                 if ident not in today and ident not in replaced and row['definition']['rule'].get('id') not in catalogue]
     order = {'changed': 0, 'added': 1, 'removed': 2}
-    return {'changed': sorted(changed, key=lambda row: (order[row['change']], row['name'], row['id'])),
+    state = 'unknown' if not known else 'changed' if changed or not_checked else 'same'
+    return {'state': state, 'changed': sorted(changed, key=lambda row: (order[row['change']], row['name'], row['id'])),
             'not_checked': sorted(({'id': row['id'], 'revision': row['revision'], 'name': row['name']} for row in not_checked),
                                   key=lambda row: (row['name'], row['id']))}
 
@@ -85,18 +105,18 @@ def compare(db, workspace, *, checked=None):
 def recorded(found):
     """The comparison as a publication's reply, its receipt and the audit log keep it: which version of which rule. No names,
     as not every reader of the log may read rules, and a rule can carry a person's name."""
-    return {key: [{field: value for field, value in row.items() if field != 'name'} for row in rows]
-            for key, rows in found.items() if rows}
+    return {'state': found['state'], **{key: [{field: value for field, value in row.items() if field != 'name'} for row in found[key]]
+                                        for key in ('changed', 'not_checked') if found[key]}}
 
 
 def for_reader(db, actor, workspace, *, outdated):
-    """The comparison for someone who may publish this rota, or None. Names only for those who may read rules."""
+    """The comparison for someone who may publish this rota; None for anyone else, and for a rota that is out of date, which
+    has its own words. Names only for those who may read rules."""
     if (workspace.status not in ('submitted', 'approved') or workspace.archived_at is not None or outdated
             or not actor.permits(*s.PERMISSIONS['workspace.publish'])):
         return None
     found = compare(db, workspace)
-    if not any(found.values()):
-        return None
     if can_read_rules(actor):
         return found
-    return {key: [{**row, 'id': None, 'revision': None, 'name': None} for row in rows] for key, rows in found.items()}
+    return {'state': found['state'], **{key: [{**row, 'id': None, 'revision': None, 'name': None} for row in found[key]]
+                                        for key in ('changed', 'not_checked')}}

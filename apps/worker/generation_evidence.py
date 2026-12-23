@@ -47,7 +47,8 @@ def store_evidence_portion(db, job_id, batch, *, first):
     """Write one portion ahead of its reference. Until the job's row holds that reference, nobody reads these rows.
 
     The caller holds the lock on that row which the insert takes anyway. A renewal of the lease waits for it, so each
-    portion is its own short transaction."""
+    portion is its own short transaction. On PostgreSQL it does not take the writer lock that all saves share; SQLite has
+    a single writer, which each portion holds for its short time."""
     if first:  # whatever an attempt that ended early left behind
         db.connection().execute(delete(JobCandidateEvidence.__table__).where(JobCandidateEvidence.job_id == job_id))
     _insert_evidence(db.connection(), [batch])

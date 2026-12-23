@@ -1,12 +1,15 @@
 """The candidate rows of a finished run are stored once, in short writes ahead of the result that refers to them."""
 from dataclasses import replace
-from threading import Event
+from threading import Event, get_ident
+from time import monotonic, sleep
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
-from apps.api import models as m
-from apps.api.db import DatabaseWriteTimeout, retry_write, transaction
+from apps.api import db as database, models as m
+from apps.api.db import retry_write, transaction
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, job_result_projection
 from apps.worker import generation_evidence
 from apps.worker import main as worker
@@ -143,41 +146,84 @@ def test_a_run_cancelled_between_two_portions_keeps_no_rows(budget_h, monkeypatc
 
 
 @BOTH
-def test_rows_that_cannot_be_stored_ahead_are_stored_by_the_finish(budget_h, monkeypatch):  # noqa: F811
-    h, engine = budget_h, budget_h.app.state.engine  # noqa: F811
-    pool_wait = engine.get_execution_options()['rota_write_settings'].db_pool_timeout_seconds
+@pytest.mark.parametrize('portion', [1, 2])
+def test_a_row_busy_for_the_whole_advance_takes_no_time_from_the_result(budget_h, monkeypatch, caplog, portion):  # noqa: F811
+    """A renewal keeps the run's row until one portion has hit its limit. No portion is tried again; the result is."""
+    h, engine, owner = budget_h, budget_h.app.state.engine, get_ident()  # noqa: F811
     job_id, _, results = _finishing_run(h, monkeypatch)
-    persist, tries = worker.persist_evidence_portion, []
-    review, renew, lease = worker.review_allocation_quality, worker.heartbeat_job, worker.JOB_LEASE_SECONDS
-    renewals, shortened = [], Event()
+    renew, persist, store = worker.heartbeat_job, worker.persist_evidence_portion, worker.persist_generation_candidate
+    wanted, held, gave_up = Event(), Event(), Event()
+    portions, stored = [], []
 
     def renewal(*args, **kwargs):
-        if worker.JOB_LEASE_SECONDS != lease:
-            renewals.append(1)
-            if len(renewals) == 2:  # the one before has set the short lease
-                shortened.set()
-        return renew(*args, **kwargs)
+        alive = renew(*args, **kwargs)  # holds the row, and on SQLite the one writer, until this transaction ends
+        if get_ident() != owner and wanted.is_set() and not gave_up.is_set():
+            held.set()
+            assert gave_up.wait(60)
+        return alive
 
-    def short_lease(*args, **kwargs):
-        # Only for the moment in which the worker works out until when it tries: the renewals after it are usual ones.
-        reviewed = review(*args, **kwargs)
-        monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', pool_wait + 5)
-        assert shortened.wait(30)
-        return reviewed
+    def busy(*args, deadline, **kwargs):
+        portions.append(deadline - monotonic())
+        if len(portions) != portion:
+            return persist(*args, deadline=deadline, **kwargs)
+        wanted.set()
+        assert held.wait(30)
+        try:
+            return persist(*args, deadline=deadline, **kwargs)
+        finally:
+            gave_up.set()
 
-    def busy(*args, first, **kwargs):
-        monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', lease)
-        if first:
-            return persist(*args, first=first, **kwargs)
-        tries.append(kwargs['deadline'])
-        raise DatabaseWriteTimeout()
+    def result_stored(*args, **kwargs):
+        stored.append(kwargs['deadline'] - monotonic())
+        return store(*args, **kwargs)
 
-    monkeypatch.setattr(worker, 'heartbeat_job', renewal)
-    monkeypatch.setattr(worker, 'review_allocation_quality', short_lease)
     monkeypatch.setattr(generation_evidence, 'PORTION', 1)
+    monkeypatch.setattr(worker, 'heartbeat_job', renewal)
     monkeypatch.setattr(worker, 'persist_evidence_portion', busy)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', result_stored)
     assert worker.process_one(engine)
-    assert len(tries) > 1 and len(set(tries)) == 1
+    assert len(portions) == portion < len(results[0]['candidate_evidence'])
+    assert dropped_advances(caplog) == [(job_id, portion - 1, 'DatabaseWriteTimeout')]
+    assert max(portions) <= worker.EVIDENCE_PORTION_SECONDS < stored[0] / 10
+    assert_delivered(h, job_id, results[0]['candidate_evidence'])
+
+
+def dropped_advances(caplog):
+    return [(record.job_id, record.portions_written, record.error_code) for record in caplog.records
+            if record.getMessage() == 'generation_evidence_not_stored_ahead']
+
+
+def test_a_slow_advance_ends_at_its_own_limit(budget_h, monkeypatch, caplog):  # noqa: F811
+    """Each portion succeeds, but all of them together take too long: the result does not wait for the rest."""
+    h = budget_h  # noqa: F811
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    persist, portions, offset = worker.persist_evidence_portion, [], [0]
+    clock = SimpleNamespace(monotonic=lambda: monotonic() + offset[0], sleep=sleep)
+
+    def slow(*args, **kwargs):
+        stored = persist(*args, **kwargs)
+        portions.append(stored)
+        offset[0] += worker.EVIDENCE_SECONDS
+        return stored
+
+    monkeypatch.setattr(generation_evidence, 'PORTION', 1)
+    monkeypatch.setattr(worker, 'time', clock)
+    monkeypatch.setattr(database, 'time', clock)
+    monkeypatch.setattr(worker, 'persist_evidence_portion', slow)
+    assert worker.process_one(h.app.state.engine)
+    assert portions == [True] and dropped_advances(caplog) == [(job_id, 1, 'DatabaseWriteTimeout')]
+    assert_delivered(h, job_id, results[0]['candidate_evidence'])
+
+
+def test_an_error_in_the_advance_never_fails_the_finished_run(budget_h, monkeypatch, caplog):  # noqa: F811
+    h = budget_h  # noqa: F811
+    job_id, _, results = _finishing_run(h, monkeypatch)
+
+    def broken():
+        raise OperationalError('INSERT', None, Exception('Synthetic failure'))
+
+    assert on_second_portion(monkeypatch, broken) == [] and worker.process_one(h.app.state.engine)
+    assert dropped_advances(caplog) == [(job_id, 1, 'OperationalError')]
     assert_delivered(h, job_id, results[0]['candidate_evidence'])
 
 

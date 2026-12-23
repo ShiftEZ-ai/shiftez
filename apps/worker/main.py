@@ -2072,6 +2072,8 @@ def checkpoint_job(db, claim, state, *, prepared=None, encoded_checkpoint=None, 
 WORKER_ID = os.getenv('ROTA_WORKER_ID') or f"{socket.gethostname()}:{os.getpid()}"
 JOB_HEARTBEAT_SECONDS = 3
 GENERATION_HEARTBEAT_SECONDS = 1
+# The most time for storing the evidence rows ahead of their result: one portion of them, and all of them.
+EVIDENCE_PORTION_SECONDS, EVIDENCE_SECONDS = 10, 60
 ALIVE_FILE = os.getenv("ROTA_WORKER_ALIVE_FILE", "")
 _beat = WeakKeyDictionary()  # per database engine
 _app_beat = WeakKeyDictionary()
@@ -2642,15 +2644,17 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 raise
 
         def release_search_memory():
-            # It stops every thread: not one that renews the lease under the shared lock, if that ends soon.
-            quiet = checkpoint_write_lock.acquire(timeout=1)
+            # It stops every thread, so it waits until a renewal of the lease has ended: that write has its own limit
+            # (command_write_budget_ms), far below the lease. One that is stuck beyond the lease cannot report its loss.
+            if not checkpoint_write_lock.acquire(timeout=max(0, lease_deadline - time.monotonic())):
+                stopped.set()
+                return
             try:
                 release_memory()
             except Exception as exc:  # a help only: the schedule found so far must not be lost for it
                 log.warning('memory_release_failed', extra={'job_id': claim['id'], 'error_code': type(exc).__name__})
             finally:
-                if quiet:
-                    checkpoint_write_lock.release()
+                checkpoint_write_lock.release()
 
         # Start before the successful write: its database timestamp can precede commit.
         lease_settings = engine.get_execution_options().get("rota_write_settings") or settings
@@ -2755,14 +2759,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     log.warning('job_checkpoint_write_timeout', extra={'job_id': claim['id'], 'kind': claim['kind']})
         def store_candidate(result):
             """Store a finished result before its presentation is worked out, trying again within the lease as the finish does."""
+            until, delay = lease_deadline, .1  # as it stands now: the heartbeat's renewals never prolong the tries
             hand_over_places()  # again, for the case that the first time met a heartbeat or a busy row
-            return write_until(lease_deadline, persist_generation_candidate, engine, claim, result)
-        def write_until(until, write, *args, **kwargs):
-            """Try one of a finished run's writes again until then: the heartbeat's renewals never prolong the tries."""
-            delay = .1
             while True:
                 try:
-                    return attempt_write(write, *args, deadline=until, **kwargs)
+                    return attempt_write(persist_generation_candidate, engine, claim, result, deadline=until)
                 except DatabaseCommitUnconfirmed:
                     raise  # it may be saved, so it is never written again
                 except DatabaseWriteTimeout:
@@ -2776,15 +2777,26 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
         def store_evidence(result):
             """Store a finished result's candidate rows, most of its size, once and in short writes; return it with their
-            reference instead. Nobody reads the rows before that reference is stored in the job's row. If they cannot be
-            stored now, the result keeps them and the finish stores both together."""
+            reference instead. Nobody reads the rows before that reference is stored in the job's row.
+
+            This is only an advance: it has a limit, and a portion that meets a busy row or an error is not tried again, so
+            the time to store the result stays its own. The result then keeps its rows and the finish stores both."""
             from .generation_evidence import evidence_batches, reference_evidence
             if not (result.get('candidate_evidence') and validated_proposal(result, claim.get('input_fingerprint'))):
                 return result
-            until = lease_deadline
-            for index, batch in enumerate(evidence_batches(engine.dialect, claim['id'], result['candidate_evidence'])):
-                if not write_until(until, persist_evidence_portion, engine, claim, batch, first=index == 0):
-                    return result
+            written, end = 0, time.monotonic() + EVIDENCE_SECONDS
+            try:
+                for batch in evidence_batches(engine.dialect, claim['id'], result['candidate_evidence']):
+                    until = min(lease_deadline, end, time.monotonic() + EVIDENCE_PORTION_SECONDS)
+                    if not attempt_write(persist_evidence_portion, engine, claim, batch, first=not written, deadline=until):
+                        return result
+                    written += 1
+            except DatabaseCommitUnconfirmed:
+                raise  # it may be saved, so nothing is written after it
+            except Exception as exc:
+                log.warning('generation_evidence_not_stored_ahead', extra={
+                    'job_id': claim['id'], 'portions_written': written, 'error_code': type(exc).__name__})
+                return result
             result, claim['evidence_counts'] = reference_evidence(result)
             return result
         def checkpoint_snapshot(current_progress=None):

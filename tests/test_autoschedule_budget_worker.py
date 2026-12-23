@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from dataclasses import replace
 from copy import deepcopy
 import threading
+import time
 import gc
 import re
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from ortools.sat.python import cp_model
 from sqlalchemy import event, select
 from sqlalchemy.exc import DataError, OperationalError
 
-from apps.api import models as m
+from apps.api import db as database, models as m
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseReplyLost, DatabaseWriteTimeout, make_engine, retry_write,
                          transaction)
 from apps.api.main import create_app
@@ -1057,24 +1058,29 @@ def test_two_saves_of_one_finished_run_that_meet_never_fail_it(budget_h, monkeyp
 def test_a_finished_run_that_cannot_be_saved_within_its_lease_is_taken_up_again(budget_h, monkeypatch):
     h, owner = budget_h, threading.get_ident()
     engine = h.app.state.engine
-    pool_wait = engine.get_execution_options()['rota_write_settings'].db_pool_timeout_seconds
-    monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', pool_wait + 3)
     job_id, solved, _ = _finishing_run(h, monkeypatch)
-    heartbeat, tries = worker.heartbeat_job, []
+    heartbeat, refused, tries, offset = worker.heartbeat_job, threading.Event(), [], [0]
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0], sleep=time.sleep)
 
     def beat(*args, **kwargs):
         if solved.is_set() and threading.get_ident() != owner:
+            refused.set()
             raise DatabaseWriteTimeout()
         return heartbeat(*args, **kwargs)
 
     def busy(*args, **kwargs):
         tries.append(kwargs['deadline'])
+        if len(tries) == 3:  # the lease ends here, after any renewal that was under way when the solver returned
+            assert refused.wait(30)
+            offset[0] = worker.JOB_LEASE_SECONDS
         raise DatabaseWriteTimeout()
 
+    monkeypatch.setattr(worker, 'time', clock)
+    monkeypatch.setattr(database, 'time', clock)
     monkeypatch.setattr(worker, 'heartbeat_job', beat)
     monkeypatch.setattr(worker, 'persist_generation_candidate', busy)
     assert worker.process_one(engine)
-    assert len(tries) > 1
+    assert len(tries) == 3
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'running' and row.error_code is None and row.completed_at is None
@@ -1087,28 +1093,42 @@ def test_a_finished_run_that_cannot_be_saved_within_its_lease_is_taken_up_again(
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_a_finished_run_whose_early_save_never_got_through_is_stored_by_the_finish(budget_h, monkeypatch):
     """The early save stops with the lease it began under; the heartbeat has renewed that lease, so the finish has time."""
-    h, engine = budget_h, budget_h.app.state.engine
-    pool_wait = engine.get_execution_options()['rota_write_settings'].db_pool_timeout_seconds
-    monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', pool_wait + 3)
+    h, engine, owner = budget_h, budget_h.app.state.engine, threading.get_ident()
     job_id, _, results = _finishing_run(h, monkeypatch)
-    tries, stored = [], []
+    heartbeat, renewed, offset, half = worker.heartbeat_job, threading.Event(), [0], worker.JOB_LEASE_SECONDS / 2
+    tries, stored, renewals = [], [], []
+    clock = SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0], sleep=time.sleep)
+
+    def beat(*args, **kwargs):
+        if threading.get_ident() != owner and offset[0] == half:
+            renewals.append(1)
+            if len(renewals) == 2:  # the one before it has prolonged the lease
+                renewed.set()
+        return heartbeat(*args, **kwargs)
 
     def written(_connection, _cursor, statement, *_):
         if statement.startswith('UPDATE jobs SET') and re.search(r'[ ,]result=', statement):
             stored.append(statement)
 
     def busy(*args, **kwargs):
-        monkeypatch.setattr(worker, 'JOB_LEASE_SECONDS', 600)  # for the renewals from here on
         tries.append(kwargs['deadline'])
+        if len(tries) == 1:
+            offset[0] = half
+        elif len(tries) == 3:  # the lease this save began under is over, the renewed one is not
+            assert renewed.wait(30)
+            offset[0] = 2 * half
         raise DatabaseWriteTimeout()
 
+    monkeypatch.setattr(worker, 'time', clock)
+    monkeypatch.setattr(database, 'time', clock)
+    monkeypatch.setattr(worker, 'heartbeat_job', beat)
     monkeypatch.setattr(worker, 'persist_generation_candidate', busy)
     event.listen(engine, 'before_cursor_execute', written)
     try:
         assert worker.process_one(engine)
     finally:
         event.remove(engine, 'before_cursor_execute', written)
-    assert len(tries) > 1 and len(set(tries)) == 1  # renewals never prolong the tries
+    assert len(tries) == 3 and len(set(tries)) == 1  # renewals never prolong the tries
     assert len(stored) == 1
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)

@@ -68,7 +68,7 @@ window.addEventListener=t.addEventListener.bind(t);window.removeEventListener=t.
 const sent=[];let release=null;
 globalThis.fetch=async(path,options)=>{{const c=JSON.parse(options.body);sent.push(c.kind);
   const reply=r=>new Response(JSON.stringify(r),{{headers:{{'Content-Type':'application/json'}}}});
-  if(c.kind==='shift.update'){{await late({late_ms});return reply({{workspace:{{id:'ws-1',revision:5,content_revision:2}}}});}}
+  if(c.kind==='shift.update'){{await answerLate({late_ms});return reply({{workspace:{{id:'ws-1',revision:5,content_revision:2}}}});}}
   // The Undo: its first try never answers (the client gives up at its timeout), its replay waits for release().
   if(sent.filter(k=>k==='workspace.undo').length===1)return new Promise((_,fail)=>options.signal.addEventListener('abort',()=>fail(new DOMException('Aborted','AbortError'))));
   return new Promise(done=>{{release=()=>done(reply({{workspace:{{id:'ws-1',revision:7,content_revision:1}}}}));}});}};

@@ -272,3 +272,45 @@ def test_how_a_save_ended_is_said_once_in_every_order(browser, live_server, h, e
     without(page, 'Coordinator')
     expect(said).to_have_count(1)
     expect(said.locator('.toast-action').filter(has_text='Undo')).to_have_count(0)  # no longer theirs to do
+
+
+@pytest.mark.parametrize('kept', ['nothing', 'auditor'])
+def test_a_change_waiting_behind_another_is_said_after_a_lost_role(browser, live_server, h, kept):
+    """Two changes to one rota: the first is saved but not answered, the second waits for it. `nothing`: the app starts
+    again, the second is never sent, and one sentence says how both ended. `auditor`: the page stays, the second is
+    sent then and refused for the role that is gone, and both are answered."""
+    reader = Reader(browser, live_server, h, *['staff', 'coordinator'] + (['auditor'] if kept == 'auditor' else []))
+    page = reader.page
+    w = h.workspace('Draft rota')
+    navigate(page, 'schedule/week/2026-10-06?edit=none')
+    keep_messages(page)
+    reads_settled(page)
+    asked = []
+    page.route(SAVES, lambda route: asked.append(route))
+    create = ['shift.create', {'workspace_id': w['id'], 'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0],
+                               'service_ids': [h.seed['services'][0]], 'start': at(6), 'end': at(6, 12), 'participants': [],
+                               'attributes': {}, 'override_reason': 'Synthetic change'}, None, w['revision']]
+    twice = SEND.replace('async args => (await', 'args => void (async () => {const send = (await').replace('command(...args)', "command;"
+                         " send(...args).catch(() => {}); send(...args).catch(() => {});})()")
+    page.evaluate(twice, create)
+    wait_held(page, asked)
+    reply = route_fetch(asked[0])
+    assert reply.ok, reply.text()
+    reader.lose('coordinator')
+    without(page, 'Coordinator')
+    assert len(asked) == 1
+    toasts = page.locator('.toast')
+    if kept == 'nothing':
+        expect(toasts.filter(has_text='The change you were saving was not sent, so it was not saved.')).to_have_count(1)
+    asked[0].fulfill(response=reply)
+    if kept == 'nothing':
+        expect(toasts.filter(has_text='One change was saved, one was not sent.')).to_have_count(1)
+        expect(toasts.filter(has_text='The change you were saving')).to_have_count(0)
+        reads_settled(page, asked)
+        assert len(asked) == 1  # never sent afterwards
+    else:
+        wait_held(page, asked, count=2)
+        asked[1].continue_()
+        expect(toasts.filter(has_text='The change you were saving was saved.')).to_have_count(1)
+        expect(toasts.filter(has_text=REFUSED)).to_have_count(1)
+    assert len(h.detail(w)['shifts']) == 1

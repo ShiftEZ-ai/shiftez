@@ -794,6 +794,64 @@ console.log(JSON.stringify(got));
             assert r['code'] == 'SAVE_UNCONFIRMED' and r['failed'] == ['rota-save-failed:SAVE_UNCONFIRMED'], r
 
 
+# The compiled restart (app.ts startAgain) and what it says of the saves, over the real api.js.
+RESTART = r"""
+const {SAVE_OUTCOME,SESSION_CHANGED_MESSAGE,ownSavingNow,stepSaveBlock,unsentSaves,onSessionReset,clearSessionState}=api;
+let me={identity_id:'me'};const tray=[],nothing=()=>{},applyWrote=()=>true,ownSave=e=>!api.automatic(e.detail?.kind,e.detail?.payload);
+const notify=words=>{const t={words,isConnected:true};tray.push(t);return ()=>{t.isConnected=false;tray.splice(tray.indexOf(t),1);};};
+const typedWords=()=>[],dropHoverCard=nothing,closePopover=nothing,closeDialogs=nothing,closeDock=nothing,clearOfflineDuties=nothing,manualAccessRead=nothing,showTyped=nothing,el=nothing,note=nothing;
+const NO_ROTA_ACCESS='no access',allowed=()=>false,root={replaceChildren(){tray.length=0;}},forgetSession=()=>{me=null;},boot=async()=>{me={identity_id:'me'};};
+document.querySelectorAll=q=>q.startsWith('#')?[...tray]:[];
+const said=async()=>{for(let i=0;i<40;i++)await new Promise(r=>setImmediate(r));return tray.map(t=>t.words).filter(w=>w!=='access');};
+const update=()=>api.command('shift.update',{workspace_id:'A'},undefined,1).catch(e=>e.code);
+"""
+
+
+def restarted(client_modules, body):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    return run_api(client_modules, HELD_REPLIES + RESTART
+                   + cut(source, r'\n(const toastsNow = .*?\nonSessionReset\(\(\) => \{ answers = \[\]; outlived = null; \}\);)\n')
+                   + cut(source, r'\n(function startAgain\(said\) \{.*?\n\})\n') + body)
+
+
+NOT_SENT = 'The change you were saving was not sent, so it was not saved.'
+
+
+@pytest.mark.parametrize('waiting, end, first, last', [
+    (1, 'ok', NOT_SENT, 'One change was saved, one was not sent.'),
+    (2, 'ok', 'Two changes were not sent.', 'One change was saved, two were not sent.'),
+    (1, 'refuse', NOT_SENT, 'One change was not saved, one was not sent.'),
+    (1, 'lose', NOT_SENT, 'One change could not be confirmed, one was not sent. Check the page.')])
+def test_a_change_waiting_behind_another_is_never_lost_without_a_word(client_modules, waiting, end, first, last):
+    """Changes to one rota go one after the other. The app starts again while the first is on its way: the ones waiting
+    are dropped, said at once, and never sent afterwards; the first one's answer joins them in one sentence."""
+    got = restarted(client_modules, f"const waiting={waiting},end={json.dumps(end)};" + r"""
+const all=[update()];for(let i=0;i<waiting;i++)all.push(update());await until('the first is sent',()=>held.length);
+startAgain('access');const first=await said();held[0][end]();const codes=await Promise.all(all);
+console.log(JSON.stringify({first,last:await said(),codes:[...new Set(codes)],sent:held.length}));process.exit(0);""")
+    assert got == {'first': [first], 'last': [last], 'codes': ['SESSION_CHANGED'], 'sent': 1}
+
+
+def test_a_closure_never_waits_and_both_ends_are_said(client_modules):
+    """A closure is sent at once, beside a change of the same rota: neither is counted as waiting."""
+    got = restarted(client_modules, r"""
+const all=[closure(),update()];await until('both are sent',()=>held.length===2);
+startAgain('access');const first=await said();held[0].refuse();held[1].ok();await Promise.all(all);
+console.log(JSON.stringify([first,await said(),held.length]));process.exit(0);""")
+    assert got == [[], ['One change was saved, one was not saved.'], 2]
+
+
+def test_an_undo_in_steps_says_the_step_it_never_sent(client_modules):
+    """Two changes are undone together, one after the other. The app starts again during the first."""
+    got = restarted(client_modules, r"""
+for(let i=0;i<2;i++){const saved=api.command('workspace.archive',{reason:'x'},'A',1);await until('archived',()=>held.length);held.shift().ok();await saved;}
+await new Promise(r=>setTimeout(r,2100));
+const run=api.takeUndo().run().catch(e=>e.code);await until('the first step is sent',()=>held.length);
+startAgain('access');held[0].ok();await run;
+console.log(JSON.stringify([await said(),held.length]));process.exit(0);""")
+    assert got == [['One change was saved, one was not sent.'], 1]
+
+
 def test_closure_of_a_signed_out_account_says_nothing_to_the_next_person(client_modules):
     """Signed out while a closure is on its way: neither its lost reply nor its 150 s limit marks or paints anything."""
     got = run_api(client_modules, HELD_REPLIES + r"""

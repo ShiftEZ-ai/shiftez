@@ -312,6 +312,55 @@ def test_a_reason_that_somebody_typed_for_a_duty(h):
     assert saved(h, m.Publication, publication, 'snapshot') == before
 
 
+@BACKENDS
+def test_what_carries_the_name_of_a_person_keeps_it(h):
+    """A place, a clinic, a duty type or a rota is not the person. In a record about both, only the person has the label."""
+    people = named_people(h)
+    about_one_person(h, people[0])
+    places = {kind: f'{FIRST} {kind}' for kind in ('Place', 'Clinic', 'Duty', 'Rota')}
+    with transaction(h.app.state.engine, write=True) as db:
+        for model, ident, kind in ((m.Location, h.seed['locations'][0], 'Place'), (m.Service, h.seed['services'][0], 'Clinic'),
+                                   (m.AssignmentType, h.seed['type'], 'Duty')):
+            db.get(model, ident).name = places[kind]
+    workspace = h.shift(h.workspace(places['Rota']), people=people[:2])['workspace']
+    workspace = h.shift(workspace, at(6), at(6, '12:00'), people=[])['workspace']
+    run = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'}, revision=workspace['revision'])['job']['id']
+    assert h.process_jobs()
+    issued = h.shift(h.workspace(places['Rota']), people=people[:2])['workspace']
+    causes = [row['id'] for row in h.get('coordinator', f"/api/workspaces/{issued['id']}/fix-list")['causes'] if row['level'] == 'must']
+    submitted = h.command('coordinator', 'workspace.submit', {'reason': 'Synthetic', 'acknowledgements': [{'cause_id': ident, 'reason': 'Synthetic'} for ident in causes]},
+                          issued['id'], issued['revision'])
+    approved = h.command('approver', 'workspace.approve', {'reason': 'Synthetic', 'decisions': [
+        {'item_id': row['id'], 'kind': 'gap', 'accept': True} for row in submitted['review_items']]}, issued['id'], submitted['workspace']['revision'])
+    publication = h.lifecycle(approved['workspace'], 'publish')['publication_id']
+    paths = {'job': f'/api/jobs/{run}?full=true', 'published': f'/api/publications/{publication}', 'coverage': f'/api/publications/{publication}/coverage'}
+
+    def read():
+        texts = {name: json.dumps(h.get('coordinator', path)) for name, path in paths.items()}
+        return texts, {name: {kind: text.count(place) for kind, place in places.items()} for name, text in texts.items()}
+    before, counts = read()
+    assert all(counts[name][kind] for name, kinds in (('job', ('Place', 'Clinic', 'Duty')), ('published', places)) for kind in kinds), counts
+    label = leave(h, people[0])
+    after, now = read()
+    assert now == counts
+    for name in ('job', 'published'):
+        rest = after[name]
+        for place in places.values():
+            rest = rest.replace(place, '')
+        assert FIRST not in rest and label in rest and SECOND in rest, name
+
+
+@pytest.mark.parametrize('field,stays', [('location_name', True), ('home_ward_name', True), ('clinic_names', True), ('name', True), ('person_name', False),
+                                         ('rule_name', False), ('who_label', False), ('approved_by_name', False), ('sentence', False)])
+def test_a_field_that_names_something_else(field, stays):
+    """A field nobody listed ("home_ward_name") is not a person's either."""
+    text = [FIRST] if field.endswith('names') else FIRST
+    value = {'rows': [{'person_ids': ['a'], 'site': {field: text}, 'reason': f'{FIRST} at {FIRST} Clinic', 'other_place_name': f'{FIRST} Clinic'}]}
+    [row] = former_staff.with_current_labels(None, value, {'a': FIRST}, gone={'a': 'Label'})['rows']
+    assert row['site'][field] == (text if stays else 'Label')
+    assert row['reason'] == f'Label at {FIRST} Clinic' and row['other_place_name'] == f'{FIRST} Clinic'
+
+
 def test_a_patch_is_the_only_place_with_the_name(h):
     """Nobody is mentioned by id, and the reader still gets no patch. Where nobody was removed, it is passed on as it is."""
     ident = h.seed['people'][0]

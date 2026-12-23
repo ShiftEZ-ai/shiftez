@@ -932,3 +932,19 @@ virtualClock=false;console.log(JSON.stringify({got,sent}));
         after = ['unconfirmed', None] if end == 'gone' else None
         assert got['got'][end] == {'seen': [*held, after], 'result': result, 'saving': False}, end
     assert got['sent'].count('job.cancel') == 1
+
+
+def test_closure_sends_its_key_and_is_known_as_an_own_save(client_modules):
+    """The server refuses a write without an Idempotency-Key, and its live update names that key: it is sent, known as
+    the page's own (ownChange) and in 'rota-saved' with what the reply says. A live update waits for the reply meanwhile."""
+    got = run_api(client_modules, r"""
+const seen=[];let sent,answer;
+globalThis.fetch=(p,o)=>{sent=o.headers.get('Idempotency-Key');return new Promise(r=>{answer=()=>r(new Response(JSON.stringify(
+  {workspace:{id:'A',revision:2},activity:7,inputs_moved:true}),{headers:{'Content-Type':'application/json'}}));});};
+window.addEventListener('rota-saved',e=>{const d=e.detail;
+  seen.push([d.key===sent,d.activity,d.result.inputs_moved,d.rotas,d.replayed,api.ownChange({command:d.key})]);});
+const save=api.reconcileClosures('A',new URLSearchParams({expected_revision:'1'}));
+const during=[api.savingNow(),api.ownChange({command:sent})];answer();await save;
+console.log(JSON.stringify({length:sent?.length,during,seen,after:api.savingNow()}));
+""")
+    assert got == {'length': 36, 'during': [True, False], 'seen': [[True, 7, True, ['A'], False, True]], 'after': False}

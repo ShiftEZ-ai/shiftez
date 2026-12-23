@@ -662,17 +662,19 @@ function markUnconfirmed(rotas:string[],key?:string){
 }
 /** Count the one rota-writing workspace endpoint that is intentionally outside /api/commands. */
 function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string):Promise<T>{
-  const generation=sessionGeneration,token=Symbol('reconcile-closures'),rotas=[rota];
+  const generation=sessionGeneration,token=Symbol('reconcile-closures'),rotas=[rota],key=crypto.randomUUID();
   pendingSaves.set(token,{kind:'reconcile-closures',rotas,generation});
-  ownInFlight++;
+  inFlight++;ownInFlight++;keptEpoch++;
   const detail={kind:'reconcile-closures',payload:{workspace_id:rota},target_id:rota,rotas};
   window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
   window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
-  const finish=()=>{if(!pendingSaves.delete(token))return;ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));};
+  const finish=()=>{if(!pendingSaves.delete(token))return;inFlight=Math.max(0,inFlight-1);ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));};
   const stop=new AbortController();let timedOut=false;
   const timer=setTimeout(()=>{timedOut=true;stop.abort();},SAVE_TIMEOUT_MS);
   if(options.signal){if(options.signal.aborted)stop.abort();else options.signal.addEventListener('abort',()=>stop.abort(),{once:true});}
-  return sendRequest<T>(path,{...options,signal:stop.signal}).then(result=>{finish();window.dispatchEvent(new CustomEvent('rota-saved',{detail:{...detail,result}}));return result;},error=>{
+  // The server refuses a write without a key; the live update of this one names it (ownChange), as a command's does.
+  const headers=new Headers(options.headers);headers.set('Idempotency-Key',key);
+  return sendRequest<T>(path,{...options,headers,signal:stop.signal}).then(result=>{ownKey(key);finish();return announceSave(detail.kind,detail.payload,result,false,rota,key);},error=>{
     // Signed out meanwhile: this save belongs to nobody here now, so nothing is marked or said.
     if(!pendingSaves.has(token))throw error;
     const cause=timedOut?new ApiError('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.',0):error;
@@ -732,6 +734,7 @@ export function detailWords(v:{field?:unknown;message?:unknown},label?:(key:stri
 let owning=0;
 /** This page's latest confirmed writes, by their Idempotency-Key (LiveChange.command). */
 const ownKeys=new Set<string>();
+const ownKey=(key:string)=>{ownKeys.add(key);if(ownKeys.size>200)ownKeys.delete(ownKeys.values().next().value!);};
 export const ownChange=(c:{command?:string|null})=>!!c.command&&ownKeys.has(c.command);
 export async function ownErrors<T>(run:()=>Promise<T>):Promise<T>{owning++;try{return await run();}finally{owning--;}}
 type DraftWrites={tail:Promise<void>;first?:number;workspace?:Row};
@@ -894,17 +897,17 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,target_id,rotas,code:(e as ApiError).code,message}}));throw e;}
   // While the reply is pending, onPulse keeps updates that would redraw the page. Its replay can skip a confirmed write.
   if(generation===sessionGeneration){
-    ownKeys.add(key);if(ownKeys.size>200)ownKeys.delete(ownKeys.values().next().value!);
+    ownKey(key);
     inFlight=Math.max(0,inFlight-1);if(own)ownInFlight=Math.max(0,ownInFlight-1);
     if(token)pendingSaves.delete(token);
   }
   return announceSave(kind,payload,result,replayed,target_id,key);
 }
-function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,replayed:boolean,target_id?:string,key?:string){
+function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,replayed:boolean,target_id:string|undefined,key:string){
   const rotas=commandRotas(kind,payload,target_id);
   // Only confirming the exact unconfirmed save (same Idempotency-Key / receipt) clears its unconfirmed hold;
   // another unrelated save confirming never silently dismisses an earlier unconfirmed change.
-  if(key&&unconfirmedKeys.has(key)){
+  if(unconfirmedKeys.has(key)){
     const cleared=unconfirmedKeys.get(key)!.rotas;
     unconfirmedKeys.delete(key);
     const still=new Set([...unconfirmedKeys.values()].flatMap(k=>k.rotas));
@@ -915,7 +918,7 @@ function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,rep
   if(!automatic(kind,payload))clearKeptEntries();
   // `activity` is the pulse value this change leads to: the page already shows it, so that pulse is not a reason to refresh.
   // `replayed`: confirmed after an unknown outcome; the page reads the rota again so it shows what the server has.
-  window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,target_id,rotas,result,activity:(result as {activity?:number})?.activity,replayed}}));return result;
+  window.dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload,target_id,rotas,result,activity:(result as {activity?:number})?.activity,replayed,key}}));return result;
 }
 
 /* Undo, in one place. Each reversible command kind maps to the command(s) that put it back, built from what the

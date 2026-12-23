@@ -13,7 +13,7 @@ from apps.api.db import transaction
 
 from .api_command_cases import CASES
 from .governance_support import retirement_vote
-from .test_browser import browser, live_server, navigate, open_rota, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, close_popover, live_server, navigate, open_rota, reads_settled, route_fetch, sign_in, toolbar, wait_held  # noqa: F401
 from .test_browser_live_scopes import command
 from .test_browser_person_profile import open_person, person
 from .test_browser_rule_catalogue import flag, rule_action
@@ -262,6 +262,30 @@ def test_a_new_draft_is_shown_after_a_dialog_was_opened_while_it_was_read(desk):
     expect(d.page.locator('dialog[open]')).to_have_count(0)
     d.page.clock.run_for(11_000)  # what a dialog held back is applied at the page's 10 s check
     d.shows(DRAFT)
+
+
+@pytest.mark.parametrize('second', ['while_the_menu_is_open', 'just_after_it_closed'])
+def test_changes_of_two_kinds_held_back_by_an_open_menu_are_both_read(desk, h, second):
+    d = desk()
+    toolbar(d.page.locator('#main'), 'Filter')
+    d.reads.clear()
+    department = h.get('admin', '/api/me')['department']
+    d.colleague_saves('settings', 'department.display', {'names_default': 'short', 'reason': 'Synthetic'}, department['id'], department['revision'])
+    d.settle()
+    assert '/api/me' not in d.reads
+    if second == 'just_after_it_closed':  # in one step, or the 10 s check would apply the first in between
+        d.hold()
+        d.change(RULE)
+        d.page.evaluate("""() => {document.querySelector('button.dt-tool[aria-expanded=true]').click();
+            if (document.querySelector('.popover')) throw Error('The menu is still open'); window.live.release();}""")
+    else:
+        d.change(RULE)
+        d.settle()
+        close_popover(d.page)
+        d.page.clock.run_for(11_000)
+    d.shows(RULE)
+    assert '/api/me' in d.reads  # the settings
+    assert '/api/catalogues' in d.reads  # the rules
 
 
 def test_ones_own_edits_read_no_more_than_the_draft(desk):

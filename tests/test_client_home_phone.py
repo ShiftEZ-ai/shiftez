@@ -302,10 +302,11 @@ def test_home_phone_primary_aligns_with_phone_query_and_away_person_link_avoids_
     2. Away today renders linked people as button.link-button.person-link.truncate directly in li (no span.truncate
        wrapper clipping its focus ring), while Needs you keeps person-link inside small.truncate with tooltip fallback.
     3. A draft's check time wraps as a separate fact on phones and stays inline on desktop."""
-    from .test_client_home_rota_strip import HOME_DOM
+    from .test_client_home_rota_strip import AT_REST, HOME_DOM
 
     script = (
         HOME_DOM
+        + AT_REST
         + r"""
 let phoneViewport = false;
 const mqlListeners = new Set();
@@ -327,7 +328,7 @@ globalThis.Date = class extends RealDate {
   static now() { return fixedMs; }
 };
 
-globalThis.fetch = async url => {
+answers(async url => {
   const path = String(url);
   const reply = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   if (path.startsWith('/api/home/rotas')) return reply({ workspaces: [], limit: 100, offset: 0, has_more: false });
@@ -353,7 +354,7 @@ globalThis.fetch = async url => {
   });
   if (path.startsWith('/api/content')) return reply({ items: [] });
   return reply({});
-};
+});
 
 const runCase = async ({ roles, hooksPhone, matchesPhone }) => {
   phoneViewport = matchesPhone;
@@ -384,7 +385,7 @@ const runCase = async ({ roles, hooksPhone, matchesPhone }) => {
     phone: hooksPhone,
     reviewCount: () => {},
   });
-  for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+  await atRest(main);
   const actionBtn = main.querySelector('.section-head .actions button');
   const awayLis = main.querySelectorAll('.home-away-list li');
   const linkedLi = awayLis.find(li => li.querySelector('.person-link')) || null;

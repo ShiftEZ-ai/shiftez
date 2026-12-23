@@ -137,25 +137,6 @@ def attempts_left(job):
     return max(0, JOB_MAX_ATTEMPTS - (job.attempts - prior))
 
 
-def if_worker_lost(db, job):
-    """What becomes of a running run should its worker be lost now (worker claim_job): 'resumes', or why it does not.
-
-    'resumes' is no promise: the next worker refuses a run of another scheduler version, of someone who lost access, or of a
-    rota that is no longer an open draft. The page's words leave that open (web run_watch.ts). The larger columns are read
-    only when the small ones say that the run would end."""
-    control, progress = job.search_control or {}, job.progress or {}
-    minutes, left = control.get('minutes'), attempts_left(job)
-    if left:
-        if minutes is None or search_seconds(control.get('spent_seconds')) < minutes * 60 or progress.get('improvements_found'):
-            return 'resumes'
-        checkpoint = job.resume_checkpoint or {}
-        if checkpoint.get('checkpoint_assignments') or checkpoint.get('has_solution', bool(checkpoint.get('hint'))):
-            return 'resumes'
-    # A finished schedule already stored is taken over as it is, whatever the attempts and the time.
-    stored = db.scalar(select(m.Job.read_metadata['_candidate_preparation_key'].as_string()).where(m.Job.id == job.id))
-    return 'resumes' if stored else 'time_used' if left else 'last_attempt'
-
-
 def prior_clash_attempt(job):
     """A completed phase on the same row survives loss of either search-control marker."""
     metadata = job.read_metadata

@@ -4551,8 +4551,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 if job.status == 'running':
                     # Beside heartbeat_at, the second sign that the worker of this run lives. The page watches whether
                     # either changes and never compares them with a clock (web run_watch.ts).
-                    from .services.generation_resume import if_worker_lost
-                    value.update(worker_seen_at=found[3], if_worker_lost=if_worker_lost(db, job))
+                    from .services.generation_resume import attempts_left
+                    value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job))
             value['delta'] = complete_validation_delta(db, job, workspace)
             return {'job': disclose_leave(db, actor, json_value(value))}
 

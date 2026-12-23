@@ -1,7 +1,7 @@
 import {probeValidity,el,field,select,check,button,armed,tabs,plural,sparkline,duration,durationField,helpButton,attachHelp,badge,statusTone,type DurationField,type Tone} from './dom.js';
 import {serverNow} from './api.js';
 import {RETRY_AFTER} from './loading.js';
-import {runStopped,runStoppedWords} from './run_watch.js';
+import {runSilent,runSilentWords} from './run_watch.js';
 import {GENERATION_TIME_FIELDS,AUTOSCHEDULE_ANIMATION_DEFAULTS,AUTOSCHEDULE_ANIMATION_LIMITS,AUTOSCHEDULE_ANIMATION_CHOICES,type AutoscheduleAnimationSettings,type AutoscheduleBigMoveSettings,type AutoscheduleLiveEvent,type AutoscheduleLivePair,type AutoscheduleProgress,AUTO_SCHEDULE_LIMITS,GENERATION_PROGRESS_STAGES,GENERATION_SEARCH_FINISHED_STAGES,GENERATION_WEIGHT_PRESETS,SCORE_WEIGHT_LABELS,SCORE_WEIGHT_HELP,STRENGTH_LABELS,GENERATION_STOP_FIELDS,GENERATION_CONFLICT_CHOICES,MAX_SCORE_INPUT,MAX_WISH_POINTS,WISH_PRIORITY_FIELDS,type GenerationOptions,type RotaSummary,type ScoringSettings} from './generated.js';
 import type {Row} from './types.js';
 import {GENERATION_FILL_FIELDS} from './generated.js';
@@ -251,6 +251,8 @@ export interface GenerationLiveness{
   maxAgeMs:number|null;
   workerLiveness:GenerationWorker['worker_liveness']|null;
   label:string;
+  /** What a live region says instead of the label: the whole message, once. */
+  said?:string;
   tone:Tone;
 }
 const ageMs=(iso:unknown,now:number):number|null=>{
@@ -258,7 +260,7 @@ const ageMs=(iso:unknown,now:number):number|null=>{
   return Number.isFinite(ts)?Math.max(0,now-ts):null;
 };
 /** Single source of truth for generation worker liveness and restarted-attempt visibility (panel, footer, Recent runs).
- *  A running run stopped when neither sign of its worker changes any more (run_watch.ts). A queued one is judged by the
+ *  A running run is silent when neither sign of its worker changes any more (run_watch.ts). A queued one is judged by the
  *  server's worker_liveness and worker_heartbeat_max_age_seconds, and by how long it waits. */
 export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=serverNow()):GenerationLiveness{
   const status=String(job.status||'');
@@ -284,9 +286,9 @@ export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=ser
   }
   const attempt=requeued?attempts+1:attempts;
   if(status==='running'){
-    if(runStopped(job)){
+    if(runSilent(job)){
       return {state:'stalled',nonresponding:true,restarted,attempt,queueAgeMs,maxAgeMs,workerLiveness,
-        label:'Run stopped',tone:statusTone('attention')};
+        label:'No sign of life',said:runSilentWords(job),tone:statusTone('attention')};
     }
     return {state:'active',nonresponding:false,restarted,attempt,queueAgeMs,maxAgeMs,workerLiveness,
       label:restarted?`Restarted · attempt ${attempt}`:'',tone:statusTone(restarted?'attention':'running')};
@@ -310,7 +312,7 @@ export function generationLiveness(job:Row,worker?:GenerationWorker|null,now=ser
     }
     if(requeued){
       return {state:'requeued',nonresponding:false,restarted:true,attempt,queueAgeMs,maxAgeMs,workerLiveness,
-        label:`Restarted · attempt ${attempt}`,tone:statusTone('queued')};
+        label:`Restarted · attempt ${attempt}`,said:`${runSilentWords(job)} Restarted · attempt ${attempt}`,tone:statusTone('queued')};
     }
     return {state:'queued',nonresponding:false,restarted:false,attempt,queueAgeMs,maxAgeMs,workerLiveness,
       label:'',tone:statusTone('queued')};
@@ -439,7 +441,7 @@ function livenessBanner(liveness:GenerationLiveness,queued:boolean):HTMLElement|
   if(liveness.nonresponding)badges.push(badge(liveness.label,liveness.tone,'auto-liveness-badge',{icon:'alert'}));
   if(liveness.restarted)badges.push(badge(`Restarted · attempt ${liveness.attempt}`,statusTone('attention'),'auto-attempt-badge'));
   const detail=liveness.nonresponding
-    ?(!queued?'No worker reports on this run'
+    ?(!queued?'For over a minute'
       :liveness.workerLiveness==='never_seen'?'No worker has checked in yet'
       :liveness.workerLiveness==='not_responding'?'Scheduler worker is offline'
       :liveness.queueAgeMs!=null?`Waiting ${duration(Math.round(liveness.queueAgeMs/1000))} without starting`:'Waiting without starting')
@@ -459,8 +461,8 @@ export function generationAnnouncement(job:Row,diagnostic=false,worker?:Generati
   const liveness=generationLiveness(job,worker,now);
   const {line}=progressStageLine(job,liveness,diagnostic);
   const parts=[line];
-  if(liveness.nonresponding&&job.status==='running'||liveness.state==='requeued')parts.push(runStoppedWords(job).replace(/\.$/,''));
-  if(liveness.label&&!(liveness.nonresponding&&job.status==='running'))parts.push(liveness.label);
+  const said=liveness.said??liveness.label;
+  if(said)parts.push(said.replace(/\.$/,''));
   if(liveness.nonresponding&&liveness.restarted)parts.push(`Restarted · attempt ${liveness.attempt}`);
   return parts.join('. ');
 }

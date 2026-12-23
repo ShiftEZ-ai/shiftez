@@ -35,12 +35,12 @@ def test_a_status_answer_carries_both_signs_of_the_worker_that_holds_the_run(req
     h = request.getfixturevalue(backend)
     job_id, engine = generation_job(h), h.app.state.engine
     waiting = status(h, job_id)
-    assert not {'worker_seen_at', 'if_worker_lost'} & waiting.keys()
+    assert not {'worker_seen_at', 'last_attempt'} & waiting.keys()
     claim = retry_write(engine, worker.claim_job)
     with transaction(engine, write=True) as db:  # another worker is well: it says nothing about this run
         db.add(m.WorkerHeartbeat(worker_id='another-worker', started_at=m.now(), last_seen_at=m.now()))
     first = status(h, job_id)
-    assert first['worker_seen_at'] is None and first['if_worker_lost'] == 'resumes'
+    assert first['worker_seen_at'] is None and first['last_attempt'] is False
     worker._beat.pop(engine, None)
     worker.heartbeat(engine)
     beside = status(h, job_id)
@@ -52,16 +52,16 @@ def test_a_status_answer_carries_both_signs_of_the_worker_that_holds_the_run(req
 
 
 @pytest.mark.parametrize('backend', BACKENDS)
-def test_the_page_is_told_beforehand_what_the_next_claim_does(request, backend):
+def test_the_page_knows_the_last_attempt_and_the_next_claim_gives_the_run_up(request, backend):
     """Three attempts: twice the run is taken up again, then it is given up, with advice that names no cause."""
     h = request.getfixturevalue(backend)
     job_id, engine = generation_job(h), h.app.state.engine
     retry_write(engine, worker.claim_job)
     for attempt in range(1, JOB_MAX_ATTEMPTS):
         told = status(h, job_id)
-        assert (told['attempts'], told['if_worker_lost']) == (attempt, 'resumes')
+        assert (told['attempts'], told['last_attempt']) == (attempt, False)
         assert lose(h, job_id)['id'] == job_id
-    assert status(h, job_id)['if_worker_lost'] == 'last_attempt'
+    assert status(h, job_id)['last_attempt'] is True
     assert lose(h, job_id) is None
     lost = h.get('coordinator', f'/api/jobs/{job_id}')['job']
     assert (lost['status'], lost['error_code'], lost['attempts']) == ('failed', 'WORKER_ATTEMPTS_USED', JOB_MAX_ATTEMPTS)
@@ -71,43 +71,31 @@ def test_the_page_is_told_beforehand_what_the_next_claim_does(request, backend):
     assert 'because' not in said['message'] and 'ran out' not in said['message']  # why is not stored, so it is not claimed
 
 
-@pytest.mark.parametrize('has_solution', [False, True])
+@pytest.mark.parametrize('why,code', [('scheduler', 'STALE_SCHEDULER'), ('access', 'ACCESS_REVOKED'), ('rota', 'STALE_INPUTS'),
+                                      ('time', 'WORKER_LEASE_EXPIRED')])
 @pytest.mark.parametrize('backend', BACKENDS)
-def test_a_run_whose_search_time_is_used_up_is_taken_up_again_only_with_a_schedule(request, backend, has_solution):
+def test_a_run_that_ends_with_attempts_left_was_never_promised_a_new_one(request, monkeypatch, client_modules, backend, why, code):
+    """A release brought another scheduler, the requester lost access, the rota is no longer a draft, or the search time is
+    used up with improvements but no saved schedule. Only the next worker looks at that, so the page foretells nothing."""
     h = request.getfixturevalue(backend)
     job_id, engine = generation_job(h), h.app.state.engine
     claim = retry_write(engine, worker.claim_job)
-    assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {
-        'key': 'prepared', 'model': 'data', 'hint': [1] if has_solution else [], 'has_solution': has_solution,
-        'search_elapsed_seconds': 300}))
-    assert status(h, job_id)['if_worker_lost'] == ('resumes' if has_solution else 'time_used')
-    again = lose(h, job_id)
-    with transaction(engine) as db:
-        row = db.get(m.Job, job_id)
-        assert (again is not None, row.status, row.error_code) == (
-            (True, 'running', 'WORKER_LEASE_EXPIRED') if has_solution else (False, 'failed', 'WORKER_LEASE_EXPIRED'))
-
-
-@pytest.mark.parametrize('changed,code', [('scheduler', 'STALE_SCHEDULER'), ('access', 'ACCESS_REVOKED'), ('rota', 'STALE_INPUTS')])
-@pytest.mark.parametrize('backend', BACKENDS)
-def test_a_run_the_next_worker_refuses_was_never_promised_a_new_attempt(request, monkeypatch, client_modules, backend, changed, code):
-    """Attempts are left, but a release brought another scheduler, the requester lost access, or the rota is no longer a
-    draft. No status answer looks at all of that, so the page's words hold either way and say what to do."""
-    h = request.getfixturevalue(backend)
-    job_id, engine = generation_job(h), h.app.state.engine
-    retry_write(engine, worker.claim_job)
-    if changed == 'scheduler':
+    if why == 'scheduler':
         monkeypatch.setattr(solver_rules, 'COMPILER_VERSION', 'cp-sat-of-the-next-release')
-    else:
-        with transaction(engine, write=True) as db:
-            job = db.get(m.Job, job_id)
-            if changed == 'access':
-                db.get(m.Identity, job.requested_by).disabled = True
-            else:
-                db.get(m.Workspace, job.workspace_id).status = 'submitted'
+    elif why == 'time':
+        assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, {
+            'key': 'prepared', 'model': 'data', 'hint': [], 'has_solution': False, 'search_elapsed_seconds': 300}))
+    with transaction(engine, write=True) as db:
+        job = db.get(m.Job, job_id)
+        if why == 'access':
+            db.get(m.Identity, job.requested_by).disabled = True
+        elif why == 'rota':
+            db.get(m.Workspace, job.workspace_id).status = 'submitted'
+        elif why == 'time':
+            job.progress = {**(job.progress or {}), 'improvements_found': 2}
     told = status(h, job_id, 'admin')
-    said = node(client_modules, 'run_watch.js', f"console.log(JSON.stringify(m.runStoppedWords({json.dumps(told)})));")
-    assert 'unless the scheduler or something else it depends on has changed. In that case, run auto-schedule again.' in said
+    said = node(client_modules, 'run_watch.js', f"console.log(JSON.stringify(m.runSilentWords({json.dumps(told)})));")
+    assert said.endswith('If it has stopped, the run is taken up again, or you see here how it ended.')
     assert lose(h, job_id) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)

@@ -24,9 +24,11 @@ from .test_browser_autoschedule_live import Stream, rota
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 900}
 STATUS = re.compile(r'/api/jobs/[^/?]+/status(\?.*)?$')
-RESUMES = ('The run stopped. It is taken up again by itself, unless the scheduler or something else it depends on has changed. '
-           'In that case, run auto-schedule again.')
-LAST_ATTEMPT = 'The run stopped. This was its last attempt, so it will not be taken up again.'
+SILENT = ('No sign of life from the scheduler for over a minute. If it has stopped, the run is taken up again, or you see here '
+          'how it ended.')
+LAST_ATTEMPT = ('No sign of life from the scheduler for over a minute. If it has stopped, this was the run’s last attempt, so it is '
+                'not started again.')
+WAITS = 'The run was interrupted and waits for the scheduler to take it up again.'
 
 
 class Worker:
@@ -43,10 +45,10 @@ class Worker:
         route.fulfill(response=response, json={**body, **self.liveness})
 
 
-def running(browser, server, h):
+def running(browser, server, h, viewport=DESKTOP):
     w, _ = rota(h, [(4, 8, []), (5, 8, [])], name='Liveness run')
     h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])
-    context, page = sign_in(browser, server, 'coordinator', viewport=DESKTOP)
+    context, page = sign_in(browser, server, 'coordinator', viewport=viewport)
     worker = Worker(page, server, w['id'])
     stream = Stream(page, server, w['id'])
     return context, page, stream, worker, w
@@ -62,13 +64,13 @@ def answers(page, seconds):
 
 
 def silence_said(page, panel):
-    """Answers go on until the panel says that the run stopped. (An answer over 10 s after the last one, on a busy machine,
+    """Answers go on until the panel says that there is no sign of life. (An answer over 10 s after the last one, on a busy machine,
     starts the 90 s again.)"""
     for _ in range(10):
         answers(page, 30)
         if panel.locator('.auto-progress').get_attribute('data-liveness') == 'stalled':
             return
-    raise AssertionError('the panel never said that the run stopped')
+    raise AssertionError('the panel never said that there is no sign of life')
 
 
 def ago(seconds):
@@ -78,7 +80,7 @@ def ago(seconds):
 def test_a_stopped_worker_is_said_with_cancel_and_cleared_when_it_answers_again(browser, cp_server, h):
     context, page, stream, worker, w = running(browser, cp_server, h)
     try:
-        silent = {'attempts': 1, 'started_at': ago(900), 'heartbeat_at': ago(600), 'worker_seen_at': ago(600), 'if_worker_lost': 'resumes'}
+        silent = {'attempts': 1, 'started_at': ago(900), 'heartbeat_at': ago(600), 'worker_seen_at': ago(600), 'last_attempt': False}
         stream.extra = silent
         open_rota(page, w['id'])
         panel = page.locator('#auto-panel')
@@ -94,19 +96,20 @@ def test_a_stopped_worker_is_said_with_cancel_and_cleared_when_it_answers_again(
         expect(progress).to_have_attribute('data-liveness', 'active')
         silence_said(page, panel)
         expect(progress).to_have_class(re.compile(r'\bis-stalled\b'))
-        expect(panel.locator('.auto-liveness-badge')).to_have_text('Run stopped')
-        expect(panel.locator('.auto-liveness-note')).to_contain_text(RESUMES + ' Cancelling leaves the draft unchanged.')
-        expect(panel.locator('.auto-head')).to_contain_text('run stopped')
+        expect(panel.locator('.auto-liveness-badge')).to_have_text('No sign of life')
+        expect(panel.locator('.auto-liveness-note')).to_contain_text(SILENT + ' Cancelling leaves the draft unchanged.')
+        expect(panel.locator('.auto-head')).to_contain_text('no sign of life')
         expect(panel).not_to_contain_text('not responding')
         expect(panel.get_by_role('button', name='Cancel auto-schedule', exact=True)).to_be_visible()
         # "You can keep working" is not said of a run nobody is working on, and no "up to … left" countdown.
         expect(panel.locator('.auto-keep-working')).to_have_count(0)
         expect(progress.locator('.auto-time')).not_to_contain_text('left')
         expect(progress.get_by_role('progressbar', name='Auto-schedule progress')).to_have_attribute(
-            'aria-valuetext', re.compile(r', Run stopped$'))
+            'aria-valuetext', re.compile(r', No sign of life$'))
         expect(strip).to_have_class(re.compile(r'\bis-stalled\b'))
-        expect(strip.locator('.asl-liveness')).to_contain_text('Run stopped')
-        expect(strip.get_by_role('status')).to_have_text('Step 2 of 5: Preparing. Run stopped')
+        expect(strip.locator('.asl-liveness')).to_contain_text('No sign of life')
+        expect(strip.get_by_role('status')).to_have_text('Step 2 of 5: Preparing. ' + SILENT)
+        expect(page.get_by_role('status').filter(has_text='No sign of life')).to_have_count(1)  # heard whole, and once
 
         # Unchanged answers draw nothing again: the panel keeps its very elements.
         stream.extra = {**silent, 'started_at': silent['started_at']}
@@ -128,12 +131,28 @@ def test_a_stopped_worker_is_said_with_cancel_and_cleared_when_it_answers_again(
         context.close()
 
 
+def test_a_phone_hears_the_whole_message_once(browser, cp_server, h):
+    context, page, stream, _, w = running(browser, cp_server, h, {'width': 390, 'height': 844})
+    try:
+        stream.extra = {'attempts': 3, 'started_at': ago(5), 'heartbeat_at': ago(5), 'worker_seen_at': ago(5), 'last_attempt': True}
+        open_rota(page, w['id'])
+        panel = page.locator('#auto-panel')
+        expect(panel).to_be_visible()
+        silence_said(page, panel)
+        expect(panel.locator('.auto-liveness-note')).to_contain_text(LAST_ATTEMPT)
+        heard = page.get_by_role('status').filter(has_text='No sign of life')
+        expect(heard).to_have_count(1)
+        expect(heard).to_contain_text(LAST_ATTEMPT[:-1])
+    finally:
+        context.close()
+
+
 def test_a_running_run_is_not_judged_by_the_summarys_worker(browser, cp_server, h):
     """The summary knows any worker, by the server's clock; the run's own answers say whether its worker reports."""
     context, page, stream, worker, w = running(browser, cp_server, h)
     try:
         worker.liveness = {'worker_liveness': 'not_responding', 'worker_heartbeat_max_age_seconds': 60}
-        stream.extra = {'attempts': 1, 'started_at': ago(30), 'heartbeat_at': ago(5), 'worker_seen_at': ago(5), 'if_worker_lost': 'resumes'}
+        stream.extra = {'attempts': 1, 'started_at': ago(30), 'heartbeat_at': ago(5), 'worker_seen_at': ago(5), 'last_attempt': False}
         open_rota(page, w['id'])
         panel = page.locator('#auto-panel')
         answers(page, 9)
@@ -162,7 +181,7 @@ def test_a_run_restarted_after_a_lost_worker_says_its_attempt(browser, cp_server
         stream.extra = {**lost, 'status': 'queued', 'started_at': None, 'heartbeat_at': None, 'progress': None}
         expect(panel.locator('.auto-head')).to_contain_text('restarting · attempt 3', timeout=30_000)
         expect(panel.locator('.auto-liveness-note')).to_contain_text(
-            RESUMES + ' Cancelling leaves the draft unchanged.')
+            WAITS + ' Cancelling leaves the draft unchanged.')
         expect(panel.locator('.auto-liveness')).to_contain_text('Queued for attempt 3')
         expect(panel.locator('.auto-stage')).to_contain_text('Waiting for the scheduler to restart')
         expect(panel.get_by_role('button', name='Cancel auto-schedule', exact=True)).to_be_visible()
@@ -363,19 +382,19 @@ def test_a_run_whose_worker_died_restarts_as_the_same_job_and_a_lost_one_runs_ag
         page.reload()
         footer = page.get_by_role('contentinfo')
         silence_said(page, panel)
-        expect(footer).to_contain_text('Run stopped')
-        expect(panel).to_contain_text(RESUMES)
+        expect(footer).to_contain_text('No sign of life')
+        expect(panel).to_contain_text(SILENT)
         expect(panel.get_by_role('button', name='Run auto-schedule', exact=True)).to_have_count(0)
         # The next worker restarts the same job, and dies too; so does the third, the last attempt.
         lose_the_worker(h, job['id'])
         lose_the_worker(h, job['id'])
         answers(page, 3)
-        expect(panel).not_to_contain_text('The run stopped')
+        expect(panel).not_to_contain_text(re.compile('no sign of life', re.I))
         expect(panel).to_contain_text('Restarted · attempt 3')
         silence_said(page, panel)
-        expect(footer).to_contain_text('Run stopped')
+        expect(footer).to_contain_text('No sign of life')
         expect(panel).to_contain_text(LAST_ATTEMPT)
-        expect(panel).not_to_contain_text('It is taken up again')
+        expect(panel).not_to_contain_text('taken up again')
         assert [(j['id'], j['attempts']) for j in generation_jobs(h, w)] == [(job['id'], 3)]
         assert worker_main.claim_pending(h.app.state.engine, kinds=('generation',)) is None
         page.reload()
@@ -453,19 +472,19 @@ def test_a_real_worker_killed_in_the_middle_is_said_and_the_run_then_finishes(br
         expect(panel.locator('.auto-progress')).to_have_attribute('data-liveness', 'active')
         answers(page, 120)  # it lives and only takes long: nothing is said
         expect(panel.locator('.auto-progress')).to_have_attribute('data-liveness', 'active')
-        expect(panel).not_to_contain_text('The run stopped')
+        expect(panel).not_to_contain_text(re.compile('no sign of life', re.I))
 
         worker.kill()
         silence_said(page, panel)
-        expect(panel).to_contain_text(RESUMES)
-        expect(page.get_by_role('contentinfo')).to_contain_text('Run stopped')
+        expect(panel).to_contain_text(SILENT)
+        expect(page.get_by_role('contentinfo')).to_contain_text('No sign of life')
         assert stage() == 'summarizing'
 
         worker = RealWorker(tmp_path, held=False)
         worker.until(page, 'the run is finished', lambda: generation_jobs(h, w)[0]['status'] == 'succeeded')
         page.clock.fast_forward(30_500)
         expect(panel.get_by_role('region', name='Review')).to_be_visible()
-        expect(panel).not_to_contain_text('The run stopped')
+        expect(panel).not_to_contain_text(re.compile('no sign of life', re.I))
         job, = generation_jobs(h, w)
         assert job['attempts'] == 2
         lost, = [line for line in worker.kill().splitlines() if 'job_worker_lost' in line]

@@ -862,7 +862,7 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
                  "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS"):
         assert step["env"][name] == f"${{{{ vars.{name} }}}}"
     assert [path.name for path in sorted((ROOT / ".github/workflows").iterdir())] == [
-        "ci.yml", "dependency-review.yml", "release.yml"]
+        "ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
 
 
 @pytest.mark.parametrize("cached,installs,expected", [
@@ -1056,7 +1056,7 @@ def test_red_main_guard_runs_only_after_the_gate_fails_on_main():
     assert not [name for name, job in jobs.items() if "red-main-guard" in job.get("needs", [])]
     assert guard["permissions"] == {"contents": "write", "pull-requests": "write", "issues": "write"}
     assert not [name for name, job in jobs.items() if "permissions" in job and name not in (
-        "plan", "ci-gate", "review-gate", "red-main-guard", "release", "quality-plan", "quality-report")]
+        "plan", "ci-gate", "red-main-guard", "release", "quality-plan", "quality-report")]
     # The write token reaches only the steps that call GitHub, never the retried tests.
     assert guard["steps"][0]["with"] == {"fetch-depth": 0, "persist-credentials": False}
     assert [step["name"] for step in guard["steps"] if "GH_TOKEN" in step.get("env", {})] == [

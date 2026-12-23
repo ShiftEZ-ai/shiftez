@@ -28772,6 +28772,18 @@
             "title": "Finding Key",
             "type": "string"
           },
+          "issue_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Issue Key"
+          },
           "evidence_state": {
             "anyOf": [
               {
@@ -30400,6 +30412,13 @@
             "title": "Finding Keys",
             "type": "array"
           },
+          "canonical_finding_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Canonical Finding Keys",
+            "type": "array"
+          },
           "observation_ids": {
             "items": {
               "type": "string"
@@ -31337,6 +31356,18 @@
             "title": "Finding Key",
             "type": "string"
           },
+          "issue_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Issue Key"
+          },
           "evidence_state": {
             "anyOf": [
               {
@@ -31626,6 +31657,13 @@
               "type": "string"
             },
             "title": "Finding Keys",
+            "type": "array"
+          },
+          "canonical_finding_keys": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Canonical Finding Keys",
             "type": "array"
           },
           "observation_ids": {
@@ -93527,6 +93565,18 @@
           "finding_key": {
             "title": "Finding Key",
             "type": "string"
+          },
+          "issue_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Issue Key"
           },
           "evidence_state": {
             "anyOf": [

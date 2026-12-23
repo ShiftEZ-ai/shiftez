@@ -2445,12 +2445,12 @@ def rule_adjustment_rows(workspace, policy, value, identity_id, *, db=None):
         require(policy['revision'] == value.expected_policy_revision, 'STALE_FINDING',
                 'The department rule changed since this finding was checked; refresh the rota before allowing it.', 409)
     if (value.finding_key or value.evidence_hash) and db is not None:
-        from packages.domain.rota_summary import issue_key, rota_summary, with_fix_list_context
+        from packages.domain.finding_identity import names_finding
+        from packages.domain.rota_summary import rota_summary, with_fix_list_context
         snap = domain_snapshot(db, workspace)
         current_check = evaluate(snap, _skip_rounds=True)
         if value.finding_key:
-            active_keys = {issue_key(f) for f in current_check.get('findings', [])}
-            require(value.finding_key in active_keys, 'STALE_FINDING',
+            require(any(names_finding(value.finding_key, f) for f in current_check.get('findings', [])), 'STALE_FINDING',
                     'This violation is no longer active on the current draft; refresh the rota before allowing it.', 409)
         if value.evidence_hash:
             focus = set(snap.get('focus_ids') or ())

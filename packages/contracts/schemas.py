@@ -5405,7 +5405,8 @@ class ScoreReview(Schema):
 
 class FindingObservationSummary(Schema):
     id: str
-    finding_key: str  # The issue key (FindingSummary.key) this observation belongs to.
+    finding_key: str  # The finding's one published key, as on validation, staff views and exports.
+    issue_key: str | None = None  # FindingSummary.key, as in the finding_keys of causes and repair tasks.
     evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
     code: str
     severity: str
@@ -5427,7 +5428,8 @@ class RotaRepairTask(Schema):
     shift_ids: list[str]
     start: datetime | None = None
     end: datetime | None = None
-    finding_keys: list[str]
+    finding_keys: list[str]  # Issue keys (FindingSummary.key).
+    canonical_finding_keys: list[str] = Field(default_factory=list)  # FindingSummary.finding_key.
     observation_ids: list[str]
 
 

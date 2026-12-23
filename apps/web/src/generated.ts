@@ -2622,6 +2622,7 @@ export type FindingFixPrefill = {
 export type FindingObservationSummary = {
   "id": string;
   "finding_key": string;
+  "issue_key"?: string | null;
   "evidence_state"?: "unknown" | "confirmed_ineligible" | null;
   "code": string;
   "severity": string;
@@ -5607,6 +5608,7 @@ export type RotaRepairTask = {
   "start"?: string | null;
   "end"?: string | null;
   "finding_keys": Array<string>;
+  "canonical_finding_keys"?: Array<string>;
   "observation_ids": Array<string>;
 };
 

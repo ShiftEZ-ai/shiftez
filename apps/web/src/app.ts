@@ -6627,7 +6627,7 @@ function dutyPeople(data:WorkspaceData,g:Pick<FindingCauseGroup,'finding_keys'>,
 }
 const dutyObservation=(data:WorkspaceData,keys:string[])=>{const want=new Set(keys);
   return data.workspace.status==='draft'&&!data.workspace.archived_at&&permits(CAPABILITY.COORDINATOR)?(causesHeld?.key===causeKey(data)?causesHeld.observations||[]:[])
-    .filter(x=>x.shift_id&&want.has(x.finding_key)).sort((a,b)=>String(a.start||'').localeCompare(String(b.start||'')))[0]:undefined;};
+    .filter(x=>x.shift_id&&want.has(x.issue_key||x.finding_key)).sort((a,b)=>String(a.start||'').localeCompare(String(b.start||'')))[0]:undefined;};
 function openDutyPeople(data:WorkspaceData,o:FindingObservationSummary){
   requirementEvidence({workspace:data.workspace.id,fingerprint:String(data.current_fingerprint),observation:o,name,zone:zone(),
     fixes:(hints,close)=>fixActions(data,hints,close),check:()=>directCheck(data.workspace)});

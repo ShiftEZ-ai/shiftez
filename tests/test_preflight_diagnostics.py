@@ -572,12 +572,13 @@ def test_one_companion_does_not_resolve_a_gap_that_needs_two(h):
     saved = h.shift(h.workspace(), people=[trigger])
     w = saved['workspace']
     finding = next(f for f in w['validation']['findings'] if f['rule_id'] == rule['id'])
-    reply = h.client('coordinator').post('/api/planner/fill-options', json={
-        'workspace_id': w['id'], 'shift_id': saved['shift_id'], 'expected_revision': w['revision'],
-        'finding_key': issue_key(finding)})
-    assert reply.status_code == 200, reply.text
-    eligible = [c for c in reply.json()['candidates'] if c['status'] in ('ok', 'warn')]
-    assert eligible and all(c['resolves'] is False for c in eligible)
+    for key in (issue_key(finding), finding['finding_key']):
+        reply = h.client('coordinator').post('/api/planner/fill-options', json={
+            'workspace_id': w['id'], 'shift_id': saved['shift_id'], 'expected_revision': w['revision'],
+            'finding_key': key})
+        assert reply.status_code == 200, reply.text
+        eligible = [c for c in reply.json()['candidates'] if c['status'] in ('ok', 'warn')]
+        assert eligible and all(c['resolves'] is False for c in eligible)
 
 
 def test_shared_finding_key_holds_nothing_the_staff_row_hides(h):
@@ -625,3 +626,85 @@ def test_receipt_from_before_finding_keys_is_checked_again(h):
         again = planning.revalidate(db, row, reuse=True)
         assert again['engine_version'] == ENGINE_VERSION
         assert [f['finding_key'] for f in again['findings']] == [f['finding_key'] for f in current['findings']]
+
+
+def test_one_finding_key_reads_everywhere_and_targets_the_same_finding(h):
+    import io
+    import zipfile
+    from packages.domain.rota_summary import issue_key
+    person = h.seed['people'][0]
+    rule = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {}, severity='advisory')
+    w = h.workspace('Synthetic shared finding key')
+    for day in ('04', '05'):
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[person])['workspace']
+    finding = next(f for f in h.detail(w)['workspace']['validation']['findings'] if f['rule_id'] == rule['id'])
+    key, raw = finding['finding_key'], issue_key(finding)
+    assert key != raw
+
+    # Read: every fix-list part names the finding by the planner's key; cause lists keep the issue key.
+    summary = h.get('coordinator', f"/api/workspaces/{w['id']}/summary")
+    [listed] = [f for f in summary['findings'] if f['rule_id'] == rule['id']]
+    assert (listed['key'], listed['finding_key']) == (raw, key)
+    [observed] = [o for o in summary['observations'] if o['rule_id'] == rule['id']]
+    assert (observed['issue_key'], observed['finding_key']) == (raw, key)
+    [task] = [t for t in summary['repair_tasks'] if observed['id'] in t['observation_ids']]
+    assert raw in task['finding_keys'] and key in task['canonical_finding_keys']
+    fix_list = h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list?view=full")
+    [cause] = [c for c in fix_list['causes'] if raw in c['finding_keys']]
+    assert {(row['issue_key'], row['finding_key']) for row in cause['evidence']} == {(raw, key)}
+
+    # Target: either key finds it for a fill and for a rule adjustment; a key of nothing does not.
+    def fill(finding_key):
+        return h.client('coordinator').post('/api/planner/fill-options', json={
+            'workspace_id': w['id'], 'shift_id': finding['shift_id'] or h.detail(w)['shifts'][0]['id'],
+            'expected_revision': w['revision'], 'finding_key': finding_key})
+
+    def adjust(finding_key, status=200):
+        return h.command('coordinator', 'workspace.rule_adjust', {
+            'policy_id': rule['id'], 'mode': 'set', 'amount': 3, 'finding_key': finding_key,
+            'reason': 'Allow this week'}, w['id'], w['revision'], status=status)
+
+    assert fill('0' * 64).json()['error']['code'] == 'ISSUE_GONE'
+    assert adjust('0' * 64, status=409)['error']['code'] == 'STALE_FINDING'
+    replies = [fill(k) for k in (key, raw)]
+    assert [r.status_code for r in replies] == [200, 200], [r.text for r in replies]
+    assert replies[0].json()['candidates'] == replies[1].json()['candidates']
+    for each in (key, raw):
+        adjusted = adjust(each)['workspace']
+        assert len(adjusted['rule_adjustments']) == 1
+        w = h.command('coordinator', 'workspace.undo', {'reason': 'Undo the allowance'},
+                      adjusted['id'], adjusted['revision'])['workspace']
+        assert not w['rule_adjustments']
+
+    # Published: staff and every export give the same key.
+    pub_id = h.publish(w)['publication_id']
+    staff = h.get('staff', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')['findings']
+    assert [f['finding_key'] for f in staff if f['rule_id'] == rule['id']] == [key]
+    for reader in ('coordinator', 'staff'):
+        printed = h.client(reader).get(f'/api/reports/{pub_id}?format=print&layout=week&on=2026-10-04')
+        assert f'data-finding-key="{key}"' in printed.text
+    publication = h.get('coordinator', f'/api/publications/{pub_id}')['publication']
+    source = {'kind': 'published', 'id': pub_id, 'sequence': publication['sequence'], 'current': publication['current'],
+              'in_force_until': publication['effective_until'] or publication['ends_on']}
+    for shape in ({'format': 'csv', 'grouping': 'day'}, {'format': 'xlsx'}):
+        exported = h.client('coordinator').post(s.SCHEDULE_EXPORT_PATH, json={
+            'source': source, 'include_findings': True, **shape})
+        assert exported.status_code == 200, exported.text
+        body = exported.content
+        if shape['format'] == 'xlsx':
+            with zipfile.ZipFile(io.BytesIO(body)) as book:
+                body = b''.join(book.read(name) for name in book.namelist() if name.endswith('.xml'))
+        assert key.encode() in body
+
+
+def test_saved_acknowledgement_hash_is_unchanged_by_the_published_key():
+    import hashlib
+    from packages.domain.rota_summary import fix_list, issue_key
+    finding = {'code': 'MAX_DUTIES', 'severity': 'warning', 'message': 'Too many duties', 'shift_id': 'x', 'person_id': 'p',
+               'rule_id': 'r', 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'detail': None}
+    [cause] = fix_list({'findings': [finding], 'coverage': []}, {
+        'sessions': [], 'places_filled': 0, 'places_needed': 0, 'places_open': 0})['causes']
+    # As hashed before rows had two keys: `finding_key` held the issue key and there was no `issue_key`.
+    before = [{**{k: v for k, v in row.items() if k != 'issue_key'}, 'finding_key': issue_key(finding)}
+              for row in cause['evidence']]
+    assert cause['evidence_hash'] == hashlib.sha256(json.dumps(before, sort_keys=True).encode()).hexdigest()

@@ -56,6 +56,12 @@ def public_finding_key(finding):
     return digest(issue_key(finding))
 
 
+def names_finding(key, finding):
+    """Whether a request's `finding_key` means this finding: the published key, or the issue key a cause list holds."""
+    from .rota_summary import issue_key
+    return key in (public_finding_key(finding), issue_key(finding))
+
+
 def citation(finding):
     detail = finding.get('detail') or {}
     line = detail.get('line')

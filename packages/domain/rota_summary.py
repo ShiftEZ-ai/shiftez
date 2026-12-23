@@ -154,6 +154,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     """
     from .validation import finding_observations
     from .finding_causes import COVERAGE_CODES, DUTIES_DURING_APPROVED_LEAVE
+    from .finding_identity import public_finding_key
     from packages.contracts.schemas import NEVER_OVERRIDDEN
     from packages.contracts.rule_catalogue import V2_CATALOGUE_BY_ID, catalogue_entry
     from .score import NOT_BREACHES
@@ -468,7 +469,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     'shift_ids': sorted(evidence_ids),
                     'sessions': session_evidence, 'rule_name': source.get('name') or observation.get('message'),
                     'message': observation.get('message'), 'reason': reason,
-                    'finding_key': issue_key(findings[i]), 'person_name': names.get(observation.get('person_id')),
+                    'issue_key': issue_key(findings[i]), 'finding_key': public_finding_key(findings[i]), 'person_name': names.get(observation.get('person_id')),
                     'rule_kind': source.get('kind'), 'catalogue_id': source.get('catalogue_id'),
                     'detail': detail, 'cause': observation.get('cause'),
                     'explanation': explanation})
@@ -548,7 +549,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         if not pids and family != 'coverage':
             need, have = 'need', 'have'
         cid = hashlib.sha256(json.dumps([context.get('workspace', {}).get('id'), identity], sort_keys=True).encode()).hexdigest()[:24]
-        evidence_hash = hashlib.sha256(json.dumps(sorted(evidence, key=lambda row: json.dumps(row, sort_keys=True)), sort_keys=True).encode()).hexdigest()
+        # Saved acknowledgements hold this hash, made when each row named its issue key `finding_key`.
+        hashed = [{**{k: v for k, v in row.items() if k != 'issue_key'}, 'finding_key': row['issue_key']} for row in evidence]
+        evidence_hash = hashlib.sha256(json.dumps(sorted(hashed, key=lambda row: json.dumps(row, sort_keys=True)), sort_keys=True).encode()).hexdigest()
         matches = [accepted.get(key, {}) for key in keys]
         # Quota and overlapping absence evidence can describe the same leave duty.
         checks = len(leave_duties) or len(indices)
@@ -598,7 +601,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         for row in evidence:
             for sid in row['shift_ids']:
                 if sid in sids:
-                    session_findings.setdefault(sid, row['finding_key'])
+                    session_findings.setdefault(sid, row['issue_key'])
         from .validation import remediation_type_for
         remediation_priority = {'code': 0, 'data': 1, 'configuration': 2, 'override': 3, 'schedule': 4}
         cause_remediations = [
@@ -1013,7 +1016,7 @@ def requirement_references(findings, accepted_issues):
                 observation.get('code'), detail=detail)
             ref = {**{k: observation.get(k) for k in ('code', 'severity', 'shift_id', 'person_id', 'rule_id', 'rule_version', 'start', 'end')},
                    'remediation_type': obs_remediation,
-                   'finding_key': key, 'line': detail.get('line'), 'slot': detail.get('slot'),
+                   'issue_key': key, 'finding_key': canonical_key, 'line': detail.get('line'), 'slot': detail.get('slot'),
                    **({'supervisor_shortfalls': detail['supervisor_shortfalls']}
                       if detail.get('supervisor_shortfalls') else {})}
             # Include every source dimension, so independent same-window requirements never share an ID.
@@ -1027,12 +1030,14 @@ def requirement_references(findings, accepted_issues):
             shifts, task_identity = repair_task_identity(key, observation)
             task = tasks.setdefault(task_identity, {'key': hashlib.sha256(task_identity.encode()).hexdigest(),
                 'shift_ids': shifts, 'start': ref['start'], 'end': ref['end'], 'severity': observation['severity'],
-                'finding_keys': set(), 'observation_ids': set()})
+                'finding_keys': set(), 'canonical_finding_keys': set(), 'observation_ids': set()})
             if observation['severity'] == 'error':
                 task['severity'] = 'error'
             task['finding_keys'].add(key)
+            task['canonical_finding_keys'].add(canonical_key)
             task['observation_ids'].add(ref['id'])
     return issues, observations, [{**task, 'finding_keys': sorted(task['finding_keys']),
+        'canonical_finding_keys': sorted(task['canonical_finding_keys']),
         'observation_ids': sorted(task['observation_ids'])} for task in tasks.values()]
 
 

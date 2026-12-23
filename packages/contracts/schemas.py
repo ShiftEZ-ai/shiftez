@@ -9438,6 +9438,10 @@ _AGAIN_THEN_REPORT = '{Again}. If it happens again, report the problem.'
 _JOB_STOPS = (
     (('WORKER_LEASE_EXPIRED',), 'run_again', '{It} was interrupted and nothing was changed.', _AGAIN_THEN_REPORT,
      'Interrupted before it finished — run again'),
+    # Its worker was lost on every attempt. Why is not stored, so no cause is named, only what makes a run smaller.
+    (('WORKER_ATTEMPTS_USED',), 'do_first', '{It} stopped several times and was given up, and nothing was changed.',
+     'Choose a shorter period or fewer people, or ask an administrator for more memory for the scheduler, then {again}.',
+     'Given up after stopping several times — try a shorter period or fewer people'),
     # The answer lost may be the one to a save of the run's own record, so this speaks of the rota, which no run writes.
     (('DATABASE_UNAVAILABLE', COMMAND_WRITE_TIMEOUT), 'run_again',
      '{It} got no answer from the database in time, and the rota was not changed.', _AGAIN_THEN_REPORT,

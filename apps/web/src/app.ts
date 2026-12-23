@@ -72,7 +72,7 @@ import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
 import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
-import {jobStop,jobStopWords,checkStopWords,stopCode} from './job_stops.js';
+import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
 import {selectionBar} from './selection_bar.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
@@ -96,6 +96,7 @@ import {personProfilePanels,personSections,personTabs,profileSection,profileRow,
 import {bulkImpactDialog,canDropMoveTarget,comparePanel,moveAssignmentDialog,scheduleView} from './planner_tools.js';
 import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
+import {noteRunAnswer,runSilent,runSilentWords} from './run_watch.js';
 import {generationOptionsFields,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,stageLabel,generationPhaseTimings,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS,type AnimationSettings} from './generation_options.js';
 import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
@@ -11190,9 +11191,9 @@ function recoveryNote(r:JobRecovery,said:boolean,what:string):HTMLElement|string
   // `said`: the outcome above already says the server's message, so only the next move is added here.
   if(r.action==='review_rules')return el('div',{class:'run-recovery'},note([said?'':r.message,who].filter(Boolean).join(' '),'warning'),
     go&&allowed(page)?el('div',{class:'actions'},withIcon(button('Open Rules',()=>navigate(go),'secondary small'),'rules')):'');
-  if(r.action==='do_first')return said?'':el('p',{class:'run-recovery'},r.message);
+  if(!offersReport(r.action,r.cause_code))return said?'':el('p',{class:'run-recovery'},r.message);
   // Its code goes only to the page's recent errors and the report (OWASP error handling).
-  const fault=`${what} ${r.action==='run_again'?'was interrupted':'stopped on an internal fault'} (${r.cause_code}).`;recordError(fault,'auto-schedule');
+  const fault=`${what} ${r.action==='report_problem'?'stopped on an internal fault':'was interrupted'} (${r.cause_code}).`;recordError(fault,'auto-schedule');
   const report=reportButton(fault,new ApiError(r.cause_code,'',500));
   return said&&!report?'':el('p',{class:'run-recovery'},said?'':r.message+' ',report);
 }
@@ -12408,9 +12409,10 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const prev=jobWorkers.get(liveId);
     const lastAt=workerReadAt.get(liveId);
     const before=generationLiveness(liveJob,prev);
-    const age=liveJob.status==='running'?before.heartbeatAgeMs:(!before.restarted&&(liveJob.search_control?.requeued_at!=null||!(Number(liveJob.attempts)>0))?before.queueAgeMs:null);
+    // A running run is judged by its own status answers (run_watch.ts), so only a queued one asks more often.
+    const waiting=liveJob.status==='queued',age=waiting&&!before.restarted&&(liveJob.search_control?.requeued_at!=null||!(Number(liveJob.attempts)>0))?before.queueAgeMs:null;
     const nearThreshold=before.maxAgeMs!=null&&age!=null&&age>=Math.max(0,before.maxAgeMs-WORKER_NEAR_MARGIN_MS);
-    const unhealthy=before.nonresponding||(prev!=null&&prev.worker_liveness!=='running');
+    const unhealthy=waiting&&(before.nonresponding||prev!=null&&prev.worker_liveness!=='running');
     const minWait=nearThreshold||unhealthy?WORKER_NEAR_POLL_MS:WORKER_POLL_MS;
     if(lastAt!=null&&now>=lastAt&&now-lastAt<minWait)return;
     workerBusy=true;
@@ -12427,10 +12429,10 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const after=generationLiveness(currentJob,next);
       const prevBad=prev!=null&&prev.worker_liveness!=='running';
       const nextBad=next.worker_liveness!=='running';
-      if(beforeNow.nonresponding!==after.nonresponding||beforeNow.state!==after.state||prevBad!==nextBad){
+      if(currentJob.status==='queued'&&(beforeNow.nonresponding!==after.nonresponding||beforeNow.state!==after.state||prevBad!==nextBad)){
         jobsKey='';
         // Don't bump queuedPolls on a worker-liveness redraw; it is not a fresh queue-wait poll.
-        if(currentJob.status==='queued'&&queuedPolls>0)queuedPolls--;
+        if(queuedPolls>0)queuedPolls--;
         void load().catch(failed);
       }
     },true,()=>{if(prev&&!jobWorkers.has(liveId)&&run===workerRun&&shown())void load().catch(failed);}).catch(()=>{}).finally(()=>{workerBusy=false;
@@ -12479,8 +12481,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   if(serial===renderSerial)panelPulse(e=>{const ids=(e as CustomEvent<string[]|null>).detail;
     if(me&&alive(panel)&&polling&&st().live&&!document.hidden&&(ids?ids.includes(st().live):!target.hidden||streamResumed))void load().catch(failed);});
   const finishShown=liveFinisher(st(),finishLive);
-  const liveRead=async(id:string,list:Row):Promise<Row>=>{const status=(await get('/api/jobs/'+id+'/status?events=true')).job as Row,
-    job=DONE_JOB.includes(status.status)?(await get('/api/jobs/'+id)).job as Row:status;
+  const liveRead=async(id:string,list:Row):Promise<Row>=>{const status=(await get('/api/jobs/'+id+'/status?events=true')).job as Row;
+    noteRunAnswer(status);
+    const job=DONE_JOB.includes(status.status)?(await get('/api/jobs/'+id)).job as Row:status;
     return {...list,jobs:(list.jobs as Row[]).map(j=>j.id===id?job:j)};};
   // Fill everything else after a run that hit rules that cannot all be met: the server continues it from its saved
   // preparation with every break flagged (job.continue → on_conflict 'continue_flagged'); without a checkpoint (expired,
@@ -12545,7 +12548,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     };
     rearmPoll();
     const compiler=response.generation_capability?.algorithm;
-    const nextKey=JSON.stringify([jobs,running,compiler]);
+    const nextKey=JSON.stringify([jobs,running,compiler,!!liveRunning&&runSilent(liveRunning)]);
     // A run that finishes while you work elsewhere (panel closed, another tab) says so once.
     // (The live view's finish card says it instead, when the run was shown on this schedule.)
     if(wasRunning&&!wasRunning.sequence_bound&&!liveRunning&&(document.hidden||target.hidden&&!st().live))notify(`Auto-schedule finished for ${w.name}. Open Auto-schedule to review it.`,'info');
@@ -12559,7 +12562,9 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     active=!!liveRunning;target.closest('.planner-body')?.classList.toggle('is-working',!!running&&!liveRunning||checkingDraft(w));syncRun();syncValidate();
     // Hidden panels still discover live jobs, but completed results are read only when opened.
     if(!running&&target.hidden){if(!jobs.length){known=true;drawn=true;drawStep();}else if(!st().step)drawStep();return;}
-    if(!liveRunning&&nextKey===jobsKey)return;
+    // An answer that says nothing new draws nothing (a silent run's answers stay the same until a worker reports again). A
+    // queued run also shows how long it waits and what the worker's own read said.
+    if(nextKey===jobsKey&&liveRunning?.status!=='queued')return;
     // A Run press still waiting for the server: a list read before it (none yet, or older runs) never replaces its pending
     // progress; the press reads again once the run is created. A panel rebuilt meanwhile shows that progress too.
     if(st().starting&&!liveRunning){if(st().starting==='generation'&&!feedback.querySelector('.auto-stage')){feedback.inert=false;feedback.removeAttribute('aria-busy');feedback.setAttribute('aria-live','off');
@@ -12615,15 +12620,15 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const opsLink=()=>ops?el('a',{href:'#system/operations',class:'link-button'},'Scheduler status'):'';
       if(!checkingRules&&liveness?.nonresponding){
         const lead=running.status==='running'
-          ?`The scheduling worker stopped responding${liveness.heartbeatAgeMs!=null?` (last update ${duration(Math.round(liveness.heartbeatAgeMs/1000))} ago)`:''}. Cancelling leaves the draft unchanged, or wait for another worker to restart this run.`
+          ?`${runSilentWords(running)} Cancelling leaves the draft unchanged.`
           :`${liveness.workerLiveness==='never_seen'?'No scheduling worker is running yet.':liveness.workerLiveness==='not_responding'?'The scheduling worker is not responding, so this run cannot start yet.':'This run has been waiting without a worker picking it up.'} Cancelling leaves the draft unchanged.`;
-        const warn=note(`${lead}${ops?' ':' Ask an operator to check the scheduler.'}`,'warning');
+        const warn=note(`${lead}${ops?' ':running.status==='running'?'':' Ask an operator to check the scheduler.'}`,'warning');
         if(ops)warn.append(opsLink());
         warn.classList.add('auto-liveness-note');
         progress.append(warn);
       }else if(running.status==='queued'){
         if(!checkingRules&&liveness?.restarted){
-          const info=note(`Previous attempt stopped responding. Queued to restart as attempt ${liveness.attempt}. Cancelling leaves the draft unchanged.${ops?' ':' If it stays queued, ask an operator to check the scheduler.'}`,'info');
+          const info=note(`${runSilentWords(running)} Cancelling leaves the draft unchanged.${ops?' ':' If it stays queued, ask an operator to check the scheduler.'}`,'info');
           if(ops)info.append(opsLink());
           info.classList.add('auto-liveness-note');
           progress.append(info);
@@ -12680,7 +12685,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const receipt=latest.kind==='generation'&&result?solverReceipt(latest):null;
       if(receipt)feedback.append(receipt);
       const finishedLiveness=latest.kind==='generation'?generationLiveness(latest):null;
-      if(finishedLiveness?.restarted&&latest.recovery?.action!=='run_again')feedback.append(el('p',{class:'muted auto-restarted'},badge(`Restarted · attempt ${finishedLiveness.attempt}`,statusTone('waiting'),'auto-attempt-badge'),' Recovered after an earlier worker stopped responding.'));
+      if(finishedLiveness?.restarted&&latest.recovery?.action!=='run_again'&&latest.error_code!=='WORKER_ATTEMPTS_USED')feedback.append(el('p',{class:'muted auto-restarted'},badge(`Restarted · attempt ${finishedLiveness.attempt}`,statusTone('waiting'),'auto-attempt-badge'),' Recovered after an earlier worker stopped responding.'));
       const outsideGroup=outsideGroupLine(latest);
       if(outsideGroup)feedback.append(outsideGroup);
       // A result that still applies (not stale, discarded or applied) opens on Review; otherwise What to fill.
@@ -12818,7 +12823,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const full=j.id===latestRun?.id?latestRun:j,liveItem=j.id===liveRunning?.id?liveRunning:full,jl=j.kind==='generation'?generationLiveness(liveItem,jobWorkers.get(String(j.id))):null;
       const [state,tone]=runState(liveItem),what=j.kind==='generation'?TERMS.autoSchedule:TERMS.backgroundCheck;
       const linked=sequenceStepResult(full);
-      const liveText=jl?.nonresponding?(j.status==='running'&&jl.heartbeatAgeMs!=null?`Last update ${duration(Math.round(jl.heartbeatAgeMs/1000))} ago`:'Not responding')
+      const liveText=jl?.nonresponding?(j.status==='running'?'No sign of life':'Not responding')
         :j.status==='queued'?(jl?.restarted?`Waiting for attempt ${jl.attempt}`:'Waiting to start')
         :[stageLabel(String(liveItem.progress?.stage||'checking')),duration(Number(liveItem.progress?.elapsed_seconds)||Math.max(0,(serverNow()-Date.parse(j.started_at||j.created_at))/1000))].join(' · ');
       return el('li',{},el('span',{class:'run-what'},el('strong',{},what),el('small',{class:'muted'},runTime(j),...(j.kind==='generation'?[' · ',scopeLine(j.generation_scope)]:[]),...(jl?.restarted&&!['queued','running'].includes(j.status)?[` · restarted (attempt ${jl.attempt})`]:[])),

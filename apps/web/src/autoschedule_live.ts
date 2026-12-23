@@ -345,13 +345,13 @@ function runStrip(){
   return {node,set(n:number,time:string,frac:number,how:'roll'|'retype',m:Motion,liveness?:GenerationLiveness){
     const stalled=!!liveness?.nonresponding&&n<5;
     const noteLabel=n<5&&liveness?.label?liveness.label:'';
-    const stateKey=`${stalled?'s':'n'}|${noteLabel}`;
+    const words=noteLabel&&(liveness!.said??noteLabel),stateKey=`${stalled?'s':'n'}|${noteLabel}|${words}`;
     if(n!==shown){shown=n;const text=`${n}/5 ${LIVE_STEPS[n-1]}`;
-      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
+      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${words?'. '+words:''}`;
       swapText(step,text,!step.textContent||m.reduced?'none':how,m);
       bar.classList.toggle('done',n===5);}
     else if(stateKey!==shownState){
-      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
+      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${words?'. '+words:''}`;
     }
     if(stateKey!==shownState){
       shownState=stateKey;

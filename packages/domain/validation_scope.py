@@ -1,12 +1,20 @@
 """Conservative dependency closure; rule applicability stays in the canonical validator."""
 from bisect import bisect_left
-from datetime import date, timedelta
+from datetime import timedelta
 from itertools import accumulate
-from zoneinfo import ZoneInfo
-from .time import aware
+from .time import aware, parse_date, zone_info
 
 # The session fields an assignment-only edit may change; any other difference is a session edit.
 ASSIGNMENT_FIELDS = frozenset({'participants', 'revision', 'series_modified'})
+
+# Pure per-person rule kinds: one person's edit never couples findings of another person or unrelated sessions.
+PURE_PERSON_RULE_KINDS = frozenset({
+    'min_rest', 'max_hours', 'max_duties', 'max_consecutive_days',
+    'max_consecutive_weekends', 'max_consecutive_duty_days', 'rest_after_duty_run',
+    'forbidden_transition', 'travel_buffer', 'restriction', 'block_quota',
+    'run_length', 'days_off_run', 'weekend_shape', 'shift_succession',
+    'allocation_overtime',
+})
 
 
 def affected_sessions(shifts, changed, *, spans=None):
@@ -28,7 +36,7 @@ def affected_sessions(shifts, changed, *, spans=None):
 def assignment_scope(data, before, after):
     people = {p['person_id'] for row in [*before, *after] for p in row['participants']}
     shifts = affected_sessions(data['shifts'], [*before, *after]) | {row['id'] for row in after}
-    zone = ZoneInfo(data['organisation']['timezone'])
+    zone = zone_info(data['organisation']['timezone'])
     dates = set()
     for row in [*before, *after]:
         start = aware(row['start']).astimezone(zone).date()
@@ -54,8 +62,8 @@ def bounded_assignment_scope(data, before, after, *, masks=None):
         by_index = {index: row['id'] for index, row in enumerate(rows)
                     if row['id'] in focused}
         ids, people, dates = set(scope['shifts']), set(scope['people']), set(scope['dates'])
-        zone = ZoneInfo(data['organisation']['timezone'])
-        first = date.fromisoformat(str(data['workspace']['starts_on']))
+        zone = zone_info(data['organisation']['timezone'])
+        first = parse_date(str(data['workspace']['starts_on']))
         changed_indexes = {index for index, row in enumerate(rows) if row['id'] in ids}
         changed_days = set()
         for row in [*before, *after]:
@@ -64,16 +72,31 @@ def bounded_assignment_scope(data, before, after, *, masks=None):
             changed_days.update((start + timedelta(days=offset) - first).days
                                 for offset in range((end - start).days + 1))
         for rule in mapped.get('rules') or ():
+            if rule.get('unscoped') or not any(key in rule for key in ('sessions', 'people', 'days')):
+                return None
+            # Pure per-person rules never couple Person A's edit to Person B's findings or unrelated sessions;
+            # evaluate() already loads the edited person's full duty horizon for all personal checks and quotas.
+            rule_kinds = rule.get('kinds')
+            if rule_kinds is None and 'kind' in rule:
+                rule_kinds = (rule['kind'],)
+            if rule_kinds and all(kind in PURE_PERSON_RULE_KINDS for kind in rule_kinds):
+                continue
             sessions = set(rule.get('sessions') or ())
             reached_people = set(rule.get('people') or {})
             reached_days = set(rule.get('days') or ())
             if not sessions and not reached_people and not reached_days:
-                return None
+                continue
             if not (changed_indexes & sessions or people & reached_people or changed_days & reached_days):
                 continue
             ids.update(by_index[index] for index in sessions if index in by_index)
             people.update(reached_people)
             dates.update((first + timedelta(days=index)).isoformat() for index in reached_days)
+        # Approved-leave UNAVAILABLE findings list all of the person's shifts during leave.
+        leave_people = {row['person_id'] for row in data.get('availability') or ()
+                        if row.get('kind') == 'approved_leave'} & people
+        if leave_people:
+            ids.update(row['id'] for row in rows if row['id'] in focused
+                       and any(p['person_id'] in leave_people for p in row.get('participants') or ()))
     except (KeyError, TypeError, ValueError, AssertionError):
         return None
     scope.update(shifts=ids, people=people, dates=dates)

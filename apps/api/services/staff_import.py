@@ -6,6 +6,8 @@ a coordinator (or admin) applies people, ranks and programme membership; a crede
 Whatever the actor may not do stays pending on the batch for someone who may. Every step skips what is already
 current; a completed batch cannot be applied again. Uploading the sheet again reviews current changes.
 Undo reverts what an apply created, where nobody has changed it since.
+Every applied row records the person it was applied to. Removing a leaver's details empties the rows recorded for them
+(scrub_for_people); an emptied row keeps its number and person, and plans nothing.
 """
 import csv
 import hashlib
@@ -188,6 +190,12 @@ def plan(db, actor, source, known=None, *, on=None, revivable=frozenset()):
     out = []
     short_code_rows = []
     for number, data in source:
+        if not data:  # A parsed row always names its columns; only scrub_for_people empties one.
+            nothing = {"starts_on": None, "items": []}
+            out.append({"row_number": number, "data": {}, "errors": {}, "rank": None, "programme": None,
+                        "person": {"id": known.get(number), "by": "import", "action": "removed", "changes": {}},
+                        "clinics": nothing, "skills": nothing})
+            continue
         errors = {}
         get = lambda k: data.get(k, "")  # noqa: E731
         short = get("short_code").upper()
@@ -522,7 +530,6 @@ def apply(db, actor, command):
                 saved = catalogue.write_catalogue(db, actor, SimpleNamespace(
                     payload={"catalogue": "people", "value": person_value, "reason": reason}, target_id=None, expected_revision=None))["record"]
                 plan_person["id"] = saved["id"]
-                known[row["row_number"]] = saved["id"]
                 entry["people_created"].append({"id": saved["id"], "revision": saved["revision"]})
                 done["new_people"] += 1
             elif plan_person["action"] == "update":
@@ -534,7 +541,7 @@ def apply(db, actor, command):
                     target_id=person.id, expected_revision=person.revision), update=True)
                 entry["people_updated"].append({"id": person.id, "revision": saved["record"]["revision"], "previous": saved["previous_value"]})
                 done["updated_people"] += 1
-            person_id = plan_person["id"]
+            person_id = known[row["row_number"]] = plan_person["id"]
             if row["rank"] and row["rank"]["action"] == "add":
                 result = catalogue.bulk_membership(db, actor, SimpleNamespace(payload={
                     "person_ids": [person_id], "category_id": row["rank"]["category_id"], "starts_on": row["rank"]["starts_on"],
@@ -555,10 +562,10 @@ def apply(db, actor, command):
         for row in rows:
             if waiting is not None and row["row_number"] not in waiting:
                 continue
+            person_id = known[row["row_number"]] = row["person"]["id"]
             adds = [(col, i["id"]) for col in ("clinics", "skills") for i in row[col]["items"] if i["action"] == "add"]
             if not adds:
                 continue
-            person_id = row["person"]["id"]
             if person_id is None:
                 done["waiting_for_people"] += 1  # a coordinator adds the person first
                 entry["waiting_rows"].append(row["row_number"])
@@ -656,3 +663,37 @@ def undo(db, actor, command):
     return {"batch": record(batch, exclude=("rows",)), "reverted": removed, "kept": kept,
             "message": f"{removed} changes undone" + (f"; {kept} changed since and kept" if kept else "")
                        + ". People this import added are switched off, not deleted."}
+
+
+def receipt_result(result, *, db=None, actor=None):
+    """A receipt keeps the outcome. Sheet rows and the earlier values for Undo stay on the import alone, where
+    scrub_for_people can clear them, and a repeated reply reads them from there."""
+    if db is None:
+        return {**result, "batch": {**result["batch"], "applied": {}}, **({"rows": []} if "rows" in result else {})}
+    batch = scoped(db, m.StaffImportBatch, result["batch"]["id"], actor)
+    if "rows" in result:
+        return {**result, **view(db, actor, batch)}
+    return {**result, "batch": {**result["batch"], "applied": batch.applied}}
+
+
+def scrub_for_people(db, people):
+    """Empty the sheet rows applied to these people and their earlier values kept for Undo.
+
+    Only the person id recorded at apply decides. A row without one stays: its name or email may be somebody else's.
+    Returns the people cleared from each changed import."""
+    batch, changed = m.StaffImportBatch, []
+    # One pass over the applied imports, however many people; a few sheets are held at a time.
+    for row in db.scalars(select(batch).where(batch.status != "preview").execution_options(yield_per=10)):
+        updates = [item for entry in row.applied.get("applications", []) for item in entry.get("people_updated", [])]
+        cleared = people & ({line.get("person_id") for line in row.rows if line["data"]}
+                            | {item["id"] for item in updates if item.get("previous")})
+        if not cleared:
+            continue
+        rows = [{**line, "data": {}} if line.get("person_id") in people else line for line in row.rows]
+        applied = {**row.applied, "applications": [
+            {**entry, "people_updated": [{**item, "previous": {}} if item["id"] in people else item
+                                         for item in entry["people_updated"]]} if "people_updated" in entry else entry
+            for entry in row.applied.get("applications", [])]}
+        row.rows, row.applied, row.revision = rows, applied, row.revision + 1
+        changed.append(cleared)
+    return changed

@@ -49,7 +49,7 @@ def test_a_submitted_rota_raises_them_only_where_another_rota_reads_its_status(d
     alone = h.shift(h.workspace('Alone', '2027-03-01', '2027-03-08'), people=[h.seed['people'][1]],
                     start='2027-03-02T08:00:00+02:00', end='2027-03-02T12:00:00+02:00')['workspace']
     assert says(h, 'workspace.submit', {'reason': 'Synthetic review'}, alone['id'], alone['revision']) is False
-    assert says(h, 'workspace.return', {'reason': 'Synthetic change'}, settled['id'], settled['revision'], role='approver') is True
+    assert says(h, 'workspace.reopen', {'reason': 'Synthetic change'}, settled['id'], settled['revision']) is True
 
 
 def test_a_draft_edit_raises_them_only_where_overtime_offers_read_it(h, observed_offer):  # noqa: F811

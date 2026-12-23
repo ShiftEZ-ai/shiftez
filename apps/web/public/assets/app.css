@@ -801,6 +801,7 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .dialog-head p{font-size:var(--text-sm);max-width:620px;margin:var(--space-1) 0 0}
 .dialog-head p:empty{display:none}
 .dialog-body{--pad-top:20px;--pad-x:24px;padding:var(--pad-top) var(--pad-x) var(--space-6)}
+.dialog-body:focus-visible{outline-offset:-2px}  /* a long text has the focus itself (dom.ts focusFirst): its ring stays inside */
 .dialog .field{scroll-margin-top:12px}
 .dialog .table-scroll{margin-bottom:var(--space-4)}
 

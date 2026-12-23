@@ -208,9 +208,10 @@ def requirements(data, shift, a, b):
     start, end = aware(shift['start']), aware(shift['end'])
     key = shift['id'], start, end, id(shift['type_snapshot'])
     if key not in cache:
-        cache[key] = _requirements(data, shift, start, end)
+        # The snapshot stays alive with its address.
+        cache[key] = shift['type_snapshot'], _requirements(data, shift, start, end)
     return [{**r, 'start': max(a, r['start']), 'end': min(b, r['end'])}
-            for r in cache[key] if a < r['end'] and r['start'] < b]
+            for r in cache[key][1] if a < r['end'] and r['start'] < b]
 
 
 def _requirements(data, shift, a, b):

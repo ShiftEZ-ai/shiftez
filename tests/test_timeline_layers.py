@@ -158,8 +158,9 @@ def test_timeline_staff_view_covers_every_stored_finding_kind(h, path):
     from tests.test_person_score import COLLEAGUES, named_people
     me, *colleagues = named_people(h)
     fixed = {'UNAVAILABLE', 'TIME_OVERLAP', 'LEAD_NOT_QUALIFIED'}
-    useful = schedule_view._STAFF_SAFE_SHIFT_CODES - fixed
-    kinds = sorted({*swaps.AUDIENCE_WORDS, *useful, *fixed, 'BALANCE_PAIR', 'A_KIND_ADDED_LATER'})
+    worded = set(schedule_view._STAFF_WORDS)
+    useful = schedule_view._STAFF_SAFE_SHIFT_CODES - fixed - worded
+    kinds = sorted({*swaps.AUDIENCE_WORDS, *useful, *fixed, 'BALANCE_PAIR', 'A_KIND_ADDED_LATER', *worded})
     quoted = f'Raw text about {COLLEAGUES[0]} {colleagues[0]}'
     named = [{'person_id': pid, 'display_name': name} for pid, name in zip(colleagues, COLLEAGUES)]
     # Whatever a stored row holds, only a person's own quota keeps its cause and hints, without anybody else in them.
@@ -182,8 +183,9 @@ def test_timeline_staff_view_covers_every_stored_finding_kind(h, path):
     assert not [value for value in (*COLLEAGUES, *colleagues) if value in response.text]
     [person] = response.json()['people']
     shown = {row['code']: row for row in person['conflicts']}
-    assert set(shown) == useful | fixed and len(person['conflicts']) == len(shown)
+    assert set(shown) == useful | fixed | worded and len(person['conflicts']) == len(shown)
     assert all(shown[code]['message'] == f'Own {code}' for code in useful)
+    assert all(shown[code]['message'] == schedule_view._STAFF_WORDS[code][0] for code in worded)
     assert all(row['detail'] == {} for row in shown.values())
     explained = {code: (row['cause'], row['fix_hints']) for code, row in shown.items() if {'cause', 'fix_hints'} & set(row)}
     own_hint = {'action': 'add_sessions', 'matching_series': [], 'prefill': {**dates, 'person_id': me}}

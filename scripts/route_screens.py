@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+from statistics import median
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -144,14 +145,17 @@ def table(heads, rows):
             + "".join(f"<tr>{cells(row)}</tr>" for row in rows) + "</tbody></table></div>")
 
 
-def faults(found):
+def grouped(found):
     """One row per fault, however many screens share it: a fault in the frame is on all of them."""
     screens = {}
     for key, finding in found:
         screens.setdefault((finding["kind"], finding.get("where", ""), finding["detail"]), []).append(title(key))
-    rows = [(kind, where, detail, len(names), ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else ""))
+    return [(kind, where, detail, len(names), ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else ""))
             for (kind, where, detail), names in sorted(screens.items(), key=lambda item: (-len(item[1]), item[0]))]
-    return table(("Fault", "Where", "Detail", "Screens", "Seen on"), rows)
+
+
+def faults(found):
+    return table(("Fault", "Where", "Detail", "Screens", "Seen on"), grouped(found))
 
 
 def report(base, head, images=True):
@@ -188,7 +192,11 @@ def report(base, head, images=True):
                   for row in sorted(rows, key=lambda row: row["key"]) if not row["share"]]
     page = (f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
             f"<title>Screen changes</title><style>{STYLE}</style><body>{''.join(parts)}</body></html>")
-    summary = {"pictures": len(rows), "changed": len(changed), "new_faults": len(new), "missing": missing}
+    opened = [row for row in after.values() if "usable_ms" in row]
+    summary = {"pictures": len(rows), "changed": len(changed), "new_faults": len(new), "missing": missing,
+               "usable_ms_median": median([row["usable_ms"] for row in opened] or [0]),
+               "requests": sum(row["requests"] for row in opened), "bytes": sum(row["bytes"] for row in opened),
+               "faults": [dict(zip(("kind", "where", "detail", "screens", "seen_on"), row)) for row in grouped(new)]}
     return page, summary
 
 
@@ -196,6 +204,7 @@ def compare(base, head, out, images=True):
     page, summary = report(base, head, images)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     Path(out).write_text(page, encoding="utf-8")
+    Path(out).with_name("summary.json").write_text(json.dumps(summary), encoding="utf-8")
     print(json.dumps({**summary, "report": str(Path(out).resolve())}))
     return int(bool(summary["new_faults"] or summary["missing"]))
 

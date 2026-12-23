@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from apps.api.settings import Settings
 
-from .test_browser import config_section, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until  # noqa: F401
+from .test_browser import config_section, add_filter, browser, live_server, sign_in, navigate, expect_loaded, toolbar, condition, close_popover, sort_direction, holding, wait_held, wait_until, pause_clock  # noqa: F401
 from .test_browser import reads_settled, whole_list
 from .test_browser_live_scopes import command
 
@@ -420,7 +420,7 @@ def test_their_leave_pages_on_the_server_and_selects_all_matching_by_count(brows
             page.clock.run_for(10_000)
         reads = []
         page.on('request', lambda r: reads.append(r.url) if '/api/me' in r.url or '/api/bulk/rows' in r.url else None)
-        page.clock.pause_at(page.evaluate("new Date(Date.now() + 5000).toISOString()"))
+        pause_clock(page, 5000)
         for _ in range(2):
             no_read_out()
             with page.expect_response('**/api/pulse'):

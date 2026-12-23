@@ -263,22 +263,25 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
     for role in READERS:
         if role not in h.seed['identities']:
             identity(h, role, [role])
-        cause = {'id': 'cause', 'sentence': 'Duties during approved leave', 'action': {'kind': 'choose_cover', 'scope': {'classification': FACT}}}
-    change = {'scope': 'workspace', 'id': 'rota', 'fix_list_delta': {'new': [], 'cleared': [], 'causes': [cause]},
+    cause = {'id': 'cause', 'sentence': 'Duties during approved leave', 'action': {'kind': 'choose_cover', 'scope': {'classification': FACT}}}
+    change = {'scope': 'workspace', 'id': 'rota', 'shared': True, 'fix_list_delta': {'new': [], 'cleared': [], 'causes': [cause]},
               'delta': {'findings': {'items': [{'code': 'UNAVAILABLE', 'classification': FACT, 'leave_shift_ids': ['duty'],
                                                 'detail': {'classification': FACT, 'leave_shift_ids': ['duty']}}]}}}
     pulse_state = next(cell.cell_contents for route in h.app.routes if route.path == '/api/pulse'
                        for cell in route.endpoint.__closure__ if getattr(cell.cell_contents, '__name__', '') == 'pulse_state')
+    bare = {key: value for key, value in change.items() if key != 'shared'}
     before = deepcopy(change)
-    for mode in ('type', 'none'):
+    for mode in ('details', 'type', 'none'):
         setting(h, mode)
         for role in (*DECIDERS, *READERS):
             request = h.client(role).build_request('GET', '/api/pulse')
             scope = {'type': 'http', 'method': 'GET', 'path': '/api/pulse', 'query_string': b'', 'app': h.app, 'state': {},
                      'headers': [(key.lower(), value) for key, value in request.headers.raw]}
-            sent = pulse_state(Request(scope), changes=[change])['changes']
-            assert bool(set(kinds_named(sent))) == (mode == 'type' or role in DECIDERS), (mode, role)
-            assert sent[0]['id'] == 'rota' and change == before
+            [sent], [plain] = (pulse_state(Request(scope), changes=[row])['changes'] for row in (change, bare))
+            assert sent.keys() == {'scope', 'id', 'delta', 'fix_list_delta'} and change == before
+            assert bool(set(kinds_named(sent))) == (mode != 'none' or role in DECIDERS), (mode, role)
+            # A change that is not marked as shared carries its rota's ID only, in every setting.
+            assert plain == {'scope': 'workspace', 'id': 'rota'}, (mode, role)
 
 
 @pytest.mark.parametrize('roles,mode,general', [

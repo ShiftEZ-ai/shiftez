@@ -473,6 +473,8 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
     from .duty_relative import rota_notices
     summary["fix_list"]["rule_notices"] = rota_notices(db, workspace.department_id, [workspace])[workspace.id]
     liveness = worker_state(db, m.now())
+    from .leave_disclosure import with_leave_wording
+    summary = with_leave_wording(db, actor, summary)
     return {'workspace_id': workspace.id, 'revision': workspace.revision, 'fingerprint': current_fingerprint,
             'as_of': m.now().isoformat(), 'checked_at': checked_at,
             'worker_liveness': liveness['worker_liveness'],
@@ -574,6 +576,7 @@ def workspace_cause_summary(db, actor, workspace, *, group_version_id=None):
     callers. The cause panel needs only the bounded references below.
     """
     current_fingerprint, validation, _, _ = summary_check(db, workspace, include_shifts=False)
-    projected = cause_summary(validation, workspace.accepted_issues or [])
+    from .leave_disclosure import with_leave_wording
+    projected = with_leave_wording(db, actor, cause_summary(validation, workspace.accepted_issues or []))
     return {'workspace_id': workspace.id, 'revision': workspace.revision,
             'fingerprint': current_fingerprint, **projected}

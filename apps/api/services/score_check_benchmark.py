@@ -21,6 +21,7 @@ from packages.domain.time import aware
 from packages.domain.validation import place_capacity_inputs
 from . import jobs, planning
 from .common import expected, scoped
+from .leave_disclosure import with_leave_wording
 from .schedule import current_publications
 
 READ_ROLES = ('coordinator', 'approver', 'programme_lead', 'auditor')
@@ -369,12 +370,12 @@ def list_results(db, actor, starts_on=None, ends_on=None, limit=50):
     if ends_on is not None:
         query = query.where(m.BenchmarkResult.ends_on == ends_on)
     rows = db.scalars(query.order_by(m.BenchmarkResult.created_at.desc(), m.BenchmarkResult.id.desc()).limit(limit))
-    return {'benchmarks': [row.report for row in rows]}
+    return {'benchmarks': with_leave_wording(db, actor, [row.report for row in rows])}
 
 
 def detail(db, actor, result_id):
     require_role(actor, *READ_ROLES)
-    return {'benchmark': scoped(db, m.BenchmarkResult, result_id, actor).report}
+    return {'benchmark': with_leave_wording(db, actor, scoped(db, m.BenchmarkResult, result_id, actor).report)}
 
 
 def frontend_view(db, actor, imported_workspace_id):

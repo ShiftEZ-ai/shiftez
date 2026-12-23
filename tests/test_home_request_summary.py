@@ -6,7 +6,10 @@ from datetime import timedelta
 import coverage
 import pytest
 
+from apps.api.db import transaction
+from apps.api.services import home, swaps
 from packages.domain.time import now as clock_now
+from .cache_freshness import clock_at
 from .governance_support import identity
 from .test_home import big_department
 
@@ -92,3 +95,51 @@ def test_personal_home_summary_stays_bounded_at_department_scale_cpu_budget(pers
 def test_personal_home_summary_department_wall_benchmark(personal_home_summary_scale):
     _, _, _, elapsed = personal_home_summary_scale
     assert elapsed < (5 if coverage.Coverage.current() else 1.5)
+
+
+@pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def open_offer(request, monkeypatch):
+    """An open swap offer seen from Home; `shown(minutes)` reads it that long after the offer."""
+    h = request.getfixturevalue(request.param)
+    # The next morning: no read here passes midnight, which gives Home a new day.
+    start = (clock_now() + timedelta(days=1)).replace(hour=8, minute=0)
+    day = start.date() + timedelta(days=14)
+    with clock_at(start):
+        identity(h, 'offer-colleague', ['staff'], h.seed['people'][1])
+        workspace = h.shift(h.workspace('Home offer duty', day.isoformat(), (day + timedelta(days=7)).isoformat()),
+                            f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00')['workspace']
+        publication = h.publish(workspace)['publication_id']
+        duty = h.get('staff', '/api/swaps/options')['assignments'][0]
+        offer = h.command('staff', 'swap.offer', {'kind': 'give', 'publication_id': publication,
+            'assignment_id': duty['assignment_id'], 'expires_at': (start + timedelta(hours=4)).isoformat(),
+            'reason': 'Synthetic open offer'})['swap']
+    built, build = [], home._home_uncached
+    monkeypatch.setattr(home, '_home_uncached', lambda *args, **kwargs: built.append(1) or build(*args, **kwargs))
+
+    def shown(minutes):
+        with clock_at(start + timedelta(minutes=minutes)):
+            own, listed = (next(row for row in h.get('staff', path)[rows] if row['id'] == offer['id'])
+                           for path, rows in (('/api/home', 'my_requests'), ('/api/requests/all', 'items')))
+        names = ('stage', 'effective_status', 'audience_pending', 'audience_count', 'no_eligible_recipients')
+        assert {name: own.get(name) for name in names} == {name: listed.get(name) for name in names}
+        return own
+
+    assert shown(0)['audience_pending'] is True
+    return h, offer, shown, built
+
+
+def test_home_says_when_the_worker_found_nobody_for_an_open_offer(open_offer):
+    h, offer, shown, _ = open_offer
+    with transaction(h.app.state.engine, write=True) as db:
+        swaps.store_audience(db, {'swap_id': offer['id'], 'event_key': f"swap:{offer['id']}:1:offered"},
+                             {'person_ids': [], 'no_eligible_recipients_reason': None})
+    assert shown(1)['no_eligible_recipients'] is True
+
+
+def test_home_says_that_an_offer_expired_and_is_not_rebuilt_before(open_offer):
+    _, _, shown, built = open_offer
+    count = len(built)
+    for minutes in (1, 10, 239):
+        assert shown(minutes)['effective_status'] == 'offered'
+    assert len(built) == count, 'time alone must not give Home work'
+    assert shown(241)['effective_status'] == 'expired' and len(built) == count + 1

@@ -90,7 +90,7 @@ SCHEDULE_DETAIL_FIELDS = {
                 'template_skipped', 'closure_reason', 'created_at', 'workspace_id'),
     'participant': ('created_at', 'source', 'source_actor_id', 'source_run_id', 'source_at', 'shift_id', 'revision'),
     'coverage': ('availability_basis',),
-    'check': (*JOB_PRIVATE_CHECK_FIELDS, 'goals', 'weekly_rounds'),
+    'check': (*JOB_PRIVATE_CHECK_FIELDS, 'goals', 'weekly_rounds', 'ranked_turns'),
 }
 WorkspacePart = Literal['shifts', 'validation']
 
@@ -554,6 +554,8 @@ class MeDutyType(Schema):
 
 # Enable only after every rollback target can read the new supervision formats.
 SUPERVISION_WRITES = False
+# Ranked fair turns (issue 3851): enable separately, only after every rollback target reads them.
+CANDIDATE_TIER_WRITES = False
 # Reader first (DELIVERY.md, Rollback-safe stored formats): rules may hold per-line overtime limits and
 # converted overtime pins, but nothing writes them until a follow-up enables this after every rollback target reads them.
 OVERTIME_LINE_LIMIT_WRITES = False
@@ -562,6 +564,7 @@ OVERTIME_LINE_LIMIT_WRITES = False
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
     supervision_writes: bool = False
+    candidate_tier_writes: bool = False
     overtime_line_limit_writes: bool = False
 
     identity_id: ID
@@ -1799,6 +1802,35 @@ def only_fields(tree: 'Conditions | None', allowed: frozenset, where: str):
                                  'today-relative and viewer-relative tokens are not allowed')
 
 
+DUTY_RELATIVE_REASON = ('A date relative to the duty cannot limit a rule. Every duty is in its own week and month, so the rule '
+                        'would apply to every session or to none. Choose dates, a date set or days of the week instead.')
+# What a stored one does now (packages/domain/duty_relative_dates.py), the strongest first.
+DUTY_RELATIVE_EFFECTS = {
+    'never': 'It never applies: its date is compared with the duty itself, and no duty comes before or after its own day, week or month.',
+    'never_met': ('It can never be met: its date is compared with the duty itself, so no duty counts towards it, and the people it '
+                  'covers always fall short.'),
+    'every_date': ('It applies on every date, not only the ones it seems to name: its date is compared with the duty itself, so every '
+                   'duty matches. It can ask for people, or keep them away, on days it was not meant for.'),
+    'no_effect': 'Its date does nothing, because it is compared with the duty itself. Only its other conditions count.',
+}
+DUTY_RELATIVE_UNPROTECTED = 'This rule is not protecting anyone.'
+DUTY_RELATIVE_BLOCKED = 'It is waiting for approval and cannot be approved like this.'
+DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the week, or retire it.'
+
+
+def duty_relative_dates(node):
+    """Whether a condition tree compares the duty date with a range counted from that same duty (dicts or models).
+
+    Stored rules keep reading: each such line holds for every duty or for none. New ones are refused where rules are
+    written, because saving one would look like a limit and select nothing."""
+    if hasattr(node, 'model_dump'):
+        node = node.model_dump(mode='json')
+    if isinstance(node, dict):
+        return node.get('kind') == 'relative' and node.get('token') in DUTY_RELATIVE_TOKENS or any(
+            duty_relative_dates(value) for value in node.values())
+    return isinstance(node, (list, tuple)) and any(duty_relative_dates(value) for value in node)
+
+
 WORKLOAD_COUNT_KINDS = frozenset({'max_hours', 'max_duties', 'block_quota', 'max_consecutive_days',
                                  'max_consecutive_weekends', 'run_length', 'days_off_run', 'weekend_shape',
                                  'shift_succession', 'balance_goal', 'min_rest', 'travel_buffer'})
@@ -2088,6 +2120,7 @@ class NotificationReadResult(Schema):
     unread_total: int = Field(ge=0)
     receipt_id: ID | None = None
     activity: int | None = None
+    inputs_moved: bool | None = None
     notification: dict[str, Any] | None = None
     receipt: dict[str, Any] | None = None
     acknowledged: int | None = None
@@ -2285,7 +2318,7 @@ class GenerationOptions(Schema):
     # Titles and descriptions are the words every screen uses for these times (GENERATION_TIME_FIELDS, one source).
     search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
-        title='Search time', description='Preparation and final checks do not use the search time.')
+        title='Search time', description='How long the search improves the schedule. Preparation, final checks and finding a first schedule may take extra time.')
     max_search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_max_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
         title='Maximum search time', description='The longest a run may search, Add time included.')
@@ -2314,7 +2347,7 @@ class GenerationOptions(Schema):
         description='Used to say why a place cannot be filled.')
     generation_stop_grace_seconds: int = Field(default=10, ge=1, le=15, strict=True,
         title='Time to finish after Stop',
-        description='Shared allowance for final checks and scoring after Stop. An unchecked incumbent stays resumable; an unfinished score is unavailable.')
+        description='A schedule already found always finishes its final checks. Scoring that takes longer than this is left out.')
     mode: Literal['rebalance', 'fill_gaps'] = 'fill_gaps'
     weight_preset: GenerationWeightPreset = 'department_defaults'
     objective_order: list[Literal['targets', 'preferences', 'changes', 'balance']] = Field(
@@ -3803,6 +3836,11 @@ def _balance_share_metric(metric, share_by):
         raise ValueError('Supervisable sessions are a share basis for supervision only')
 
 
+RANKED_TURNS = 'tiered_turns'
+# Ranked fair turns count either supervised links with each named partner or duties once per service group.
+RANKED_TURN_METRICS = {'pair_exposure': 'named_supervisor', 'duties': 'service_group'}
+
+
 class BalanceGoal(Schema):
     """Count WHAT for WHO (the scope's person conditions) over PERIOD aiming for AIM (advisory, history-aware).
     The fairness ledger supplies the history."""
@@ -3837,8 +3875,22 @@ class BalanceGoal(Schema):
     ends_on: date | None = None
     # equal_share: pro rata to days available in the department; target: an amount each (or per person);
     # min_per_pair: at least `amount` with each partner; max_min: lift whoever is furthest below their share.
-    aim: Literal['equal_share', 'target', 'min_per_pair', 'max_min', 'workload_spread', 'least_used_lead'] = Field(
-        default='equal_share', json_schema_extra={'x-choice-metrics': {'least_used_lead': ['lead_turns']}})
+    # tiered_turns: a mandatory strict order. Fill from the first tier whose people can take each place, then give the
+    # place to whoever in that tier has the fewest turns. Counts are supervised links per named partner or duties.
+    aim: Literal['equal_share', 'target', 'min_per_pair', 'max_min', 'workload_spread', 'least_used_lead',
+                 RANKED_TURNS] = Field(default='equal_share', json_schema_extra={'x-choice-metrics': {
+                     'least_used_lead': ['lead_turns'], RANKED_TURNS: list(RANKED_TURN_METRICS)}})
+    # Ranked fair turns: who is eligible in each tier, first tier first, read at the time of each duty.
+    tiers: list[Conditions] = Field(default_factory=list, max_length=100, exclude_if=lambda value: not value,
+        json_schema_extra={'x-applies-to': {'aim': [RANKED_TURNS]}, 'x-condition-fields': sorted(LEAD_FIELDS)})
+    # Ranked fair turns only, independent of the weighted window: when the count restarts (department-local weeks,
+    # calendar months or the whole rota) and how much earlier work before each period start counts (0: no history).
+    turn_period: Literal['week', 'month', 'rota'] | None = Field(default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-applies-to': {'aim': [RANKED_TURNS]}})
+    history_length: int | None = Field(default=None, ge=0, le=366, strict=True, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-applies-to': {'aim': [RANKED_TURNS]}})
+    history_unit: Literal['days', 'weeks', 'months'] | None = Field(default=None, exclude_if=lambda value: value is None,
+        json_schema_extra={'x-applies-to': {'aim': [RANKED_TURNS]}})
     amount: float | None = Field(default=None, ge=0, le=100000)
     person_amounts: dict[ID, float] = Field(default_factory=dict, max_length=500)
     share_by: BalanceShareBy = Field(default='available_days',
@@ -3864,7 +3916,9 @@ class BalanceGoal(Schema):
         if isinstance(value, dict):
             value = dict(value)
             if 'period' not in value:
-                default = {'period': 'rota'} if value.get('metric') == 'workload' else (window or DEFAULT_FAIR_SHARE_WINDOW)
+                # Workload and ranked fair turns never read the weighted history window.
+                default = ({'period': 'rota'} if value.get('metric') == 'workload' or value.get('aim') == RANKED_TURNS
+                           else (window or DEFAULT_FAIR_SHARE_WINDOW))
                 value['period'] = default['period']
                 if value.get('period_days') is None and value.get('period_months') is None:
                     value.update({key: amount for key, amount in default.items() if key != 'period'})
@@ -3876,6 +3930,33 @@ class BalanceGoal(Schema):
         _balance_share_metric(self.metric, self.share_by)
         if self.aim == 'least_used_lead' and self.metric != 'lead_turns':
             raise ValueError('Prefer the lead with fewer turns is only available for Lead turns')
+        ranked = self.aim == RANKED_TURNS
+        if bool(self.tiers) != ranked:
+            raise ValueError('Ranked fair turns need at least one tier, and only ranked fair turns have tiers')
+        if ranked:
+            if (self.metric not in RANKED_TURN_METRICS or self.metric == 'pair_exposure' and self.pairing != 'supervised'
+                    or self.metric == 'duties' and not self.service_ids):
+                raise ValueError('Count ranked fair turns by supervised links with a named supervisor '
+                                 'or by duties in a selected service group')
+            if (self.amount is not None or self.person_amounts or self.share_adjustment != ShareAdjustment()
+                    or self.distribution != 'people' or self.comparison != 'within_group' or self.weight != 1
+                    or self.optimize_greedy or self.within is not None):
+                raise ValueError('Ranked fair turns have no amount, weight, share or pooled comparison')
+            if self.exclude_fixed_schedule or self.tolerance_percent != 10 or self.tolerance_units is not None:
+                raise ValueError('Ranked fair turns have no leeway or fixed-schedule exclusion; choose who takes turns in Scope and the tiers')
+            for tier in self.tiers:
+                only_fields(tier, LEAD_FIELDS, 'Tier eligibility')
+                check_count_bucket_budget(tier.model_dump(), 'Tier eligibility')
+            if self.period != 'rota' or self.period_days is not None or self.period_months is not None:
+                raise ValueError('Ranked fair turns use their own turn period and history, not the Fair share window')
+            if self.turn_period is None or self.history_length is None:
+                raise ValueError('Choose a turn period and the history to include, or no history')
+            if (self.history_unit is None) != (self.history_length == 0):
+                raise ValueError('History to include needs a length and unit, or no history')
+            if self.history_length > {'days': 366, 'weeks': 52, 'months': 12, None: 0}[self.history_unit]:
+                raise ValueError('History to include is at most 366 days, 52 weeks or 12 months')
+        elif self.turn_period is not None or self.history_length is not None or self.history_unit is not None:
+            raise ValueError('Only ranked fair turns have a turn period and history to include')
         if self.alternation_unit != 'session' and self.aim != 'least_used_lead':
             raise ValueError('Alternation unit applies only to least-used lead rotation')
         if self.sequence_starts_on is not None and self.aim != 'least_used_lead':
@@ -3889,7 +3970,7 @@ class BalanceGoal(Schema):
         if self.aim == 'min_per_pair' and (self.tolerance_percent != 10 or self.tolerance_units is not None):
             raise ValueError('A pair minimum counts its full deficit; tolerance applies to per-person goals')
         pair = self.metric == 'pair_exposure'
-        if pair != (self.aim == 'min_per_pair') and self.distribution != 'pair_limit':
+        if pair != (self.aim == 'min_per_pair') and self.distribution != 'pair_limit' and not ranked:
             raise ValueError('Pair exposure aims for a minimum per pair, and only pair exposure does')
         if self.distribution == 'pair_limit' and (not pair or self.amount is None or self.aim != 'target'):
             raise ValueError('Pair limits need pair exposure, a target aim and an amount')
@@ -4284,6 +4365,12 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
             if kind == 'minimum_cover' and entry['id'] == 'companion_cover' and line and authoring:
                 found = found or _companion_trigger_errors({**base, **own})
             errors.extend(((*prefix, *location), code, message) for location, code, message in found)
+    if authoring:
+        if duty_relative_dates(rule.settings):
+            errors.append((('settings',), 'duty_relative_date', DUTY_RELATIVE_REASON))
+        errors.extend((('lines', n, name), 'duty_relative_date', f'Line {n + 1}: {DUTY_RELATIVE_REASON}')
+                      for n, line in enumerate(rule.lines) for name in ('who', 'where', 'settings')
+                      if duty_relative_dates(getattr(line, name)))
     _setting_errors(errors)
 
 
@@ -4807,7 +4894,11 @@ class PolicyDefinition(Schema):
             raise ValueError('Set trainee places on an Allocation order line')
         if isinstance(self.rule, BalanceGoal):
             mandatory_share_cap = (self.rule.distribution == 'share' and self.rule.share_bound == 'maximum')
-            if self.exception_allowed or (self.severity != 'advisory' and not mandatory_share_cap):
+            if self.rule.aim == RANKED_TURNS:
+                # A strict order has no weight, strength or exception and never becomes an advisory score.
+                if self.severity != 'mandatory' or self.exception_allowed or self.strength != 'medium':
+                    raise ValueError('Ranked fair turns are a strict order, with no strength or exceptions')
+            elif self.exception_allowed or (self.severity != 'advisory' and not mandatory_share_cap):
                 raise ValueError('A balance goal is advisory, with no exceptions')
             nodes, counted = [self.scope.conditions] if self.scope.conditions else [], False
             while nodes:
@@ -5578,6 +5669,25 @@ class RotaReviewItem(Schema):
     source: dict[str, Any]
 
 
+class DutyRelativeDateNotice(Schema):
+    """What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself."""
+    rule_id: str
+    name: str | None = None
+    status: str | None = None
+    source_kind: Literal['policy', 'fact']
+    person_id: str | None = None
+    workspace_id: str | None = None  # a rule of one rota only
+    catalogue_id: str | None = None
+    line: int | None = Field(default=None, ge=0)
+    line_id: str | None = None
+    effect: Literal[tuple(DUTY_RELATIVE_EFFECTS)]
+    mandatory: bool
+    starts_on: date | None = None
+    ends_on: date | None = None
+    message: str
+    correction: str
+
+
 class FixListLean(Schema):
     workspace_id: str | None = None
     revision: int | None = None
@@ -5586,6 +5696,7 @@ class FixListLean(Schema):
     causes: list[FixListLeanCause]
     review_items: list[RotaReviewItem] = Field(default_factory=list)
     planning_context: dict[str, Any] | None = None
+    rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)
 
 
 class FixListDetail(Schema):
@@ -5628,6 +5739,7 @@ class FixList(Schema):
     causes: list[FixListCause]
     review_items: list[RotaReviewItem] = Field(default_factory=list)
     planning_context: dict[str, Any] | None = None
+    rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)
 
 
 class FixListDelta(Schema):
@@ -5811,6 +5923,73 @@ class WeeklyRoundReport(Schema):
     rules: list[WeeklyRoundRule]
 
 
+class RankedTurnLink(Schema):
+    shift_id: ID
+    # The tier and rank in force at this duty's time (a rank can change inside a turn period).
+    tier: int | None = Field(ge=1)
+    rank_category_id: ID | None
+    # What happened, not why: fallback, a later tier (or no tier) took the place; repeat, someone compared in the
+    # same tier has fewer turns. Whether any order avoids it is the report's rota-wide decision.
+    reason: Literal['fallback', 'repeat'] | None
+
+
+class RankedTurnPool(Schema):
+    goal_id: str = Field(max_length=200)
+    supervisor_person_id: ID | None = None
+
+
+class RankedTurnRow(Schema):
+    pool: RankedTurnPool
+    person_id: ID
+    # The one tier this person is compared in: the best tier among their counted opportunities. None: they took
+    # a place without being in any tier (counts are then not compared).
+    tier: int | None = Field(ge=1)
+    # The rank at every listed place when they agree; None when it changed or there is no place.
+    rank_category_id: ID | None
+    # History before the turn period (published and this rota's own); None: unknown, never read as zero.
+    prior: int | None = Field(ge=0)
+    # Published work in this turn period before a later rota start; None: unknown.
+    earlier: int | None = Field(ge=0)
+    turns: int = Field(ge=0)
+    links: list[RankedTurnLink]
+
+
+class RankedTurnDates(Schema):
+    starts_on: date
+    ends_on: date  # included
+
+
+class RankedTurnRule(Schema):
+    goal_id: str = Field(max_length=200)
+    rule_id: ID
+    revision: int | None
+    line_id: ID | None
+    unit: Literal['named_supervisor', 'service_group']
+    tiers: int = Field(ge=1)
+    service_ids: list[ID] = Field(default_factory=list, max_length=32)  # a service group's clinics
+    period: RankedTurnDates
+    history: RankedTurnDates | None
+
+
+class RankedTurnReport(Schema):
+    decision: Literal['proven', 'avoidable', 'unverified', 'not_applicable']
+    reason: str
+    pools: list[RankedTurnRule]
+    # As read or sent: the first page of rows; `row_count` says how many there are (further pages are read by identity).
+    rows: list[RankedTurnRow]
+    row_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    values: dict[str, int]
+
+
+class RankedTurnPage(Schema):
+    """One page of a run's ranked turn rows, from the result its proposal identity names."""
+    rows: list[RankedTurnRow]
+    total: int = Field(ge=0)
+    offset: int = Field(ge=0)
+    limit: int = Field(ge=1)
+    proposal_identity: str | None
+
+
 class SelectionPreview(Schema):
     status: Literal['ready', 'partial', 'content_conflict', 'unresolved', 'applied', 'revalidation_required',
                     'undone', 'allocation_quality_held']
@@ -5820,6 +5999,9 @@ class SelectionPreview(Schema):
     validation_current: bool = False
     weekly_rounds: WeeklyRoundReport | None = Field(default=None, exclude_if=lambda value: value is None)
     rejected_rounds: WeeklyRoundReport | None = Field(default=None, exclude_if=lambda value: value is None)
+    ranked_turns: RankedTurnReport | None = Field(default=None, exclude_if=lambda value: value is None)
+    # The chosen selection's own turn order when it was not proven: why it was not applied.
+    rejected_turns: RankedTurnReport | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ProposalReconciliation(SelectionPreview):
@@ -6317,6 +6499,7 @@ class FillOptionsInput(Schema):
     replace_assignment_id: ID | None = None
     finding_key: 'IssueKey | None' = None
     supervisor_person_id: ID | None = None
+    person_id: ID | None = None
 
 
 ASSIGNMENT_STAMP_PREFIX = 'assign:'
@@ -9321,6 +9504,10 @@ GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota
     'requested_cover_at_source': 'Cover targets on the source rota before weekly redistribution',
     'requested_work_at_source': 'Workload targets on the source rota before weekly redistribution',
     'weekly_staffing': 'Places needed for weekly allocation',
+    'turn_volume': 'Places kept for ranked fair turns',
+    'ranked_tier': 'Ranked fair turns, tier',
+    'ranked_turns': 'Ranked fair turns, fewest turns in tier',
+    'turn_links': 'Supervisors keep their trainees',
     'transition_protection': 'Protected duties',
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'duty_alternation': 'Duty and clinic alternation',
@@ -9338,6 +9525,133 @@ class GenerationSearchStop(Schema):
     detail: str = ''
 
 
+class DecisionReason(Schema):
+    """Why one person was not used. An absence is only "unavailable": its private reason is never part of it."""
+    code: str
+    category: Literal['leave', 'away_rotation', 'restriction', 'unqualified', 'not_qualified', 'quota_cap',
+                      'rest_or_transition', 'overlap', 'mandatory_cover_elsewhere', 'supervision', 'leadership',
+                      'locked_session', 'rule_blocked', 'not_checked', 'no_blocker_found', 'continuity_break',
+                      'higher_seniority_tier_present', 'higher_lead_priority_present', 'more_rotation_turns',
+                      'other_candidate_selected', 'not_assigned_to_session', 'same_day_continuity', 'consecutive_repeat']
+    message: str
+    rule_id: ID | None = None
+    other_shift_id: ID | None = None
+    winning_tier: int | None = Field(default=None, ge=1)
+    winning_tier_label: str | None = None
+    higher_tier_blocker_ids: list[ID] = Field(default_factory=list)
+    higher_tier_blocker_names: list[str] = Field(default_factory=list)
+
+
+class SkippedPriorityReason(DecisionReason):
+    count: int = Field(ge=1)
+
+
+class SkippedPriorityCandidate(Schema):
+    person_id: ID
+    display_name: str
+    reasons: list[DecisionReason]
+
+
+class SkippedPriorityService(Schema):
+    """A higher-priority place left open, and what is known about each person who could have filled it."""
+    shift_id: ID
+    start: datetime
+    end: datetime
+    service_ids: list[ID]
+    service_names: list[str]
+    location_id: ID
+    assignment_type_id: ID
+    assignment_type_name: str | None = None
+    priority_tier: int
+    order_scope: Literal['location', 'department']
+    rule_id: ID
+    rule_version: int | None = None
+    rule_name: str | None = None
+    line_id: ID | None = None
+    required: int = Field(ge=0)
+    assigned: int = Field(ge=0)
+    open: int = Field(ge=0)
+    lower_priority_filled_shift_ids: list[ID]
+    reasons: list[SkippedPriorityReason]
+    candidates: list[SkippedPriorityCandidate]
+    message: str
+
+
+class LeadTurnCount(Schema):
+    """One person's earlier lead turns under one rule; each rule keeps its own count."""
+    rule_id: ID
+    rule_name: str | None = None
+    turns: int = Field(ge=0)
+
+
+class DecisionPerson(Schema):
+    person_id: ID
+    display_name: str
+    matched_tier: int | None = Field(default=None, ge=1)
+    matched_tier_label: str | None = None
+    prior_turns: int | None = Field(default=None, ge=0)
+
+
+class DecisionSkippedPerson(DecisionPerson):
+    reasons: list[DecisionReason]
+    turn_counts: list[LeadTurnCount] = Field(default_factory=list)
+
+
+class LeadSelectedPerson(DecisionPerson):
+    lead_priority: float = 0
+    turn_counts: list[LeadTurnCount] = Field(default_factory=list)
+    reason: Literal['highest_eligible_seniority_tier', 'lower_seniority_tier', 'fewest_rotation_turns',
+                    'higher_lead_priority', 'only_eligible_candidate', 'eligible_lead']
+    message: str
+
+
+class RotationSelectedPerson(DecisionPerson):
+    within_tolerance: bool
+    same_day_continuation: bool
+    reason: Literal['same_day_continuity', 'highest_eligible_seniority_tier', 'lower_seniority_tier',
+                    'fewest_rotation_turns', 'within_fair_rotation_tolerance', 'assigned_outside_tolerance']
+    message: str
+
+
+class DecisionSession(Schema):
+    shift_id: ID
+    start: datetime
+    end: datetime
+    service_ids: list[ID]
+    assignment_type_id: ID
+    assignment_type_name: str | None = None
+
+
+class LeadDecision(DecisionSession):
+    """Why a session's team lead was chosen and the other candidates were not."""
+    rule_ids: list[ID]
+    selected: list[LeadSelectedPerson]
+    skipped: list[DecisionSkippedPerson]
+
+
+class RotationDecision(DecisionSession):
+    """Whose turn it was under one alternation or fewest-turns rule."""
+    day: date
+    rule_id: ID
+    rule_version: int | None = None
+    rule_name: str | None = None
+    rule_kind: Literal['duty_alternation', 'balance_goal']
+    alternation_unit: Literal['day', 'session']
+    sequence_starts_on: date | None = None
+    tolerance_percent: float = Field(ge=0)
+    tolerance_units: float | None = Field(default=None, ge=0)
+    selected: list[RotationSelectedPerson]
+    skipped: list[DecisionSkippedPerson]
+
+
+class GenerationSummary(BaseModel):
+    """A run's placement rationale; the summary's other counts and lists are retained as the engine wrote them."""
+    model_config = ConfigDict(extra='allow')
+    skipped_priority_services: list[SkippedPriorityService] = Field(default_factory=list)
+    lead_decisions: list[LeadDecision] = Field(default_factory=list)
+    rotation_decisions: list[RotationDecision] = Field(default_factory=list)
+
+
 class JobResult(BaseModel):
     """Shared job outcome fields; engine-specific proposal and evidence fields are retained."""
     model_config = ConfigDict(extra='allow')
@@ -9345,6 +9659,7 @@ class JobResult(BaseModel):
     solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'] = 'UNKNOWN'
     score: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     generation_outcome: GenerationOutcome | None = Field(default=None, exclude_if=lambda value: value is None)
+    summary: GenerationSummary | None = Field(default=None, exclude_if=lambda value: value is None)
     change_count: int | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     not_applied: list[GenerationNotApplied] = Field(default_factory=list)
     declined_wishes: list[DeclinedWish] = Field(default_factory=list)
@@ -9442,6 +9757,7 @@ class AutoscheduleProgress(BaseModel):
     time_limit_seconds: float | None = None
     first_solution_seconds: float | None = None
     search_elapsed_seconds: float = 0
+    search_waited_seconds: float | None = None
     best_score: AutoscheduleBestScore | None = None
     precheck_issues: list[AutoschedulePrecheckIssue] = Field(default_factory=list,
         max_length=AUTOSCHEDULE_PRECHECK_LIMITS['issues'])
@@ -9660,6 +9976,8 @@ class GenerationApply(Schema):
     # Apply only some suggestions (positions in the proposal's additions / removals); unset applies all.
     addition_indexes: list[int] | None = Field(default=None, max_length=20000)
     removal_indexes: list[int] | None = Field(default=None, max_length=20000)
+    # The run result whose changes and evidence were reviewed (its evidence pages' proposal_identity).
+    reviewed_identity: str | None = Field(default=None, max_length=64, exclude_if=lambda value: value is None)
 
 
 class ContinuationPreviewInput(Schema):
@@ -12494,6 +12812,7 @@ class BulkApplyResult(Schema):
     fix_list_delta: dict[str, Any] | None = None
     receipt_id: ID | None = None
     activity: int | None = Field(default=None, ge=0)
+    inputs_moved: bool | None = None
     message: str
 
 

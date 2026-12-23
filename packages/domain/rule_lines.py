@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
-from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -2345,6 +2345,11 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         body.pop('count', None)
     if not stored_goal and body.get('trainee_place') is not None and level == 'mandatory':
         raise ValueError('Ranked trainee rounds are scored in order. Choose an advisory strength.')
+    if kind == 'balance_goal' and body.get('aim') == RANKED_TURNS:
+        # A strict order has no strength: any level it inherits becomes the order itself, never a weighted score.
+        if level == 'off':
+            raise ValueError('Ranked fair turns are a strict order and cannot be turned off by strength')
+        level = 'mandatory'
     starts_on, ends_on = _later(policy.get('starts_on'), line.get('starts_on')), _earlier(policy.get('ends_on'), line.get('ends_on'))
     if kind == 'block_quota':
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.

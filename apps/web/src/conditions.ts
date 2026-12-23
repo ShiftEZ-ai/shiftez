@@ -268,7 +268,8 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   // Every listed value's dates or hint, in one request once the catalogue is in (the picker shows them beside each).
   const hinted=ready.then(()=>resolve(fields.flatMap(f=>relativeOf(f).filter(t=>!t.needs_n).map(t=>({field:f.key,operand:{kind:'relative',token:t.token}}))))).catch(()=>undefined);
   let loaded=!o.context||!!o.readOnly;
-  const relativeOf=(f:ConditionField)=>o.context?tokensFor(tokens,f):[];
+  // A rule compares a duty with a date: one relative to that same duty holds for every duty or none, so none is offered.
+  const relativeOf=(f:ConditionField)=>o.context&&o.context!=='rule'?tokensFor(tokens,f):[];
   const nodes=new WeakMap<Condition,HTMLElement>();
   const isTag=(field:string,v:string)=>byKey.get(field)?.choices.find(c=>c.value===v)?.group==='Tags';
   const fieldsOf=(n:Node):string[]=>isGroup(n)?n.conditions.flatMap(fieldsOf):[n.field];
@@ -287,7 +288,7 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
   function opChoices(c:Condition):Choice[]{
     const f=byKey.get(c.field),kind=kindOf(f,c.field),ops=[...(CONDITION_OPERATORS[kind]||CONDITION_OPERATORS.multiple_choice)] as string[];
     const all=o.allOf&&allowsAll(c.field);
-    const list=TYPED.has(kind)?ops:ops.filter(x=>x!=='is'&&x!=='is_not'&&(x!=='all'||all));
+    const list=TYPED.has(kind)?ops.filter(x=>x!=='within'||o.context!=='rule'||c.op==='within'):ops.filter(x=>x!=='is'&&x!=='is_not'&&(x!=='all'||all));
     return list.map((v,i)=>({value:v,label:opWord(v,!!all||c.values.length>1),...(NO_VALUE.has(v)&&!NO_VALUE.has(list[i-1])?{divider:true}:{}),...(v==='within'?{hint:'a moving range'}:{})}));
   }
   /** The field chip lists each property once (several dates of one property under its name); the part chip picks the date. */
@@ -339,9 +340,9 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
     const exact=kind==='date'&&!within?(()=>{const input=el('input',{'aria-label':`${f.label}: exact date`,value:String(absolute(Array.isArray(c.value)?null:c.value)??'').slice(0,10)}) as HTMLInputElement;
       const box=dateInput(input);input.addEventListener('change',()=>{const v=dateValue(input);if(v){closeIt();set({kind:'absolute',value:v} as Operand);}});
       return el('div',{class:'picker-exact'},el('div',{class:'picker-group'},el('span',{},'Exact date')),box);})():undefined;
-    const footer=kind!=='date'?undefined:rule?'Rules check each duty on its own day, so only dates relative to the duty — or an exact date — can be used here.':'Last / Next N always include today.';
+    const footer=kind!=='date'?undefined:rule?'Rules compare each duty with an exact date. For repeating days use days of the week, or a date set.':'Last / Next N always include today.';
     const closeIt=openPicker(anchor,anchor.parentElement||root,{label:`${f.label} value`,choices,multiple:false,selected:new Set(),query,lookup,extra:exact,footer,
-      emptyText:kind==='date'?'':kind==='number'?'Type a number':'Type the text to compare',
+      emptyText:kind==='date'?(rule&&within?'Choose another comparison first, such as “Is on or after”':''):kind==='number'?'Type a number':'Type the text to compare',
       onClear:()=>set(null),onPick:value=>{
         if(value.startsWith('n:')){const token=value.slice(2);requestAnimationFrame(()=>openValue(anchor,c,f,set,example[token]||''));return;}
         const x=ops.get(value);if(x!==undefined)set(x);}});
@@ -545,6 +546,25 @@ export function conditionBuilder(fields:ConditionField[],given?:Conditions|null,
  *  them (schemas.SCOPE_FIELDS: the catalogue-backed choices, tags and the session's own fields, the duty's date
  *  included; roles are for announcement audiences only). One list for the rule form and the rule summaries; `kind` is
  *  the catalogue the values come from ('' for free tags and the duty date). */
+/** An ordered list of condition trees ("most preferred first"): one shared builder per choice, numbered; + Add next choice. */
+export function orderedTrees(label:string,fields:ConditionField[],given:Conditions[],noun='choice'){
+  const items=given.map(t=>conditionBuilder(fields,t,{allOf:true}));
+  const list=el('ol',{class:'rc-tree-list'}),said=el('p',{class:'sr-only',role:'status','aria-live':'polite'});
+  const word=noun[0].toUpperCase()+noun.slice(1);
+  const draw=(focus?:number)=>{
+    list.replaceChildren(...items.map((b,i)=>el('li',{class:'rc-tree-item'},el('span',{class:'rc-tree-rank','aria-hidden':'true'},String(i+1)),
+      el('div',{role:'group','aria-label':`${word} ${i+1} eligibility`},b.root),
+      ...(i?[iconButton(`Move ${noun} ${i+1} up`,'sort',()=>{items.splice(i-1,0,...items.splice(i,1));
+        said.textContent=`${word} ${i+1} is now ${noun} ${i}.`;draw(i-1);},{class:'bare','data-move':String(i)})]:[]),
+      iconButton(`Remove ${noun} ${i+1}`,'trash',()=>{items.splice(i,1);draw();},{class:'bare'}))));
+    // Keep focus on the moved item's control so keyboard users can keep moving it.
+    if(focus!==undefined)(list.querySelector<HTMLElement>(`[data-move="${focus}"]`)||list.children[focus]?.querySelector<HTMLElement>('button'))?.focus();
+  };
+  const add=button(`+ Add next ${noun}`,()=>{items.push(conditionBuilder(fields,null,{allOf:true}));draw();},'',{class:'link-button'});
+  draw();
+  return {wrap:el('div',{class:'field rc-tree-field',role:'group','aria-label':label},el('span',{class:'rc-tree-label'},label),list,add,said),
+    read:()=>items.map(b=>b.read()).filter((t):t is Conditions=>!!t)};
+}
 export const RULE_FIELDS:{key:Condition['field'];label:string;kind:string;value_kind:ValueKind}[]=CONDITION_FIELD_DEFINITIONS
   .filter(f=>f.key!=='roles'&&(!!f.kind||f.value_kind==='tags'||f.session)).map(f=>({key:f.key,label:f.label,kind:f.kind,value_kind:f.value_kind}));
 

@@ -49,7 +49,7 @@ def test_unknown_time_limit_keeps_preparation_through_finish_prune_continue_and_
     # The same preparation belongs to a different model under the previous compiler.
     from packages.domain import solver_resume
     from tests.test_staffing_limit_currency import PRE_STAFFING_LIMIT
-    for previous_version in ('cp-sat-60', 'cp-sat-61', *PRE_STAFFING_LIMIT, 'cp-sat-64', 'cp-sat-65'):
+    for previous_version in ('cp-sat-60', 'cp-sat-61', *PRE_STAFFING_LIMIT, 'cp-sat-64', 'cp-sat-65', 'cp-sat-69', 'cp-sat-73'):
         old_snapshot = {**snapshot, 'compiler_version': previous_version}
         with monkeypatch.context() as old:
             old.setattr(solver_resume, 'COMPILER_VERSION', previous_version)
@@ -94,21 +94,24 @@ def test_unknown_time_limit_keeps_preparation_through_finish_prune_continue_and_
 
 
 EARLIER_ENGINES = [('score', 'score-v13'), ('score', 'score-v14'), ('fairness', 'fairness-v12'),
-                   ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('validator', 'manual-core-72')]
+                   ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('validator', 'manual-core-72'),
+                   ('validator', 'manual-core-73')]
 
 
 def engine_identity(patch, component, version):
-    """Run this build under another score, fairness or validator identity; the compiler stays current."""
+    """Run this build under another score, fairness or validator identity, or under another compiler."""
     from apps.api import snapshots
     from apps.api.services import rota_summary
-    from packages.domain import fairness, score, validation
+    from packages.domain import fairness, score, solver_resume, solver_rules, validation
     for module, name in {'score': [(score, 'VERSION'), (rota_summary, 'SCORE_VERSION')],
                          'fairness': [(fairness, 'VERSION')],
-                         'validator': [(validation, 'ENGINE_VERSION'), (snapshots, 'ENGINE_VERSION')]}[component]:
+                         'validator': [(validation, 'ENGINE_VERSION'), (snapshots, 'ENGINE_VERSION')],
+                         'compiler': [(module, 'COMPILER_VERSION') for module in (solver_rules, solver_resume, cp_sat)],
+                         }[component]:
         patch.setattr(module, name, version)
 
 
-def frozen_checkpoint(h, component=None, version=None):
+def frozen_checkpoint(h, component=None, version=None, workspace=None):
     """A real unknown_time_limit checkpoint produced end to end under the named engine identity."""
     from packages.domain.input_manifest import digest, toolchain
     from packages.domain.solver_rules import COMPILER_VERSION
@@ -116,7 +119,7 @@ def frozen_checkpoint(h, component=None, version=None):
     with pytest.MonkeyPatch.context() as history:
         if component:
             engine_identity(history, component, version)
-        workspace, job = start(h, {'search_minutes': 5})
+        workspace, job = start(h, {'search_minutes': 5}, workspace)
         claim = retry_write(engine, worker.claim_job)
         options = GenerationOptions.model_validate(claim['input']['generation_options'])
         prepared = cp_sat._prepare(claim['input'], 3, 1, SolverControl(), options, False, False)
@@ -140,7 +143,8 @@ def frozen_checkpoint(h, component=None, version=None):
             assert frozen['resume_state']['key'] == frozen['resume_checkpoint']['key'] \
                 == worker.generation_preparation_key(snapshot)
             assert not worker.stale_generation_compiler(snapshot)
-    assert tools['compiler'] == COMPILER_VERSION and snapshot['compiler_version'] == COMPILER_VERSION
+    compiler = version if component == 'compiler' else COMPILER_VERSION
+    assert tools['compiler'] == compiler and snapshot['compiler_version'] == compiler
     assert component is None or tools[component] == version
     return workspace, job, frozen
 

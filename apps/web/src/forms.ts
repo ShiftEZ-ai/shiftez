@@ -30,7 +30,7 @@ import {DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
-import {goalBuilder,goalPreview,STRENGTHS} from './balance_goal.js';
+import {goalBuilder,goalPreview,RANKED_OFF,RANKED_TURNS,rankedSentence,turnSettings,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,dateValue,dayOf,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
 import {addDays,needsClinic} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
@@ -1128,7 +1128,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       for(const wrap of [typ.wrap,services.wrap,location.wrap,start.wrap,end.wrap,timing,customBox])
         for(const c of wrap.querySelectorAll<HTMLInputElement>('input,select,textarea,button')){c.disabled=true;c.setAttribute('aria-describedby','session-define-held');}}
     const participantBody=el('div',{class:'span-2'});
-    const rows:{node:HTMLElement;matchesSeat:(seats:MatchesSeat)=>boolean;person:()=>string;name:()=>string|undefined;replaced:()=>boolean;remove:()=>void;
+    const rows:{node:HTMLElement;matchesSeat:(seats:MatchesSeat)=>boolean;ended:()=>(()=>string)|undefined;person:()=>string;name:()=>string|undefined;replaced:()=>boolean;remove:()=>void;
       inspect:HTMLButtonElement;likely:()=>boolean;supervisor:ReturnType<typeof supervisorChoice>;read:(range:{start:string;end:string})=>ParticipantInput;cut:()=>Promise<string|null>}[]=[];
     const supervisorName=(id:string)=>rows.find(r=>r.person()===id)?.name();
     const ordinary=()=>unsupervised(ctx,typ.input.value,shift);
@@ -1274,7 +1274,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const flags=el('div',{class:'check-grid span-2'},overtime.wrap,fixed.wrap,inspect);
       const node=el('div',{class:'nested-card'},el('div',{class:'form-grid'},person.wrap,participation.wrap,lead.wrap,supervisor.wrap,flags));
       const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);form.removeEventListener('supervisors-stale',suspend);person.dispose();decision.dispose();supervisor.dispose();node.remove();syncLeads();rowsChanged();};
-      const row={node,likely,replaced,matchesSeat,person:()=>person.input.value,name:()=>person.input.selectedOptions[0]?.textContent||undefined,inspect,supervisor:decision,
+      const row={node,likely,replaced,matchesSeat,ended:supervisor.ended,person:()=>person.input.value,name:()=>person.input.selectedOptions[0]?.textContent||undefined,inspect,supervisor:decision,
         remove,read:(range:{start:string;end:string})=>({person_id:person.input.value,participation:participation.input.value as ParticipantInput['participation'],
         supervisor_person_id:replaced()?null:supervisor.input.value||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,
         // The times and segments only: `cut` is the form's own warning, never sent (the server refuses extra fields).
@@ -1364,7 +1364,13 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         assignNext=people[0];form.requestSubmit();},()=>previewReady()&&rows.every(row=>row.supervisor.ready()),reads,
       seats=>!rows.some(row=>row.matchesSeat(seats))?undefined
         :reads.unconfigured()?'Clear the refused supervisor link before choosing a replacement.'
-        :'Check supervisors again, then choose an eligible supervisor or clear the link.');
+        :'Check supervisors again, then choose an eligible supervisor or clear the link.',
+      // On another day than the saved one, a duty without supervision rules cannot keep a supervisor who has left.
+      ()=>{
+        if(!reads.unconfigured()||dayOf(start.input)===initialTimes.start.slice(0,10))return undefined;
+        const ended=rows.flatMap(row=>row.ended()??[]);
+        return ended.length?()=>ended.map(say=>say()).join(' '):undefined;
+      });
     let assignNext='';
     if(shift)queueMicrotask(()=>{if(form.isConnected)sessionTabs(ctx,data,shift,form,person=>{addParticipant({id:'',revision:0,person_id:person,participation:'staff',start:shift.start,end:shift.end});notify('Added to this session. Check the impact below, then save.');});});
     // The save message offers Undo. When saving without someone, it also offers the fill panel.
@@ -2335,20 +2341,32 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
             balance_target_mode:targetMode.input.value,balance_target_share:Number(targetShare.input.value)/100,
           };
         };
+      }else if(value==='balance_goal'&&scope.rule?.aim===RANKED_TURNS&&!ctx.me.candidate_tier_writes){
+        // A saved strict order keeps its severity, tiers and every setting exactly; no strength applies.
+        const stored={...scope.rule};
+        severity.input.value='mandatory';severity.input.disabled=true;allowed.input.checked=false;allowed.input.disabled=true;
+        strength.input.value='medium';strength.input.disabled=true;
+        config.append(note(rankedSentence(stored,(kind,id)=>labelOf(lookup(ctx,kind,id)||{name:id}))+' '+RANKED_OFF,'info'),
+          turnSettings(stored,{readOnly:true,weekStart:ctx.me.organisation.week_start,today:departmentToday()}).root);
+        readRule=()=>stored;
       }else if(value==='balance_goal'){
         allowed.input.checked=false;allowed.input.disabled=true;
         const partnerFields=personFields;
-        let goal:{root:HTMLElement;read:()=>Record<string,any>}|null=null;
+        // A strict order is mandatory with no strength; only a maximum share may choose; every other aim stays advisory.
+        let goal:ReturnType<typeof goalBuilder>|null=null;
         const syncGoalSeverity=()=>{
           if(!goal)return;
-          const current=goal.read();
-          const canBeMandatory=current.distribution==='share'&&current.share_bound==='maximum';
+          const current:Record<string,any>=goal.read(),strict=goal.ranked();
+          const canBeMandatory=!strict&&current.distribution==='share'&&current.share_bound==='maximum';
           severity.input.disabled=!canBeMandatory;
-          if(!canBeMandatory)severity.input.value='advisory';
+          if(strict)severity.input.value='mandatory';else if(!canBeMandatory)severity.input.value='advisory';
+          if(strict)strength.input.value='medium';
+          strength.input.disabled=strict;
         };
+        // Ranked fair turns are offered only once this version may save them; their tiers name people, never sessions.
         goal=goalBuilder(scope.rule||{},{types:options(all(ctx,'assignment_types')),services:options(all(ctx,'services')),partners:partnerFields,within:fields},strength.input,
           rows=>perPersonEditor(ctx,value,rows,{label:'Target',dates:false,hint:'Optional. A listed person aims for their own amount over the period; everyone else in Scope aims for the amount above.'}),
-          syncGoalSeverity);
+          syncGoalSeverity,ctx.me.candidate_tier_writes?{fields:personFields,weekStart:ctx.me.organisation.week_start,today:departmentToday()}:undefined);
         syncGoalSeverity();
         config.append(goal.root,goalPreview(()=>readPolicy().definition,()=>name.input.value,scope.workspace_id));
         readRule=goal.read;

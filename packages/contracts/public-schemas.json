@@ -3678,6 +3678,11 @@
         "title": "Supervision Writes",
         "type": "boolean"
       },
+      "candidate_tier_writes": {
+        "default": false,
+        "title": "Candidate Tier Writes",
+        "type": "boolean"
+      },
       "overtime_line_limit_writes": {
         "default": false,
         "title": "Overtime Line Limit Writes",
@@ -4648,13 +4653,104 @@
               "min_per_pair",
               "max_min",
               "workload_spread",
-              "least_used_lead"
+              "least_used_lead",
+              "tiered_turns"
             ],
             "title": "Aim",
             "type": "string",
             "x-choice-metrics": {
               "least_used_lead": [
                 "lead_turns"
+              ],
+              "tiered_turns": [
+                "pair_exposure",
+                "duties"
+              ]
+            }
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 100,
+            "title": "Tiers",
+            "type": "array",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            },
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "turn_period": {
+            "anyOf": [
+              {
+                "enum": [
+                  "week",
+                  "month",
+                  "rota"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Period",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            }
+          },
+          "history_length": {
+            "anyOf": [
+              {
+                "maximum": 366,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "History Length",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            }
+          },
+          "history_unit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "days",
+                  "weeks",
+                  "months"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "History Unit",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
               ]
             }
           },
@@ -5658,7 +5754,7 @@
           },
           "search_minutes": {
             "default": 5,
-            "description": "Preparation and final checks do not use the search time.",
+            "description": "How long the search improves the schedule. Preparation, final checks and finding a first schedule may take extra time.",
             "maximum": 1440,
             "minimum": 1,
             "title": "Search time",
@@ -5749,7 +5845,7 @@
           },
           "generation_stop_grace_seconds": {
             "default": 10,
-            "description": "Shared allowance for final checks and scoring after Stop. An unchecked incumbent stays resumable; an unfinished score is unavailable.",
+            "description": "A schedule already found always finishes its final checks. Scoring that takes longer than this is left out.",
             "maximum": 15,
             "minimum": 1,
             "title": "Time to finish after Stop",
@@ -9473,6 +9569,195 @@
         "title": "ConflictingPlacement",
         "type": "object"
       },
+      "DecisionReason": {
+        "additionalProperties": false,
+        "description": "Why one person was not used. An absence is only \"unavailable\": its private reason is never part of it.",
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "leave",
+              "away_rotation",
+              "restriction",
+              "unqualified",
+              "not_qualified",
+              "quota_cap",
+              "rest_or_transition",
+              "overlap",
+              "mandatory_cover_elsewhere",
+              "supervision",
+              "leadership",
+              "locked_session",
+              "rule_blocked",
+              "not_checked",
+              "no_blocker_found",
+              "continuity_break",
+              "higher_seniority_tier_present",
+              "higher_lead_priority_present",
+              "more_rotation_turns",
+              "other_candidate_selected",
+              "not_assigned_to_session",
+              "same_day_continuity",
+              "consecutive_repeat"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "other_shift_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Other Shift Id"
+          },
+          "winning_tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Winning Tier"
+          },
+          "winning_tier_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Winning Tier Label"
+          },
+          "higher_tier_blocker_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Higher Tier Blocker Ids",
+            "type": "array"
+          },
+          "higher_tier_blocker_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Higher Tier Blocker Names",
+            "type": "array"
+          }
+        },
+        "required": [
+          "code",
+          "category",
+          "message"
+        ],
+        "title": "DecisionReason",
+        "type": "object"
+      },
+      "DecisionSkippedPerson": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "matched_tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matched Tier"
+          },
+          "matched_tier_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matched Tier Label"
+          },
+          "prior_turns": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prior Turns"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/$defs/DecisionReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "turn_counts": {
+            "items": {
+              "$ref": "#/$defs/LeadTurnCount"
+            },
+            "title": "Turn Counts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "reasons"
+        ],
+        "title": "DecisionSkippedPerson",
+        "type": "object"
+      },
       "DeclinedWish": {
         "additionalProperties": false,
         "properties": {
@@ -9536,6 +9821,167 @@
           "reasons"
         ],
         "title": "DeclinedWish",
+        "type": "object"
+      },
+      "DutyRelativeDateNotice": {
+        "additionalProperties": false,
+        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "properties": {
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "source_kind": {
+            "enum": [
+              "policy",
+              "fact"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "effect": {
+            "enum": [
+              "never",
+              "never_met",
+              "every_date",
+              "no_effect"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "correction": {
+            "title": "Correction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "source_kind",
+          "effect",
+          "mandatory",
+          "message",
+          "correction"
+        ],
+        "title": "DutyRelativeDateNotice",
         "type": "object"
       },
       "FixList": {
@@ -9606,6 +10052,13 @@
             ],
             "default": null,
             "title": "Planning Context"
+          },
+          "rule_notices": {
+            "items": {
+              "$ref": "#/$defs/DutyRelativeDateNotice"
+            },
+            "title": "Rule Notices",
+            "type": "array"
           }
         },
         "required": [
@@ -10418,6 +10871,35 @@
         "title": "GenerationSearchStop",
         "type": "object"
       },
+      "GenerationSummary": {
+        "additionalProperties": true,
+        "description": "A run's placement rationale; the summary's other counts and lists are retained as the engine wrote them.",
+        "properties": {
+          "skipped_priority_services": {
+            "items": {
+              "$ref": "#/$defs/SkippedPriorityService"
+            },
+            "title": "Skipped Priority Services",
+            "type": "array"
+          },
+          "lead_decisions": {
+            "items": {
+              "$ref": "#/$defs/LeadDecision"
+            },
+            "title": "Lead Decisions",
+            "type": "array"
+          },
+          "rotation_decisions": {
+            "items": {
+              "$ref": "#/$defs/RotationDecision"
+            },
+            "title": "Rotation Decisions",
+            "type": "array"
+          }
+        },
+        "title": "GenerationSummary",
+        "type": "object"
+      },
       "InputChangeActor": {
         "additionalProperties": false,
         "properties": {
@@ -10443,6 +10925,208 @@
           "id"
         ],
         "title": "InputChangeActor",
+        "type": "object"
+      },
+      "LeadDecision": {
+        "additionalProperties": false,
+        "description": "Why a session's team lead was chosen and the other candidates were not.",
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "assignment_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Assignment Type Id",
+            "type": "string"
+          },
+          "assignment_type_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assignment Type Name"
+          },
+          "rule_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Rule Ids",
+            "type": "array"
+          },
+          "selected": {
+            "items": {
+              "$ref": "#/$defs/LeadSelectedPerson"
+            },
+            "title": "Selected",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/$defs/DecisionSkippedPerson"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "shift_id",
+          "start",
+          "end",
+          "service_ids",
+          "assignment_type_id",
+          "rule_ids",
+          "selected",
+          "skipped"
+        ],
+        "title": "LeadDecision",
+        "type": "object"
+      },
+      "LeadSelectedPerson": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "matched_tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matched Tier"
+          },
+          "matched_tier_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matched Tier Label"
+          },
+          "prior_turns": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prior Turns"
+          },
+          "lead_priority": {
+            "default": 0,
+            "title": "Lead Priority",
+            "type": "number"
+          },
+          "turn_counts": {
+            "items": {
+              "$ref": "#/$defs/LeadTurnCount"
+            },
+            "title": "Turn Counts",
+            "type": "array"
+          },
+          "reason": {
+            "enum": [
+              "highest_eligible_seniority_tier",
+              "lower_seniority_tier",
+              "fewest_rotation_turns",
+              "higher_lead_priority",
+              "only_eligible_candidate",
+              "eligible_lead"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "reason",
+          "message"
+        ],
+        "title": "LeadSelectedPerson",
+        "type": "object"
+      },
+      "LeadTurnCount": {
+        "additionalProperties": false,
+        "description": "One person's earlier lead turns under one rule; each rule keeps its own count.",
+        "properties": {
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Name"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule_id",
+          "turns"
+        ],
+        "title": "LeadTurnCount",
         "type": "object"
       },
       "ProposalReconciliation": {
@@ -10508,6 +11192,28 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/WeeklyRoundReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "ranked_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rejected_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
               },
               {
                 "type": "null"
@@ -10704,6 +11410,344 @@
         "title": "ProposalReconciliation",
         "type": "object"
       },
+      "RankedTurnDates": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RankedTurnDates",
+        "type": "object"
+      },
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRule"
+            },
+            "title": "Pools",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "pools",
+          "rows",
+          "values"
+        ],
+        "title": "RankedTurnReport",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      },
+      "RankedTurnRule": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "unit": {
+            "enum": [
+              "named_supervisor",
+              "service_group"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "tiers": {
+            "minimum": 1,
+            "title": "Tiers",
+            "type": "integer"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "period": {
+            "$ref": "#/$defs/RankedTurnDates"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnDates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal_id",
+          "rule_id",
+          "revision",
+          "line_id",
+          "unit",
+          "tiers",
+          "period",
+          "history"
+        ],
+        "title": "RankedTurnRule",
+        "type": "object"
+      },
       "RotaReviewItem": {
         "additionalProperties": false,
         "properties": {
@@ -10850,6 +11894,572 @@
           "action"
         ],
         "title": "RotaSubmissionIssue",
+        "type": "object"
+      },
+      "RotationDecision": {
+        "additionalProperties": false,
+        "description": "Whose turn it was under one alternation or fewest-turns rule.",
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "assignment_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Assignment Type Id",
+            "type": "string"
+          },
+          "assignment_type_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assignment Type Name"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Name"
+          },
+          "rule_kind": {
+            "enum": [
+              "duty_alternation",
+              "balance_goal"
+            ],
+            "title": "Rule Kind",
+            "type": "string"
+          },
+          "alternation_unit": {
+            "enum": [
+              "day",
+              "session"
+            ],
+            "title": "Alternation Unit",
+            "type": "string"
+          },
+          "sequence_starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sequence Starts On"
+          },
+          "tolerance_percent": {
+            "minimum": 0,
+            "title": "Tolerance Percent",
+            "type": "number"
+          },
+          "tolerance_units": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tolerance Units"
+          },
+          "selected": {
+            "items": {
+              "$ref": "#/$defs/RotationSelectedPerson"
+            },
+            "title": "Selected",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/$defs/DecisionSkippedPerson"
+            },
+            "title": "Skipped",
+            "type": "array"
+          }
+        },
+        "required": [
+          "shift_id",
+          "start",
+          "end",
+          "service_ids",
+          "assignment_type_id",
+          "day",
+          "rule_id",
+          "rule_kind",
+          "alternation_unit",
+          "tolerance_percent",
+          "selected",
+          "skipped"
+        ],
+        "title": "RotationDecision",
+        "type": "object"
+      },
+      "RotationSelectedPerson": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "matched_tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matched Tier"
+          },
+          "matched_tier_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matched Tier Label"
+          },
+          "prior_turns": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prior Turns"
+          },
+          "within_tolerance": {
+            "title": "Within Tolerance",
+            "type": "boolean"
+          },
+          "same_day_continuation": {
+            "title": "Same Day Continuation",
+            "type": "boolean"
+          },
+          "reason": {
+            "enum": [
+              "same_day_continuity",
+              "highest_eligible_seniority_tier",
+              "lower_seniority_tier",
+              "fewest_rotation_turns",
+              "within_fair_rotation_tolerance",
+              "assigned_outside_tolerance"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "within_tolerance",
+          "same_day_continuation",
+          "reason",
+          "message"
+        ],
+        "title": "RotationSelectedPerson",
+        "type": "object"
+      },
+      "SkippedPriorityCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/$defs/DecisionReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "person_id",
+          "display_name",
+          "reasons"
+        ],
+        "title": "SkippedPriorityCandidate",
+        "type": "object"
+      },
+      "SkippedPriorityReason": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "category": {
+            "enum": [
+              "leave",
+              "away_rotation",
+              "restriction",
+              "unqualified",
+              "not_qualified",
+              "quota_cap",
+              "rest_or_transition",
+              "overlap",
+              "mandatory_cover_elsewhere",
+              "supervision",
+              "leadership",
+              "locked_session",
+              "rule_blocked",
+              "not_checked",
+              "no_blocker_found",
+              "continuity_break",
+              "higher_seniority_tier_present",
+              "higher_lead_priority_present",
+              "more_rotation_turns",
+              "other_candidate_selected",
+              "not_assigned_to_session",
+              "same_day_continuity",
+              "consecutive_repeat"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "other_shift_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Other Shift Id"
+          },
+          "winning_tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Winning Tier"
+          },
+          "winning_tier_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Winning Tier Label"
+          },
+          "higher_tier_blocker_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Higher Tier Blocker Ids",
+            "type": "array"
+          },
+          "higher_tier_blocker_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Higher Tier Blocker Names",
+            "type": "array"
+          },
+          "count": {
+            "minimum": 1,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "category",
+          "message",
+          "count"
+        ],
+        "title": "SkippedPriorityReason",
+        "type": "object"
+      },
+      "SkippedPriorityService": {
+        "additionalProperties": false,
+        "description": "A higher-priority place left open, and what is known about each person who could have filled it.",
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "service_names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Service Names",
+            "type": "array"
+          },
+          "location_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Location Id",
+            "type": "string"
+          },
+          "assignment_type_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Assignment Type Id",
+            "type": "string"
+          },
+          "assignment_type_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assignment Type Name"
+          },
+          "priority_tier": {
+            "title": "Priority Tier",
+            "type": "integer"
+          },
+          "order_scope": {
+            "enum": [
+              "location",
+              "department"
+            ],
+            "title": "Order Scope",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
+          },
+          "rule_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Name"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "required": {
+            "minimum": 0,
+            "title": "Required",
+            "type": "integer"
+          },
+          "assigned": {
+            "minimum": 0,
+            "title": "Assigned",
+            "type": "integer"
+          },
+          "open": {
+            "minimum": 0,
+            "title": "Open",
+            "type": "integer"
+          },
+          "lower_priority_filled_shift_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Lower Priority Filled Shift Ids",
+            "type": "array"
+          },
+          "reasons": {
+            "items": {
+              "$ref": "#/$defs/SkippedPriorityReason"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/$defs/SkippedPriorityCandidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "shift_id",
+          "start",
+          "end",
+          "service_ids",
+          "service_names",
+          "location_id",
+          "assignment_type_id",
+          "priority_tier",
+          "order_scope",
+          "rule_id",
+          "required",
+          "assigned",
+          "open",
+          "lower_priority_filled_shift_ids",
+          "reasons",
+          "candidates",
+          "message"
+        ],
+        "title": "SkippedPriorityService",
         "type": "object"
       },
       "SolverConflictBreak": {
@@ -12252,6 +13862,17 @@
         ],
         "default": null
       },
+      "summary": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/GenerationSummary"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
       "change_count": {
         "anyOf": [
           {
@@ -12520,6 +14141,19 @@
         ],
         "default": null,
         "title": "Removal Indexes"
+      },
+      "reviewed_identity": {
+        "anyOf": [
+          {
+            "maxLength": 64,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reviewed Identity"
       }
     },
     "required": [
@@ -13073,7 +14707,7 @@
           },
           "search_minutes": {
             "default": 5,
-            "description": "Preparation and final checks do not use the search time.",
+            "description": "How long the search improves the schedule. Preparation, final checks and finding a first schedule may take extra time.",
             "maximum": 1440,
             "minimum": 1,
             "title": "Search time",
@@ -13164,7 +14798,7 @@
           },
           "generation_stop_grace_seconds": {
             "default": 10,
-            "description": "Shared allowance for final checks and scoring after Stop. An unchecked incumbent stays resumable; an unfinished score is unavailable.",
+            "description": "A schedule already found always finishes its final checks. Scoring that takes longer than this is left out.",
             "maximum": 15,
             "minimum": 1,
             "title": "Time to finish after Stop",
@@ -14288,6 +15922,19 @@
         ],
         "default": null,
         "title": "Supervisor Person Id"
+      },
+      "person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Person Id"
       }
     },
     "required": [
@@ -19577,13 +21224,104 @@
               "min_per_pair",
               "max_min",
               "workload_spread",
-              "least_used_lead"
+              "least_used_lead",
+              "tiered_turns"
             ],
             "title": "Aim",
             "type": "string",
             "x-choice-metrics": {
               "least_used_lead": [
                 "lead_turns"
+              ],
+              "tiered_turns": [
+                "pair_exposure",
+                "duties"
+              ]
+            }
+          },
+          "tiers": {
+            "items": {
+              "$ref": "#/$defs/Conditions"
+            },
+            "maxItems": 100,
+            "title": "Tiers",
+            "type": "array",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            },
+            "x-condition-fields": [
+              "capability_ids",
+              "category_ids",
+              "cohort_ids",
+              "eligible_service_ids",
+              "person_ids",
+              "programme_ids",
+              "rotation_type_ids",
+              "tags"
+            ]
+          },
+          "turn_period": {
+            "anyOf": [
+              {
+                "enum": [
+                  "week",
+                  "month",
+                  "rota"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Period",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            }
+          },
+          "history_length": {
+            "anyOf": [
+              {
+                "maximum": 366,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "History Length",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
+              ]
+            }
+          },
+          "history_unit": {
+            "anyOf": [
+              {
+                "enum": [
+                  "days",
+                  "weeks",
+                  "months"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "History Unit",
+            "x-applies-to": {
+              "aim": [
+                "tiered_turns"
               ]
             }
           },
@@ -27035,6 +28773,167 @@
   },
   "RotaSummary": {
     "$defs": {
+      "DutyRelativeDateNotice": {
+        "additionalProperties": false,
+        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "properties": {
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "source_kind": {
+            "enum": [
+              "policy",
+              "fact"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "effect": {
+            "enum": [
+              "never",
+              "never_met",
+              "every_date",
+              "no_effect"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "correction": {
+            "title": "Correction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "source_kind",
+          "effect",
+          "mandatory",
+          "message",
+          "correction"
+        ],
+        "title": "DutyRelativeDateNotice",
+        "type": "object"
+      },
       "FindingCause": {
         "additionalProperties": false,
         "properties": {
@@ -27843,6 +29742,13 @@
             ],
             "default": null,
             "title": "Planning Context"
+          },
+          "rule_notices": {
+            "items": {
+              "$ref": "#/$defs/DutyRelativeDateNotice"
+            },
+            "title": "Rule Notices",
+            "type": "array"
           }
         },
         "required": [
@@ -55027,6 +56933,18 @@
         "default": null,
         "title": "Activity"
       },
+      "inputs_moved": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Inputs Moved"
+      },
       "message": {
         "title": "Message",
         "type": "string"
@@ -74643,6 +76561,18 @@
         "default": null,
         "title": "Activity"
       },
+      "inputs_moved": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Inputs Moved"
+      },
       "notification": {
         "anyOf": [
           {
@@ -76355,6 +78285,28 @@
             ],
             "default": null
           },
+          "ranked_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rejected_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -76542,6 +78494,344 @@
           "id"
         ],
         "title": "ProposalReconciliation",
+        "type": "object"
+      },
+      "RankedTurnDates": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RankedTurnDates",
+        "type": "object"
+      },
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRule"
+            },
+            "title": "Pools",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "pools",
+          "rows",
+          "values"
+        ],
+        "title": "RankedTurnReport",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      },
+      "RankedTurnRule": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "unit": {
+            "enum": [
+              "named_supervisor",
+              "service_group"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "tiers": {
+            "minimum": 1,
+            "title": "Tiers",
+            "type": "integer"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "period": {
+            "$ref": "#/$defs/RankedTurnDates"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnDates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal_id",
+          "rule_id",
+          "revision",
+          "line_id",
+          "unit",
+          "tiers",
+          "period",
+          "history"
+        ],
+        "title": "RankedTurnRule",
         "type": "object"
       },
       "WeeklyRoundExcluded": {
@@ -85474,6 +87764,18 @@
         "title": "Search Elapsed Seconds",
         "type": "number"
       },
+      "search_waited_seconds": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Search Waited Seconds"
+      },
       "best_score": {
         "anyOf": [
           {
@@ -85751,6 +88053,167 @@
   },
   "FixList": {
     "$defs": {
+      "DutyRelativeDateNotice": {
+        "additionalProperties": false,
+        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "properties": {
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "source_kind": {
+            "enum": [
+              "policy",
+              "fact"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "effect": {
+            "enum": [
+              "never",
+              "never_met",
+              "every_date",
+              "no_effect"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "correction": {
+            "title": "Correction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "source_kind",
+          "effect",
+          "mandatory",
+          "message",
+          "correction"
+        ],
+        "title": "DutyRelativeDateNotice",
+        "type": "object"
+      },
       "FixListAction": {
         "additionalProperties": false,
         "properties": {
@@ -86601,6 +89064,13 @@
         ],
         "default": null,
         "title": "Planning Context"
+      },
+      "rule_notices": {
+        "items": {
+          "$ref": "#/$defs/DutyRelativeDateNotice"
+        },
+        "title": "Rule Notices",
+        "type": "array"
       }
     },
     "required": [
@@ -86612,6 +89082,167 @@
   },
   "FixListLean": {
     "$defs": {
+      "DutyRelativeDateNotice": {
+        "additionalProperties": false,
+        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "properties": {
+          "rule_id": {
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "source_kind": {
+            "enum": [
+              "policy",
+              "fact"
+            ],
+            "title": "Source Kind",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "workspace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Id"
+          },
+          "catalogue_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Catalogue Id"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Line Id"
+          },
+          "effect": {
+            "enum": [
+              "never",
+              "never_met",
+              "every_date",
+              "no_effect"
+            ],
+            "title": "Effect",
+            "type": "string"
+          },
+          "mandatory": {
+            "title": "Mandatory",
+            "type": "boolean"
+          },
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ends On"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "correction": {
+            "title": "Correction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule_id",
+          "source_kind",
+          "effect",
+          "mandatory",
+          "message",
+          "correction"
+        ],
+        "title": "DutyRelativeDateNotice",
+        "type": "object"
+      },
       "FixListGroup": {
         "additionalProperties": false,
         "properties": {
@@ -87603,6 +90234,13 @@
         ],
         "default": null,
         "title": "Planning Context"
+      },
+      "rule_notices": {
+        "items": {
+          "$ref": "#/$defs/DutyRelativeDateNotice"
+        },
+        "title": "Rule Notices",
+        "type": "array"
       }
     },
     "required": [
@@ -88831,6 +91469,28 @@
             ],
             "default": null
           },
+          "ranked_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "rejected_turns": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -89018,6 +91678,344 @@
           "id"
         ],
         "title": "ProposalReconciliation",
+        "type": "object"
+      },
+      "RankedTurnDates": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RankedTurnDates",
+        "type": "object"
+      },
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRule"
+            },
+            "title": "Pools",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "pools",
+          "rows",
+          "values"
+        ],
+        "title": "RankedTurnReport",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      },
+      "RankedTurnRule": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "unit": {
+            "enum": [
+              "named_supervisor",
+              "service_group"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "tiers": {
+            "minimum": 1,
+            "title": "Tiers",
+            "type": "integer"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "period": {
+            "$ref": "#/$defs/RankedTurnDates"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnDates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal_id",
+          "rule_id",
+          "revision",
+          "line_id",
+          "unit",
+          "tiers",
+          "period",
+          "history"
+        ],
+        "title": "RankedTurnRule",
         "type": "object"
       },
       "WeeklyRoundExcluded": {
@@ -102322,6 +105320,344 @@
   },
   "SelectionPreview": {
     "$defs": {
+      "RankedTurnDates": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "format": "date",
+            "title": "Starts On",
+            "type": "string"
+          },
+          "ends_on": {
+            "format": "date",
+            "title": "Ends On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RankedTurnDates",
+        "type": "object"
+      },
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnReport": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "proven",
+              "avoidable",
+              "unverified",
+              "not_applicable"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRule"
+            },
+            "title": "Pools",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "row_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Row Count"
+          },
+          "values": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "pools",
+          "rows",
+          "values"
+        ],
+        "title": "RankedTurnReport",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      },
+      "RankedTurnRule": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Rule Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "line_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Id"
+          },
+          "unit": {
+            "enum": [
+              "named_supervisor",
+              "service_group"
+            ],
+            "title": "Unit",
+            "type": "string"
+          },
+          "tiers": {
+            "minimum": 1,
+            "title": "Tiers",
+            "type": "integer"
+          },
+          "service_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "title": "Service Ids",
+            "type": "array"
+          },
+          "period": {
+            "$ref": "#/$defs/RankedTurnDates"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/RankedTurnDates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "goal_id",
+          "rule_id",
+          "revision",
+          "line_id",
+          "unit",
+          "tiers",
+          "period",
+          "history"
+        ],
+        "title": "RankedTurnRule",
+        "type": "object"
+      },
       "WeeklyRoundExcluded": {
         "additionalProperties": false,
         "properties": {
@@ -102638,12 +105974,254 @@
           }
         ],
         "default": null
+      },
+      "ranked_turns": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RankedTurnReport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "rejected_turns": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/RankedTurnReport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
       "status"
     ],
     "title": "SelectionPreview",
+    "type": "object"
+  },
+  "RankedTurnPage": {
+    "$defs": {
+      "RankedTurnLink": {
+        "additionalProperties": false,
+        "properties": {
+          "shift_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Shift Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "fallback",
+                  "repeat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "shift_id",
+          "tier",
+          "rank_category_id",
+          "reason"
+        ],
+        "title": "RankedTurnLink",
+        "type": "object"
+      },
+      "RankedTurnPool": {
+        "additionalProperties": false,
+        "properties": {
+          "goal_id": {
+            "maxLength": 200,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "goal_id"
+        ],
+        "title": "RankedTurnPool",
+        "type": "object"
+      },
+      "RankedTurnRow": {
+        "additionalProperties": false,
+        "properties": {
+          "pool": {
+            "$ref": "#/$defs/RankedTurnPool"
+          },
+          "person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Person Id",
+            "type": "string"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "rank_category_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rank Category Id"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earlier"
+          },
+          "turns": {
+            "minimum": 0,
+            "title": "Turns",
+            "type": "integer"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/$defs/RankedTurnLink"
+            },
+            "title": "Links",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pool",
+          "person_id",
+          "tier",
+          "rank_category_id",
+          "prior",
+          "earlier",
+          "turns",
+          "links"
+        ],
+        "title": "RankedTurnRow",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "One page of a run's ranked turn rows, from the result its proposal identity names.",
+    "properties": {
+      "rows": {
+        "items": {
+          "$ref": "#/$defs/RankedTurnRow"
+        },
+        "title": "Rows",
+        "type": "array"
+      },
+      "total": {
+        "minimum": 0,
+        "title": "Total",
+        "type": "integer"
+      },
+      "offset": {
+        "minimum": 0,
+        "title": "Offset",
+        "type": "integer"
+      },
+      "limit": {
+        "minimum": 1,
+        "title": "Limit",
+        "type": "integer"
+      },
+      "proposal_identity": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Proposal Identity"
+      }
+    },
+    "required": [
+      "rows",
+      "total",
+      "offset",
+      "limit",
+      "proposal_identity"
+    ],
+    "title": "RankedTurnPage",
     "type": "object"
   },
   "ContinuationPreviewInput": {
@@ -102698,6 +106276,19 @@
             ],
             "default": null,
             "title": "Removal Indexes"
+          },
+          "reviewed_identity": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reviewed Identity"
           }
         },
         "required": [

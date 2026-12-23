@@ -259,6 +259,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   // Without a session the form keeps the rota revision it opened with. Once the rota has moved on, checks are made for the
   // newer revision (`checkedAt`), and a save uses it only for values whose check at that revision is on screen.
   let checkedAt:number|undefined;
+  // How often one calculation has met a rota that had moved on again. In a busy department it ends instead of chasing it.
+  const MOST_ROUNDS=3;
+  let movedRounds=0;
   const atRevision=(value:Command):Command=>checkedAt===undefined?value:{...value,expected_revision:checkedAt};
   const readForCheck=async(comparingRefusal?:boolean)=>atRevision(await read(comparingRefusal));
   const movedOn=(error:unknown)=>!session&&error instanceof ApiError&&error.status===409&&['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS'].includes(error.code);
@@ -277,6 +280,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   type Prepared={value:Command;body:string};
   const calc=(prepared?:Prepared)=>{
     if(reopen||saving||recovery||session?.problem()||!form.isConnected)return running||Promise.resolve();
+    movedRounds=0;  // asked for anew
     if(running){again=true;return running;}
     running=(async()=>{do{again=false;await run(prepared);prepared=undefined;}while(again&&!saving&&form.isConnected);})().finally(()=>{running=null;});
     return running;};
@@ -321,8 +325,12 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         try{
           const {revision}=await draftNow(sent);
           if(obsolete())return;
-          // Each further round needs another change of the rota.
-          if(revision!==sent.expected_revision){checkedAt=revision;again=true;return;}
+          if(revision!==sent.expected_revision){
+            checkedAt=revision;
+            if(++movedRounds<MOST_ROUNDS){again=true;return;}
+            // Nothing of the earlier rounds is on screen or held as checked, so a save starts from its own check.
+            output.replaceChildren(note('The rota keeps changing. Nothing has been saved. Calculate again.','warning'));return;
+          }
         }catch(e){if(reopen||obsolete())return;refusal=e;}
       }
       const closed=session?'':refusal instanceof UnavailableChange&&refusal!==error?refusal.message:rotaClosed(refusal);

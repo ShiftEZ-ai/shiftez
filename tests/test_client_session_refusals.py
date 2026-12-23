@@ -1192,3 +1192,55 @@ assert.deepEqual(previews.map(q=>q.expected_revision),[4,5]);assert.match(form.t
 submit(form);await until(()=>closed);
 assert.deepEqual(stored.map(q=>[q.expected_revision,q.expected_fingerprint]),[[5,'fp-5']]);assert.equal(writes.length,1);
 """)
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_calculate_gives_up_on_a_rota_that_keeps_changing_and_stays_usable(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+const settled=check;
+// A check of an earlier state is on screen before the rota starts moving.
+change(reason,'First');await tick(900);await until(()=>!calcBtn.disabled);  // Exchange checks an edit by itself
+calcBtn.click();await until(()=>!calcBtn.disabled);assert.match(form.textContent,/High/);
+const before=previews.length;
+check=async()=>{rota.revision++;return refusal(409,'STALE_REVISION');};
+calcBtn.click();await until(()=>!calcBtn.disabled);await settle();
+assert.equal(previews.length-before,3);
+assert.match(form.textContent,/The rota keeps changing. Nothing has been saved. Calculate again./);
+assert.doesNotMatch(form.textContent,/High|Calculating|Private|73/);assert.equal(reason.value,'First');
+assert.ok(!closed);assert.ok(!saveButton.disabled);assert.deepEqual(writes,[]);
+await tick(900);await settle();assert.equal(previews.length-before,3,'nothing goes on by itself');
+// Save has no check to stand on: the rota is read and checked, and what it finds is shown first.
+check=settled;await press();
+assert.ok(!closed);assert.deepEqual(stored,[]);assert.match(form.textContent,review);assert.equal(writes[0].expected_fingerprint,undefined);
+assert.equal(writes[0].expected_revision,4);
+submit(form);await until(()=>closed);assert.deepEqual(stored.map(q=>q.expected_revision),[rota.revision]);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_calculate_shows_the_result_when_the_rota_settles_within_the_rounds(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+const settled=check;let moves=2;
+check=async q=>moves-->0?(rota.revision++,refusal(409,'STALE_REVISION')):settled(q);
+// Twice in a row: the rounds of one press are not counted against the next.
+for(const last of [7,9]){
+  moves=2;const before=previews.length;
+  change(reason,'For '+last);calcBtn.click();await until(()=>!calcBtn.disabled);
+  assert.equal(previews.length-before,3);assert.equal(previews.at(-1).expected_revision,last);
+  assert.match(form.textContent,/High/);assert.doesNotMatch(form.textContent,/keeps changing/);
+}
+submit(form);await until(()=>closed);assert.deepEqual(stored.map(q=>[q.expected_revision,q.expected_fingerprint]),[[9,'fp-9']]);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('stale', ['check', 'save'])
+def test_a_save_retries_once_at_most_on_a_rota_that_keeps_changing(client_modules, kind, stale):
+    run(client_modules, f"const kind='{kind}',where='{stale}';" + REVIEW + r"""
+first=second=()=>{rota.revision++;return refusal(409,'STALE_REVISION');};
+check=async()=>{if(where==='check'){rota.revision++;return refusal(409,'STALE_REVISION');}return json(preview);};
+change(reason,'First');await press();
+assert.equal(writes.length,where==='save'?2:1);assert.equal(previews.length,1);
+assert.ok(!closed);assert.ok(!saveButton.disabled);assert.match(form.textContent,/The rota changed again while retrying/);
+await tick(900);await settle();assert.equal(writes.length,where==='save'?2:1);
+""")

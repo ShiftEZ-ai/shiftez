@@ -71,6 +71,7 @@ class Desk:
 
     def colleague_changes(self, named=True):
         """Until the page has emptied its kept rota for it and its refresh asks for the lists, which are held.
+        A redraw waits for the lists as well (the change outdated them), so expect no finished draw before `go`.
         Not `named`: no update tells the page; its own check (/api/pulse) finds that something moved, not what."""
         lists = Held(self.page, LISTS)
         rule = self.rules.pop()
@@ -166,7 +167,7 @@ def test_a_link_opens_its_session_when_a_change_lands_while_the_rota_is_read(des
     read.wait()
     lists = desk.colleague_changes()
     read.go()  # answered after the change: drawn, and not kept
-    expect(desk.page.locator('#main[data-loaded-view=schedule] .planner-main .wk')).to_be_visible()
+    reads_settled(desk.page, lists.routes)  # all but the lists; a redraw may be waiting for those
     desk.two_frames()
     expect(desk.page).to_have_url(ADDRESS)
     lists.go()

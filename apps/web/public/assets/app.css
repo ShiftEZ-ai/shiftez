@@ -4621,7 +4621,11 @@ b.tl-more{color:var(--accent-text)}
 .rc-number-edit-row{display:flex;align-items:center;gap:var(--space-1-5)}
 .rc-number-edit-row input{flex:1;min-width:0}
 .dt-card-head:has(.ses-card){align-items:center;margin-block:calc(-1*var(--space-2))}  /* the menu's touch target opens no gap under the name */
-.ses-card{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);font-weight:600}.ses-card .truncate{white-space:normal}.ses-card-facts{display:grid;gap:var(--space-1-5)}
+.ses-card{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--space-1) var(--space-2);padding-block:var(--space-2);font-weight:600}.ses-card .lane-name{align-items:baseline}
+/* A long name or state wraps inside its card; the state goes under the name where both do not fit. */
+.ses-card>*,.ses-card-facts>*{min-width:0;max-width:100%;overflow-wrap:anywhere}
+.ses-card :is(.truncate,.badge){white-space:normal}.ses-card .badge{text-align:start}
+.ses-card-facts{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-1-5)}
 .dt-card-compact .dt-card-line{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);padding:var(--space-0-5) 0 0 0}
 .rc-crumb{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-3);margin:0 0 var(--space-2)}.rc-crumb h2{margin:0;font-size:calc((var(--text-lg) + var(--text-xl)) / 2);min-width:0;overflow-wrap:anywhere}
 .rc-summary{display:flex;align-items:center;gap:var(--space-2-5);flex-wrap:wrap;margin:0 0 var(--space-3)}

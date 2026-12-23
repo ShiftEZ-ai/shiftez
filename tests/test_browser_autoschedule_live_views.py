@@ -8,7 +8,7 @@ import pytest
 from playwright.sync_api import expect
 
 from apps.worker.main import process_one
-from .test_browser import browser, choose, choose_radio, close_popover, live_server, view_settings  # noqa: F401
+from .test_browser import browser, choose, choose_radio, close_popover, live_server, view_settings, pause_clock  # noqa: F401
 from .test_browser_cp_sat import cp_server  # noqa: F401
 from .test_browser_autoschedule_live import seen_done, start_run
 
@@ -286,7 +286,7 @@ def test_one_better_schedule_plays_as_a_stream_not_a_jump(browser, cp_server, h)
         # The browser fixture already installed the clock for requestAnimationFrame and performance.now(). Pause one second
         # ahead as a date: Playwright for Python reads a bare number as seconds, and a clock years ahead of the job's
         # started_at would rightly read as a worker that stopped responding.
-        page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+        pause_clock(page)
         page.evaluate(CADENCE)
         stream.progress = IMPROVING
         stream.event(adds=[(s4, a), (s5, b), (s6, c), (s7, a)])

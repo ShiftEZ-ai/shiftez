@@ -38,7 +38,7 @@ from .common import scoped
 from .date_sets import data as date_set_data
 from .people import period_records
 from .schedule import current_publications, in_force_snapshot
-from apps.api.services.common import neutral_rota_name
+from apps.api.services.common import neutral_rota_name, rota_names
 
 ALL_ROLES = ("coordinator", "approver", "admin")
 READERS = s.PERMISSIONS["fairness.read_team"]  # read-only: programme leads are department-wide, as on the planner
@@ -1537,7 +1537,9 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
     base = f.LEDGER_KEY.get(metric)
     publications, total, truncated = [], 0, False
     from .schedule import in_force_snapshot
-    for pub, name in db.execute(select(P, WS.name).join(WS, WS.id == P.workspace_id).where(P.id.in_(list(value))).order_by(P.starts_on, P.sequence)):
+    counted = db.execute(select(P, WS.name).join(WS, WS.id == P.workspace_id).where(P.id.in_(list(value))).order_by(P.starts_on, P.sequence)).all()
+    rotas = rota_names(db, actor.roles, actor.person_id, {pub.workspace_id: name for pub, name in counted})
+    for pub, _ in counted:
         snap, rows = in_force_snapshot(db, pub), []
         zone = snap['timezone']
         context = {**goal_data, 'locations': snap.get('locations', goal_data['locations']),
@@ -1568,7 +1570,7 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
                              'value': 1 if metric == 'pair_exposure' else f.contribution(base, shift, p),
                              'team_lead': bool(p.get('team_lead')), 'overtime': bool(p.get('overtime'))})
         rows.sort(key=lambda r: r['start'])
-        publications.append({'publication_id': pub.id, 'workspace_id': pub.workspace_id, 'name': name, 'sequence': pub.sequence,
+        publications.append({'publication_id': pub.id, 'workspace_id': pub.workspace_id, 'name': rotas[pub.workspace_id], 'sequence': pub.sequence,
                              'starts_on': pub.starts_on.isoformat(), 'ends_on': pub.ends_on.isoformat(), 'value': round(value[pub.id], 2),
                              'sessions': rows, 'wishes': wishes[pub.id]})
     metric_value = (weekends(db, actor.department_id, f.keys_for(rule), first, last, [person_id], rule).get(person_id, 0.0)

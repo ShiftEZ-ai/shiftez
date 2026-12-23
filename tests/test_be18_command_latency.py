@@ -69,11 +69,11 @@ def test_edit_queues_coalesced_check_and_worker_stores_exact_complete_result(h, 
     worker_up(h)
     from apps.api.services import jobs
     queued, queue_validation = [], jobs.queue_validation
-    def queue_once(db, *args):
+    def queue_once(db, *args, **kwargs):
         preparation = db.info.get('_planning_preparation')
         assert preparation is None or preparation['replay']
         queued.append(args[1].id)
-        return queue_validation(db, *args)
+        return queue_validation(db, *args, **kwargs)
     monkeypatch.setattr(jobs, 'queue_validation', queue_once)
     def no_empty_pairing(*args):
         pytest.fail('An empty assignment edit has no supervisor pairs to name')

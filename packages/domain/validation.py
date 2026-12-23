@@ -2704,7 +2704,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         return staffing_keys[key]
 
     def add(code, message, shift=None, person=None, a=None, b=None, severity="error", rule=None, extra=None,
-            explanation=None, counted_trainees=None):
+            explanation=None, counted_trainees=None, earlier_place=None):
         policy = rule if isinstance(rule, dict) else policies_by_id.get(rule)
         if isinstance(rule, dict):
             line = rule.get('template_line') or {}
@@ -2746,7 +2746,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if causes and code in COVERAGE_CODES and shift and a is not None and b is not None and 'maximum' not in (extra or {}):
             explanation = causes.coverage(code, shift, a, b, extra or {}, policy)
         elif causes and code == 'ALLOCATION_ORDER' and shift and a is not None and b is not None:
-            explanation = causes.allocation_order(shift, a, b, extra or {}, policy)
+            explanation = causes.allocation_order(shift, a, b, extra or {}, policy, *earlier_place)
         if session_cache is not None:
             added_keys.append(key)
         outside = bool(rule and a is not None and b is not None and rota_start is not None
@@ -2914,9 +2914,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     from .generation import assignment_fixed
     kept_assignments = data.get('_order_kept_assignments', ())
     for tiers in ordered_groups:
-        earlier_gap = None
+        earlier_gap, earlier_filled = None, 0
         for rows in tiers:
-            tier_gap = None
+            tier_gap, tier_filled = None, 0
             for row in rows:
                 duty = shifts_by_id[row.shift_id]
                 present = {p['person_id']: p for p in duty['participants'] if p['person_id'] in row.eligible
@@ -2932,14 +2932,16 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 or len(present) - len(fixed) > row.cover_allowance(fixed)):
                             add('ALLOCATION_ORDER', 'Fill the earlier allocation place before using this later place.',
                                 anchor.shift_id, a=anchor.start, b=anchor.end, rule=row.policy,
+                                earlier_place=(earlier_gap, earlier_filled),
                                 extra={'earlier_shift_id': earlier_gap.shift_id, 'later_shift_id': row.shift_id,
                                        'earlier_priority_tier': earlier_gap.policy['definition']['rule']['session_priority'],
                                        'priority_tier': row.policy['definition']['rule']['session_priority'],
                                        'order_scope': row.policy['definition']['rule'].get('order_scope', 'location'),
                                        'rule_version': row.policy.get('revision')})
                 if len(present) < row.required and (tier_gap is None or row.shift_id in focus):
-                    tier_gap = row
-            earlier_gap = earlier_gap or tier_gap
+                    tier_gap, tier_filled = row, len(present)
+            if not earlier_gap:
+                earlier_gap, earlier_filled = tier_gap, tier_filled
     non_session_found = len(findings)
 
     def coverage_people(shift, a, b):

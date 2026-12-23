@@ -1,6 +1,7 @@
 """Personal facts retain department authority, provenance, revisions and published inputs."""
-import uuid
 import copy
+import json
+import uuid
 from datetime import date
 
 import pytest
@@ -568,12 +569,117 @@ def test_staff_reads_only_their_own_shared_goal_amount_and_no_source_evidence(h)
     operator_goal = next(p for p in operator["effective"] if p["policy_id"] == goal["id"])
     assert staff_goal["definition"]["rule"]["person_amounts"] == {own: 7}
     assert operator_goal["definition"]["rule"]["person_amounts"] == {own: 7, other: 19}
-    nested = {"data": {"line": {"source_bindings": {"target": {"policy_id": goal["id"]}},
+    nested = {"source_bindings": {"target": {"policy_id": goal["id"]}},
         "source_default": {"settings": {"balance_goal": {"person_amounts": {own: 7, other: 19}}}},
-        "settings": {"balance_goal": {"person_amounts": {own: 7, other: 19}}}}}}
-    projected = scheduling_facts._personal_projection(nested, own)
-    assert set(projected["data"]["line"]) == {"settings"}
-    assert projected["data"]["line"]["settings"]["balance_goal"]["person_amounts"] == {own: 7}
+        "settings": {"balance_goal": {"person_amounts": {own: 7, other: 19}}}}
+    assert scheduling_facts.own_line(nested, own) == {"settings": {"balance_goal": {"person_amounts": {own: 7}}}}
+
+
+def _tree(field, values, **more):
+    return {"match": "all", "conditions": [{"field": field, "op": "any", "values": values, **more}]}
+
+
+OWN, PEER, OTHER = "synthetic-own-id", "synthetic-peer-id", "synthetic-other-id"
+LIST, GROUP = "Applies to a list of people that includes you.", "Applies to a group of people that includes you."
+WITH = "Applies to everyone in the department, with certain colleagues."
+
+
+@pytest.mark.parametrize("scope,rule,words", [
+    ({}, {}, "Applies to everyone in the department."),
+    ({"person_ids": [OWN]}, {}, "Applies to you."),
+    ({"person_ids": [OWN, PEER]}, {}, LIST),
+    ({"conditions": _tree("person_ids", [OWN, PEER])}, {}, LIST),
+    ({"conditions": {"match": "all", "conditions": [{"field": "person_ids", "op": "is", "value": OWN}]}}, {}, "Applies to you."),
+    ({"conditions": {"match": "all", "conditions": [{"field": "person_ids", "op": "is", "value": PEER}]}}, {}, LIST),
+    ({"conditions": _tree("person_ids", [PEER], op="none")}, {}, GROUP),
+    ({"tags": ["Synthetic pair"], "conditions": _tree("tags", ["Synthetic pair", PEER])}, {}, GROUP),
+    ({"conditions": _tree("tags", ["Synthetic single", OWN])}, {}, GROUP),
+    ({"conditions": {"match": "any", "conditions": [_tree("person_ids", [PEER]), _tree("category_ids", ["rank"])]}}, {}, GROUP),
+    ({"conditions": _tree("usual_assignee_ids", [PEER])}, {}, WITH),
+    ({}, {"partners": _tree("person_ids", [PEER, OTHER])}, WITH),
+    ({}, {"kind": "together_apart", "person_ids": [OWN, PEER]}, "Applies to you, with certain colleagues."),
+    ({}, {"supervisor_ids": [PEER]}, WITH),
+    # Words this version does not know: the rule is still said to apply, in the neutral sentence.
+    ({}, {"kind": "a_future_kind", "partners": _tree("person_ids", [PEER])}, "This rule applies to you."),
+    ({"a_future_audience": [PEER]}, {}, "This rule applies to you."),
+    ({"a_future_audience": []}, {}, "This rule applies to you."),
+    ({"conditions": _tree("a_future_field", [PEER])}, {}, "This rule applies to you."),
+    ({}, {"when_person_ids": [PEER], "when_conditions": _tree("person_ids", [OTHER])}, "Applies to everyone in the department."),
+    ({}, {"person_amounts": {PEER: 19}, "per_person": [{"person_id": OTHER, "value": 3}]}, "Applies to everyone in the department."),
+])
+def test_own_rule_has_one_sentence_and_the_readers_part(scope, rule, words):
+    policy = {"policy_id": "rule", "revision": 3, "name": "Synthetic weekly limit",
+              "template_line": {"id": "line", "line": 0, "slot": "max", "person_id": PEER, "who": _tree("person_ids", [PEER])},
+              "definition": {"severity": "mandatory", "strength": "medium", "scope": {"weekdays": [0], **scope},
+                             "per_person": [{"person_id": PEER, "amount": 4}],
+                             "rule": {"kind": "max_duties", "maximum": 5, "window": "week", **rule}}}
+    before = copy.deepcopy(policy)
+    shown = scheduling_facts.own_rule(policy, OWN)
+    assert policy == before
+    text = json.dumps(shown)
+    assert not [value for value in (PEER, OTHER, "Synthetic pair", "Synthetic single") if value in text]
+    assert not {"person_amounts", "per_person", "partners"} & shown["definition"]["rule"].keys()
+    assert shown["applies_to"] == words
+    assert (shown["policy_id"], shown["revision"], shown["name"]) == ("rule", 3, "Synthetic weekly limit")
+    assert shown["template_line"] == {"id": "line", "line": 0, "slot": "max"}
+    assert shown["definition"]["rule"]["maximum"] == 5 and shown["definition"]["scope"]["weekdays"] == [0]
+
+
+def test_own_rule_keeps_when_and_where():
+    where = {"field": "service_ids", "op": "any", "values": ["clinic"]}
+    person = {"field": "person_ids", "op": "any", "values": [OWN, PEER]}
+    policy = lambda match: {"policy_id": "rule", "revision": 1, "name": "Synthetic rule", "definition": {
+        "scope": {"conditions": {"match": match, "conditions": [person, where]}}, "rule": {"kind": "max_hours", "hours": 40}}}
+    shown = scheduling_facts.own_rule(policy("all"), OWN)
+    assert shown["definition"]["scope"]["conditions"] == {"match": "all", "conditions": [where]}
+    # Half of an "any" would say something the rule does not.
+    assert scheduling_facts.own_rule(policy("any"), OWN)["definition"]["scope"]["conditions"] is None
+
+
+def test_a_rule_field_stays_inside_until_it_is_allowed():
+    """Every field of every rule kind, and one nobody has written yet, is either on the allowlist or absent."""
+    fields = {name for model in s.PRIMITIVE_MODELS for name in model.model_fields} | {"a_future_field"}
+    shown = {name for name in fields if name in scheduling_facts._own_rule_body({name: {}}, OWN)}
+    assert shown == fields & scheduling_facts.OWN_RULE_FIELDS
+    assert scheduling_facts.OWN_RULE_FIELDS <= fields  # no leftovers
+    assert not shown & {"partners", "person_ids", "person_amounts", "supervisor_ids", "supervisor_conditions", "when_person_ids",
+                        "when_conditions", "credit_conditions", "selection_order", "priority_groups", "groups", "a_future_field"}
+
+
+@pytest.mark.parametrize("roles,full", [(["staff"], False), (["staff", "credentialer"], False), (["staff", "operator"], False),
+                                        (["staff", "installation_admin"], False),
+                                        (["staff", "coordinator"], True)])
+def test_each_role_reads_its_part_of_a_named_rule(h, roles, full):
+    own, peer, other = h.seed["people"][:3]
+    listed = h.policy({"kind": "max_duties", "maximum": 5, "window": "week"}, {"person_ids": [own, peer]})
+    tag = h.configure("tags", {"name": "Synthetic pair", "labels": ["people"]})["record"]
+    h.command("admin", "tag.members", {"add": [{"kind": "people", "id": pid} for pid in (own, other)],
+                                       "reason": "Synthetic tag on two people"}, tag["id"], tag["revision"])
+    tagged = h.policy({"kind": "max_hours", "hours": 40, "window": "week"},
+                      {"conditions": {"match": "all", "conditions": [{"field": "tags", "op": "any", "values": ["Synthetic pair"]}]}})
+    pairs = h.policy({"kind": "balance_goal", "metric": "pair_exposure", "aim": "min_per_pair", "amount": 2, "period": "rota",
+                      "partners": _tree("person_ids", [peer, other])}, {"person_ids": [own]}, severity="advisory")
+    apart = h.policy({"kind": "together_apart", "person_ids": [own, peer], "mode": "apart"}, severity="advisory")
+    elsewhere = h.policy({"kind": "together_apart", "person_ids": [peer, other], "mode": "apart"}, severity="advisory")
+    amounts = h.policy({"kind": "balance_goal", "metric": "hours", "aim": "target", "amount": 10, "period": "rota",
+                        "person_amounts": {own: 7, peer: 8731.25}}, severity="advisory")
+    identity(h, "own_reader", roles, person=own)
+    facts = h.get("own_reader", f"/api/people/{own}/scheduling-facts")
+    rules = {row["policy_id"]: row for row in facts["effective"]}
+    assert {listed["id"], tagged["id"], pairs["id"]} <= rules.keys()
+    if full:
+        assert facts == h.get("coordinator", f"/api/people/{own}/scheduling-facts")
+        assert rules[listed["id"]]["definition"]["scope"]["person_ids"] == [own, peer]
+        assert "applies_to" not in rules[listed["id"]] and elsewhere["id"] in rules
+        assert rules[amounts["id"]]["definition"]["rule"]["person_amounts"] == {own: 7, peer: 8731.25}
+        return
+    text = json.dumps(facts)
+    assert not [value for value in (peer, other, "Synthetic pair", "8731.25") if value in text]
+    assert rules[amounts["id"]]["definition"]["rule"]["person_amounts"] == {own: 7}
+    assert rules[listed["id"]]["applies_to"] == LIST and rules[listed["id"]]["definition"]["rule"]["maximum"] == 5
+    assert rules[tagged["id"]]["applies_to"] == GROUP and rules[tagged["id"]]["definition"]["rule"]["hours"] == 40
+    assert rules[pairs["id"]]["applies_to"] == rules[apart["id"]]["applies_to"] == "Applies to you, with certain colleagues."
+    assert elsewhere["id"] not in rules  # it is about two other people
 
 
 @pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)

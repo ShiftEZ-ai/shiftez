@@ -185,7 +185,7 @@ def the_team_continues(preview, pages):
         drawn, paper = p.evaluate(PAPER)
         assert drawn <= paper + 1, f'page {k + 1} runs off its paper: {drawn} > {paper}'
     # The rows only: the key repeated below them on every page draws a sample team box of its own.
-    trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_inner_texts()]
+    trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_text_contents()]
     assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(20)], trainees
     held = [p for p in pages if p.locator('.export-body .team-box').count()]
     assert len(held) >= 2, 'the team fits one page: nothing is continued'

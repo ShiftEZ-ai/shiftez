@@ -5706,7 +5706,7 @@ button.tl-ag-item{cursor:pointer}
 .export-split{display:flex;gap:var(--space-4);min-height:0}
 .export-preview{flex:1 1 0;min-width:0;height:min(68vh,640px);overflow:auto;padding:var(--space-4);background:var(--sub);border-radius:var(--r-lg)}
 .export-preview>.export-doc{display:flex;flex-direction:column;gap:var(--space-4);width:max-content;margin:0 auto}
-.export-preview>.export-doc:has(>.export-page:nth-child(9))>.export-page{content-visibility:auto;contain-intrinsic-size:var(--pw) var(--ph)}  /* a long document: only the pages in sight are laid out */
+.export-preview>.export-doc:has(>.export-page:nth-child(9))>.export-page{content-visibility:auto;contain-intrinsic-size:calc(var(--pw) - 2*var(--pm)) calc(var(--ph) - 2*var(--pm))}  /* a long document: only the pages in sight are laid out (a size inside the margins) */
 .export-wait{margin:var(--space-8) auto;text-align:center}
 .export-csv{margin:0;font:var(--text-xs)/1.5 var(--mono);white-space:pre;color:var(--ink-2)}
 .export-form{width:300px;flex:none;display:flex;flex-direction:column;gap:var(--space-3);max-height:min(68vh,640px);overflow:auto;padding:0 var(--space-1) var(--space-1) 0}

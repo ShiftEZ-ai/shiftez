@@ -871,10 +871,12 @@ function* prepareSlices(src:ExportSource,owner:number,s:Print,box:ReturnType<typ
   });
 }
 
-/** Where pages are laid out unseen. It has a style scope of its own (the app's rules, in a shadow root): in the page itself
- *  the browser works out every element on screen again at each step, because of the app's `:has()` rules. */
+/** Where pages are laid out unseen. A chosen layout, drawn by `.xl-*` and `.export-*` rules alone, has a style scope of its
+ *  `own` (the app's rules, in a shadow root): in the page itself the browser works out every element on screen again at each
+ *  step, because of the app's `:has()` rules. A copy of the screen stays in the page, whose rules it needs. */
 let scope:CSSStyleSheet|null=null;
-function offscreen(cls:string):{host:HTMLElement;done:()=>void}{
+function offscreen(cls:string,own:boolean):{host:HTMLElement;done:()=>void}{
+  if(!own){const host=el('div',{class:'export-offscreen '+cls,'aria-hidden':'true'});document.body.append(host);return {host,done:()=>host.remove()};}
   if(!scope){scope=new CSSStyleSheet();
     scope.replaceSync([...document.styleSheets].map(x=>{try{return [...x.cssRules].filter(r=>!(r instanceof CSSFontFaceRule||r instanceof CSSImportRule)).map(r=>r.cssText).join('\n');}catch{return '';}}).join('\n'));}
   const outer=el('div',{class:'export-offscreen','aria-hidden':'true'}),host=el('div',{class:cls}),root=outer.attachShadow({mode:'open'});
@@ -985,7 +987,7 @@ export function fitFooter<T>(least:number,full:number,planned:(foot:number)=>T[]
 /** The document: pages of every chunk, each a sheet with its title block (first page of a chunk), the rows,
  *  the signature line (last page) and the compact footer baseline sharing the per-page key with `Page N of M`. */
 export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):PagesResult{
-  const box=pageBox(s),{host,done}=offscreen('export-png');setPageVars(host,box);
+  const box=pageBox(s),{host,done}=offscreen('export-png',sources.every(x=>!!x.layout));setPageVars(host,box);
   const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k),floor=floorOf(opts?.minScale),ws=opts?.weekStart??0;
   const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
   setPageVars(doc,box);
@@ -1013,7 +1015,7 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
   if(stop())return null;
   const step=timeSlicer(FRAME_BUDGET_MS,stop);
   const steps=<T>(g:Generator<void,T>)=>inSteps(g,stop);
-  const box=pageBox(s),{host,done}=offscreen('export-png');setPageVars(host,box);
+  const box=pageBox(s),{host,done}=offscreen('export-png',sources.every(x=>!!x.layout));setPageVars(host,box);
   const printed=stamp(),inc=(k:Print['include'][number])=>s.include.includes(k),floor=floorOf(opts?.minScale),ws=opts?.weekStart??0;
   const doc=el('div',{class:'export-doc'+(s.colour==='greyscale'?' grey':'')});
   setPageVars(doc,box);
@@ -1282,7 +1284,7 @@ export function layoutCsv(srcs:ExportSource[]):string|null{
 }
 /** Bars settled at the web page's own width, which is the same on every screen (app.css .xl-web .xl-bars). */
 function settleWeb(root:HTMLElement,s:Print){
-  const {host,done}=offscreen(`export-sheet xl-web xl-text-${s.text_size}`);
+  const {host,done}=offscreen(`export-sheet xl-web xl-text-${s.text_size}`,true);
   host.append(root);settleBars(root);root.remove();done();
 }
 /** The HTML file's page: the chosen layout, else the table that says what the view shows; a view with no sessions of its

@@ -186,12 +186,12 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[]):Generator<voi
   const totals=(!last||list||!l.totals)?[]:m.personRows?[...(counts?['Duties']:[]),...(!counts||field.has('hours')?['Hours']:[])]:counts?['Total']:[];
   const total=(line:Line,t:string)=>t==='Hours'?line.pseudo?'':String(Math.round(line.hours*10)/10):String(lineTotal(line)||'');
   const table=el('table',{class:`xl-table xl-${l.kind}${counts?' xl-counts':''}${dense?' xl-dense':''}${l.compact?' xl-compact':''}${m.personRows&&!bars&&!counts?' xl-persons':''}${isTimeAxis(l.rows)&&isTimeAxis(l.columns)?' xl-calendar':''}`}),body=el('tbody'),caption=el('caption',{class:'sr-only'},m.title);
-  // Bars need days of one width; the least one holds a coverage's letters.
+  // Bars need days of one width; the least one holds a coverage's letters, or a duty's code where those are what bars say.
   table.style.setProperty('--cols',String(Math.max(1,columns.length)));
-  if(bars){let letters=1,word=0;const lengths:number[]=[0];each(i=>{letters=Math.max(letters,i.letter.length);});
+  if(bars){let letters=1,word=0;const lengths:number[]=[0];each(i=>{letters=Math.max(letters,grouped?field.has('code')?Math.min(4,i.code.length):1:i.letter.length);});
     for(const g of m.groups)for(const [name,own] of [[g.name,false],...g.lines.map(x=>[x.name,true])] as [string,boolean][]){if(own)lengths.push(name.length);for(const w of name.split(/[\s-]+/))word=Math.max(word,Math.min(22,w.length));}
     table.style.setProperty('--totals',String(totals.length));
-    table.style.setProperty('--day-min',`${m.dayBars?6+letters*8:Math.max(40,12+letters*8)}px`);
+    table.style.setProperty('--day-min',`${m.dayBars?8+letters*8:Math.max(40,12+letters*8)}px`);
     table.style.setProperty('--day-web',`${Math.round(1000/columns.length)}px`);
     // The names' column holds its longest word whole, and most names on one line.
     table.style.setProperty('--head',`${Math.round(Math.min(210,Math.max(120,14+word*8,14+lengths.sort((a,b)=>a-b)[Math.floor((lengths.length-1)*(m.dayBars?.85:1))]*6.2)))}px`);

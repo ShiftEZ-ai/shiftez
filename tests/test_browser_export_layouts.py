@@ -234,6 +234,8 @@ def test_the_key_of_bars_explains_what_is_drawn_and_no_more(browser, live_server
         if p['read_only']:
             assert p['read_only'] == [p['read_only_key']] and 'Published, read-only' in p['words']
         assert (p['night_key'] in p['nights']) if p['nights'] else p['night_key'] is None
+    if next_.get('group_by'):  # its days are as wide as the longest code, so a group of long ones is not left blank
+        assert {'PMA', 'RPM', 'WR'} <= {w.rstrip('0123456789') for p in pages for w in p['said']}
     if not next_:  # one kind of code on the sheet: the coverage's
         assert not [w for p in pages for w in p['said'] if re.match(r'(WR|PMA|RPM|A)\d', w)]
     assert any(p['read_only'] for p in pages) and any(p['nights'] for p in pages)

@@ -493,7 +493,7 @@ def _build_abnormal_clash_continuation(h):
     ('cancel_referenced', 'cancelled', None),
     ('revoke_queued', 'failed', 'ACCESS_REVOKED'),
     ('revoke_running', 'failed', 'ACCESS_REVOKED'),
-    ('lease_exhausted', 'failed', 'WORKER_LEASE_EXPIRED'),
+    ('lease_exhausted', 'failed', 'WORKER_ATTEMPTS_USED'),
 ])
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request, backend, exit_path, status, error):

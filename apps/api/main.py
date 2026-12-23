@@ -4485,8 +4485,10 @@ def create_app(settings: Settings | None = None, engine=None):
             from .serialization import effective_input_fingerprint
             status_options = (defer(m.Job.input_snapshot), defer(m.Job.result), defer(m.Job.read_metadata))
             from .services.jobs import superseded_flag
-            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db)).where(m.Job.id == job_id)
-                               .options(*status_options)).one_or_none()
+            worker_seen = (select(m.WorkerHeartbeat.last_seen_at).where(m.WorkerHeartbeat.worker_id == m.Job.worker_id)
+                           .scalar_subquery())
+            found = db.execute(select(m.Job, superseded_flag(db, m.Job), expired_validation(db), worker_seen)
+                               .where(m.Job.id == job_id).options(*status_options)).one_or_none()
             require(found is not None, 'NOT_FOUND', 'Record not found', 404)
             job = scoped(db, m.Job, job_id, actor, options=status_options)
             from .services.generation_sequence import KIND as SEQUENCE_KIND
@@ -4530,6 +4532,11 @@ def create_app(settings: Settings | None = None, engine=None):
                     can_recheck=application_recheckable(projection['input_snapshot'], projection['result'], source),
                     superseded=job.status == 'succeeded' and bool(found[1]),
                     deferred=deferred)
+                if job.status == 'running':
+                    # Beside heartbeat_at, the second sign that the worker of this run lives. The page watches whether
+                    # either changes and never compares them with a clock (web run_watch.ts).
+                    from .services.generation_resume import if_worker_lost
+                    value.update(worker_seen_at=found[3], if_worker_lost=if_worker_lost(db, job))
             value['delta'] = complete_validation_delta(db, job, workspace)
             return {'job': disclose_leave(db, actor, json_value(value))}
 

@@ -1,6 +1,7 @@
-"""Issue 422: the auto-schedule run says when its worker stopped, when it restarted and on which attempt, timed from the
-job's own marks (heartbeat, started, created, or search_control.requeued_at for a continued run), and never calls a
-manual continuation a crash restart. Real compiled client modules in Node, with a fixed clock."""
+"""Issue 422: the auto-schedule run says when it restarted and on which attempt, and when no worker takes a queued one, timed
+from the job's own marks (created, or search_control.requeued_at for a continued run), and never calls a manual
+continuation a crash restart. When a running one stopped is tests/test_client_run_watch.py. Real compiled client modules in
+Node, with a fixed clock."""
 import json
 
 from .test_client_autoschedule_live import node
@@ -25,24 +26,11 @@ def job(**fields):
     return {'id': 'j1', 'kind': 'generation', 'created_at': OLD, **fields}
 
 
-def test_a_running_attempt_is_active_while_its_heartbeat_is_fresh_and_stalled_once_it_is_not(client_modules):
+def test_a_running_attempt_is_not_judged_by_a_time_of_the_workers_clock(client_modules):
     out = liveness(client_modules, [
-        (job(status='running', attempts=1, started_at=OLD, heartbeat_at=FRESH), UP),
-        (job(status='running', attempts=1, started_at=OLD, heartbeat_at=OLD), UP),
-        # No heartbeat yet: the start time is the last sign of life.
-        (job(status='running', attempts=1, started_at=OLD), UP),
-        (job(status='running', attempts=1, started_at=OLD, heartbeat_at=FRESH),
-         {**UP, 'worker_liveness': 'not_responding'}),
-        # No worker summary read yet: nothing to judge staleness against, so nothing is claimed.
-        (job(status='running', attempts=1, started_at=OLD, heartbeat_at=OLD), None),
-    ])
-    assert [(x['state'], x['nonresponding'], x['label']) for x in out] == [
-        ('active', False, ''),
-        ('stalled', True, 'Worker not responding'),
-        ('stalled', True, 'Worker not responding'),
-        ('stalled', True, 'Worker not responding'),
-        ('active', False, ''),
-    ]
+        (job(status='running', attempts=1, started_at=OLD, heartbeat_at=beat), {**UP, 'worker_liveness': worker})
+        for beat in (FRESH, OLD) for worker in ('running', 'not_responding')])
+    assert [(x['state'], x['nonresponding'], x['label']) for x in out] == [('active', False, '')] * 4
 
 
 def test_a_queued_run_says_whether_a_worker_is_there_to_take_it(client_modules):
@@ -70,15 +58,12 @@ def test_a_lost_lease_is_a_restart_on_the_next_attempt(client_modules):
         (job(status='queued', attempts=1, **lost), UP),
         # Attempt 2 picked up and beating.
         (job(status='running', attempts=2, started_at=FRESH, heartbeat_at=FRESH, **lost), UP),
-        # Attempt 2's worker stopped as well: stalled, and still said to be a restart.
-        (job(status='running', attempts=2, started_at=OLD, heartbeat_at=OLD, **lost), UP),
         # A legacy row (no requeue marks, no continuation): a second attempt is a restart.
         (job(status='running', attempts=2, started_at=FRESH, heartbeat_at=FRESH), UP),
     ])
     assert [(x['state'], x['nonresponding'], x['restarted'], x['attempt'], x['label']) for x in out] == [
         ('requeued', False, True, 2, 'Restarted · attempt 2'),
         ('active', False, True, 2, 'Restarted · attempt 2'),
-        ('stalled', True, True, 2, 'Worker not responding'),
         ('active', False, True, 2, 'Restarted · attempt 2'),
     ]
 
@@ -125,9 +110,9 @@ def test_the_announcement_says_the_state_not_a_ticking_clock(client_modules):
         job(status='running', attempts=1, started_at=OLD, heartbeat_at=FRESH,
             progress={'stage': 'improving', 'tier': 0, 'objective_names': ['coverage'], 'elapsed_seconds': 40,
                       'search_elapsed_seconds': 30}),
-        job(status='running', attempts=1, started_at=OLD, heartbeat_at=OLD, progress={'stage': 'preparing'}),
+        job(status='queued', attempts=0, created_at=OLD),
         job(status='queued', attempts=1, error_code='WORKER_LEASE_EXPIRED'),
-        job(status='running', attempts=2, started_at=OLD, heartbeat_at=OLD, error_code='WORKER_LEASE_EXPIRED',
+        job(status='running', attempts=2, started_at=FRESH, heartbeat_at=FRESH, error_code='WORKER_LEASE_EXPIRED',
             progress={'stage': 'preparing'}),
         {'id': '', 'status': 'queued', 'revision': 0},
     ]
@@ -136,38 +121,39 @@ def test_the_announcement_says_the_state_not_a_ticking_clock(client_modules):
         f"console.log(JSON.stringify({json.dumps(cases)}.map(j=>[m.generationAnnouncement(j,false,w,now),"
         "m.generationAnnouncement(j,false,w,now+1000)])));"))
     said = [first for first, _ in out]
-    assert all(first == later for first, later in out[:1] + out[2:3] + out[4:]), out
+    assert all(first == later for first, later in out), out
     assert not {'used', 'left', '%'} & set(said[0].replace('.', ' ').split()) and '%' not in said[0]
     assert said[0].startswith('3/5 ') and 'Worker' not in said[0] and 'Restarted' not in said[0]
     assert said[1].endswith('Worker not responding')
-    assert said[2] == 'Waiting for the scheduler to restart. Restarted · attempt 2'
-    assert said[3].endswith('Worker not responding. Restarted · attempt 2')
+    assert said[2] == ('Waiting for the scheduler to restart. The run stopped and will be taken up again. '
+                       'You don’t need to do anything. Restarted · attempt 2')
+    assert said[3].endswith('Preparing. Restarted · attempt 2')
     assert said[4] == 'Waiting for the scheduler to start'
 
 
 def test_server_clock_offset_keeps_liveness_accurate_under_client_clock_skew(client_modules):
-    """A browser clock ahead of or behind the server stays aligned to X-Server-Time when judging heartbeat staleness."""
+    """A browser clock ahead of or behind the server stays aligned to X-Server-Time when judging how long a run waits."""
     api = json.dumps((client_modules / 'api.js').as_uri())
-    fresh_job = job(status='running', attempts=1, started_at=OLD, heartbeat_at=FRESH)
-    stale_job = job(status='running', attempts=1, started_at=OLD, heartbeat_at=OLD)
+    fresh_job = job(status='queued', attempts=0, created_at=FRESH)
+    stale_job = job(status='queued', attempts=0, created_at=OLD)
     out = node(client_modules, 'generation_options.js', (
         f"const api=await import({api});"
         f"const serverTs=Date.parse({json.dumps(NOW)}),w={json.dumps(UP)};"
-        # Browser clock 2 h ahead of server: calibrated via X-Server-Time, a fresh heartbeat stays active.
+        # Browser clock 2 h ahead of server: calibrated via X-Server-Time, a run just queued only waits.
         "let fakeNow=serverTs+7200_000;Date.now=()=>fakeNow;"
         f"api.noteServerTime({json.dumps(NOW)},fakeNow);"
         f"const aheadFresh=m.generationLiveness({json.dumps(fresh_job)},w);"
-        # Browser advances 65 s after last server response without a new heartbeat -> crosses 60 s max age -> stalled.
+        # Browser advances 65 s after last server response -> its wait crosses the 60 s limit -> stalled.
         "fakeNow+=65_000;"
         f"const aheadAfterTick=m.generationLiveness({json.dumps(fresh_job)},w);"
-        # Browser clock 2 h behind server: a genuinely 10-min-old heartbeat is still caught as stalled.
+        # Browser clock 2 h behind server: a genuine 10 min wait is still caught as stalled.
         "fakeNow=serverTs-7200_000;"
         f"api.noteServerTime({json.dumps(NOW)},fakeNow);"
         f"const behindStale=m.generationLiveness({json.dumps(stale_job)},w);"
         "console.log(JSON.stringify([aheadFresh,aheadAfterTick,behindStale].map("
-        "x=>({state:x.state,nonresponding:x.nonresponding,label:x.label,age:x.heartbeatAgeMs}))));"))
+        "x=>({state:x.state,nonresponding:x.nonresponding,label:x.label,age:x.queueAgeMs}))));"))
     assert out == [
-        {'state': 'active', 'nonresponding': False, 'label': '', 'age': 10_000},
+        {'state': 'queued', 'nonresponding': False, 'label': '', 'age': 10_000},
         {'state': 'stalled', 'nonresponding': True, 'label': 'Worker not responding', 'age': 75_000},
         {'state': 'stalled', 'nonresponding': True, 'label': 'Worker not responding', 'age': 600_000},
     ]

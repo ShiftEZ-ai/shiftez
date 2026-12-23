@@ -47,7 +47,7 @@ from apps.api.services.generation_resume import (clear_clash_candidate_evidence,
                                                  resume_expired, has_generation_checkpoint, generation_resume_available, may_run,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  damaged_checkpoint, damaged_generation_result, damaged_generation_resume,
-                                                 damaged_search_control,
+                                                 attempts_left, damaged_search_control,
                                                  generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
@@ -1236,6 +1236,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     )
     for old in expired:
         expired_release = expired_releases.get(old.worker_id)
+        log.warning('job_worker_lost', extra={'job_id': old.id, 'kind': old.kind, 'stage': progress_stage(old.progress),
+                                              'attempt': old.attempts, 'worker_id': old.worker_id})
         if old.kind == generation_sequence.KIND:
             if old.attempts - old.result['attempt_base'] < 3:
                 old.status = 'queued'
@@ -1281,9 +1283,9 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             if refusal:
                 refuse_generation_attempt(db, old, refusal, release=expired_release)
                 continue
-        prior_attempts = (old.search_control or {}).get('attempts_before_requeue', 0) if old.kind == 'generation' else 0
-        old.status = "queued" if old.attempts - prior_attempts < 3 else "failed"
-        old.error_code = "WORKER_LEASE_EXPIRED"
+        old.status = "queued" if attempts_left(old) else "failed"
+        given_up = old.kind == 'generation' and old.status == 'failed'
+        old.error_code = 'WORKER_ATTEMPTS_USED' if given_up else 'WORKER_LEASE_EXPIRED'
         expired_cache = native_cp_sat and resume_expired(old, resume_days(db))
         if native_cp_sat:
             saved = old.result or {}

@@ -862,7 +862,7 @@ def test_exhausted_worker_recovery_keeps_saved_work_as_a_resumable_result(h, has
     assert retry_write(engine, worker.claim_job) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
-        assert row.status == 'failed' and row.error_code == 'WORKER_LEASE_EXPIRED'
+        assert row.status == 'failed' and row.error_code == 'WORKER_ATTEMPTS_USED'
         assert row.result is None and row.completed_at is not None
         # The saved work stays resumable through Continue.
         assert saved_state(row) == state
@@ -1604,7 +1604,7 @@ def test_native_completion_error_survives_heartbeat_and_lease_loss(budget_h, mon
         elif ending == 'exhausted':
             assert worker.claim_pending(engine, kinds=('generation',)) is None
             for view in generation_views(h, workspace['id'], job_id):
-                assert view['status'] == 'failed' and view['error_code'] == 'WORKER_LEASE_EXPIRED'
+                assert view['status'] == 'failed' and view['error_code'] == 'WORKER_ATTEMPTS_USED'
                 assert view['result'] is None or view['result'].get('status') is None
             with transaction(engine) as db:
                 row = db.get(m.Job, job_id)

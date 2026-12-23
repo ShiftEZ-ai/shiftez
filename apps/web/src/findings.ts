@@ -51,7 +51,8 @@ export function runError(code:string,issues?:unknown,total?:number,kind:StopKind
   }
   const stop=jobStop(kind,code);
   return {head:kind==='validation'?'The check stopped':'This run could not finish',body:jobStopWords(stop),
-    action:code==='RANKED_TURNS_READ_ONLY'?'rules':stop.advice==='do_first'?null:'feedback',lines:[]};
+    // A run given up again and again also asks for someone who can look at the scheduler.
+    action:code==='RANKED_TURNS_READ_ONLY'?'rules':stop.advice==='do_first'&&code!=='WORKER_ATTEMPTS_USED'?null:'feedback',lines:[]};
 }
 /** Short plain-word explanation for a failed background job's error code (Operations › Scheduling jobs popover).
  *  Never exposes a raw SCREAMING_SNAKE_CASE code. A run's and a rota check's codes are in the contract's table (job_stops.ts). */

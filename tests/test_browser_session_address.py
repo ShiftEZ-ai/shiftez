@@ -149,6 +149,7 @@ def test_a_link_opened_again_keeps_its_address(desk, rota):
     expect_loaded(desk.page, 'home')
     desk.page.go_forward()
     desk.opened(rota['first'])
+    expect(desk.panel.locator(':focus')).to_have_count(1)  # until #4244: Escape is heard only there, and it is drawn a moment before
     desk.page.keyboard.press('Escape')
     expect(desk.panel).to_have_count(0)
     expect(desk.page).not_to_have_url(re.compile(r'[?&](shift|panel)='))

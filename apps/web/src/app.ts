@@ -1209,7 +1209,7 @@ async function showLogin(reason='',resume=''){
     }else institutional.addEventListener('click',()=>{institutional.setAttribute('href',startUrl(remember.input.checked));});
   }
   const chip=continuing?el('div',{class:'login-account'},avatar(continuing.name),
-    el('div',{class:'who',id:'login-account-who'},el('strong',{class:'truncate'},continuing.name),continuing.username?el('small',{class:'truncate'},continuing.username):null),
+    el('div',{class:'who',id:'login-account-who'},el('strong',{},continuing.name),continuing.username?el('small',{},continuing.username):null),
     iconButton('Remove '+continuing.name+' from this device','close',()=>{forgetAccount();if(resume)useAnother();else void showLogin(reason);})):null;
   if(chip)formWrap.append(chip);
   let password:ReturnType<typeof field>|null=null,forget:(()=>void)|null=null;
@@ -2892,7 +2892,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
           :`rules/${encodeURIComponent(entry.id)}`);
       }
       if(ruleCatalogueOn())await ruleCataloguePage(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
-        staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},
+        staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},openSheet:p=>{void openRuleSource(p.id,{sheet:true}).catch(reportError);},
         resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
         openLine:openRuleRow,openNotice,inDraft:draftHealth,ahead:rulesRead,
         source:rulesSource,frame:()=>{if(t.isConnected){liftHeader(t);liftFooterStatus(t);closeOrphanPopover();}}});else{if(routeQuery.get('status')==='waiting'){rulesView.status='proposed';rulesSavedId='';rulesPreset='';}await rulesPage(t);}
@@ -9407,8 +9407,8 @@ function openFactSheet(fact:Row,opts:{requestedRevision?:number|null;revisionMis
     }});
 }
 /** Findings keep their approved source identity; its reviewed destination is navigation metadata only. */
-async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[]})):Promise<boolean>{
-  const opts:RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[]}=typeof target==='string'?{personId:target}:(target||{});
+async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[];sheet?:boolean})):Promise<boolean>{
+  const opts:RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[];/** The detail sheet, also for a catalogue rule. */sheet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
   type FactOpenOutcome='opened'|'not_found'|'handled';
   const openFact=async():Promise<FactOpenOutcome>=>{
     const handleFact=(fact:Row,personId?:string):FactOpenOutcome=>{
@@ -9478,7 +9478,7 @@ async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?
   if(!policy?.definition){if(!opts.quiet)notify('This rule is no longer available. Refresh to see its source.','warning');return false;}
   // A catalogue rule in force opens as its catalogue rule page (rules/<entry>[/<lineId>]), where its lines, checks and history are;
   // the finding, fix panel and Resolve issues name it by policy id, which is not a catalogue address.
-  const entry=policy.status!=='retired'&&ruleCatalogueOn()?catalogueEntryOf(policy.definition.rule):undefined;
+  const entry=!opts.sheet&&policy.status!=='retired'&&ruleCatalogueOn()?catalogueEntryOf(policy.definition.rule):undefined;
   if(entry){
     const lines=(policy.definition.rule.lines||[]) as Row[];
     const revisionMismatch=opts.revision!=null&&policy.revision!=null&&policy.revision!==opts.revision;
@@ -11769,9 +11769,11 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
 // Proposals the coordinator discarded in this browser session (the job itself stays in history).
 const dismissedJobs=new Set<string>();
 /** The run whose buttons the open Auto-schedule panel shows (`data-run`, set by each draw). */
-const shownRun=()=>document.querySelector<HTMLElement>('#auto-panel:not([hidden]) .automatic-scheduling')?.dataset.run;
-/** Right before Apply, Stop, Add time, Continue or Cancel is sent: its run is still the one shown. */
-const stillShown=(id:string)=>{const now=shownRun();if(now&&now!==id)throw new Error('The panel now shows another run · nothing was done.');};
+const shownPanel=()=>document.querySelector<HTMLElement>('#auto-panel:not([hidden]) .automatic-scheduling')?.dataset;
+const shownRun=()=>shownPanel()?.run;
+/** Right before a button of a run sends anything: its run is still the one shown. A panel that has read no run yet, or
+ *  whose rota has none, names no run: with `rota` it must at least be that rota's. */
+const stillShown=(id:string,rota?:string)=>{const now=shownPanel();if(now?.run&&now.run!==id||rota&&now&&now.rota!==rota)throw new Error('The panel now shows another run · nothing was done.');};
 /** A press in the Auto-schedule panel is for the run it began on. The panel draws its buttons again when a job changes,
  *  and the browser then gives the click to whatever is drawn in that place. It acts only on the button pressed, or on the
  *  same button of the same run drawn again (`key`). A click without a press (a screen reader, element.click()) acts. */
@@ -12231,7 +12233,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     await renderPage();
   };
   const continueJob=async(id:string,options:{reason:string;minutes?:number})=>{
-    stillShown(id);
+    stillShown(id,w.id);
     const continued=await command<Row>('job.continue',options,id).catch(e=>supersededRun(e,w.id));
     if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');
     await loadQueuedJob(continued.job);
@@ -12358,6 +12360,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(step===3&&review&&editable&&n){
       const job=review;
       const discard=armed(button('Discard',async()=>{
+        stillShown(job.id,w.id);
         // Saved with the job (job.dismiss, audited: maintenance), so a reload or another browser shows it discarded too. A server
         // without that command keeps the discard in this browser session, as before.
         await command('job.dismiss',{reason:'Discard this proposal'},job.id,job.revision).catch(e=>{if(!(e instanceof ApiError&&(e.code==='UNKNOWN_COMMAND'||e.status===422)))throw e;});
@@ -12368,9 +12371,10 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const apply=holdOnRefusal(button(kept?`Apply ${plural(kept.kept,'change')}`:rechecked(job)?'Check again and apply':`Apply ${plural(n,'change')}`,async()=>{
         await applyJob(job,kept?{addition_indexes:kept.additions,removal_indexes:kept.removals}:undefined);await refresh();},worse?'secondary':'primary'));
       if(worse)discard.className='button primary';
-      foot.replaceChildren(discard,el('span',{class:'grow'}),...(kept?[button('Run again with the changes',()=>queue('generation'),'link-button')]:[]),apply);
+      foot.replaceChildren(discard,el('span',{class:'grow'}),...(kept?[button('Run again with the changes',()=>{stillShown(job.id,w.id);return queue('generation');},'link-button')]:[]),apply);
     }else if(step===3&&continuation)foot.replaceChildren(validate,el('span',{class:'grow'}),continuation);
-    else if(step===3&&shortfall&&editable&&cpSat)foot.replaceChildren(validate,el('span',{class:'grow'}),button('Fill everything else',()=>fillRest(shortfall!),'primary',{disabled:!runnable(),why:runReason(),'data-tip':'Fills every place that can be filled; the rest stays open for you.'}));
+    else if(step===3&&shortfall&&editable&&cpSat){const conflicted=shortfall;  // the run this button is drawn for, not a later one
+      foot.replaceChildren(validate,el('span',{class:'grow'}),button('Fill everything else',()=>fillRest(conflicted),'primary',{disabled:!runnable(),why:runReason(),'data-tip':'Fills every place that can be filled; the rest stays open for you.'}));}
     // A run going: the earlier steps lead back to it (its progress and Stop), never to a second run.
     // ME-03: on Review & apply its progress holds Stop and Cancel, so the footer offers no second Run or check.
     else if(active||st().starting)foot.replaceChildren();
@@ -12483,7 +12487,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // an older run), a new run with the same options does the same. No confirm: the press is the choice, its cost is on the
   // card, and nothing is applied before Review; the run's history records the choice as its reason.
   const fillRest=async(conflicted:Row)=>{
-    if(!conflicted.result?.resume_available)return queue('generation',true,{on_conflict:'continue_flagged'});
+    if(!conflicted.result?.resume_available){stillShown(conflicted.id,w.id);return queue('generation',true,{on_conflict:'continue_flagged'});}
     await continueJob(conflicted.id,{reason:'Chosen: Fill everything else (broken rules flagged Must fix)'});};
   // Continue a run from its saved checkpoint (job.continue) for the minutes chosen; nothing is applied until reviewed.
   const resumeControls=(latest:Row,tone:string)=>{const saved=st().resume;
@@ -12722,7 +12726,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           const more=timeField('search_minutes',Math.min(maxMinutes,before*2),{max:maxMinutes});
           const said=()=>{const n=more.value();return Number.isFinite(n)?duration(n*60):'…';};
           const again=button(`Run again for ${said()}`,()=>{if(!more.input.reportValidity())return;
-            minutes.set(more.value());st().minutes=more.value();return queue('generation');},'primary');
+            stillShown(latest.id,w.id);minutes.set(more.value());st().minutes=more.value();return queue('generation');},'primary');
           more.input.addEventListener('input',()=>{again.textContent=`Run again for ${said()}`;});
           continuation=again;feedback.append(more.wrap);
         }
@@ -14261,7 +14265,7 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
       const action=rule&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
         ?{label:item.link?.policy_id?'Open proposal':'Open Rules',run:()=>{void openNote(item);}}
         :{label:'Open inbox',run:()=>navigate('inbox')};
-      notify(title,'info',action);
+      notify(title,'info',action,undefined,undefined,action.label==='Open inbox'?{group:'inbox'}:undefined);
     }
   }
 }

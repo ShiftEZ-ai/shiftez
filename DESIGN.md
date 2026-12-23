@@ -602,8 +602,8 @@ and a desktop window narrowed below it gets the same rule at once.
   from the skeleton's rows, so nothing moves, and never takes focus. A read the caller can replace offers Retry on the Still loading line (idempotent reads only; a late answer is dropped). The 15 s is one constant (`loading.ts` `RETRY_AFTER`), never a literal at a
   call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
   generated default before any code runs) and the app's name sit in the middle of the screen on both axes, with one
-  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). The screen stands
-  there at once, without a fade, and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
+  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). For the first
+  300 ms only the background shows (a quick start never flashes the screen; a timer, no fade), then it stands there and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
   all, standing still, the line a full bar. Nothing else shows while it waits; past 15 s the Still loading line sits
   under the bar and moves nothing. The same 15 s applies before the app's code has run
   (`startup.ts`), so a module that never answers ends in the timeout with Retry (a reload); a module that fails, or a failed

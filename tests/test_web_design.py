@@ -742,5 +742,5 @@ def test_no_entrance_starts_invisible():
               if any(float(v) < .4 for v in re.findall(r'(?:opacity:|scale\()\s*([\d.]+)', body)) or 'visibility:hidden' in body
               or any(float(v) > 50 for move in re.findall(r'translate[XY3d]*\(([^)]*)\)', body) for v in re.findall(r'([\d.]+)%', move))}
     assert not hidden, hidden
-    floating = {'pop', 'pop-up', 'sheet-in', 'rk-in', 'rk-up', 'sel-in'}
+    floating = {'pop', 'pop-up', 'arrow-in', 'arrow-up', 'sheet-in', 'rk-in', 'rk-up', 'sel-in'}
     assert floating <= set(starts) and not [n for n in floating if 'opacity' in starts[n]]

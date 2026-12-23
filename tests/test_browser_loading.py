@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .conftest import TEST_PASSWORD
-from .test_browser import browser, live_server, sign_in, new_context, open_app, navigate, open_rota, pause_clock, holding, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, new_context, open_app, navigate, open_rota, pause_clock, holding, wait_held, wait_until  # noqa: F401
 from .test_browser_operator_footer import wait_for_held_route
 
 pytestmark = pytest.mark.browser
@@ -467,5 +467,64 @@ def test_the_page_that_cannot_be_reached_is_seen_even_when_its_fade_never_runs(b
         expect(failed).to_contain_text('can’t be reached')
         assert failed.evaluate('n=>getComputedStyle(n).opacity') == '1'
         expect(failed.get_by_role('button', name='Retry', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+START = "() => {const m=document.querySelector('#main.boot');return m&&{opacity:getComputedStyle(m).opacity,words:m.querySelector('h1').textContent,moving:m.getAnimations().length};}"
+
+
+@pytest.mark.parametrize('lost', [('app.js',), ('app.js', 'startup.js'), ()])
+def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(browser, live_server, lost):
+    """Its first 300 ms show only the background. A timer ends them, never an animation; with no script it shows at once."""
+    context = new_context(browser)
+    page = context.new_page()
+    hold_frames(page)
+    # The first look, before any timer: the page's own reading as its body is parsed.
+    page.add_init_script("new MutationObserver((_, o) => {const m=document.querySelector('#main.boot h1');if(m){window.__first=(" + START + ")();o.disconnect();}}).observe(document, {childList: true, subtree: true})")
+    for name in lost:
+        page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?' + re.escape(name) + '$'), lambda route: route.abort())
+    page.route('**/api/me*', lambda route: None)  # never answers: the screen stays
+    page.route('**/auth/config*', lambda route: None)
+    try:
+        page.goto(live_server, wait_until='commit')
+        page.wait_for_function('() => window.__first')
+        first = page.evaluate('() => window.__first')
+        assert first['opacity'] == ('1' if 'startup.js' in lost else '0') and first['moving'] == 0, first
+        wait_until(page, lambda: page.evaluate(START)['opacity'] == '1', 'the start screen stayed blank', 10)
+    finally:
+        context.close()
+
+
+def test_a_failed_start_never_names_the_default_brand_first(browser, live_server):
+    """No name until the deployment's own is known."""
+    context = new_context(browser)
+    page = context.new_page()
+    page.add_init_script("""window.__seen=[];new MutationObserver(()=>{const m=document.querySelector('#main.boot'),t=m?.querySelector('h1')?.textContent;
+      if(m&&getComputedStyle(m).opacity!=='0'&&__seen.at(-1)!==t)__seen.push(t);}).observe(document,{childList:true,subtree:true,characterData:true,attributes:true});""")
+    page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?app\.js$'), lambda route: route.fulfill(status=502, body=''))
+    page.route('**/api/branding', lambda route: route.fulfill(json={'short_name': 'Cedar', 'app_name': 'Cedar clinical rota'}))
+    try:
+        page.goto(live_server, wait_until='commit')
+        expect(page.get_by_role('heading', name='Cedar can’t be reached', exact=True)).to_be_visible()
+        wait_until(page, lambda: page.evaluate('() => __seen.length') > 0, 'the failure was never seen', 10)
+        seen = page.evaluate('() => __seen')
+        assert seen[-1] == 'Cedar can’t be reached' and not [t for t in seen if t.startswith('Rota can')], seen
+    finally:
+        context.close()
+
+
+def test_a_shown_skeleton_does_not_dip_when_it_moves_and_a_menu_keeps_its_arrow(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        hold_frames(page)
+        dip = page.evaluate("""() => {const main=document.querySelector('#main'),n=document.createElement('div');n.className='loading';main.append(n);
+          n.getBoundingClientRect();n.remove();main.prepend(n);const o=getComputedStyle(n).opacity;n.remove();return o;}""")
+        assert dip == '1'
+        page.get_by_role('button', name=re.compile('^Sort')).first.click()
+        gap = page.evaluate("""() => {const a=document.querySelector('.pop-arrow'),p=a.previousElementSibling,r=a.getBoundingClientRect(),b=p.getBoundingClientRect(),y=r.top+r.height/2;
+          return {gap:a.classList.contains('top')?y-b.top:y-b.bottom,opacity:getComputedStyle(a).opacity,moving:[a,p].map(n=>getComputedStyle(n).animationDuration)};}""")
+        assert abs(gap['gap']) <= 1 and gap['opacity'] == '1' and gap['moving'][0] == gap['moving'][1], gap  # one move, together
     finally:
         context.close()

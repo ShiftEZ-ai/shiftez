@@ -207,9 +207,12 @@ time,.ag-time{white-space:nowrap}
    page was 1px taller than the window; a short table in a positioned .table-scroll showed a scrollbar). */
 :is(body,.table-scroll)>.sr-only{top:0;left:0}
 /* Start-up: the emblem and the app's name in the middle of the screen on both axes, a thin accent
-   line under them. It fades in after 300 ms, so a quick start never shows it; the emblem breathes slowly while it waits.
+   line under them. For its first 300 ms only the background shows (`starting`: a script's timer, never an animation that
+   could stay on its first frame; without the script it shows at once), so a quick start never flashes it; the emblem
+   breathes slowly while it waits.
    A failed start keeps the same centred column with the reason and its buttons. Reduced motion: all of it, standing still. */
 .boot{box-sizing:border-box;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-4);padding:var(--space-8) var(--space-4);text-align:center}
+:is(.starting .boot,.boot.starting):not(.boot-failed){opacity:0}
 .boot>h1{margin:0;font-size:var(--text-xl);font-weight:650;letter-spacing:-.2px;color:var(--ink)}
 .boot-emblem{display:block;width:72px;height:72px;object-fit:contain;border-radius:50%}
 .boot-emblem.brand-supplied{border-radius:0}
@@ -325,23 +328,25 @@ kbd,.kbd{font-family:var(--mono);font-size:var(--text-2xs);padding:var(--space-p
 
 /* ---------- Popovers & menus ---------- */
 .popover{position:fixed;z-index:var(--z-popover);min-width:240px;max-width:min(360px,calc(100vw - 24px));max-height:calc(100dvh - var(--status-footer-height,0px) - 16px);background:var(--surface);color:var(--ink);border:1px solid var(--control-line);border-radius:var(--r-lg);box-shadow:var(--sh-lg);overflow:auto;overscroll-behavior:contain;animation:pop .12s var(--ease)}
-@keyframes pop{from{transform:translateY(4px) scale(.98)}to{transform:none}}
+@keyframes pop{from{transform:translateY(4px)}}
 /* Opened upwards (popover() sets data-side): it rises into place instead, so its painted box never dips below where it
-   is placed, over its button or the footer. Scale stays about the centre, as tether() takes it back out. */
+   is placed, over its button or the footer. Its arrow makes the same move, so the two never come apart. */
 .popover[data-side=above]{animation-name:pop-up}
-@keyframes pop-up{from{transform:translateY(-4px) scale(.98)}to{transform:none}}
+@keyframes pop-up{from{transform:translateY(-4px)}}
 /* Anything that opens is tied to what opened it (tether() in dom.ts): the trigger keeps an accent ring and tint while its
    panel is open, a hover card rings what it describes, a side panel's item stays highlighted, and an arrow on the panel's
    edge points at the trigger. */
 .is-open{outline:2px solid var(--accent);outline-offset:1px}
 button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
 .is-pointed,.is-explained{outline:2px solid var(--accent);outline-offset:1px}
-.pop-arrow{position:fixed;width:9px;height:9px;margin:0;padding:0;inset:auto;overflow:visible;background:var(--surface);border:1px solid var(--control-line);transform:translate(-50%,-50%) rotate(45deg);pointer-events:none;animation:arrow-in .14s var(--ease)}
+.pop-arrow{position:fixed;width:9px;height:9px;margin:0;padding:0;inset:auto;overflow:visible;background:var(--surface);border:1px solid var(--control-line);transform:translate(-50%,-50%) rotate(45deg);pointer-events:none;animation:arrow-in .12s var(--ease)}
+@keyframes arrow-in{from{translate:0 4px}}
+.popover[data-side=above]+.pop-arrow{animation-name:arrow-up}
+@keyframes arrow-up{from{translate:0 -4px}}
 .pop-arrow.top{border-right-color:transparent;border-bottom-color:transparent}
 .pop-arrow.bottom{border-left-color:transparent;border-top-color:transparent}
 .pop-arrow.left{border-top-color:transparent;border-right-color:transparent}
 .pop-arrow.right{border-bottom-color:transparent;border-left-color:transparent}
-@keyframes arrow-in{from{opacity:.4}to{opacity:1}}
 @media (prefers-reduced-motion:reduce){.pop-arrow{animation:none}}
 .popover-head{display:flex;align-items:center;gap:var(--space-2-5);padding:var(--space-3) var(--space-3-5);border-bottom:1px solid var(--line)}
 /* maintenance: a popover taller than its room scrolls between its head and foot, which stay in view (Reset, Save as view). */
@@ -491,11 +496,11 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
    its place starts pale; what floats over other content only moves, or both would show (tests/test_web_design.py). */
 @keyframes fade-in{from{opacity:.4}}
 @keyframes top-progress{0%{left:-35%}60%,100%{left:100%}}
-.loading{display:block;position:relative;padding:var(--space-2) 0;animation:fade-in .15s var(--ease)}
+.loading{display:block;position:relative;padding:var(--space-2) 0;transition:opacity .15s var(--ease)}
 /* A page's skeleton fills its content area (loading.ts skeleton fill: measured down to the footer), never overflowing past it. */
 .loading.sk-fill{height:var(--sk-room,calc(100dvh - var(--top-h) - var(--status-footer-height,var(--space-9)) - var(--space-16)));overflow:hidden}
 .page:not(.page-planner):has(.page-sk){padding-bottom:var(--space-4)}
-.loading.sk-wait{opacity:0;animation:none}
+.loading.sk-wait{opacity:0}
 .sk-grid{display:flex;flex-direction:column;gap:var(--space-2-5)}
 .sk-item{display:flex;align-items:center;gap:var(--space-4);min-width:0}
 .sk{display:block;height:12px;border-radius:var(--r-sm);background:linear-gradient(100deg,color-mix(in srgb,var(--ink) 6%,transparent) 30%,color-mix(in srgb,var(--ink) 11%,transparent) 50%,color-mix(in srgb,var(--ink) 6%,transparent) 70%);background-size:200% 100%;animation:shimmer 1.6s linear infinite}

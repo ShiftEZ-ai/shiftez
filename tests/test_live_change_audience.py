@@ -27,6 +27,12 @@ EVERY_DATABASE = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresq
 PLANNERS = ('second', 'approver', 'auditor')  # each reads every shared rota, and none a private one of somebody else
 
 
+def needing_nobody(h):
+    """A kind of session whose empty places are no finding, so that its edit fits PostgreSQL's notice of 8000 bytes."""
+    return h.configure('assignment_types', {'name': 'Needs nobody', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 0, 'maximum': 2}]}})['record']['id']
+
+
 class Reader:
     """A signed-in person with the live stream open."""
     def __init__(self, origin, name, headers=None):
@@ -60,17 +66,17 @@ class Reader:
 @EVERY_DATABASE
 def test_an_edit_of_a_private_rota_says_only_that_it_changed(live_server, h):
     identity(h, 'second', ['coordinator'])
+    kind = needing_nobody(h)
 
     def rota(name, **access):
         made = h.command('coordinator', 'workspace.create', {'name': name, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
                                                              'base_publication_id': None, **access})['workspace']
         for day in (5, 6):  # nobody in them: only such an edit is announced with its fields
-            made = h.shift(made, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=[])['workspace']
+            made = h.shift(made, f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=[], typ=kind)['workspace']
         return made['id'], made['revision'], [row['id'] for row in h.get('coordinator', f"/api/workspaces/{made['id']}")['shifts']]
 
     def edits(ident, revision, sessions):
-        """Every way such an edit is saved; what each person hears of it. A cancel is short enough for a PostgreSQL
-        notice, which holds 8000 bytes."""
+        """Every way such an edit is saved; what each person hears of it."""
         cancel = {'workspace_id': ident, 'action': 'cancel', 'reason': 'Synthetic'}
         for name, kind, payload, target in (
                 ('single', 'shift.action', {**cancel, 'shift_ids': sessions[:1]}, None),
@@ -138,9 +144,9 @@ def cancelled(rota, session):
 
 
 def unstaffed(h, sessions):
-    rota = h.workspace('Synthetic plan')
+    kind, rota = needing_nobody(h), h.workspace('Synthetic plan')
     for day in range(sessions):
-        rota = h.shift(rota, f'2026-10-0{4 + day}T08:00:00+02:00', f'2026-10-0{4 + day}T12:00:00+02:00', people=[])['workspace']
+        rota = h.shift(rota, f'2026-10-0{4 + day}T08:00:00+02:00', f'2026-10-0{4 + day}T12:00:00+02:00', people=[], typ=kind)['workspace']
     return rota, [row['id'] for row in h.get('coordinator', f"/api/workspaces/{rota['id']}")['shifts']]
 
 

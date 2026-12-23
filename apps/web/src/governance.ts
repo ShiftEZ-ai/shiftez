@@ -5,7 +5,7 @@ import {failedNote} from './dom.js';  // a failed check: refused (403) or an err
 import {closePicker} from './picker.js';
 import {observeSize,working} from './loading.js';
 import {dateRange,dateValue,lastDayIncluded,setDateValue,lastIncludedDate} from './date_picker.js';
-import {get,command,instant,sessionChanged} from './api.js';
+import {get,command,instant,sessionChanged,ApiError,stepSaveBlock} from './api.js';
 import {TERMS} from './terms.js';
 import type {Context} from './forms.js';
 import {dataTable,renderPager,type RowAction} from './table_view.js';
@@ -388,7 +388,10 @@ export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTML
       // Items decided one by one (R5): the summary names and enables the button; the decision is pressed twice.
       if(decided?.gaps){
         queueMicrotask(()=>{const b=form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');if(b)armed(b,'Confirm decision?');});}
-      return async()=>{const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
+      return async()=>{
+        const blocked=stepSaveBlock(String(w.id));
+        if(blocked)throw new ApiError(blocked.kind==='unconfirmed'?'SAVE_UNCONFIRMED':'SAVE_IN_PROGRESS',blocked.words,0);
+        const result=await command('workspace.approve',{...decided?.payload(),...(self?{reason:reason.input.value}:{note:reason.input.value.trim()||null}),delegation_id:delegation.input.value==='self'||!delegation.input.value?null:delegation.input.value},w.id,w.revision);
         // An approved swap amendment may publish itself (Configuration › Swaps); otherwise publishing is a separate step.
         // Said before the page reads again (SW3-B-03): the approval is saved whatever that read does.
         notify(result.publication_id?'Approved · the swap is published':result.workspace.status==='approved'?'Approved · ready to publish':result.workspace.status==='draft'?'Returned to the coordinator with your decisions':'Review step saved · another review is required');

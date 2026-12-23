@@ -42,6 +42,25 @@ def test_one_request_however_often_it_is_asked(client_modules):
     assert got == {'same': True, 'x': {'ended': True}, 'y': {'ended': True}, 'posts': 1}
 
 
+def test_throwing_save_settled_listener_does_not_stop_sign_out(client_modules):
+    """Session cleanup and the logout request survive a broken page listener."""
+    got = run(client_modules, """
+      globalThis.window=Object.assign(new EventTarget(),{clearTimeout, setTimeout});
+      let commandAnswer,logoutPosts=0;
+      globalThis.fetch=(path,options)=>path==='/auth/logout'
+        ?(logoutPosts++,Promise.resolve(new Response('{}',{status:200})))
+        :new Promise((resolve,reject)=>{commandAnswer=resolve;options.signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')));});
+      const dispatch=window.dispatchEvent.bind(window);
+      window.dispatchEvent=event=>{if(event.type==='rota-save-settled')throw new Error('listener failed');return dispatch(event);};
+      const pending=m.command('shift.update',{workspace_id:'rota-1'},'rota-1').catch(error=>error.code);
+      await new Promise(resolve=>setTimeout(resolve,0));
+      const result=await m.logout();
+      commandAnswer?.(new Response('{}',{status:200}));
+      return {result,logoutPosts,command:await pending,signingOut:m.signingOutNow()};
+    """)
+    assert got == {'result': {'ended': True}, 'logoutPosts': 1, 'command': 'SESSION_CHANGED', 'signingOut': False}
+
+
 def test_ended_only_when_the_server_says_so(client_modules):
     got = run(client_modules, """const results=[];
       for(const [status,body] of [[200,'{"end_session_url":"https://idp.example/end"}'],[401,'{"error":{"code":"NOT_SIGNED_IN","message":"x"}}'],
@@ -199,7 +218,7 @@ def test_sign_out_tears_down_background_job_checks_in_app():
     """S-40: forgetSession clears every background check and panel poll timer, and background loads ignore SESSION_CHANGED."""
     src = APP.read_text(encoding='utf-8')
     forget = re.search(r'function forgetSession\(\)\{(.*?)\n\}\n', src, re.S).group(1)
-    for token in ('stopPanelPoll', 'checkDueTimer', 'checkSettleTimer', 'recheckTimer', 'burstTimer', 'streamTimer'):
+    for token in ('stopPanelPoll', 'checkDueTimer', 'checkSettleTimer', 'recheckTimer', 'burstTimer', 'streamTimer', "saveError=''", 'saveUnconfirmed=false'):
         assert token in forget, f'{token} must be cleared in forgetSession()'
     # The background panel load (and the open reload it may replay) ignores SESSION_CHANGED.
     panel_load = re.search(r'void panelLoad\.then\(r=>\{reloadScheduling=r;(.*)\},e=>\{if\(!sessionChanged\(e\)\)reportError\(e\);\}\);\n', src)

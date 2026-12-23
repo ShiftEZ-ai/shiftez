@@ -48,8 +48,9 @@ function sweep(){sweepDue=false;for(const ref of observed){const el=ref.deref(),
 /** Content built off-page is on screen now. A box in it can leave again before the next frame, even without a size report
  *  while hidden: whoever puts content on screen says so here (a page, a card's late answer), and the sweep lets it go. */
 export function sizeMounted(){
-  for(const ref of observed){const el=ref.deref(),s=el&&sized.get(el);if(s&&!s.attached&&el.isConnected){s.attached=true;sweepDue=true;}}
-  if(sweepDue)sizesLater();
+  let mounted=false;
+  for(const ref of observed){const el=ref.deref(),s=el&&sized.get(el);if(s&&!s.attached&&el.isConnected)s.attached=mounted=true;}
+  if(mounted){sweepDue=true;sizesLater();}  // a sweep left over from an abandoned page still asks for no frame
 }
 /** `page`, built off-page, will never be shown: the boxes observed in it leave the observer at its next frame (the next
  *  page's own observing, or any size report, brings one; abandoning a page never asks for a frame). */

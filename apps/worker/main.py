@@ -48,7 +48,7 @@ from apps.api.services.generation_resume import (clear_clash_candidate_evidence,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  damaged_checkpoint, damaged_generation_result, damaged_generation_resume,
                                                  damaged_search_control,
-                                                 generation_search_receipt, search_seconds)
+                                                 generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
                                          queued_job_admission)
@@ -1007,7 +1007,7 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
         job = db.get(m.Job, claim['id'], with_for_update=True,
                      options=[load_only(m.Job.status, m.Job.attempts, m.Job.worker_id, m.Job.input_fingerprint, m.Job.result,
                                         m.Job.revision, m.Job.department_id, m.Job.requested_by, m.Job.kind, m.Job.workspace_id,
-                                        m.Job.search_control, m.Job.read_metadata, m.Job.supersedes)])
+                                        m.Job.search_control, m.Job.read_metadata, m.Job.supersedes, m.Job.resume_checkpoint)])
         if not owns_running_attempt(job, claim) or job.input_fingerprint != claim.get('input_fingerprint'):
             return False
         if generation_refusal(db, job, snapshot=claim['input']):
@@ -1015,6 +1015,8 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
         if (damaged_generation_result(job.result) or staged_generation_result(job.result or {})
                 or not generation_candidate_current(db, job, claim)):
             return False
+        if result.get('score_completed') is False and not checkpoint_belongs(job.resume_checkpoint, result):
+            clear_generation_resume(db, job_id=job.id)  # Continue must never go on from another schedule.
         store_generation_candidate(job, prepared, key, projections=projections)
         job.revision += 1
         live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
@@ -1977,13 +1979,16 @@ def _renew_locked_job(db, claim, job, progress):
 
 
 RESUME_CHECKPOINT_FIELDS = frozenset({'hint', 'has_solution', 'result', 'checkpoint_assignments', 'provisional',
-                                      'search_elapsed_seconds', 'diagnostic_proposal', 'strict_conflict', 'confirmed'})
+                                      'search_elapsed_seconds', 'diagnostic_proposal', 'strict_conflict', 'confirmed',
+                                      'proposal'})
 
 
 def checkpoint_fields(state, fingerprint):
     checkpoint = {key: value for key, value in state.items()
-                  if key != 'result' and (key in RESUME_CHECKPOINT_FIELDS or key == 'key')}
+                  if key not in {'result', 'proposal'} and (key in RESUME_CHECKPOINT_FIELDS or key == 'key')}
     candidate = state.get('result')
+    if validated_proposal(candidate, fingerprint):
+        checkpoint['proposal'] = proposal_digest(candidate)
     if unvalidated_checkpoint(candidate) and matching_proposal(candidate, fingerprint):
         checkpoint['result'] = candidate
     return checkpoint
@@ -2841,25 +2846,44 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     result['phase_timings'] = {**(result.get('phase_timings') or {}),
                                                'request_preparation_seconds': preparation_elapsed}
                 result = with_generation_continuation(claim['input'], result)
-                if native_cp_sat and (result.get('status') in GENERATION_RUN_ERROR_RESULTS or (
+                # A schedule delivered without a score can be continued. A stored proposal accepts no checkpoint, so its last
+                # one is stored in one write with this proposal: an interruption leaves both or neither. When that write
+                # fails, the proposal is stored alone below, any other checkpoint goes and Continue is not offered.
+                unscored = (result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}
+                            and result.get('score_completed') is False)
+                if native_cp_sat and (unscored or result.get('status') in GENERATION_RUN_ERROR_RESULTS or (
                         result.get('status') in RESUMABLE_GENERATION_RESULTS
                         and result.get('stop_reason') == 'operator_stop')):
                     try:
+                        if unscored:
+                            with checkpoint_lock:
+                                if pending_checkpoint is not None:
+                                    pending_checkpoint = {**pending_checkpoint, 'result': result}
                         persist_checkpoint()
-                        with checkpoint_write_lock:
-                            attempt_write(persist_generation_terminal, engine, claim, result, deadline=lease_deadline)
+                        if not unscored:
+                            with checkpoint_write_lock:
+                                attempt_write(persist_generation_terminal, engine, claim, result, deadline=lease_deadline)
                     except DatabaseCommitUnconfirmed:
                         raise  # The attempt defers below; the stored checkpoint or receipt decides.
                     except DatabaseWriteTimeout:
                         log.warning('generation_terminal_receipt_write_timeout',
                                     extra={'error_code': 'DatabaseWriteTimeout'})
+                    except Exception as exc:
+                        if not unscored:
+                            raise
+                        with checkpoint_lock:
+                            pending_checkpoint = encoded_preparation = None  # refused as it is: never tried again
+                        log.warning('generation_checkpoint_refused', extra={
+                            'job_id': claim['id'], 'error_code': type(exc).__name__})
                 if isinstance(result.get('validation'), dict) and {'findings', 'coverage'} <= result['validation'].keys():
                     presentation_error = result.pop('_fix_list_presentation_error', None)
                     if validated_proposal(result, claim.get('input_fingerprint')):
                         # Do not block behind an in-flight heartbeat's checkpoint_write_lock; DB writer locking and
                         # monotonic checkpoint_job guards protect the canonical candidate while attempt_write +
                         # renew's unconfirmed check stop any write after an unconfirmed commit.
-                        attempt_write(persist_generation_candidate, engine, claim, result, deadline=lease_deadline)
+                        if attempt_write(persist_generation_candidate, engine, claim, result, deadline=lease_deadline) and unscored:
+                            with checkpoint_lock:
+                                pending_checkpoint = encoded_preparation = None  # none is accepted any more
                     from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
                     try:
                         projection = generation_fix_lists(claim['input'], result,

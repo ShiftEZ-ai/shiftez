@@ -743,7 +743,7 @@ def test_a_submit_on_the_window_opens_on_the_rota_read_whole_or_says_it_no_longe
     parts = cut(compiled, r'\n(const reviewRuns = new Map\(\);\n.*?\nconst openStep = .*?\n\}\);\n)') + cut(compiled, r'\n    (const withDraft = .*?;)\n')
     got = node(f"const {{joinRun,dropRun}}=await import({json.dumps((client_modules / 'loading.js').as_uri())}),status={json.dumps(status)};" + r"""
 const ran=[],w={id:'w',status:'draft'},full={workspace:{...w,status,revision:4},shifts:[]},whole=null,windowDraft=true,held=()=>full,reportError=e=>{throw e;},
-  view='schedule',workspaceId='w',schedSubPage=()=>false,onSessionReset=()=>{},notify=message=>ran.push(message),publishDialog=async d=>{ran.push('dialog '+d.workspace.revision);},stepWait=()=>undefined;
+  view='schedule',workspaceId='w',schedSubPage=()=>false,onSessionReset=()=>{},notify=message=>ran.push(message),publishDialog=async d=>{ran.push('dialog '+d.workspace.revision);},stepWait=()=>undefined,stepSaveBlock=()=>null;
 async function loadWhole(_,act){return act();}
 """ + parts + r"""
 const press=()=>openStep(w,open=>withDraft(open)()),first=press();press();await first;

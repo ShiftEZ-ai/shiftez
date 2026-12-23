@@ -9,6 +9,8 @@ from bisect import bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 from fractions import Fraction
+import hashlib
+import json
 from math import floor
 from zoneinfo import ZoneInfo
 
@@ -177,6 +179,53 @@ def duty_alternation_leeway(rule, minimum):
     return max(tol_units, pct_val)
 
 
+def duty_alternation_policies(data):
+    """The advisory alternation rules in force in this rota, exactly as the checks and solvers read them."""
+    from .conditions import active_rules, counting_views
+    from .fairness import rota_dates
+    first, last = rota_dates(data)
+    if not any((rule := p['definition']['rule'])['kind'] == 'duty_alternation'
+               or rule['kind'] == 'catalogue' and rule.get('id') == 'duty_alternation' for p in data.get('policies', ())):
+        return []
+    # The whole rule set: another rule may override one of these.
+    rules = [p for p in active_rules(data['policies'], context=data)
+             if p['definition']['rule']['kind'] == 'duty_alternation' and p['definition']['severity'] == 'advisory'
+             and p['department_id'] == data['workspace']['department_id']
+             and (not p.get('starts_on') or str(p['starts_on']) < str(last))
+             and (not p.get('ends_on') or str(first) < str(p['ends_on']))]
+    return counting_views(data, rules)
+
+
+def alternation_history_key(policy):
+    """One alternation line's key in `fairness_history`; stable between the ledger read and every evaluator."""
+    from .conditions import counting_key
+    line = policy.get('template_line') or {}
+    identity = json.dumps([policy.get('revision'), line.get('id'), line.get('slot'), counting_key(policy)],
+                          separators=(',', ':'), default=str)
+    return f"{policy['id']}:turns:{hashlib.sha256(identity.encode()).hexdigest()[:24]}"
+
+
+def alternation_history_goal(data, policy, until):
+    """The Fair share measurement of an alternation line's turns before `until` (None when nothing is that old).
+
+    Turns start at the configured sequence date. Without one they follow the default Fair share period, but never
+    start before the rule itself does."""
+    from packages.contracts.schemas import DEFAULT_FAIR_SHARE_WINDOW
+    from .fairness import period_bounds, rota_dates
+    rule = policy['definition']['rule']
+    if rule.get('sequence_starts_on'):
+        start = date.fromisoformat(str(rule['sequence_starts_on']))
+    else:
+        start, _ = period_bounds(data.get('fairness_default_window') or DEFAULT_FAIR_SHARE_WINDOW, *rota_dates(data))
+        if policy.get('starts_on'):
+            start = max(start, date.fromisoformat(str(policy['starts_on'])))
+    if start >= until:
+        return None
+    return {**policy, 'definition': {**policy['definition'], 'rule': {
+        'kind': 'balance_goal', 'metric': 'lead_turns' if rule.get('lead_only') else 'duties',
+        'period': 'custom', 'starts_on': start.isoformat(), 'ends_on': until.isoformat()}}}
+
+
 def duty_alternation_context(data, policy):
     """Canonical governed units, eligible pools and active priority tiers for a duty_alternation rule."""
     from .validation import (counting_policy, coverage_eligible, effective_type_definition,
@@ -193,6 +242,14 @@ def duty_alternation_context(data, policy):
     person_order = _configured_person_order(policy)
     counted = counting_policy(policy)
     dept_id = policy.get('department_id')
+    # The ledger holds the turns before `until`; the sessions in this snapshot supply every later one.
+    recorded = (data.get('fairness_history') or {}).get(alternation_history_key(policy)) or {}
+    until = date.fromisoformat(recorded['until']) if recorded.get('until') else None
+    prior_turns = {pid: int(row['value']) for pid, row in recorded.get('people', {}).items() if row['value']}
+    # An explicit sequence date also counts the published turns it covers from before the rule took effect.
+    rota_first = date.fromisoformat(str(data['workspace']['starts_on']))
+    dated = counted.get('starts_on') or counted.get('ends_on')
+    earlier = {**counted, 'starts_on': None, 'ends_on': None} if seq_start is not None and dated else counted
 
     if lead_only and '_leadership_cache' not in data:
         data = dict(data)
@@ -206,16 +263,16 @@ def duty_alternation_context(data, policy):
             continue
         start, end = aware(shift['start']), aware(shift['end'])
         d = day_of(start, zone)
-        if seq_start is not None and d < seq_start:
+        if seq_start is not None and d < seq_start or until is not None and d < until:
             continue
-        if not within_dates(counted, start, end, zone):
+        if not within_dates(earlier if d < rota_first else counted, start, end, zone):
             continue
         if not session_matches(data, counted['definition']['scope'], shift):
             continue
         governed.append((d, shift))
 
     if not governed:
-        return {'unit': unit, 'lead_only': lead_only, 'sequence_starts_on': seq_start,
+        return {'unit': unit, 'lead_only': lead_only, 'sequence_starts_on': seq_start, 'prior_turns': prior_turns,
                 'units': [], 'eligible': {}, 'active_tier': {}, 'tier_index': {}, 'person_order': person_order}
 
     def sort_people(pids):
@@ -223,13 +280,14 @@ def duty_alternation_context(data, policy):
 
     eligible, active_tier, tier_index = {}, {}, {}
     all_people = sorted(data.get('people', ()))
-    for _, shift in governed:
+    for d, shift in governed:
         sid = shift['id']
         start, end = aware(shift['start']), aware(shift['end'])
+        applied = earlier if d < rota_first else counted
         definition = effective_type_definition(data, shift)
         pool = []
         for pid in all_people:
-            if not policy_applies(data, counted, pid, shift, start, end):
+            if not policy_applies(data, applied, pid, shift, start, end):
                 continue
             if not coverage_eligible(data, shift, definition, pid, start, end):
                 continue
@@ -266,6 +324,7 @@ def duty_alternation_context(data, policy):
         'unit': unit,
         'lead_only': lead_only,
         'sequence_starts_on': seq_start,
+        'prior_turns': prior_turns,
         'units': units,
         'eligible': eligible,
         'active_tier': active_tier,
@@ -286,7 +345,7 @@ def _evaluate_duty_alternation(data, policy, focus, add):
     seq_start = ctx['sequence_starts_on']
     strict_zero_tol = (rule.get('tolerance_units') in (None, 0)
                        and Fraction(str(rule.get('tolerance_percent', 0))) == 0)
-    turns = defaultdict(int)
+    turns = defaultdict(int, ctx['prior_turns'])
     prev_worked = {}
 
     def assigned_on(shift, pid):
@@ -525,7 +584,7 @@ def wish_outcomes(data, worked=None):
 
 def rotation_decision_rationale(data, shifts=None, focus=None):
     """Structured per-session rationale for duty_alternation and least_used_lead rotation rules."""
-    from .allocation_score import _Numbers, _sequence_start_date, rotation_leeway
+    from .allocation_score import _Numbers, _sequence_start_date, prior_lead_turns, rotation_leeway
     from .candidate_evidence import candidate_evidence
     from .conditions import active_rules, counting_views, reported_rule_id
     from .fairness import goal_applies
@@ -592,7 +651,7 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
         lead_only = ctx['lead_only']
         seq_start = ctx['sequence_starts_on']
         priority_groups = rule.get('priority_groups') or []
-        turns = defaultdict(int)
+        turns = defaultdict(int, ctx['prior_turns'])
         prev_worked = {}
 
         def assigned_on(shift, pid):
@@ -635,8 +694,9 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
                             reason = 'same_day_continuity'
                             msg = f'Continued same-day whole-day alternation ({prior} prior day turns)'
                         elif priority_groups and pid in active_set and len(active_set) < len(pool):
-                            reason = 'highest_eligible_seniority_tier'
-                            msg = f"Highest eligible priority tier {t_idx}" + (f" ({t_label})" if t_label else '')
+                            reason, msg = leadership.selected_tier_reason(t_idx, t_label, [
+                                (n, leadership.selection_tier_label(work, priority_groups[n - 1]), 'no eligible candidate')
+                                for n in range(1, t_idx)])
                         elif prior == min_turns and not prev_worked.get(pid):
                             reason = 'fewest_rotation_turns'
                             msg = f'Next in fair alternating cadence ({prior} prior turns)'
@@ -746,21 +806,23 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
         if '_leadership_cache' not in work:
             leadership.prepare(work)
         q = _Numbers()
-        for policy, history in lead_goals:
+        prior_turns = {(sid, id(policy)): counts
+                       for sid, rows in prior_lead_turns({**work, 'shifts': live_shifts}, lead_goals).items()
+                       for policy, counts in rows}
+        for policy, _ in lead_goals:
             rule = policy['definition']['rule']
             unit_kind = rule.get('alternation_unit', 'session')
             seq_start = _sequence_start_date(rule)
-            turns = {pid: int(row.get('value', 0)) for pid, row in history.items()}
             ordered_shifts = sorted(live_shifts, key=lambda s: (aware(s['start']), s['id']))
             from itertools import groupby
             for day, day_group in groupby(ordered_shifts, key=lambda s: day_of(s['start'], zone)):
                 day_group = list(day_group)
                 if seq_start is not None and day < seq_start:
                     continue
-                day_led = set()
                 earlier_today = set()
                 for shift_idx, shift in enumerate(day_group):
                     sid = shift['id']
+                    turns = prior_turns.get((sid, id(policy)), {})
                     start, end = aware(shift['start']), aware(shift['end'])
                     if not within_dates(policy, start, end, zone):
                         continue
@@ -841,15 +903,7 @@ def rotation_decision_rationale(data, shifts=None, focus=None):
                             'selected': selected_rows,
                             'skipped': skipped_rows,
                         })
-                    for pid in selected_pids:
-                        if unit_kind == 'day':
-                            day_led.add(pid)
-                            earlier_today.add(pid)
-                        else:
-                            turns[pid] = turns.get(pid, 0) + 1
-                if unit_kind == 'day':
-                    for pid in day_led:
-                        turns[pid] = turns.get(pid, 0) + 1
+                    earlier_today.update(selected_pids)
 
     decisions.sort(key=lambda r: (r['start'], r['shift_id'], r['rule_id']))
     return decisions

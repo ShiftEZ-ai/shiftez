@@ -409,6 +409,68 @@ def test_a_declined_rule_leaves_the_list_and_the_older_row_comes_back(h):
     assert not listed(h, 'duty_spacing') and listed(h, 'rest_between_duties')
 
 
+class Page:
+    """An open Rules page: it sends the tag of the list it has, so a tag that misses a change keeps the old list."""
+
+    def __init__(self, h, role):
+        self.h, self.client, self.tag, self.body = h, h.client(role), None, None
+        assert self.changed()
+
+    def changed(self):
+        reply = self.client.get('/api/rules/catalogue', headers={'If-None-Match': self.tag} if self.tag else {})
+        assert reply.status_code in (200, 304), reply.text
+        if reply.status_code == 200:
+            self.tag, self.body = reply.headers['etag'], reply.json()
+        return reply.status_code == 200
+
+    def shows(self):
+        """Both rest rows and the overlap at handover: missing, empty, waiting or on."""
+        rows = {entry['id']: entry for entry in self.body['entries']}
+        return tuple('missing' if row is None else 'on' if row['rule'] else 'waiting' if row['proposed'] else 'empty'
+                     for row in map(rows.get, ('duty_spacing', 'rest_between_duties', 'handover_overlap')))
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver'])
+@databases
+def test_an_open_page_follows_every_approval_decline_and_retirement(h, role):
+    h.workspace('The stored list belongs to a rota')
+    waiting, declined = waiting_rest(h), propose(h, 'handover_overlap', [], catalogue_version=2)['record']
+    h.policy(WEEKLY_CAP)
+    page = Page(h, role)
+    assert page.shows() == ('waiting', 'missing', 'waiting')
+
+    def after(step, *shown):
+        done = step()
+        assert page.changed() and page.shows() == shown
+        assert not page.changed()  # and only then
+        assert Page(h, role).body == page.body
+        return done
+
+    after(lambda: h.command('approver', 'policy.decline', {'reason': 'Not needed'}, declined['id'], declined['revision']),
+          'waiting', 'missing', 'missing')
+    rule = after(lambda: activate(h, waiting)['record'], 'on', 'missing', 'missing')
+    older = after(lambda: older_catalogue_rule(h, 'rest_between_duties', number(8), 'on'), 'on', 'on', 'missing')
+    after(lambda: retire_rule(h, older, 'No longer needed'), 'on', 'missing', 'missing')
+    after(lambda: retire_rule(h, rule, 'No longer needed'), 'missing', 'empty', 'missing')
+
+
+@databases
+def test_a_list_stored_before_this_release_is_not_used_again(h, monkeypatch):
+    """Nothing in the department changes with a release, so the stored list and an open page's tag must."""
+    from apps.api.services import rule_catalogue
+
+    h.workspace('The stored list belongs to a rota')
+    waiting_rest(h)
+    h.policy(WEEKLY_CAP)
+    stamp = rule_catalogue._catalogue_stamp
+    with monkeypatch.context() as before:
+        before.setattr(rule_catalogue, '_catalogue_stamp', lambda db, actor: ('rules-in-force-v12', *stamp(db, actor)[1:]))
+        before.setattr(rule_catalogue, '_mixed_registry', lambda legacy, native, rows, native_ids: legacy)
+        page = Page(h, 'approver')
+        assert page.shows() == ('missing', 'empty', 'missing')
+    assert page.changed() and page.shows() == ('waiting', 'missing', 'missing')
+
+
 @databases
 def test_a_rota_that_breaks_the_approved_rule_is_not_published(h):
     """Submitted and approved before the rule was: Publish is where it is met."""

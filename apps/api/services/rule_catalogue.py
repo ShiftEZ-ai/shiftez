@@ -1538,7 +1538,8 @@ def _catalogue_stamp(db, actor):
         func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v12', department.revision, department.catalogue_revision, organisation.revision,
+    # Raise the version whenever the same rows give another list: it is stored, and an open page keeps its tag, across releases.
+    return ('rules-in-force-v13', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 

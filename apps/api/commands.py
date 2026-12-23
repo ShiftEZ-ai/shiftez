@@ -11,7 +11,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, retry_write, transaction
+from .db import DatabaseWriteTimeout, inputs_moved, retry_write, transaction
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
@@ -1321,6 +1321,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 command.kind == "bulk.apply" and authorizations and all(
                     is_department_content_write(**value) for value in authorizations)):
             result["activity"] = live.activity(db, actor.department_id)
+        # The sender's page need not read again for revisions its own save raised, and only then (app.ts, onPulse).
+        result["inputs_moved"] = inputs_moved(db, actor.organisation_id)
         if activation_command:
             timings = dict(policies.activation_phase_timings(db))
             timings['serialized_writer'] = time.monotonic() - writer_started

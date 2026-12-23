@@ -13930,8 +13930,8 @@ function followAccess(now:Row|Me):boolean{
   return true;
 }
 /** The page stays but a role is gone: it is drawn again at once, whatever is under way (a save, a press, an open menu,
- *  someone typing), and the old one cannot be used meanwhile. With `keeps`, what is open closes too: messages with an
- *  action, panels (unless `keeps`, or a save may come from it)
+ *  someone typing), and the old one cannot be used meanwhile. With `keeps`, what is open closes too: the action of a
+ *  message, panels (unless `keeps`, or a save may come from it)
  *  and windows, but not the export of a published rota. A Submit or Publish still opening
  *  ends. What the person typed is given back. */
 function drawForRoles(roles:string[],keeps?:(panel:string)=>boolean){
@@ -13939,8 +13939,8 @@ function drawForRoles(roles:string[],keeps?:(panel:string)=>boolean){
   const editing=dockDirty()||!!document.querySelector('.dock-panel :is(form,.pc-step,.side-step)'),dock=!!keeps&&!!dockKey()&&(editing||ownSavingNow()||!keeps(dockKey()));
   const typed=typedWords([...windows,...(dock?document.querySelectorAll('.dock-panel'):[]),...(main?[main]:[])]);
   dropSteps();dropHoverCard();closePopover();for(const d of windows)closeDialog(d);if(dock)closeDock();
-  if(keeps)for(const t of document.querySelectorAll('#toast-tray>.toast.with-action'))t.remove();
-  tellSave();clearOfflineDuties();
+  if(keeps)wordsOnly(toastsNow());
+  tellSave(undefined,!!keeps);clearOfflineDuties();
   me={...me!,roles};renderSerial++;drops++;  // a draw or a live check begun for the old roles is no answer now
   applyDriftInputs();forgetReads(null);forgetSchedule();forgetDraftFixes(workspaceId);  // read for the old roles, or before a change still waiting to be drawn
   setEarlier([...main?.children||[],...document.querySelectorAll('.topbar :is(.planner-bar,.page-actions)')] as HTMLElement[]);
@@ -13952,22 +13952,34 @@ async function startForRoles(){
   deferredPulse=burst=null;refreshHeard=false;catalogues={people:[]};catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();
   const was=me;await boot(null,document.querySelector<HTMLElement>('#main'));if(me&&me!==was)notify('Your access changed.','info');
 }
-/** A save on its way as access goes is still answered in one sentence, even if what waited for the answer has closed: the
- *  answer nobody else said, or (`started`: the app started again, which drops the reply) how the save ended. */
-function tellSave(started?:Promise<unknown>){
-  if(!ownSavingNow())return;
-  const who=me?.identity_id,end=new AbortController(),{signal}=end;
+const toastsNow=()=>[...document.querySelectorAll<HTMLElement>('#toast-tray .toast')];
+/** A message keeps its words; what it offers to do (Undo, Open) belonged to the role that is gone. */
+const wordsOnly=(toasts:HTMLElement[])=>{for(const t of toasts){t.classList.remove('with-action');t.querySelectorAll('.toast-action').forEach(b=>b.remove());}};
+const saveEnded=(e:Event)=>{const d=(e as CustomEvent).detail||{};
+  return e.type==='rota-saved'?d.kind==='generation.apply'&&!applyWrote(d.result)?SAVE_OUTCOME.refused:SAVE_OUTCOME.saved
+    :!d.message||d.code==='SAVE_UNCONFIRMED'?SAVE_OUTCOME.unknown:SAVE_OUTCOME.refused;};
+/** How the person's last save ended, and the messages that stood before its own. */
+let lastAnswer:{ended:string;at:number;before:Element[]}|null=null;
+for(const type of ['rota-saved','rota-save-failed'])window.addEventListener(type,e=>{if(ownSave(e))lastAnswer={ended:saveEnded(e),at:Date.now(),before:toastsNow()};});
+onSessionReset(()=>{lastAnswer=null;});
+/** A save under way (or only just answered) as access goes is still answered in one sentence, whatever closed meanwhile.
+ *  The page stays: the answer nobody else said (`plain`: without an action). `started`: the app starts again, which drops
+ *  the reply and every message, so how the save ended is said once the new page stands. */
+function tellSave(started?:Promise<unknown>,plain=false){
+  const who=me?.identity_id,end=new AbortController(),{signal}=end,last=lastAnswer;
   const say=async(said:string)=>{await started;if(me?.identity_id===who)notify(said,said===SAVE_OUTCOME.saved?'info':'warning');};
-  const answered=(e:Event)=>{const d=(e as CustomEvent).detail||{};
-    if(!started&&!ownSave(e))return;end.abort();
-    const said=e.type!=='rota-saved'?!d.message||d.message===SESSION_CHANGED_MESSAGE?SAVE_OUTCOME.unknown:String(d.message)
-      :d.kind==='generation.apply'&&!applyWrote(d.result)?SAVE_OUTCOME.refused:SAVE_OUTCOME.saved;
-    if(started){void say(said);return;}
-    const toasts=()=>[...document.querySelectorAll('#toast-tray .toast')],before=toasts();
-    window.setTimeout(()=>{
-      if(!toasts().some(t=>!before.includes(t))&&![...document.querySelectorAll('dialog[open] form')].some(f=>f.textContent?.includes(said)))void say(said);});};
-  if(started&&stepSaveBlock()?.way)void say(SAVE_OUTCOME.unknown);  // a merge goes on in its job, which nothing here follows now
-  else for(const type of started?['rota-save-outlived']:['rota-saved','rota-save-failed'])window.addEventListener(type,answered,{signal});
+  if(started&&last&&(Date.now()-last.at<2000||toastsNow().some(t=>!last.before.includes(t))))void say(last.ended);
+  if(!ownSavingNow())return;
+  if(started){
+    if(stepSaveBlock()?.way)void say(SAVE_OUTCOME.unknown);  // a merge goes on in its job, which nothing here follows now
+    else window.addEventListener('rota-save-outlived',e=>{end.abort();const {message}=(e as CustomEvent).detail;void say(message===SESSION_CHANGED_MESSAGE?SAVE_OUTCOME.unknown:message);},{signal});
+    return;
+  }
+  const answered=(e:Event)=>{if(!ownSave(e))return;end.abort();
+    const ended=saveEnded(e),said=ended===SAVE_OUTCOME.refused&&String((e as CustomEvent).detail?.message||'')||ended,before=toastsNow();
+    window.setTimeout(()=>{const own=toastsNow().filter(t=>!before.includes(t));if(plain)wordsOnly(own);
+      if(!own.length&&![...document.querySelectorAll('dialog[open] form')].some(f=>f.textContent?.includes(said)))void say(said);});};
+  for(const type of ['rota-saved','rota-save-failed'])window.addEventListener(type,answered,{signal});
 }
 /** The page is no longer the person's to see: everything it read, drew or had under way ends as it does at a sign-out, and
  *  the app starts again at the same address with the access they have now. */

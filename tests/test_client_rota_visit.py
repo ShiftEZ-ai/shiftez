@@ -117,33 +117,44 @@ const exported={querySelector:()=>({})},form={querySelector:()=>null},exportServ
 const document={querySelector:()=>null,querySelectorAll:q=>q.startsWith('dialog')?[exported,form]:[]};
 const dockDirty=()=>false,dockKey=()=>'',ownSavingNow=()=>false,typedWords=()=>[],dropHoverCard=()=>{},closePopover=()=>{},closeDock=()=>{};
 const closeDialog=d=>log.push(d===form?'form closed':'export closed'),showTyped=()=>{},ACCESS_CHANGED='';
-let me={roles:['coordinator','auditor']},renderSerial=0,drops=0;const applyDriftInputs=()=>{},forgetReads=()=>{},forgetSchedule=()=>{},forgetDraftFixes=()=>{},workspaceId='',tellSave=()=>{},setEarlier=()=>{},startForRoles=()=>log.push('drawn for '+me.roles),clearOfflineDuties=()=>{};
+let me={roles:['coordinator','auditor']},renderSerial=0,drops=0;const applyDriftInputs=()=>{},forgetReads=()=>{},forgetSchedule=()=>{},forgetDraftFixes=()=>{},workspaceId='',tellSave=()=>{},toastsNow=()=>[],wordsOnly=()=>{},setEarlier=()=>{},startForRoles=()=>log.push('drawn for '+me.roles),clearOfflineDuties=()=>{};
 drawForRoles(['auditor'],()=>true);console.log(JSON.stringify([log,reviewRuns.size,stepReads.size]));process.exit(0);""")
     assert got == [['dropped schedule|w1', 'forgot w1', 'form closed', 'drawn for auditor'], 0, 0]
 
 
-@pytest.mark.parametrize('ends, said', [
-    # The page stays: only an answer nobody else has said. The app started again: how the save ended, once it is drawn.
-    ("fail('No permission');", ['No permission']), ("fail('No permission');tray.push('No permission. Report');", []),
-    ("saved();fail('A later one');", ['The change you were saving was saved.']), ("saved();tray.push('Session saved. Undo');", []),
-    ("saved({kind:'generation.apply'});", ['The change you were saving was not saved.']),
-    ("again=true;merging={way:{}};", ['drawn', 'It is not known whether the change you were saving was saved. Check the page.']), ("again=true;fail(SAVE_OUTCOME.refused);", ['drawn', 'The change you were saving was not saved.']),
-    ("again=true;fail(SAVE_OUTCOME.saved);", ['drawn', 'The change you were saving was saved.']),
-    ("again=true;fail(SESSION_CHANGED_MESSAGE);", ['drawn', 'It is not known whether the change you were saving was saved. Check the page.']),
-    ("again=true;me={identity_id:'other'};fail(SAVE_OUTCOME.saved);", ['drawn'])])
-def test_a_save_on_its_way_is_answered_once(client_modules, ends, said):
+SAVED, REFUSED, UNKNOWN = ('The change you were saving was saved.', 'The change you were saving was not saved.',
+                           'It is not known whether the change you were saving was saved. Check the page.')
+
+
+@pytest.mark.parametrize('before, after, said', [
+    # The page stays: only an answer nobody else has said, and nothing to press that is no longer theirs.
+    ('', "fail('No permission');", ['No permission']), ('', "fail('No permission');toast('No permission');", []),
+    ('', "saved();fail('A later one');", [SAVED]), ('', "saved();toast('Session saved.');", []),
+    ('', "saved({kind:'generation.apply'});", [REFUSED]), ('', "fail('Lost','SAVE_UNCONFIRMED');", [UNKNOWN]),
+    # The app starts again: how the save ended, once the new page stands.
+    ('again=true;', 'outlived(SAVE_OUTCOME.refused);', ['drawn', REFUSED]), ('again=true;', 'outlived(SAVE_OUTCOME.saved);', ['drawn', SAVED]),
+    ('again=true;', 'outlived(SESSION_CHANGED_MESSAGE);', ['drawn', UNKNOWN]), ('again=true;merging={way:{}};', '', ['drawn', UNKNOWN]),
+    ('again=true;', "me={identity_id:'other'};outlived(SAVE_OUTCOME.saved);", ['drawn']),
+    # Answered just before: its own message goes with the page.
+    ("again=true;saving=false;saved();toast('Staff 01 marked absent.');", '', ['drawn', SAVED]),
+    ("again=true;saving=false;saved();toast('Staff 01 marked absent.');later=60000;", '', ['drawn', SAVED]),
+    ("again=true;saving=false;saved();later=60000;", '', ['drawn'])])  # long ago, and nothing of it on screen
+def test_a_save_on_its_way_is_answered_once(client_modules, before, after, said):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    assert node(client_modules, "const {SAVE_OUTCOME,SESSION_CHANGED_MESSAGE}=await at('api.js');"
-                + cut(source, r'\n(function tellSave\(started\) \{.*?\n\})\n') + r"""
-globalThis.window=new EventTarget();window.setTimeout=setTimeout;
-let me={identity_id:'me'},again=false;const log=[],tray=['An older message'],ownSavingNow=()=>true,ownSave=()=>true,notify=words=>log.push(words);
-const document={querySelectorAll:q=>q.startsWith('#')?tray:[]};
-const say=(type,message,more)=>window.dispatchEvent(Object.assign(new Event(type),{detail:{message,...more}})),fail=m=>say(again?'rota-save-outlived':'rota-save-failed',m),saved=more=>say('rota-saved','',more);
-let merging=null;const stepSaveBlock=()=>merging,applyWrote=r=>!!r?.wrote;
-""" + ('again=true;' if 'again' in ends else '') + ('merging={way:{}};' if 'merging' in ends else '') + r"""
+    rule = cut(source, r'\n(const toastsNow = .*?\nfunction tellSave\(started, plain = false\) \{.*?\n\})\n')
+    assert node(client_modules, "const {SAVE_OUTCOME,SESSION_CHANGED_MESSAGE}=await at('api.js');" + r"""
+globalThis.window=new EventTarget();window.setTimeout=setTimeout;let later=0;const Date={now:()=>1e6+later};
+let me={identity_id:'me'},again=false,merging=null,saving=true;const log=[],tray=[],ownSavingNow=()=>saving,ownSave=()=>true,notify=words=>log.push(words);
+const stepSaveBlock=()=>merging,applyWrote=r=>!!r?.wrote,onSessionReset=()=>{};
+const toast=textContent=>tray.push({textContent,actions:['Undo'],classList:{remove(){}},querySelectorAll(){return [{remove:()=>this.actions.pop()}];}});
+const document={querySelectorAll:q=>q.startsWith('#')?tray:[]};toast('An older message');
+const say=(type,detail)=>window.dispatchEvent(Object.assign(new Event(type),{detail}));
+const fail=(message,code='FORBIDDEN')=>say('rota-save-failed',{message,code}),saved=more=>say('rota-saved',{...more}),outlived=message=>say('rota-save-outlived',{message});
+""" + rule + '\n' + before + r"""
 const started=new Promise(done=>setTimeout(()=>{log.push('drawn');done();},50));
-tellSave(again?started:undefined);""" + ends.replace('again=true;', '').replace('merging={way:{}};', '') + r"""
-setTimeout(()=>{console.log(JSON.stringify(log.filter(l=>again||l!=='drawn')));process.exit(0);},150);""") == said
+tellSave(again?started:undefined,true);""" + after + r"""
+setTimeout(()=>{if(!again&&tray.slice(1).some(t=>t.actions.length))log.push('an action is left');
+  console.log(JSON.stringify(log.filter(l=>again||l!=='drawn')));process.exit(0);},150);""") == said
 
 
 def test_a_refresh_overtaken_by_a_start_keeps_its_account_to_itself(client_modules):

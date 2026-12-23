@@ -6,10 +6,12 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, reads_settled, wait_held  # noqa: F401
-from .test_browser_access_pages import SAVES, Reader
-from .test_browser_others_changes import SEND
-from .test_browser_published_currency import RELOADED, at
+from .test_browser import browser, holding, live_server, navigate, reads_settled, route_fetch, wait_held  # noqa: F401
+from .test_browser_access_pages import KEEP_MESSAGES, REFUSED, SAVES, Reader, keep_messages
+from .test_browser_others_changes import PULSES, SEND
+from .test_browser_published_changes import published
+from .test_browser_published_currency import RELOADED, at, duty
+from .test_browser_schedule import show
 from .test_browser_session_address import FRAMES
 
 pytestmark = pytest.mark.browser
@@ -79,6 +81,7 @@ def test_an_undo_of_the_draft_under_way_never_holds_a_lost_role(browser, live_se
         page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click()
         page.get_by_role('button', name=re.compile('^Confirm Undo')).click()  # somebody else's edit is asked for twice
 
+    keep_messages(page)
     save = hold_save(page, 'workspace.undo', undo)
     reader.lose('coordinator')
     without(page, 'Coordinator')
@@ -106,7 +109,7 @@ def test_a_lost_role_beside_a_colleagues_change(browser, live_server, h, heard):
         expect(page.locator('.app-footer')).to_contain_text('1 other draft')
         return
     late = []
-    page.route('**/api/me', lambda route: route.continue_() if late else late.append((route, route.fetch())))
+    page.route('**/api/me', lambda route: route.continue_() if late else late.append((route, route_fetch(route))))
     reader.admin.command('catalogue.create', {'catalogue': 'tags', 'value': {'name': 'Synthetic team', 'labels': ['people']}, 'reason': 'Synthetic configuration'})
     wait_held(page, late)
     route, old = late[0]
@@ -125,8 +128,9 @@ def test_a_lost_role_beside_an_own_save_that_moved_the_inputs(browser, live_serv
     reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver', 'auditor')
     page = reader.page
     draft(h, page)
+    keep_messages(page)
     save = own_leave(page, h)
-    reply = save.fetch()
+    reply = route_fetch(save)
     assert reply.ok and reply.json()['inputs_moved'] is True, reply.text()
     reader.lose(role)
     without(page, role.capitalize())
@@ -159,3 +163,76 @@ def test_a_lost_role_before_a_linked_session_opens(browser, live_server, h, role
     expect(page.locator('.wk-panel, .dock-panel').get_by_role('button', name=re.compile('^(Edit session|Save|Add a person|Remove)'))).to_have_count(0) \
         if role == 'coordinator' else expect(page.locator('.wk-panel')).to_be_visible()
     expect(page).to_have_url(re.compile('shift=' + shift))
+
+
+# The server has answered the change (`gate.answers`); the page gets that answer when the test says so.
+GATE = """(() => {const send = window.fetch, gate = window.gate = {answers: []}, open = new Promise(done => {gate.go = done;});
+    window.fetch = async (url, o) => {const reply = await send(url, o);
+        if (String(url).endsWith('/api/commands') && String(o?.body).includes('"publication.change"')) {gate.answers.push(reply.status); await open;}
+        return reply;};})()"""
+ME, POLL = '**/api/me', '**/api/pulse*'
+
+
+@pytest.mark.parametrize('order', ['before the redraw', 'while it reads', 'after it stands', 'in the same moment'])
+@pytest.mark.parametrize('kept', ['auditor', 'nothing'])
+@pytest.mark.parametrize('ends', [200, 403])
+def test_how_a_save_ended_is_said_once_in_every_order(browser, live_server, h, ends, kept, order):
+    """An own save meets the withdrawal. `auditor`: the page stays and is drawn again, with the save's own message.
+    `nothing`: the app starts again, and says how the save ended once the new page stands."""
+    day = published(h)[0].isoformat()
+    reader = Reader(browser, live_server, h, *['staff', 'coordinator'] + (['auditor'] if kept == 'auditor' else []))
+    page = reader.page
+    for script in (PULSES, GATE, KEEP_MESSAGES):
+        reader.context.add_init_script(script)
+    page.reload()
+    page.wait_for_function('() => window.live.seen.length > 0')
+    show(page, f'schedule/week/{day}?edit=none')
+    expect(duty(page, h, 0)).to_have_count(1)
+    reads_settled(page)
+
+    saves = []
+    page.on('request', lambda r: saves.append(r) if r.url.endswith('/api/commands') and r.post_data_json['kind'] == 'publication.change' else None)
+
+    def withdraw():
+        """The server has taken the role; the page has not heard of it."""
+        page.evaluate('() => {live.held = true}')
+        reader.lose('coordinator')
+        page.wait_for_function("() => live.waiting.some(d => !JSON.parse(d).roles.includes('coordinator'))")
+
+    def save():
+        duty(page, h, 0).click()
+        page.locator('.dock-panel').get_by_role('button', name=re.compile('^Change .* on this session$')).first.click()
+        page.get_by_role('menuitem', name=re.compile('^Mark absent')).first.click()
+        page.wait_for_function('() => gate.answers.length === 1')
+        assert page.evaluate('gate.answers') == [ends]
+
+    own = 'marked absent' if ends == 200 else REFUSED
+    outcome = own if kept == 'auditor' else f"The change you were saving was {'' if ends == 200 else 'not '}saved."
+    said = page.locator('.toast').filter(has_text=re.compile(f'{re.escape(own)}|The change you were saving|not known whether'))
+    with holding(page) as held:
+        held.hold(POLL)  # the page's own check would tell it too early
+        for step in (save, withdraw) if ends == 200 else (withdraw, save):
+            step()
+        if order == 'before the redraw':
+            page.evaluate('() => gate.go()')
+            expect(said).to_contain_text(own)
+        if order == 'while it reads':
+            held.hold(ME)
+        held.release(POLL)
+        page.evaluate('() => {%s live.release();}' % ('gate.go();' if order == 'in the same moment' else ''))
+        if order == 'while it reads':
+            wait_held(page, held[ME])
+            page.evaluate('() => gate.go()')
+            if kept == 'auditor':
+                expect(said).to_contain_text(own)
+            held.release(ME)
+        without(page, 'Coordinator')
+        if order == 'after it stands':
+            expect(said).to_have_count(0)
+            page.evaluate('() => gate.go()')
+    expect(said).to_have_count(1)
+    expect(said).to_contain_text(outcome)
+    reads_settled(page, saves)  # a page started again never reads that reply's body
+    without(page, 'Coordinator')
+    expect(said).to_have_count(1)
+    expect(said.locator('.toast-action').filter(has_text='Undo')).to_have_count(0)  # no longer theirs to do

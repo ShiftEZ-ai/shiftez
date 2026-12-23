@@ -11,8 +11,6 @@ from apps.api.db import transaction
 from .governance_support import identity, second_department
 from .test_browser import TEST_PASSWORD, browser, draft_chip, holding, live_server, navigate, planner_tool, reads_settled, sign_in, wait_held  # noqa: F401
 from .test_browser_requests import new_request
-from .test_browser_published_changes import published
-from .test_browser_schedule import show
 from .test_browser_published_currency import RELOADED, WIDE, Other, at, duty, open_export, rota, week  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -85,7 +83,7 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
         duty(page, h, 0).click()
     elif open_ == 'export':
         dialog = open_export(page)
-        # A message with an action goes in the same step that decides what stays open (app.ts closeOpened).
+        # A message loses its action in the same step that decides what stays open (app.ts drawForRoles).
         page.evaluate("""() => {const tray = document.querySelector('#toast-tray') || document.body.appendChild(Object.assign(document.createElement('div'), {id: 'toast-tray'}));
             tray.append(Object.assign(document.createElement('div'), {className: 'toast with-action', id: 'offer'}));}""")
         expect(page.locator('#offer')).to_have_count(1)
@@ -94,7 +92,7 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
         expect(page.locator('dialog[open] form')).to_be_visible()
     reader.lose('coordinator')
     if open_ == 'export':
-        expect(page.locator('#offer')).to_have_count(0)
+        expect(page.locator('#offer')).not_to_have_class(re.compile('with-action'))
         expect(dialog).to_be_visible()
     else:
         expect(page.locator('dialog[open]')).to_have_count(0)
@@ -115,30 +113,24 @@ def test_a_role_that_still_reads_the_rota_keeps_it(browser, live_server, h, open
 
 
 SAVES = '**/api/commands'
+KEEP_MESSAGES = "(() => {const wait = window.setTimeout; window.setTimeout = (f, ms, ...a) => wait(f, ms >= 7000 && ms <= 14000 ? 2 ** 30 : ms, ...a);})()"
 REFUSED = 'Your current role does not permit this action'
 
 
-def answer(route, then):
-    """Sends a held save on: `then` runs once the server has decided it, before the page has the reply."""
-    reply = route.fetch()
-    then()
-    route.fulfill(response=reply)
-    return reply.status
+def keep_messages(page):
+    """Messages never run out of time, however slow the machine: one that is missing was lost."""
+    page.evaluate(KEEP_MESSAGES)
 
 
-@pytest.mark.parametrize('busy', ['save refused', 'save accepted', 'form saving', 'typing'])
+@pytest.mark.parametrize('busy', ['save refused', 'form saving', 'typing'])
 def test_a_lost_role_is_drawn_before_anything_under_way_ends(browser, live_server, h, busy):
     """Nothing holds the draw for the roles left: not the person's own save (unanswered here until the page is drawn), nor
     someone typing. The save's answer is said once, afterwards."""
-    day = at(6)[:10]
-    if busy == 'save accepted':
-        day = published(h)[0].isoformat()  # only a duty still to come can change
-    else:
-        rota(h)
+    rota(h)
     reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'auditor')
     page = reader.page
-    show(page, f'schedule/week/{day}?edit=none')
-    expect(duty(page, h, 0)).to_have_count(1)
+    week(page, h)
+    keep_messages(page)
     reads_settled(page)
     new_rota = page.get_by_role('button', name='New rota', exact=True)
     with holding(page) as held:
@@ -157,17 +149,13 @@ def test_a_lost_role_is_drawn_before_anything_under_way_ends(browser, live_serve
             wait_held(page, held[SAVES])
         else:
             duty(page, h, 0).click()
-            page.locator('.dock-panel').get_by_role('button', name=re.compile('^Change .* on this session$')).first.click()
+            page.locator('.dock-panel').get_by_role('button', name=re.compile('^Change .* on this session$')).click()
             held.hold(SAVES)
             page.get_by_role('menuitem', name=re.compile('^Mark absent')).first.click()
             wait_held(page, held[SAVES])
-        if busy == 'save accepted':
-            route, = held.routes.pop(SAVES)
-            assert answer(route, lambda: (reader.lose('coordinator'), expect(new_rota).to_have_count(0, timeout=RELOADED))) == 200
-        else:
-            reader.lose('coordinator')
-            # Drawn for the roles left, and usable, while the save is still unanswered.
-            expect(page.locator('.topbar').get_by_text('New rota', exact=True)).to_have_count(0, timeout=RELOADED)
+        reader.lose('coordinator')
+        # Drawn for the roles left, and usable, while the save is still unanswered.
+        expect(page.locator('.topbar').get_by_text('New rota', exact=True)).to_have_count(0, timeout=RELOADED)
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=RELOADED)
         expect(page.locator('#main [inert], .topbar [inert]')).to_have_count(0)
         expect(duty(page, h, 0)).to_have_count(1)
@@ -175,10 +163,9 @@ def test_a_lost_role_is_drawn_before_anything_under_way_ends(browser, live_serve
             given = page.get_by_role('dialog', name='What you typed', exact=True)
             expect(given.get_by_role('textbox')).to_have_value('My own words')
             return
-        if busy != 'save accepted':
-            assert len(held[SAVES]) == 1
-            held.release(SAVES)
-    said = page.locator('.toast').filter(has_text='marked absent' if busy == 'save accepted' else REFUSED)
+        assert len(held[SAVES]) == 1
+        held.release(SAVES)
+    said = page.locator('.toast').filter(has_text=REFUSED)
     expect(said).to_have_count(1)
     expect(new_rota).to_have_count(0)
     expect(page.locator('.dock-panel, dialog[open]:not([data-typed])')).to_have_count(0)

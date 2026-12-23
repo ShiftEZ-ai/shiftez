@@ -2978,6 +2978,19 @@
         },
         "title": "Lines",
         "type": "array"
+      },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
       }
     },
     "required": [
@@ -10476,6 +10489,19 @@
             ],
             "default": null,
             "title": "Population Note"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "must": {
             "minimum": 0,
@@ -30208,6 +30234,19 @@
             "default": null,
             "title": "Population Note"
           },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
+          },
           "must": {
             "minimum": 0,
             "title": "Must",
@@ -39321,6 +39360,19 @@
         "maxItems": 2000,
         "title": "Conflicts",
         "type": "array"
+      },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
       }
     },
     "required": [
@@ -75663,6 +75715,19 @@
             "default": null,
             "title": "Population Note"
           },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
+          },
           "must": {
             "minimum": 0,
             "title": "Must",
@@ -89282,6 +89347,19 @@
             "default": null,
             "title": "Population Note"
           },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
+          },
           "must": {
             "minimum": 0,
             "title": "Must",
@@ -90451,6 +90529,19 @@
             "minimum": 0,
             "title": "Could",
             "type": "integer"
+          },
+          "rules_note": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rules Note"
           },
           "checking": {
             "default": false,

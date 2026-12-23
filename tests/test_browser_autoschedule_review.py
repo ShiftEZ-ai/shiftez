@@ -521,10 +521,10 @@ def test_a_run_whose_worker_was_lost_says_run_it_again_and_does(browser, cp_serv
         page.clock.fast_forward(3_500)
         failed = panel.locator('.auto-outcome.err')
         expect(failed).to_contain_text('Auto-schedule could not finish', timeout=15000)
-        expect(failed).to_contain_text(job_stop('generation', 'WORKER_LEASE_EXPIRED')['message'])
+        expect(failed).to_contain_text(job_stop('generation', 'WORKER_ATTEMPTS_USED')['message'])
         expect(panel).not_to_contain_text('gives the same result')
         expect(panel).not_to_contain_text('Recovered after')
-        expect(panel).not_to_contain_text('WORKER_LEASE_EXPIRED')
+        expect(panel).not_to_contain_text('WORKER_ATTEMPTS_USED')
         expect(panel.get_by_role('button', name='Report this problem', exact=True)).to_be_visible()
         shot(page, 'asr-interrupted-1440-light', full_page=False)
         # The footer's one next move is the run itself.

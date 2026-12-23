@@ -20,7 +20,7 @@ from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, 
 from .common import scoped, expected
 from .job_slots import CHECK_NOT_STARTED, expire_validation
 from .planning import draft, changed, chunks, assignment_source
-from .generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
+from .generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                 generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
                                 generation_resume_days, generation_admitted, generation_boolean, generation_search_receipt,
@@ -840,7 +840,7 @@ def cancel_job(db, actor, command):
                                            completed_before_cancel=completed_before_cancel):
             clear_generation_resume(db, job_id=job.id)
         retain_terminal_generation_manifest(job)
-        clear_clash_candidate_evidence(db, job)
+        clear_candidate_evidence(db, job)
     if job.kind == "swap_audience":
         from .swaps import store_audience
         store_audience(db, job.input_snapshot, None, "CANCELLED")

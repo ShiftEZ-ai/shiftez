@@ -48,6 +48,34 @@ def harness(request):
     return request.getfixturevalue(request.param)
 
 
+# Words somebody typed about the person, beside the numbers of a rule.
+TYPED = {"name": "Synthetic Rulename", "owner": "Synthetic Ruleowner", "source": "Synthetic Rulesource",
+         "note": "Synthetic Linenote", "reason": "Synthetic Exceptionreason"}
+
+
+def publish_with_rules_about(h, pid):
+    """A published rota whose check used a rule and an exception for this person; returns the kept row's text."""
+    category = h.configure("categories", {"name": "Synthetic rank", "starts_on": "2020-01-01"})["record"]["id"]
+    h.command("admin", "membership.create", {"person_id": pid, "category_id": category, "starts_on": "2020-01-01", "ends_on": None})
+    about = {"conditions": [{"field": "person_ids", "values": [pid]}]}
+    proposal = h.command("coordinator", "policy.create", {**{key: TYPED[key] for key in ("name", "owner", "source")},
+        "starts_on": "2020-01-01", "definition": {"exception_allowed": True, "scope": {"person_id": pid},
+            "rule": {"kind": "max_duties", "maximum": 5, "window": "week"}}})["record"]
+    rule = h.command("approver", "policy.activate", {"reason": "Independent review"}, proposal["id"], proposal["revision"])["record"]
+    asked = h.command("coordinator", "exception.create", {"policy_id": rule["id"], "person_id": pid, "starts_on": "2026-10-04",
+                                                          "ends_on": "2026-10-11", "reason": TYPED["reason"]})["record"]
+    h.command("approver", "exception.approve", {"reason": TYPED["reason"]}, asked["id"], asked["revision"])
+    line = {"id": rule["id"], "who": about, "numbers": {"min": {"value": 8, "level": "mandatory"}}, "note": TYPED["note"]}
+    listed = h.command("coordinator", "rule.propose", {"catalogue_id": "rest_between_duties", "expected_policy_id": None,
+        "expected_revision": None, "lines": [line], "reason": "Synthetic review"})["record"]
+    h.command("approver", "policy.activate", {"reason": "Independent review"}, listed["id"], listed["revision"])
+    publication = h.publish(h.shift(h.workspace())["workspace"])["publication_id"]
+    with transaction(h.app.state.engine) as db:
+        kept = json.dumps(db.get(m.PublicationRules, publication).rules)
+    assert pid in kept and rule["id"] in kept and asked["id"] in kept and listed["id"] in kept
+    return kept
+
+
 def test_anonymising_a_leaver_clears_every_personal_field_on_the_record_and_in_api_reads(harness):
     h = harness
     people = "/api/catalogues?include=people&people_scope=department"
@@ -68,6 +96,10 @@ def test_anonymising_a_leaver_clears_every_personal_field_on_the_record_and_in_a
         with transaction(h.app.state.engine) as db:
             return {column.key: getattr(db.get(m.Person, pid), column.key) for column in m.Person.__mapper__.column_attrs}
 
+    # The rules kept with a publication never change, so no word about the person may be in them, now or later.
+    kept_rules = publish_with_rules_about(h, pid)
+    words = [text for value in (PERSONAL, TYPED) for text in texts(value) if len(text) > 6]
+    assert not [word for word in words if word in kept_rules]
     before = reads()
     assert {field: record()[field] for field in PERSONAL} == PERSONAL
     for field in PERSONAL.keys() & s.DirectoryPerson.model_fields.keys():

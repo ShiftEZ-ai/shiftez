@@ -379,7 +379,7 @@ NOT_THE_ROTA = {
     **dict.fromkeys(('jobs', 'import_batches', 'import_sources', 'score_check_import_batches', 'benchmark_results', 'requests',
                      'swap_requests', 'staff_wishes', 'wish_overrides', 'workspace_merge_proposals', 'publication_change_lists',
                      'workspace_config_keeps'), OWN_COUNTER),
-    **dict.fromkeys(('publication_people', 'fairness_ledger', 'wish_ledger', 'workspace_read_projections', 'job_candidate_evidence'), DERIVED),
+    **dict.fromkeys(('publication_people', 'publication_rules', 'fairness_ledger', 'wish_ledger', 'workspace_read_projections', 'job_candidate_evidence'), DERIVED),
     **dict.fromkeys(('workspace_baselines', 'workspace_baseline_manifests'),
                     'The settings a draft was made with: every key adds the id and hash of the newest one'),
 }

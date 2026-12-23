@@ -9,6 +9,8 @@ from playwright.sync_api import expect
 from .rules_support import rule_action, rule_row
 from .test_browser import browser, live_server, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_about import open_about
+from .test_browser_access_beside_updates import draft, own_leave, without
+from .test_browser_access_pages import Reader, keep_messages
 from .test_browser_audit_schedule_resize import DESKTOP, _rules_rota, _wait_planner_ready
 from .test_browser_planner import _two_strengths_rota
 from .test_browser_render_serial_pages import CATALOGUES
@@ -37,8 +39,15 @@ def rota(h):
 
 
 def open_page(browser, live_server, role, route):
-    """A page in a tab whose server can be updated under it (`deploy`): pulses only from /api/pulse, which says the build."""
     context, page = sign_in(browser, live_server, role, viewport=DESKTOP, route='home')
+    updatable(page)
+    page.goto(f'{live_server}/#{route}')
+    page.reload()
+    return context, page
+
+
+def updatable(page):
+    """The server can be updated under this page (`deploy`): pulses only from /api/pulse, which says the build."""
     page.newer, page.changed, page.moved = [], [], []
 
     def pulse(route):
@@ -51,9 +60,6 @@ def open_page(browser, live_server, role, route):
         route.fulfill(response=reply, json=page.told)
     page.route('**/api/events*', lambda route: route.abort())
     page.route('**/api/pulse', pulse)
-    page.goto(f'{live_server}/#{route}')
-    page.reload()
-    return context, page
 
 
 def open_rota(browser, live_server, w, route=None):
@@ -175,6 +181,51 @@ def test_a_reload_gives_way_to_a_save_that_was_not_saved(browser, live_server, h
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+@pytest.mark.parametrize('asked', ['before', 'after'])
+@pytest.mark.parametrize('leave,ends', [(press_reload, 'refused'), (own_reload, 'saved')])
+def test_a_reload_waits_for_a_save_that_outlives_its_session(browser, live_server, h, leave, ends, asked):
+    """A role is lost while a save is on its way: the app starts again without a reload. A Reload asked for `before` or
+    `after` that waits for the save; how it ended is said once, and the page stays with it until the next press."""
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator')
+    page = reader.page
+    try:
+        updatable(page)
+        page.reload()  # ends the live stream of the version before
+        draft(h, page)
+        page.evaluate('() => {window.sameDocument = true;}')
+        keep_messages(page)
+        save = own_leave(page, h)
+        reply = route_fetch(save) if ends == 'saved' else None
+        deploy(page)
+        if asked == 'before':
+            leave(page)
+            expect(page.locator('#toast-tray')).to_contain_text(WAITS, timeout=15000)
+        reader.lose('coordinator')
+        page.evaluate("() => {dispatchEvent(new Event('online'));}")
+        without(page, 'Coordinator')
+        if asked == 'after':
+            leave(page)
+            expect(page.locator('#toast-tray')).to_contain_text(WAITS, timeout=15000)
+        said = page.locator('.toast').filter(has_text='The change you were saving')
+        expect(said).to_have_count(0)
+        assert page.evaluate('() => window.sameDocument') is True
+        assert page.evaluate(IDLE) is False
+        save.fulfill(response=reply) if reply else save.continue_()
+        expect(said).to_have_text(re.compile(f"The change you were saving was {'' if reply else 'not '}saved\\."), timeout=15000)
+        wait_until(page, lambda: page.evaluate(IDLE), 'the save never ended')
+        expect(page.locator('#toast-tray')).not_to_contain_text(WAITS)
+        again = page.locator('.update-bar').get_by_role('button', name='Reload', exact=True)
+        expect(again).to_be_enabled()
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        expect(said).to_have_count(1)
+        assert page.evaluate('() => window.sameDocument') is True
+        again.click()
+        page.wait_for_function('() => !window.sameDocument')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        reader.context.close()
 
 
 def test_leaving_the_tab_asks_only_while_a_save_is_open_or_unconfirmed(browser, live_server, h, rota):

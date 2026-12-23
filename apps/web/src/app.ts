@@ -2172,9 +2172,9 @@ const reloadAgreedOnce=(reload:()=>void)=>{reloadAgreed=true;try{reload();}catch
 window.addEventListener('beforeunload',e=>{const agreed=reloadAgreed;reloadAgreed=false;if(!agreed&&(leaveCheck?.()||sheetStagedCount()))e.preventDefault();});
 /** Closing or leaving the tab would drop an own save, or its "Check the rota": asked only while there is one. The listener
  *  exists only then, so it never keeps the page out of the browser's back/forward cache. */
-const askBeforeLeaving=(e:BeforeUnloadEvent)=>e.preventDefault();
+const askBeforeLeaving=(e:BeforeUnloadEvent)=>{if(me)e.preventDefault();};  // signed out, it is nobody's here
 const guardTab=()=>(openSaveNow()||ownUnconfirmedNow()?window.addEventListener:window.removeEventListener)('beforeunload',askBeforeLeaving);
-for(const t of ['rota-save-pending','rota-saving','rota-saved','rota-save-settled','rota-save-failed','rota-unconfirmed-read'])window.addEventListener(t,guardTab);
+for(const t of ['rota-save-pending','rota-saving','rota-saved','rota-save-settled','rota-save-failed','rota-save-outlived','rota-unconfirmed-read'])window.addEventListener(t,guardTab);
 onSessionReset(guardTab);
 /** The address beyond the page: a tab or record (`#system/audit`) and a query (`#requests?type=swap`). Pages read them;
  * a tab switch writes them. Old addresses arrive through ROUTE_ALIASES (routes.ts). */

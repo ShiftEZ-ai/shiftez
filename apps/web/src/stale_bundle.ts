@@ -49,7 +49,7 @@ let saveFailed=false;
 export function afterSaves():Promise<boolean>{
   if(!openSaveNow())return Promise.resolve(true);
   return new Promise(done=>{let said=false;const failed=failedSaves();
-    const timer=setTimeout(()=>{said=true;hooks.waiting(true);},SLOW_AFTER),ends=['rota-saved','rota-save-settled','rota-save-failed'];
+    const timer=setTimeout(()=>{said=true;hooks.waiting(true);},SLOW_AFTER),ends=['rota-saved','rota-save-settled','rota-save-failed','rota-save-outlived'];
     const look=()=>{if(openSaveNow())return;clearTimeout(timer);for(const t of ends)window.removeEventListener(t,look);if(said)hooks.waiting(false);
       const well=failedSaves()===failed;if(!well)saveFailed=true;done(well);};
     for(const t of ends)window.addEventListener(t,look);});

@@ -619,12 +619,16 @@ const unconfirmedKeys=new Map<string,{rotas:string[];mark:number}>();
 const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);
 /** The person's own saves on their way (queued, in flight, or retrying). */
 export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;
+/** Own saves sent and not answered yet, also once their session is over (saveOutlived): a session change ends every other
+ *  count of them, not the save. */
+const sentSaves=new Set<symbol>();
 /** Whether leaving the page would drop an own save: queued, on its way, retried or being confirmed. A merge's worker job
  *  (`way`) is not: it runs on the server. */
-export const openSaveNow=()=>{const jobs=[...pendingSaves.values()].filter(p=>p.way).length;return ownInFlight>jobs||pendingSaves.size>jobs;};
+export const openSaveNow=()=>{const jobs=[...pendingSaves.values()].filter(p=>p.way).length;return sentSaves.size>0||ownInFlight>jobs||pendingSaves.size>jobs;};
 let unsavedEnds=0;
-/** How many own saves have ended without being saved for certain: refused, not confirmed, declined or dropped. Counted
- *  before the save stops being open (openSaveNow), so whoever hears that it ended knows how. */
+/** How many own saves have ended without being saved for certain: refused, not confirmed, declined or dropped, or answered
+ *  after their session, whatever the answer (the page has only a sentence about it). Counted before the save stops being
+ *  open (openSaveNow), so whoever hears that it ended knows how. */
 export const failedSaves=()=>unsavedEnds;
 /** Whether ANY step-blocking own save is currently queued, in flight, or retrying. */
 export const stepPendingNow=()=>pendingSaves.size>0;
@@ -687,7 +691,7 @@ function markUnconfirmed(rotas:string[],key?:string){
 function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string):Promise<T>{
   const generation=sessionGeneration,token=Symbol('reconcile-closures'),rotas=[rota],key=crypto.randomUUID();
   pendingSaves.set(token,{kind:'reconcile-closures',rotas,generation});
-  inFlight++;ownInFlight++;keptEpoch++;
+  inFlight++;ownInFlight++;keptEpoch++;sentSaves.add(token);
   const detail={kind:'reconcile-closures',payload:{workspace_id:rota},target_id:rota,rotas};
   window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
   window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
@@ -697,10 +701,10 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
   if(options.signal){if(options.signal.aborted)stop.abort();else options.signal.addEventListener('abort',()=>stop.abort(),{once:true});}
   // The server refuses a write without a key; the live update of this one names it (ownChange), as a command's does.
   const headers=new Headers(options.headers);headers.set('Idempotency-Key',key);
-  return sendRequest<T>(path,{...options,headers,signal:stop.signal}).then(result=>{ownKey(key);finish();return announceSave(detail.kind,detail.payload,result,false,rota,key);},error=>{
+  return sendRequest<T>(path,{...options,headers,signal:stop.signal}).then(result=>{sentSaves.delete(token);ownKey(key);finish();return announceSave(detail.kind,detail.payload,result,false,rota,key);},error=>{
+    unsavedEnds++;sentSaves.delete(token);
     // Signed out meanwhile: this save belongs to nobody here now, so nothing is marked or said.
     if(!pendingSaves.has(token)){saveOutlived(error);throw error;}
-    unsavedEnds++;
     const cause=timedOut?new ApiError('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.',0):error;
     // Signed in again meanwhile: the reply is discarded whatever it was, so its outcome is unknown too (as sendCommand's).
     const unknown=generation!==sessionGeneration||unknownOutcome(cause);if(unknown)markUnconfirmed(rotas);
@@ -846,7 +850,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   });
   inFlight++;
   // The person's save may change what any page shows: no reply kept from before it is shown as current (keptReads).
-  if(own){keptEpoch++;ownInFlight++;}
+  const wire=Symbol(kind);if(own){keptEpoch++;ownInFlight++;sentSaves.add(wire);}
   window.dispatchEvent(new CustomEvent('rota-saving',{detail:{kind,payload,target_id,rotas}}));
   let result!:T,checking=false,replayed=false;
   try {
@@ -874,7 +878,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     }
     if(kind==='bulk.apply')result=bulkSessionOutcomes(result,payload,false);
     if(checking){checking=false;if(own&&generation===sessionGeneration)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
-  catch(caught) {if(own)unsavedEnds++;ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
+  catch(caught) {if(own)unsavedEnds++;sentSaves.delete(wire);ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
     if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
     if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
     const sameSession=generation===sessionGeneration;
@@ -918,6 +922,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     // The footer's save icon turns red until the next save goes through; a refused rota decision says so once, itself.
     const message=current&&staleSessionInputs(e,expected_fingerprint)||(e as Error).message;
     if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,target_id,rotas,code:(e as ApiError).code,message}}));throw e;}
+  sentSaves.delete(wire);
   // While the reply is pending, onPulse keeps updates that would redraw the page. Its replay can skip a confirmed write.
   if(generation===sessionGeneration){
     ownKey(key);

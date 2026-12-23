@@ -131,3 +131,22 @@ console.log(JSON.stringify(log));
     assert got == ['waits', 'asks about second', 'waits again', 'asks about third', 'reloads, browser asks: false',
                    'next closing asks: true', 'asks about third', 'Synthetic', 'closing after a failure asks: true',
                    'stays', 'reloads, browser asks: false']
+
+
+def test_a_save_that_outlives_its_session_stays_open_until_it_is_answered(client_modules):
+    """The app started again for other access (clearSessionState) while a save is on its way: a reload waits for it, one asked
+    for before the start and one after it. Its end is told once, and no reload takes it for well ended, whatever the answer."""
+    got = stale(client_modules, r"""
+const told=[],got=[];window.addEventListener('rota-save-outlived',e=>told.push(e.detail.message));
+for(const [name,send] of [['command',()=>edit(1)],['view',()=>api.command('table_view.create',{table_key:'people',name:'v',definition:{}}).catch(()=>0)],['closure',closure]])
+  for(const how of ['ok','refuse','lose']){
+    told.length=0;let before='waits',after='waits';const save=send();await until('write sent',()=>held.length);
+    stale.afterSaves().then(w=>{before=w;});api.clearSessionState();await signInAgain();
+    stale.afterSaves().then(w=>{after=w;});await new Promise(r=>setImmediate(r));
+    const during=[before,after,api.openSaveNow()];held.shift()[how]();await save;await new Promise(r=>setImmediate(r));
+    got.push([name,how,...during,before,after,api.openSaveNow(),told.length]);
+  }
+console.log(JSON.stringify(got));
+""")
+    assert got == [[name, how, 'waits', 'waits', True, False, False, False, 1]
+                   for name in ('command', 'view', 'closure') for how in ('ok', 'refuse', 'lose')]

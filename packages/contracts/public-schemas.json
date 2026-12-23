@@ -11977,6 +11977,200 @@
         "title": "SolverConflictTiming",
         "type": "object"
       },
+      "SupervisionSpreadBlocker": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Person Id"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "SupervisionSpreadBlocker",
+        "type": "object"
+      },
+      "SupervisionSpreadExplanation": {
+        "additionalProperties": false,
+        "properties": {
+          "rule_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "shift_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Shift Id"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "End"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Severity"
+          },
+          "code": {
+            "const": "SUPERVISION_SPREAD_EXPLANATION",
+            "default": "SUPERVISION_SPREAD_EXPLANATION",
+            "title": "Code",
+            "type": "string"
+          },
+          "finding_code": {
+            "const": "SUPERVISION_LEVEL",
+            "default": "SUPERVISION_LEVEL",
+            "title": "Finding Code",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "unavailable",
+              "search_ended_early"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "proven": {
+            "title": "Proven",
+            "type": "boolean"
+          },
+          "actual": {
+            "patternProperties": {
+              "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "type": "integer"
+              }
+            },
+            "title": "Actual",
+            "type": "object"
+          },
+          "maximum": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Maximum"
+          },
+          "minimum": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Minimum"
+          },
+          "blockers": {
+            "items": {
+              "$ref": "#/$defs/SupervisionSpreadBlocker"
+            },
+            "maxItems": 100,
+            "title": "Blockers",
+            "type": "array"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "title": "Detail",
+            "type": "object"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "proven",
+          "actual",
+          "message"
+        ],
+        "title": "SupervisionSpreadExplanation",
+        "type": "object"
+      },
       "SupervisorShortfallItem": {
         "additionalProperties": false,
         "properties": {
@@ -12483,6 +12677,13 @@
         ],
         "default": null,
         "title": "Allocation Quality"
+      },
+      "supervision_spread_explanations": {
+        "items": {
+          "$ref": "#/$defs/SupervisionSpreadExplanation"
+        },
+        "title": "Supervision Spread Explanations",
+        "type": "array"
       },
       "conflict": {
         "anyOf": [

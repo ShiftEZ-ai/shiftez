@@ -9354,6 +9354,31 @@ class GenerationOutcome(Schema):
     optimality_proven: bool = False
 
 
+class SupervisionSpreadBlocker(Schema):
+    code: str
+    message: str
+    person_id: ID | None = None
+    rule_id: ID | None = None
+
+
+class SupervisionSpreadExplanation(Schema):
+    rule_id: ID | None = None
+    shift_id: ID | None = None
+    start: str | None = None
+    end: str | None = None
+    severity: str | None = None
+    code: Literal['SUPERVISION_SPREAD_EXPLANATION'] = 'SUPERVISION_SPREAD_EXPLANATION'
+    finding_code: Literal['SUPERVISION_LEVEL'] = 'SUPERVISION_LEVEL'
+    status: Literal['unavailable', 'search_ended_early']
+    proven: bool
+    actual: dict[ID, int]
+    maximum: int | None = None
+    minimum: int | None = None
+    blockers: list[SupervisionSpreadBlocker] = Field(default_factory=list, max_length=100)
+    detail: dict[str, Any] = Field(default_factory=dict)
+    message: str
+
+
 class GenerationContinuation(Schema):
     """Search-time accounting for a run continued from a saved checkpoint."""
     from_job_id: ID
@@ -9382,7 +9407,7 @@ GENERATION_STAGE_LABELS = {'mandatory_cover': 'Required cover', 'mandatory_quota
     'lead_priority_groups': 'Team lead priority groups', 'least_used_leads': 'Fewer prior team lead turns',
     'duty_alternation': 'Duty and clinic alternation',
     'weighted_prefix': 'Schedule score, largest losses', 'weighted': 'Schedule score',
-    'supervision_spread_tiebreak': 'Supervision spread tie-breaker'}
+    'supervision_spread_tiebreak': 'Supervision spread tie-breaker', 'supervision_first_trainee': 'First trainee per supervisor'}
 GENERATION_STAGE_LABELS |= {tier: GENERATION_STAGE_LABELS[group] for tier, group in
     (('coverage', 'mandatory_cover'), ('diagnostic_minima', 'mandatory_quota'), ('desired_coverage', 'desired'))}
 
@@ -9408,6 +9433,7 @@ class JobResult(BaseModel):
     applied: GenerationApplied | None = None
     reconciliation: ProposalReconciliation | None = None
     allocation_quality: list[AllocationQualityReceipt] | None = Field(default=None, exclude_if=lambda value: value is None)
+    supervision_spread_explanations: list[SupervisionSpreadExplanation] = Field(default_factory=list)
     conflict: SolverConflictExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
     on_conflict: Literal['report', 'continue_flagged'] = 'report'
     stop_reason: Literal['optimal', 'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by',

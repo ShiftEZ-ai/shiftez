@@ -263,6 +263,26 @@ def test_cp_sat_default_supervision_spread_tiebreaker_prevents_piling_on_ties(h)
     assert plain_loads == dict.fromkeys(supervisors, 1)
 
 
+def test_supervisor_pairing_covers_each_supervisor_before_repeating(h):
+    data, supervisors, trainees, _ = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=2, sessions=1, trainees_per_supervisor=4,
+    )
+    data['policies'] = [{
+        'id': _uid('prefer-first-low'), 'name': 'Low preference for first supervisor', 'revision': 1,
+        'department_id': data['workspace']['department_id'], 'status': 'active', 'active': True,
+        'starts_on': '2020-01-01', 'ends_on': None,
+        'definition': {'severity': 'advisory', 'strength': 'low', 'scope': {},
+                       'rule': {'kind': 'allocation_preference', 'priority': 10, 'supervisor_ids': [supervisors[0]]}},
+    }]
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    draft = apply(data, result)
+    loads = Counter(p['supervisor_person_id'] for p in draft['shifts'][0]['participants']
+                    if p['person_id'] in trainees)
+    assert [loads.get(sid, 0) for sid in supervisors] == [1, 1]
+    assert any(row['name'] == 'supervision_first_trainee' for row in result['objectives'])
+
+
 def test_per_session_supervision_output_across_all_surfaces(h):
     trainee, supervisor, colleague = h.seed['people']
     h.command('coordinator', 'membership.create', {

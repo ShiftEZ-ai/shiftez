@@ -38,10 +38,52 @@ def explain_unmet_requirements(data, validation, objectives):
     from .validation import finding_observations
     policies = {p['id']: p['name'] for p in data['policies']}
     rows, goals = [], {}
-    for finding in finding_observations(validation):
-        if finding['code'] not in {'QUOTA_BELOW_MINIMUM', 'SCOPED_COVERAGE_GAP', 'BALANCE_GOAL', 'BALANCE_PAIR', 'ALLOCATION_ORDER'}:
+    observations = list(finding_observations(validation))
+    spread_rows = []
+    spread_index = next((i for i, row in enumerate(objectives)
+                         if row.get('name') == 'supervision_spread_tiebreak'), None)
+    spread_proven = spread_index is not None and all(row.get('proven_optimal') is True
+                                                     for row in objectives[:spread_index + 1])
+    for finding in observations:
+        if finding['code'] not in {'QUOTA_BELOW_MINIMUM', 'SCOPED_COVERAGE_GAP', 'BALANCE_GOAL', 'BALANCE_PAIR',
+                                   'ALLOCATION_ORDER', 'SUPERVISION_LEVEL'}:
             continue
         detail = finding.get('detail') or {}
+        if finding['code'] == 'SUPERVISION_LEVEL':
+            actual = detail.get('actual') or {}
+            counts = list(actual.values())
+            uneven = bool(counts) and (max(counts) - min(counts) > 1 or
+                                       any(value == 0 for value in counts) and max(counts) >= 2)
+            if not uneven:
+                continue
+            blockers = []
+            related = [row for row in observations if row.get('shift_id') == finding.get('shift_id')
+                       and row.get('code') in {'SUPERVISOR_SCOPED_CAPACITY', 'SUPERVISOR_CAPACITY',
+                                               'SUPERVISION_RANK', 'SUPERVISION_GAP', 'UNAVAILABLE',
+                                               'CAPABILITY_GAP', 'MIN_REST', 'TIME_OVERLAP'}]
+            for row in related:
+                blockers.append({'code': row['code'], 'message': row.get('message', ''),
+                                 'person_id': row.get('person_id'), 'rule_id': row.get('rule_id')})
+            if not blockers:
+                reason = detail.get('reason')
+                reason_codes = {'capacity': ('CAPACITY', 'Supervisor capacity limited the more even distribution.'),
+                                'eligibility': ('ELIGIBILITY_LIMIT', 'Rank, skill, or supervisor eligibility limited the more even distribution.'),
+                                'unpaired': ('FIXED_OR_UNAVAILABLE_PAIR', 'A fixed pairing or unavailable trainee prevented a more even distribution.'),
+                                'unavoidable_gap': ('HIGHER_PRIORITY_CONSTRAINT', 'A higher-priority constraint limited the more even distribution.'),
+                                'imbalance': ('HIGHER_PRIORITY_CONSTRAINT', 'A higher-priority constraint limited the more even distribution.')}
+                code, blocker_message = reason_codes.get(reason, ('HIGHER_PRIORITY_CONSTRAINT',
+                    'A higher-priority constraint or fixed pairing limited the more even distribution.'))
+                blockers.append({'code': code, 'message': blocker_message})
+            status = 'unavailable' if spread_proven else 'search_ended_early'
+            message = ('A more even supervision pairing was unavailable under the proven priorities.'
+                       if spread_proven else
+                       'Search ended early before proving whether a more even supervision pairing was available.')
+            spread_rows.append({**{k: finding.get(k) for k in ('rule_id', 'shift_id', 'start', 'end', 'severity')},
+                                'code': 'SUPERVISION_SPREAD_EXPLANATION', 'finding_code': 'SUPERVISION_LEVEL',
+                                'status': status, 'proven': spread_proven, 'actual': actual,
+                                'maximum': detail.get('maximum'), 'minimum': detail.get('minimum'),
+                                'blockers': blockers, 'detail': detail, 'message': message})
+            continue
         if finding['code'] == 'ALLOCATION_ORDER':
             rows.append({
                 **{k: finding.get(k) for k in ('rule_id', 'shift_id', 'person_id', 'start', 'end', 'severity')},
@@ -94,7 +136,7 @@ def explain_unmet_requirements(data, validation, objectives):
                                  else f"{policies.get(finding['rule_id'], finding['message'])}: {actual} of {required}. {reason}")})
     for row in goals.values():
         row['person_ids'] = sorted(row['person_ids'])
-    return rows
+    return [*rows, *spread_rows]
 
 
 def explain_skipped_priority_services(data, *, evidence=None):

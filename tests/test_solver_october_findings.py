@@ -112,3 +112,23 @@ def test_generated_diagnostic_includes_canonical_shortfall_and_visible_warning(h
         finding["detail"]["actual"], finding["detail"]["amount"]) == (1, 2)
     assert diagnostic["message"] in result["warnings"]
     assert diagnostic["proven"] is False
+
+
+@pytest.mark.parametrize(('proven', 'status_text'), [(True, 'unavailable'), (False, 'search_ended_early')])
+def test_uneven_supervision_diagnostic_is_honest_about_optimality(proven, status_text):
+    data = {'policies': []}
+    validation = {'findings': [{
+        'code': 'SUPERVISION_LEVEL', 'rule_id': '00000000-0000-0000-0000-000000000001',
+        'shift_id': '00000000-0000-0000-0000-000000000002', 'severity': 'warning',
+        'detail': {'actual': {
+            '00000000-0000-0000-0000-000000000003': 2,
+            '00000000-0000-0000-0000-000000000004': 0,
+        }, 'reason': 'capacity'},
+    }]}
+    rows = explain_unmet_requirements(data, validation, [
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': proven},
+    ])
+    [row] = rows
+    assert row['status'] == status_text and row['proven'] is proven
+    assert ('unavailable' in row['message']) is proven
+    assert row['blockers'][0]['code'] == 'CAPACITY'

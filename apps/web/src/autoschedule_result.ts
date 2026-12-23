@@ -758,10 +758,12 @@ function decisionEntry(head:string,selected:Row[],skipped:Row[],name?:(kind:stri
  *  `rotation_decisions`). Returns null when all three lists are empty so existing summaries stay compact. */
 export function solverRationale(job:Row,o:{zone?:string;name?:(kind:string,id:string)=>string}={}):HTMLElement|null{
   const s=(job.result?.summary||{}) as Row,zone=o.zone||departmentTimeZone();
+  const spread=Array.isArray(job.result?.supervision_spread_explanations)
+    ?job.result.supervision_spread_explanations as Row[]:[];
   const skipped=Array.isArray(s.skipped_priority_services)?(s.skipped_priority_services as Row[]):[];
   const leads=Array.isArray(s.lead_decisions)?(s.lead_decisions as Row[]):[];
   const rotations=Array.isArray(s.rotation_decisions)?(s.rotation_decisions as Row[]):[];
-  if(!skipped.length&&!leads.length&&!rotations.length)return null;
+  if(!skipped.length&&!leads.length&&!rotations.length&&!spread.length)return null;
   const sections:HTMLElement[]=[];
   if(skipped.length){
     sections.push(el('section',{'aria-label':'Higher-priority services skipped'},
@@ -791,6 +793,16 @@ export function solverRationale(job:Row,o:{zone?:string;name?:(kind:string,id:st
         const when=item.day?formatDate(String(item.day),zone):item.start?formatDay(String(item.start),zone,true):'';
         const head=[String(item.rule_name||''),String(item.assignment_type_name||''),when].filter(Boolean).join(' · ');
         return decisionEntry(head,Array.isArray(item.selected)?(item.selected as Row[]):[],Array.isArray(item.skipped)?(item.skipped as Row[]):[],o.name);
+      }))));
+  }
+  if(spread.length){
+    sections.push(el('section',{'aria-label':'Supervision pairing explanations'},
+      el('h4',{},'Supervision pairing explanations'),
+      el('ul',{class:'why-list'},...spread.map(item=>{
+        const status=item.status==='unavailable'?'A more even pairing was unavailable under the proven priorities.':
+          'Search ended early before proving whether a more even pairing was available.';
+        const blockers=Array.isArray(item.blockers)?(item.blockers as Row[]).map(x=>String(x.message||x.code||'')).filter(Boolean):[];
+        return el('li',{},status,blockers.length?el('div',{class:'muted'},'Blockers: '+blockers.join('; ')):'');
       }))));
   }
   return el('details',{class:'auto-rationale'},el('summary',{},'Placement & rotation decisions'),...sections);

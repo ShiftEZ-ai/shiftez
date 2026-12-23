@@ -913,6 +913,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     by_person, by_shift = defaultdict(list), defaultdict(list)
     # Coverage stays first; advisory instances feed the same normalized components as the score.
     coverage, desired_coverage, coverage_score_rows = [], [], []
+    supervision_first_trainee_terms = []
     repair_shortfalls = defaultdict(list)
     diagnostic_minima, diagnostic_minimum_depth = [], []
     round_pools = defaultdict(list)
@@ -1424,6 +1425,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     weekly_supervision_loads = defaultdict(lambda: defaultdict(list))
     weekly_supervision_uppers = defaultdict(lambda: defaultdict(int))
     weekly_supervision_worked = defaultdict(lambda: defaultdict(list))
+    weekly_supervision_sessions = defaultdict(lambda: defaultdict(int))
     weekly_supervision_seen = set()
 
     def conditional_credit(people, others, minimum):
@@ -2210,7 +2212,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                             breach = model.new_bool_var('advisory_session_spread_breach')
                             model.add_max_equality(breach, breach_flags)
                             penalise(breach, spread, subject=sid)
-                if (not feasibility_only and options.supervision_spread_tiebreak and sid in editable
+                if (not feasibility_only and sid in editable
                         and supervisors and trainees
                         and any(pairs_by_trainee.get((sid, tid)) for tid in trainees)):
                     all_loads = {
@@ -2221,22 +2223,37 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                         for supervisor in supervisors
                     }
                     if len(supervisors) >= 2 and len(trainees) >= 2:
-                        max_load, min_load, upper = _session_spread_bounds(trainees, all_loads, supervisors)
-                        if max_load is not None:
-                            spread_var = model.new_int_var(0, upper, 'supervision_spread_tiebreak')
-                            model.add_max_equality(spread_var, [0, max_load - min_load])
-                            supervision_spread_terms.append(spread_var)
-                    week_key = allocation_week(data, shift)
-                    for supervisor in supervisors:
-                        if (sid, supervisor) in weekly_supervision_seen:
-                            continue
-                        sup_pairs = [pairs_by_trainee[sid, tid][supervisor]
-                                     for tid in trainees if supervisor in pairs_by_trainee.get((sid, tid), {})]
-                        if sup_pairs:
-                            weekly_supervision_seen.add((sid, supervisor))
-                            weekly_supervision_loads[week_key][supervisor].extend(sup_pairs)
-                            weekly_supervision_uppers[week_key][supervisor] += len(sup_pairs)
-                            weekly_supervision_worked[week_key][supervisor].append(choices[sid, supervisor])
+                        # Give every eligible supervisor a first trainee before repeating a supervisor.
+                        # This stage follows mandatory coverage and is independent of weighted preferences.
+                        for supervisor, load in all_loads.items():
+                            if not pairs_by_trainee or not any(supervisor in pairs_by_trainee.get((sid, tid), {})
+                                                              for tid in trainees):
+                                continue
+                            active = choices[sid, supervisor]
+                            first = model.new_bool_var('supervision_first_trainee')
+                            model.add(load >= 1).only_enforce_if(first)
+                            model.add(load < 1).only_enforce_if(first.Not())
+                            uncovered = model.new_int_var(0, 1, 'supervision_uncovered_supervisor')
+                            model.add(uncovered == active - first)
+                            supervision_first_trainee_terms.append(uncovered)
+                        if options.supervision_spread_tiebreak:
+                            max_load, min_load, upper = _session_spread_bounds(trainees, all_loads, supervisors)
+                            if max_load is not None:
+                                spread_var = model.new_int_var(0, upper, 'supervision_spread_tiebreak')
+                                model.add_max_equality(spread_var, [0, max_load - min_load])
+                                supervision_spread_terms.append(spread_var)
+                            week_key = allocation_week(data, shift)
+                            for supervisor in supervisors:
+                                if (sid, supervisor) in weekly_supervision_seen:
+                                    continue
+                                sup_pairs = [pairs_by_trainee[sid, tid][supervisor]
+                                             for tid in trainees if supervisor in pairs_by_trainee.get((sid, tid), {})]
+                                if sup_pairs:
+                                    weekly_supervision_seen.add((sid, supervisor))
+                                    weekly_supervision_loads[week_key][supervisor].extend(sup_pairs)
+                                    weekly_supervision_uppers[week_key][supervisor] += len(sup_pairs)
+                                    weekly_supervision_sessions[week_key][supervisor] += 1
+                                    weekly_supervision_worked[week_key][supervisor].append(choices[sid, supervisor])
                 if limited and sid in editable and sid not in counted_shifts:
                     # Any limited supervisor present means every trainee present needs a named pairing.
                     # One shared flag, not one copy of each trainee's pairing sum per supervisor.
@@ -2280,17 +2297,26 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             staffing_choices.extend(choices[sid, pid] for pid in mutable_people)
 
     if not feasibility_only and options.supervision_spread_tiebreak and weekly_supervision_loads:
-        def _add_period_supervision_spread(loads_by_sup, uppers_by_sup, worked_by_sup, label):
+        def _add_period_supervision_spread(loads_by_sup, uppers_by_sup, worked_by_sup,
+                                           sessions_by_sup, label):
             sups = sorted(loads_by_sup)
             if len(sups) < 2:
                 return
-            upper = max(uppers_by_sup[sup] for sup in sups)
+            session_counts = {sup: sessions_by_sup.get(sup, 0) for sup in sups}
+            sups = [sup for sup in sups if session_counts[sup] > 0]
+            if len(sups) < 2:
+                return
+            # Compare trainee load per supervisable session using a common integer denominator. The
+            # LCM keeps every comparison exact and avoids float rounding in CP-SAT.
+            scale = lcm(*(session_counts[sup] for sup in sups))
+            normalized_uppers = {sup: uppers_by_sup[sup] * (scale // session_counts[sup]) for sup in sups}
+            upper = max(normalized_uppers.values(), default=0)
             if upper <= 0:
                 return
             max_load = model.new_int_var(0, upper, f'{label}_max')
             min_load = model.new_int_var(0, upper, f'{label}_min')
             for sup in sups:
-                load_expr = cp_model.LinearExpr.sum(loads_by_sup[sup])
+                load_expr = cp_model.LinearExpr.sum(loads_by_sup[sup]) * (scale // session_counts[sup])
                 worked_terms = worked_by_sup[sup]
                 if any((w == 1 if isinstance(w, int) else w.domain.min() == 1) for w in worked_terms):
                     model.add(max_load >= load_expr)
@@ -2313,18 +2339,22 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 weekly_supervision_loads[week_key],
                 weekly_supervision_uppers[week_key],
                 weekly_supervision_worked[week_key],
+                weekly_supervision_sessions[week_key],
                 'weekly_supervision_spread_tiebreak',
             )
         if len(weekly_supervision_loads) > 1:
             rota_loads = defaultdict(list)
             rota_uppers = defaultdict(int)
             rota_worked = defaultdict(list)
+            rota_sessions = defaultdict(int)
             for week_key in sorted(weekly_supervision_loads):
                 for sup, sup_terms in weekly_supervision_loads[week_key].items():
                     rota_loads[sup].extend(sup_terms)
                     rota_uppers[sup] += weekly_supervision_uppers[week_key][sup]
                     rota_worked[sup].extend(weekly_supervision_worked[week_key][sup])
-            _add_period_supervision_spread(rota_loads, rota_uppers, rota_worked, 'rota_supervision_spread_tiebreak')
+                    rota_sessions[sup] += weekly_supervision_sessions[week_key][sup]
+            _add_period_supervision_spread(rota_loads, rota_uppers, rota_worked, rota_sessions,
+                                           'rota_supervision_spread_tiebreak')
 
     weekly_policies = [p for p in data['policies'] if p['definition']['rule']['kind'] == 'spread_evenly'
                        and p['definition']['rule'].get('within') == 'calendar_week'
@@ -2541,6 +2571,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                          if diagnostic_proposal else []),
         STAGE_ORDER[2]: [('desired_coverage', desired_coverage, 0)] if desired_coverage else [],
     }
+    if supervision_first_trainee_terms:
+        # Keep the first-trainee supervisor cover immediately after mandatory coverage and before
+        # all quota, preference, and weighted stages.
+        stage_tiers[STAGE_ORDER[1]].insert(0, ('supervision_first_trainee', supervision_first_trainee_terms, 0))
     if rounds and round_pools:
         # Measure the smallest joint roster that supplies the explicit requests.
         # These two temporary source scores measure quantity only. The search
@@ -4134,7 +4168,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if not feasibility_only:
         from .solver_diagnostics import explain_unmet_requirements
         result['allocation_diagnostics'] = explain_unmet_requirements(data, validation, tiers)
+        result['supervision_spread_explanations'] = [row for row in result['allocation_diagnostics']
+                                                     if row.get('code') == 'SUPERVISION_SPREAD_EXPLANATION']
         control.validated_result['allocation_diagnostics'] = result['allocation_diagnostics']
+        control.validated_result['supervision_spread_explanations'] = result['supervision_spread_explanations']
         if result['allocation_diagnostics']:
             result.setdefault('warnings', []).extend(dict.fromkeys(row['message'] for row in result['allocation_diagnostics']))
             control.validated_result['warnings'] = result['warnings'].copy()

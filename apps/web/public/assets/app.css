@@ -4425,7 +4425,7 @@ button.sd-rota{cursor:pointer}button.sd-rota:hover{background:var(--hover)}
 .sd-axis>.sd-now{top:auto;bottom:0;width:8px;height:8px;padding:0;border:0;border-radius:var(--r-full)}
 .sd-now-key{display:inline-block;width:2px;height:12px;background:var(--accent)}
 .sd-bar .badge{margin-left:auto;font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2);padding:0 var(--space-1-5)}
-.sd-bar.key{position:static;display:inline-block;height:8px;width:22px;min-width:0;padding:0;border-radius:var(--r-full);background:var(--duty)}.sd-bar.key.draft{background:var(--duty-bg);border:1.5px dashed var(--duty)}
+.sd-bar.key{position:static;display:inline-block;height:8px;width:22px;min-width:0;padding:0;border-radius:var(--r-full);background:var(--duty)}.sd-bar.key.draft{background:var(--duty-bg);border:1.5px dashed var(--duty)}.sd-bar.key.cancelled{background:var(--control-line)}
 /* Layers inside the View popover. */
 .sd-layer{display:flex;align-items:center;gap:var(--space-2-5);min-height:34px;padding:var(--space-1) var(--space-2);border-radius:var(--r-sm);font-size:var(--text-sm)}
 .sd-layer .issue-text{flex:1;min-width:0}

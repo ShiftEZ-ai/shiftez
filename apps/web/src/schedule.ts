@@ -645,12 +645,13 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
         issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',LEGEND_ORDER.mark);})():null,
         open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',LEGEND_ORDER.state):gap<0&&!told?badge('Needs role','warn'):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.state):null);
       if(layer==='draft')bar.dataset.session=s.id;
-      // The bar is its layer (fill or dashed), its colour (Colour by, colourRule), and the TL, pairs and closed it says.
+      // The bar is its layer (fill or dashed), its colour (Colour by, colourRule), and the TL, pairs and closed it says. The key
+      // explains only what is not the ordinary full bar, in grey: a duty's own colour there would read as its meaning.
       const hue=colours.seen(s,bar);bar.classList.add('duty-'+hue);
-      key.mark(bar,'l:'+layer,el('span',{class:`sd-bar key ${layer==='draft'?'draft':''} duty-${hue}`,'aria-hidden':'true'}),layer==='draft'?'Draft':'Published',LEGEND_ORDER.layer);
+      key.mark(bar,'l:'+layer,el('span',{class:`sd-bar key duty-slate${layer==='draft'?' draft':''}`,'aria-hidden':'true'}),layer==='draft'?'Draft':'Published',LEGEND_ORDER.layer,layer==='draft'?undefined:{said:true});
       if(on('lead')&&leadMark.on&&s.participants.some((p:Row)=>p.team_lead)){const sw=markTag('lead');if(sw)key.mark(bar,'tag:lead',sw,leadMark.label,markOrder(leadMark));}
       if(showPairs('bar')&&overlay&&s.participants.some((p:Row)=>p.supervisor_person_id))key.mark(bar,'pair',el('span',{class:'pchip-with','aria-hidden':'true'},'(supervising …)'),'A supervisor and their named trainees',LEGEND_ORDER.mark);
-      if(s.cancelled)key.mark(bar,'closed',el('span',{class:'sd-bar key cancelled lg-mark duty-'+hue,'aria-hidden':'true'},'08:00'),'Session closed',LEGEND_ORDER.state);
+      if(s.cancelled)key.mark(bar,'closed',el('span',{class:'sd-bar key cancelled','aria-hidden':'true'}),'Session closed',LEGEND_ORDER.state);
       const part=(n:number)=>(n/span*100).toFixed(2);
       for(const [k,v] of [['--lane',place.lane],['--at',part(place.from)],['--room',part(place.to-place.from)],['--strip-at',part(a-place.from)],['--strip',part(b-a)]] as const)bar.style.setProperty(k,String(v));
       bar.addEventListener('click',()=>s.context||hooks.open?(s.context?readOnly(s):hooks.open!(s)):hooks.details(s));

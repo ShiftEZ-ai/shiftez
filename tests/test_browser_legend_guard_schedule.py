@@ -55,6 +55,27 @@ def test_day_bars_badges_and_issue_marks_are_keyed(browser, live_server, h):
         context.close()
 
 
+def test_the_day_key_explains_a_closed_session_in_its_own_grey(browser, live_server, h):
+    a, b, _ = h.seed['people']
+    w = h.shift(h.workspace('Day with a closed session', '2026-10-18', '2026-10-25'), *at(20), people=[a])['workspace']
+    w = h.shift(w, *at(20, '13', '17'), people=[b])['workspace']
+    closed = [s['id'] for s in h.detail(w)['shifts'] if any(p['person_id'] == b for p in s['participants'])]
+    w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': closed, 'action': 'cancel',
+                                                  'reason': 'Clinic closed for the key check'}, revision=w['revision'])['workspace']
+    h.publish(checked(h, w))
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        show(page, 'schedule/day/2026-10-20')
+        expect(page.locator('#schedule-view button.sd-bar')).to_have_count(2)
+        assert_legend_matches(page, root='#schedule-view', expect_marks=['closed'])
+        key, colour = page.locator('#schedule-view .view-legend'), 'n => getComputedStyle(n).backgroundColor'
+        strip = page.locator('#schedule-view button.sd-bar.cancelled > .sd-span')
+        assert key.locator('.sd-bar.key.cancelled').evaluate(colour) == strip.evaluate(colour)
+        expect(key.locator('li').filter(has_text='Published')).to_have_count(0)  # a full bar is the ordinary case
+    finally:
+        context.close()
+
+
 _PAGES = """(marks) => [...document.querySelectorAll('.export-preview .export-page')].map(p => {
   const bodies = [...p.querySelectorAll('.export-body')];
   return {
@@ -74,17 +95,22 @@ def test_export_pages_keep_the_stamps_and_the_key_on_every_page(browser, live_se
     try:
         show(page, f"schedule/day/2026-10-20?edit={d['id']}")
         assert_legend_matches(page, root='#schedule-view', expect_marks=DAY_MARKS)
+        # What the view says itself (a duty row names its colour) it says on the page too, so no key lists it.
+        said = {e.split(':', 1)[1] for keys in page.locator('#schedule-view .view-legend').evaluate_all("ks => ks.map(k => k.dataset.lgSaid || '')") for e in keys.split()}
         planner_tool(page, 'Export…')
         preview = page.get_by_role('dialog', name='Print or export', exact=True).get_by_role('img', name='Preview of the pages', exact=True)
         expect(preview.locator('.export-page .sd-tl').first).to_be_visible()
         pages = page.evaluate(_PAGES, MARKS)
         assert pages
+        duties = {s['type_snapshot']['name'] for s in h.detail(d)['shifts']}
+        assert duties and all(name in preview.inner_text() for name in duties)  # the page does name each duty
         drawn = set().union(*(set(p['stamped']) for p in pages))
         for i, p in enumerate(pages):
             assert p['entries'], f'page {i + 1} has no key'
             assert not p['keyInBody'], f'page {i + 1}: the key stayed inside the copied view'
             assert not p['bare'], f'page {i + 1}: marks without a key entry: {p["bare"][:5]}'
-            assert set(p['stamped']) <= set(p['entries']), f'page {i + 1}: marks missing from its key: {sorted(set(p["stamped"]) - set(p["entries"]))}'
+            missing = {e for e in set(p['stamped']) - set(p['entries']) if e.split(':', 1)[1] not in said}
+            assert not missing, f'page {i + 1}: marks missing from its key: {sorted(missing)}'
             assert set(p['entries']) <= drawn, f'page {i + 1}: key entries the export never draws: {sorted(set(p["entries"]) - drawn)}'
         names = {e.split(':', 1)[1] for e in drawn}
         assert set(DAY_MARKS) <= names, sorted(names)

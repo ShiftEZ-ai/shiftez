@@ -6,13 +6,14 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held  # noqa: F401
+from .test_browser import browser, holding, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held  # noqa: F401
 from .test_rule_templates import propose, activate
 from .rules_support import rule_action, rule_row
 
 pytestmark = pytest.mark.browser
 MON = ('2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
 TUE = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')
+SENTENCES = '**/api/workspaces/*/rules-explained*'
 _UNEXPLAINED = "Can\u2019t explain this rule right now. Its check still applies."
 
 
@@ -270,6 +271,41 @@ def test_an_open_hover_card_fills_in_when_the_rule_map_arrives(browser, live_ser
         expect(card).to_contain_text('rules apply')
         expect(card).to_contain_text('Rest between duties')
         expect(card).not_to_contain_text('Loading the rules')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('where', ['rota', 'person'])
+def test_a_rule_change_being_typed_stays_when_the_sentences_arrive(browser, live_server, h, where):
+    """The rows are drawn again once the rules' sentences are here. The change being typed keeps its number, its
+    justification and the cursor, in the rota's panel and in a person's list on a session, and can then be used."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        with holding(page) as held:
+            held.hold(SENTENCES)
+            open_planner(page, w)
+            if where == 'rota':
+                planner_tool(page, 'Rules in this rota')
+                rows = page.get_by_role('dialog', name='Rules in this rota')
+            else:
+                page.locator('#schedule-view .pchip').filter(has_text='Staff 02').click()
+                rows = page.locator('.wk-panel').get_by_role('list', name='Rules applied to this assignment', exact=True)
+            row = rule_row(rows, 'Weekly duty limit')
+            rule_action(row, 'Adjust for this rota')
+            wait_held(page, held[SENTENCES])
+            number, why = row.get_by_role('spinbutton'), row.get_by_label('Justification', exact=True)
+            number.fill('4')
+            why.press_sequentially('Agreed with')
+            page.evaluate("() => {window.old = document.activeElement.closest('[data-rk-row]');}")
+            held.release(SENTENCES)
+        page.wait_for_function('() => !window.old.isConnected')  # the rows are drawn again
+        page.keyboard.type(' the department')
+        expect(number).to_have_value('4')
+        expect(why).to_have_value('Agreed with the department')
+        row.get_by_role('button', name='Use for this rota', exact=True).click()
+        expect(page.locator('.toast').filter(has_text='changed for this rota')).to_be_visible()
+        assert h.detail(w)['workspace']['rule_adjustments'][0]['amount'] == 4
     finally:
         context.close()
 

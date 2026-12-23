@@ -726,8 +726,8 @@ def test_home_card_header_links_wrap_within_narrow_phone_cards():
 
 def test_no_entrance_starts_invisible():
     """A busy browser may go on painting an animation's first frame, so what it brings in must be readable there: an
-    entrance starts at opacity .4 or more, never scaled away, and what floats over other content is never see-through.
-    What leaves (it ends at 0) is removed, so it may."""
+    entrance starts at opacity .4 or more, never scaled away or moved by more than half its own size (a box that
+    clips would hide it), and what floats over other content is never see-through. What leaves is removed, so it may."""
     css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
     starts = {}
     for name, frames in re.findall(r'@keyframes\s+([\w-]+)\s*\{((?:[^{}]*\{[^{}]*\})+)\s*\}', css):
@@ -739,7 +739,8 @@ def test_no_entrance_starts_invisible():
         for i, frame in enumerate(re.findall(r'\.animate\(\[\{([^{}]*)\}', path.read_text(encoding='utf-8'))):
             starts[f'{path.name} {i + 1}'] = frame
     hidden = {name: body for name, body in starts.items()
-              if any(float(v) < .4 for v in re.findall(r'(?:opacity:|scale\()\s*([\d.]+)', body)) or 'visibility:hidden' in body}
+              if any(float(v) < .4 for v in re.findall(r'(?:opacity:|scale\()\s*([\d.]+)', body)) or 'visibility:hidden' in body
+              or any(float(v) > 50 for move in re.findall(r'translate[XY3d]*\(([^)]*)\)', body) for v in re.findall(r'([\d.]+)%', move))}
     assert not hidden, hidden
     floating = {'pop', 'pop-up', 'sheet-in', 'rk-in', 'rk-up', 'sel-in'}
     assert floating <= set(starts) and not [n for n in floating if 'opacity' in starts[n]]

@@ -44,13 +44,13 @@ function typeLoop(now:number){typeFrame=0;
 function settleText(){for(const [node,t] of typers){node.textContent=t.to;node.classList.remove('asl-caret');}typers.clear();}
 /** Typewriter: deletes at 22 ms a character, types at 30 ms (times the speed). */
 function retype(node:HTMLElement,to:string,m:Motion){typers.set(node,{from:node.textContent||'',to,at:performance.now(),per:m.speed});node.classList.add('asl-caret');if(!typeFrame)typeFrame=requestAnimationFrame(typeLoop);}
-/** Odometer: the old text slides up and out while the new one rises in. */
+/** Odometer: the old text slides up and out while the new one rises in, from inside the box: it clips what is outside. */
 function roll(node:HTMLElement,to:string,m:Motion){
   const box=node.parentElement;if(!box){node.textContent=to;return;}
   const old=node.cloneNode(true) as HTMLElement;old.classList.add('asl-roll-old');old.setAttribute('aria-hidden','true');box.classList.add('asl-rollbox');box.append(old);node.textContent=to;
   const d=300*m.speed;
   old.animate([{transform:'none',opacity:1},{transform:'translateY(-110%)',opacity:0}],{duration:d,easing:EASE,fill:'forwards'}).onfinish=()=>{old.remove();if(!box.querySelector('.asl-roll-old'))box.classList.remove('asl-rollbox');};
-  node.animate([{transform:'translateY(110%)',opacity:.4},{transform:'none',opacity:1}],{duration:d,easing:EASE});
+  node.animate([{transform:'translateY(50%)',opacity:.4},{transform:'none',opacity:1}],{duration:d,easing:EASE});
 }
 const fade=(node:HTMLElement,m:Motion)=>node.animate([{opacity:.4},{opacity:1}],{duration:(m.reduced?200:260)*m.speed,easing:'ease-out'});
 function swapText(node:HTMLElement|null,to:string,style:Style,m:Motion){
@@ -61,7 +61,7 @@ function swapText(node:HTMLElement|null,to:string,style:Style,m:Motion){
 function appear(chip:HTMLElement,text:HTMLElement,to:string,style:Style,m:Motion){
   if(style==='retype'){text.textContent='';retype(text,to,m);return;}
   text.textContent=to;
-  if(style==='roll')chip.animate([{opacity:.4,transform:'translateY(70%)'},{opacity:1,transform:'none'}],{duration:280*m.speed,easing:EASE});
+  if(style==='roll')chip.animate([{opacity:.4,transform:'translateY(50%)'},{opacity:1,transform:'none'}],{duration:280*m.speed,easing:EASE});
   else if(style!=='none')fade(chip,m);
 }
 function leave(chip:HTMLElement,style:Style,m:Motion){
@@ -267,7 +267,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
   const chipOf=(cell:HTMLElement,s:string)=>cell.querySelector<HTMLElement>(`:scope>.pg-chip[data-session="${esc(s)}"]:not(.sg-more):not(.asl-leaving)`);
   // A number that changed rises into place (fades with reduced motion); its label says the new one.
   const number=(n:HTMLElement,to:string,style:Style,m:Motion)=>{if(n.textContent===to)return;n.textContent=to;
-    if(style==='fade')fade(n,m);else if(style!=='none')n.animate([{opacity:.4,transform:'translateY(60%)'},{opacity:1,transform:'none'}],{duration:240*m.speed,easing:EASE});};
+    if(style==='fade')fade(n,m);else if(style!=='none')n.animate([{opacity:.4,transform:'translateY(50%)'},{opacity:1,transform:'none'}],{duration:240*m.speed,easing:EASE});};
   const said=(n:HTMLElement,words:string)=>{const l=n.getAttribute('aria-label');if(l)n.setAttribute('aria-label',l.replace(/: [^:]*$/,': '+words));};
   // Places filled / needed (Staffed / needed, a duty's cells): each session's places follow its live duties.
   const placed=(s:string,sign:number,style:Style,m:Motion)=>{const v=g.cover(s);if(!v)return;avail.set(s,Math.max(0,(avail.get(s)??v.available)+sign));

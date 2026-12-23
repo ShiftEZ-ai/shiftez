@@ -744,3 +744,12 @@ def test_no_entrance_starts_invisible():
     assert not hidden, hidden
     floating = {'pop', 'pop-up', 'arrow-in', 'arrow-up', 'sheet-in', 'rk-in', 'rk-up', 'sel-in'}
     assert floating <= set(starts) and not [n for n in floating if 'opacity' in starts[n]]
+
+
+def test_the_live_grid_is_true_without_its_animations():
+    """Auto-schedule's live grid: a chip has its name from the start and one that leaves goes at once. Neither waits
+    for an animation, which a busy browser may hold back."""
+    live = (SRC / 'autoschedule_live.ts').read_text(encoding='utf-8')
+    assert not re.findall(r"textContent\s*=\s*''|el\('(?:b|span)',\{[^{}]*\},''\)\)", live)
+    ends = re.findall(r'\.?(?:onfinish|oncancel)\s*=\s*([^;]+);', live)
+    assert ends and not [e for e in ends if '.remove()' in e or 'textContent' in e], ends

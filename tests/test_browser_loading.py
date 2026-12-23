@@ -2,6 +2,7 @@
 slow start, page skeletons giving way to content, busy buttons that cannot be pressed twice, reduced motion, and the
 same on a phone in dark mode. Also: optimistic batches that save, fail, revert and retry, and long-job progress."""
 import json
+import os
 import re
 import pytest
 from playwright.sync_api import expect
@@ -401,6 +402,9 @@ UNSEEN = """() => {const main=document.querySelector('#main'),walk=document.crea
   return {seen,faded};}"""
 
 
+PRINTED = os.getenv('PRINTED_PDF')  # keeps the printed page for a look
+
+
 def hold_frames(page):
     """No animation gets past its first frame, as when a busy browser goes on painting it."""
     page.emulate_media(reduced_motion='no-preference')
@@ -453,6 +457,28 @@ def test_the_next_week_is_seen_even_when_its_fade_never_runs(browser, live_serve
         page.get_by_role('button', name=re.compile('^Next ')).first.click()
         expect(page.locator('.pv-next').first).to_be_attached()  # it slides in
         assert page.evaluate(UNSEEN)['faded'] == 0
+    finally:
+        context.close()
+
+
+def test_a_rota_printed_while_it_comes_in_is_printed_in_full(browser, live_server, h):
+    """Printed from the Schedule page itself with the entrance at its first frame: nothing on paper is pale or moved."""
+    w = h.shift(h.workspace('Printed rota', '2026-10-04', '2026-10-11'))['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    entering = """() => {const all=[...document.querySelectorAll('#main .fade-in,#main .pv-enter')];
+      return {n:all.length,pale:all.filter(n=>getComputedStyle(n).opacity!=='1').length,moved:all.filter(n=>getComputedStyle(n).transform!=='none').length};}"""
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        hold_frames(page)
+        open_after_skeleton(page, 'schedule', '**/api/workspaces?*')
+        expect(page.locator('.wk-grid .pchip').first).to_be_visible()
+        assert page.evaluate(entering)['pale'] > 0
+        page.emulate_media(media='print', reduced_motion='no-preference')
+        on_paper = page.evaluate(entering)
+        assert on_paper['n'] > 0 and on_paper['pale'] == on_paper['moved'] == 0, on_paper
+        if PRINTED:
+            page.pdf(path=PRINTED, landscape=True, print_background=True)
+        page.emulate_media(media='screen')
     finally:
         context.close()
 

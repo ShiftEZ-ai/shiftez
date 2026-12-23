@@ -393,8 +393,8 @@ def test_zero_live_overtime_cap_binds_both_solvers(h, metric):
               'metric': metric, 'comparison': 'maximum', 'amount': 0, 'overtime': 'only'}, {'person_id': person})
     after = h.snapshot(draft)
     for generate in (greedy_generate, cp_sat_generate):
-        assert len(generate(empty_for_person(before, person), 2)['additions']) == 2
-        assert generate(empty_for_person(after, person), 2)['additions'] == []
+        assert len(finished_additions(generate, empty_for_person(before, person))) == 2
+        assert finished_additions(generate, empty_for_person(after, person)) == []
 
 
 @pytest.mark.parametrize('style', ['legacy', 'catalogue', 'mixed_catalogue'])
@@ -558,6 +558,14 @@ def tighten(h, source, rule, **fields):
             setattr(row, key, value)
         row.revision += 1
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+
+
+def finished_additions(generate, data):
+    """What an engine adds once it has finished. The work takes under 0.1 s, so 60 s is no limit a stalled machine can
+    reach; a run that time cut short adds too few people, or none, and never counts as an answer."""
+    result = generate(data, 60, deterministic=True)
+    assert result['status'] == 'candidate_feasible'
+    return result['additions']
 
 
 def empty_for_person(data, person_id):

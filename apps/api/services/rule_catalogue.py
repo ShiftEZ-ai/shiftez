@@ -1142,6 +1142,15 @@ def rules_source(db, actor, workspace_id, *, baseline_id=None) -> RulesCapture:
     return RulesCapture(workspace.id, baseline.id, captured_at, policies, inputs)
 
 
+def source_stamp(db, actor):
+    """What the page tag adds for _source_options(): a draft can capture its settings without a new revision."""
+    baseline = m.WorkspaceBaseline
+    return tuple(db.execute(select(func.count(baseline.id), func.max(baseline.created_at)).join(
+        m.Workspace, m.Workspace.id == baseline.workspace_id).where(
+            m.Workspace.department_id == actor.department_id, m.Workspace.status == 'draft',
+            m.Workspace.archived_at.is_(None))).one())
+
+
 def _source_options(db, actor, live):
     """List the live rules source and readable draft baselines for this department."""
     options = [{'workspace_id': None, 'label': 'Live', 'captured_at': None, 'changed': 0}]

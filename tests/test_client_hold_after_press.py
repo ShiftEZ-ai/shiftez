@@ -1,12 +1,13 @@
 """An async button must respect its view's current hold when busy cleanup finishes."""
 import subprocess
 
-from .test_client_toast_save import CLOCK, FAKE_DOM
+from .client_clock import RUNNING_CLOCK
+from .test_client_toast_save import FAKE_DOM
 
 SCRIPT = r"""
 import assert from 'node:assert/strict';
-// Drive CLOCK manually so the spinner and performance.now share the same virtual time.
-pumping=true;
+// The test moves the clock by hand, so the spinner and performance.now share the same virtual time.
+virtualClock=false;
 globalThis.window=globalThis;
 const events=new EventTarget();
 window.addEventListener=events.addEventListener.bind(events);
@@ -65,7 +66,7 @@ for(const reject of [false,true]){
 
 def test_async_button_rechecks_hold_after_busy_cleanup(client_modules):
     result = subprocess.run(
-        ['node', '--input-type=module', '-e', FAKE_DOM + CLOCK + SCRIPT, (client_modules / 'dom.js').as_uri()],
+        ['node', '--input-type=module', '-e', FAKE_DOM + RUNNING_CLOCK + SCRIPT, (client_modules / 'dom.js').as_uri()],
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr

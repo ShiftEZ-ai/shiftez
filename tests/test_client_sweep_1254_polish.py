@@ -9,9 +9,10 @@ import json
 import subprocess
 from pathlib import Path
 
+from .client_clock import RUNNING_CLOCK
 from .test_client_empty_state_actions import run as run_client_page
 from .test_client_phone_saved_view_toolbar import _collect_rules
-from .test_client_toast_save import CLOCK, FAKE_DOM
+from .test_client_toast_save import FAKE_DOM
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_CSS_PATH = ROOT / 'apps/web/public/assets/app.css'
@@ -293,7 +294,7 @@ console.log(JSON.stringify({{ seq1, newJobStart, requeued, restartedAttempt }}))
 
 
 def test_undo_and_redo_toasts_supersede_older_undo_actions_only(client_modules):
-    script = FAKE_DOM + CLOCK + f"""
+    script = FAKE_DOM + RUNNING_CLOCK + f"""
 globalThis.window = globalThis;
 const ev = new EventTarget();
 window.addEventListener = ev.addEventListener.bind(ev);

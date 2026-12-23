@@ -71,28 +71,54 @@ const exports={};
 vm.runInNewContext(code,{exports,Row:Object,console});
 const old=exports;
 const reply={workspace:{id:'r',revision:2},
-  fix_list_delta_v2:{cleared:[],new:[],changed:['a'],lean_patch:{base:'x',result:'y',rows:{},place:[]},summary:{must:1,could:0},wire_version:2}};
-const legacy={workspace:{id:'r',revision:2},
   fix_list_delta:{cleared:[],new:[],changed:['a'],lean_patch:{base:'x',result:'y',rows:{},place:[]},summary:{must:1,could:0}}};
 const stale={causes:[{id:'a',level:'must',new:false,sentence:'old'}]};
-const d=old.fixDeltaOf(legacy),staleAfter=old.applyFixDelta(stale,d);
-let reads=0;
-if(old.fixDeltaOf(reply)!==null)throw Error('pre-release must reject the new reply');
-if(staleAfter.causes[0].sentence!=='old')throw Error('fixture did not prove stale-row behavior');
-if(old.fixDeltaOf(reply)===null)reads++;
-if(reads!==1)throw Error('old tab did not choose the full-read branch');
-console.log(JSON.stringify({completeWithoutMarker:d.complete,oldLeavesChangedRow:staleAfter.causes[0].sentence,reads}));
+const authoritative={causes:[{id:'a',level:'must',new:true,sentence:'fresh'}]};
+const d=old.fixDeltaOf(reply);
+if(!d||d.complete!==false)throw Error('pre-release must reject compact rows without causes');
+if(d.summary.must!==1)throw Error('pre-release lost the compact summary');
+const incorrectlyApplied=old.applyFixDelta(stale,d);
+if(incorrectlyApplied.causes[0].sentence!=='old')throw Error('pre-release fixture did not expose stale-row risk');
+// This is the exact pre-release decision in app.ts.  An incomplete delta is
+// never sent to applyFixDelta.  The page takes the authoritative read branch,
+// so its next rendered row is fresh and the stale held row is never shown.
+let reads=0,shown=stale;
+if(d.complete)shown=old.applyFixDelta(stale,d);
+else {reads++;shown=authoritative;}
+if(reads!==1||shown.causes[0].sentence!=='fresh'||stale.causes[0].sentence!=='old')
+  throw Error('pre-release did not fall back to the authoritative fix-list read');
+console.log(JSON.stringify({complete:d.complete,summary:d.summary,reads,staleRow:stale.causes[0].sentence,shownRow:shown.causes[0].sentence}));
 """
     out = subprocess.run(['node', '--input-type=module', '-e', script, snippet], capture_output=True, text=True, check=True)
     result = json.loads(out.stdout)
-    assert result == {'completeWithoutMarker': False, 'oldLeavesChangedRow': 'old', 'reads': 1}
+    assert result == {'complete': False, 'summary': {'must': 1, 'could': 0}, 'reads': 1,
+                      'staleRow': 'old', 'shownRow': 'fresh'}
 
 
 def test_old_stored_check_without_compact_patch_falls_back(client_modules):
     script = (f"const m=await import({json.dumps((client_modules/'fix_list.js').as_uri())});"
-              "const r={workspace:{id:'r',revision:2},fix_list_delta:{cleared:[],new:[],changed:[]}};"
-              "if(m.fixDeltaOf(r)!==null)throw Error('old stored reply was accepted');console.log('ok');")
+              "const r={workspace:{id:'r',revision:2},fix_list_delta:{cleared:[],new:[],changed:[],causes:[{id:'a'}]}};"
+              "const d=m.fixDeltaOf(r),list={workspace_id:'r',causes:[{id:'a',new:false}],summary:{must:1,could:0}};"
+              "if(!d||d.lean_patch!==null||m.applyFixDelta(list,d,{revision:2,fingerprint:null})!==null)throw Error('old stored reply was not rejected');console.log('ok');")
     subprocess.run(['node', '--input-type=module', '-e', script], check=True, capture_output=True, text=True)
+
+
+def test_high_churn_cap_omits_patch_and_reads_the_authoritative_list(client_modules):
+    before = {'causes': [{'id': f'c{i}', 'new': False, 'sentence': 'old'}
+                         for i in range(server.MAX_PATCH_ROWS + 1)]}
+    after = {'causes': [{**cause, 'sentence': 'fresh'} for cause in before['causes']]}
+    compact = server.fix_list_delta(before, after)
+    assert server.lean_patch(before, after) is None
+    reply = {'workspace': {'id': 'r', 'revision': 2}, 'fix_list_delta': compact}
+    script = (f"const m=await import({json.dumps((client_modules/'fix_list.js').as_uri())});"
+              "const held={workspace_id:'r',causes:[{id:'c0',new:false,sentence:'old'}],summary:{must:1,could:0}};"
+              "const authoritative={workspace_id:'r',causes:[{id:'c0',new:false,sentence:'fresh'}],summary:{must:1,could:0}};"
+              f"const d=m.fixDeltaOf({json.dumps(reply)});let reads=0,shown=held;"
+              "if(m.applyFixDelta(held,d,{revision:2,fingerprint:null})===null){reads++;shown=authoritative;}"
+              "if(reads!==1||shown.causes[0].sentence!=='fresh')throw Error('capped patch did not reread');"
+              "console.log(JSON.stringify({reads,patch:d.lean_patch}));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True)
+    assert json.loads(out.stdout) == {'reads': 1, 'patch': None}
 
 
 def replaceable(client_modules, item, shifts, preferred=None):

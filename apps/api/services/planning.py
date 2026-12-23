@@ -1075,16 +1075,16 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
              "delta": delta}
     if pending_reply:
         prior_summary = result['fix_list_delta']['summary']
-        return versioned_fix_list_reply({**reply, 'fix_list_delta': page_fix_list_delta(db, workspace, result['fix_list_delta']), 'health': {'checked': False, 'score': None,
-                **({'summary': {'fix_list': {'summary': prior_summary}}} if prior_summary else {})}})
+        return {**reply, 'fix_list_delta': page_fix_list_delta(db, workspace, result['fix_list_delta']), 'health': {'checked': False, 'score': None,
+                **({'summary': {'fix_list': {'summary': prior_summary}}} if prior_summary else {})}}
     from packages.domain.rota_summary import rota_summary
     summary = rota_summary(result, accepted_issues=workspace.accepted_issues or [], compact=True,
                            cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))
-    return versioned_fix_list_reply({**reply, 'health': health(workspace, validation=result, summary=summary),
+    return {**reply, 'health': health(workspace, validation=result, summary=summary),
             'fix_list_delta': page_fix_list_delta(db, workspace, result['fix_list_delta'], current=summary['fix_list']),
             # An edit's Fix list is `fix_list_delta`: the whole list grows with the rota (4.4 MB on a department's), and
             # the receipt stores this reply. `/fix-list` reads the whole one; an applied auto-schedule still carries it.
-            **({'fix_list': rota_fix_list(workspace, validation=result, summary=summary)} if generation_apply else {})})
+            **({'fix_list': rota_fix_list(workspace, validation=result, summary=summary)} if generation_apply else {})}
 
 
 def page_fix_list_delta(db, workspace, delta, *, current=None):
@@ -1094,31 +1094,18 @@ def page_fix_list_delta(db, workspace, delta, *, current=None):
     no patch and the page reads the list again."""
     patch = delta.get('lean_patch')
     if not patch:
-        return delta
+        # A capped or otherwise unavailable patch is an invalid compact
+        # receipt.  Do not retain a null patch on the wire.  The client sees
+        # the canonical delta without a patch and takes its authoritative
+        # `/fix-list` read path.
+        return {key: value for key, value in delta.items() if key != 'lean_patch'}
     from packages.domain.fix_list_delta import review_digest
     from .acknowledged_gaps import audit_rows, review_items
     from .planning_groups import authored_review_items
     if current is None and audit_rows(workspace):
-        return {**delta, 'lean_patch': None}
+        return {key: value for key, value in delta.items() if key != 'lean_patch'}
     items = authored_review_items(db, review_items(workspace, current=current))
     return {**delta, 'lean_patch': {**patch, 'review_items': review_digest(items)}}
-
-
-def versioned_fix_list_reply(reply):
-    """Put compact edit receipts on a new wire key so pre-release tabs reject them.
-
-    The pre-release client only reads ``fix_list_delta``.  Omitting that key on
-    new edit replies makes its existing ``fixDeltaOf`` return null, which takes
-    the authoritative read path while leaving the schedule edit delta intact.
-    Current clients read the versioned key and apply it in place.
-    """
-    delta = reply.get('fix_list_delta') if isinstance(reply, dict) else None
-    if not isinstance(delta, dict):
-        return reply
-    if not isinstance(reply.get('delta'), dict):
-        return reply
-    return {key: value for key, value in reply.items() if key != 'fix_list_delta'} | {
-        'fix_list_delta_v2': {**delta, 'wire_version': 2}}
 
 
 def rota_fix_list(workspace, *, validation=None, summary=None):
@@ -4147,9 +4134,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         # A check stores derived findings without invalidating edits open elsewhere.
         db.flush()
         fixes = rota_fix_list(workspace)
-        return versioned_fix_list_reply({'workspace': record(workspace, exclude=('validation',)), 'validation': workspace.validation, 'fix_list': fixes,
+        return {'workspace': record(workspace, exclude=('validation',)), 'validation': workspace.validation, 'fix_list': fixes,
                 'fix_list_delta': page_fix_list_delta(
-                    db, workspace, workspace.validation.get('fix_list_delta', {'cleared': [], 'new': []}), current=fixes)})
+                    db, workspace, workspace.validation.get('fix_list_delta', {'cleared': [], 'new': []}), current=fixes)}
     workspace = scoped(db, m.Workspace, command.target_id, actor)
     expected(workspace, command.expected_revision)
     value = (s.ReviewDecisionInput if command.kind == "workspace.approve" else
@@ -4402,7 +4389,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             if result:
                 return result
     from .published_changes import review_payload
-    return versioned_fix_list_reply({"workspace": record(workspace, exclude=("validation",)), "validation": workspace.validation,
+    return {"workspace": record(workspace, exclude=("validation",)), "validation": workspace.validation,
             **review_payload(db, workspace, actor),
             **({'approval_base_revision': command.expected_revision,
                 'review_progress': reviews.viewer_progress(db, actor, workspace, stale_inputs=False)}
@@ -4411,4 +4398,4 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             'review_items': acknowledged_gaps.review_items(workspace),
             'review_item_decisions': (workspace.validation or {}).get('review_item_decisions', []),
             'fix_list_delta': (workspace.validation or {}).get('fix_list_delta', {'cleared': [], 'new': []}),
-            'gap_acknowledgements': acknowledged_gaps.audit_rows(workspace)})
+            'gap_acknowledgements': acknowledged_gaps.audit_rows(workspace)}

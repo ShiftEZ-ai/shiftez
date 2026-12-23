@@ -214,9 +214,6 @@ function patchQuotaReport(held:Record<string,unknown>|null|undefined,patch:EditD
 /** The draft as the server now has it, from the copy held and the reply's delta; null when it cannot be applied exactly
  *  (no delta, stale, a different revision, only a window held, no current fingerprint): the caller reads the rota whole. */
 export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
-  // The v2 Fix-list receipt is on a separate wire key, so old tabs reject only
-  // that compact list patch while this independent schedule delta stays usable.
-  // Legacy workspace reread replies remain fail-closed here.
   if(reply?.workspace_reread_required===true)return null;
   const d=reply?.delta as EditDelta|undefined,w=reply?.workspace as Row|undefined;
   // An amendment's change list (change_diff) is the server's to recompute: read it whole.

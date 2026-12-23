@@ -25409,19 +25409,6 @@
             "default": null,
             "title": "Fix List Delta"
           },
-          "fix_list_delta_v2": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Fix List Delta V2"
-          },
           "workspace_reread_required": {
             "default": false,
             "title": "Workspace Reread Required",

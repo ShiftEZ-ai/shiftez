@@ -697,8 +697,8 @@ export function applyFixDelta(l:FixList,d:FixDelta,at:{revision:number;fingerpri
 }
 /** The delta an edit's reply carries, or null. */
 export const fixDeltaOf=(reply:unknown):FixDelta|null=>{
-  const d=(reply as {fix_list_delta_v2?: (Partial<FixDelta>&{wire_version?:number})|null}|null|undefined)?.fix_list_delta_v2;
-  return d?.wire_version===2?{cleared:d.cleared||[],new:d.new||[],new_marks:d.new_marks||[],changed:d.changed||[],lean_patch:d.lean_patch||null,summary:d.summary||null}:null;};
+  const d=(reply as {fix_list_delta?: (Partial<FixDelta>&{wire_version?:number})|null}|null|undefined)?.fix_list_delta;
+  return d?{cleared:d.cleared||[],new:d.new||[],new_marks:d.new_marks||[],changed:d.changed||[],lean_patch:d.lean_patch||null,summary:d.summary||null}:null;};
 /** R3: what a draft edit cleared and broke, in the edit's own message ("1 cleared · 1 new: he is now over Duties per
  *  period"), from the reply's fix_list_delta (its patch has the new cause whole). Nothing said without it. */
 export function deltaWords(reply:unknown):string{

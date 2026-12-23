@@ -3522,7 +3522,6 @@ export type LiveChange = {
   "validation"?: Record<string, unknown> | null;
   "health"?: Record<string, unknown> | null;
   "fix_list_delta"?: Record<string, unknown> | null;
-  "fix_list_delta_v2"?: Record<string, unknown> | null;
   "workspace_reread_required"?: boolean;
   "command"?: string | null;
 };

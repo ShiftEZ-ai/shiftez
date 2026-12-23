@@ -61,8 +61,8 @@ def test_an_edit_its_retry_and_its_undo_carry_the_delta_and_no_whole_list(h):
     reply = fill(h, workspace, key=key)
     after = whole_list(h, workspace)
     assert 'fix_list' not in reply
-    delta = reply['fix_list_delta_v2']
-    assert {'cleared', 'new', 'new_marks', 'changed', 'lean_patch', 'summary', 'wire_version'} == delta.keys()
+    delta = reply['fix_list_delta']
+    assert {'cleared', 'new', 'new_marks', 'changed', 'lean_patch', 'summary'} == delta.keys()
     assert delta['cleared'] or delta['new'] or delta['changed']
     assert (delta['summary']['must'], delta['summary']['could']) == (after['summary']['must'], after['summary']['could'])
     assert reply['health']['checked'] and reply['delta'] and reply['issues'] and reply['shifts']
@@ -75,7 +75,7 @@ def test_an_edit_its_retry_and_its_undo_carry_the_delta_and_no_whole_list(h):
     undo_key = str(uuid4())
     undone = h.command('coordinator', 'workspace.undo', {'reason': 'Take the person off again'}, target=workspace['id'],
                        revision=reply['workspace']['revision'], key=undo_key, hydrate_validation=False)
-    assert 'fix_list' not in undone and undone['fix_list_delta_v2']['summary']['must'] == before['summary']['must']
+    assert 'fix_list' not in undone and undone['fix_list_delta']['summary']['must'] == before['summary']['must']
     restored = whole_list(h, workspace)
     assert [c['id'] for c in restored['causes']] == [c['id'] for c in before['causes']]
     with transaction(h.app.state.engine) as db:
@@ -122,8 +122,8 @@ def test_a_bulk_save_sends_no_whole_list_and_its_older_receipt_still_answers(h, 
     assert result['counts']['changed'] == sessions and bool(result['delta']) == (sessions == 1)
     replies = [reply for item in result['items'] for reply in item['results']]
     assert 'fix_list' not in result and not any('fix_list' in reply for reply in replies)
-    assert [bool(reply.get('fix_list_delta_v2')) for reply in replies] == [True, False][:sessions]
-    assert bool(result.get('fix_list_delta_v2')) == (sessions == 1)
+    assert [bool(reply.get('fix_list_delta')) for reply in replies] == [True, False][:sessions]
+    assert bool(result.get('fix_list_delta')) == (sessions == 1)
     replayed = save(key)
     assert replayed['items'][0]['results'][0]['fix_list'] == listed
     assert replayed.get('fix_list') == (listed if sessions == 1 else None)
@@ -143,7 +143,7 @@ def test_an_applied_auto_schedule_and_a_check_still_carry_the_whole_list(h):
     listed = whole_list(h, workspace)
     assert [c['id'] for c in applied['fix_list']['causes']] == [c['id'] for c in listed['causes']]
     assert applied['fix_list']['revision'] == applied['workspace']['revision'] == listed['revision']
-    assert applied['fix_list_delta_v2']['cleared']
+    assert applied['fix_list_delta']['cleared']
     assert h.get('coordinator', '/api/commands/' + key)['result']['fix_list'] == applied['fix_list']
     checked = h.command('coordinator', 'workspace.validate', {'reason': 'Check'}, target=workspace['id'],
                         revision=applied['workspace']['revision'], hydrate_validation=False)
@@ -157,7 +157,7 @@ def test_a_whole_list_beside_the_delta_changes_nothing_on_the_page(h, client_mod
     states = [{view: whole_list(h, workspace, view) for view in ('lean', 'full')}]
     reply = fill(h, workspace)
     states.append({view: whole_list(h, workspace, view) for view in ('lean', 'full')})
-    assert 'causes' not in reply['fix_list_delta_v2']
+    assert 'causes' not in reply['fix_list_delta']
     now, before = (visit(client_modules, tmp_path, states, [{'name': 'assign', 'reply': shown}])
                    for shown in (reply, {**reply, 'fix_list': states[0]['full']}))
     assert_every_edit_is_a_reload(now)

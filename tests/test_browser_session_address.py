@@ -236,10 +236,12 @@ def test_the_next_account_on_the_page_sees_nothing_of_a_session_the_last_one_was
     expect(page.locator('#main[data-loaded-view]')).to_have_count(1)
     desk.go('home')
     expect_loaded(page, 'home')
-    desk.go(rota['link'])
-    expect_loaded(page, 'schedule')
-    reads_settled(page)
-    desk.two_frames()
+    # The rota itself is closed to this account; the same session without its rota opens the account's own Schedule.
+    for link, view in ((rota['link'], 'restricted'), (f"schedule/week/2026-10-04?shift={rota['first']}&panel=session", 'schedule')):
+        desk.go(link)
+        expect(page.locator(f'#main[data-loaded-view={view}]')).to_have_count(1)
+        reads_settled(page)
+        desk.two_frames()
+        expect(page.locator('.wk-panel, .dock-panel')).to_have_count(0)
+        expect(page.locator('body')).not_to_contain_text(re.compile('Synthetic rota|Clinical review session'))
     assert page.evaluate('() => window.samePage'), 'The page was loaded again: this would prove nothing'
-    expect(page.locator('.wk-panel, .dock-panel')).to_have_count(0)
-    expect(page.locator('body')).not_to_contain_text(re.compile('Synthetic rota|Clinical review session'))

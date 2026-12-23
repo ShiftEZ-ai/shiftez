@@ -722,3 +722,24 @@ def test_home_card_header_links_wrap_within_narrow_phone_cards():
     assert aside_links.get('white-space') == 'normal', aside_links
     assert links.get('flex-wrap') == 'wrap', links
     assert links.get('max-width') == '100%', links
+
+
+def test_no_entrance_starts_invisible():
+    """A busy browser may go on painting an animation's first frame, so what it brings in must be readable there: an
+    entrance starts at opacity .4 or more, never scaled away, and what floats over other content is never see-through.
+    What leaves (it ends at 0) is removed, so it may."""
+    css = (SRC.parent / 'public/assets/app.css').read_text(encoding='utf-8')
+    starts = {}
+    for name, frames in re.findall(r'@keyframes\s+([\w-]+)\s*\{((?:[^{}]*\{[^{}]*\})+)\s*\}', css):
+        for at, body in re.findall(r'([^{}]+)\{([^{}]*)\}', frames):
+            if {'from', '0%'} & {a.strip() for a in at.split(',')}:
+                starts[name] = body
+    assert {'fade-in', 'pop', 'pv-pop', 'sheet-in'} <= set(starts), starts.keys()
+    for path in SRC.glob('*.ts'):  # element.animate([first frame, …])
+        for i, frame in enumerate(re.findall(r'\.animate\(\[\{([^{}]*)\}', path.read_text(encoding='utf-8'))):
+            starts[f'{path.name} {i + 1}'] = frame
+    hidden = {name: body for name, body in starts.items()
+              if any(float(v) < .4 for v in re.findall(r'(?:opacity:|scale\()\s*([\d.]+)', body)) or 'visibility:hidden' in body}
+    assert not hidden, hidden
+    floating = {'pop', 'pop-up', 'sheet-in', 'rk-in', 'rk-up', 'sel-in'}
+    assert floating <= set(starts) and not [n for n in floating if 'opacity' in starts[n]]

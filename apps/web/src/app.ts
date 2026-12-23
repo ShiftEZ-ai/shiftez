@@ -67,7 +67,7 @@ import {relatedPage,refreshRelated} from './bulk_children.js';
 import {setRuleNumber} from './bulk_rule.js';
 import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
 import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
-import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,flight,skeleton,working,settle,entered,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
+import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {selectionBar} from './selection_bar.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -5592,10 +5592,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   if(schedView==='year'&&tbar.search){tbar.search.disabled=true;tbar.search.setAttribute('aria-label','Search sessions (not in Year)');tbar.sync();}
   if(reading)for(const n of tbar.root.querySelectorAll<HTMLElement>('.dt-search-wrap :is(input,button),.dt-tool[aria-label^="Filter"]'))hold(n);
   const motion=viewKey!==lastView.key?'pv-enter':planDay>lastView.day?'pv-next':planDay<lastView.day?'pv-prev':'';
-  // Drop the entrance class once it is over so crossing the 720 px media query never restarts the fade.
+  // Drop the entrance class once it ends so crossing the 720 px media query never restarts the fade.
   if(motion)[...viewPanel.children].forEach(n=>{n.classList.add(motion);
-    const end=()=>{n.classList.remove(motion);n.removeEventListener('animationend',done);n.removeEventListener('animationcancel',done);},done=(e:Event)=>{if(e.target===n)end();};
-    n.addEventListener('animationend',done);n.addEventListener('animationcancel',done);entered(end);});
+    const done=(e:Event)=>{if(e.target!==n)return;n.classList.remove(motion);n.removeEventListener('animationend',done);n.removeEventListener('animationcancel',done);};
+    n.addEventListener('animationend',done);n.addEventListener('animationcancel',done);});
   Object.assign(lastView,{key:viewKey,day:planDay});
   if(w&&whole){const data=whole;
     // Workload targets live in their dock (Rota tools); built only when it opens (its saved views are read then).

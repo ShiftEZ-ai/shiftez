@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .conftest import TEST_PASSWORD
-from .test_browser import browser, live_server, sign_in, new_context, open_app, navigate, open_rota, pause_clock, holding, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, live_server, sign_in, new_context, open_app, navigate, open_rota, pause_clock, holding, wait_held  # noqa: F401
 from .test_browser_operator_footer import wait_for_held_route
 
 pytestmark = pytest.mark.browser
@@ -394,38 +394,54 @@ def test_enter_submits_each_sign_in_step(browser, live_server, width, scheme):
         context.close()
 
 
-# Every word of the page that a person could not see: under an ancestor at opacity 0, hidden or not displayed.
+# The words of the page nobody could read: under an ancestor that is nearly invisible.
 UNSEEN = """() => {const main=document.querySelector('#main'),walk=document.createTreeWalker(main,NodeFilter.SHOW_TEXT);let seen=0,faded=0;
   while(walk.nextNode()){if(!walk.currentNode.textContent.trim())continue;let n=walk.currentNode.parentElement;
-    if(!n.checkVisibility())continue;for(;n&&Number(getComputedStyle(n).opacity)>.05;n=n.parentElement);n?faded++:seen++;}
+    if(!n.checkVisibility())continue;for(;n&&Number(getComputedStyle(n).opacity)>.35;n=n.parentElement);n?faded++:seen++;}
   return {seen,faded};}"""
 
 
 def hold_frames(page):
-    """No animation gets past its first frame, as when the browser holds a page's frames (a busy machine, a tab behind)."""
+    """No animation gets past its first frame, as when a busy browser goes on painting it."""
     page.emulate_media(reduced_motion='no-preference')
     session = page.context.new_cdp_session(page)
     session.send('Animation.enable')
     session.send('Animation.setPlaybackRate', {'playbackRate': 0})
 
 
+def open_after_skeleton(page, route, read):
+    """The page reloads and draws itself after a skeleton that showed, so it fades in."""
+    with holding(page) as held:
+        held.hold(read)
+        page.reload()
+        wait_held(page, held[read])
+        expect(page.locator('#main .loading.page-sk:not(.sk-wait)')).to_be_visible()
+        held.release(read)
+    expect(page.locator(f'#main[data-loaded-view={route}]')).to_have_count(1)
+    expect(page.locator('#main .fade-in').first).to_be_attached()
+
+
 @pytest.mark.parametrize('route,read', [('people', '**/api/catalogues*'), ('requests', '**/api/requests/all*'), ('schedule', '**/api/workspaces?*')])
 def test_a_page_is_seen_even_when_its_fade_never_runs(browser, live_server, h, route, read):
-    """The page faded in from opacity 0 after its skeleton: with the frames held it stayed blank beside a full footer."""
+    """The page faded in from opacity 0: painted at its first frame, it was blank beside a full footer."""
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, route)
         hold_frames(page)
-        with holding(page) as held:
-            held.hold(read)
-            page.reload()
-            wait_held(page, held[read])
-            expect(page.locator('#main .loading.page-sk:not(.sk-wait)')).to_be_visible()  # shown, so the page fades in after it
-            held.release(read)
-        expect(page.locator(f'#main[data-loaded-view={route}]')).to_have_count(1)
-        expect(page.locator('#main .fade-in').first).to_be_attached()
-        wait_until(page, lambda: page.evaluate(UNSEEN)['faded'] == 0, 'the page stayed at opacity 0', 5)
-        assert page.evaluate(UNSEEN)['seen'] > 5
+        open_after_skeleton(page, route, read)
+        read_now = page.evaluate(UNSEEN)
+        assert read_now['faded'] == 0 and read_now['seen'] > 5, read_now
+    finally:
+        context.close()
+
+
+def test_a_page_does_not_fade_with_reduced_motion(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        page.emulate_media(reduced_motion='reduce')
+        open_after_skeleton(page, 'people', '**/api/catalogues*')
+        assert page.evaluate("() => document.getAnimations().length") == 0
     finally:
         context.close()
 
@@ -436,7 +452,6 @@ def test_the_next_week_is_seen_even_when_its_fade_never_runs(browser, live_serve
         hold_frames(page)
         page.get_by_role('button', name=re.compile('^Next ')).first.click()
         expect(page.locator('.pv-next').first).to_be_attached()  # it slides in
-        wait_until(page, lambda: page.locator('.pv-next').count() == 0, 'the next week stayed at its first frame', 5)
         assert page.evaluate(UNSEEN)['faded'] == 0
     finally:
         context.close()

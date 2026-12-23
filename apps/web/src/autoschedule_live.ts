@@ -50,9 +50,9 @@ function roll(node:HTMLElement,to:string,m:Motion){
   const old=node.cloneNode(true) as HTMLElement;old.classList.add('asl-roll-old');old.setAttribute('aria-hidden','true');box.classList.add('asl-rollbox');box.append(old);node.textContent=to;
   const d=300*m.speed;
   old.animate([{transform:'none',opacity:1},{transform:'translateY(-110%)',opacity:0}],{duration:d,easing:EASE,fill:'forwards'}).onfinish=()=>{old.remove();if(!box.querySelector('.asl-roll-old'))box.classList.remove('asl-rollbox');};
-  node.animate([{transform:'translateY(110%)',opacity:0},{transform:'none',opacity:1}],{duration:d,easing:EASE});
+  node.animate([{transform:'translateY(110%)',opacity:.4},{transform:'none',opacity:1}],{duration:d,easing:EASE});
 }
-const fade=(node:HTMLElement,m:Motion)=>node.animate([{opacity:0},{opacity:1}],{duration:(m.reduced?200:260)*m.speed,easing:'ease-out'});
+const fade=(node:HTMLElement,m:Motion)=>node.animate([{opacity:.4},{opacity:1}],{duration:(m.reduced?200:260)*m.speed,easing:'ease-out'});
 function swapText(node:HTMLElement|null,to:string,style:Style,m:Motion){
   if(!node||node.textContent===to)return;
   if(style==='retype')retype(node,to,m);else if(style==='roll')roll(node,to,m);
@@ -61,7 +61,7 @@ function swapText(node:HTMLElement|null,to:string,style:Style,m:Motion){
 function appear(chip:HTMLElement,text:HTMLElement,to:string,style:Style,m:Motion){
   if(style==='retype'){text.textContent='';retype(text,to,m);return;}
   text.textContent=to;
-  if(style==='roll')chip.animate([{opacity:0,transform:'translateY(70%)'},{opacity:1,transform:'none'}],{duration:280*m.speed,easing:EASE});
+  if(style==='roll')chip.animate([{opacity:.4,transform:'translateY(70%)'},{opacity:1,transform:'none'}],{duration:280*m.speed,easing:EASE});
   else if(style!=='none')fade(chip,m);
 }
 function leave(chip:HTMLElement,style:Style,m:Motion){
@@ -73,7 +73,7 @@ function leave(chip:HTMLElement,style:Style,m:Motion){
   if(style==='retype'){const t=chip.querySelector<HTMLElement>('b,.pchip-name');if(t)retype(t,'',m);}
 }
 /** A count that changed (the Open places "+n", a gap's "+ 2 open places") nudges once. */
-const nudge=(node:HTMLElement,m:Motion)=>{if(!m.reduced)node.animate([{opacity:.35,transform:'translateY(-3px)'},{opacity:1,transform:'none'}],{duration:180*m.speed});};
+const nudge=(node:HTMLElement,m:Motion)=>{if(!m.reduced)node.animate([{opacity:.4,transform:'translateY(-3px)'},{opacity:1,transform:'none'}],{duration:180*m.speed});};
 
 /* ---- the grids ---- */
 /** A saved chip the preview changes stands for another assignment until Apply redraws the grid: a copy takes its place,
@@ -267,7 +267,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
   const chipOf=(cell:HTMLElement,s:string)=>cell.querySelector<HTMLElement>(`:scope>.pg-chip[data-session="${esc(s)}"]:not(.sg-more):not(.asl-leaving)`);
   // A number that changed rises into place (fades with reduced motion); its label says the new one.
   const number=(n:HTMLElement,to:string,style:Style,m:Motion)=>{if(n.textContent===to)return;n.textContent=to;
-    if(style==='fade')fade(n,m);else if(style!=='none')n.animate([{opacity:0,transform:'translateY(60%)'},{opacity:1,transform:'none'}],{duration:240*m.speed,easing:EASE});};
+    if(style==='fade')fade(n,m);else if(style!=='none')n.animate([{opacity:.4,transform:'translateY(60%)'},{opacity:1,transform:'none'}],{duration:240*m.speed,easing:EASE});};
   const said=(n:HTMLElement,words:string)=>{const l=n.getAttribute('aria-label');if(l)n.setAttribute('aria-label',l.replace(/: [^:]*$/,': '+words));};
   // Places filled / needed (Staffed / needed, a duty's cells): each session's places follow its live duties.
   const placed=(s:string,sign:number,style:Style,m:Motion)=>{const v=g.cover(s);if(!v)return;avail.set(s,Math.max(0,(avail.get(s)??v.available)+sign));

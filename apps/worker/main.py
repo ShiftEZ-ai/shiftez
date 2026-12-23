@@ -1789,7 +1789,6 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     if job.kind == 'generation':
         from .generation_evidence import persist_completed_candidate_evidence
 
-        _bind_department_organisation(db, job.department_id)
         with db.no_autoflush:
             if prepared is not None:
                 expected_version, expected_context, completion, encoded, snapshot, completed_at_token, metadata = prepared
@@ -1801,6 +1800,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 if generation_finish_context(db, job, claim, snapshot=snapshot, check_policies=check_policies) != expected_context:
                     raise GenerationFinishChanged()
             else:
+                # Only this path reads the baseline manifest here; a prepared finish read it before the writer.
+                _bind_department_organisation(db, job.department_id)
                 check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
                 context = generation_finish_context(db, job, claim, check_policies=check_policies)
                 completion = prepare_generation_result(db, job, claim, result, error, context,
@@ -2357,9 +2358,7 @@ def prepare_deferred_generation(engine, claim, settings):
                 and workspace.archived_at is None, 'STALE_INPUTS',
                 'The rota changed before auto-scheduling started', 409)
         department = db.get(m.Department, workspace.department_id)
-        if department is not None:
-            from apps.api.db import bind_organisation
-            bind_organisation(db, department.organisation_id)
+        _bind_department_organisation(db, workspace.department_id)
         identity = db.get(m.Identity, job.requested_by)
         require(identity is not None and not identity.disabled, 'ACCESS_REVOKED', 'The requester no longer has access', 403)
         actor = Actor(identity.id, workspace.department_id, department.organisation_id,

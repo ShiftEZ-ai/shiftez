@@ -1349,6 +1349,46 @@ def test_dispatch_fails_closed_unless_github_accepts_it(tmp_path, http, curl_exi
     assert f"was not accepted (HTTP {shown})" in proc.stderr
 
 
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize(
+    "existing,docker_exit,code",
+    [
+        (None, 0, 0),
+        ('{"exec-opts": ["native.cgroupdriver=cgroupfs"], "max-concurrent-uploads": 5}', 0, 0),
+        ("{}", 1, 1),
+        ("not json", 0, 1),
+    ],
+)
+def test_docker_uploads_one_layer_at_a_time_before_buildx_starts(tmp_path, existing, docker_exit, code):
+    steps = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build-and-publish"]["steps"]
+    (index,) = [i for i, step in enumerate(steps) if step.get("name") == "Limit Docker concurrent layer uploads"]
+    (buildx,) = [i for i, step in enumerate(steps) if step.get("uses", "").startswith("docker/setup-buildx-action@")]
+    assert index < buildx
+    assert not any("docker" in step.get("run", "") + step.get("uses", "") for step in steps[:index])
+
+    bin_dir, calls, config = tmp_path / "bin", tmp_path / "calls", tmp_path / "docker" / "daemon.json"
+    bin_dir.mkdir()
+    calls.touch()
+    if existing is not None:
+        config.parent.mkdir()
+        config.write_text(existing, encoding="utf-8")
+    _write_executable(bin_dir / "sudo", '#!/usr/bin/env bash\nexec "$@"\n')
+    for name, exit_code in (("systemctl", 0), ("docker", docker_exit)):
+        _write_executable(bin_dir / name, f'#!/usr/bin/env bash\necho "{name} $*" >> "{calls}"\nexit {exit_code}\n')
+    script = steps[index]["run"].replace("/etc/docker/daemon.json", str(config))
+    assert "/etc/" not in script
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TMPDIR": str(tmp_path)}
+    proc = subprocess.run([BASH, "-e", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True,
+                          check=False, timeout=60)
+    assert (proc.returncode != 0) == bool(code), proc.stderr
+    if existing == "not json":
+        # An unreadable config is left as it is, and Docker is not restarted.
+        assert (config.read_text(encoding="utf-8"), calls.read_text(encoding="utf-8")) == (existing, "")
+        return
+    assert json.loads(config.read_text(encoding="utf-8")) == {**json.loads(existing or "{}"), "max-concurrent-uploads": 1}
+    assert calls.read_text(encoding="utf-8").splitlines() == ["systemctl restart docker", "docker info"]
+
+
 def _run_image_push(tmp_path: Path, *, failures: int, digest: str = TARGET_DIGEST):
     """Run the real push step; the stub docker fails the first `failures` pushes. Returns process, calls, outputs."""
     data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))

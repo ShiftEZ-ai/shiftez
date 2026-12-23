@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from apps.api import baseline_manifest, models as m
-from apps.api.db import transaction
+from apps.api.db import retry_write, transaction
 from apps.api.main import create_app
 from apps.api.workspace_baselines import latest as latest_baseline
 from apps.worker import main as worker
@@ -479,6 +479,41 @@ def test_worker_lease_recovery_retains_baseline_manifest_across_organisations(te
             "safety_overlay": expected_manifest["safety_overlay_count"],
             "derived": expected_manifest["derived_count"],
         }
+
+
+def test_worker_launch_and_direct_finish_keep_the_baseline_manifest(tenants):  # noqa: F811
+    """Row security hides an unbound worker's manifest rows, and the run's provenance would silently lose them."""
+    h, owner, _other, _sibling = tenants
+    worker_engine = getattr(h, "worker_engine", h.app.state.engine).execution_options(rota_write_settings=h.settings)
+    draft = h.shift(h.workspace("Synthetic launch provenance"), people=[])["workspace"]
+    job = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
+                    revision=draft["revision"])["job"]
+
+    def stored_manifest():
+        with transaction(owner) as db:
+            row = db.get(m.Job, job["id"])
+            manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(
+                m.WorkspaceBaselineManifest.baseline_id == row.input_snapshot["baseline"]["id"]))
+            return row.status, row.input_snapshot["generation_manifest"], manifest.manifest_hash, manifest.dependency_count
+
+    claim = worker.claim_pending(worker_engine, kinds={"generation"})
+    assert claim["id"] == job["id"]
+    # The launch manifest is all that a run which later fails keeps.
+    assert worker.prepare_deferred_generation(worker_engine, claim, h.settings)
+    status, launch, manifest_hash, dependency_count = stored_manifest()
+    assert status == "running" and dependency_count > 0
+    assert launch["baseline"]["manifest"]["manifest_hash"] == manifest_hash
+    assert launch["generation"]["baseline_dependency_count"] == dependency_count
+
+    # Without a prepared finish, the writer itself verifies the baseline and builds the final manifest.
+    with transaction(owner) as db:
+        result = {**worker.needs_more_time(db.get(m.Job, job["id"])), "stop_reason": "operator_stop"}
+    assert "_generation_finish" not in claim
+    assert retry_write(worker_engine, lambda db: worker.finish_job(db, claim, result, None))
+    status, final, _hash, _count = stored_manifest()
+    assert status == "succeeded" and final["job"]["status"] == "succeeded"
+    assert final["baseline"]["manifest"] == launch["baseline"]["manifest"]
+    assert final["generation"]["baseline_manifest_hash"] == manifest_hash
 
 
 def test_legacy_manifest_state_across_reads_refresh_undo_and_generation(h, monkeypatch):

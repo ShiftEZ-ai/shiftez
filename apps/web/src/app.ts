@@ -388,6 +388,8 @@ let draftReadIn='';
 /** What the last Schedule draw could not read (its published sessions or calendar), else null: an export fails that set
  *  with the read's words instead of saving the read-failure note, or a draft without its published layer, as the schedule. */
 let drawFailure:{what:string;cause:unknown}|null=null;
+/** The server's last answer that a rota is not this person's to read, or gone (403, 404). */
+let lostRota:unknown=null;
 let replaceMisses=0,routePerson='',staffAllDuties=false;
 /** Draft saves that dropped the windows held: a window read across one is not kept (its reply may predate the save). */
 let windowCuts=0;
@@ -3007,7 +3009,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
     if(sameRota&&e instanceof Error&&e.cause instanceof ApiError&&e.cause.code!=='ROTA_CHANGED')e=e.cause;
     drawFailure={what:failedPageName(),cause:e};
-    const hasShown=keep&&!!main.querySelector('.planner-main:not([inert])')||shownBefore.length>0;
+    const lost=sameRota&&e===lostRota;  // the rota itself, not a list beside it
+    const hasShown=!lost&&(keep&&!!main.querySelector('.planner-main:not([inert])')||shownBefore.length>0);
     const sessionEnded=sessionChanged(e);
     const unreachable=!sessionEnded&&e instanceof ApiError&&(e.status===0||e.status>=500);
     const expired=!sessionEnded&&e instanceof ApiError&&e.status===401;
@@ -3035,13 +3038,15 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       redrawOwed=true;
       return;
     }
-    // A rota this person may no longer read, or that is gone: its name, steps, counts and open panel go with the grid.
-    if(keep&&frame&&(refused(e)||e instanceof ApiError&&e.status===404)){dockOutlived('');bareFrame(frame);}
+    // Its name, steps, counts, panels and windows go with the grid; the words someone typed are given back alone.
+    const typed=lost?typedWords([document]):[];
+    if(lost){dropHoverCard();closePopover();closeDialogs();closeDock();scheduleCache.drafts.delete(workspaceId);if(frame)bareFrame(frame);}
     keptBanner?.remove();keptFailed?.remove();
     pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=failedNotice(retryRefresh);
     body.replaceChildren(failed,
     // A rota that fails to load must not trap the planner: every rota is one step away.
-    view==='schedule'&&workspaceId?el('div',{class:'actions'},button('Show the schedule without this rota',()=>{workspaceId='';draftNone=true;void renderPage();},'secondary')):'');orient();}}
+    view==='schedule'&&workspaceId?el('div',{class:'actions'},button('Show the schedule without this rota',()=>{workspaceId='';draftNone=true;void renderPage();},'secondary')):'');orient();
+    if(typed.length)showTyped('That rota is no longer available to you.',typed);}}
 }
 
 /** DL-045: a page that didn't load is named by what the person chose, short: the open tab's label, else the nav label;
@@ -4676,7 +4681,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // A rota that fails to load is this page's failure (This page didn't load, Retry, Show the schedule without this rota),
   // never "Couldn't refresh" over the page still on screen, which is another rota or view (S-28).
   // A rota read still behind its newest known revision after a fresh read (wholeRota, ROTA_CHANGED) fails the same way.
-  const rotaFailed=(e:unknown)=>e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;
+  const rotaFailed=(e:unknown)=>{if(e instanceof ApiError&&[403,404].includes(e.status))lostRota=e;return e instanceof ApiError&&(e.status===0||e.status>=500||e.code==='ROTA_CHANGED')&&!sessionChanged(e)?Object.assign(new Error(e.message),{cause:e}):e;};
   const readDraft=(id:string,seen=true)=>wholeRota(id,false,seen).catch(e=>{throw rotaFailed(e);});
   // Week, Day and Month on a rota not yet read whole this visit (no link to one session, no comparison, proposal or
   // selection, no panel requested, not on a phone): the window first. A linked review or rule panel needs the
@@ -4736,7 +4741,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // A rota past the list's first page is read through the draft cache (readDraft), as every other draft is: a plain read
     // here was never kept, so each filter, search or layout redraw read the whole draft again (maintenance, seconds at scale).
     const first=await earlyData;
-    selectedData=first||await (earlyError&&earlyId===workspaceId?Promise.reject(earlyError):readDraft(workspaceId)).catch(e=>{if(e instanceof ApiError&&[403,404,422].includes(e.status)){notify('That rota is not available. Showing the schedule without it.','warning');return undefined;}throw e;});
+    selectedData=first||await (earlyError&&earlyId===workspaceId?Promise.reject(earlyError):readDraft(workspaceId)).catch(e=>{if(e===lostRota&&plannerRota?.id===workspaceId&&readerBusy())throw e;if(e instanceof ApiError&&[403,404,422].includes(e.status)){notify('That rota is not available. Showing the schedule without it.','warning');return undefined;}throw e;});
     if(selectedData)work.unshift(selectedData.workspace);else{workspaceId='';draftNone=true;}
   }
   // A published rota is the published layer, not a draft: an old link to one opens the schedule on its days.

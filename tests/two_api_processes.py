@@ -83,7 +83,7 @@ class TwoProcesses:
             if not process.is_alive():
                 raise RuntimeError(f"An API process ended with status {process.exitcode} before it answered")
             try:
-                httpx.get(origin + "/health/live", timeout=5, trust_env=False)
+                httpx.get(origin + "/health/live", timeout=5, trust_env=False, verify=False)  # Plain loopback HTTP
                 return
             except httpx.TransportError:
                 process.join(0.05)
@@ -113,7 +113,7 @@ class TwoProcesses:
         turn = next(self.turns)
         self.served[turn] += 1
         target = scope.get("raw_path", scope["path"].encode()).partition(b"?")[0] + (b"?" + scope["query_string"] if scope["query_string"] else b"")
-        async with httpx.AsyncClient(timeout=120, trust_env=False, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=120, trust_env=False, verify=False, follow_redirects=False) as client:
             request = client.build_request(scope["method"], httpx.URL(self.origins[turn]).copy_with(raw_path=target), content=body)
             request.headers = httpx.Headers([(name, value) for name, value in scope["headers"] if name != b"accept-encoding"])
             reply = await client.send(request)

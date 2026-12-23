@@ -698,6 +698,13 @@ function title(r:Row){
   if(untakenOffer(r))return r.kind==='give'?'Open give-away':'Open swap';
   return `${fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name} and ${fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name}`;
 }
+/** The reader's own request on Home: a swap says what it is and with whom, for they know that they are in it. Home's row
+ *  carries the proposer's id as person_id and never the recipient's. */
+export function ownRequestTitle(r:Row,ctx:Context){
+  if(r.source!=='swap'||untakenOffer(r))return title(r);
+  const proposed=r.person_id===ctx.me.person_id,other=proposed?fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name:fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name;
+  return r.kind==='give'?`Give-away ${proposed?'to':'from'} ${other}`:`Swap with ${other}`;
+}
 /** Whole days read as dates ("20 – 21 Oct 2026 · all day"); anything else keeps its times. */
 function spanParts(start:string,end:string,zone:string):string[]{
   const a=toLocal(start,zone),b=toLocal(end,zone);

@@ -7224,6 +7224,7 @@ export type SupervisionSpreadBlocker = {
   "message": string;
   "person_id"?: string | null;
   "rule_id"?: string | null;
+  "leave"?: Record<string, unknown> | null;
 };
 
 export type SupervisionSpreadExplanation = {

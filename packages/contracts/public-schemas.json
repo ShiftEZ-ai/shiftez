@@ -12998,6 +12998,19 @@
             ],
             "default": null,
             "title": "Rule Id"
+          },
+          "leave": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Leave"
           }
         },
         "required": [

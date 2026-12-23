@@ -19,6 +19,7 @@ from packages.domain.score import schedule_score
 from packages.domain.score_normalization import rule_opportunities
 from packages.domain.supervision_teams import session_supervision_summary
 from packages.domain.validation import evaluate
+from packages.contracts.schemas import SupervisionSpreadBlocker
 from tests.scheduler_departments import apply
 
 
@@ -392,3 +393,48 @@ def test_per_session_supervision_output_across_all_surfaces(h):
     assert all((r['supervisor_count'], r['trainee_count'], r['pairing_credit']) == ('2', '1', '1') for r in assign_rows)
     printed = schedule_print(pub_snapshot, 1, True, stylesheet_url='/print.css')
     assert 'Supervisors: 2 · Trainees: 1 · Pairings: 1' in printed
+
+@pytest.mark.cpu_budget
+def test_supervision_spread_large_counted_model_stays_small_and_optimal(h):
+    """The default counted-pairing path must stay linear in supervisors, not supervisors x trainees."""
+    data, _, _, _ = _multi_session_supervision_data(
+        h, n_supervisors=8, n_trainees=16, sessions=10, trainees_per_supervisor=16,
+    )
+    result = cp_sat_generate(data, 3, workers=1, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    assert result.get('weighted_status') in {'OPTIMAL', 'FEASIBLE'}
+    assert result['model_size']['variables'] < 1500
+    assert result['model_size']['constraints'] < 2000
+    assert result['phase_timings']['preparation_seconds'] < 3
+
+
+@pytest.mark.cpu_budget
+def test_supervision_spread_zero_supervisable_peer_does_not_divide_by_zero(h):
+    data, supervisors, _, _ = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=1, sessions=1, trainees_per_supervisor=2,
+    )
+    shift = data['shifts'][0]
+    shift['participants'] = [p for p in shift['participants'] if p['person_id'] != supervisors[1]]
+    requirements = data['types'][shift['assignment_type_id']]['definition']['requirements']
+    requirements[0]['minimum'] -= 1
+    requirements[0]['maximum'] -= 1
+    result = cp_sat_generate(data, 3, workers=1, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+
+
+@pytest.mark.cpu_budget
+def test_supervision_spread_prime_session_counts_do_not_overflow(h):
+    data, _, _, _ = _multi_session_supervision_data(
+        h, n_supervisors=3, n_trainees=1, sessions=5, trainees_per_supervisor=3,
+    )
+    result = cp_sat_generate(data, 3, workers=1, deterministic=True)
+    assert result['status'] == 'candidate_feasible', result
+    assert result['phase_timings']['preparation_seconds'] < 3
+
+
+def test_supervision_spread_blocker_accepts_leave_metadata():
+    blocker = SupervisionSpreadBlocker.model_validate({
+        'code': 'LEAVE', 'message': 'Synthetic leave blocker',
+        'leave': {'kind': 'approved', 'starts_on': '2026-10-04'},
+    })
+    assert blocker.leave == {'kind': 'approved', 'starts_on': '2026-10-04'}

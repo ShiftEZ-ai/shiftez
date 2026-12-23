@@ -9361,6 +9361,7 @@ class SupervisionSpreadBlocker(Schema):
     message: str
     person_id: ID | None = None
     rule_id: ID | None = None
+    leave: dict[str, Any] | None = None
 
 
 class SupervisionSpreadExplanation(Schema):

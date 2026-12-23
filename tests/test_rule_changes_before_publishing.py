@@ -245,6 +245,8 @@ NOT_KNOWN = {
     'an entry of an unknown source': edited(lambda rows: {key: {**row, 'source_kind': 'later'} for key, row in rows.items()}),
     'a number for a rule': edited(lambda rows: {**rows, (5, None, None): next(iter(rows.values()))}),
     'a number for a key': edited(lambda rows: {**rows, '5': next(iter(rows.values()))}),
+    'a list for a rule': edited(lambda rows: {**rows, '[["x"], null, null]': next(iter(rows.values()))}),
+    'an object for a key': edited(lambda rows: {**rows, '{}': next(iter(rows.values()))}),
     'a short key': edited(lambda rows: {(key[0],): row for key, row in rows.items()}),
     'no list': stored(lambda check: {key: value for key, value in check.items() if key != 'fix_list_context'}),
     'an empty place': sources(None), 'another shape': sources(['rule']), 'unreadable keys': sources({'rule': {}}),

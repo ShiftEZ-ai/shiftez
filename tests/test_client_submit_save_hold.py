@@ -8,6 +8,9 @@ import json
 import subprocess
 import re
 
+import pytest
+
+from .client_clock import CLOCK
 from .test_client_app_fragments import cut, node
 from .test_client_draft_edit_lifecycle import PAGE, app_fn, modules
 
@@ -17,13 +20,7 @@ globalThis.location={hash:'#schedule',origin:'http://x',pathname:'/',href:'http:
 globalThis.document={cookie:'rota_csrf=fictional',querySelector:()=>null,createElement:()=>({classList:{contains:()=>false,add(){},remove(){}},setAttribute(){}})};
 const store=new Map();globalThis.sessionStorage={getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)};
 globalThis.localStorage=globalThis.sessionStorage;
-const realSetTimeout=setTimeout;
-let clock=1e6,seq=0,pumping=false,virtualClock=false;const timers=new Map();Date.now=()=>clock;
-const pump=()=>{pumping=false;if(!virtualClock)return;let next=null;for(const [id,t] of timers)if(!next||t.at<next[1].at)next=[id,t];if(!next)return;
-  timers.delete(next[0]);clock=Math.max(clock,next[1].at);next[1].run();if(timers.size&&!pumping){pumping=true;realSetTimeout(pump,5);}};
-globalThis.setTimeout=(fn,ms=0,...args)=>{const id=++seq;timers.set(id,{at:clock+ms,run:()=>fn(...args)});if(virtualClock&&!pumping){pumping=true;realSetTimeout(pump,5);}return id;};
-globalThis.clearTimeout=id=>{timers.delete(id);};
-"""
+""" + CLOCK
 
 
 def run_api(client_modules, body):
@@ -461,12 +458,7 @@ globalThis.location={{hash:'#schedule',origin:'http://x',pathname:'/',href:'http
 globalThis.document.cookie='rota_csrf=fictional';
 const store=new Map();globalThis.sessionStorage={{getItem:k=>store.has(k)?store.get(k):null,setItem:(k,v)=>store.set(k,String(v)),removeItem:k=>store.delete(k)}};
 globalThis.localStorage=globalThis.sessionStorage;
-const realSetTimeout=setTimeout;
-let clock=1e6,seq=0,pumping=false,virtualClock=false;const timers=new Map();Date.now=()=>clock;
-const pump=()=>{{pumping=false;if(!virtualClock)return;let next=null;for(const [id,t] of timers)if(!next||t.at<next[1].at)next=[id,t];if(!next)return;
-  timers.delete(next[0]);clock=Math.max(clock,next[1].at);next[1].run();if(timers.size&&!pumping){{pumping=true;realSetTimeout(pump,5);}}}};
-globalThis.setTimeout=(fn,ms=0,...args)=>{{const id=++seq;timers.set(id,{{at:clock+ms,run:()=>fn(...args)}});if(virtualClock&&!pumping){{pumping=true;realSetTimeout(pump,5);}}return id;}};
-globalThis.clearTimeout=id=>{{timers.delete(id);}};
+{CLOCK}
 let releaseSave,mode='hold';const sent=[];
 globalThis.fetch=async(path,options)=>{{
   const body=options?.body?JSON.parse(options.body):null;
@@ -487,13 +479,13 @@ const data={{
 gov.approvalDialog(ctx,data,()=>undefined);
 const dlg=document.querySelector('dialog');
 const form=dlg.querySelector('form');
-const submitConfirm=()=>new Promise(resolve=>{{
-  const err=form.querySelector('[aria-live="assertive"]');
+const submitConfirm=async()=>{{
+  const err=form.querySelector('[aria-live="assertive"]'),was=err.textContent;
   form.dispatchEvent(new Event('submit',{{bubbles:true,cancelable:true}}));
-  realSetTimeout(()=>resolve(err?.textContent||''),30);
-}});
+  await until(()=>err.textContent&&err.textContent!==was);return err.textContent;
+}};
 const held=api.command('shift.update',{{workspace_id:'w-app',shift_id:'s1'}},undefined,2);
-for(let i=0;i<10&&!releaseSave;i++)await new Promise(r=>realSetTimeout(r,5));
+await until(()=>releaseSave);
 const msgSaving=await submitConfirm();
 releaseSave();await held;
 
@@ -765,7 +757,7 @@ def test_unreadable_unconfirmed_rota_drops_its_hold():
 # Replies are held by hand: `held` has each write on its way, answered with ok() or lose().
 HELD_REPLIES = r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
-const held=[],waiters=[],until=async f=>{while(!f())await new Promise(r=>realSetTimeout(r,1));};
+const held=[];
 globalThis.fetch=(p,o)=>o?.method==='POST'?new Promise((ok,no)=>{
   held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),lose:()=>no(new TypeError('connection lost'))});
   o.signal?.addEventListener('abort',()=>no(new DOMException('aborted','AbortError')));}):Promise.resolve(J({identity_id:'me'}));
@@ -887,17 +879,18 @@ console.log(JSON.stringify({marked,refused,again,checked,later,end:footer(),W:ki
     assert got['W'] == 'unconfirmed'
 
 
-def test_applied_merge_holds_steps_until_its_job_has_ended(client_modules):
+@pytest.mark.parametrize('late_ms', [0, 60])
+def test_applied_merge_holds_steps_until_its_job_has_ended(client_modules, late_ms):
     """An apply is followed to its end through a page left, a new sign-in and a server down past the retry window; its
     hold offers Cancel merge and ends when the job succeeded, failed or was cancelled. A job that cannot be read any more
     leaves a rota check, and a sign-out leaves nothing."""
     source = (client_modules / 'drafts.js').read_text(encoding='utf-8')
-    got = run_api(client_modules, r"""
+    got = run_api(client_modules, f"const LATE={late_ms};" + r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
 let status='queued',down=false,polls=0;const sent=[];
 globalThis.fetch=async(p,o)=>{
   const b=o?.body?JSON.parse(o.body):null;if(b)sent.push(b.kind);
-  if(b?.kind==='workspace.merge.apply'){status='queued';return J({job:{id:'j1',status}});}
+  if(b?.kind==='workspace.merge.apply'){await late(LATE);status='queued';return J({job:{id:'j1',status}});}
   if(b?.kind==='job.cancel'){status='cancelled';return J({});}
   if(String(p).startsWith('/api/jobs/j1/status')){polls++;
     if(down)return J({error:{code:'SERVICE_UNAVAILABLE',message:'x'}},503);
@@ -909,7 +902,6 @@ globalThis.fetch=async(p,o)=>{
 const {get,background,command,sessionChanged,onSessionChange,awaitJob,ApiError,beginSaveHold,UNCONFIRMED_MESSAGE}=api;
 const STAGE={checking:'Checking'},elapsed=()=>null,reportError=e=>{throw e;};
 """ + cut(source, r'\n(function mergeFailed\(.*?\nasync function mergeJob\(.*?\n\})\n') + r"""
-const until=async f=>{while(!f())await new Promise(r=>realSetTimeout(r,1));};
 const more=async n=>{const at=polls;await until(()=>polls>=at+n);};
 const signInAgain=async()=>(await api.probeSession()).adopt();await signInAgain();
 virtualClock=true;const got={};
@@ -932,6 +924,7 @@ virtualClock=false;console.log(JSON.stringify({got,sent}));
         after = ['unconfirmed', None] if end == 'gone' else None
         assert got['got'][end] == {'seen': [*held, after], 'result': result, 'saving': False}, end
     assert got['sent'].count('job.cancel') == 1
+    assert got['sent'].count('workspace.merge.apply') == len(results)  # each answered in time, however late: never sent again
 
 
 def test_closure_sends_its_key_and_is_known_as_an_own_save(client_modules):

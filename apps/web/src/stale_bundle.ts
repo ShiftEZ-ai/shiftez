@@ -1,6 +1,6 @@
 /** maintenance: a tab left open across a deploy keeps running its old bundle, and its pages can fail against the new server.
  *  This bundle's identity is its asset directory, the same name the server's pulse sends as `build`. */
-import {ApiError,unexpectedError,openSaveNow,OWN_BUILD} from './api.js';
+import {ApiError,unexpectedError,openSaveNow,failedSaves,OWN_BUILD} from './api.js';
 import {SLOW_AFTER} from './loading.js';
 import {stored,store} from './storage_names.js';
 
@@ -41,23 +41,27 @@ export const noticeServerBuild=(build:string)=>{serverBuild=build;};
  *  say that a reload waits for a save (true), or no longer does. */
 let hooks={unsaved:()=>false,ask:()=>{},waiting:(_:boolean)=>{}};
 export const staleHooks=(h:typeof hooks)=>{hooks=h;};
+/** A save that a reload waited for did not end well: this page says why, so it no longer reloads by itself. */
+let saveFailed=false;
 /** Before a reload: resolves once no own save is open (openSaveNow), since a reload would drop it. Past SLOW_AFTER the page
- *  says what it waits for. It never gives up: every save ends by itself, at the latest as not confirmed. */
-export function afterSaves():Promise<void>{
-  if(!openSaveNow())return Promise.resolve();
-  return new Promise(done=>{let said=false;
+ *  says what it waits for. It never gives up: every save ends by itself, at the latest as not confirmed. True when every
+ *  one was saved; false when one was not: the page stays then, since a reload would take the reason away. */
+export function afterSaves():Promise<boolean>{
+  if(!openSaveNow())return Promise.resolve(true);
+  return new Promise(done=>{let said=false;const failed=failedSaves();
     const timer=setTimeout(()=>{said=true;hooks.waiting(true);},SLOW_AFTER),ends=['rota-saved','rota-save-settled','rota-save-failed'];
-    const look=()=>{if(openSaveNow())return;clearTimeout(timer);for(const t of ends)window.removeEventListener(t,look);if(said)hooks.waiting(false);done();};
+    const look=()=>{if(openSaveNow())return;clearTimeout(timer);for(const t of ends)window.removeEventListener(t,look);if(said)hooks.waiting(false);
+      const well=failedSaves()===failed;if(!well)saveFailed=true;done(well);};
     for(const t of ends)window.addEventListener(t,look);});
 }
 let reloadWaits=false;
 /** The one step after any failure: a page that didn't load, an error message or notice, an uncaught error. A newer
  *  bundle is known: reload onto it once, or with something unsaved open, show the update bar instead ('ask'). With an own
- *  save still open too, until that has ended; then this is decided again.
+ *  save still open too, until that has ended; then this is decided again (one that was not saved keeps the bar).
  *  'none' also when the reload could not be guarded (no storage). */
 export function updateAfter(failed:boolean):'reload'|'ask'|'none'{
-  const c=staleChoice({own:OWN_BUILD,seen:serverBuild,failed,dirty:hooks.unsaved(),reloadedFor:reloadedFor()});
-  if(c==='reload'&&openSaveNow()){hooks.ask();
+  const c=staleChoice({own:OWN_BUILD,seen:serverBuild,failed,dirty:saveFailed||hooks.unsaved(),reloadedFor:reloadedFor()});
+  if(c==='reload'&&(reloadWaits||openSaveNow())){hooks.ask();
     if(!reloadWaits){reloadWaits=true;void afterSaves().then(()=>{reloadWaits=false;updateAfter(true);});}
     return 'ask';}
   if(c==='ask')hooks.ask();

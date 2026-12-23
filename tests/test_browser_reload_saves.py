@@ -19,6 +19,7 @@ LOCK = """([rota, shifts, revision]) => {for (const id of shifts) window.importB
   m.command('shift.action', {workspace_id: rota, shift_ids: [id], action: 'lock', reason: 'Synthetic lock'}, undefined, revision)).catch(() => 0);}"""
 SAVE = """() => {window.importBundle('api.js').then(m =>
   m.command('table_view.create', {table_key: 'people', name: 'Synthetic view', definition: {}})).catch(() => 0);}"""
+SAID_LOCK = LOCK.replace('.catch(() => 0)', ".catch(e => window.importBundle('dom.js').then(d => d.reportError(e)))")  # as the page's own buttons
 IDLE = "() => window.importBundle('api.js').then(m => !m.openSaveNow())"  # a promise: evaluated, never a page predicate
 WAITS = 'The page reloads once your last change is saved.'
 # Every listener that can ask on leaving, as the page has them now.
@@ -128,6 +129,49 @@ def test_a_reload_waits_until_every_save_is_on_the_server(browser, live_server, 
         page.wait_for_function('() => !window.sameDocument', timeout=30000)
         page.locator('.planner-main .wk').wait_for()
         assert [s['locked'] for s in h.detail(rota)['shifts']] == [True, True]
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+@pytest.mark.parametrize('leave,end', [(press_reload, 'refused'), (press_reload, 'unknown'), (own_reload, 'refused'), (own_reload, 'fault')])
+def test_a_reload_gives_way_to_a_save_that_was_not_saved(browser, live_server, h, rota, leave, end):
+    """Two saves, nothing typed: the first is refused, fails on the server or stays unknown, the second is saved. The page
+    stays with the reason, and the next press reloads."""
+    context, page = open_rota(browser, live_server, rota)
+    first, second = [s['id'] for s in h.detail(rota)['shifts']]
+    asked, held, closures = [], [], []
+    page.on('dialog', lambda dialog: (asked.append(dialog.type), dialog.accept()))
+    try:
+        page.route('**/api/commands', lambda route: held.append(route) if route.request.post_data_json['kind'] == 'shift.action' else route.continue_())
+        page.route('**/reconcile-closures?*', lambda route: closures.append(route))
+        revision = h.detail(rota)['workspace']['revision']
+        if end == 'unknown':
+            page.evaluate("id => {window.importBundle('api.js').then(m => m.reconcileClosures(id, new URLSearchParams({expected_revision: 1}))).catch(() => 0);}", rota['id'])
+            wait_held(page, closures)
+        page.evaluate(SAID_LOCK, [rota['id'], [second] if end == 'unknown' else [first, second], revision])
+        wait_held(page, held)
+        deploy(page)
+        leave(page)
+        expect(page.locator('#toast-tray')).to_contain_text(WAITS, timeout=15000)
+        if end == 'unknown':
+            closures.pop().abort('failed')
+            reason = page.locator('.planner-bar .check-rota-btn')
+        else:
+            held.pop().fulfill(status=500 if end == 'fault' else 422, json={'error': {'code': 'SYNTHETIC', 'message': 'Synthetic refusal.'}})
+            wait_held(page, held)
+            reason = page.locator('#toast-tray').get_by_role('alert').filter(has_text='Synthetic refusal.')
+        held.pop().continue_()
+        expect(page.locator('#toast-tray')).not_to_contain_text(WAITS, timeout=15000)
+        wait_until(page, lambda: page.evaluate(IDLE), 'the saves never ended')
+        expect(reason).to_be_visible()
+        again = page.locator('.update-bar').get_by_role('button', name='Reload', exact=True)
+        expect(again).to_be_enabled()
+        assert page.evaluate('() => window.sameDocument') is True and asked == []
+        assert {s['id']: s['locked'] for s in h.detail(rota)['shifts']} == {first: False, second: True}
+        again.click()
+        page.wait_for_function('() => !window.sameDocument')
+        assert asked == (['beforeunload'] if end == 'unknown' else [])  # as on main: the browser's question
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

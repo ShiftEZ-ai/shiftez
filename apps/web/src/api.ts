@@ -616,6 +616,10 @@ export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;
 /** Whether leaving the page would drop an own save: queued, on its way, retried or being confirmed. A merge's worker job
  *  (`way`) is not: it runs on the server. */
 export const openSaveNow=()=>{const jobs=[...pendingSaves.values()].filter(p=>p.way).length;return ownInFlight>jobs||pendingSaves.size>jobs;};
+let unsavedEnds=0;
+/** How many own saves have ended without being saved for certain: refused, not confirmed, declined or dropped. Counted
+ *  before the save stops being open (openSaveNow), so whoever hears that it ended knows how. */
+export const failedSaves=()=>unsavedEnds;
 /** Whether ANY step-blocking own save is currently queued, in flight, or retrying. */
 export const stepPendingNow=()=>pendingSaves.size>0;
 /** Whether an unconfirmed own save stands for `rotaId` (or globally via '*'; or any rota when omitted). */
@@ -663,7 +667,7 @@ export function beginSaveHold(kind:string,rotas:string[],way?:WayOut):SaveHold{
   window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
   const release=(()=>{if(!pendingSaves.delete(token))return;ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));}) as SaveHold;
   release.held=()=>pendingSaves.has(token);
-  release.unconfirm=()=>{if(!pendingSaves.has(token))return;markUnconfirmed(rotas);window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));release();};
+  release.unconfirm=()=>{if(!pendingSaves.has(token))return;unsavedEnds++;markUnconfirmed(rotas);window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));release();};
   return release;
 }
 function markUnconfirmed(rotas:string[],key?:string){
@@ -690,6 +694,7 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
   return sendRequest<T>(path,{...options,headers,signal:stop.signal}).then(result=>{ownKey(key);finish();return announceSave(detail.kind,detail.payload,result,false,rota,key);},error=>{
     // Signed out meanwhile: this save belongs to nobody here now, so nothing is marked or said.
     if(!pendingSaves.has(token))throw error;
+    unsavedEnds++;
     const cause=timedOut?new ApiError('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.',0):error;
     // Signed in again meanwhile: the reply is discarded whatever it was, so its outcome is unknown too (as sendCommand's).
     const unknown=generation!==sessionGeneration||unknownOutcome(cause);if(unknown)markUnconfirmed(rotas);
@@ -701,6 +706,7 @@ type SessionPendingSettlement={pending:boolean;converted:boolean};
 function settlePendingOnSessionChange(convertToUnconfirmed:boolean):SessionPendingSettlement{
   const pending=pendingSaves.size>0;
   let converted=false;
+  if(pending||ownInFlight)unsavedEnds++;
   if(convertToUnconfirmed&&pending){
     for(const entry of pendingSaves.values()){
       markUnconfirmed(entry.rotas);
@@ -783,7 +789,7 @@ function countedSave<T>(kind:string,payload:Record<string,unknown>,target_id:str
   const token=Symbol(kind),rotas=commandRotas(kind,payload,target_id),detail={kind,payload,target_id,rotas};
   pendingSaves.set(token,{kind,rotas,generation:sessionGeneration});
   if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
-  return run(token).finally(()=>{if(pendingSaves.delete(token)&&typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));});
+  return run(token).catch(e=>{if(pendingSaves.has(token))unsavedEnds++;throw e;}).finally(()=>{if(pendingSaves.delete(token)&&typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));});
 }
 export function command<T=any>(kind:string,payload:Record<string,unknown>={},target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean):Promise<T> {
   // Send-boundary refusal: never queue or dispatch Submit, Approve, Publish, or Merge while an own save is pending or unconfirmed.
@@ -862,7 +868,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     }
     if(kind==='bulk.apply')result=bulkSessionOutcomes(result,payload,false);
     if(checking){checking=false;if(own&&generation===sessionGeneration)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
-  catch(caught) {ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
+  catch(caught) {if(own)unsavedEnds++;ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
     if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
     if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
     const sameSession=generation===sessionGeneration;

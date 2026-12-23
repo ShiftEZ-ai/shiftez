@@ -62,28 +62,61 @@ console.log(JSON.stringify(got));
     assert got == {'false': {**wait, 'end': 1}, 'true': {**wait, 'end': 0}, 'idle': ['reload', 1]}
 
 
+def test_a_wait_says_whether_every_save_was_saved(client_modules):
+    """False when one of them was refused, not confirmed, declined before it was sent, or an Undo refused, although another
+    was saved after it; true when all were, a closure too."""
+    got = stale(client_modules, r"""
+const got={},next=async()=>{await until('write sent',()=>held.length);return held.shift();},went=p=>p.then(()=>'ok',()=>0);
+const ended=async(name,...saves)=>{const wait=stale.afterSaves();got[name]=wait;await Promise.all(saves.map(went));got[name]=await wait;};
+const after=async(end,...saves)=>{for(const how of end)(await next())[how]();};
+void after(['ok','ok']);await ended('saved',edit(1),edit(2));
+void after(['ok']);await ended('closure',closure());
+void after(['refuse','ok']);await ended('refusedThenSaved',edit(1),edit(2));
+void after(['ok','refuse']);await ended('savedThenRefused',edit(1),edit(2));
+void after(['refuse']);await ended('undoRefused',api.undoLatestDraft('A',{id:'e1',revision:1,own:false}));
+void after(['lose']);await ended('unknown',closure());
+api.guardDraftEdits(async()=>false);await ended('declined',edit(1));api.guardDraftEdits(null);
+void after(['ok']);await ended('savedAgain',edit(1));
+console.log(JSON.stringify(got));
+""")
+    assert got == {'saved': True, 'closure': True, 'refusedThenSaved': False, 'savedThenRefused': False, 'undoRefused': False,
+                   'unknown': False, 'declined': False, 'savedAgain': True}
+
+
+def test_the_own_reload_stays_off_once_a_save_it_waited_for_was_refused(client_modules):
+    """The update is offered instead, also when the refusal's own message is one more fault (a server error)."""
+    got = stale(client_modules, r"""
+stale.noticeServerBuild('new');const save=api.command('shift.update',{workspace_id:'A'},'s1',1).catch(e=>stale.staleFault(e));
+await until('write sent',()=>held.length);const first=stale.updateAfter(true);
+held.shift().refuse(500);const told=await save;await new Promise(r=>setImmediate(r));
+console.log(JSON.stringify({first,told,later:stale.updateAfter(true),reloads,asked:asked.length>0}));
+""")
+    assert got == {'first': 'ask', 'told': 'ask', 'later': 'ask', 'reloads': 0, 'asked': True}
+
+
 def test_a_waiting_save_dropped_by_a_new_sign_in_ends_the_wait(client_modules):
     """The queue never sends a save as another session: it ends then, and a reload that waits for it hears that."""
     got = stale(client_modules, r"""
 const saves=[edit(1),edit(2)];await until('write sent',()=>held.length);
-let gone=false;const wait=stale.afterSaves().then(()=>{gone=true;});
+let gone=false,well;const wait=stale.afterSaves().then(w=>{gone=true;well=w;});
 await signInAgain();const during=[gone,api.openSaveNow()];held.shift().lose();
 const codes=await Promise.all(saves);await wait;
-console.log(JSON.stringify({during,codes,gone,open:api.openSaveNow(),sent:held.length}));
+console.log(JSON.stringify({during,codes,gone,well,open:api.openSaveNow(),sent:held.length}));
 """)
-    assert got == {'during': [False, True], 'codes': ['SESSION_CHANGED', 'SESSION_CHANGED'], 'gone': True, 'open': False, 'sent': 0}
+    assert got == {'during': [False, True], 'codes': ['SESSION_CHANGED', 'SESSION_CHANGED'], 'gone': True, 'well': False, 'open': False, 'sent': 0}
 
 
 def test_a_pressed_reload_waits_first_and_its_answer_covers_only_that_reload(client_modules):
     """app.ts reloadToUpdate: with a save open it waits, then asks once about everything typed by then. Discard changes
-    silences the browser for that reload only: not after one that failed, nor for the next."""
+    silences the browser for that reload only: not after one that failed, nor for the next. A save that was not saved keeps
+    the page, without a question; the next press reloads."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     press = cut(source, r'\n(const reloadToUpdate = .*?;)\nconst WEB_RELEASE')
     leaving = cut(source, r"\n(let reloadAgreed = false;.*?window\.addEventListener\('beforeunload'.*?\n?.*?\}\);)\n")
     got = node(r"""
 let open=false,typed='',leaveCheck=()=>!!typed,ended=null,question=null,close;const log=[],sheetStagedCount=()=>0;
 const window={addEventListener:(_,run)=>{close=run;}},openSaveNow=()=>open,reloadLoses=()=>!!typed;
-const afterSaves=()=>new Promise(done=>{ended=()=>{open=false;done();};}),leaveGuard=(_,go)=>{log.push('asks about '+typed);question=go;};
+const afterSaves=()=>new Promise(done=>{ended=(well=true)=>{open=false;done(well);};}),leaveGuard=(_,go)=>{log.push('asks about '+typed);question=go;};
 const closing=()=>{let asks=false;close({preventDefault(){asks=true;}});return asks;},turn=()=>new Promise(r=>setTimeout(r));
 """ + press + leaving + r"""
 const reload=()=>{log.push('reloads, browser asks: '+closing());},failing=()=>{throw new Error('Synthetic');};
@@ -91,9 +124,10 @@ open=true;typed='first';reloadToUpdate(reload);log.push('waits');typed='second';
 open=true;question();log.push('waits again');typed='third';ended();await turn();question();
 log.push('next closing asks: '+closing());
 reloadToUpdate(failing);try{question();}catch(e){log.push(e.message);}log.push('closing after a failure asks: '+closing());
-typed='';reloadToUpdate(reload);
+typed='';open=true;reloadToUpdate(reload);ended(false);await turn();log.push('stays');
+reloadToUpdate(reload);
 console.log(JSON.stringify(log));
 """)
     assert got == ['waits', 'asks about second', 'waits again', 'asks about third', 'reloads, browser asks: false',
                    'next closing asks: true', 'asks about third', 'Synthetic', 'closing after a failure asks: true',
-                   'reloads, browser asks: false']
+                   'stays', 'reloads, browser asks: false']

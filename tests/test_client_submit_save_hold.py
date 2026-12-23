@@ -759,7 +759,8 @@ HELD_REPLIES = r"""
 const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
 const held=[];
 globalThis.fetch=(p,o)=>o?.method==='POST'?new Promise((ok,no)=>{
-  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),lose:()=>no(new TypeError('connection lost'))});
+  held.push({ok:()=>ok(J({workspace:{id:'A',revision:2}})),lose:()=>no(new TypeError('connection lost')),
+    refuse:(status=422)=>ok(J({error:{code:'SYNTHETIC',message:'Refused'}},status))});
   o.signal?.addEventListener('abort',()=>no(new DOMException('aborted','AbortError')));}):Promise.resolve(J({identity_id:'me'}));
 const signInAgain=async()=>(await api.probeSession()).adopt();await signInAgain();
 const events=[];for(const t of ['rota-save-pending','rota-saving','rota-saved','rota-save-settled','rota-save-failed'])

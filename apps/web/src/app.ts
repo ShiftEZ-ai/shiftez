@@ -1472,10 +1472,11 @@ function shortcutsDialog(){
 }
 type About={version:string;release:string;commit:string|null;build_date:string|null;image_digest:string|null;dev_build?:string|null;deployment:string;migration:string;
   engines:Record<'compiler'|'validator'|'greedy'|'score'|'fairness',string>;worker:{release:string|null;last_seen_at:string}|null};
-/** Reload, pressed: an own save still open ends first (the button is busy meanwhile). Only then, with something unsaved,
- *  the page's own question: Discard changes reloads at once, so its answer never covers what is typed later. A save begun
- *  over the question (a message's Undo) starts this again. */
-const reloadToUpdate=(reload:()=>void=()=>location.reload()):unknown=>openSaveNow()?afterSaves().then(()=>reloadToUpdate(reload))
+/** Reload, pressed: an own save still open ends first (the button is busy meanwhile). One that was not saved keeps the page
+ *  and its reason; the next press reloads. After the wait, with something unsaved, the page's own question: Discard changes
+ *  reloads at once, so its answer never covers what is typed later. A save begun over the question (a message's Undo)
+ *  starts this again. */
+const reloadToUpdate=(reload:()=>void=()=>location.reload()):unknown=>openSaveNow()?afterSaves().then(well=>well?reloadToUpdate(reload):undefined)
   :reloadLoses()?void leaveGuard('',()=>{if(openSaveNow())void reloadToUpdate(reload);else reloadAgreedOnce(reload);},'Your changes on this page are lost if you reload it.')
   :reload();
 const WEB_RELEASE=APP_VERSION+(WEB_COMMIT?`+${WEB_COMMIT}`:'');

@@ -19,7 +19,7 @@ from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_ed
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
 from apps.api.auth import department_person, require_catalogue_read, require_permission, require_role, person_access, current_roles
-from apps.api.errors import Problem, require
+from apps.api.errors import require
 from apps.api.serialization import CHECK_SUMMARY, record, records_many, json_value
 from apps.api.snapshots import (DomainSnapshot, domain_snapshot, fingerprint, feasibility_fingerprints,
                                 snapshot_hash, snapshot_inputs, tag_data)
@@ -981,8 +981,7 @@ def _activation_commands(command):
 
 def _require_catalogue_predecessors(db, actor, pending, decisions):
     """Check the entire batch against one active set, again inside the serialized writer."""
-    from .catalogue_version import catalogue_state, older_form_refusal
-    from .rule_catalogue import NATIVE_LINE_ENTRIES
+    from .catalogue_version import catalogue_state
     from apps.api.errors import require_compatible_supervision
 
     proposals = [(policy, decision) for (policy, _), decision in zip(pending, decisions, strict=True)
@@ -990,7 +989,7 @@ def _require_catalogue_predecessors(db, actor, pending, decisions):
     if not proposals:
         return
     active = policies_with_status(db, actor, 'active')
-    _, native, older = catalogue_state(db, actor.department_id, active)
+    native = catalogue_state(db, actor.department_id, active).native
     by_entry = {}
     for policy in active:
         if policy.kind == 'catalogue':
@@ -1013,10 +1012,6 @@ def _require_catalogue_predecessors(db, actor, pending, decisions):
         if version == 2:
             # Older rules approved meanwhile change nothing for this rule: each rule is checked and solved by its own
             # version, and the other order of approvals gives the same rules. Only this entry's own original can go stale.
-            # The native line entries stay out while the department could still be converted: a mixed department
-            # accepts their proposals only because a native rule already precludes that (rule_catalogue.propose).
-            if older and not native and entry in NATIVE_LINE_ENTRIES:
-                raise Problem(409, 'STALE_REVISION', older_form_refusal(actor, older, waiting=True))
             require(not decision.replaces_ids, 'REPLACEMENT_KIND', 'Review other rule retirements separately', 409)
             require(merged == current.keys() and len(current) <= 1 and all(
                 row.definition['rule'].get('catalogue_version') == 2 for row in current.values()),

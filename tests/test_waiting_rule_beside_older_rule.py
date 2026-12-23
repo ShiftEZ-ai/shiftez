@@ -254,6 +254,47 @@ def test_a_refused_new_rule_offers_no_conversion_that_would_be_blocked(h):
         one_rota['name'], cap['name'])
 
 
+def refused(h, entry, current=None, lines=()):
+    denied = propose(h, entry, list(lines), catalogue_version=2, status=409, **(
+        {'policy_id': current['id'], 'revision': current['revision']} if current else {}))['error']
+    assert denied['code'] == 'DEPARTMENT_CONVERSION_REQUIRED'
+    return denied['message']
+
+
+MOVE = 'Move it into the catalogue or retire it, then propose this rule again.'
+RETIRE = 'Retire it, then propose this rule again.'
+
+
+@databases
+def test_a_rule_in_the_older_form_is_not_sent_to_a_conversion_another_rule_blocks(h):
+    current = approve(h, propose(h, 'days_in_a_row', [number(6, 'max')])['record'])
+    named = f'"{current["name"]}" is stored in the older form. '
+    assert not preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == named + MOVE
+    one_rota = h.policy({'kind': 'min_rest', 'hours': 8}, workspace_id=h.workspace()['id'])
+    assert preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == named + RETIRE
+    with transaction(h.app.state.engine, write=True) as db:  # over, it decides nothing, but no conversion takes it along
+        row = db.get(m.Policy, one_rota['id'])
+        row.starts_on, row.ends_on = date(2020, 1, 1), date(2020, 2, 1)
+    assert preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == named + RETIRE
+    assert refused(h, 'workload_limit') == named + RETIRE
+
+
+@pytest.mark.parametrize('entry,line,settings', [('days_in_a_row', number(6, 'max'), {}),
+    ('allocation_order', {'id': str(uuid.uuid4()), 'numbers': {'session_priority': {'value': 10, 'level': 'medium'}}},
+     {'settings': {'allocation_preference': {'priority': 0}}})], ids=['days_in_a_row', 'allocation_order'])
+@databases
+def test_a_switched_off_rule_in_the_older_form_is_to_be_retired(h, entry, line, settings):
+    """It decides nothing but holds its place, so no department conversion is suggested for it, with a live older rule
+    beside it or not. It does not stand in the way of that other rule's conversion either."""
+    current = approve(h, propose(h, entry, [line], on=False, **settings)['record'])
+    named = f'"{current["name"]}" is stored in the older form. '
+    assert version(h) == 2 and refused(h, entry, current) == named + RETIRE
+    older = h.policy(WEEKLY_CAP)
+    assert version(h) == 1 and refused(h, entry, current) == named + RETIRE
+    assert not preview(h)['blocked'] and preview(h)['proof']['identical']
+    assert refused(h, 'workload_limit') == f'"{older["name"]}" is stored in the older form. ' + MOVE
+
+
 def test_the_older_rule_is_named_only_to_rule_readers():
     from types import SimpleNamespace
     from apps.api.services.catalogue_version import older_form_refusal
@@ -263,8 +304,8 @@ def test_the_older_rule_is_named_only_to_rule_readers():
     reader = SimpleNamespace(permits=lambda *roles: bool(set(roles) & {'coordinator'}))
     other = SimpleNamespace(permits=lambda *roles: bool(set(roles) & {'staff'}))
     assert 'staff' not in PERMISSIONS['rules.read']
-    assert 'Synthetic private cap' in older_form_refusal(reader, older)
-    hidden = older_form_refusal(other, older)
+    assert 'Synthetic private cap' in older_form_refusal(reader, older, movable=True)
+    hidden = older_form_refusal(other, older, movable=True)
     assert 'Synthetic private cap' not in hidden and 'older form' in hidden
 
 
@@ -289,19 +330,108 @@ def test_an_idle_older_catalogue_rule_keeps_its_place(h, idle):
     assert activate(h, propose(h, 'days_in_a_row', [number(5, 'max')], catalogue_version=2)['record'])['record']['status'] == 'active'
 
 
+@pytest.mark.parametrize('entry', ['spread_evenly', 'allocation_order', 'absence_closure'])
 @databases
-def test_a_waiting_line_entry_is_refused_with_the_true_reason_while_conversion_is_possible(h):
-    """Spread, order and closure lines stay out of a department that could still be converted (test_rule_catalogue_v2_api
-    pins it), even spread, which is a safety rule. The refusal must then be true and say how to start the rule."""
-    waiting = propose(h, 'spread_evenly', [{'id': str(uuid.uuid4()), 'numbers': {'max': {'value': 1}}}],
-                      catalogue_version=2)['record']
+def test_a_waiting_line_entry_starts_beside_an_older_rule_too(h, entry):
+    lines = [number(1, 'max')] if entry == 'spread_evenly' else []
+    waiting = propose(h, entry, lines, catalogue_version=2, on=bool(lines))['record']
     older = h.policy(WEEKLY_CAP)
-    denied = activate(h, waiting, status=409)['error']
-    assert denied['code'] == 'STALE_REVISION'
-    assert denied['message'] == (f'"{older["name"]}" is stored in the older form. Retire it, then approve this rule. '
-                                 'Or decline this rule, move it into the catalogue and propose it again.')
+    h.command('coordinator', 'policy.activate', {'reason': 'Same proposer'}, waiting['id'], waiting['revision'], status=403)
+    approved = activate(h, waiting)['record']
+    assert approved['status'] == 'active' and approved['definition'] == waiting['definition']
+    assert version(h) == 1
+    listed = {e['id']: e for e in h.get('coordinator', '/api/rules/catalogue')['entries']}
+    assert listed[entry]['rule']['id'] == approved['id'] and listed[entry]['catalogue_version'] == 2
+    with transaction(h.app.state.engine) as db:
+        assert (db.get(m.Policy, older['id']).status, db.get(m.Policy, older['id']).revision) == ('active', older['revision'])
+
+
+def supervised_session(h, trainees=3):
+    """One session with two supervisors, and `trainees` trainees who all follow the first one: a gap of `trainees`."""
+    from .governance_support import add_department_people
+
+    with transaction(h.app.state.engine, write=True) as db:
+        people = [m.Person(organisation_id=h.seed['organisation_id'], display_name=f'Synthetic spread person {n}')
+                  for n in range(trainees + 2)]
+        add_department_people(h, db, people)
+        for n, person in enumerate(people):
+            db.add(m.Membership(department_id=h.seed['department_id'], person_id=person.id, starts_on=date(2020, 1, 1),
+                                category_id=h.seed['category' if n < 2 else 'trainee_category']))
+            db.add(m.Eligibility(department_id=h.seed['department_id'], person_id=person.id,
+                                 service_id=h.seed['services'][0], starts_on=date(2020, 1, 1)))
+            if n < 2:
+                db.add(m.CapabilityGrant(department_id=h.seed['department_id'], person_id=person.id,
+                    capability_id=h.seed['supervisor_capability'], granted_by=h.seed['identities']['admin'],
+                    evidence='Synthetic competence', starts_on=date(2020, 1, 1)))
+        supervisors, learners = [p.id for p in people[:2]], [p.id for p in people[2:]]
+    kind = h.configure('assignment_types', {'name': 'Synthetic supervised session', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 2}], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': trainees, 'require_pairing': True}}})['record']
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    seats = [{'person_id': ident, 'start': start, 'end': end, 'participation': 'supervisor'} for ident in supervisors] + [
+        {'person_id': ident, 'start': start, 'end': end, 'participation': 'trainee', 'supervisor_person_id': supervisors[0]}
+        for ident in learners]
+    rota = h.shift(h.workspace('Uneven session'), start, end, seats, typ=kind['id'])['workspace']
+    return rota, supervisors, learners
+
+
+@databases
+def test_a_waiting_spread_rule_binds_checker_saved_check_and_solver_beside_an_older_rule(h):
+    from packages.domain import cp_sat
+
+    rota, supervisors, learners = supervised_session(h)
+    waiting = propose(h, 'spread_evenly', [number(1, 'max')], catalogue_version=2)['record']
+    older = h.policy(WEEKLY_CAP)
+    before = findings(h, rota)
+    approved = activate(h, waiting)['record']
+    after = findings(h, rota)
+    assert set(before) <= set(after)
+    assert {row[:3] for row in set(after) - set(before)} == {('SUPERVISION_LEVEL', 'error', waiting['id'])}
+    retired = retire_rule(h, approved, 'Independent retirement')['record']
+    assert findings(h, rota) == before
+    h.command('approver', 'policy.restore', {'reason': 'Independent restoration'}, retired['id'], retired['revision'])
+    assert findings(h, rota) == after
+
+    data = h.snapshot(h.detail(rota)['workspace'])
+    assert {waiting['id'], older['id']} <= {p['id'] for p in data['policies']}
+    data['generation_options'] = {'mode': 'fill_gaps', 'shortlist_width': 0}
+    [session] = data['shifts']
+
+    def solved(first, *without):
+        """`first` of the trainees are fixed to the first supervisor, the others to the second."""
+        view = deepcopy(data)
+        view['policies'] = [p for p in view['policies'] if p['id'] not in without]
+        for seat in view['shifts'][0]['participants']:
+            seat['fixed'] = True
+            if seat['person_id'] in learners:
+                seat['supervisor_person_id'] = supervisors[0 if learners.index(seat['person_id']) < first else 1]
+        return cp_sat.generate(view, 5, 1, feasibility_only=True)['solver_status']
+
+    assert len(session['participants']) == 5
+    assert solved(3, waiting['id']) == 'FEASIBLE'
+    assert solved(3) == 'INFEASIBLE'  # three against none: only the newly approved rule forbids it
+    assert solved(2) == 'FEASIBLE'
+
+    # Gone for good, it can be proposed and approved anew once the older rule has gone.
+    retire_rule(h, next(p for p in h.snapshot(h.detail(rota)['workspace'])['policies'] if p['id'] == waiting['id']),
+                'Independent retirement')
     retire_rule(h, older, 'Independent retirement')
-    assert activate(h, waiting)['record']['status'] == 'active'
+    again = activate(h, propose(h, 'spread_evenly', [number(1, 'max')], catalogue_version=2)['record'])['record']
+    assert ('SUPERVISION_LEVEL', 'error', again['id']) in {row[:3] for row in findings(h, rota)}
+
+
+@databases
+def test_two_waiting_rules_start_together_beside_an_older_rule(h):
+    rest = waiting_rest(h)
+    spread = propose(h, 'spread_evenly', [number(1, 'max')], catalogue_version=2)['record']
+    h.policy(WEEKLY_CAP)
+    h.command('approver', 'policy.activate_many', {'reason': 'Independent review of both', 'items': [
+        {'policy_id': row['id'], 'expected_revision': row['revision']} for row in (rest, spread)]})
+    with transaction(h.app.state.engine) as db:
+        assert {db.get(m.Policy, row['id']).status for row in (rest, spread)} == {'active'}
+    rota = short_rest(h)
+    assert ('MIN_REST', 'error', rest['id']) in {row[:3] for row in findings(h, rota)}
+    assert {rest['id'], spread['id']} <= {p['id'] for p in active_rules(h.snapshot(h.detail(rota)['workspace']))}
 
 
 @databases
@@ -349,3 +479,18 @@ def test_the_domain_answer_needs_a_day_to_leave_a_rule_out():
     assert department_catalogue_version([rule], day=day - timedelta(days=1)) == 1
     assert department_catalogue_version([{**rule, 'ends_on': None, 'active': False}], day=day) == 2
     assert department_catalogue_version([{**rule, 'starts_on': '2027-01-01', 'ends_on': None}], day=day) == 1
+
+
+@pytest.mark.parametrize('end', ['', '10/14/2020', '0000-bad', '2020-02-30', '2020-10-14T00:00:00+02:00',
+                                 datetime(2020, 10, 14, tzinfo=timezone.utc), 0, None], ids=repr)
+def test_only_a_real_date_ends_an_older_rule(end):
+    """A damaged end must never make a rule look over: the rule goes on counting."""
+    day = date(2026, 10, 14)
+    row = {'id': 'older', 'kind': 'max_duties', 'status': 'active', 'active': True, 'source': 'Constructed fixture',
+           'ends_on': end, 'definition': {'rule': WEEKLY_CAP}}
+    quota = {**row, 'kind': 'block_quota', 'ends_on': None, 'definition': {'rule': {
+        'kind': 'block_quota', 'starts_on': '2020-01-01', 'ends_on': end}}}
+    assert [department_catalogue_version([rule], day=day) for rule in (row, quota)] == [1, 1]
+    for good in ('2020-10-14', date(2020, 10, 14)):
+        quota['definition']['rule']['ends_on'] = good
+        assert [department_catalogue_version([rule], day=day) for rule in ({**row, 'ends_on': good}, quota)] == [2, 2]

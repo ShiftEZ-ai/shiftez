@@ -669,7 +669,8 @@ function widget(collection:string,key:string,f:FieldSpec,how:string,optional=fal
     const availability=collection==='availability'||action==='availability.record'||action==='availability.update';
     const allDay=availability&&(key==='start'||key==='end')?key:undefined;
     const input=el('input',{'aria-label':label,required:!optional}) as HTMLInputElement,node=dateTimeInput(input,label,{allDay});
-    return {node,read:async()=>{const v=dateValue(input);return !v&&optional?undefined:instant(v);}};
+    const time=node.querySelector<HTMLInputElement>('input[role=spinbutton]')!;  // left blank: the whole day
+    return {node,read:async()=>{const v=dateValue(input);return !v&&optional?undefined:instant(v,!!allDay&&!time.value.trim());}};
   }
   if(f.kind==='date'){const input=el('input',{'aria-label':label,required:!optional,placeholder:optional?label+' (optional)':label}) as HTMLInputElement,node=dateInput(input);if(LAST_DAY.has(key))lastDayIncluded(input);return {node,read:async()=>{const v=dateValue(input);if(!v){if(optional)return undefined;throw new Error(`Choose ${label.toLowerCase()}.`);}return v;}};}
   if(type==='boolean'){const options=[{value:'true',label:'Yes'},{value:'false',label:'No'}];

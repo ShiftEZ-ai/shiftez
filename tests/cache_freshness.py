@@ -19,6 +19,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.workspace_reads import cached_shared_inputs
 from apps.api.snapshots import snapshot_inputs
+from packages.contracts.tenancy import CACHES
 from packages.domain import time as domain_time
 
 # ---- The caches ----
@@ -31,11 +32,15 @@ EMPTIED = (
     'api/services/fairness:_eligibility_cache', 'api/services/home:_HOME_CACHE', 'api/services/issues:PLANS',
     'api/services/rule_catalogue:_catalogue_cache', 'api/services/rule_catalogue:_baseline_catalogue_cache',
     'api/services/rule_masks:_MASKS', 'api/services/schedule_view:_summaries', 'api/services/schedule_view:_schedule_etags',
-    'api/services/schedule_view:_operational_cache', 'api/services/staffing:_WHY_SOURCE_CACHE',
+    'api/services/schedule_view:_operational_cache', 'api/services/staffing:_STAFFING_INDEX_CACHE',
+    'api/services/staffing:_WHY_SOURCE_CACHE',
     'api/services/staffing:_WHY_RESULT_CACHE', 'api/services/workspace_reads:_SHARED_INPUTS_CACHE',
     'domain/conditions:_bucket_descriptor', 'domain/conditions:_bucket_tree', 'domain/date_sets:_resolved_entry',
     'domain/rule_lines:_valid', 'domain/rule_lines:_sources', 'domain/rule_lines:_expanded',
 )
+
+# Every process cache this helper empties must be declared in the tenancy registry.
+assert frozenset(EMPTIED) <= frozenset(CACHES), 'cache freshness covers an undeclared cache'
 
 
 def closure(app, name):
@@ -121,6 +126,10 @@ def why_body(facts):
     return {'workspace_id': facts['workspace_id'], 'expected_revision': facts['workspace_revision'], 'shift_ids': [facts['shift_id']]}
 
 
+def fill_options_body(facts):
+    return {'workspace_id': facts['workspace_id'], 'expected_revision': facts['workspace_revision'], 'shift_id': facts['shift_id']}
+
+
 # The reads that #4034 made faster, and Why.
 READS = (
     Read('GET /api/schedule/days', (PLANNER, STAFF), WINDOW),
@@ -131,6 +140,7 @@ READS = (
     Read('GET /api/workspaces/{workspace_id}/shifts/{shift_id}/rules', each='workspace'),
     Read('POST /api/workspaces/{workspace_id}/lead-context', body=session_body, each='workspace'),
     Read('POST /api/planner/why', body=why_body, each='workspace'),
+    Read('POST /api/planner/fill-options', body=fill_options_body, each='workspace'),
 )
 
 

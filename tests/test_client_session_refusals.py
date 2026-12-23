@@ -626,6 +626,55 @@ submit(form);await settle();assert.equal(writes.length,1);
 """)
 
 
+@pytest.mark.parametrize('phase', ['preview', 'command'])
+@pytest.mark.parametrize('gone', [False, True])
+@pytest.mark.parametrize('edited', [False, True])
+def test_copying_past_a_supervisors_last_day_asks_for_another_day_while_the_rota_is_there(client_modules, phase, gone, edited):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
+    run(client_modules, f"const phase='{phase}',gone={str(gone).lower()},edited={str(edited).lower()};" + REFUSE + r"""
+const {draftImpact}=await mod('draft_impact.js'),{isClosed}=await mod('planner_logic.js');
+const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
+const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
+const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id,sent=()=>previews.length+writes.length;
+const open=(ctx)=>{
+""" + dialogs + r"""
+  copySelected({workspace,shifts});
+};
+const again=hold();let asked=0;
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/workspaces/w1')){asked++;await again.promise;return gone?refused():json({workspace});}
+  const q=JSON.parse(opts.body);(path==='/api/commands'?writes:previews).push(q);
+  if(q.payload.offset_days===7)return refused();
+  return json(path==='/api/commands'?{workspace:{...workspace,revision:5},shifts:[],validation:{error_count:0}}:preview);
+};
+open(()=>ctx);await settle();
+const form=document.querySelector('form'),reason=form.querySelector('textarea'),day=form.querySelector('input');
+const save=buttonText(form,'Copy into draft'),calcBtn=buttonText(form,'Calculate draft impact');
+change(reason,'Keep the note');
+if(phase==='command')submit(form);else calcBtn.click();
+await until(()=>asked);
+if(edited)change(reason,'Keep the note, edited');  // while the rota is read again
+again.send();await until(()=>!save.hasAttribute('aria-busy')&&!calcBtn.hasAttribute('aria-busy'));
+const said=form.querySelectorAll('[role=alert]').map(n=>n.textContent);
+assert.doesNotMatch(form.textContent,/Private|73|Synthetic/);assert.ok(save.disabled);assert.equal(sent(),1);
+submit(form);await settle();assert.equal(sent(),1);
+picker.setDateValue(day,'2026-10-06');day.dispatchEvent(new Event('change',{bubbles:true}));await settle();
+assert.ok(save.disabled);submit(form);await settle();assert.equal(sent(),1,'nothing is sent before the new day is checked');
+if(gone){
+  assert.deepEqual(said,[words('Copy',phase==='preview')]);
+  assert.ok(calcBtn.disabled);calcBtn.click();await settle();assert.equal(sent(),1);
+}else{
+  if(!edited){assert.equal(said.length,1);assert.match(said[0],/^A named supervisor in these sessions can’t be kept on the new day/);}
+  else assert.deepEqual(said,phase==='command'?['The earlier changes were not saved.']:[]);
+  assert.equal(form.querySelector('[role=alert]'),null);
+  calcBtn.click();await until(()=>!save.disabled);
+  submit(form);await until(()=>!form.isConnected);
+  assert.equal(writes.at(-1).payload.offset_days,2);assert.equal(writes.at(-1).payload.reason,edited?'Keep the note, edited':'Keep the note');
+}
+""")
+
+
 def test_grid_conflict_keeps_only_a_numeric_revision(client_modules):
     run(client_modules, r"""
 for(const revision of [0,5,'5',null,undefined]){
@@ -771,4 +820,197 @@ assert.equal(writes.length,stage==='second save'?2:1);
 for(const message of footer)assert.doesNotMatch(message,/Private|73/);
 writes.length=0;
 assert.ok(await assign(true) instanceof ReconcileRefusal);assert.equal(writes.length,1);
+""")
+
+
+# A duty without supervision rules whose saved supervisor (s1) is a member up to 4 October only. The server answers any
+# later day with that supervisor as not found, the same words as for a session or rota that is gone.
+ENDED_SUPERVISOR = REFUSE + r"""
+globalThis.Option=function(label,value){const o=document.createElement('option');o.append(label);o.value=value;o.label=label;return o;};
+N.prototype.add=function(option){this.append(option);};
+const {shiftForm}=await mod('forms.js');
+ctx.catalogues.assignment_types[0].definition={};
+const shift=session('duty',[{...seat('p1','trainee'),supervisor_person_id:'s1'}]);
+const rota={...workspace};
+let reply=Promise.resolve(),rotaStatus=200,refusedStatus=404,reads=0;
+const keeps=q=>q.payload.start.startsWith('2026-10-04')||q.payload.participants[0].supervisor_person_id!=='s1';
+const error=(status,code)=>new Response(JSON.stringify({error:{code,message:'Private record 73'}}),{status,headers:{'content-type':'application/json'}});
+const answered=async(q,ok)=>{
+  const late=reply;
+  if(keeps(q))return json(ok);
+  await late;
+  return refusedStatus===404?refused():error(refusedStatus,refusedStatus===401?'SESSION_EXPIRED':'FORBIDDEN');
+};
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/people-picker?')){
+    const current=new URLSearchParams(path.split('?')[1]).get('day')==='2026-10-04';
+    return json({people:people.filter(p=>current||p.id!=='s1').map(p=>({id:p.id,name:p.display_name,ambiguous:false})),
+      saved_people:{p1:'Synthetic p1',s1:'Synthetic s1'},sharing:false,has_more:false});
+  }
+  if(path.startsWith('/api/workspaces/w1')&&!opts?.body){
+    reads++;return rotaStatus===200?json({workspace:rota}):error(rotaStatus,rotaStatus===404?'NOT_FOUND':'FORBIDDEN');
+  }
+  if(path.endsWith('preview')){const q=JSON.parse(opts.body);previews.push(q);return answered(q,preview);}
+  if(path==='/api/commands'){
+    const q=JSON.parse(opts.body);writes.push(q);
+    return answered(q,{workspace:{...workspace,revision:5},shifts:[],validation:{error_count:0}});
+  }
+  return serve(path,opts);
+};
+shiftForm(ctx,{workspace,shifts:[shift]},shift);await settle();
+const form=document.querySelectorAll('form').at(-1),link=named(form,'Named supervisor'),wrap=link.parentElement;
+const time=(name,value)=>{const field=named(form,name);picker.setDateValue(field,value);field.dispatchEvent(new Event('change',{bubbles:true}));};
+const move=async day=>{time('Session start',day+'T08:00');time('Session end',day+'T12:00');await settle();};
+const saveButton=buttonText(form,'Save draft session');  // it reads “Saving…” during a slow save
+const held=()=>saveButton.disabled,sent=()=>previews.length+writes.length;
+const alerts=()=>form.querySelectorAll('[role=alert]').map(n=>n.textContent);
+const attempt=async()=>{
+  if(phase==='command')submit(form);else await tick(900);
+  await until(()=>sent());await settle();
+  if(phase==='command')await until(()=>!saveButton.hasAttribute('aria-busy'));
+};
+const said=day=>`Synthetic s1 can’t stay as named supervisor on ${day} 2026: not a current department member that day. Choose another, clear the field or change the day.`;
+const open=day=>{
+  assert.equal(link.value,'s1');assert.ok(!link.disabled);assert.ok(held());
+  assert.ok(wrap.textContent.includes(said(day)),wrap.textContent);assert.deepEqual(alerts(),[said(day)]);
+  assert.doesNotMatch(form.textContent,/Private|73|Reopen/);
+};
+const keep=form.querySelectorAll('input').find(i=>/^Keep assigned/.test(i.getAttribute('aria-label')||''));
+"""
+
+
+@pytest.mark.parametrize('phase', ['preview', 'command'])
+@pytest.mark.parametrize('way', ['another', 'clear', 'old day'])
+def test_a_supervisor_who_left_by_the_new_day_can_be_replaced_and_saved(client_modules, phase, way):
+    run(client_modules, f"const phase='{phase}',way='{way}';" + ENDED_SUPERVISOR + r"""
+keep.checked=true;keep.dispatchEvent(new Event('change',{bubbles:true}));
+await move('2026-10-05');await attempt();open('Mon 5 Oct');assert.equal(reads,1);
+const once=sent();
+// Nobody changed anything: Save, the pause after typing, a live change and a list that loads again send nothing.
+submit(form);await settle();await tick(900);
+api.forgetReads(null);await settle();await tick(900);
+form.dispatchEvent(new CustomEvent('participants-changed',{detail:{listSettled:true}}));await settle();await tick(900);
+assert.equal(sent(),once,'the refused values are not sent again');open('Mon 5 Oct');
+if(way==='old day')await move('2026-10-04');else{change(link,way==='another'?'s2':'');await settle();}
+assert.deepEqual(alerts(),[]);assert.doesNotMatch(wrap.textContent,/can’t stay/);
+assert.ok(held());submit(form);await settle();assert.equal(sent(),once,'the new values are checked before they can be saved');
+await tick(900);await settle();assert.equal(previews.length,phase==='preview'?2:1);assert.ok(!held());
+const before=writes.length,saved=new Promise(done=>form.addEventListener('rota-form-saved',done,{once:true}));
+submit(form);await saved;assert.equal(writes.length,before+1);
+const {start,participants:[person]}=writes.at(-1).payload;
+assert.equal(start.slice(0,10),way==='old day'?'2026-10-04':'2026-10-05');
+assert.equal(person.supervisor_person_id,{another:'s2',clear:null,'old day':'s1'}[way]);assert.ok(person.fixed);
+""")
+
+
+@pytest.mark.parametrize('then', ['old day', 'third day', 'another supervisor'])
+def test_a_late_refusal_of_a_supervisor_who_left_never_touches_newer_values(client_modules, then):
+    run(client_modules, f"const phase='preview',then='{then}';" + ENDED_SUPERVISOR + r"""
+const late=hold();reply=late.promise;
+await move('2026-10-05');await tick(900);assert.equal(previews.length,1);
+reply=Promise.resolve();
+if(then==='another supervisor'){change(link,'s2');await settle();}else await move(then==='old day'?'2026-10-04':'2026-10-06');
+late.send();await settle();await settle();
+assert.deepEqual(alerts(),[]);assert.doesNotMatch(wrap.textContent,/can’t stay/);assert.ok(!link.disabled);
+await tick(900);await settle();await settle();assert.equal(previews.length,2);
+if(then==='third day'){
+  // Refused a second time, for the day now shown.
+  open('Tue 6 Oct');await move('2026-10-05');await tick(900);await settle();await settle();open('Mon 5 Oct');
+}else assert.deepEqual(alerts(),[]);
+""")
+
+
+@pytest.mark.parametrize('phase', ['preview', 'command'])
+@pytest.mark.parametrize('loss', ['rota gone', 'rota closed to them', 'rota changed', 'rota archived', 'same day', 'signed out'])
+def test_a_real_loss_still_clears_the_supervisor_and_holds_the_save(client_modules, phase, loss):
+    run(client_modules, f"const phase='{phase}',loss='{loss}';" + ENDED_SUPERVISOR + r"""
+if(loss==='rota gone')rotaStatus=404;if(loss==='rota closed to them')rotaStatus=403;
+if(loss==='rota changed')rota.revision=5;if(loss==='rota archived')rota.status='archived';
+if(loss==='signed out')refusedStatus=401;
+if(loss==='same day'){
+  // The saved day never refuses this supervisor, so not found there means the session itself.
+  const ask=globalThis.fetch;
+  globalThis.fetch=async(path,opts)=>{
+    if(path.endsWith('preview')||path==='/api/commands'){(path==='/api/commands'?writes:previews).push(JSON.parse(opts.body));return refused();}
+    return ask(path,opts);
+  };
+  time('Session end','2026-10-04T11:00');await settle();
+}else await move('2026-10-05');
+await attempt();
+assert.ok(link.disabled);assert.doesNotMatch(wrap.textContent+link.options.map(o=>o.textContent).join(),/Synthetic/);
+assert.doesNotMatch(form.textContent,loss==='signed out'?/can’t stay/:/Private|73|can’t stay/);
+assert.equal(sent(),1);
+submit(form);calculate(form);await settle();await tick(900);
+for(const day of ['2026-10-04','2026-10-06','2026-10-05']){
+  await move(day);await tick(900);calculate(form);submit(form);await settle();
+  assert.ok(link.disabled);assert.ok(held());assert.doesNotMatch(wrap.textContent,/Synthetic/);
+}
+assert.equal(sent(),1);
+""")
+
+
+@pytest.mark.parametrize('phase', ['preview', 'command'])
+@pytest.mark.parametrize('gone', [False, True])
+def test_an_edit_while_the_rota_is_read_again_neither_undoes_a_loss_nor_opens_the_save(client_modules, phase, gone):
+    run(client_modules, f"const phase='{phase}',gone={str(gone).lower()};" + ENDED_SUPERVISOR + r"""
+const again=hold(),ask=globalThis.fetch;let asked=0;
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/workspaces/w1')&&!opts?.body){asked++;await again.promise;if(gone)rotaStatus=404;}
+  return ask(path,opts);
+};
+await move('2026-10-05');
+if(phase==='command')submit(form);else await tick(900);
+await until(()=>asked);change(link,'s2');again.send();
+await until(()=>phase==='command'?!saveButton.hasAttribute('aria-busy'):held());await settle();
+assert.ok(held());assert.equal(sent(),1);assert.doesNotMatch(form.textContent,/can’t stay/);
+if(gone){
+  assert.ok(link.disabled);assert.match(form.textContent,/Reopen the session and check the details/);
+  await move('2026-10-04');await tick(900);calculate(form);submit(form);await settle();assert.equal(sent(),1);assert.ok(held());
+}else{
+  assert.equal(link.value,'s2');assert.ok(!link.disabled);submit(form);await settle();assert.equal(sent(),1);
+  await tick(900);await until(()=>!held());assert.equal(previews.at(-1).payload.participants[0].supervisor_person_id,'s2');
+}
+""")
+
+
+def test_a_rota_that_goes_after_the_first_refusal_locks_whatever_is_chosen(client_modules):
+    run(client_modules, "const phase='preview';" + ENDED_SUPERVISOR + r"""
+await move('2026-10-05');await attempt();open('Mon 5 Oct');
+rotaStatus=404;
+const ask=globalThis.fetch;
+globalThis.fetch=async(path,opts)=>{
+  if(path.endsWith('preview')){previews.push(JSON.parse(opts.body));return refused();}
+  return ask(path,opts);
+};
+change(link,'s2');await tick(900);await settle();await settle();
+assert.equal(sent(),2);assert.ok(link.disabled);assert.ok(held());assert.doesNotMatch(wrap.textContent,/Synthetic/);
+assert.match(form.textContent,/Reopen the session and check the details/);
+await move('2026-10-04');await tick(900);calculate(form);submit(form);await settle();assert.equal(sent(),2);assert.ok(held());
+""")
+
+
+@pytest.mark.parametrize('phase', ['preview', 'command'])
+def test_a_duty_with_supervision_rules_keeps_its_own_check_and_the_reopen_guidance(client_modules, phase):
+    run(client_modules, f"const phase='{phase}';" + ENDED_SUPERVISOR.replace(
+        "ctx.catalogues.assignment_types[0].definition={};", "").replace(
+        "supervisor_person_id:'s1'}]);", "supervisor_person_id:'s1'},seat('s1')]);") + r"""
+await move('2026-10-05');buttonText(form,'Check supervisors').click();await settle();
+assert.equal(options.at(-1).shift.start.slice(0,10),'2026-10-05');assert.ok(!link.disabled);
+await attempt();
+assert.equal(reads,0);assert.ok(link.disabled);assert.doesNotMatch(wrap.textContent,/Synthetic|can’t stay/);
+assert.match(form.textContent,/Reopen the session and check the details/);
+assert.ok(held());
+""")
+
+
+def test_a_check_that_fails_for_a_moment_holds_the_save_until_it_is_asked_again(client_modules):
+    run(client_modules, "const phase='preview';" + ENDED_SUPERVISOR + r"""
+await move('2026-10-05');await attempt();open('Mon 5 Oct');
+const ask=globalThis.fetch;
+globalThis.fetch=async(path,opts)=>path.endsWith('preview')?(previews.push(JSON.parse(opts.body)),fail(503)):ask(path,opts);
+change(link,'s2');await tick(900);await until(()=>form.querySelector('.preview-unavailable'));
+assert.equal(link.value,'s2');assert.ok(!link.disabled);assert.ok(held());
+globalThis.fetch=ask;calculate(form);await until(()=>!held());
+const saved=new Promise(done=>form.addEventListener('rota-form-saved',done,{once:true}));
+submit(form);await saved;assert.equal(writes.at(-1).payload.participants[0].supervisor_person_id,'s2');
 """)

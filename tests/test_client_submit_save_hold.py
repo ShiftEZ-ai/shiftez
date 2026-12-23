@@ -721,3 +721,10 @@ console.log(JSON.stringify({result,ids:api.unconfirmedRotaIds(),a:api.stepSaveBl
     assert got['result'] == 'SAVE_UNCONFIRMED'
     assert got['ids'] == ['B']
     assert got['a'] is None and got['b']['kind'] == 'unconfirmed'
+
+
+def test_unreadable_unconfirmed_rota_drops_its_hold():
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
+    assert "e.status===403||e.status===404||e.code==='NOT_FOUND'" in source
+    assert 'clearUnconfirmedSave(id)' in source

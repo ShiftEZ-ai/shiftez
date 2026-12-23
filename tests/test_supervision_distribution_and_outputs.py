@@ -25,6 +25,7 @@ from packages.domain.supervision_teams import session_supervision_summary
 from packages.domain.validation import evaluate
 from packages.contracts.schemas import GENERATION_STAGE_LABELS, PolicyDefinition, SupervisionSpreadBlocker
 from tests.scheduler_departments import apply
+from tests.test_ranked_turns_solver import ranked_rule
 
 
 def _uid(*parts):
@@ -546,6 +547,29 @@ def test_shared_session_stays_level_when_one_supervisor_has_more_sessions(h, exp
         _minimum(data, person, 4)
     result = cp_sat_generate(data, 15, workers=1, deterministic=True)
     assert _loads(data, result, supervisors, trainees) == [[2, 2], [4, 0], [4, 0], [4, 0]]
+
+
+@pytest.mark.parametrize(('people', 'sessions', 'explicit', 'low_preference', 'expected'), [
+    ((4, 4), 1, False, False, [1, 1, 1, 1]),
+    ((2, 1), 4, True, False, [2, 2]),
+    ((2, 1), 4, False, False, [2, 2]),
+    ((2, 2), 1, False, True, [1, 1]),
+], ids=['one each', 'explicit pairs over a week', 'counted pairs over a week', 'low preference'])
+def test_supervision_stays_balanced_with_ranked_fair_turns(h, people, sessions, explicit, low_preference, expected):
+    """The ranked order holds each duty's links, so they must be balanced before it starts, not only after it."""
+    n_supervisors, n_trainees = people
+    data, supervisors, trainees, category = _multi_session_supervision_data(
+        h, n_supervisors=n_supervisors, n_trainees=n_trainees, sessions=sessions)
+    if explicit:
+        _explicit_pairs(data, category)
+    if low_preference:
+        _policy(data, 'Weak preference for the first supervisor', {
+            'kind': 'allocation_preference', 'priority': 10, 'supervisor_ids': [supervisors[0]]}, 'advisory', strength='low')
+    data['policies'].append(ranked_rule(data, supervisors[0], [trainees]))
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert [sum(column) for column in zip(*_loads(data, result, supervisors, trainees))] == expected
+    assert result['validation']['ranked_turns']['decision'] == 'proven'
+    assert result['optimality_proven']
 
 
 @pytest.mark.cpu_budget

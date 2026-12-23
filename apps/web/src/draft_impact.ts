@@ -478,7 +478,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         const showLinks=freshCmd.kind==='draft.move'||freshCmd.kind==='shift.update'||freshCmd.kind==='shift.create';
         output.replaceChildren(
           note(maybeSaved
-            ?'The rota changed, and an earlier save of yours could not be confirmed: it may be in the rota already. Check the rota before you save again.'
+            ?'The rota changed, and an earlier save of yours could not be confirmed: it may be in the rota already. Look at the rota first, then save again only if it is missing.'
             :seen
             ?'The rota changed while you were working and the draft impact no longer matches what you reviewed. Nothing was saved. Review the updated impact and try saving again.'
             :'The rota changed while you were working and this edit now has new checks to review. Nothing was saved. Review the updated impact and try saving again.','warning'),

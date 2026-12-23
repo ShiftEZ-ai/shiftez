@@ -104,6 +104,26 @@ def test_a_worker_killed_between_two_portions_leaves_nothing_to_read(budget_h, m
 
 
 @BOTH
+def test_a_worker_killed_after_its_result_is_stored_loses_neither_rows_nor_counts(budget_h, monkeypatch):  # noqa: F811
+    """Whoever takes up the lost run completes it from the stored result, which holds only the reference to its rows."""
+    h, engine = budget_h, budget_h.app.state.engine  # noqa: F811
+    job_id, _, results = _finishing_run(h, monkeypatch)
+    persist = worker.persist_generation_candidate
+
+    def killed(*args, **kwargs):
+        assert persist(*args, **kwargs)
+        raise SystemExit('The worker was killed')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, 'persist_generation_candidate', killed)
+        with pytest.raises(SystemExit):
+            worker.process_one(engine)
+    retry_write(engine, lambda db: expire(db, job_id))
+    assert worker.claim_pending(engine) is None  # completed without another search
+    assert_delivered(h, job_id, results[0]['candidate_evidence'])
+
+
+@BOTH
 def test_a_run_cancelled_between_two_portions_keeps_no_rows(budget_h, monkeypatch):  # noqa: F811
     h, engine = budget_h, budget_h.app.state.engine  # noqa: F811
     job_id, _, _ = _finishing_run(h, monkeypatch)

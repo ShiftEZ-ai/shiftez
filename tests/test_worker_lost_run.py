@@ -1,5 +1,6 @@
 """A run whose worker was lost (issue 4259): what each status answer tells the page about it, what the next claim then does
 with the run, the advice of one given up after its last attempt, and the worker's own log line."""
+import json
 import logging
 from datetime import timedelta
 
@@ -11,14 +12,16 @@ from apps.api.db import retry_write, transaction
 from apps.api.services.generation_resume import attempts_left
 from apps.worker import main as worker
 from packages.contracts import schemas as s
+from packages.domain import solver_rules
 from packages.domain.worker_contract import JOB_LEASE_SECONDS, JOB_MAX_ATTEMPTS
 from .test_autoschedule_budget_worker import expire, generation_job
+from .test_client_autoschedule_live import node
 
 BACKENDS = ['h', pytest.param('pg', marks=pytest.mark.postgres)]
 
 
-def status(h, job_id):
-    return h.get('coordinator', f'/api/jobs/{job_id}/status?events=true')['job']
+def status(h, job_id, reader='coordinator'):
+    return h.get(reader, f'/api/jobs/{job_id}/status?events=true')['job']
 
 
 def lose(h, job_id):
@@ -83,6 +86,32 @@ def test_a_run_whose_search_time_is_used_up_is_taken_up_again_only_with_a_schedu
         row = db.get(m.Job, job_id)
         assert (again is not None, row.status, row.error_code) == (
             (True, 'running', 'WORKER_LEASE_EXPIRED') if has_solution else (False, 'failed', 'WORKER_LEASE_EXPIRED'))
+
+
+@pytest.mark.parametrize('changed,code', [('scheduler', 'STALE_SCHEDULER'), ('access', 'ACCESS_REVOKED'), ('rota', 'STALE_INPUTS')])
+@pytest.mark.parametrize('backend', BACKENDS)
+def test_a_run_the_next_worker_refuses_was_never_promised_a_new_attempt(request, monkeypatch, client_modules, backend, changed, code):
+    """Attempts are left, but a release brought another scheduler, the requester lost access, or the rota is no longer a
+    draft. No status answer looks at all of that, so the page's words hold either way and say what to do."""
+    h = request.getfixturevalue(backend)
+    job_id, engine = generation_job(h), h.app.state.engine
+    retry_write(engine, worker.claim_job)
+    if changed == 'scheduler':
+        monkeypatch.setattr(solver_rules, 'COMPILER_VERSION', 'cp-sat-of-the-next-release')
+    else:
+        with transaction(engine, write=True) as db:
+            job = db.get(m.Job, job_id)
+            if changed == 'access':
+                db.get(m.Identity, job.requested_by).disabled = True
+            else:
+                db.get(m.Workspace, job.workspace_id).status = 'submitted'
+    told = status(h, job_id, 'admin')
+    said = node(client_modules, 'run_watch.js', f"console.log(JSON.stringify(m.runStoppedWords({json.dumps(told)})));")
+    assert 'unless the scheduler or something else it depends on has changed. In that case, run auto-schedule again.' in said
+    assert lose(h, job_id) is None
+    with transaction(engine) as db:
+        row = db.get(m.Job, job_id)
+        assert (row.status, row.error_code, row.attempts) == ('failed', code, 1)
 
 
 def test_a_continued_run_has_all_its_attempts_again():

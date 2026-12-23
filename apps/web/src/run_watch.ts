@@ -5,7 +5,8 @@
 import type {Row} from './types.js';
 
 /** Silence of both signs before the page says that the run stopped. A living worker was silent for up to 47 s (measured on a
- *  large department on a busy machine); its lease ends after 600 s. */
+ *  large department on a busy machine), and storing a finished run's evidence ahead may hold both back for 60 + 10 s (worker
+ *  EVIDENCE_SECONDS, EVIDENCE_PORTION_SECONDS): the limits belong together. The lease ends after 600 s. */
 export const RUN_SILENT_MS=90_000;
 /** Only time in which the server answered counts. A run on screen is read every 1 to 3 s; after a longer gap (a sleeping
  *  laptop, a background tab, a lost connection) the silence starts again. */
@@ -25,8 +26,9 @@ export function noteRunAnswer(job:Row,now=performance.now()):void{
 /** No worker has reported on this run for so long that it is taken to have stopped. */
 export const runStopped=(job:Row):boolean=>job.status==='running'&&watch?.run===runOf(job)&&watch.silentMs>=RUN_SILENT_MS;
 
-const STOPPED:Record<string,string>={resumes:'The run stopped and will be taken up again. You don’t need to do anything.',
+const STOPPED:Record<string,string>={resumes:'The run stopped. It is taken up again by itself, unless the scheduler or something else it depends on has changed. In that case, run auto-schedule again.',
   last_attempt:'The run stopped. This was its last attempt, so it will not be taken up again.',
   time_used:'The run stopped. Its search time is used up, so it will not be taken up again.'};
-/** What becomes of a stopped run, as the server knows it (`if_worker_lost`); a run queued again is taken up again. */
+/** What becomes of a stopped run, as the server knows it (`if_worker_lost`). The next worker refuses a run of another
+ *  scheduler version, of someone without access, or of a rota that is no longer a draft: a new attempt is never promised. */
 export const runStoppedWords=(job:Row):string=>job.status==='queued'?STOPPED.resumes!:STOPPED[String(job.if_worker_lost)]||'The run stopped.';

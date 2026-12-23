@@ -125,8 +125,9 @@ def test_the_announcement_says_the_state_not_a_ticking_clock(client_modules):
     assert not {'used', 'left', '%'} & set(said[0].replace('.', ' ').split()) and '%' not in said[0]
     assert said[0].startswith('3/5 ') and 'Worker' not in said[0] and 'Restarted' not in said[0]
     assert said[1].endswith('Worker not responding')
-    assert said[2] == ('Waiting for the scheduler to restart. The run stopped and will be taken up again. '
-                       'You don’t need to do anything. Restarted · attempt 2')
+    assert said[2] == ('Waiting for the scheduler to restart. The run stopped. It is taken up again by itself, '
+                       'unless the scheduler or something else it depends on has changed. In that case, run '
+                       'auto-schedule again. Restarted · attempt 2')
     assert said[3].endswith('Preparing. Restarted · attempt 2')
     assert said[4] == 'Waiting for the scheduler to start'
 

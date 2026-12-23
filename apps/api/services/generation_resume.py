@@ -140,7 +140,9 @@ def attempts_left(job):
 def if_worker_lost(db, job):
     """What becomes of a running run should its worker be lost now (worker claim_job): 'resumes', or why it does not.
 
-    The larger columns are read only when the small ones say that the run would end."""
+    'resumes' is no promise: the next worker refuses a run of another scheduler version, of someone who lost access, or of a
+    rota that is no longer an open draft. The page's words leave that open (web run_watch.ts). The larger columns are read
+    only when the small ones say that the run would end."""
     control, progress = job.search_control or {}, job.progress or {}
     minutes, left = control.get('minutes'), attempts_left(job)
     if left:

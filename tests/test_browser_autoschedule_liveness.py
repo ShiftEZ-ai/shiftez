@@ -25,7 +25,8 @@ from .test_browser_autoschedule_live import Stream, rota
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 900}
 STATUS = re.compile(r'/api/jobs/[^/?]+/status(\?.*)?$')
-RESUMES = 'The run stopped and will be taken up again. You don’t need to do anything.'
+RESUMES = ('The run stopped. It is taken up again by itself, unless the scheduler or something else it depends on has changed. '
+           'In that case, run auto-schedule again.')
 LAST_ATTEMPT = 'The run stopped. This was its last attempt, so it will not be taken up again.'
 
 

@@ -7,7 +7,8 @@ import pytest
 
 from .test_client_autoschedule_live import node
 
-RESUMES = 'The run stopped and will be taken up again. You don’t need to do anything.'
+RESUMES = ('The run stopped. It is taken up again by itself, unless the scheduler or something else it depends on has changed. '
+           'In that case, run auto-schedule again.')
 
 
 def watch(client_modules, body):
@@ -65,7 +66,7 @@ console.log(JSON.stringify({before,woke,later,then,slow:slow.filter(Boolean)}));
     assert out == {'before': [], 'woke': '', 'later': [], 'then': RESUMES, 'slow': []}
 
 
-def test_the_words_promise_a_new_attempt_only_when_there_is_one(client_modules):
+def test_the_words_promise_no_new_attempt_that_may_not_come(client_modules):
     out = watch(client_modules, """
 const stopped=loss=>{said(0,87,()=>['b','s'],{id:loss});return answer(90,'b','s',{id:loss,if_worker_lost:loss});};
 const queued={...run,status:'queued',error_code:'WORKER_LEASE_EXPIRED'},up={worker_liveness:'running',worker_heartbeat_max_age_seconds:180};

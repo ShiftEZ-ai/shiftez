@@ -18,7 +18,7 @@ import {personPill} from './person_pill.js';
 import {personLink,personRef,nameText,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
 import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
-import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
+import {canCreateRequest,factWords,requestTitle,ownRequestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
 import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
@@ -215,7 +215,8 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(!phone&&can(CAPABILITY.APPROVER)&&!can(CAPABILITY.COORDINATOR)&&hooks.allowed('requests'))main.append(decidedCard(ctx));
   if(!phone)main.append(slot('ov-recent',reading.then(data=>data instanceof Error||!data.recent_changes.length?null:recentChanges(data.recent_changes,hooks,zone,ctx))));
   const mine=slot('home-requests',reading.then(data=>{if(data instanceof Error)return null;
-    const open=data.my_requests.filter(r=>r.stage==='waiting'||r.stage==='reply');
+    // Not finished until it is decided: a swap both confirmed waits for approval too.
+    const open=data.my_requests.filter(r=>['waiting','reply','accepted'].includes(r.stage));
     return open.length?myRequests(ctx,open,data.my_requests.length):null;}));
 
   if(duties)side.append(duties.list);else if(me.person_id)side.append(calendarCard(hooks));
@@ -1122,7 +1123,7 @@ function myRequests(ctx:Context,waiting:Row[],shown:number){
   return el('section',{class:'panel home-card home-requests','aria-labelledby':'home-requests-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-requests-title'},'My requests'),
       el('span',{class:'home-aside home-links'},el('span',{class:'home-waiting'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`),link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
-    el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(requestTitle(r),requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)),
+    el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(ownRequestTitle(r,ctx),requestWhen(r,zone),{cls:'muted'}),r.stage==='accepted'?statusBadge('waiting',requestStageWord({...r,stage:'waiting'})):statusBadge(r.stage,requestStageWord(r,ctx)),
       // A "Can't make it" waiting for cover is withdrawn here too (B6).
       isAbsenceReport(r)?withdrawReport(r,()=>void ctx.refresh(),zone):null))));
 }

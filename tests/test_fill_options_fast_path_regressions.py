@@ -6,6 +6,7 @@ and outgoing newly-adjacent MIN_REST pairs against independent canonical validat
 import copy
 from datetime import date, timedelta
 import json
+import random
 from typing import get_args
 import uuid
 
@@ -1068,3 +1069,474 @@ def test_req_c_monkeypatched_evaluate_and_supervision_plan_honored(monkeypatch):
     monkeypatch.setattr(staffing, 'evaluate', spy_eval)
     staffing.check_people(copy.deepcopy(data), target, None, cands)
     assert quota_eval_calls and quota_eval_calls[0] == len(data['shifts'])
+
+
+def test_r3_reduced_view_inherits_every_snapshot_key_and_isolates_caches(monkeypatch):
+    """Arch (a) + (b): every reduced view inherits all base keys (missing-key trap) and never writes into full_data caches."""
+    data, ctx = _world(n_people=10, days=21)
+    data['_future_sentinel_key'] = {'sentinel': 'must-propagate'}
+    data['policies'].append(_policy(
+        'ordered-cover',
+        {
+            'kind': 'minimum_cover',
+            'minimum': 1,
+            'selection_order': [
+                {'conditions': [{'field': 'category_ids', 'values': [ctx['rank_staff']]}]},
+                {'conditions': [{'field': 'category_ids', 'values': [ctx['rank_trainee']]}]},
+            ],
+        },
+        dept=ctx['dept'],
+    ))
+    data['policies'].append(_policy(
+        'rest-11', {'kind': 'min_rest', 'hours': 11}, dept=ctx['dept'],
+    ))
+    data['policies'].append(_policy(
+        'max-d-2', {'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, dept=ctx['dept'],
+    ))
+    sup_shift = _add_shift(data, ctx, 'sup-t', date(2026, 10, 8), 8, 4, kind='sup',
+                           participants=[ctx['supervisors'][0]])
+    plain_shift = _add_shift(data, ctx, 'plain-t', date(2026, 10, 9), 8, 4, kind='plain',
+                             participants=[ctx['staff'][0]])
+    _add_shift(data, ctx, 'other-1', date(2026, 10, 12), 8, 4, kind='plain', participants=[ctx['trainees'][0]])
+    _add_shift(data, ctx, 'other-2', date(2026, 10, 14), 8, 4, kind='plain', participants=[ctx['staff'][1]])
+
+    built_count = 0
+    missing_reads = []
+    real_builder = staffing._build_reduced_view
+
+    class _TrappedReducedView(dict):
+        def __init__(self, inner, base_keys):
+            super().__init__(inner)
+            self._base_keys = base_keys
+
+        def _check(self, key):
+            if key in self._base_keys and not super().__contains__(key):
+                missing_reads.append(key)
+
+        def __getitem__(self, key):
+            self._check(key)
+            return super().__getitem__(key)
+
+        def get(self, key, default=None):
+            self._check(key)
+            return super().get(key, default)
+
+        def __contains__(self, key):
+            self._check(key)
+            return super().__contains__(key)
+
+    def trapped_builder(index, base_data, *args, **kwargs):
+        nonlocal built_count
+        built_count += 1
+        view = real_builder(index, base_data, *args, **kwargs)
+        assert view.get('_future_sentinel_key') == {'sentinel': 'must-propagate'}
+        assert view.get('_staffing_selection_source') is index['fast']
+        # Every mutable *_cache dict on base_data must be a distinct object in view (never aliased).
+        for k, v in base_data.items():
+            if k.endswith('_cache') and k != '_series_state_cache' and isinstance(v, dict):
+                assert view[k] is not v, f'reduced view aliased shared cache {k!r}'
+        view['_trapped_base_keys'] = frozenset(base_data.keys())
+        return _TrappedReducedView(view, frozenset(base_data.keys()))
+
+    monkeypatch.setattr(staffing, '_build_reduced_view', trapped_builder)
+
+    idx = staffing.people_index(copy.deepcopy(data))
+    all_people = set(data['people'])
+    staffing.check_people(idx['fast'], sup_shift, None, all_people, index=idx)
+    staffing.check_people(idx['fast'], plain_shift, plain_shift['participants'][0], all_people, index=idx)
+
+    assert built_count > 0, 'reduced view builder must have been exercised'
+    assert missing_reads == [], f'evaluate() read keys omitted by reduced view: {missing_reads}'
+    # Verify directly around EVERY reduced-view evaluate() call that ZERO keys are missing when evaluate()
+    # reads the unpacked payload AND ZERO caches on full_data are mutated by reduced-view evaluations.
+    data_plain_iso = copy.deepcopy(data)
+    data_plain_iso['policies'] = [p for p in data_plain_iso['policies'] if p['name'] != 'ordered-cover']
+    idx2 = staffing.people_index(data_plain_iso)
+    sh2 = next(s for s in idx2['live'] if s['id'] == plain_shift['id'])
+    eval_checked = 0
+    real_eval = staffing.evaluate
+
+    def spy_eval_iso(view, *args, **kwargs):
+        nonlocal eval_checked
+        base_keys = view.get('_trapped_base_keys')
+        if base_keys is not None:
+            eval_checked += 1
+            wrapped = _TrappedReducedView(view, base_keys)
+            before_iso = {k: repr(idx2['fast'][k]) for k, v in idx2['fast'].items()
+                          if k.endswith('_cache') and k != '_series_state_cache' and isinstance(v, dict)}
+            res = real_eval(wrapped, *args, **kwargs)
+            for k, prev in before_iso.items():
+                assert repr(idx2['fast'][k]) == prev, f'reduced-view evaluate() mutated full_data cache {k!r}'
+            return res
+        return real_eval(view, *args, **kwargs)
+
+    monkeypatch.setattr(staffing, 'evaluate', spy_eval_iso)
+    staffing.check_people(idx2['fast'], sh2, sh2['participants'][0], all_people, index=idx2)
+    assert eval_checked > 0, 'spy must have observed reduced-view evaluate() calls'
+    assert missing_reads == [], f'evaluate() read keys omitted by reduced view: {missing_reads}'
+
+
+def test_r3_p0_1_supervised_selection_order_and_cache_isolation():
+    """P0-1: rank restriction + minimum_cover selection_order on supervised duty must be order-independent and match canonical."""
+    data, ctx = _world(n_people=10, days=21)
+    # Restrict staff rank on Thursdays (2026-10-08 is Thursday, weekday 3).
+    data['policies'].append(_policy(
+        'thu-rank-restriction',
+        {'kind': 'restriction'},
+        {'category_id': ctx['rank_staff'], 'weekdays': [3]},
+        dept=ctx['dept'],
+    ))
+    data['policies'].append(_policy(
+        'ordered-sup-cover',
+        {
+            'kind': 'minimum_cover',
+            'minimum': 1,
+            'selection_order': [
+                {'conditions': [{'field': 'category_ids', 'values': [ctx['rank_staff']]}]},
+                {'conditions': [{'field': 'category_ids', 'values': [ctx['rank_trainee']]}]},
+            ],
+        },
+        {'assignment_type_id': ctx['type_sup']},
+        dept=ctx['dept'],
+    ))
+    target = _add_shift(data, ctx, 'thu-sup', date(2026, 10, 8), 8, 4, kind='sup', participants=[])
+    _add_shift(data, ctx, 'pad-1', date(2026, 10, 12), 8, 4, kind='plain', participants=[])
+    _add_shift(data, ctx, 'pad-2', date(2026, 10, 14), 8, 4, kind='plain', participants=[])
+    _add_shift(data, ctx, 'pad-3', date(2026, 10, 16), 8, 4, kind='plain', participants=[])
+
+    all_people = set(data['people'])
+    # Canonical reference: disable partial paths on a fresh index.
+    ref_data = copy.deepcopy(data)
+    ref_idx = staffing.people_index(ref_data)
+    ref_idx['all_rules_partial_safe'] = False
+    ref_rows, _ = staffing.check_people(ref_idx['fast'], target, None, all_people, index=ref_idx)
+    ref_by_pid = {r['person_id']: (r['status'], r['fills'], r['findings']) for r in ref_rows}
+
+    # Check both original name order (trainees checked before/after staff) and reversed name order.
+    for rename_trainees_first in (False, True):
+        cand_data = copy.deepcopy(data)
+        if rename_trainees_first:
+            for i, tid in enumerate(ctx['trainees']):
+                cand_data['people'][tid]['display_name'] = f'AAA Trainee {i}'
+        fast_rows, _ = staffing.check_people(cand_data, target, None, all_people)
+        fast_by_pid = {r['person_id']: (r['status'], r['fills'], r['findings']) for r in fast_rows}
+        assert fast_by_pid == ref_by_pid
+        for pid in ctx['staff']:
+            assert fast_by_pid[pid][0] == 'blocked'
+            assert [f['code'] for f in fast_by_pid[pid][2]] == ['RESTRICTION']
+
+
+def test_r3_p0_2_supervised_operating_calendar_closure_not_dropped():
+    """P0-2: closed operating calendar (with no resource_pools) must set has_resources=True and keep person_id=None findings."""
+    data, ctx = _world(n_people=8, days=21)
+    cal_id = _uid('cal-closed-thu')
+    # Open Mon-Wed & Fri only; closed Thursday (weekday 3 -> 2026-10-08).
+    data['operating_calendars'] = {
+        cal_id: {
+            'id': cal_id,
+            'name': 'Clinic Hours',
+            'active': True,
+            'starts_on': '2020-01-01',
+            'ends_on': None,
+            'definition': {
+                'timezone': 'Europe/London',
+                'week': [
+                    {'weekday': wd, 'windows': ([] if wd == 3 else [{'start_time': '07:00', 'end_time': '19:00'}])}
+                    for wd in range(7)
+                ],
+                'overrides': [],
+                'date_set_rules': [],
+            },
+        }
+    }
+    data['locations'][ctx['room']]['calendar_id'] = cal_id
+    data['resource_pools'] = {}  # Explicitly NO resource pools — only operating_calendars!
+
+    target = _add_shift(data, ctx, 'sup-closed', date(2026, 10, 8), 8, 4, kind='sup',
+                        participants=[ctx['supervisors'][0]])
+    _add_shift(data, ctx, 'pad-a', date(2026, 10, 12), 8, 4, kind='plain', participants=[])
+    _add_shift(data, ctx, 'pad-b', date(2026, 10, 14), 8, 4, kind='plain', participants=[])
+
+    idx = staffing.people_index(copy.deepcopy(data))
+    assert idx['has_resources'] is True
+
+    ref_data = copy.deepcopy(data)
+    ref_idx = staffing.people_index(ref_data)
+    ref_idx['all_rules_partial_safe'] = False
+    cands = set(data['people']) - {ctx['supervisors'][0]}
+    ref_rows, _ = staffing.check_people(ref_idx['fast'], target, None, cands, index=ref_idx)
+    fast_rows, _ = staffing.check_people(copy.deepcopy(data), target, None, cands)
+
+    assert fast_rows == ref_rows
+    # Trainees must see SESSION_FINDINGS_REMAIN because CALENDAR_CLOSED remains on the shift.
+    for tid in ctx['trainees']:
+        row = next(r for r in fast_rows if r['person_id'] == tid)
+        assert any(f['code'] == 'SESSION_FINDINGS_REMAIN' for f in row['findings'])
+
+
+def test_r3_p0_3_supervised_replace_with_outgoing_in_overlapping_duty():
+    """P0-3: supervised Replace where an outgoing person also sits on an overlapping duty must match canonical full path."""
+    data, ctx = _world(n_people=8, days=21)
+    data['policies'].append(_policy('min-rest-11', {'kind': 'min_rest', 'hours': 11}, dept=ctx['dept']))
+    sup_a, sup_b = ctx['supervisors'][0], ctx['supervisors'][1]
+    tr_a, tr_b = ctx['trainees'][0], ctx['trainees'][1]
+
+    # Target supervised shift on Oct 8 08:00-12:00 with sup_a + tr_a; ALSO an overlapping shift on Oct 8 09:00-13:00
+    # where outgoing tr_a (and in a second case sup_a) is double-booked!
+    target = _add_shift(data, ctx, 'sup-main', date(2026, 10, 8), 8, 4, kind='sup', participants=[sup_a, tr_a])
+    _add_shift(data, ctx, 'overlap-tr', date(2026, 10, 8), 9, 4, kind='plain', participants=[tr_a])
+    _add_shift(data, ctx, 'overlap-sup', date(2026, 10, 8), 9, 4, kind='plain', participants=[sup_a])
+    _add_shift(data, ctx, 'pad-1', date(2026, 10, 12), 8, 4, kind='plain', participants=[sup_b])
+    _add_shift(data, ctx, 'pad-2', date(2026, 10, 14), 8, 4, kind='plain', participants=[tr_b])
+
+    all_people = set(data['people'])
+    for seat_idx in (0, 1):  # 0 = leaving supervisor, 1 = leaving trainee
+        seat = target['participants'][seat_idx]
+        ref_data = copy.deepcopy(data)
+        ref_idx = staffing.people_index(ref_data)
+        ref_idx['all_rules_partial_safe'] = False
+        ref_rows, _ = staffing.check_people(ref_idx['fast'], target, seat, all_people, index=ref_idx)
+        fast_rows, _ = staffing.check_people(copy.deepcopy(data), target, seat, all_people)
+        assert fast_rows == ref_rows
+        ref_best, _ = staffing.check_people(ref_idx['fast'], target, seat, all_people, best=True, index=ref_idx)
+        fast_best, _ = staffing.check_people(copy.deepcopy(data), target, seat, all_people, best=True)
+        assert fast_best == ref_best
+
+
+def test_r3_p0_4_boundaries_include_all_policies_clocks_and_dates():
+    """P0-4: reduced views must include boundary dates and clocks from ALL policies, even personal policies of others."""
+    data, ctx = _world(n_people=8, days=21)
+    unrelated_person = ctx['staff'][-1]
+    # Personal policy naming an unrelated person with a mid-shift clock (10:00-14:00) and mid-week date (2026-10-08).
+    p_other = _policy(
+        'unrelated-clock-pol',
+        {'kind': 'min_rest', 'hours': 11},
+        {'person_ids': [unrelated_person], 'weekdays': [3], 'start_time': '10:00', 'end_time': '14:00'},
+        dept=ctx['dept'],
+    )
+    p_other['starts_on'] = '2026-10-08'
+    data['policies'].append(p_other)
+    data['policies'].append(_policy(
+        'cover-1', {'kind': 'minimum_cover', 'minimum': 1}, dept=ctx['dept'],
+    ))
+
+    sup_shift = _add_shift(data, ctx, 'sup-clk', date(2026, 10, 8), 8, 4, kind='sup',
+                           participants=[ctx['supervisors'][0]])
+    plain_shift = _add_shift(data, ctx, 'plain-clk', date(2026, 10, 8), 8, 4, kind='plain', participants=[])
+    _add_shift(data, ctx, 'pad-1', date(2026, 10, 12), 8, 4, kind='plain', participants=[])
+
+    idx = staffing.people_index(copy.deepcopy(data))
+    # Build reduced views for both plain and supervised trials excluding `unrelated_person`.
+    view = staffing._build_reduced_view(
+        idx, idx['fast'], [plain_shift], {ctx['staff'][0]},
+        include_kept_policies=True, trial_people={ctx['staff'][0]},
+    )
+    from zoneinfo import ZoneInfo
+    b_dates, b_clocks = view['_trial_boundary_inputs']
+    assert ((3,), '10:00', '14:00') in b_clocks
+    london = ZoneInfo('Europe/London')
+    assert any(dt.astimezone(london).date().isoformat() == '2026-10-08' for dt in b_dates)
+
+    # Full end-to-end parity on both plain and supervised duties.
+    for sh in (plain_shift, sup_shift):
+        ref_data = copy.deepcopy(data)
+        ref_idx = staffing.people_index(ref_data)
+        ref_idx['all_rules_partial_safe'] = False
+        cands = {ctx['staff'][0], ctx['trainees'][0]}
+        assert staffing.check_people(copy.deepcopy(data), sh, None, cands) == staffing.check_people(
+            ref_idx['fast'], sh, None, cands, index=ref_idx
+        )
+
+
+def test_r3_p1_checked_out_index_never_mutates_kept_people_index():
+    """P1: checking out a shallow copy of people_index (as #4003 does) must never mutate the kept index or snapshot."""
+    data, ctx = _world(n_people=8, days=28)
+    data['policies'].append(_policy('min-rest-11', {'kind': 'min_rest', 'hours': 11}, dept=ctx['dept']))
+    data['policies'].append(_policy(
+        'wknd-1', {'kind': 'max_consecutive_weekends', 'maximum': 1, 'weekend_start': 5, 'weekend_days': 2},
+        dept=ctx['dept'],
+    ))
+    sh_sup = _add_shift(data, ctx, 'sup-w', date(2026, 10, 10), 8, 5, kind='sup',
+                        participants=[ctx['supervisors'][0]])
+    sh_plain = _add_shift(data, ctx, 'plain-w', date(2026, 10, 17), 8, 5, kind='plain', participants=[])
+    _add_shift(data, ctx, 'plain-w2', date(2026, 10, 24), 8, 5, kind='plain', participants=[ctx['staff'][0]])
+
+    kept = staffing.people_index(copy.deepcopy(data))
+    before_index = {k: repr(v) for k, v in kept.items() if k != 'fast'}
+    before_fast = {k: repr(v) for k, v in kept['fast'].items()}
+
+    def _checkout(base_index):
+        fast = dict(base_index['fast'])
+        for k, v in fast.items():
+            if k.endswith('_cache') and k != '_series_state_cache' and isinstance(v, dict):
+                fast[k] = {}
+        return {**base_index, 'fast': fast, 'loads': {}, 'dates': {}}
+
+    all_people = set(data['people'])
+    for best in (False, True):
+        for sh in (sh_sup, sh_plain):
+            ix = _checkout(kept)
+            target = next(x for x in ix['live'] if x['id'] == sh['id'])
+            staffing.check_people(ix['fast'], target, None, all_people, index=ix, best=best)
+
+    changed_index = [k for k in before_index if repr(kept[k]) != before_index[k]]
+    changed_fast = [k for k in before_fast if repr(kept['fast'][k]) != before_fast[k]]
+    new_keys = sorted(set(kept) - set(before_index) - {'fast'})
+    assert changed_index == []
+    assert changed_fast == []
+    assert new_keys == []
+
+
+def test_r3_60_seed_shuffled_fast_path_matches_canonical_full_path():
+    """Arch (c): 60 fixed random seeds with mixed rules and shuffled people orders must match canonical full path 100%."""
+    for seed in range(60):
+        rng = random.Random(1000 + seed)
+        data, ctx = _world(n_people=8, days=21)
+        all_pids = list(data['people'])
+        staff = ctx['staff']
+        sups = ctx['supervisors']
+        trs = ctx['trainees']
+        room_b = _uid(f'room-b-{seed}')
+        room_a_rec = data['locations'][ctx['room']]
+        data['locations'][room_b] = {**room_a_rec, 'id': room_b, 'name': 'Suite 2'}
+
+        # Pick 3-5 random rules from diverse kinds per seed.
+        rule_pool = [
+            lambda i: _policy(f'rest-{i}', {'kind': 'min_rest', 'hours': rng.choice([8, 11, 16])}, dept=ctx['dept']),
+            lambda i: _policy(f'travel-{i}', {'kind': 'travel_buffer', 'minutes': rng.choice([30, 60]),
+                                              'from_location_id': ctx['room'], 'to_location_id': room_b},
+                              dept=ctx['dept']),
+            lambda i: _policy(f'maxh-{i}', {'kind': 'max_hours', 'hours': rng.choice([8, 12, 16]),
+                                            'window': rng.choice(['day', 'week'])},
+                              dept=ctx['dept'], severity=rng.choice(['mandatory', 'advisory'])),
+            lambda i: _policy(f'maxd-{i}', {'kind': 'max_duties', 'maximum': rng.choice([1, 2, 3]),
+                                            'window': rng.choice(['day', 'week'])},
+                              dept=ctx['dept'], severity=rng.choice(['mandatory', 'advisory'])),
+            lambda i: _policy(f'days-{i}', {'kind': 'max_consecutive_days', 'maximum': rng.choice([1, 2])},
+                              dept=ctx['dept'], severity=rng.choice(['mandatory', 'advisory'])),
+            lambda i: _policy(f'wknd-{i}', {'kind': 'max_consecutive_weekends', 'maximum': 1,
+                                            'weekend_start': 5, 'weekend_days': 2}, dept=ctx['dept']),
+            lambda i: _policy(f'trans-{i}', {'kind': 'forbidden_transition',
+                                             'from_type_ids': [ctx['type_night']],
+                                             'to_type_ids': [ctx['type_plain']]}, dept=ctx['dept']),
+            lambda i: _policy(f'restr-{i}', {'kind': 'restriction'},
+                              {'person_ids': [rng.choice(all_pids)], 'weekdays': [rng.randint(0, 6)]},
+                              dept=ctx['dept']),
+            lambda i: _policy(f'maxp-{i}', {'kind': 'maximum_participants', 'maximum': rng.choice([1, 2, 3])},
+                              dept=ctx['dept']),
+            lambda i: _policy(f'cov-{i}', {'kind': 'minimum_cover', 'minimum': 1,
+                                           **({'selection_order': [
+                                               {'conditions': [{'field': 'category_ids', 'values': [ctx['rank_staff']]}]},
+                                               {'conditions': [{'field': 'category_ids', 'values': [ctx['rank_trainee']]}]},
+                                           ]} if rng.random() < 0.5 else {})},
+                              dept=ctx['dept']),
+            lambda i: _policy(f'quota-{i}', {'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'maximum',
+                                             'amount': rng.choice([4, 8, 12]), 'starts_on': '2026-10-05',
+                                             'ends_on': '2026-10-26',
+                                             **({'exclude_fixed_schedule': True} if rng.random() < 0.2 else {})},
+                              dept=ctx['dept'], severity=rng.choice(['mandatory', 'advisory'])),
+            lambda i: _policy(f'pref-{i}', {'kind': 'allocation_preference', 'priority': 5},
+                              {'person_ids': [rng.choice(all_pids)]}, dept=ctx['dept'], severity='advisory'),
+            lambda i: _policy(f'suplim-{i}', {'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1,
+                                              'trainee_category_ids': [ctx['rank_trainee']]}, dept=ctx['dept']),
+        ]
+        chosen = rng.sample(rule_pool, rng.randint(3, 5))
+        for i, mk in enumerate(chosen):
+            data['policies'].append(mk(i))
+
+        # Occasionally attach an operating calendar (closed on one weekday) to test P0-2 in random mixes.
+        if seed % 6 == 0:
+            cal_id = _uid(f'cal-s{seed}')
+            closed_wd = rng.randint(0, 6)
+            data['operating_calendars'] = {
+                cal_id: {
+                    'id': cal_id, 'name': f'Cal {seed}', 'active': True, 'starts_on': '2020-01-01', 'ends_on': None,
+                    'definition': {
+                        'timezone': 'Europe/London',
+                        'week': [{'weekday': wd, 'windows': ([] if wd == closed_wd else [{'start_time': '06:00', 'end_time': '22:00'}])}
+                                 for wd in range(7)],
+                        'overrides': [], 'date_set_rules': [],
+                    },
+                }
+            }
+            data['locations'][ctx['room']]['calendar_id'] = cal_id
+
+        # Populate 5-7 shifts across days 0..14 including both plain and supervised duties.
+        shifts = []
+        base_day = date(2026, 10, 5)
+        for s_idx in range(rng.randint(5, 7)):
+            day_off = rng.randint(0, 12)
+            hr = rng.choice([8, 9, 13, 18])
+            kind = rng.choice(['plain', 'sup', 'night'])
+            n_part = rng.choice([0, 1, 2])
+            parts = rng.sample(all_pids, n_part)
+            sh = _add_shift(data, ctx, f's{seed}-{s_idx}', base_day + timedelta(days=day_off), hr, 4,
+                            kind=kind, participants=parts)
+            shifts.append(sh)
+        # Ensure at least one plain shift and one supervised shift with a supervisor.
+        plain_target = _add_shift(data, ctx, f's{seed}-plain-t', base_day + timedelta(days=rng.randint(2, 10)),
+                                  8, 4, kind='plain', participants=[rng.choice(staff)])
+        sup_target = _add_shift(data, ctx, f's{seed}-sup-t', base_day + timedelta(days=rng.randint(2, 10)),
+                                8, 4, kind='sup', participants=[sups[0], trs[0]])
+
+        # Add occasional unavailability or external commitment.
+        if seed % 3 == 0:
+            up = rng.choice(all_pids)
+            ud = base_day + timedelta(days=rng.randint(0, 12))
+            data['availability'].append({
+                'id': _uid(f'av-{seed}'), 'person_id': up,
+                'kind': rng.choice(['unavailable', 'external_commitment']),
+                'start': f'{ud.isoformat()}T08:00:00+01:00',
+                'end': f'{ud.isoformat()}T12:00:00+01:00',
+                'counts_as_unavailable': True, 'retracted': False,
+            })
+
+        # Compare fast path vs canonical full path across plain add, plain replace, sup add, sup replace, and best=True,
+        # AND across 2 shuffled display-name orderings to catch any cross-candidate cache contamination!
+        cases = [
+            ('plain-add', plain_target, None, False),
+            ('plain-replace', plain_target, plain_target['participants'][0], False),
+            ('sup-add', sup_target, None, False),
+            ('sup-replace', sup_target, sup_target['participants'][1], False),
+            ('best-replace', sup_target if seed % 2 else plain_target,
+             (sup_target['participants'][1] if seed % 2 else plain_target['participants'][0]), True),
+        ]
+        def _norm_findings(findings):
+            out = []
+            for f in findings:
+                row = dict(f)
+                if isinstance(row.get('detail'), dict) and isinstance(row['detail'].get('overlap'), dict):
+                    row['detail'] = {**row['detail'], 'overlap': {k: v for k, v in row['detail']['overlap'].items()
+                                                                  if k != 'person_name'}}
+                out.append(row)
+            return out
+
+        cands = set(all_pids)
+        for label, target, seat, best in cases:
+            unshuffled_norm = None
+            for shuffle_idx in range(2):
+                cand_data = copy.deepcopy(data)
+                if shuffle_idx == 1:
+                    perm = list(all_pids)
+                    rng.shuffle(perm)
+                    for rank_i, pid in enumerate(perm):
+                        cand_data['people'][pid]['display_name'] = f'Shuffled {rank_i:02} {pid[:4]}'
+                # Canonical reference on fresh index with partial shortcuts disabled (same display names).
+                ref_data = copy.deepcopy(cand_data)
+                ref_idx = staffing.people_index(ref_data)
+                ref_idx['all_rules_partial_safe'] = False
+                ref_rows, _ = staffing.check_people(ref_idx['fast'], target, seat, cands, best=best, index=ref_idx)
+                fast_rows, _ = staffing.check_people(cand_data, target, seat, cands, best=best)
+                assert [(r['person_id'], r['status'], r['fills'], r['findings']) for r in fast_rows] == [
+                    (r['person_id'], r['status'], r['fills'], r['findings']) for r in ref_rows
+                ], f'seed={seed} case={label} shuffle={shuffle_idx} differed from canonical full path'
+                cur_norm = {
+                    r['person_id']: (r['status'], r['fills'], _norm_findings(r['findings']))
+                    for r in fast_rows
+                }
+                if unshuffled_norm is None:
+                    unshuffled_norm = cur_norm
+                else:
+                    assert cur_norm == unshuffled_norm, (
+                        f'seed={seed} case={label} results depended on candidate evaluation order'
+                    )

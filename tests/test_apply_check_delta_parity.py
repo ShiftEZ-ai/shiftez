@@ -683,7 +683,7 @@ const runScenario = async (movedInputs) => {
     checkStarted = 0, checkStop = null, checkCancelled = '', checkUnstarted = '', checkSync = false, checkJob = null,
     checkDueTimer = 0, checkSettleTimer = 0, renderSerial = 1, renderedSerial = 1, redrawOwed = false, refreshFailed = false,
     heldRenderSerial = 0, drawFailure = null, checkLost = '';
-  let scheduledShow = null;
+  let scheduledShow = null, sayLateCheck = null;
   globalThis.window = {
     clearTimeout() {},
     setTimeout(fn) { scheduledShow = fn; return 1; },
@@ -700,7 +700,7 @@ const runScenario = async (movedInputs) => {
     checkBusy = () => busy, loadNavBadges = () => Promise.resolve(),
     checkStoppable = () => {}, say = () => {}, reportError = () => {}, sessionChanged = () => false, transientRead = () => false,
     stoppedWords = () => ({ lead: '', cause: '' }), checkRefused = () => false, CHECK_AGAIN = 'Check again',
-    checkMissedStart = () => false, CHECK_NOT_STARTED = 'not started', CheckJobStopped = class extends Error {},
+    checkMissedStart = () => false, CHECK_NOT_STARTED = 'not started', CheckJobStopped = class extends Error {}, CheckNotReached = class extends Error {},
     checkSettledWords = () => 'checked',
     sayCheckEnded = (_k, _w, _j, proof) => { proofs.push(proof); return true; };
   const forgetSchedule = () => { forgotSchedule++; plannerMemo = null; scheduleCache.drafts.clear(); };

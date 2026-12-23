@@ -70,6 +70,16 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), default=json_default).encode()).hexdigest()
 
 
+def digest_rows(rows):
+    """`digest(rows)` of a long list, one row at a time instead of its whole text at once."""
+    value = hashlib.sha256(b'[')
+    for index, row in enumerate(rows):
+        value.update((',' if index else '').encode() + json.dumps(row, sort_keys=True, separators=(',', ':'),
+                                                                 default=json_default).encode())
+    value.update(b']')
+    return value.hexdigest()
+
+
 def project(row, fields):
     return {key: row[key] for key in fields if key in row}
 

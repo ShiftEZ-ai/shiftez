@@ -276,7 +276,7 @@ def test_checkpoint_pause_restores_the_callers_cycle_collection():
 
 
 def _paused_until(entered, leave):
-    with solver_resume._paused_cycle_collection():
+    with solver_resume.paused_cycle_collection():
         entered.set()
         assert leave.wait(5)
 
@@ -307,8 +307,8 @@ def test_overlapping_checkpoint_pauses_keep_collection_off_until_the_last_exits(
 
 
 def test_nested_and_failing_checkpoint_pauses_restore_the_callers_collection():
-    with solver_resume._paused_cycle_collection():
-        with pytest.raises(RuntimeError), solver_resume._paused_cycle_collection():
+    with solver_resume.paused_cycle_collection():
+        with pytest.raises(RuntimeError), solver_resume.paused_cycle_collection():
             assert solver_resume._pause_count == 2
             raise RuntimeError('pack failed')
         assert solver_resume._pause_count == 1
@@ -317,7 +317,7 @@ def test_nested_and_failing_checkpoint_pauses_restore_the_callers_collection():
     assert gc.isenabled()
     gc.disable()
     try:
-        with pytest.raises(RuntimeError), solver_resume._paused_cycle_collection():
+        with pytest.raises(RuntimeError), solver_resume.paused_cycle_collection():
             raise RuntimeError('pack failed')
         assert solver_resume._pause_count == 0
         assert not gc.isenabled()

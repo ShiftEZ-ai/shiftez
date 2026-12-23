@@ -296,12 +296,8 @@ def requeue_conflicted_generation(job, snapshot, search_control, *, prepared, ch
     job.revision += 1
 
 
-def clear_clash_candidate_evidence(db, job, *, replacing=False):
-    """Clear the previous phase's evidence under the lock on its owning run."""
-    control = job.search_control if isinstance(job.search_control, dict) else {}
-    if not ('attempts_before_requeue' in control or 'requeued_at' in control
-            or prior_clash_attempt(job) is not None or same_row_continuation(job)):
-        return
+def clear_candidate_evidence(db, job, *, replacing=False):
+    """Clear rows no result refers to, under the lock on their run: an earlier phase's, or an attempt's that ended early."""
     if not replacing and (job.status not in {'failed', 'cancelled'}
                           or CANDIDATE_EVIDENCE_REF in (job.result or {})):
         return

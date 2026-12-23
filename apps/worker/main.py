@@ -2646,6 +2646,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             quiet = checkpoint_write_lock.acquire(timeout=1)
             try:
                 release_memory()
+            except Exception as exc:  # a help only: the schedule found so far must not be lost for it
+                log.warning('memory_release_failed', extra={'job_id': claim['id'], 'error_code': type(exc).__name__})
             finally:
                 if quiet:
                     checkpoint_write_lock.release()

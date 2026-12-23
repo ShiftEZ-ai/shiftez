@@ -5,7 +5,6 @@ from dataclasses import replace
 from copy import deepcopy
 import threading
 import gc
-import time
 import re
 from types import SimpleNamespace
 from weakref import ref
@@ -774,9 +773,9 @@ def test_checkpoint_and_heartbeat_do_not_invert_postgres_writer_locks(pg, monkey
         def __init__(self):
             self.lock = threading.Lock()
 
-        def acquire(self, blocking=True):
-            if not blocking:
-                return self.lock.acquire(blocking=False)
+        def acquire(self, blocking=True, timeout=-1):
+            if not blocking or timeout != -1:  # like the real lock: False when it is not free, or not in time
+                return self.lock.acquire(blocking, timeout)
             self.__enter__()
             return True
 
@@ -1001,32 +1000,84 @@ def _finishing_run(h, monkeypatch):
 
 def test_no_collection_stops_a_write_that_keeps_every_save_waiting(budget_h, monkeypatch):
     """A garbage collection stops all threads, so one under a renewal or the finish would hold the shared lock for it (#4257)."""
-    h = budget_h
+    h, owner = budget_h, threading.get_ident()
     job_id, _, _ = _finishing_run(h, monkeypatch)
     renew, finish, release = worker.heartbeat_job, worker.finish_job, worker.release_memory
-    writing, collecting, released = [], threading.Event(), []
+    wanted, renewing, waiting = threading.Event(), threading.Event(), threading.Event()
+    collectable, released = [], []
 
-    def watched(write):
-        def observed(*args, **kwargs):
-            writing.append((write.__name__, gc.isenabled(), collecting.is_set()))
-            return write(*args, **kwargs)
-        return observed
+    class Lock:
+        """Only the memory release gives its wait a limit: the first one meets a renewal in the middle of its write."""
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.release = self.lock.release
 
-    def slow_release():
-        collecting.set()
-        time.sleep(.2)  # long enough for many renewals
+        def acquire(self, blocking=True, timeout=-1):
+            if timeout == -1:
+                return self.lock.acquire(blocking)
+            if not wanted.is_set():
+                wanted.set()
+                assert renewing.wait(30)
+                waiting.set()
+            return self.lock.acquire(timeout=30)
+
+        def __enter__(self):
+            self.lock.acquire()
+
+        def __exit__(self, *_):
+            self.lock.release()
+
+    def renewal(*args, **kwargs):
+        collectable.append(gc.isenabled())
+        if threading.get_ident() == owner or not wanted.is_set():
+            return renew(*args, **kwargs)
+        renewing.set()
+        assert waiting.wait(30)
+        try:
+            return renew(*args, **kwargs)
+        finally:
+            renewing.clear()
+
+    def finished(*args, **kwargs):
+        collectable.append(gc.isenabled())
+        return finish(*args, **kwargs)
+
+    def collection():
+        released.append((waiting.is_set(), renewing.is_set()))
         release()
-        collecting.clear()
-        released.append(1)
 
-    monkeypatch.setattr(worker, 'heartbeat_job', watched(renew))
-    monkeypatch.setattr(worker, 'finish_job', watched(finish))
-    monkeypatch.setattr(worker, 'release_memory', slow_release)
+    monkeypatch.setattr(worker, 'threading', SimpleNamespace(Lock=Lock, Event=threading.Event, Thread=threading.Thread))
+    monkeypatch.setattr(worker, 'heartbeat_job', renewal)
+    monkeypatch.setattr(worker, 'finish_job', finished)
+    monkeypatch.setattr(worker, 'release_memory', collection)
     assert gc.isenabled() and worker.process_one(h.app.state.engine) and gc.isenabled()
-    assert len(released) >= 2 and {name for name, _, _ in writing} == {'heartbeat_job', 'finish_job'}
-    assert not any(enabled or stopped for _, enabled, stopped in writing)
+    assert len(collectable) >= 2 and not any(collectable)
+    # Before the final check and after the solver; after the job no renewal runs any more.
+    assert len(released) >= 2 and set(released) == {(True, False)}
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Job, job_id).status == 'succeeded'
+
+
+def test_a_run_whose_memory_cannot_be_given_back_is_finished_all_the_same(budget_h, monkeypatch, caplog):
+    h, owner = budget_h, threading.get_ident()
+    job_id, solved, results = _finishing_run(h, monkeypatch)
+    release, failures = worker.release_memory, []
+
+    def fails():
+        if len(failures) == 2:  # the one after the job
+            return release()
+        failures.append((threading.get_ident() == owner, solved.is_set()))
+        raise MemoryError()
+
+    monkeypatch.setattr(worker, 'release_memory', fails)
+    assert worker.process_one(h.app.state.engine)
+    assert failures == [(True, False), (True, True)]  # before the final check, and after the solver
+    assert [(record.job_id, record.error_code) for record in caplog.records
+            if record.getMessage() == 'memory_release_failed'] == [(job_id, 'MemoryError')] * 2
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.Job, job_id)
+        assert row.status == 'succeeded' and row.error_code is None and row.attempts == 1
+        assert row.result['additions'] == results[0]['additions'] and row.result['score'] == results[0]['score'] is not None
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)

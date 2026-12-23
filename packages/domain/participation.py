@@ -23,8 +23,30 @@ def _presence_intervals(person_id, start, end, participation, overtime, segments
 _cached_presence_intervals = cache(_presence_intervals)
 
 
+_VALID_PARTICIPATIONS = frozenset((None, '', 'staff', 'trainee', 'supervisor'))
+
+
 def presence_intervals(participant: dict, *, cache_result=True) -> list[tuple]:
-    raw_segments = participant.get('segments', [])
+    raw_segments = participant.get('segments')
+    if not raw_segments and (raw_segments is None or type(raw_segments) is list):
+        # Fast path for the common contiguous duty (no planned-presence segments): avoid Pydantic + per-person cache churn.
+        pid = participant.get('person_id')
+        start = participant.get('start')
+        end = participant.get('end')
+        participation = participant.get('participation')
+        if (type(pid) is str and 1 <= len(pid) <= 64 and participation in _VALID_PARTICIPATIONS
+                and ((type(start) is str and ('Z' in start or '+' in start or '-' in start[10:]))
+                     or (hasattr(start, 'tzinfo') and start.tzinfo is not None))
+                and ((type(end) is str and ('Z' in end or '+' in end or '-' in end[10:]))
+                     or (hasattr(end, 'tzinfo') and end.tzinfo is not None))):
+            try:
+                a, b = aware(start), aware(end)
+                if a < b:
+                    return [(a, b)]
+            except Exception:
+                pass
+    if raw_segments is None:
+        raw_segments = []
     segments = (tuple(('dict', tuple(segment.items())) for segment in raw_segments)
                 if isinstance(raw_segments, list) and all(isinstance(segment, dict) for segment in raw_segments)
                 else (('invalid', repr(raw_segments)),))

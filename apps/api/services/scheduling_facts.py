@@ -1,9 +1,10 @@
 """Versioned personal workload, overtime offers and calendar protection decisions."""
 from datetime import date
 from types import SimpleNamespace
+from typing import get_args
 from sqlalchemy import false, or_, select
 from packages.contracts import schemas as s
-from packages.domain.conditions import active_rules, check_definition_count_budget, with_tags, scope_applies
+from packages.domain.conditions import absolute_values, active_rules, check_definition_count_budget, with_tags, scope_applies
 from packages.domain.rule_lines import (counting_attention, expand, fact_policy, fair_share_goal_settings,
                                         weakens_scheduling_fact_safety)
 from packages.domain.rule_serialization import stored_definition
@@ -222,6 +223,7 @@ def propose(db, actor, command):
     require_role(actor, "coordinator", "admin")
     kinds, _ = _family(command)
     value = s.SchedulingFactInput.model_validate(command.payload)
+    require(not s.duty_relative_dates(value.line), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
     from .rule_catalogue import keep_overtime_pins, with_blocks
     [line] = with_blocks(value.catalogue_id, {}, [value.line.model_dump(mode='json', exclude_unset=True)],
                          independence.today(db, actor.department_id), value.catalogue_version)
@@ -344,6 +346,7 @@ def command(db, actor, command):
     if action == "activate":
         require_role(actor, "approver")
         require(row.status == "proposed", "WORKFLOW_STATE", "Only a proposed fact can be activated", 409)
+        require(not s.duty_relative_dates(row.data["line"]), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
         previous = scoped(db, m.SchedulingFact, row.replaces_id, actor) if row.replaces_id else None
         if previous is not None:
             expected(previous, row.replaces_revision)
@@ -466,24 +469,138 @@ def command(db, actor, command):
             **({"context_check_evidence": evidence} if evidence else {})}
 
 
-def _personal_projection(value, person_id):
-    """Self-service exposes one's amounts, without department conversion evidence or peer amounts."""
-    if isinstance(value, list):
-        return [_personal_projection(item, person_id) for item in value]
-    if not isinstance(value, dict):
-        return value
-    projected = {}
-    for key, item in value.items():
-        if key in ("source_bindings", "source_default", "source_manifest", "overtime_pins"):
-            continue
-        if key == "person_amounts":
-            projected[key] = {person_id: item[person_id]} if person_id in item else {}
-        elif key == "per_person":
-            projected[key] = [_personal_projection(row, person_id) for row in item
-                              if row.get("person_id") in (None, person_id)]
+# What a person may read of a rule or record that applies to them: what it asks, when and where. Everything else stays
+# inside until it is added here, including fields a later rule kind brings.
+OWN_RULE_FIELDS = frozenset({
+    'kind', 'metric', 'aim', 'comparison', 'amount', 'maximum', 'maximum_amount', 'minimum', 'target_amount', 'target_share',
+    'share_by', 'share_bound', 'hours', 'minutes', 'run_days', 'rest_days', 'leave_buffer_days', 'window', 'window_days',
+    'window_alignment', 'window_anchor_on', 'period', 'period_days', 'period_months', 'starts_on', 'ends_on', 'start_time',
+    'end_time', 'weekdays', 'weekend_start', 'weekend_days', 'include_overtime', 'overtime', 'overtime_only', 'group_by',
+    'participation', 'repeat', 'rounding', 'reference_days', 'prorate_department_days', 'prorate_partial_windows',
+    'proration_basis', 'proration_bounds', 'proration_weekdays', 'target_strength', 'tolerance_percent', 'tolerance_units',
+    'exclude_fixed_schedule', 'workload_mode', 'distribution', 'distribution_period', 'pairing', 'mode', 'level', 'shape',
+    'volunteer_required', 'required_policy_ids', 'assignment_type_ids', 'service_ids', 'from_type_ids', 'to_type_ids'})
+OWN_PLACE_FIELDS = s.SESSION_SCOPE_FIELDS - {'usual_assignee_ids'}
+OWN_PERSON_FIELDS = frozenset({'category_ids', 'capability_ids', 'programme_ids', 'rotation_type_ids', 'cohort_ids',
+                               'eligible_service_ids'})  # facts about the reader
+OWN_SCOPE_FIELDS = ('weekdays', 'start_time', 'end_time', 'service_id', 'service_ids', 'location_id', 'assignment_type_id')
+OWN_LINE_FIELDS = ('id', 'weekdays', 'start_time', 'end_time', 'starts_on', 'ends_on', 'calendar_entry_id', 'note', 'mode',
+                   'measure')
+OWN_PERIOD_FIELDS = tuple(s.WorkloadPeriod.model_fields)
+OWN_FACT_FIELDS = ('id', 'revision', 'kind', 'status', 'on', 'person_id', 'calendar_entry_id', 'replaces_id', 'request_id',
+                   'starts_on', 'ends_on', 'created_at', 'approved_at', 'reason', 'counting_attention')
+OWN_FACT_DATA_FIELDS = ('catalogue_id', 'catalogue_version', 'goal_ref', 'overtime_duty_cap', 'offer_dates')
+_RULE_KINDS = frozenset(get_args(model.model_fields['kind'].annotation)[0] for model in s.PRIMITIVE_MODELS)
+_CONDITION_FIELDS = ('field', 'op', 'values', 'value', 'entry_names', 'count')
+
+
+def _pick(value, fields):
+    return {key: value[key] for key in fields if key in value}
+
+
+def _own_tree(tree, allowed):
+    """The part of a condition tree a person may read. A branch with any other field leaves whole: half of one would
+    say something the rule does not."""
+    if not tree:
+        return None
+    kept = []
+    for node in tree.get('conditions') or ():
+        if 'conditions' in node:
+            node = _own_tree(node, allowed)
         else:
-            projected[key] = _personal_projection(item, person_id)
-    return projected
+            node = _pick(node, _CONDITION_FIELDS) if node.get('field') in allowed else None
+        if node is not None:
+            kept.append(node)
+        elif tree.get('match', 'all') != 'all':
+            return None
+    return {**_pick(tree, ('match', 'count')), 'conditions': kept} if kept else None
+
+
+def _own_rule_body(rule, person_id):
+    out = {key: value for key, value in rule.items() if key in OWN_RULE_FIELDS}
+    # The reader's own amounts, when they have any.
+    if amount := _pick(rule.get('person_amounts') or {}, (person_id,)):
+        out['person_amounts'] = amount
+    if rows := [_pick(row, ('person_id', 'value', 'amount', 'starts_on', 'ends_on', 'weekdays'))
+                for row in rule.get('per_person') or () if row.get('person_id') == person_id]:
+        out['per_person'] = rows
+    return out
+
+
+def _fields_in(tree):
+    for node in (tree or {}).get('conditions') or ():
+        if 'conditions' in node:
+            yield from _fields_in(node)
+        else:
+            yield node.get('field'), node
+
+
+def applies_to(definition, person_id):
+    """One sentence for the reader about whom the rule applies to. A rule in words this version does not know gets the
+    neutral one: it is in force for them, whatever else it says."""
+    scope, rule = definition.get('scope') or {}, definition.get('rule') or {}
+    if (rule.get('kind') not in _RULE_KINDS or scope.keys() - s.Scope.model_fields.keys()
+            or any(field not in s.SCOPE_FIELDS for field, _ in _fields_in(scope.get('conditions')))):
+        return 'This rule applies to you.'
+    conditions = [(field, node) for field, node in _fields_in(scope.get('conditions')) if field not in s.SESSION_SCOPE_FIELDS]
+    listed = {*(scope.get('person_ids') or ()), *([scope['person_id']] if scope.get('person_id') else ())}
+    named = [node for field, node in conditions if field == 'person_ids' and node.get('op', 'any') in ('any', 'is')]
+    for node in named:
+        listed.update(absolute_values(node) or ('unresolved',))
+    if rule['kind'] == 'together_apart':
+        who = 'you'
+    elif conditions and len(named) != len(conditions) or any(scope.get(key) for key in (
+            'category_id', 'category_ids', 'programme_id', 'rotation_type_id', 'tags', 'capability_ids')):
+        who = 'a group of people that includes you'
+    elif listed:
+        who = 'you' if listed == {person_id} else 'a list of people that includes you'
+    else:
+        who = 'everyone in the department'
+    partners = (any(rule.get(key) for key in ('partners', 'person_ids', 'supervisor_ids', 'supervisor_conditions'))
+                or any(field == 'usual_assignee_ids' for field, _ in _fields_in(scope.get('conditions'))))
+    return f"Applies to {who}{', with certain colleagues' if partners else ''}."
+
+
+def own_rule(policy, person_id):
+    """A rule in force for this person, in the shape planners read, with only the reader's own part."""
+    definition = policy['definition']
+    scope = definition.get('scope') or {}
+    template = policy.get('template_line')
+    return {'policy_id': policy['policy_id'], 'revision': policy['revision'], 'name': policy['name'],
+            'template_line': _pick(template, ('id', 'line', 'slot')) if template else None,
+            'applies_to': applies_to(definition, person_id),
+            'definition': {**_pick(definition, ('severity', 'strength')),
+                           'scope': {**_pick(scope, OWN_SCOPE_FIELDS),
+                                     'conditions': _own_tree(scope.get('conditions'), OWN_PLACE_FIELDS)},
+                           'rule': _own_rule_body(definition.get('rule') or {}, person_id)}}
+
+
+def _concerns(policy, person_id):
+    """A rule about working together or apart is about the people it lists, not about everyone its scope reaches."""
+    rule = policy['definition'].get('rule') or {}
+    return rule.get('kind') != 'together_apart' or person_id in (rule.get('person_ids') or ())
+
+
+def own_line(line, person_id):
+    """The line of a person's own workload, target, offer or protected time."""
+    out = _pick(line, OWN_LINE_FIELDS)
+    if 'numbers' in line:
+        out['numbers'] = {slot: _pick(number, ('value', 'level')) for slot, number in (line['numbers'] or {}).items()}
+    if 'period' in line:
+        out['period'] = _pick(line['period'], OWN_PERIOD_FIELDS) if line['period'] else line['period']
+    for side in ('who', 'where'):
+        if side in line:
+            out[side] = _own_tree(line[side], OWN_PLACE_FIELDS | OWN_PERSON_FIELDS)
+    if 'settings' in line:
+        out['settings'] = {kind: _own_rule_body(values, person_id) for kind, values in (line['settings'] or {}).items()}
+    return out
+
+
+def own_fact(row, person_id):
+    """A person's own scheduling record, without the department's evidence behind it."""
+    data = row['data']
+    return {**_pick(row, OWN_FACT_FIELDS),
+            'data': {**_pick(data, OWN_FACT_DATA_FIELDS), 'line': own_line(data['line'], person_id)}}
 
 
 def read_fact(db, actor, fact_id):
@@ -499,7 +616,7 @@ def read_fact(db, actor, fact_id):
             m.SchedulingFact.id == fact_id,
         ))
         require(row is not None, "NOT_FOUND", "Record not found", 404)
-        out = _personal_projection(record(row), actor.person_id)
+        out = record(row)
     else:
         require(False, "NOT_FOUND", "Record not found", 404)
     if out.get("data", {}).get("catalogue_id") == "workload_limit":
@@ -507,7 +624,7 @@ def read_fact(db, actor, fact_id):
         line = out["data"]["line"]
         out["data"] = {**out["data"], "line": {**line, **workload_fields(
             {"id": "workload_limit", "catalogue_version": 2}, line)}}
-    return {"fact": out}
+    return {"fact": out if actor.permits(*READERS) else own_fact(out, actor.person_id)}
 
 
 def read_person_facts(db, actor, person_id, on=None):
@@ -546,7 +663,12 @@ def read_person_facts(db, actor, person_id, on=None):
             "active": [r for r in rows if r["status"] == "active"],
             "proposed": [r for r in rows if r["status"] == "proposed"],
             "history": [r for r in rows if r["status"] in ("retired", "declined")], "effective": effective}
-    return result if actor.permits(*READERS) else _personal_projection(result, person_id)
+    if actor.permits(*READERS):
+        from packages.domain.duty_relative_dates import notices
+        # One that has ended too: an older rota names it, and Open rule leads here.
+        return {**result, 'rule_notices': [notice for row in rows if row['status'] in ('active', 'proposed') for notice in notices(row)]}
+    return {**result, **{key: [own_fact(row, person_id) for row in result[key]] for key in ("active", "proposed", "history")},
+            "effective": [own_rule(row, person_id) for row in effective if _concerns(row, person_id)]}
 
 
 def read_calendar_protections(db, actor, entry_id):

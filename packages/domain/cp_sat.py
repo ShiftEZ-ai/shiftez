@@ -177,7 +177,9 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             def repair_cancelled():
                 control.poll()
                 return control.cancelled() or control.stopped or control.clock_stop_due()
-            result = repair_minima(snapshot, result, time_budget_seconds, cancelled=repair_cancelled, deterministic=deterministic)
+            # It has its own allowance after the search time: named in the timings, never counted as search.
+            result = repair_minima(snapshot, result, time_budget_seconds, cancelled=repair_cancelled, deterministic=deterministic,
+                                   on_start=lambda: control.phase('minimum_repair'))
             if result.get('minimum_repair'):
                 control.validated_result = result
         if result['status'] == 'requirements_conflict' and not feasibility_only and 'summary' not in result and not coupled:
@@ -232,12 +234,13 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
                                   'shared_validation_passed': result['validation']['valid'],
                                   'elapsed_seconds': time.monotonic() - control.started,
                                   'search_elapsed_seconds': control.search_spent,
+                                  'search_waited_seconds': control.search_waited(),
                                   'phase_timings': control.timings()})
             elif completed is None and validated is None:
                 stop_message = 'Stopped; canonical validation not completed. The incumbent remains available to resume.'
     result.setdefault('score_completed', False)
     from .generation_outcome import SCORE_OPTIMISATION_UNFINISHED, generation_outcome, score_value, solver_status
-    if control.stopped and result['status'] == 'candidate_feasible' and not result['score_completed']:
+    if not feasibility_only and result['status'] == 'candidate_feasible' and not result['score_completed']:
         if not result.get('optimality_proven'):
             stop_message = SCORE_OPTIMISATION_UNFINISHED
         if (saved := (result.get('summary') or {}).get('score_saved')) is not None:
@@ -292,6 +295,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
             'live_score_metrics': control.score_metrics,
             'improvements_found': control.improvements_found,
             'search_elapsed_seconds': control.search_spent,
+            **({'search_waited_seconds': control.search_waited()} if control.search_began is not None else {}),
             'time_limit_seconds': control.search_budget if control.search_budget is not None else time_budget_seconds,
             'elapsed_seconds': time.monotonic() - control.started}
     if final_checkpoint is not None and result['status'] in {'candidate_feasible', 'candidate_with_gaps'}:
@@ -601,6 +605,33 @@ def repair_place_counts(data, shifts, order_rules, options, editable):
     return first_trainee_place_counts(_repair_place_rows(rows, options), 'tiered', editable)
 
 
+def _start_lookup_tables(data):
+    """Empty answers and fresh row indexes about people, dates and scopes, filled while they are used."""
+    for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache', '_bucket_keys_cache',
+                '_person_dates_cache', '_cover_trigger_cache'):
+        data[key] = {}
+    data['_person_rows'] = index_person_rows(data)
+    data['_scope_membership_index'] = defaultdict(list)
+    for field, rows in (('programme_id', data.get('programme_memberships', [])),
+                        ('rotation_type_id', data.get('rotations', []))):
+        for row in rows:
+            data['_scope_membership_index'][field, row['person_id'], row.get(field)].append(row)
+
+
+def _discard_build_tables(data):
+    """The final check works out for itself who may work: a wrong answer from the model build must not reach it."""
+    from .date_sets import prepare_date_sets
+    for key in [key for key in data if key.startswith('_') and key.endswith('_cache')]:
+        del data[key]  # by name, so a table added to the build later goes too
+    if hasattr(data, '_fair_share_measurement_cache'):
+        del data._fair_share_measurement_cache
+    for key in ('_supervision_commitments', '_candidate_evidence_policy_source', '_policy_name_static', '_resource_sessions'):
+        data.pop(key, None)
+    _start_lookup_tables(data)
+    data['_date_set_cache'] = prepare_date_sets(data)
+    leadership.prepare(data)
+
+
 def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibility_only, diagnostic_proposal, deterministic=False, _on_model=None, _on_objectives=None, _diagnostic_continuation=False, _candidate_evidence=None, rule_issues=None, *, _for_reconciliation=False, _round_check=False):
     started = time.monotonic()
     result = {'algorithm_version': COMPILER_VERSION, 'solver_version': solver_version,
@@ -637,8 +668,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                        for shift in snapshot['shifts']],
                             'policies': list(snapshot['policies'])})
     data['_check_budget'] = control.check
-    data['_categories_cache'] = {}
-    data['_capabilities_cache'] = {}
     data['_qualification_cache'] = {}
     data['_qualification_failures_cache'] = {}
     data['_qualification_evidence_cache'] = data['_qualification_cache']
@@ -649,17 +678,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data['_date_set_cache'] = prepare_date_sets(data)
     data = with_series_state(data, cache=True)
     data['generation_options'] = options.model_dump(mode='json')
-    data['_scope_interval_cache'] = {}
-    data['_bucket_keys_cache'] = {}
-    data['_person_rows'] = index_person_rows(data)
-    data['_person_dates_cache'] = {}
-    data['_cover_trigger_cache'] = {}
+    _start_lookup_tables(data)
     data['_line_index_cache'] = {}
-    data['_scope_membership_index'] = defaultdict(list)
-    for field, rows in (('programme_id', data.get('programme_memberships', [])),
-                        ('rotation_type_id', data.get('rotations', []))):
-        for row in rows:
-            data['_scope_membership_index'][field, row['person_id'], row.get(field)].append(row)
     from .conditions import resolved_rule_context
     data = resolved_rule_context(data)
     order_rules = allocation_order_rules(data['policies'])
@@ -890,6 +910,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                           date.fromisoformat(str(period['ends_on'])))['overtime'] if has_overtime else {})
     wildcard_overtime = None in overtime_audience
     model = cp_model.CpModel()
+    model._check_budget = control.check
     choices, participants, evidence, overtime_choices = {}, {}, [], {}
     reusable_evidence = {(row['shift_id'], row['person_id']): row for row in _candidate_evidence or []}
     result['candidate_evidence_reused'] = 0
@@ -1128,6 +1149,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
         control.check()
         rule, named = policy['definition']['rule'], named_people(policy['definition']['scope'])
         for pid, entries in sorted(by_person.items()):
+            control.check()
             if named is not None and pid not in named:
                 continue  # the rule names other people
             # Regular and overtime forms of one duty share the answer: check each duty once.
@@ -1459,6 +1481,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                         **({'_lead_source': leadership.source(lead_requirement)} if lead_requirement else {})})
 
     for shift in shifts:
+        control.check()
         lead = leadership.summary(data, shift)
         if shift['id'] not in editable:
             continue
@@ -1505,6 +1528,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     shared_seen = set()
     for shift in shifts:
         for group in leadership.concurrent_groups(data, shift, aware(shift['start']), aware(shift['end'])):
+            control.check()
             marker = (group['key'], group['start'], group['end'])
             if marker in shared_seen:
                 continue
@@ -2678,6 +2702,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             # Footer settings/history can differ from the search objective; record them without changing its model.
             # Run selection and search freezes constrain the search only; the footer scores the saved draft.
             score_model = model.clone()
+            score_model._check_budget = control.check
             begin_score_program(score_model, score_variable_start)
             footer_data = {key: value for key, value in saved_draft(data).items()
                            if not key.startswith('_') or key in SEMANTIC_PREPARATION_KEYS}
@@ -3221,6 +3246,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     fair_share_active = any(goal_people(data, p)['who'] for group in goal_groups(data) for p in group)
     started = control.started
     prepared = time.monotonic()
+    if control.search_ended is not None:  # a run that goes on after explaining a conflict, which has its own time
+        control.search_began += prepared - control.search_ended
+        control.search_ended = None
     control.phase('search')
     # A stopped continuation may still finish checking the decisions already saved.
     control.context.update(prepared_sessions=len(shifts), total_sessions=len(shifts))
@@ -3370,6 +3398,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         solution = solver.response_proto.solution if solution is None else solution
         found = [{key: solution[x.index] for key, x in sorted(variables.items())}
                  for variables in (choices, pairings, overtime_choices, lead_vars)]
+        control.found_rota = True
+        control.poll()  # Notice Stop between the long steps around a solve, without dropping the solution just found.
         incumbent[:] = solution
         model.clear_hints()
         hint = model.proto.solution_hint
@@ -3393,7 +3423,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         if completion_status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             solver = evaluator
             values, pairs, overtime_values, lead_values = keep_incumbent()
-        elif (completion_status == cp_model.UNKNOWN and control.stopped and has_solution and
+        elif (completion_status == cp_model.UNKNOWN and has_solution and available_search() <= 0 and
               (hint_verified or valid_decision_prefix(model, confirmed_hint, score_variable_start, check=control.check))):
             values, pairs, overtime_values, lead_values = keep_incumbent(hint if hint_verified else confirmed_hint)
             compiled_score_complete = False
@@ -3573,8 +3603,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             fill_budget_total = allocated_budget
 
     for shortlist in [True, False] if left_out and values is None else [False]:
-        if control.stopped or coverage_gate_blocked:
-            break
+        if control.stopped or coverage_gate_blocked or not compiled_score_complete:
+            break  # More search cannot replenish the time to complete a score.
         narrow(shortlist)
         if values is None:
             status = cp_model.UNKNOWN
@@ -3584,11 +3614,12 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         pass_fill_spent = 0
         while pending_tiers or exhausted is not None:
             control.check()
+            control.cover_open = any(names[t] == 'coverage' and not outcome.get(t, {}).get('proven_optimal') for t in searched)
             if not control.search_open():
                 break
             if exhausted is not None:
                 first_deferred, extension_after = exhausted
-                extension_after = max(extension_after, control.search_spent)
+                extension_after = max(extension_after, control.search_used())
                 if not pending_tiers or control.search_budget > extension_after:
                     if not search_extended(extension_after):
                         break
@@ -3638,6 +3669,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                         fix(flag, 0)
             objective = cp_model.FlatIntExpr(cp_model.LinearExpr.sum(objectives[tier]))
             model.minimize(objective)
+            control.check()
             allocated_budget = control.search_budget
             extend_fill_budget(allocated_budget)
             is_fill = names[tier].startswith('fill:')
@@ -3651,6 +3683,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 continue
             if values is not None:
                 bound(tier, objective, current())
+                control.check()
             if values is not None and current() <= floor():
                 best = round(current())
                 outcome[tier] = {'tier': tier, 'name': names[tier], 'value': best, 'proven_optimal': True,
@@ -3659,7 +3692,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 continue
             control.check()
             remaining = available_search()
-            if exhausted is not None and control.search_budget > max(exhausted[1], control.search_spent):
+            if exhausted is not None and control.search_budget > max(exhausted[1], control.search_used()):
                 continue  # A control poll during setup found more time for an earlier tier.
             if remaining <= 0:
                 if not control.search_open():
@@ -3817,9 +3850,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                     if completion_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
                         status = completion_status
                         if values is None:
-                            # A saved decision hint can resume; more search cannot replenish completion time.
-                            return {**result, 'status': 'unknown_time_limit' if feasibility_only else 'needs_more_time',
-                                    'candidate_evidence': evidence}
+                            # Every hard rule holds in the schedule just found; only its score is unfinished. The clock
+                            # and Stop limit further improvement, never the final checks of a schedule that was found.
+                            values, pairs, overtime_values, lead_values = keep_incumbent(
+                                [solution[index] for index in range(score_variable_start)])
+                            compiled_score_complete, status = False, cp_model.FEASIBLE
                     else:
                         solver = evaluator
                     del evaluator  # Do not retain a second solver reference across later trials.
@@ -3859,6 +3894,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             else:
                 values, pairs, overtime_values, lead_values = keep_incumbent()
                 best = round(current())
+                control.poll()
                 for t, row in outcome.items():
                     if quantity_fixed and t in source_tiers:
                         continue  # This row describes the source witness, not the final desired coverage.
@@ -3940,6 +3976,9 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     result['_deterministic_search_seconds'] = spent[0] if deterministic else 0
     solved = time.monotonic()
     control.phase('validation')
+    if control.search_began is not None:
+        control.search_ended = solved
+    control.context['checks_started_seconds'] = solved - control.started
     control.stall_seconds = None  # a conflict explanation runs to its own budget
     weighted_row = next((row for row in tiers if row['name'] == 'weighted'), None)
     result['weighted_status'] = ('UNKNOWN' if coverage_gate_blocked else
@@ -3999,16 +4038,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             **duty_labels(data, shift)} for pid, p in old.items())
         shift['participants'] = proposed
     control.stage("validating")
-    data.pop('_policy_applies_cache', None)
-    data.pop('_line_index_cache', None)
-    if hasattr(data, '_fair_share_measurement_cache'):
-        del data._fair_share_measurement_cache
-    data.pop('_workload_matches_cache', None)
-    data.pop('_supervision_commitments', None)
-    for key in ('_candidate_evidence_cache', '_candidate_evidence_policy_source', '_policy_name_static',
-                '_qualification_cache', '_qualification_evidence_cache', '_qualification_failures_cache',
-                '_participation_cache', '_series_candidate_cache', '_candidate_absence_cache'):
-        data.pop(key, None)
+    _discard_build_tables(data)
     scoped_cover_gaps = []
 
     def record_cover_gap(finding, _, key):

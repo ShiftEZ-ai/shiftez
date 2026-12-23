@@ -2,11 +2,12 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
+import logging
 import re
 from typing import Annotated, Any, ClassVar, Literal, Union, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from uuid import uuid4
-from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, field_validator, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError, ValidationInfo, WrapValidator, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from .condition_limits import MAX_COUNT_BUCKETS, check_count_bucket_budget
 from .media_limits import MEDIA_LIMITS
@@ -1798,6 +1799,35 @@ def only_fields(tree: 'Conditions | None', allowed: frozenset, where: str):
                                  'today-relative and viewer-relative tokens are not allowed')
 
 
+DUTY_RELATIVE_REASON = ('A date relative to the duty cannot limit a rule. Every duty is in its own week and month, so the rule '
+                        'would apply to every session or to none. Choose dates, a date set or days of the week instead.')
+# What a stored one does now (packages/domain/duty_relative_dates.py), the strongest first.
+DUTY_RELATIVE_EFFECTS = {
+    'never': 'It never applies: its date is compared with the duty itself, and no duty comes before or after its own day, week or month.',
+    'never_met': ('It can never be met: its date is compared with the duty itself, so no duty counts towards it, and the people it '
+                  'covers always fall short.'),
+    'every_date': ('It applies on every date, not only the ones it seems to name: its date is compared with the duty itself, so every '
+                   'duty matches. It can ask for people, or keep them away, on days it was not meant for.'),
+    'no_effect': 'Its date does nothing, because it is compared with the duty itself. Only its other conditions count.',
+}
+DUTY_RELATIVE_UNPROTECTED = 'This rule is not protecting anyone.'
+DUTY_RELATIVE_BLOCKED = 'It is waiting for approval and cannot be approved like this.'
+DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the week, or retire it.'
+
+
+def duty_relative_dates(node):
+    """Whether a condition tree compares the duty date with a range counted from that same duty (dicts or models).
+
+    Stored rules keep reading: each such line holds for every duty or for none. New ones are refused where rules are
+    written, because saving one would look like a limit and select nothing."""
+    if hasattr(node, 'model_dump'):
+        node = node.model_dump(mode='json')
+    if isinstance(node, dict):
+        return node.get('kind') == 'relative' and node.get('token') in DUTY_RELATIVE_TOKENS or any(
+            duty_relative_dates(value) for value in node.values())
+    return isinstance(node, (list, tuple)) and any(duty_relative_dates(value) for value in node)
+
+
 WORKLOAD_COUNT_KINDS = frozenset({'max_hours', 'max_duties', 'block_quota', 'max_consecutive_days',
                                  'max_consecutive_weekends', 'run_length', 'days_off_run', 'weekend_shape',
                                  'shift_succession', 'balance_goal', 'min_rest', 'travel_buffer'})
@@ -2284,7 +2314,7 @@ class GenerationOptions(Schema):
     # Titles and descriptions are the words every screen uses for these times (GENERATION_TIME_FIELDS, one source).
     search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
-        title='Search time', description='Preparation and final checks do not use the search time.')
+        title='Search time', description='How long the search improves the schedule. Preparation, final checks and finding a first schedule may take extra time.')
     max_search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_max_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
         title='Maximum search time', description='The longest a run may search, Add time included.')
@@ -2313,7 +2343,7 @@ class GenerationOptions(Schema):
         description='Used to say why a place cannot be filled.')
     generation_stop_grace_seconds: int = Field(default=10, ge=1, le=15, strict=True,
         title='Time to finish after Stop',
-        description='Shared allowance for final checks and scoring after Stop. An unchecked incumbent stays resumable; an unfinished score is unavailable.')
+        description='A schedule already found always finishes its final checks. Scoring that takes longer than this is left out.')
     mode: Literal['rebalance', 'fill_gaps'] = 'fill_gaps'
     weight_preset: GenerationWeightPreset = 'department_defaults'
     objective_order: list[Literal['targets', 'preferences', 'changes', 'balance']] = Field(
@@ -4283,6 +4313,12 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
             if kind == 'minimum_cover' and entry['id'] == 'companion_cover' and line and authoring:
                 found = found or _companion_trigger_errors({**base, **own})
             errors.extend(((*prefix, *location), code, message) for location, code, message in found)
+    if authoring:
+        if duty_relative_dates(rule.settings):
+            errors.append((('settings',), 'duty_relative_date', DUTY_RELATIVE_REASON))
+        errors.extend((('lines', n, name), 'duty_relative_date', f'Line {n + 1}: {DUTY_RELATIVE_REASON}')
+                      for n, line in enumerate(rule.lines) for name in ('who', 'where', 'settings')
+                      if duty_relative_dates(getattr(line, name)))
     _setting_errors(errors)
 
 
@@ -5128,7 +5164,8 @@ class SessionSummary(Schema):
 
 
 FindingCauseCode = Literal['no_candidate_sessions', 'no_eligible_people', 'capacity_short',
-                           'person_unavailable', 'empty_population', 'partial_window', 'unfilled', 'above_limit']
+                           'person_unavailable', 'empty_population', 'partial_window', 'unfilled', 'above_limit',
+                           'allocation_order_skipped']
 
 
 QuotaProrationStatus = Literal['full', 'prorated', 'zero', 'fixed']
@@ -5193,6 +5230,55 @@ class FindingCause(Schema):
     basis: Literal['known_records_not_solver_proof'] = 'known_records_not_solver_proof'
 
 
+# A stored check keeps these for grouping and diagnostics. An answer never carries them: they say which duties lie in a
+# person's leave and why each candidate was passed over, or repeat what the finding's own detail already names.
+INTERNAL_CAUSE_FIELDS = frozenset({
+    'classification', 'leave_shift_ids', 'candidates', 'skip_reasons', 'earlier_shift_id', 'later_shift_id',
+    'earlier_priority_tier', 'priority_tier', 'order_scope', 'rule_id', 'rule_version'})
+
+
+def _explanation_dropped(part, value, error):
+    """Codes and contract field names only: a value, or a key the contract does not know, can name people or their leave."""
+    code = value.get('code') if isinstance(value, dict) else None
+    known = {name for model in (FindingCause, QuotaProration, FindingFixHint, FindingFixPrefill, FindingSeriesMatch,
+                                FindingCauseGroup) for name in model.model_fields}
+    logging.getLogger('rota.contracts').error('finding_explanation_dropped', extra={
+        'part': part, 'cause_code': code if code in get_args(FindingCauseCode) else 'unknown',
+        'fields': sorted({'.'.join(p if p in known else 'unknown' for p in e['loc'] if isinstance(p, str)) for e in error.errors(include_url=False, include_input=False)})})
+
+
+def _public_cause(value, handler):
+    """A cause outside the contract is left out of the answer; its finding, and everyone else's, stay."""
+    if isinstance(value, dict):
+        value = {key: item for key, item in value.items() if key not in INTERNAL_CAUSE_FIELDS}
+    try:
+        return handler(value)
+    except ValidationError as error:
+        _explanation_dropped('cause', value, error)
+        return None
+
+
+def _fitting_rows(part):
+    def rows(value, handler):
+        try:
+            return handler(value)
+        except ValidationError as error:
+            if not isinstance(value, list):
+                _explanation_dropped(part, value, error)
+                return []
+        kept = []
+        for row in value:
+            try:
+                kept += handler([row])
+            except ValidationError as error:
+                _explanation_dropped(part, row, error)
+        return kept
+    return WrapValidator(rows)
+
+
+PublicFindingCause = Annotated[FindingCause | None, WrapValidator(_public_cause)]
+
+
 class FindingFixPrefill(Schema):
     starts_on: date
     ends_on: date
@@ -5225,6 +5311,9 @@ class FindingFixHint(Schema):
     matching_series: list[FindingSeriesMatch] = Field(default_factory=list)
 
 
+PublicFixHints = Annotated[list[FindingFixHint], _fitting_rows('fix_hints')]
+
+
 FailureClass = Literal['data', 'configuration', 'code']
 RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code']
 
@@ -5239,8 +5328,8 @@ class FindingSummary(Schema):
     rule_version: int | None = Field(default=None, ge=1)
     remediation_type: RemediationType | None = None
     accepted: bool
-    cause: FindingCause | None = None
-    fix_hints: list[FindingFixHint] = Field(default_factory=list)
+    cause: PublicFindingCause = None
+    fix_hints: PublicFixHints = Field(default_factory=list)
     supervisor_shortfalls: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -5252,7 +5341,10 @@ class FindingCauseGroup(Schema):
     finding_keys: list[str]
     person_ids: list[str]
     rule_ids: list[str]
-    fix_hints: list[FindingFixHint]
+    fix_hints: PublicFixHints
+
+
+PublicCauseGroups = Annotated[list[FindingCauseGroup], _fitting_rows('cause_groups')]
 
 
 class RotaCoverageGap(Schema):
@@ -5521,6 +5613,25 @@ class RotaReviewItem(Schema):
     source: dict[str, Any]
 
 
+class DutyRelativeDateNotice(Schema):
+    """What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself."""
+    rule_id: str
+    name: str | None = None
+    status: str | None = None
+    source_kind: Literal['policy', 'fact']
+    person_id: str | None = None
+    workspace_id: str | None = None  # a rule of one rota only
+    catalogue_id: str | None = None
+    line: int | None = Field(default=None, ge=0)
+    line_id: str | None = None
+    effect: Literal[tuple(DUTY_RELATIVE_EFFECTS)]
+    mandatory: bool
+    starts_on: date | None = None
+    ends_on: date | None = None
+    message: str
+    correction: str
+
+
 class FixListLean(Schema):
     workspace_id: str | None = None
     revision: int | None = None
@@ -5529,6 +5640,7 @@ class FixListLean(Schema):
     causes: list[FixListLeanCause]
     review_items: list[RotaReviewItem] = Field(default_factory=list)
     planning_context: dict[str, Any] | None = None
+    rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)
 
 
 class FixListDetail(Schema):
@@ -5571,6 +5683,7 @@ class FixList(Schema):
     causes: list[FixListCause]
     review_items: list[RotaReviewItem] = Field(default_factory=list)
     planning_context: dict[str, Any] | None = None
+    rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)
 
 
 class FixListDelta(Schema):
@@ -5587,7 +5700,7 @@ class RotaCauseSummary(Schema):
     fingerprint: str
     observations: list[FindingObservationSummary] = Field(default_factory=list)
     repair_tasks: list[RotaRepairTask] = Field(default_factory=list)
-    cause_groups: list[FindingCauseGroup] = Field(default_factory=list)
+    cause_groups: PublicCauseGroups = Field(default_factory=list)
 
 
 class RotaSummary(Schema):
@@ -5620,7 +5733,7 @@ class RotaSummary(Schema):
     people: PeopleCounts
     sessions: list[SessionSummary]
     findings: list[FindingSummary]
-    cause_groups: list[FindingCauseGroup] = Field(default_factory=list)
+    cause_groups: PublicCauseGroups = Field(default_factory=list)
     coverage_gaps: list[RotaCoverageGap]
 
 
@@ -6260,6 +6373,7 @@ class FillOptionsInput(Schema):
     replace_assignment_id: ID | None = None
     finding_key: 'IssueKey | None' = None
     supervisor_person_id: ID | None = None
+    person_id: ID | None = None
 
 
 ASSIGNMENT_STAMP_PREFIX = 'assign:'
@@ -9281,6 +9395,133 @@ class GenerationSearchStop(Schema):
     detail: str = ''
 
 
+class DecisionReason(Schema):
+    """Why one person was not used. An absence is only "unavailable": its private reason is never part of it."""
+    code: str
+    category: Literal['leave', 'away_rotation', 'restriction', 'unqualified', 'not_qualified', 'quota_cap',
+                      'rest_or_transition', 'overlap', 'mandatory_cover_elsewhere', 'supervision', 'leadership',
+                      'locked_session', 'rule_blocked', 'not_checked', 'no_blocker_found', 'continuity_break',
+                      'higher_seniority_tier_present', 'higher_lead_priority_present', 'more_rotation_turns',
+                      'other_candidate_selected', 'not_assigned_to_session', 'same_day_continuity', 'consecutive_repeat']
+    message: str
+    rule_id: ID | None = None
+    other_shift_id: ID | None = None
+    winning_tier: int | None = Field(default=None, ge=1)
+    winning_tier_label: str | None = None
+    higher_tier_blocker_ids: list[ID] = Field(default_factory=list)
+    higher_tier_blocker_names: list[str] = Field(default_factory=list)
+
+
+class SkippedPriorityReason(DecisionReason):
+    count: int = Field(ge=1)
+
+
+class SkippedPriorityCandidate(Schema):
+    person_id: ID
+    display_name: str
+    reasons: list[DecisionReason]
+
+
+class SkippedPriorityService(Schema):
+    """A higher-priority place left open, and what is known about each person who could have filled it."""
+    shift_id: ID
+    start: datetime
+    end: datetime
+    service_ids: list[ID]
+    service_names: list[str]
+    location_id: ID
+    assignment_type_id: ID
+    assignment_type_name: str | None = None
+    priority_tier: int
+    order_scope: Literal['location', 'department']
+    rule_id: ID
+    rule_version: int | None = None
+    rule_name: str | None = None
+    line_id: ID | None = None
+    required: int = Field(ge=0)
+    assigned: int = Field(ge=0)
+    open: int = Field(ge=0)
+    lower_priority_filled_shift_ids: list[ID]
+    reasons: list[SkippedPriorityReason]
+    candidates: list[SkippedPriorityCandidate]
+    message: str
+
+
+class LeadTurnCount(Schema):
+    """One person's earlier lead turns under one rule; each rule keeps its own count."""
+    rule_id: ID
+    rule_name: str | None = None
+    turns: int = Field(ge=0)
+
+
+class DecisionPerson(Schema):
+    person_id: ID
+    display_name: str
+    matched_tier: int | None = Field(default=None, ge=1)
+    matched_tier_label: str | None = None
+    prior_turns: int | None = Field(default=None, ge=0)
+
+
+class DecisionSkippedPerson(DecisionPerson):
+    reasons: list[DecisionReason]
+    turn_counts: list[LeadTurnCount] = Field(default_factory=list)
+
+
+class LeadSelectedPerson(DecisionPerson):
+    lead_priority: float = 0
+    turn_counts: list[LeadTurnCount] = Field(default_factory=list)
+    reason: Literal['highest_eligible_seniority_tier', 'lower_seniority_tier', 'fewest_rotation_turns',
+                    'higher_lead_priority', 'only_eligible_candidate', 'eligible_lead']
+    message: str
+
+
+class RotationSelectedPerson(DecisionPerson):
+    within_tolerance: bool
+    same_day_continuation: bool
+    reason: Literal['same_day_continuity', 'highest_eligible_seniority_tier', 'lower_seniority_tier',
+                    'fewest_rotation_turns', 'within_fair_rotation_tolerance', 'assigned_outside_tolerance']
+    message: str
+
+
+class DecisionSession(Schema):
+    shift_id: ID
+    start: datetime
+    end: datetime
+    service_ids: list[ID]
+    assignment_type_id: ID
+    assignment_type_name: str | None = None
+
+
+class LeadDecision(DecisionSession):
+    """Why a session's team lead was chosen and the other candidates were not."""
+    rule_ids: list[ID]
+    selected: list[LeadSelectedPerson]
+    skipped: list[DecisionSkippedPerson]
+
+
+class RotationDecision(DecisionSession):
+    """Whose turn it was under one alternation or fewest-turns rule."""
+    day: date
+    rule_id: ID
+    rule_version: int | None = None
+    rule_name: str | None = None
+    rule_kind: Literal['duty_alternation', 'balance_goal']
+    alternation_unit: Literal['day', 'session']
+    sequence_starts_on: date | None = None
+    tolerance_percent: float = Field(ge=0)
+    tolerance_units: float | None = Field(default=None, ge=0)
+    selected: list[RotationSelectedPerson]
+    skipped: list[DecisionSkippedPerson]
+
+
+class GenerationSummary(BaseModel):
+    """A run's placement rationale; the summary's other counts and lists are retained as the engine wrote them."""
+    model_config = ConfigDict(extra='allow')
+    skipped_priority_services: list[SkippedPriorityService] = Field(default_factory=list)
+    lead_decisions: list[LeadDecision] = Field(default_factory=list)
+    rotation_decisions: list[RotationDecision] = Field(default_factory=list)
+
+
 class JobResult(BaseModel):
     """Shared job outcome fields; engine-specific proposal and evidence fields are retained."""
     model_config = ConfigDict(extra='allow')
@@ -9288,6 +9529,7 @@ class JobResult(BaseModel):
     solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'] = 'UNKNOWN'
     score: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     generation_outcome: GenerationOutcome | None = Field(default=None, exclude_if=lambda value: value is None)
+    summary: GenerationSummary | None = Field(default=None, exclude_if=lambda value: value is None)
     change_count: int | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     not_applied: list[GenerationNotApplied] = Field(default_factory=list)
     declined_wishes: list[DeclinedWish] = Field(default_factory=list)
@@ -9385,6 +9627,7 @@ class AutoscheduleProgress(BaseModel):
     time_limit_seconds: float | None = None
     first_solution_seconds: float | None = None
     search_elapsed_seconds: float = 0
+    search_waited_seconds: float | None = None
     best_score: AutoscheduleBestScore | None = None
     precheck_issues: list[AutoschedulePrecheckIssue] = Field(default_factory=list,
         max_length=AUTOSCHEDULE_PRECHECK_LIMITS['issues'])
@@ -9478,7 +9721,7 @@ class PlanningExclusion(Schema):
     related_records: list[PlanningRecordReference] = Field(default_factory=list)
     owner_roles: list[RoleName] = Field(default_factory=list)
     remediation_path: str | None = None
-    fix_hints: list[FindingFixHint] = Field(default_factory=list)
+    fix_hints: PublicFixHints = Field(default_factory=list)
 
 
 class PlanningCandidate(Schema):
@@ -9555,7 +9798,7 @@ class RequirementEvidence(PeriodReadiness):
     limit: int = Field(ge=1, le=100)
     has_more: bool
     requirement_scope_complete: Literal[False] = False
-    fix_hints: list[FindingFixHint]
+    fix_hints: PublicFixHints
 
 
 class JobInput(Schema):
@@ -10417,8 +10660,8 @@ class TimelineConflict(Schema):
     detail: dict[str, Any] = Field(default_factory=dict)
     outside_rota: bool = False
     window: dict[Literal['start', 'end'], datetime] | None = None
-    cause: FindingCause | None = None
-    fix_hints: list[FindingFixHint] = Field(default_factory=list)
+    cause: PublicFindingCause = None
+    fix_hints: PublicFixHints = Field(default_factory=list)
 
 
 class CatalogueConflictDetails(Schema):

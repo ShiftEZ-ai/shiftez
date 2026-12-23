@@ -1138,10 +1138,15 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),
                 m.Notification.outbox_id.in_(select(m.Outbox.id).where(m.Outbox.department_id == actor.department_id,
                                                                        *notification_service.shown())))) or 0
+            # A finished generation can be continued under its own ID (requeue_conflicted_generation): it never ends here.
+            ended = set(db.scalars(select(m.Job.id).where(
+                m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids), m.Job.kind != 'generation',
+                m.Job.status.not_in(['queued', 'running'])))) if job_ids else ()
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
                     "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],
-                    "department_id": actor.department_id, "changes": changes, **progress}
+                    "department_id": actor.department_id, "changes": changes,
+                    **({"_ended_job_ids": ended} if job_ids else {}), **progress}
 
     @app.get("/api/pulse", response_model=s.LivePulse, response_model_exclude_unset=True)
     def pulse(request: Request, workspace_id: s.ID | None = None):
@@ -1183,7 +1188,7 @@ def create_app(settings: Settings | None = None, engine=None):
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
             state = await run_in_threadpool(pulse_state, request, workspace_id, None, job_ids)
-            topics = live_updates.subscription_topics(state, workspace_id, job_ids)
+            topics = live_updates.subscription_topics(state, workspace_id, job_ids, state.pop('_ended_job_ids', ()))
             seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
             last, sent, started = None, 0.0, time.monotonic()
             advanced = False
@@ -1219,11 +1224,21 @@ def create_app(settings: Settings | None = None, engine=None):
                 seen = current_seen  # Capture before reading so concurrent commits wake the next wait.
                 try:
                     state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
-                    eligible = live_updates.subscription_topics(state, workspace_id, job_ids)
+                    ended = state.pop('_ended_job_ids', ())
+                    eligible = live_updates.subscription_topics(state, workspace_id, job_ids, ended)
                     if eligible != topics:
                         previous = dict(zip(topics, seen))
+                        left = {live_updates.job_topic(state['department_id'], job): job for job in job_ids if job in ended}
+                        if state['changes'] is not None and eligible == tuple(topic for topic in topics if topic not in left):
+                            # Only finished jobs left. One that ended after the changes were captured is named here: its
+                            # own event is no longer waited for.
+                            named = {change['id'] for change in state['changes'] if change['scope'] == 'jobs'}
+                            state['changes'] = [*state['changes'], *({'scope': 'jobs', 'id': job} for topic, job in left.items()
+                                                                     if topic in previous and job not in named)]
+                        else:
+                            state['changes'] = None
                         topics, seen = eligible, tuple(previous.get(topic, -1) for topic in eligible)
-                        state['changes'] = None
+                        advanced = True  # also when the periodic check found it: nothing else would say that the job ended
                 except Problem as exc:
                     if exc.status == 401:
                         yield "event: expired" + NL + "data: {}" + NL + NL
@@ -2576,7 +2591,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 m.Workspace.ends_on.desc(), m.Workspace.starts_on.desc(), m.Workspace.created_at.desc(), m.Workspace.seq.desc()).limit(1)) if copy_starts_on else None
             from .services.common import rota_names
             names = rota_names(db, actor.roles, actor.person_id, {r.id: r.name for r in rows})
+            from .services.duty_relative import rota_notices
+            rule_notices = rota_notices(db, actor.department_id, rows)
             return {"workspaces": [{**record(r, exclude=("validation", "review_snapshot")), "name": names[r.id],
+                                    **({'rule_notices': rule_notices[r.id]} if rule_notices[r.id] else {}),
                                     "has_baseline": draft_flags.get(r.id, (False, False))[1],
                                     "allowed_actions": allowed_actions(db, actor, r, historical=r.id in historical_ids,
                                                                         published=r.id in publications,
@@ -2653,7 +2671,7 @@ def create_app(settings: Settings | None = None, engine=None):
                           include_evidence, cause_id, evidence_hash)
             if view != 'full':
                 tag_values += (view, revision, fingerprint)
-            tag = revision_etag("workspace-fix-list", *tag_values)
+            tag = revision_etag("workspace-fix-list-2", *tag_values)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached

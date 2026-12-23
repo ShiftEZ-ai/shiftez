@@ -6,18 +6,17 @@ from fractions import Fraction
 from functools import cache
 from itertools import groupby
 from math import floor, lcm
-from zoneinfo import ZoneInfo
 
 from . import leadership
-from .conditions import eligible_supervisors
+from .conditions import eligible_supervisors, scope_tree
 from .generation import (allocation_policy_matches, allocation_overtime_allowed, allocation_supervisor_present,
                          has_supervisor_preference, lead_preference_rules, lead_priority_weight, preference_window,
                          preferred_supervisors, assignment_fixed, can_promote_usual_assignee, least_used_lead_goals,
                          least_used_lead_groups)
 from .generation_scope import protects_existing
-from .time import aware
-from .validation import (attached_to, coverage_boundary_inputs, named_people, policy_applies, session_matches,
-                         supervision_commitments)
+from .time import aware, local_midnight, zone_info
+from .validation import (_effective_type_definition_view, _pure_static_session_tree, attached_to, coverage_boundary_inputs, named_people,
+                         person_free, policy_applies, session_matches, supervision_commitments, type_department)
 
 from .score_normalization import SCORE_SCALE as SCALE
 
@@ -70,6 +69,43 @@ def _sequence_start_date(rule):
     return value if isinstance(value, date) else date.fromisoformat(str(value))
 
 
+def prior_lead_turns(data, goals):
+    """Duty id -> [(goal, person -> lead turns before that duty)], one entry per goal whose sequence has started.
+
+    Every goal keeps its own total: its ledger history, then this rota's earlier credited turns. Duties around the
+    rota are already in that history, so only the rota's own duties add to it."""
+    from .fairness import goal_applies
+    if not goals:
+        return {}
+    focus = set(data.get('focus_ids') or [s['id'] for s in data['shifts']])
+    zone = zone_info(data['organisation']['timezone'])
+    shifts = sorted((s for s in data['shifts'] if s['id'] in focus and not inactive(s)),
+                    key=lambda s: (aware(s['start']), s['id']))
+    credited = leadership.lead_turn_pairs(data, shifts)
+    totals = [{pid: int(row.get('value', 0)) for pid, row in history.items()} for _, history in goals]
+    result = {}
+    for day, day_shifts in groupby(shifts, key=lambda s: aware(s['start']).astimezone(zone).date()):
+        started = [(policy, counts, set()) for (policy, _), counts in zip(goals, totals)
+                   if (first := _sequence_start_date(policy['definition']['rule'])) is None or day >= first]
+        for _, simultaneous in groupby(day_shifts, key=lambda s: aware(s['start'])):
+            earned = []
+            for shift in simultaneous:
+                result[shift['id']] = [(policy, dict(counts)) for policy, counts, _ in started]
+                for p in shift['participants']:
+                    if (shift['id'], p['person_id']) in credited:
+                        earned.extend((policy, counts, led, p['person_id']) for policy, counts, led in started
+                                      if goal_applies(data, policy, p['person_id'], shift, aware(p['start']), aware(p['end'])))
+            for policy, counts, led, pid in earned:
+                if policy['definition']['rule'].get('alternation_unit', 'session') == 'day':
+                    led.add(pid)
+                else:
+                    counts[pid] = counts.get(pid, 0) + 1
+        for _, counts, led in started:
+            for pid in led:
+                counts[pid] = counts.get(pid, 0) + 1
+    return result
+
+
 def least_used_lead_items(data, goals, *, choices=None, participants=None, leads=None, math=None, strengths=None,
                           objectives=None, details=None):
     """Evaluate or compile the same windowed turn counts and present-group minimum."""
@@ -88,7 +124,7 @@ def least_used_lead_items(data, goals, *, choices=None, participants=None, leads
     boundary_inputs = coverage_boundary_inputs(data) if ordered_leads else None
     focus = set(data['focus_ids'])
     shifts = {s['id']: s for s in data['shifts'] if s['id'] in focus and not inactive(s)}
-    zone = ZoneInfo(data['organisation']['timezone'])
+    zone = zone_info(data['organisation']['timezone'])
     if leads is None:
         participants = {(sid, p['person_id']): p for sid, shift in shifts.items() for p in shift['participants']}
         choices = dict.fromkeys(participants, 1)
@@ -297,10 +333,22 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         return participants.get((sid, pid), actual.get((sid, pid), {
             'person_id': pid, 'start': shift['start'], 'end': shift['end'], 'overtime': False, 'participation': 'staff'}))
 
+    all_supervisors = False
+    by_session = defaultdict(set)
+    supervisor_role_by_session = defaultdict(set)
+    grant_holders = None
+    known_people = set(people)
     if needs_supervisors:
         # Exposure denominators include unselected opportunities; named pairs may reference an absent supervisor.
         all_supervisors = any(p['definition']['rule'].get('balance_by') in {'supervisor', 'supervisor_group'} for p in policies)
-        by_session = defaultdict(set)
+        for source in (actual, participants):
+            for (sid, pid), person in source.items():
+                check()
+                if person.get('participation') == 'supervisor':
+                    supervisor_role_by_session[sid].add(pid)
+                if not all_supervisors:
+                    if person.get('supervisor_person_id'):
+                        by_session[sid].add(person['supervisor_person_id'])
         if not all_supervisors:
             for sid, pid in choices:
                 check()
@@ -308,20 +356,39 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
             for sid, _, supervisor in pairings:
                 check()
                 by_session[sid].add(supervisor)
-            for source in (actual, participants):
-                for (sid, _), person in source.items():
-                    check()
-                    if person.get('supervisor_person_id'):
-                        by_session[sid].add(person['supervisor_person_id'])
-        known_people = set(people)
+        grant_holders = defaultdict(set)
+        for grant in data.get('grants', ()):
+            if not grant.get('revoked'):
+                grant_holders[grant['department_id'], grant['capability_id']].add(grant['person_id'])
         if '_supervision_commitments' not in data:
             data = {**data, '_supervision_commitments': supervision_commitments(data)}
-        for sid, shift in shifts.items():
-            check()
-            a, b = aware(shift['start']), aware(shift['end'])
-            candidates = people if all_supervisors else sorted(by_session[sid] & known_people)
-            supervisors[sid] = {pid for pid in candidates if allocation_supervisor_present(
-                data, shift, participant(sid, pid), a, b)}
+
+    def supervisors_for(sid):
+        cached = supervisors.get(sid)
+        if cached is not None:
+            return cached
+        shift = shifts[sid]
+        a, b = aware(shift['start']), aware(shift['end'])
+        definition = _effective_type_definition_view(data, shift)
+        sup_rule = definition.get('supervision')
+        if not sup_rule:
+            # Unsupervised duties only qualify participants explicitly marked as supervisor.
+            pool = supervisor_role_by_session.get(sid, set())
+            if not pool:
+                supervisors[sid] = set()
+                return supervisors[sid]
+            candidates = pool if all_supervisors else (by_session[sid] & pool)
+            candidates = sorted(candidates & known_people)
+        else:
+            dept = type_department(data, shift)
+            holders = grant_holders.get((dept, sup_rule['capability_id']), set()) if dept is not None else set()
+            if not holders:
+                supervisors[sid] = set()
+                return supervisors[sid]
+            candidates = sorted((known_people if all_supervisors else (by_session[sid] & known_people)) & holders)
+        supervisors[sid] = {pid for pid in candidates if allocation_supervisor_present(
+            data, shift, participant(sid, pid), a, b)}
+        return supervisors[sid]
 
     def supervisor_terms(sid, pid):
         if paired[sid, pid]:
@@ -337,8 +404,10 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         rule = policy['definition']['rule']
         if not has_supervisor_preference(rule):
             return choice
+        if math is None and not choice:
+            return 0
         options = supervisor_terms(sid, pid)
-        possible = supervisors[sid]
+        possible = supervisors_for(sid)
         eligible = preferred_supervisors(data, rule, shifts[sid], pid, possible)
         preferred = q.any(choices.get((sid, supervisor), 0) for supervisor in eligible)
         if options:
@@ -353,10 +422,33 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         items.append({'person_id': pid, 'policy': policy, 'label': label, 'weight': weight, 'loss': loss, 'active': active})
 
     positive = defaultdict(list)
-    ceilings = defaultdict(Fraction)
+    base_ceilings = defaultdict(Fraction)
+    person_ceilings = defaultdict(Fraction)
+    zone_name = data['organisation']['timezone']
+    tz = zone_info(zone_name)
+    shift_time_sigs = {}
+    static_groups = defaultdict(list)
+    for sid, shift in focused_shifts:
+        static_groups[(shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'))].append((sid, shift))
+
+    def _shift_sig(sid, shift):
+        sig = shift_time_sigs.get(sid)
+        if sig is None:
+            a, b = aware(shift['start']), aware(shift['end'])
+            la, lb = a.astimezone(tz), b.astimezone(tz)
+            sig = shift_time_sigs[sid] = (
+                a, b,
+                (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id'),
+                 la.weekday(), la.hour, la.minute, la.second, la.utcoffset(),
+                 lb.weekday(), lb.hour, lb.minute, lb.second, lb.utcoffset(), b - a))
+        return sig
+
+    sig_ceilings = defaultdict(Fraction)
+
     for policy in policies:
         check()
         rule = policy['definition']['rule']
+        scope = policy['definition']['scope']
         weight = strengths[policy['definition'].get('strength', 'medium')]
         base = rule.get('priority', 0)
         extra = rule.get('overtime_priority', 0)
@@ -364,15 +456,142 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
         positive_priority = max(0, base, base + extra)
         positive_coefficients = multiplier * max(0, base), multiplier * max(0, base + extra)
         ceiling = multiplier * positive_priority
-        named = named_people(policy['definition']['scope'])
+        named = named_people(scope)
         policy_people = people if named is None else sorted(set(people) & named)
         if not policy_people:
             continue
+        tree = scope_tree(scope)
+        can_static_session = _pure_static_session_tree(tree)
         matching_shifts = {}
-        for sid, shift in focused_shifts:
-            check()
-            if session_matches(data, policy['definition']['scope'], shift):
-                matching_shifts[sid] = shift
+        if can_static_session:
+            for group_rows in static_groups.values():
+                check()
+                matched = session_matches(data, scope, group_rows[0][1])
+                for _ in range(len(group_rows) - 1):
+                    check()
+                if matched:
+                    for sid, shift in group_rows:
+                        matching_shifts[sid] = shift
+        else:
+            for sid, shift in focused_shifts:
+                check()
+                if session_matches(data, scope, shift):
+                    matching_shifts[sid] = shift
+        if not matching_shifts:
+            continue
+        if math is None and rule.get('balance_by', 'none') == 'none' and not overtime_choices:
+            # Observed scoring with no exposure balancing: unassigned shifts always have choice == active == 0.
+            is_pf = named is None and person_free(scope)
+            if is_pf:
+                probe_pid = policy_people[0]
+                can_sig = can_static_session
+                p_start = local_midnight(str(policy['starts_on']), zone_name) if policy.get('starts_on') else None
+                p_end = local_midnight(str(policy['ends_on']), zone_name) if policy.get('ends_on') else None
+                sig_applied = {}
+
+                def pf_applies(sid, shift):
+                    if can_sig:
+                        a, b, sig = _shift_sig(sid, shift)
+                        if (p_start is None or p_start <= a) and (p_end is None or b <= p_end):
+                            hit = sig_applied.get(sig)
+                            if hit is not None:
+                                return hit
+                            res = applies(policy, sid, probe_pid)
+                            sig_applied[sig] = res
+                            return res
+                    return applies(policy, sid, probe_pid)
+
+                if positive_priority:
+                    applied_shifts = {}
+                    seen_sigs_here = set()
+                    unbounded_dates = p_start is None and p_end is None
+                    for sid, shift in matching_shifts.items():
+                        if can_sig:
+                            a, b, sig = _shift_sig(sid, shift)
+                            if (p_start is None or p_start <= a) and (p_end is None or b <= p_end):
+                                ok = sig_applied.get(sig)
+                                if ok is None:
+                                    ok = sig_applied[sig] = applies(policy, sid, probe_pid)
+                                if ok:
+                                    applied_shifts[sid] = shift
+                                    if unbounded_dates:
+                                        if sig not in seen_sigs_here:
+                                            seen_sigs_here.add(sig)
+                                            sig_ceilings[sig] += ceiling
+                                    else:
+                                        base_ceilings[sid] += ceiling
+                                continue
+                        if applies(policy, sid, probe_pid):
+                            applied_shifts[sid] = shift
+                            base_ceilings[sid] += ceiling
+                    if not applied_shifts:
+                        continue
+                    for pid in policy_people:
+                        check()
+                        matched, against = [], []
+                        for sid in sorted(assigned_sessions[pid]):
+                            if sid not in applied_shifts:
+                                continue
+                            check()
+                            active = active_preference(policy, sid, pid)
+                            overtime = active if participant(sid, pid).get('overtime') else 0
+                            matched.append(active)
+                            against.append(int(base < 0) * (active - overtime) + int(base + extra < 0) * overtime)
+                            if active:
+                                positive[sid, pid].append((positive_coefficients[0], active - overtime))
+                                positive[sid, pid].append((positive_coefficients[1], overtime))
+                        if matched:
+                            add(pid, policy, 'allocation preference', weight, q.ratio(sum(against), sum(matched)), q.any(matched))
+                        else:
+                            add(pid, policy, 'allocation preference', weight, 0, 0)
+                else:
+                    pf_applied = {}
+                    for pid in policy_people:
+                        check()
+                        matched, against = [], []
+                        for sid in sorted(assigned_sessions[pid]):
+                            shift = matching_shifts.get(sid)
+                            if shift is None:
+                                continue
+                            check()
+                            ok = pf_applied.get(sid)
+                            if ok is None:
+                                ok = pf_applied[sid] = pf_applies(sid, shift)
+                            if not ok:
+                                continue
+                            active = active_preference(policy, sid, pid)
+                            overtime = active if participant(sid, pid).get('overtime') else 0
+                            matched.append(active)
+                            against.append(int(base < 0) * (active - overtime) + int(base + extra < 0) * overtime)
+                        if matched:
+                            add(pid, policy, 'allocation preference', weight, q.ratio(sum(against), sum(matched)), q.any(matched))
+                continue
+            if positive_priority:
+                for pid in policy_people:
+                    check()
+                    pid_assigned = assigned_sessions[pid]
+                    matched, against = [], []
+                    any_matched = False
+                    for sid, shift in matching_shifts.items():
+                        check()
+                        if not applies(policy, sid, pid):
+                            continue
+                        any_matched = True
+                        person_ceilings[sid, pid] += ceiling
+                        if sid not in pid_assigned:
+                            continue
+                        active = active_preference(policy, sid, pid)
+                        overtime = active if participant(sid, pid).get('overtime') else 0
+                        matched.append(active)
+                        against.append(int(base < 0) * (active - overtime) + int(base + extra < 0) * overtime)
+                        if active:
+                            positive[sid, pid].append((positive_coefficients[0], active - overtime))
+                            positive[sid, pid].append((positive_coefficients[1], overtime))
+                    if matched:
+                        add(pid, policy, 'allocation preference', weight, q.ratio(sum(against), sum(matched)), q.any(matched))
+                    elif any_matched:
+                        add(pid, policy, 'allocation preference', weight, 0, 0)
+                continue
         for pid in policy_people:
             check()
             matched, against, windows = [], [], set()
@@ -392,7 +611,7 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                     if math is not None or active:
                         positive[sid, pid].append((positive_coefficients[0], active - overtime))
                         positive[sid, pid].append((positive_coefficients[1], overtime))
-                    ceilings[sid, pid] += ceiling
+                    person_ceilings[sid, pid] += ceiling
                 if rule.get('balance_by', 'none') != 'none':
                     windows.add(preference_window(data, policy, shift))
             if matched:
@@ -408,8 +627,9 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                     choice = choices.get((sid, pid), 0)
                     basis = rule['balance_by']
                     if basis in {'supervisor', 'supervisor_group'}:
-                        available = (eligible_supervisors(data, rule, shift, supervisors[sid])
-                                     if basis == 'supervisor_group' else supervisors[sid])
+                        sup_pool = supervisors_for(sid)
+                        available = (eligible_supervisors(data, rule, shift, sup_pool)
+                                     if basis == 'supervisor_group' else sup_pool)
                         terms = supervisor_terms(sid, pid)
                         for supervisor in sorted(available):
                             groups[supervisor if basis == 'supervisor' else None].append(terms.get(supervisor, 0))
@@ -438,10 +658,23 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
                     absolute = q.maximum([deviation, -deviation], len(modes) * unit)
                     add(pid, policy, 'service mode share', balance_weight, q.ratio(absolute, unit * sum(mode_count)), q.any(mode_count))
 
-    if ceilings:
+    if base_ceilings or person_ceilings or sig_ceilings:
         # One fixed opportunity ceiling preserves priority differences between sessions.
-        best = max(ceilings.values())
+        def _base_at(sid):
+            total_c = base_ceilings.get(sid, Fraction(0))
+            if sig_ceilings:
+                s_sig = _shift_sig(sid, shifts[sid])[2]
+                if s_sig in sig_ceilings:
+                    total_c = total_c + sig_ceilings[s_sig]
+            return total_c
+
+        best = max(sig_ceilings.values(), default=Fraction(0))
+        if base_ceilings:
+            best = max(best, max(_base_at(sid) for sid in base_ceilings))
+        if person_ceilings:
+            best = max(best, max(_base_at(sid) + extra for (sid, _), extra in person_ceilings.items()))
         positive_people = {pid for _, pid in positive}
+        best_num, best_den = best.numerator, best.denominator
         for pid in people if math is not None else sorted(assigned_sessions):
             check()
             sessions = sorted(focus & set(shifts) if math is not None else assigned_sessions[pid])
@@ -455,10 +688,14 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
             for sid in sessions:
                 check()
                 coefficients = positive.get((sid, pid), [])
-                unit = lcm(best.denominator, *(coefficient.denominator for coefficient, _ in coefficients))
                 choice = choices.get((sid, pid), 0)
-                achieved = sum(int(coefficient * unit) * active for coefficient, active in coefficients)
-                losses.append(q.ratio(int(best * unit) * choice - achieved, int(best * unit)))
+                if not coefficients:
+                    losses.append(q.ratio(best_num * choice, best_num))
+                else:
+                    unit = lcm(best_den, *(c.denominator for c, _ in coefficients))
+                    best_scaled = best_num * (unit // best_den)
+                    achieved = sum((c.numerator * (unit // c.denominator)) * active for c, active in coefficients)
+                    losses.append(q.ratio(best_scaled * choice - achieved, best_scaled))
                 assigned.append(choice)
             if assigned:
                 loss = q.ratio(sum(losses), SCALE * sum(assigned))
@@ -566,6 +803,28 @@ def allocation_score_items(data, choices=None, participants=None, pairings=None,
             overtime_people = people if any(ids is None for ids in named) else sorted(set(people) & set().union(*named))
             for pid in overtime_people:
                 check()
+                if math is None and leads is None and not overtime_choices:
+                    pid_assigned = assigned_sessions[pid]
+                    matched, extra = [], []
+                    for sid in sorted(pid_assigned):
+                        check()
+                        shift = shifts[sid]
+                        booked = participant(sid, pid)
+                        if not allocation_overtime_allowed(data, shift, pid, participant=booked):
+                            continue
+                        matched.append(1)
+                        extra.append(1 if booked.get('overtime') else 0)
+                    if matched:
+                        add(pid, None, 'overtime allocation', weight, q.ratio(sum(extra), sum(matched)), 1)
+                        continue
+                    for sid, shift in focused_shifts:
+                        if sid in pid_assigned:
+                            continue
+                        check()
+                        if allocation_overtime_allowed(data, shift, pid, participant=participant(sid, pid)):
+                            add(pid, None, 'overtime allocation', weight, 0, 0)
+                            break
+                    continue
                 matched, extra = [], []
                 for sid, shift in focused_shifts:
                     check()

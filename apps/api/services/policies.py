@@ -429,9 +429,10 @@ def people_data(db, actor, day, *, last=None):
     from .people import period_records
     last = last or day + timedelta(days=1)
     department = db.get(m.Department, actor.department_id)
-    zone = db.get(m.Organisation, department.organisation_id).timezone
+    organisation = db.get(m.Organisation, department.organisation_id)
+    zone = organisation.timezone
     # Dated person records come period-bounded (rotations through the ORM for their mentor); catalogues in one read.
-    data = DomainSnapshot({"organisation": {"timezone": zone}, **period_records(db, department.id, day, last)})
+    data = DomainSnapshot({"organisation": {"timezone": zone, "week_start": organisation.week_start}, **period_records(db, department.id, day, last)})
     keyed = {"categories": m.Category, "capabilities": m.Capability, "programmes": m.Programme,
              "rotation_types": m.RotationType, "cohorts": m.Cohort, "types": m.AssignmentType,
              "services": m.Service, "locations": m.Location}
@@ -669,6 +670,7 @@ def create_policy(db, actor, command, catalogue=False):
         require_compatible_supervision(previous)
         require(s.QUOTA_PRORATION_WRITES or not s.has_quota_policy(previous['rule']),
                 'QUOTA_READ_ONLY', s.QUOTA_PRORATION_READ_ONLY)
+    require(not s.duty_relative_dates(value.definition), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
     require(value.definition.rule.kind != 'handover_overlap', 'USE_RULE_CATALOGUE',
             'Change handover overlap in Rules', 422)
     require(value.definition.rule.kind != 'team_lead_requirement' and value.definition.legacy_lead_conversion is None,
@@ -1043,6 +1045,7 @@ def _activation_inputs(db, actor, commands):
         policy = scoped(db, m.Policy, command.target_id, actor)
         expected(policy, command.expected_revision)
         require(policy.status == "proposed", "WORKFLOW_STATE", "Only a proposed policy can be activated", 409)
+        require(not s.duty_relative_dates(policy.definition), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
         if previous := policy.definition.get("replaces_id"):
             old = scoped(db, m.Policy, previous, actor)
             require(old.status == "active", "WORKFLOW_STATE", "Only an active rule can be replaced", 409)

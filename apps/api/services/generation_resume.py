@@ -10,6 +10,7 @@ from apps.api.auth import current_roles
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, valid_diagnostic, valid_result_shape
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS
+from packages.domain.input_manifest import digest
 from packages.domain.time import aware
 
 
@@ -222,6 +223,15 @@ def may_run(db, identity, job):
     return "coordinator" in roles or (job.kind in {"feasibility", "catalogue_proof"} and "approver" in roles)
 
 
+def proposal_digest(result):
+    """Names the schedule a checkpoint belongs to."""
+    return digest([result.get('additions') or [], result.get('removals') or []])
+
+
+def checkpoint_belongs(checkpoint, result):
+    return bool(checkpoint) and checkpoint.get('proposal') == proposal_digest(result)
+
+
 def generation_resume_available(db, job, *, days, error=None, expired=None, completed_before_cancel=False):
     """Whether private preparation can survive worker recovery or an explicit Continue."""
     if job.kind != 'generation' or not (job.resume_state and job.resume_checkpoint) or damaged_generation_resume(job):
@@ -245,7 +255,10 @@ def generation_resume_available(db, job, *, days, error=None, expired=None, comp
         return False
     completed_proposal = (not result.get('checkpointed')
                           and result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}
-                          and result.get('input_fingerprint') == job.input_fingerprint)
+                          and result.get('input_fingerprint') == job.input_fingerprint
+                          # Without a finished score its search can go on, from its own checkpoint only.
+                          and (result.get('score_completed') is not False
+                               or not checkpoint_belongs(job.resume_checkpoint, result)))
     return not completed_proposal and not completed_before_cancel
 
 

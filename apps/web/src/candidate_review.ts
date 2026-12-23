@@ -1,5 +1,5 @@
-import {get} from './api.js';
-import {el,note,readFailed,showDialog,table,dateUnits,formatDate,formatTime,spanLabel} from './dom.js';
+import {ApiError,get} from './api.js';
+import {el,button,note,readFailed,showDialog,table,dateUnits,formatDate,formatTime,spanLabel} from './dom.js';
 import {renderPager} from './table_view.js';
 import type {Row} from './types.js';
 import {lastIncludedDate} from './date_picker.js';
@@ -19,21 +19,37 @@ export function diagnosticContext(item:Row,name:(kind:string,id:string)=>string,
   return content;
 }
 
-export function candidateReview(jobId:string,name:(kind:string,id:string)=>string,zone:string,diagnosticIndex?:number,phase?:string,diagnostic?:Row){
+/** `bound`: the proposal the reviewer opened (its proposal_identity) and how to open the latest one. A page from any
+ *  other result is never shown, even the first page; the old review is discarded rather than rebound. */
+export function candidateReview(jobId:string,name:(kind:string,id:string)=>string,zone:string,diagnosticIndex?:number,phase?:string,diagnostic?:Row,
+  bound:{proposal?:string;reviewLatest?:()=>void}={}){
   showDialog('Candidates considered','Evidence from this scheduling run. Eligibility and availability alone do not establish that every scheduling rule can be met.',body=>{
     if(diagnostic)body.append(diagnosticContext(diagnostic,name,zone));
-    let offset=0;
+    let offset=0,identity:string|undefined,sequence=0;
     const status=el('p',{role:'status','aria-live':'polite'}),summary=el('div'),rows=el('div'),nav=el('div',{class:'dt-pager'});
     body.append(summary,status,rows,nav);
     const labels:Record<string,string>=EXCLUSION_WORDS;
+    // The run's result was replaced: none of the earlier counts or rows describe it any more, and this dialog's
+    // proposal, phase and index belong to the old one, so it is closed rather than pointed at the new result.
+    const stale=()=>{
+      summary.replaceChildren();nav.replaceChildren();
+      status.textContent='This proposal changed since it was opened.';
+      rows.replaceChildren(bound.reviewLatest?button('Review latest proposal',()=>{body.closest('dialog')?.close();bound.reviewLatest!();},'secondary')
+        :note('Close this and open the run again to review its current result.'));
+    };
     const load=async()=>{
+      const mine=++sequence;
       for(const control of nav.querySelectorAll('button'))control.disabled=true;
       try{
         const query=new URLSearchParams({offset:String(offset),limit:'50'});
         if(diagnosticIndex!==undefined)query.set('diagnostic_index',String(diagnosticIndex));
         if(phase)query.set('phase',phase);
+        // Every later page must come from the result the first page showed.
+        if(identity)query.set('identity',identity);
         const page=await get('/api/jobs/'+jobId+'/evidence?'+query);
-        if(!body.isConnected)return;
+        if(!body.isConnected||mine!==sequence)return;  // a later request or a closed review owns the view
+        if(bound.proposal&&page.proposal_identity!==bound.proposal){stale();return;}
+        identity??=page.identity;
         status.textContent=page.total?`${offset+1}–${Math.min(offset+50,page.total)} of ${page.total} ${diagnostic?'people checked':'person and session checks'}`:'No candidate evidence recorded.';
         // The reasons, counted over everyone checked, before the list.
         const reasons=Object.entries((page.reasons||{}) as Record<string,number>).sort((a,b)=>b[1]-a[1]);
@@ -58,7 +74,11 @@ export function candidateReview(jobId:string,name:(kind:string,id:string)=>strin
           hasPrevious:offset>0,hasNext:!!page.has_more,
           onPrevious:async()=>{offset-=50;await load();},
           onNext:async()=>{offset+=50;await load();}});
-      }catch(error){status.textContent='';rows.replaceChildren(readFailed('the evidence',error,()=>void load()));nav.replaceChildren();}
+      }catch(error){
+        if(!body.isConnected||mine!==sequence)return;
+        if(error instanceof ApiError&&error.code==='EVIDENCE_STALE'){stale();return;}
+        status.textContent='';rows.replaceChildren(readFailed('the evidence',error,()=>void load()));nav.replaceChildren();
+      }
     };
     void load();
   });

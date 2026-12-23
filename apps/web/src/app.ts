@@ -1671,7 +1671,7 @@ const paintUpdating=(n:HTMLElement)=>{const on=updatingNow();n.hidden=!on;
   n.replaceChildren(...(on?[el('span',{class:'spinner','aria-hidden':'true'}),el('span',{},UPDATING_WORDS)]:[]));};
 function updatingState(){const node=el('span',{class:'footer-updating',role:'status'});paintUpdating(node);return node;}
 // A save starting or ending hands the word back and forth with the save state (updatingNow).
-for(const t of ['reads-updating','rota-saving','rota-saved','rota-save-settled'])window.addEventListener(t,()=>document.querySelectorAll<HTMLElement>('.footer-updating').forEach(paintUpdating));
+for(const t of ['reads-updating','rota-save-pending','rota-saving','rota-saved','rota-save-settled'])window.addEventListener(t,()=>document.querySelectorAll<HTMLElement>('.footer-updating').forEach(paintUpdating));
 function saveState(){
   const node=el('span',{class:'save-state status-icon',id:'save-state',role:'status','aria-live':'polite'});
   queueMicrotask(paintSave);return node;

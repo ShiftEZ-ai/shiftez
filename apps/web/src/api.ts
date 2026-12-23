@@ -535,9 +535,10 @@ function storePending(){try{store(sessionStorage,PENDING_STORE,pending.size?JSON
 const committedReceipt=<T>(key:string)=>request<{status:string;result:T}>('/api/commands/'+encodeURIComponent(key),{method:'GET',cache:'no-store'})
   .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;});
 const bodyId=async(body:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)))].map(b=>b.toString(16).padStart(2,'0')).join('');
-// Commands on their way: a live update that would redraw the page waits while a write is pending (see onPulse).
+// Commands on their way or waiting for their turn: a live update that would redraw the page waits for them (see onPulse),
+// never for a merge's worker job (`way`), which can last as long as no worker runs.
 let inFlight=0;
-export const savingNow=()=>inFlight>0;
+export const savingNow=()=>inFlight>0||[...pendingSaves.values()].some(p=>!p.way);
 /** Commands that only read (a draft's baseline drift, checked as the Schedule draws): nothing is saved, so nothing held
  *  is dropped or read again (app.ts patchDraft) and the save state stays quiet (automatic). */
 export const READ_ONLY_COMMANDS=new Set(['workspace.baseline.refresh.preview']);
@@ -1345,7 +1346,7 @@ export function openingPage(on:boolean){opening=on||openReads>0;}
 // Measured on dev under load (6 Nov 2026, 3,827 reads): p50 0.23 s, p95 3.6 s; 2.6 % waited over 10 s.
 export const SLOW_READ_MS=10_000;
 let slowBackground=0;
-export const updatingNow=()=>slowBackground>0&&!ownInFlight&&!confirming;
+export const updatingNow=()=>slowBackground>0&&!ownSavingNow()&&!confirming;
 const sayUpdating=()=>{if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('reads-updating',{detail:slowBackground>0}));};
 function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise<T>{
   // A kept reply (keptReads) answers at once: no wait for the person, so never part of the opening's top bar.

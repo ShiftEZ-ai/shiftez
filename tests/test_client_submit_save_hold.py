@@ -6,6 +6,7 @@
 - E. Honest wording (last change unconfirmed, never Submit; 'Waits for the rota check' only when checking) + send boundaries."""
 import json
 import subprocess
+import re
 
 from .test_client_app_fragments import cut, node
 from .test_client_draft_edit_lifecycle import PAGE, app_fn, modules
@@ -246,7 +247,7 @@ console.log(JSON.stringify({
     assert gu['rUnknown'] == 'SAVE_UNCONFIRMED'
     assert gu['unconfirmedA'] is True and gu['unconfirmedB'] is True
     assert gu['submitA']['ok'] is False and gu['submitB']['ok'] is False
-    assert got['afterClearGlobal'] == {'unconfirmedA': False, 'unconfirmedB': False}
+    assert got['afterClearGlobal'] == {'unconfirmedA': True, 'unconfirmedB': True}
 
     aa = got['afterAdopt']
     assert aa['midSaveEnded'] == 'SESSION_CHANGED'
@@ -254,7 +255,7 @@ console.log(JSON.stringify({
     assert aa['blockA']['kind'] == 'unconfirmed'
     assert aa['submitA']['ok'] is False and aa['submitA']['code'] == 'SAVE_UNCONFIRMED'
     assert got['afterAdoptNextSave']['kind'] == 'unconfirmed'
-    assert got['afterAdoptReconciled'] is None
+    assert got['afterAdoptReconciled']['kind'] == 'unconfirmed'
     assert got['afterSignOut'] == {'pending': False, 'saving': False, 'unconfirmed': False}
 
 
@@ -660,3 +661,63 @@ process.exit(0);
         # Removing 'redraw' keeps button held under the plain notYet with its visible words & tip intact.
         assert r['s3'] == {'disabled': 'true', 'tip': plain, 'whyText': plain, 'whyVisible': True, 'reasons': ['existing']}
         assert r['s4'] == {'disabled': None, 'tip': rest, 'whyText': '', 'whyVisible': False, 'reasons': []}
+
+
+def test_rota_writing_workspace_requests_use_counted_path():
+    """The closure reconciliation is the sole non-command rota write and must stay behind api.ts tracking."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    closure = (root / 'apps/web/src/closure_proposal.ts').read_text(encoding='utf-8')
+    assert 'request(' not in closure and 'fetch(' not in closure
+    assert 'reconcileClosures(' in closure
+    for source in (root / 'apps/web/src').glob('*.ts'):
+        text = source.read_text(encoding='utf-8')
+        if source.name == 'api.ts':
+            continue
+        assert not re.search(r"(?:request|fetch)\s*\([^)]*?/api/workspaces/[^)]*(?:POST|PUT|PATCH|DELETE)", text, re.S | re.I), source
+
+
+def test_reconcile_closures_direct_request_is_a_save_hold(client_modules):
+    got = run_api(client_modules, r'''
+const J=o=>new Response(JSON.stringify(o),{headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
+let held=[];
+globalThis.fetch=async(p,o)=>String(p).includes('reconcile-closures')
+  ? new Promise(r=>held.push(()=>r(J({workspace:{id:'A',revision:2}}))))
+  : J({identity_id:'me'});
+const save=api.request('/api/workspaces/A/reconcile-closures?expected_revision=1',{method:'POST',body:'{}'});
+await Promise.resolve();
+const blocked=api.command('workspace.submit',{reason:'x'},'A',1).catch(e=>e.code);
+const before=[api.ownSavingNow(),api.stepSaveBlock('A')?.kind,await blocked];
+held.splice(0).forEach(f=>f()); await save;
+console.log(JSON.stringify({before,after:[api.ownSavingNow(),api.stepSaveBlock('A')]}));
+''')
+    assert got['before'] == [True, 'saving', 'SAVE_IN_PROGRESS']
+    assert got['after'] == [False, None]
+
+
+def test_worker_merge_hold_survives_job_queue(client_modules):
+    got = run_api(client_modules, r'''
+const before=api.stepSaveBlock('A');
+const release=api.beginSaveHold('workspace.merge.apply',['A']);
+const held=api.stepSaveBlock('A');
+release();
+console.log(JSON.stringify({before,held,after:api.stepSaveBlock('A'),saving:api.ownSavingNow()}));
+''')
+    assert got['before'] is None
+    assert got['held']['kind'] == 'saving'
+    assert got['after'] is None and got['saving'] is False
+
+
+def test_bulk_item_target_id_scopes_unconfirmed_hold(client_modules):
+    got = run_api(client_modules, r'''
+const J=o=>new Response(JSON.stringify(o),{headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
+globalThis.fetch=async()=>{throw new TypeError('connection dropped')};
+virtualClock=true;
+const result=await api.command('bulk.apply',{items:[{item_kind:'shift.undo_batch',target_id:'B',payload:{}}]}).catch(e=>e.code);
+virtualClock=false;
+api.clearUnconfirmedSave('A');
+console.log(JSON.stringify({result,ids:api.unconfirmedRotaIds(),a:api.stepSaveBlock('A'),b:api.stepSaveBlock('B')}));
+''')
+    assert got['result'] == 'SAVE_UNCONFIRMED'
+    assert got['ids'] == ['B']
+    assert got['a'] is None and got['b']['kind'] == 'unconfirmed'

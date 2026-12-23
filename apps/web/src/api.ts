@@ -268,8 +268,12 @@ function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:Ses
     .finally(()=>clearTimeout(timer));
 }
 export function request<T>(path:string, options:RequestOptions = {}):Promise<T> {
+  const method=String(options.method||'GET').toUpperCase();
+  const closure=/^\/api\/workspaces\/([^/]+)\/reconcile-closures(?:\?|$)/.exec(path);
+  if(closure&&!readMethod(method))return countedClosureRequest<T>(path,options,decodeURIComponent(closure[1]));
   return sendRequest<T>(path,options);
 }
+export const reconcileClosures=(rotaId:string,query:URLSearchParams)=>request(`/api/workspaces/${encodeURIComponent(rotaId)}/reconcile-closures?${query.toString()}`,{method:'POST'});
 /** How long a read waits for a rebuilding projection (projectionReady): the server's Retry-After, with bounded backoff. */
 const catalogueRetryDelay=(header:string|null,attempt:number)=>{
   const seconds=header===null?NaN:Number(header);
@@ -553,7 +557,7 @@ const NON_SAVE_COMMANDS=new Set([
   'push.unsubscribe','session.revoke','account.end_sessions',
 ]);
 export const isStepBlockingSave=(kind:string,payload?:Record<string,unknown>)=>!automatic(kind,payload)&&!NON_SAVE_COMMANDS.has(kind);
-const STEP_DECISIONS=new Set(['workspace.submit','workspace.approve','workspace.publish','workspace.merge.apply']);
+const STEP_DECISIONS=new Set(['workspace.submit','workspace.approve','workspace.publish','workspace.merge.apply','publication.changes.submit']);
 const UNCONFIRMED_ALL='*';
 const commandRotas=(kind:string,payload:Record<string,unknown>,target_id?:string):string[]=>{
   const ids=new Set<string>();
@@ -572,7 +576,7 @@ const commandRotas=(kind:string,payload:Record<string,unknown>,target_id?:string
         add(item?.payload?.workspace_id);
         add(item?.payload?.rota_id);
         const ik=typeof item?.kind==='string'?item.kind:typeof item?.item_kind==='string'?item.item_kind:'';
-        if(ik.startsWith('workspace.'))add(item.target_id);
+        add(item.target_id);
       }
     }
   }
@@ -595,13 +599,13 @@ export const ownUnconfirmedNow=(rotaId?:string)=>
   ownUnconfirmedRotas.has(UNCONFIRMED_ALL)||(rotaId?ownUnconfirmedRotas.has(rotaId):ownUnconfirmedRotas.size>0);
 /** Known rota IDs currently marked unconfirmed (excludes the global '*' sentinel). */
 export const unconfirmedRotaIds=()=>[...ownUnconfirmedRotas].filter(id=>id!==UNCONFIRMED_ALL);
-/** Clears unconfirmed state for one rota (and the global '*' sentinel if set) after a successful server read. */
+/** Clears unconfirmed state for one rota after a successful server read. A global hold needs its own receipt. */
 export const clearUnconfirmedSave=(rotaId?:string)=>{
   if(!rotaId){ownUnconfirmedRotas.clear();unconfirmedKeys.clear();return;}
   ownUnconfirmedRotas.delete(rotaId);
-  ownUnconfirmedRotas.delete(UNCONFIRMED_ALL);
+  // A global '*' receipt may cover several rotas. Reading one named rota cannot prove it is reconciled.
   for(const [k,rs] of unconfirmedKeys){
-    const left=rs.filter(r=>r!==rotaId&&r!==UNCONFIRMED_ALL);
+    const left=rs.filter(r=>r!==rotaId);
     if(left.length)unconfirmedKeys.set(k,left);else unconfirmedKeys.delete(k);
   }
 };
@@ -616,10 +620,33 @@ const stepDecisionBlock=(kind:string,payload:Record<string,unknown>,target_id?:s
   for(const r of rotas){const b=stepSaveBlock(r,exclude);if(b)return b;}
   return null;
 };
+/** Keep a save hold alive across a queued worker job whose command reply only contains the job id. */
+export function beginSaveHold(kind:string,rotas:string[]):()=>void{
+  const token=Symbol(kind),generation=sessionGeneration,detail={kind,payload:{},target_id:rotas[0],rotas};
+  pendingSaves.set(token,{kind,rotas,generation});ownInFlight++;
+  window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
+  window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
+  return ()=>{if(!pendingSaves.delete(token))return;ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));};
+}
 function markUnconfirmed(rotas:string[],key?:string){
   const targets=rotas.length?rotas:[UNCONFIRMED_ALL];
   for(const r of targets)ownUnconfirmedRotas.add(r);
   if(key)unconfirmedKeys.set(key,targets);
+}
+/** Count the one rota-writing workspace endpoint that is intentionally outside /api/commands. */
+function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string):Promise<T>{
+  const generation=sessionGeneration,token=Symbol('reconcile-closures'),rotas=[rota];
+  pendingSaves.set(token,{kind:'reconcile-closures',rotas,generation});
+  ownInFlight++;
+  const detail={kind:'reconcile-closures',payload:{workspace_id:rota},target_id:rota,rotas};
+  window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
+  window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
+  const finish=()=>{if(!pendingSaves.delete(token))return;ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));};
+  return sendRequest<T>(path,options).then(result=>{finish();window.dispatchEvent(new CustomEvent('rota-saved',{detail:{...detail,result}}));return result;},error=>{
+    const unknown=unknownOutcome(error);if(unknown)markUnconfirmed(rotas);
+    finish();window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:unknown?'SAVE_UNCONFIRMED':(error as ApiError)?.code,message:unknown?UNCONFIRMED_CHANGE_MESSAGE:(error as Error)?.message}}));
+    throw error;
+  });
 }
 type SessionPendingSettlement={pending:boolean;converted:boolean};
 function settlePendingOnSessionChange(convertToUnconfirmed:boolean):SessionPendingSettlement{
@@ -801,6 +828,17 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       if(own)ownInFlight=Math.max(0,ownInFlight-1);
       if(token)pendingSaves.delete(token);
       window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
+    }else{
+      // A re-authentication changes the request generation, but the old request still owns its hold until it ends.
+      // Do not unlock Submit while that request is on the wire. Once it ends, its outcome is unconfirmed and can be
+      // reconciled by reading the rota under the new session. Sign-out has already removed the token, so it must not
+      // resurrect an old account's hold.
+      const retained=!!token&&pendingSaves.has(token);
+      if(retained&&blocks)markUnconfirmed(rotas,key);
+      inFlight=Math.max(0,inFlight-1);
+      if(own)ownInFlight=Math.max(0,ownInFlight-1);
+      if(token)pendingSaves.delete(token);
+      if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
     }
     let e=sessionRefusal(caught,kind,payload,false,!!current);
     // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
@@ -1488,7 +1526,7 @@ if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=
 const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();}};
 /** Any change of the signed-in identity starts with no diagnostics or prior session caches: a sign-out that failed or
  *  timed out leaves the previous account's trace in the feedback context and kept reads in memory, so sign-in clears both. */
-const signedIn=<T>(reply:T):T=>{nextSession();const settled=settlePendingOnSessionChange(true);sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();announceSessionPendingSettlement(settled);return reply;};
+const signedIn=<T>(reply:T):T=>{nextSession();sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};
 const startSession=<T>(path:string,body:string)=>sessionDeadline(path,signal=>
   sessionLock(()=>request<T>(path,{method:'POST',body,signal}).then(signedIn),signal));
 export const login=(username:string,password:string,departmentId?:string,rememberMe=false)=>startSession('/auth/login',JSON.stringify({username,password,department_id:departmentId,remember_me:rememberMe}));
@@ -1567,7 +1605,7 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;ad
     const next=probed.binding;
     const changed=!next||sessionBinding?.id!==next.id;
     if(changed)signedIn(null);
-    else{nextSession();const settled=settlePendingOnSessionChange(true);inflight.clear();announceSessionPendingSettlement(settled);}
+    else{nextSession();inflight.clear();}
     if(next)sessionBinding=next;
     notifySession(sessionChanges,account as Me);
   }};

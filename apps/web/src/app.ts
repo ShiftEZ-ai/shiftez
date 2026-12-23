@@ -1058,7 +1058,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   leaveCheck=null;
   plannerPutBack.end();
   trackStatusFooter(null);
-  navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;forgetNames();
+  navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;saveError='';saveUnconfirmed=false;forgetNames();queueMicrotask(paintSave);
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
   connectionInterrupted=false;reconnectQueued=false;
   deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
@@ -1823,6 +1823,10 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
     if(targets.length)await redraw;
     releaseSteps(false,explicitRota);
   }catch(e){
+    if(targets.length&&e instanceof ApiError&&(e.status===403||e.status===404||e.code==='NOT_FOUND')){
+      for(const id of targets)clearUnconfirmedSave(id);
+      saveError='';saveUnconfirmed=false;paintSave();settleRefusal();releaseSteps(false,explicitRota);return;
+    }
     if(!sessionChanged(e))notify(couldntLoad('the rota',e),'error',undefined,e);
   }
 }
@@ -6523,13 +6527,13 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
   // A press always ends in its dialog or in words. Stopped while the person is still on this rota, in the session and with
   // the access they pressed it in, it says so; only a page left, a sign-out or a withdrawn access ends it quietly.
   const session=sessionKey(),epoch=checkAccessEpoch,step=w.status==='approved'?'Publish':'Submit';
+  // Declare the current manual check before saveBlocked/stopped can run synchronously.
+  let checked:ManualPress|null=resumed?.checked??null,receipt:CheckReceipt|null=resumed?.receipt??null;
   const stopped=(words=`The rota changed while it was being checked · press ${step} again.`,gone?:()=>boolean,now=w,action?:{label:string;run:()=>unknown})=>{
     if(!left()&&session===sessionKey()&&epoch===checkAccessEpoch)refuseStep(now,checked&&!manualAllowed(w)?'This action is no longer available.':words,{gone,action});};
   const saveBlocked=()=>{const b=stepSaveBlock(String(rota));if(!b)return false;stopped(b.words,()=>!stepSaveBlock(String(rota)),w,stepBlockAction(String(rota),b));return true;};
   if(saveBlocked())return;
   const checking=`This rota is already being checked · press ${step} when the check ends.`;
-  // A rota check changes nothing, so it runs at once when the stored one is outdated (the button reads "Checking…").
-  let checked:ManualPress|null=resumed?.checked??null,receipt:CheckReceipt|null=resumed?.receipt??null;
   // The draft's check generation (checkGeneration) this Submit started in, taken again once its own check was claimed
   // and given back. Any check request of the draft asked or given back since (a press, another Submit, a direct check,
   // even of the same revision and finished meanwhile), a page left (even for a moment), a reset or a withdrawn access

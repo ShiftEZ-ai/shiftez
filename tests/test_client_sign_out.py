@@ -218,7 +218,7 @@ def test_sign_out_tears_down_background_job_checks_in_app():
     """S-40: forgetSession clears every background check and panel poll timer, and background loads ignore SESSION_CHANGED."""
     src = APP.read_text(encoding='utf-8')
     forget = re.search(r'function forgetSession\(\)\{(.*?)\n\}\n', src, re.S).group(1)
-    for token in ('stopPanelPoll', 'checkDueTimer', 'checkSettleTimer', 'recheckTimer', 'burstTimer', 'streamTimer'):
+    for token in ('stopPanelPoll', 'checkDueTimer', 'checkSettleTimer', 'recheckTimer', 'burstTimer', 'streamTimer', "saveError=''", 'saveUnconfirmed=false'):
         assert token in forget, f'{token} must be cleared in forgetSession()'
     # The background panel load (and the open reload it may replay) ignores SESSION_CHANGED.
     panel_load = re.search(r'void panelLoad\.then\(r=>\{reloadScheduling=r;(.*)\},e=>\{if\(!sessionChanged\(e\)\)reportError\(e\);\}\);\n', src)

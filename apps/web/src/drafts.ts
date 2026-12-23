@@ -7,7 +7,7 @@
  *  - Merge into rota… previews a three-way merge (base, rota now, draft) and applies the chosen changes at once
  *    (`workspace.merge.preview` / `workspace.merge.apply`, P2-BE). Merging shares the draft and archives it. Both run as
  *    worker jobs (PERF-5): waited for in the panel, cancelled with job.cancel; a failed one keeps the draft and choices. */
-import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,command,sessionChanged,awaitJob,ApiError,stepSaveBlock} from './api.js';
+import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,command,sessionChanged,awaitJob,ApiError,stepSaveBlock,beginSaveHold} from './api.js';
 import {elapsed,working} from './loading.js';
 import {dockPanel,closeDock} from './side_panel.js';
 import {outcome,tile,change} from './autoschedule_result.js';
@@ -99,12 +99,16 @@ function mergeFailed(j:Row){const code=String(j.error_code||j.status.toUpperCase
  *  time and Cancel), its result the former command reply. Null when `stop()` ends the wait; a failed job throws.
  *  shortcut: a reload during the wait does not reattach to the job; a preview is asked again, an apply's outcome shows in the rota. */
 async function mergeJob<T>(kind:string,payload:Record<string,unknown>,rota:Row,revision:number,show:(line:HTMLElement)=>void,stop?:()=>boolean):Promise<T|null>{
-  const job=(await command<{job:Row}>(kind,payload,rota.id,revision)).job,since=Date.now();let said='';
+  const job=(await command<{job:Row}>(kind,payload,rota.id,revision)).job;
+  const hold=kind==='workspace.merge.apply'?beginSaveHold(kind,[String(rota.id)]):null;
+  const since=Date.now();let said='';
   const cancel=()=>void command('job.cancel',{reason:'Cancelled the merge'},job.id).catch(e=>{if(!sessionChanged(e))reportError(e);});
-  const seen=(j:Row)=>{const t=j.status==='queued'?'Waiting to start':STAGE[j.progress?.stage]||STAGE.checking;if(t!==said){said=t;show(elapsed(t,since,cancel));}};
-  seen(job);const last=await awaitJob(job,{seen,stop});if(!last)return null;
-  if(last.status!=='succeeded')throw mergeFailed(last);
-  return (await get<{job:{result:T}}>('/api/jobs/'+job.id)).job.result;
+  try{
+    const seen=(j:Row)=>{const t=j.status==='queued'?'Waiting to start':STAGE[j.progress?.stage]||STAGE.checking;if(t!==said){said=t;show(elapsed(t,since,cancel));}};
+    seen(job);const last=await awaitJob(job,{seen,stop});if(!last)return null;
+    if(last.status!=='succeeded')throw mergeFailed(last);
+    return (await get<{job:{result:T}}>('/api/jobs/'+job.id)).job.result;
+  }finally{hold?.();}
 }
 
 export interface MergeHooks{rota:Row;time:(iso:string)=>string;day:(iso:string)=>string;ring:(shiftIds:string[])=>void;done:(rotaId:string)=>unknown;

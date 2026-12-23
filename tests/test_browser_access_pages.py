@@ -148,7 +148,10 @@ def test_a_lost_role_is_drawn_before_anything_under_way_ends(browser, live_serve
         elif busy == 'form saving':
             new_rota.click()
             form = page.locator('dialog[open] form')
-            form.get_by_role('textbox', name=re.compile('name', re.I)).first.fill('Winter rota')
+            name = form.get_by_role('textbox', name=re.compile('name', re.I)).first
+            expect(name).not_to_have_value('')  # suggested from the dates; only words typed into an empty field are given back
+            name.fill('')
+            name.press_sequentially('Winter rota')
             held.hold(SAVES)
             form.locator('button[type=submit]').click()
             wait_held(page, held[SAVES])

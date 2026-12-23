@@ -666,7 +666,7 @@ def department_generation_finish(scale_harness, monkeypatch):
             for sid in sorted(data['focus_ids'])[:512] for pid in sorted(data['people'])[:150]]
     assert len(rows) == 512 * 150
 
-    preparing_candidate, resume_candidate = Event(), Event()
+    preparing_candidate, renewals_paused, resume_candidate = Event(), Event(), Event()
     storing_candidate, saved_meanwhile = Event(), Event()
     preparing_finish, resume_finish, held = Event(), Event(), local()
     writer_work, prepared_work, finish_prepared_work = [], {}, {}
@@ -756,6 +756,7 @@ def department_generation_finish(scale_harness, monkeypatch):
     def quiet_heartbeat(*args, **kwargs):
         # A renewal waits for the held job row while it holds the shared writer; this test measures the save alone.
         if preparing_candidate.is_set():
+            renewals_paused.set()  # each renewal starts here, so the one before has given the writer back
             assert saved_meanwhile.wait(60)
         return heartbeat(*args, **kwargs)
 
@@ -818,6 +819,8 @@ def department_generation_finish(scale_harness, monkeypatch):
             run = pool.submit(worker.process_one, engine, settings=replace(pg.settings, generation_engine='cp_sat'))
             try:
                 assert preparing_candidate.wait(30)
+                # A renewal already under way still held the shared writer.
+                assert renewals_paused.wait(30), 'No lease renewal came while the result was prepared'
                 save('2026-12-06T08:00:00+03:00', '2026-12-06T12:00:00+03:00')
                 resume_candidate.set()
                 assert storing_candidate.wait(30)

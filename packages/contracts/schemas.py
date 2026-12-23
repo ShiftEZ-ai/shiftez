@@ -5374,10 +5374,12 @@ PublicFixHints = Annotated[list[FindingFixHint], _fitting_rows('fix_hints')]
 
 FailureClass = Literal['data', 'configuration', 'code']
 RemediationType = Literal['data', 'configuration', 'override', 'schedule', 'code']
+EvidenceState = Literal['unknown', 'confirmed_ineligible']  # No record at all, or a record that rules the person out.
 
 
 class FindingSummary(Schema):
     key: str
+    finding_key: str | None = None  # Canonical identity of the finding, as on validation and exports.
     code: str
     severity: str
     shift_id: str | None
@@ -5461,7 +5463,9 @@ class ScoreReview(Schema):
 
 class FindingObservationSummary(Schema):
     id: str
-    finding_key: str
+    finding_key: str  # The finding's one published key, as on validation, staff views and exports.
+    issue_key: str | None = None  # FindingSummary.key, as in the finding_keys of causes and repair tasks.
+    evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
     code: str
     severity: str
     shift_id: str | None = None
@@ -5482,7 +5486,8 @@ class RotaRepairTask(Schema):
     shift_ids: list[str]
     start: datetime | None = None
     end: datetime | None = None
-    finding_keys: list[str]
+    finding_keys: list[str]  # Issue keys (FindingSummary.key).
+    canonical_finding_keys: list[str] = Field(default_factory=list)  # FindingSummary.finding_key.
     observation_ids: list[str]
 
 
@@ -9813,6 +9818,9 @@ class AutoschedulePrecheckIssue(Schema):
     classification: Literal['blocking', 'protected', 'outside_scope', 'unresolved']
     severity: Literal['error', 'warning'] = 'warning'
     failure_class: FailureClass = 'configuration'
+    evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
+    owner_roles: list[RoleName] = Field(default_factory=list, exclude_if=lambda value: not value)
+    remediation_path: str | None = Field(default=None, exclude_if=lambda value: value is None)
     remediation_type: RemediationType | None = None
     rule_version: int | None = Field(default=None, ge=1)
     code: str = Field(min_length=1, max_length=160)
@@ -9932,6 +9940,7 @@ class PlanningRecordReference(Schema):
 
 class PlanningExclusion(Schema):
     code: PlanningExclusionCode
+    evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
     failure_class: FailureClass = 'data'
     service_id: str | None = None
     rule_id: str | None = None
@@ -9953,6 +9962,7 @@ class PlanningCandidate(Schema):
 
 
 class ReadinessGroup(SolverExclusionCount):
+    evidence_state: EvidenceState | None = Field(default=None, exclude_if=lambda value: value is None)
     assignment_type_id: str
     start: datetime
     end: datetime
@@ -9964,6 +9974,8 @@ class ReadinessGroup(SolverExclusionCount):
 
 class ReadinessRecordIssue(Schema):
     code: PlanningExclusionCode
+    finding_key: str | None = None
+    evidence_state: EvidenceState | None = None
     failure_class: FailureClass = 'data'
     remediation_type: RemediationType = 'data'
     service_id: str | None = None
@@ -10869,6 +10881,7 @@ class TraineeNoteEdit(Schema):
 
 class TimelineConflict(Schema):
     """A finding from the shared validator; message is its user-facing reason."""
+    finding_key: str | None = None  # The finding's one published key, as on validation and exports.
     code: str
     message: str
     severity: Literal['error', 'warning']
@@ -12898,7 +12911,9 @@ class BulkApplyResult(Schema):
     workspace: dict[str, Any] | None = None
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
-    fix_list: dict[str, Any] | None = None
+    fix_list: dict[str, Any] | None = Field(default=None,
+        description='Only on the replay of a receipt stored before edit replies stopped carrying the whole Fix list. '
+                    'New replies send fix_list_delta; read /api/workspaces/{workspace_id}/fix-list for the whole list.')
     fix_list_delta: dict[str, Any] | None = None
     receipt_id: ID | None = None
     activity: int | None = Field(default=None, ge=0)

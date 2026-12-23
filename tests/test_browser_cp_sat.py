@@ -1208,10 +1208,12 @@ def _apply(page, h, panel, name, *, keep_message=False):
     The message leaves after 10 s and the worker's check may take longer, so it is looked for first. With `keep_message` the
     pointer rests on it, which keeps it (WCAG 2.2.1), for a test that then presses its Undo. Returns the message."""
     joined = _joins(page)
+    # An earlier Apply's message may still show (10 s): only a message that comes after this press counts.
+    page.locator('.toast').evaluate_all("messages => messages.forEach(m => { m.dataset.earlier = ''; })")
     with page.expect_response(lambda r: r.url.endswith('/api/commands')
                               and (r.request.post_data_json or {}).get('kind') == 'generation.apply') as reply:
         panel.get_by_role('button', name=name, exact=True).click()
-    message = page.locator('.toast').filter(has_text='Suggestions applied')
+    message = page.locator('.toast:not([data-earlier])').filter(has_text='Suggestions applied')
     expect(message).to_be_visible()
     if keep_message:
         message.hover()

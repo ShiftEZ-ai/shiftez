@@ -4,7 +4,6 @@ The aggregate ``WorkspaceBaseline.canonical_payload`` remains authoritative for
 planning. This module captures and exposes the additive evidence/index tables,
 and remains safe for older baselines that do not have a manifest row yet.
 """
-from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
@@ -13,7 +12,6 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import object_session
 
 from apps.api import models as m
-from apps.api.errors import require
 from apps.api.snapshots import SNAPSHOT_INPUT_BASELINE, snapshot_input_specs
 from packages.contracts import schemas as s
 
@@ -111,6 +109,7 @@ def capture_manifest(db, baseline, payload, included_sources):
                          "mode": "derived", "field_scope": None, "history_id": None})
     deduped = {(item["source"], item["entity_kind"], item["entity_id"]): item for item in evidence}
     evidence = [deduped[key] for key in sorted(deduped)]
+    from collections import Counter
     modes = Counter(item["mode"] for item in evidence)
     sources = Counter(item["source"] for item in evidence)
     counts = {mode: modes.get(mode, 0) for mode in ("captured", "captured_safety", "live", "safety_overlay", "derived")}
@@ -139,7 +138,7 @@ def copy_manifest(db, source, copy):
     """Give ``copy``, a restored copy of the baseline ``source``, the same evidence as rows of its own.
 
     A baseline from before manifests existed has none, and neither does its copy."""
-    earlier, evidence = require_intact_manifest(db, source.id)
+    earlier = _manifest_of(db, source.id)
     if earlier is None:
         return None
     manifest = m.WorkspaceBaselineManifest(
@@ -149,7 +148,7 @@ def copy_manifest(db, source, copy):
     db.add(manifest)
     db.flush()
     db.add_all([m.WorkspaceBaselineDependency(department_id=copy.department_id, manifest_id=manifest.id, **item)
-                for item in evidence])
+                for item in _evidence(db, earlier)])
     db.flush()
     return manifest
 
@@ -168,32 +167,12 @@ def _dependency(row):
     }
 
 
-def _intact_evidence(db, manifest):
-    """The manifest's rows while they still match its count and digest, else None."""
-    if manifest is None:
-        return None
-    evidence = _evidence(db, manifest)
-    if manifest.dependency_count != len(evidence) or _evidence_hash(evidence) != manifest.manifest_hash:
-        return None
-    return evidence
-
-
 def manifest_is_intact(db, manifest):
     """Recompute the immutable manifest digest from its child rows."""
-    return _intact_evidence(db, manifest) is not None
-
-
-def require_intact_manifest(db, baseline_id):
-    """The baseline's manifest and its rows; (None, None) only for a baseline from before manifests existed.
-
-    A damaged manifest is refused here, so no caller can take it for a missing one."""
-    manifest = _manifest_of(db, baseline_id)
     if manifest is None:
-        return None, None
-    evidence = _intact_evidence(db, manifest)
-    require(evidence is not None,
-            "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
-    return manifest, evidence
+        return False
+    evidence = _evidence(db, manifest)
+    return manifest.dependency_count == len(evidence) and _evidence_hash(evidence) == manifest.manifest_hash
 
 
 # The records of one department, read by their own `department_id`. A kind in neither set is not shown: classify it here.
@@ -244,6 +223,19 @@ def _by_mode(db, visible):
                            .execution_options(include_withdrawn=True)).all())
 
 
+def _counts(manifest, db):
+    counts = manifest.source_counts if isinstance(manifest.source_counts, dict) else {}
+    # Older writers may have stored only source totals.  The page remains useful
+    # when exact mode counters are absent, so derive them from the child rows.
+    if not any(key in counts for key in ("captured", "captured_safety", "live", "safety_overlay", "derived")):
+        rows = db.execute(select(m.WorkspaceBaselineDependency.mode,
+                                 func.count(m.WorkspaceBaselineDependency.id))
+                          .where(m.WorkspaceBaselineDependency.manifest_id == manifest.id)
+                          .group_by(m.WorkspaceBaselineDependency.mode)).all()
+        counts = {mode: amount for mode, amount in rows}
+    return counts
+
+
 def manifest_projection(manifest, counts, total):
     return {
         "id": manifest.id,
@@ -281,20 +273,19 @@ def _manifest_of(db, baseline_id):
 def visible_manifest_summary(db, actor, baseline):
     """The manifest as this caller may see it: every number counts only the rows they can list."""
     manifest = _manifest_of(db, baseline.id)
-    if manifest is None or not manifest_is_intact(db, manifest):
+    if manifest is None:
         return None
     counts = _by_mode(db, _visible(db, actor, manifest))
     return manifest_projection(manifest, counts, sum(counts.values()))
 
 
-def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None):
-    """Resolve a frozen job baseline and return its caller-visible manifest totals if intact."""
-    reference = snapshot.get('baseline') if isinstance(snapshot, dict) else None
+def visible_manifest_summary_for_snapshot(db, actor, snapshot):
+    """Resolve a frozen job baseline and return its caller-visible manifest totals."""
+    if not isinstance(snapshot, dict):
+        return None
+    reference = snapshot.get('baseline')
     if not isinstance(reference, dict):
-        launch = snapshot.get('generation_manifest') if isinstance(snapshot, dict) else None
-        reference = launch.get('baseline') if isinstance(launch, dict) else None
-    if not isinstance(reference, dict) and isinstance(result, dict):
-        launch = result.get('generation_manifest')
+        launch = snapshot.get('generation_manifest')
         reference = launch.get('baseline') if isinstance(launch, dict) else None
     baseline_id = reference.get('id') if isinstance(reference, dict) else None
     if not isinstance(baseline_id, str) or not baseline_id:
@@ -302,22 +293,12 @@ def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None):
     baseline = db.get(m.WorkspaceBaseline, baseline_id)
     if baseline is None or baseline.department_id != actor.department_id:
         return None
-    summary = visible_manifest_summary(db, actor, baseline)
-    if summary is None:
-        return None
-    if 'manifest' in reference and reference['manifest'] is not None:
-        ref_manifest = reference['manifest']
-        if not isinstance(ref_manifest, dict):
-            return None
-        expected_hash = ref_manifest.get('manifest_hash')
-        if not isinstance(expected_hash, str) or expected_hash != summary.get('manifest_hash'):
-            return None
-    return summary
+    return visible_manifest_summary(db, actor, baseline)
 
 
 def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_family=None, mode=None):
     manifest = _manifest_of(db, baseline_id)
-    if manifest is None or not manifest_is_intact(db, manifest):
+    if manifest is None:
         return {"items": [], "total": 0, "limit": limit, "offset": offset,
                 "has_more": False, "manifest": None}
     row = m.WorkspaceBaselineDependency
@@ -338,13 +319,12 @@ def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_fam
 
 
 def baseline_manifest_summary(baseline):
-    """The whole manifest in numbers, for a run's stored provenance and its check. A reader gets visible_manifest_summary.
-
-    None only for a baseline without a manifest; a damaged manifest is refused."""
+    """The whole manifest in numbers, for a run's stored provenance and its check. A reader gets visible_manifest_summary."""
     db = object_session(baseline)
     if db is None:
         return None
-    manifest, evidence = require_intact_manifest(db, baseline.id)
+    manifest = _manifest_of(db, baseline.id)
     if manifest is None:
         return None
-    return manifest_projection(manifest, Counter(item["mode"] for item in evidence), len(evidence))
+    return manifest_projection(manifest, _counts(manifest, db), manifest.dependency_count)
+

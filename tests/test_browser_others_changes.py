@@ -16,12 +16,12 @@ from .test_home import identity
 
 pytestmark = pytest.mark.browser
 
-# Every pulse the event stream delivers, as the app receives it; while `held`, it waits.
-PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = window.live = {held: false, waiting: [], seen: [], app: null};
+# Every pulse the event stream delivers (`came`), as the app receives it (`seen`); while `held`, it waits.
+PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = window.live = {held: false, came: [], waiting: [], seen: [], app: null};
   EventSource.prototype.addEventListener = function (type, listener, options) {
     if (type !== 'pulse') return add.call(this, type, listener, options);
     live.app = data => {live.seen.push(JSON.parse(data)); listener({data});};
-    return add.call(this, type, e => {if (live.held) live.waiting.push(e.data); else live.app(e.data);}, options);};
+    return add.call(this, type, e => {live.came.push(...(JSON.parse(e.data).changes || [])); if (live.held) live.waiting.push(e.data); else live.app(e.data);}, options);};
   live.release = () => {live.held = false; live.waiting.splice(0).forEach(live.app);};})()"""
 RULE, ABSENCE, DRAFT = 'a_rule_retired', 'an_absence', 'a_new_draft'
 
@@ -41,7 +41,7 @@ class Desk:
         self.context, self.page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
         self.other, self.colleague = sign_in(browser, live_server, 'second')
         self.context.add_init_script(PULSES)
-        self.reads = []
+        self.reads, self.checks, self.keys = [], 0, []
         self.page.on('request', self.sent)
         self.page.reload()
         open_rota(self.page, self.id)
@@ -60,14 +60,16 @@ class Desk:
 
     def sent(self, request):
         url = urlsplit(request.url)
+        self.checks += url.path == '/api/pulse'
         if request.method == 'GET' and url.path.startswith('/api/') and url.path not in ('/api/events', '/api/pulse'):
             self.reads.append(url.path.replace(self.id, '{rota}') if hasattr(self, 'id') else url.path)
 
     def settle(self):
-        """Past the 300 ms in which pulses are merged, and every read answered and drawn."""
-        for _ in range(3):
+        """The pulse of every own save is here, past the 300 ms in which pulses are merged, and every read is answered and
+        drawn. (A colleague's named change is here already: `change` waits for it.)"""
+        self.page.wait_for_function('keys => keys.every(k => window.live.came.some(c => c.command === k))', arg=self.keys, timeout=15_000)
+        for _ in range(3):  # a pulse that came while another was being applied is applied after it
             self.page.clock.run_for(500)
-            self.page.wait_for_timeout(200)
             reads_settled(self.page)
 
     def hold(self):
@@ -76,14 +78,17 @@ class Desk:
     def release(self):
         self.page.evaluate('() => window.live.release()')
 
-    def held(self, scope):
-        """Until the server has pushed the pulse naming `scope`, still held back from the app."""
-        self.page.wait_for_function("""scope => window.live.waiting.some(p => (JSON.parse(p).changes || []).some(c => c.scope === scope))""",
-                                    arg=scope, timeout=15_000)
-
     def undo(self):
-        with self.page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'):
+        with self.page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST') as reply:
             self.page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click()
+        self.keys.append(reply.value.request.headers['idempotency-key'])
+
+    def colleague_saves(self, scope, kind, payload, *target):
+        """Until the page has been sent the pulse that names it (held back or not)."""
+        came = self.page.evaluate('() => window.live.came.length')
+        command(self.colleague, kind, payload, *target)
+        self.page.wait_for_function('([n, scope]) => window.live.came.slice(n).some(c => c.scope === scope && !c.command)',
+                                    arg=[came, scope], timeout=15_000)
 
     def change(self, what, named=True):
         """The colleague's change; not `named`: made by another process, which this server does not announce."""
@@ -93,7 +98,7 @@ class Desk:
                                               'start': '2026-10-04T00:00:00+02:00', 'end': '2026-10-05T00:00:00+02:00'}),
             DRAFT: ('workspace.create', {'name': 'Colleague rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'base_publication_id': None}),
         }[what]
-        command(self.colleague, kind, payload, *target) if named else self.h.command('second', kind, payload, *target)
+        self.colleague_saves(SCOPE[what], kind, payload, *target) if named else self.h.command('second', kind, payload, *target)
 
     def shows(self, what, checked=False):
         """`checked`: my own save came after the change, so the check it ran on the server counts it already."""
@@ -138,11 +143,10 @@ def test_a_colleagues_named_change_is_read_around_an_edit_of_ones_own(desk, orde
         d.page.route('**/api/commands', lambda route: held.append(route))
         d.page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click()
         wait_held(d.page, held)
-        seen = d.page.evaluate('() => window.live.seen.length')
         d.change(what)
-        d.page.wait_for_function('n => window.live.seen.length > n', arg=seen, timeout=15_000)
         with d.page.expect_response(lambda r: r.url.endswith('/api/commands')):
             held[0].continue_()
+        d.keys.append(held[0].request.headers['idempotency-key'])
         d.page.unroute('**/api/commands')
         d.settle()
         d.page.clock.run_for(11_000)  # a pulse kept while saving is applied at the page's 10 s check
@@ -151,7 +155,6 @@ def test_a_colleagues_named_change_is_read_around_an_edit_of_ones_own(desk, orde
         if order == 'after_my_undo':
             d.undo()
         d.change(what)
-        d.held(SCOPE[what])
         if order == 'before_my_undo':
             d.undo()
         d.release()
@@ -185,13 +188,13 @@ def test_ones_own_edits_read_no_more_than_the_draft(desk):
     d.hold()
     d.undo()
     d.undo()
-    d.settle()
-    drawn = len(d.reads)
-    d.page.wait_for_function('() => window.live.waiting.length > 0', timeout=15_000)
+    d.settle()  # both pulses are here, held back
+    drawn, checks = len(d.reads), d.checks
     d.page.evaluate("""() => {const own = window.live.waiting.slice(); window.live.release(); own.reverse().forEach(window.live.app);}""")
     d.settle()
     d.page.clock.run_for(61_000)
     d.settle()
+    assert d.checks > checks  # the page asked for a pulse after them and had its answer: nothing is still to come
     print('READS two quick own edits', drawn, 'then their pulses, twice and out of order', len(d.reads) - drawn, sorted(d.reads[drawn:]))
     assert not d.reads[drawn:]
 
@@ -219,9 +222,9 @@ def test_ten_colleagues_saving_together_are_read_together(desk):
     d.settle()
     d.hold()
     for n in range(10):
-        command(d.colleague, 'workspace.create', {'name': f'Colleague rota {n}', 'starts_on': '2026-10-11', 'ends_on': '2026-10-18', 'base_publication_id': None})
-    d.held('workspace')
+        d.colleague_saves('workspace', 'workspace.create', {'name': f'Colleague rota {n}', 'starts_on': '2026-10-11', 'ends_on': '2026-10-18', 'base_publication_id': None})
     d.settle()
+    assert d.page.evaluate("() => new Set(window.live.waiting.flatMap(p => JSON.parse(p).changes || []).map(c => c.scope + c.id)).size") == 10
     d.reads.clear()
     d.release()
     d.settle()

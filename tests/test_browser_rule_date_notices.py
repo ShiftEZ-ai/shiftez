@@ -324,8 +324,9 @@ def test_a_rule_retired_beside_an_edit_of_ones_own_is_heard(browser, live_server
         page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click()
         page.wait_for_function('before => window.livePulses.some(p => p.input_revision > before && p.changes?.some(c => c.scope === "workspace"))',
                                arg=before, timeout=15_000)
-        page.wait_for_timeout(1000)  # past the 300 ms in which pulses are merged
-        reads_settled(page)  # the edit's redraw takes the mark away for a moment: only the settled footer counts
+        for _ in range(2):  # past the 300 ms in which pulses are merged, then once more for one that came meanwhile
+            page.clock.run_for(500)
+            reads_settled(page)  # the edit's redraw takes the mark away for a moment: only the settled footer counts
         expect(page.locator('.app-footer .health-pill.ok')).to_be_visible()
         expect(pill).to_have_count(0)
     finally:

@@ -1118,3 +1118,77 @@ change(reason,'First');submit(form);await done();
 assert.ok(!closed);assert.ok(!saveButton.disabled);assert.ok(!calcBtn.disabled);
 change(reason,'Second');submit(form);await until(()=>closed);assert.equal(writes.at(-1).payload.reason,'Second');
 """)
+
+
+# The rota as the server holds it: a check or a save for any other revision is stale.
+REVIEW = DIALOG + r"""
+const high=(message='High')=>({...preview,source_fingerprint:'fp-'+rota.revision,
+  validation:{valid:true,error_count:0,warning_count:1,findings:[{severity:'warning',code:'MAX_HOURS',message}]}});
+let found=()=>json(high());
+check=async q=>q.expected_revision===rota.revision?found(q):refusal(409,'STALE_REVISION');
+let stored=[];
+first=second=()=>{const q=writes.at(-1);if(q.expected_revision!==rota.revision)return refusal(409,'STALE_REVISION');
+  stored.push(q);return json({workspace:{...rota,revision:rota.revision+1},shifts:[]});};
+const press=async()=>{submit(form);await done();await settle();};
+const review=/Nothing was saved. Review the updated impact and try saving again/;
+"""
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_a_reviewed_finding_is_saved_once_for_the_revision_it_was_found_at(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+change(reason,'First');await press();
+assert.ok(!closed);assert.match(form.textContent,review);assert.deepEqual(stored,[]);
+submit(form);submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.expected_fingerprint,q.payload.reason]),[[5,'fp-5','First']]);
+assert.equal(writes.length,2);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('same', [True, False])
+def test_a_rota_changed_again_after_the_review_is_reviewed_again_before_anything_is_saved(client_modules, kind, same):
+    run(client_modules, f"const kind='{kind}',same={str(same).lower()};" + REVIEW + r"""
+change(reason,'First');await press();
+rota.revision=6;if(!same)found=()=>json(high('Another finding'));
+await press();
+assert.ok(!closed);assert.deepEqual(stored,[]);assert.match(form.textContent,review);
+assert.equal(form.textContent.includes('Another finding'),!same);assert.equal(previews.at(-1).expected_revision,6);
+submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.expected_fingerprint]),[[6,'fp-6']]);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('at', ['check', 'save'])
+def test_a_blocking_finding_is_never_saved_after_a_review(client_modules, kind, at):
+    run(client_modules, f"const kind='{kind}',where='{at}';" + REVIEW + r"""
+if(where==='check')found=()=>refusal(422,'EDIT_INVALID');
+const save=first;let blocked=0;
+first=second=()=>writes.at(-1).expected_revision===rota.revision?(blocked++,refusal(422,'EDIT_INVALID')):save();
+change(reason,'First');for(let i=0;i<4;i++)await press();
+assert.ok(!closed);assert.deepEqual(stored,[]);assert.equal(blocked>0,where==='save');
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_an_edit_after_the_review_is_checked_before_it_is_saved(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+change(reason,'First');await press();
+found=()=>json(high('Found for the edit'));change(reason,'Second');
+await press();
+assert.ok(!closed);assert.deepEqual(stored,[]);assert.match(form.textContent,/Found for the edit/);
+assert.equal(previews.at(-1).payload.reason,'Second');assert.equal(previews.at(-1).expected_revision,5);
+submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[5,'Second']]);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_calculate_after_the_rota_changed_checks_it_as_it_is_now(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+change(reason,'First');calcBtn.click();await until(()=>!calcBtn.disabled);
+assert.deepEqual(previews.map(q=>q.expected_revision),[4,5]);assert.match(form.textContent,/High/);assert.deepEqual(alerts(),[]);
+submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.expected_fingerprint]),[[5,'fp-5']]);assert.equal(writes.length,1);
+""")

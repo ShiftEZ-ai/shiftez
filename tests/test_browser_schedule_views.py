@@ -370,6 +370,24 @@ def test_a_copy_into_a_rota_sent_for_review_meanwhile_holds_the_dialog(browser, 
         context.close()
 
 
+def test_a_copy_reviewed_after_the_rota_changed_saves_once_when_pressed_again(browser, live_server, h):
+    """The draft has an open place, so the check after the change has a finding to review."""
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
+    try:
+        dialog, save, note = copy_first_session(page, h, d, lambda: h.shift(d, *at(18), people=[]))
+        before = copies(h, d)
+        save.click()
+        expect(dialog).to_contain_text('Nothing was saved. Review the updated impact and try saving again.')
+        assert copies(h, d) == before
+        expect(note).to_have_value('First note')
+        save.click()
+        expect(dialog).to_have_count(0)
+        assert copies(h, d) == before + 1
+    finally:
+        context.close()
+
+
 def test_day_bars_mark_issues_and_the_export_leaves_live_chrome_out(browser, live_server, h):
     """S-15: a Day bar of a double-booked session carries the issue mark and says it in its name. S-24: the export sheet
     has no collapse chevrons or filled/needed bars."""

@@ -81,9 +81,21 @@ console.log(JSON.stringify({first,last,silent:heard(run),label:m.generationLiven
                    'queued': ['Waiting for the scheduler to restart. ' + waits, waits]}
 
 
-def test_an_answer_without_the_workers_sign_says_nothing(client_modules):
-    """The rota's job list, and an older server: the watch neither counts such an answer nor forgets what it knows."""
+def test_an_answer_of_an_older_server_starts_the_silence_again_and_says_nothing(client_modules):
+    """During an update both versions answer in turn. An older one knows neither the worker's sign nor the last attempt: a
+    last attempt never turns into another word, and no earlier warning stays beside a worker that may be alive."""
     out = watch(client_modules, """
-said(0,87,()=>['b','s']);const listed={...run,heartbeat_at:'b'};r.noteRunAnswer(listed,88_000);
-console.log(JSON.stringify([says(listed),answer(90,'b','s'),says(listed),r.runSilent({...listed,id:'other'}),r.runSilent({...listed,status:'succeeded'})]));""")
-    assert out == ['', SILENT, SILENT, False, False]
+const old=at=>{const job={...run,heartbeat_at:'b'};delete job.last_attempt;r.noteRunAnswer(job,at*1000);return says(job);};
+const last={last_attempt:true},signs=()=>['b','s'];
+const warned=said(0,90,signs,last),between=old(93),after=answer(96,'b','s',last),later=said(99,183,signs,last),again=answer(186,'b','s',last);
+// A worker that lives, seen by the new version only: old and new answers in turn, for ten minutes.
+const turns=[];for(let at=200;at<=800;at+=6){turns.push(answer(at,'b1','s1'),old(at+3));}
+console.log(JSON.stringify({warned,between,after,later,again,turns:turns.filter(Boolean)}));""")
+    assert out == {'warned': [[90, LAST]], 'between': '', 'after': '', 'later': [], 'again': LAST, 'turns': []}
+
+
+def test_only_the_run_followed_is_said_to_be_silent(client_modules):
+    out = watch(client_modules, """
+said(0,87,()=>['b','s']);const silent=answer(90,'b','s');
+console.log(JSON.stringify([silent,r.runSilent({...run,id:'other'}),r.runSilent({...run,status:'succeeded'})]));""")
+    assert out == [SILENT, False, False]

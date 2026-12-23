@@ -16,9 +16,11 @@ type Watch={run:string;beat:unknown;seen:unknown;answeredAt:number;silentMs:numb
 let watch:Watch|null=null;
 const runOf=(job:Row)=>`${job.id} ${job.attempts}`;
 
-/** One status answer. The job list carries no worker sign (`worker_seen_at`), so it says nothing here. */
+/** One status answer. One without the worker's sign and the last attempt (an older server, during an update) means that
+ *  neither is known: the silence starts again, and nothing is said until an answer has both. */
 export function noteRunAnswer(job:Row,now=performance.now()):void{
-  if(job.kind!=='generation'||!('worker_seen_at' in job))return;
+  if(job.kind!=='generation')return;
+  if(!('worker_seen_at' in job&&'last_attempt' in job)){watch=null;return;}
   const run=runOf(job),beat=job.heartbeat_at,seen=job.worker_seen_at,last=watch;
   const same=last?.run===run&&last.beat===beat&&last.seen===seen,gap=last?now-last.answeredAt:0;
   watch={run,beat,seen,answeredAt:now,silentMs:same&&gap<=ANSWER_GAP_MS?last!.silentMs+gap:0};

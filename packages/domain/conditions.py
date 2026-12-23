@@ -31,6 +31,7 @@ _SNAPSHOT_FACT_KEYS = (
     'programmes', 'cohorts', 'rotation_types',
     'locations', 'types', 'services', 'date_sets', 'tags', 'mentorships', 'policies',
     '_duty_categories', '_duty_capabilities', '_current_safety_scope_inputs',
+    'generation_role_bindings', '_safety_person_tags', '_project_clinic_skills',
 )
 
 

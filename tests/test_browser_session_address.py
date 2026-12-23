@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, expect_loaded, live_server, navigate, reads_settled, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, expect_loaded, fill_sign_in, live_server, navigate, reads_settled, sign_in, wait_held  # noqa: F401
 from .test_browser_live_scopes import command
 from .test_browser_published_absence_journey import published_absence_case  # noqa: F401
 from .test_home import identity
@@ -219,3 +219,27 @@ def test_a_rota_that_cannot_be_read_ends_there_and_retry_opens_the_session(desk,
     failing.clear()
     page.locator('#main').get_by_role('button', name='Retry', exact=True).click()
     desk.opened(rota['first'])
+
+
+def test_the_next_account_on_the_page_sees_nothing_of_a_session_the_last_one_was_opening(desk, rota, h):
+    """Signed out before the session opened: an account without a person, on the same link, gets no session."""
+    page = desk.page
+    identity(h, 'nobody', ['staff'])
+    page.evaluate('() => {frames_.hold = true; window.samePage = true}')
+    desk.go(rota['link'])
+    expect(page.locator('#main[data-loaded-view=schedule] .planner-main .wk')).to_be_visible()
+    page.get_by_role('button', name=re.compile('^Account menu, ')).click()
+    page.get_by_role('menuitem', name='Sign out', exact=True).click()
+    page.evaluate('() => frames_.release()')
+    fill_sign_in(page, 'nobody')
+    expect(page.get_by_role('button', name=re.compile('^Account menu, '))).to_be_visible()
+    expect(page.locator('#main[data-loaded-view]')).to_have_count(1)
+    desk.go('home')
+    expect_loaded(page, 'home')
+    desk.go(rota['link'])
+    expect_loaded(page, 'schedule')
+    reads_settled(page)
+    desk.two_frames()
+    assert page.evaluate('() => window.samePage'), 'The page was loaded again: this would prove nothing'
+    expect(page.locator('.wk-panel, .dock-panel')).to_have_count(0)
+    expect(page.locator('body')).not_to_contain_text(re.compile('Synthetic rota|Clinical review session'))

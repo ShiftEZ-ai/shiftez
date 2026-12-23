@@ -10660,6 +10660,7 @@ class TraineeNoteEdit(Schema):
 
 class TimelineConflict(Schema):
     """A finding from the shared validator; message is its user-facing reason."""
+    finding_key: str | None = None  # The finding's one published key, as on validation and exports.
     code: str
     message: str
     severity: Literal['error', 'warning']

@@ -550,6 +550,40 @@ def test_materialized_keys_match_every_observation_without_changing_the_input():
     assert {f['finding_key'] for f in observations} == {public_finding_key(parent)}
 
 
+def test_whole_partial_scoped_and_quota_checks_publish_the_same_keys(h):
+    from packages.domain.validation import finding_observations, rotation_leave_findings
+    from packages.domain.validation_scope import evaluate_assignments
+    person = h.seed['people'][0]
+    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'week'}, {'person_id': person})
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
+              'comparison': 'minimum', 'amount': 9}, {'person_id': person})
+    snapshot = h.snapshot(h.shift(h.workspace(), people=[person])['workspace'])
+    [first] = snapshot['shifts']
+    second = {**deepcopy(first), 'id': 'second'}
+    snapshot.update(shifts=[first, second], focus_ids=[first['id'], 'second'],
+        rotations=[{'id': 'rotation', 'person_id': person, 'rotation_type_id': 'leave-type',
+                    'starts_on': '2026-01-01', 'ends_on': '2027-01-01'}],
+        rotation_types={'leave-type': {'leave_policy': 'not_allowed'}},
+        rotation_leave_availability=[{'id': 'away', 'person_id': person, 'kind': 'recorded_leave',
+                                      'start': first['start'], 'end': first['end']}])
+    scope = {'shifts': {first['id'], 'second'}, 'people': {person}}
+
+    def published(findings):
+        rows = list(finding_observations({'findings': findings}))
+        assert rows and all(row['finding_key'] == public_finding_key(row) for row in rows)
+        return {(row['code'], row['rule_id'], row['shift_id'], row['person_id'], row['start']): row['finding_key']
+                for row in rows}
+
+    whole = published(evaluate(snapshot)['findings'])
+    parts = evaluate({**snapshot, '_partial': scope})
+    partial = published([*parts['session_findings'], *parts['person_findings']])
+    assert {'TIME_OVERLAP', 'MAX_DUTIES', 'QUOTA_BELOW_MINIMUM'} <= {code for code, *_ in partial}
+    assert partial.items() <= whole.items()
+    assert published(evaluate_assignments(snapshot, scope)['findings']) == partial
+    assert published(evaluate(snapshot, quota_only=True)['findings']).items() <= whole.items()
+    assert published(rotation_leave_findings(snapshot)).items() <= whole.items()
+
+
 def test_partial_improvement_keeps_the_same_finding_and_constraint():
     from packages.domain.feasibility import _comparison_parts, compare_findings
     from packages.domain.validation import materialize_finding_keys

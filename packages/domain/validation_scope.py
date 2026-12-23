@@ -105,10 +105,10 @@ def bounded_assignment_scope(data, before, after, *, masks=None):
 
 def evaluate_assignments(data, scope, *, explain_findings=True, draft_assignment_save=False):
     """The existing trial validator retains all duties and rules, including institutional person windows."""
-    from .validation import evaluate, ENGINE_VERSION, check_contracts, materialize_finding_keys
+    from .validation import evaluate, ENGINE_VERSION, check_contracts
     parts = evaluate({**data, '_partial': scope}, explain_findings=explain_findings,
                      draft_assignment_save=draft_assignment_save)
-    findings = materialize_finding_keys(parts['session_findings'] + parts['person_findings'])
+    findings = parts['session_findings'] + parts['person_findings']
     errors = sum(f['severity'] == 'error' for f in findings)
     return {'engine_version': ENGINE_VERSION, 'contracts': check_contracts(),
             'fingerprint': data['fingerprint'], 'scope': 'command_changes',

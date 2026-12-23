@@ -7558,6 +7558,7 @@ export type TimelineClinic = {
 };
 
 export type TimelineConflict = {
+  "finding_key"?: string | null;
   "code": string;
   "message": string;
   "severity": "error" | "warning";

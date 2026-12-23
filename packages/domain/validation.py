@@ -127,7 +127,11 @@ def policy_group_tiers(policies):
 
 
 def grouped_rule_findings(findings, policies, *, tiers=None):
-    """One visible rule/person/window issue, retaining every independently checked line."""
+    """One visible rule/person/window issue, retaining every independently checked line.
+
+    Whole, partial and quota checks all return their findings through here, so this is where the published
+    `finding_key` is attached.
+    """
     from .rota_summary import issue_key
 
     codes = {'HANDOVER_OVERLAP', 'HANDOVER_AMBIGUOUS',
@@ -168,7 +172,7 @@ def grouped_rule_findings(findings, policies, *, tiers=None):
         secondary = [finding for finding in group if finding is not primary]
         result[n] = {**primary, 'detail': {**(primary.get('detail') or {}),
             'derived_findings': [*(primary.get('detail') or {}).get('derived_findings', []), *secondary]}} if secondary else primary
-    return result
+    return materialize_finding_keys(result)
 
 
 def index_person_rows(data):
@@ -1498,7 +1502,7 @@ def rotation_leave_findings(data, *, people=None):
                 'person_id': rotation['person_id'], 'start': start.isoformat(), 'end': end.isoformat(),
                 'rule_id': None, 'rule_version': None, 'remediation_type': 'override',
                 'detail': detail, 'outside_rota': False})
-    return findings
+    return materialize_finding_keys(findings)
 
 
 def exception_for(data, policy, person_id, a, b):
@@ -3235,7 +3239,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if quota_goals and (quota_report is not None or include_goals):
             from .fairness import evaluate_goals
             evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
-        return {'scope': 'quotas', 'findings': materialize_finding_keys(grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'))),
+        return {'scope': 'quotas', 'findings': grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
                 'quota_report': quota_report}
 
     if complete_partial and isinstance(partial['previous'].get('findings'), list):
@@ -4599,7 +4603,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     rounds = None if trial or skip_rounds else round_report(
         data, shifts, weekly, raw_policies, add, check, proof=_round_proof,
         breaches={f['code'] for f in findings if f['severity'] == 'error'} if weekly else set())
-    findings = materialize_finding_keys(grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')))
+    findings = grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'))
     check()
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']

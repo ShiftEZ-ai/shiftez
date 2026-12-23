@@ -82307,6 +82307,18 @@
         "additionalProperties": false,
         "description": "A finding from the shared validator; message is its user-facing reason.",
         "properties": {
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -83508,6 +83520,18 @@
         "additionalProperties": false,
         "description": "A finding from the shared validator; message is its user-facing reason.",
         "properties": {
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -85219,6 +85243,18 @@
         "additionalProperties": false,
         "description": "A finding from the shared validator; message is its user-facing reason.",
         "properties": {
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -86256,6 +86292,18 @@
         "additionalProperties": false,
         "description": "A finding from the shared validator; message is its user-facing reason.",
         "properties": {
+          "finding_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Finding Key"
+          },
           "code": {
             "title": "Code",
             "type": "string"

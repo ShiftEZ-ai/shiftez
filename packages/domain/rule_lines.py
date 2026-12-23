@@ -40,8 +40,21 @@ def read_quality_for(value):
     return quality if quality is not None else {}
 
 
-def department_catalogue_version(policies, *, default_actor_id=None, lineage=()):
-    """Legacy catalogues require conversion; verified default replacement lineages stay exempt."""
+def _idle(policy, day):
+    """Switched off, or past its last day (dates end exclusively): it binds no duty from `day` on. A rule that begins
+    later is not idle: it will bind, and nothing decides the version again when it starts."""
+    rule = policy['definition']['rule']
+    ends = [policy.get('ends_on')]
+    if rule['kind'] == 'block_quota' and not rule.get('repeat') and not policy['definition'].get('per_person'):
+        ends.append(rule.get('ends_on'))
+    return (not policy.get('active', True) or rule['kind'] == 'catalogue' and not rule.get('on', True)
+            or any(end is not None and str(end) <= str(day) for end in ends))
+
+
+def older_rules(policies, *, default_actor_id=None, lineage=(), day=None):
+    """The active rules in the older form; verified default replacement lineages stay exempt. `day`: the department's
+    day, to leave out the rules that are idle from then on. Without it each rule is judged by its form alone, as the
+    provenance of one rule must be."""
     policies = list(policies)
     by_id = {p['id']: p for p in [*lineage, *policies]}
 
@@ -63,11 +76,15 @@ def department_catalogue_version(policies, *, default_actor_id=None, lineage=())
             policy = previous
         return False
 
-    return 1 if any(
-        p.get('status') == 'active'
-        and (p['kind'] != 'catalogue' or p['definition']['rule'].get('catalogue_version', 1) == 1)
-        and not (p['kind'] != 'catalogue' and seeded_default(p))
-        for p in policies) else 2
+    return [p for p in policies if p.get('status') == 'active'
+            and (p['kind'] != 'catalogue' or p['definition']['rule'].get('catalogue_version', 1) == 1)
+            and not (day is not None and _idle(p, day))
+            and not (p['kind'] != 'catalogue' and seeded_default(p))]
+
+
+def department_catalogue_version(policies, *, default_actor_id=None, lineage=(), day=None):
+    """Older rules require conversion: 1 while any of them counts (older_rules), otherwise 2."""
+    return 1 if older_rules(policies, default_actor_id=default_actor_id, lineage=lineage, day=day) else 2
 
 
 def scoring_default_id(department_id, key):

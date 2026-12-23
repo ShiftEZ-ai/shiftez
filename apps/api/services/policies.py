@@ -19,7 +19,7 @@ from packages.domain.rule_lines import mandatory_safety_copies, trainee_place_ed
 from packages.domain.rule_serialization import stored_definition
 from apps.api import models as m
 from apps.api.auth import department_person, require_catalogue_read, require_permission, require_role, person_access, current_roles
-from apps.api.errors import require
+from apps.api.errors import Problem, require
 from apps.api.serialization import CHECK_SUMMARY, record, records_many, json_value
 from apps.api.snapshots import (DomainSnapshot, domain_snapshot, fingerprint, feasibility_fingerprints,
                                 snapshot_hash, snapshot_inputs, tag_data)
@@ -633,7 +633,7 @@ def require_policy_version(db, actor, *definitions, retained=(), converted=False
             m.CatalogueConversion.department_id == actor.department_id, m.CatalogueConversion.status == 'active'))
     if not converted:
         return
-    from .catalogue_version import department_version
+    from .catalogue_version import is_scoring_default
 
     def admitted(definition):
         rule = definition['rule']
@@ -643,17 +643,12 @@ def require_policy_version(db, actor, *definitions, retained=(), converted=False
             return False
         # Existing approved defaults and their reviewed successors retain their authenticated provenance on Undo.
         old = next((p for p in retained if p.definition == definition and p.approved_by is not None), None)
-        if old is not None:
-            candidate = {**record(old), 'status': 'active'}
-        elif previous := definition.get('replaces_id'):
+        if old is None and (previous := definition.get('replaces_id')):
             old = scoped(db, m.Policy, previous, actor)
             if not (old.status == 'active' and old.active and old.kind == rule['kind'] == old.definition['rule']['kind']
                     and old.definition['severity'] == 'advisory'):
                 return False
-            candidate = old
-        else:
-            return False
-        return department_version(db, actor.department_id, [candidate]) == 2
+        return old is not None and is_scoring_default(db, actor.department_id, old)
 
     require(all(admitted(d) for d in definitions), 'USE_CATALOGUE_V2',
             'Propose v2 catalogue lines or person scheduling facts in a converted department', 409)
@@ -986,7 +981,7 @@ def _activation_commands(command):
 
 def _require_catalogue_predecessors(db, actor, pending, decisions):
     """Check the entire batch against one active set, again inside the serialized writer."""
-    from .catalogue_version import catalogue_state
+    from .catalogue_version import catalogue_state, older_form_refusal
     from .rule_catalogue import NATIVE_LINE_ENTRIES
     from apps.api.errors import require_compatible_supervision
 
@@ -995,7 +990,7 @@ def _require_catalogue_predecessors(db, actor, pending, decisions):
     if not proposals:
         return
     active = policies_with_status(db, actor, 'active')
-    department, native = catalogue_state(db, actor.department_id, active)
+    _, native, older = catalogue_state(db, actor.department_id, active)
     by_entry = {}
     for policy in active:
         if policy.kind == 'catalogue':
@@ -1016,8 +1011,12 @@ def _require_catalogue_predecessors(db, actor, pending, decisions):
         if predecessor := definition.get('replaces_id'):
             merged.add(predecessor)
         if version == 2:
-            require(department != 1 or native and (entry in native or entry in NATIVE_LINE_ENTRIES),
-                    'STALE_REVISION', message, 409)
+            # Older rules approved meanwhile change nothing for this rule: each rule is checked and solved by its own
+            # version, and the other order of approvals gives the same rules. Only this entry's own original can go stale.
+            # The native line entries stay out while the department could still be converted: a mixed department
+            # accepts their proposals only because a native rule already precludes that (rule_catalogue.propose).
+            if older and not native and entry in NATIVE_LINE_ENTRIES:
+                raise Problem(409, 'STALE_REVISION', older_form_refusal(actor, older, waiting=True))
             require(not decision.replaces_ids, 'REPLACEMENT_KIND', 'Review other rule retirements separately', 409)
             require(merged == current.keys() and len(current) <= 1 and all(
                 row.definition['rule'].get('catalogue_version') == 2 for row in current.values()),

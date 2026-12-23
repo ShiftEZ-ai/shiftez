@@ -27,7 +27,7 @@ from apps.api.auth import can_read_rules, require_catalogue_read, require_permis
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from .policies import create_policy, grouping_proof, policies_with_status
-from .catalogue_version import catalogue_state
+from .catalogue_version import catalogue_state, older_form_refusal
 from apps.api.settings import Settings
 from . import independence
 
@@ -1266,7 +1266,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
               and not p['definition'].get('workspace_id')]
     registry = RULE_CATALOGUE_V2 if version == 2 else RULE_CATALOGUE
     if version == 1 and capture is None and catalogue_id is None:
-        department, native = catalogue_state(db, actor.department_id, rows)
+        department, native, _ = catalogue_state(db, actor.department_id, rows, day=day)
         if department == 1:
             registry = _mixed_registry(RULE_CATALOGUE, RULE_CATALOGUE_V2, rows, native)
     entry_ids = {entry['id'] for entry in registry}
@@ -2098,14 +2098,18 @@ def propose(db, actor, command):
         require(not current or current_rule.get('catalogue_version', 1) == version,
                 'DEPARTMENT_CONVERSION_REQUIRED', 'Keep the current rule version or use reviewed department conversion', 409)
     if value.catalogue_id != 'team_leads' and (version == 2 or current_rule.get('catalogue_version') == 2):
-        department, native = catalogue_state(db, actor.department_id)
+        department, native, older = catalogue_state(db, actor.department_id)
+        if version == 2 and current and current_rule.get('catalogue_version', 1) != 2:
+            # One rule per entry: an idle older rule no longer decides the version, but it still holds this entry.
+            raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED',
+                          older_form_refusal(actor, [record(current)], native=native or not older))
         if value.catalogue_id in native:
             require(version == 2, 'DEPARTMENT_CONVERSION_REQUIRED',
                     'Keep the current rule version or use reviewed department conversion', 409)
         elif version == 2 and department == 1 and not (native and value.catalogue_id in NATIVE_LINE_ENTRIES):
             # A stored v2 default can coexist with legacy rules. Keep the legacy entry for callers omitting the version.
             require('catalogue_version' in inherited and catalogue_entry(value.catalogue_id, value.catalogue_version) is not None,
-                    'DEPARTMENT_CONVERSION_REQUIRED', 'Convert the department through one reviewed proposal before authoring v2 rules', 409)
+                    'DEPARTMENT_CONVERSION_REQUIRED', older_form_refusal(actor, older, native=native), 409)
             inherited.pop('catalogue_version')
     if inherited:
         value = s.RuleProposalInput.model_validate({**inherited, **command.payload})

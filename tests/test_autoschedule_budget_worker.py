@@ -1357,6 +1357,7 @@ def test_an_error_between_the_solver_and_the_save_ends_the_run_as_failed(budget_
         return alive
 
     def broken(*args, **kwargs):
+        solved.set()
         assert beaten.wait(30)  # whatever a heartbeat would store is stored
         raise RuntimeError('synthetic')
 
@@ -1414,6 +1415,7 @@ def test_the_heartbeat_never_encodes_the_finished_result_a_second_time(budget_h,
         return alive
 
     def after_two_heartbeats(*args, **kwargs):
+        solved.set()
         assert beaten.wait(30)
         return review(*args, **kwargs)
 

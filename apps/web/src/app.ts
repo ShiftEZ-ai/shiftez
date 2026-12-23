@@ -7800,7 +7800,11 @@ function copySelected(data:WorkspaceData){
     inlineCheck(target,()=>ids.length>100?`Copy up to 100 sessions at a time (${ids.length} selected).`:'');
     const reason=routineNote();
     form.append(target.wrap,presets,reason.wrap);
-    const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,dateValue(target.input)),reason:routineReason(reason.input.value)}}));
+    const save=draftImpact(form,ctx(),()=>({kind:'shift.copy',expected_revision:data.workspace.revision,payload:{workspace_id:data.workspace.id,shift_ids:ids,offset_days:days(first,dateValue(target.input)),reason:routineReason(reason.input.value)}}),
+      false,undefined,undefined,undefined,undefined,undefined,
+      // Only the day can be refused here: a named supervisor is copied too, and has to be available on it.
+      ()=>data.shifts.some(s=>ids.includes(s.id)&&s.participants.some(p=>p.supervisor_person_id))
+        ?()=>'A named supervisor in these sessions can’t be kept on the new day. Choose another day, or change the supervisor in the session first.':undefined);
     return async()=>{await save();selected.clear();};
   },'Copy into draft');
 }
@@ -11230,7 +11234,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   const outsideGroup=outsideGroupLine(result);
   if(outsideGroup)body.append(outsideGroup);
   if(r?.phase_timings){
-    const stages=generationPhaseTimings(r.phase_timings,runSeconds);
+    const stages=generationPhaseTimings(r.search_waited_seconds==null?r.phase_timings:{...r.phase_timings,search_seconds:r.search_waited_seconds},runSeconds);
     if(r.first_solution_seconds!=null)stages.push(`first candidate after ${runSeconds(Number(r.first_solution_seconds))}`);
     details.append(el('p',{class:'muted run-phases'},stages.join(' · ')));
   }
@@ -11484,7 +11488,7 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
 const dismissedJobs=new Set<string>();
 /** The run whose buttons the open Auto-schedule panel shows (`data-run`, set by each draw). */
 const shownRun=()=>document.querySelector<HTMLElement>('#auto-panel:not([hidden]) .automatic-scheduling')?.dataset.run;
-/** Right before Apply, Stop, Add time or Cancel is sent: its run is still the one shown. */
+/** Right before Apply, Stop, Add time, Continue or Cancel is sent: its run is still the one shown. */
 const stillShown=(id:string)=>{const now=shownRun();if(now&&now!==id)throw new Error('The panel now shows another run · nothing was done.');};
 /** A press in the Auto-schedule panel is for the run it began on. The panel draws its buttons again when a job changes,
  *  and the browser then gives the click to whatever is drawn in that place. It acts only on the button pressed, or on the
@@ -11937,6 +11941,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     await renderPage();
   };
   const continueJob=async(id:string,options:{reason:string;minutes?:number})=>{
+    stillShown(id);
     const continued=await command<Row>('job.continue',options,id).catch(e=>supersededRun(e,w.id));
     if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');
     await loadQueuedJob(continued.job);
@@ -12347,7 +12352,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           // How much time to add is chosen per press, up to the run's ceiling (job.add_time takes any bounded amount); the
           // suggested step is the department's (Configuration › Auto-schedule & scoring › Timing).
           const add=editable&&searching&&!stopping&&room>=AUTO_SCHEDULE_LIMITS.minimum_minutes?button(`Add ${duration(step*60)}`,()=>{const more=timeField('extension_minutes',step,{label:'Time to add',max:room});
-              confirmAction('Add search time',`Give this search more time (up to ${duration(room*60)}). Preparation and final checks do not use this time.`,async reason=>{stillShown(running.id);await command('job.add_time',{minutes:more.value(),reason},running.id);queuedPolls=0;await load();},'Add time',more.wrap);},'ghost'):'';
+              confirmAction('Add search time',`Give this search more time (up to ${duration(room*60)}). Preparation before the search and the final checks afterwards do not use this time; work between search steps does.`,async reason=>{stillShown(running.id);await command('job.add_time',{minutes:more.value(),reason},running.id);queuedPolls=0;await load();},'Add time',more.wrap);},'ghost'):'';
           if(!cancelRun){
             const state={job:running,row:el('div',{class:'actions auto-run-actions'}),spacer:el('span',{class:'grow'}),cancel:null as unknown as HTMLButtonElement};
             const cancel=armed(button('Cancel',async()=>{stillShown(state.job.id);await command('job.cancel',{reason:'Cancelled from the Auto-schedule panel'},state.job.id,state.job.revision);await load();},'ghost run-cancel',{disabled:!editable,why:TERMS.cannotChangeRota,'data-run-stop':'','aria-label':'Cancel auto-schedule'}),'Discard this run?');

@@ -1349,6 +1349,144 @@ def test_dispatch_fails_closed_unless_github_accepts_it(tmp_path, http, curl_exi
     assert f"was not accepted (HTTP {shown})" in proc.stderr
 
 
+def _run_upload_limit(tmp_path: Path, *, existing: str | None, docker_exit: int = 0):
+    """Run the real upload limit step on a config only the stub sudo can read. Returns process, calls, config text."""
+    data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    (step,) = [step for step in data["jobs"]["build-and-publish"]["steps"]
+               if step.get("name") == "Limit Docker concurrent layer uploads"]
+    assert step["env"] == {"DAEMON_CONFIG": "/etc/docker/daemon.json"}
+    assert "/etc/" not in step["run"]
+    bin_dir, calls, config = tmp_path / "bin", tmp_path / "calls", tmp_path / "docker" / "daemon.json"
+    bin_dir.mkdir()
+    calls.touch()
+    if existing is not None:
+        config.parent.mkdir()
+        config.write_text(existing, encoding="utf-8")
+        config.chmod(0o000)
+    # Like root, the stub sudo can open the config; without it the file stays closed to the script.
+    _write_executable(bin_dir / "sudo", f"""#!/usr/bin/env bash
+echo "sudo $1" >> "{calls}"
+if [[ -e "{config}" ]]; then chmod 600 "{config}"; fi
+"$@"
+code=$?
+if [[ -e "{config}" ]]; then chmod 000 "{config}"; fi
+exit "$code"
+""")
+    for name, exit_code in (("systemctl", 0), ("docker", docker_exit)):
+        _write_executable(bin_dir / name, f'#!/usr/bin/env bash\necho "{name} $*" >> "{calls}"\nexit {exit_code}\n')
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "TMPDIR": str(tmp_path),
+           "DAEMON_CONFIG": str(config)}
+    proc = subprocess.run([BASH, "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True,
+                          check=False, timeout=60)
+    config.chmod(0o600)
+    return proc, calls.read_text(encoding="utf-8").splitlines(), config.read_text(encoding="utf-8")
+
+
+def test_docker_upload_limit_runs_before_any_other_docker_step():
+    steps = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build-and-publish"]["steps"]
+    (index,) = [i for i, step in enumerate(steps) if step.get("name") == "Limit Docker concurrent layer uploads"]
+    (buildx,) = [i for i, step in enumerate(steps) if step.get("uses", "").startswith("docker/setup-buildx-action@")]
+    assert index < buildx
+    assert not any("docker" in step.get("run", "") + step.get("uses", "") for step in steps[:index])
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("docker_exit", [0, 1])
+@pytest.mark.parametrize(
+    "existing", [None, '{"exec-opts": ["native.cgroupdriver=cgroupfs"], "max-concurrent-uploads": 5}'])
+def test_docker_upload_limit_updates_a_root_only_config(tmp_path, existing, docker_exit):
+    proc, calls, config = _run_upload_limit(tmp_path, existing=existing, docker_exit=docker_exit)
+    # The job stops when Docker does not come back.
+    assert (proc.returncode == 0) == (docker_exit == 0), proc.stderr
+    assert json.loads(config) == {**json.loads(existing or "{}"), "max-concurrent-uploads": 1}
+    read = ["sudo cat"] if existing else []
+    assert calls == ["sudo test", *read, "sudo install", "sudo systemctl", "systemctl restart docker", "docker info"]
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("existing", ["not json", "", "[]", "null", '"text"'])
+def test_docker_upload_limit_leaves_an_invalid_config_alone(tmp_path, existing):
+    proc, calls, config = _run_upload_limit(tmp_path, existing=existing)
+    assert proc.returncode != 0
+    assert config == existing
+    assert calls == ["sudo test", "sudo cat"]
+
+
+def _run_image_push(tmp_path: Path, *, failures: int, digest: str = TARGET_DIGEST):
+    """Run the real push step; the stub docker fails the first `failures` pushes. Returns process, calls, outputs."""
+    data = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    (step,) = [step for step in data["jobs"]["build-and-publish"]["steps"]
+               if step.get("name") == "Tag and push exact built image"]
+    bin_dir, calls, output = tmp_path / "bin", tmp_path / "calls", tmp_path / "output"
+    bin_dir.mkdir()
+    output.touch()
+    _write_executable(bin_dir / "docker", f"""#!/usr/bin/env bash
+echo "docker $*" >> "{calls}"
+case "$1" in
+  push)
+    echo "layer progress"
+    if (( $(grep -c '^docker push' "{calls}") <= {failures} )); then echo "unknown blob" >&2; exit 1; fi ;;
+  buildx) echo '"{digest}"' ;;
+esac
+""")
+    _write_executable(bin_dir / "sleep", f"""#!/usr/bin/env bash
+echo "sleep $*" >> "{calls}"
+""")
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "IMAGE_NAME": REPO,
+        "LOCAL_TAG": "local:built",
+        "PRIMARY_TAG": f"{REPO}:one",
+        "TAGS": f"{REPO}:one,{REPO}:two",
+        "GITHUB_OUTPUT": str(output),
+    }
+    assert set(step["env"]) <= set(env)
+    proc = subprocess.run([BASH, "-e", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True,
+                          check=False, timeout=60)
+    return proc, calls.read_text(encoding="utf-8").splitlines(), output.read_text(encoding="utf-8").splitlines()
+
+
+PUSH_ONE = f"docker push {REPO}:one"
+PUSH_TWO_AND_INSPECT = [
+    f"docker tag local:built {REPO}:two",
+    f"docker push {REPO}:two",
+    f"docker buildx imagetools inspect {REPO}:one --format {{{{json .Manifest.Digest}}}}",
+]
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("failures", [0, 1, 3])
+def test_image_push_retries_only_the_push_of_the_built_image(tmp_path, failures):
+    proc, calls, outputs = _run_image_push(tmp_path, failures=failures)
+    assert proc.returncode == 0, proc.stderr
+    retries = [call for delay in (5, 10, 20)[:failures] for call in (f"sleep {delay}", PUSH_ONE)]
+    assert calls == [f"docker tag local:built {REPO}:one", PUSH_ONE, *retries, *PUSH_TWO_AND_INSPECT]
+    assert outputs == [f"digest={TARGET_DIGEST}", f"image_ref={TARGET_REF}"]
+    # Every attempt's own output stays in the log.
+    assert proc.stdout.count("layer progress") == failures + 2
+    assert proc.stderr.count("unknown blob") == failures
+    assert re.findall(r"Push attempt (\d)/4 failed", proc.stderr) == [str(n + 1) for n in range(failures)]
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+def test_image_push_fails_closed_after_four_attempts(tmp_path):
+    proc, calls, outputs = _run_image_push(tmp_path, failures=99)
+    assert proc.returncode == 1
+    assert calls == [f"docker tag local:built {REPO}:one", PUSH_ONE, "sleep 5", PUSH_ONE, "sleep 10", PUSH_ONE,
+                     "sleep 20", PUSH_ONE]
+    assert outputs == []
+    assert f"::error::Push failed for {REPO}:one after 4 attempts." in proc.stderr
+
+
+@pytest.mark.skipif(not BASH, reason="bash is unavailable")
+@pytest.mark.parametrize("digest", ["", "sha256:short", "sha512:" + "2" * 64])
+def test_image_push_rejects_a_malformed_manifest_digest(tmp_path, digest):
+    proc, _, outputs = _run_image_push(tmp_path, failures=0, digest=digest)
+    assert proc.returncode != 0
+    assert outputs == []
+
+
 def test_delivery_doc_covers_lkgr_schema_pinned_rollback_and_three_tier_runbook():
     delivery = (ROOT / "DELIVERY.md").read_text(encoding="utf-8")
     for required in (

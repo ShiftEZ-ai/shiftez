@@ -2314,7 +2314,7 @@ class GenerationOptions(Schema):
     # Titles and descriptions are the words every screen uses for these times (GENERATION_TIME_FIELDS, one source).
     search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
-        title='Search time', description='Preparation and final checks do not use the search time.')
+        title='Search time', description='How long the search improves the schedule. Preparation, final checks and finding a first schedule may take extra time.')
     max_search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_max_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
         title='Maximum search time', description='The longest a run may search, Add time included.')
@@ -2343,7 +2343,7 @@ class GenerationOptions(Schema):
         description='Used to say why a place cannot be filled.')
     generation_stop_grace_seconds: int = Field(default=10, ge=1, le=15, strict=True,
         title='Time to finish after Stop',
-        description='Shared allowance for final checks and scoring after Stop. An unchecked incumbent stays resumable; an unfinished score is unavailable.')
+        description='A schedule already found always finishes its final checks. Scoring that takes longer than this is left out.')
     mode: Literal['rebalance', 'fill_gaps'] = 'fill_gaps'
     weight_preset: GenerationWeightPreset = 'department_defaults'
     objective_order: list[Literal['targets', 'preferences', 'changes', 'balance']] = Field(
@@ -9422,6 +9422,133 @@ class GenerationSearchStop(Schema):
     detail: str = ''
 
 
+class DecisionReason(Schema):
+    """Why one person was not used. An absence is only "unavailable": its private reason is never part of it."""
+    code: str
+    category: Literal['leave', 'away_rotation', 'restriction', 'unqualified', 'not_qualified', 'quota_cap',
+                      'rest_or_transition', 'overlap', 'mandatory_cover_elsewhere', 'supervision', 'leadership',
+                      'locked_session', 'rule_blocked', 'not_checked', 'no_blocker_found', 'continuity_break',
+                      'higher_seniority_tier_present', 'higher_lead_priority_present', 'more_rotation_turns',
+                      'other_candidate_selected', 'not_assigned_to_session', 'same_day_continuity', 'consecutive_repeat']
+    message: str
+    rule_id: ID | None = None
+    other_shift_id: ID | None = None
+    winning_tier: int | None = Field(default=None, ge=1)
+    winning_tier_label: str | None = None
+    higher_tier_blocker_ids: list[ID] = Field(default_factory=list)
+    higher_tier_blocker_names: list[str] = Field(default_factory=list)
+
+
+class SkippedPriorityReason(DecisionReason):
+    count: int = Field(ge=1)
+
+
+class SkippedPriorityCandidate(Schema):
+    person_id: ID
+    display_name: str
+    reasons: list[DecisionReason]
+
+
+class SkippedPriorityService(Schema):
+    """A higher-priority place left open, and what is known about each person who could have filled it."""
+    shift_id: ID
+    start: datetime
+    end: datetime
+    service_ids: list[ID]
+    service_names: list[str]
+    location_id: ID
+    assignment_type_id: ID
+    assignment_type_name: str | None = None
+    priority_tier: int
+    order_scope: Literal['location', 'department']
+    rule_id: ID
+    rule_version: int | None = None
+    rule_name: str | None = None
+    line_id: ID | None = None
+    required: int = Field(ge=0)
+    assigned: int = Field(ge=0)
+    open: int = Field(ge=0)
+    lower_priority_filled_shift_ids: list[ID]
+    reasons: list[SkippedPriorityReason]
+    candidates: list[SkippedPriorityCandidate]
+    message: str
+
+
+class LeadTurnCount(Schema):
+    """One person's earlier lead turns under one rule; each rule keeps its own count."""
+    rule_id: ID
+    rule_name: str | None = None
+    turns: int = Field(ge=0)
+
+
+class DecisionPerson(Schema):
+    person_id: ID
+    display_name: str
+    matched_tier: int | None = Field(default=None, ge=1)
+    matched_tier_label: str | None = None
+    prior_turns: int | None = Field(default=None, ge=0)
+
+
+class DecisionSkippedPerson(DecisionPerson):
+    reasons: list[DecisionReason]
+    turn_counts: list[LeadTurnCount] = Field(default_factory=list)
+
+
+class LeadSelectedPerson(DecisionPerson):
+    lead_priority: float = 0
+    turn_counts: list[LeadTurnCount] = Field(default_factory=list)
+    reason: Literal['highest_eligible_seniority_tier', 'lower_seniority_tier', 'fewest_rotation_turns',
+                    'higher_lead_priority', 'only_eligible_candidate', 'eligible_lead']
+    message: str
+
+
+class RotationSelectedPerson(DecisionPerson):
+    within_tolerance: bool
+    same_day_continuation: bool
+    reason: Literal['same_day_continuity', 'highest_eligible_seniority_tier', 'lower_seniority_tier',
+                    'fewest_rotation_turns', 'within_fair_rotation_tolerance', 'assigned_outside_tolerance']
+    message: str
+
+
+class DecisionSession(Schema):
+    shift_id: ID
+    start: datetime
+    end: datetime
+    service_ids: list[ID]
+    assignment_type_id: ID
+    assignment_type_name: str | None = None
+
+
+class LeadDecision(DecisionSession):
+    """Why a session's team lead was chosen and the other candidates were not."""
+    rule_ids: list[ID]
+    selected: list[LeadSelectedPerson]
+    skipped: list[DecisionSkippedPerson]
+
+
+class RotationDecision(DecisionSession):
+    """Whose turn it was under one alternation or fewest-turns rule."""
+    day: date
+    rule_id: ID
+    rule_version: int | None = None
+    rule_name: str | None = None
+    rule_kind: Literal['duty_alternation', 'balance_goal']
+    alternation_unit: Literal['day', 'session']
+    sequence_starts_on: date | None = None
+    tolerance_percent: float = Field(ge=0)
+    tolerance_units: float | None = Field(default=None, ge=0)
+    selected: list[RotationSelectedPerson]
+    skipped: list[DecisionSkippedPerson]
+
+
+class GenerationSummary(BaseModel):
+    """A run's placement rationale; the summary's other counts and lists are retained as the engine wrote them."""
+    model_config = ConfigDict(extra='allow')
+    skipped_priority_services: list[SkippedPriorityService] = Field(default_factory=list)
+    lead_decisions: list[LeadDecision] = Field(default_factory=list)
+    rotation_decisions: list[RotationDecision] = Field(default_factory=list)
+
+
 class JobResult(BaseModel):
     """Shared job outcome fields; engine-specific proposal and evidence fields are retained."""
     model_config = ConfigDict(extra='allow')
@@ -9429,6 +9556,7 @@ class JobResult(BaseModel):
     solver_status: Literal['OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'] = 'UNKNOWN'
     score: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
     generation_outcome: GenerationOutcome | None = Field(default=None, exclude_if=lambda value: value is None)
+    summary: GenerationSummary | None = Field(default=None, exclude_if=lambda value: value is None)
     change_count: int | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
     not_applied: list[GenerationNotApplied] = Field(default_factory=list)
     declined_wishes: list[DeclinedWish] = Field(default_factory=list)
@@ -9527,6 +9655,7 @@ class AutoscheduleProgress(BaseModel):
     time_limit_seconds: float | None = None
     first_solution_seconds: float | None = None
     search_elapsed_seconds: float = 0
+    search_waited_seconds: float | None = None
     best_score: AutoscheduleBestScore | None = None
     precheck_issues: list[AutoschedulePrecheckIssue] = Field(default_factory=list,
         max_length=AUTOSCHEDULE_PRECHECK_LIMITS['issues'])

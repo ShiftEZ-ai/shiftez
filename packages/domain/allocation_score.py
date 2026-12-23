@@ -69,6 +69,43 @@ def _sequence_start_date(rule):
     return value if isinstance(value, date) else date.fromisoformat(str(value))
 
 
+def prior_lead_turns(data, goals):
+    """Duty id -> [(goal, person -> lead turns before that duty)], one entry per goal whose sequence has started.
+
+    Every goal keeps its own total: its ledger history, then this rota's earlier credited turns. Duties around the
+    rota are already in that history, so only the rota's own duties add to it."""
+    from .fairness import goal_applies
+    if not goals:
+        return {}
+    focus = set(data.get('focus_ids') or [s['id'] for s in data['shifts']])
+    zone = zone_info(data['organisation']['timezone'])
+    shifts = sorted((s for s in data['shifts'] if s['id'] in focus and not inactive(s)),
+                    key=lambda s: (aware(s['start']), s['id']))
+    credited = leadership.lead_turn_pairs(data, shifts)
+    totals = [{pid: int(row.get('value', 0)) for pid, row in history.items()} for _, history in goals]
+    result = {}
+    for day, day_shifts in groupby(shifts, key=lambda s: aware(s['start']).astimezone(zone).date()):
+        started = [(policy, counts, set()) for (policy, _), counts in zip(goals, totals)
+                   if (first := _sequence_start_date(policy['definition']['rule'])) is None or day >= first]
+        for _, simultaneous in groupby(day_shifts, key=lambda s: aware(s['start'])):
+            earned = []
+            for shift in simultaneous:
+                result[shift['id']] = [(policy, dict(counts)) for policy, counts, _ in started]
+                for p in shift['participants']:
+                    if (shift['id'], p['person_id']) in credited:
+                        earned.extend((policy, counts, led, p['person_id']) for policy, counts, led in started
+                                      if goal_applies(data, policy, p['person_id'], shift, aware(p['start']), aware(p['end'])))
+            for policy, counts, led, pid in earned:
+                if policy['definition']['rule'].get('alternation_unit', 'session') == 'day':
+                    led.add(pid)
+                else:
+                    counts[pid] = counts.get(pid, 0) + 1
+        for _, counts, led in started:
+            for pid in led:
+                counts[pid] = counts.get(pid, 0) + 1
+    return result
+
+
 def least_used_lead_items(data, goals, *, choices=None, participants=None, leads=None, math=None, strengths=None,
                           objectives=None, details=None):
     """Evaluate or compile the same windowed turn counts and present-group minimum."""

@@ -540,7 +540,7 @@ def test_confirmation_receipt_does_not_prepare_twice(request, database):
     assert h.get("coordinator", "/api/publications/" + pid)["snapshot"] == source
     # Full findings/quota leakage was unproven: the serializer already strips them before persistence.
     assert not {"findings", "coverage", "quota_report"} & set(result.get("validation") or {})
-    assert set(result) == {"swap", "receipt_id", "activity"}
+    assert set(result) == {"swap", "receipt_id", "activity", "inputs_moved"}
     assert h.seed["people"][2] not in str(result)
 
 

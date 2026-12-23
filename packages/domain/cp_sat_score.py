@@ -98,7 +98,16 @@ class ScoreModel:
     def record(self, output, operation, operands):
         program = getattr(self.model, '_score_program', None)
         if program is not None:
-            program['ops'].append([output.index, operation, [score_expression(x) for x in operands]])
+            # A department's score has many thousand steps, and one step can read every choice: notice Stop in both.
+            check = getattr(self.model, '_check_budget', None) or (lambda: None)
+            if len(program['ops']) % 64 == 0:
+                check()
+            rows = []
+            for position, operand in enumerate(operands, 1):
+                if position % 2048 == 0:
+                    check()
+                rows.append(score_expression(operand))
+            program['ops'].append([output.index, operation, rows])
 
     def temporary(self, operation, operands):
         """Negative registers are metadata only; no native variable or constraint is added."""
@@ -449,6 +458,7 @@ def workload_component(model, data, choices, participants, measure, *, policy=No
     quantities = {key: amount * scale // unit for key, amount in quantities.items()}
     bounds = {pid: [0, 0] for pid in people}
     for key, amount in quantities.items():
+        check()
         low, high = q.bounds(aug_choices[key])
         bounds[key[1]][0] += min(amount * low, amount * high)
         bounds[key[1]][1] += max(amount * low, amount * high)

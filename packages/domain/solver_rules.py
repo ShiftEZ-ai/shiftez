@@ -41,7 +41,8 @@ from .rule_serialization import stored_definition
 # 67: count workload-eligible closed shifts in solver quotas/goals/score, compile mandatory share caps, and tie-break weekly supervision spread.
 # 68: allow locked share-cap breaches without blocking unrelated open sessions, and include workload-counted closed shifts in pair_limit opportunities.
 # 69: rule checks treat only immovable seats as kept work and prove any open place or share-cap excess they leave unavoidable.
-COMPILER_VERSION = 'cp-sat-69'
+# 73: count prior turns from fairness_history in DutyAlternation (#4211); 70, 71 and 72 are reserved for #3944, #4134 and #4204.
+COMPILER_VERSION = 'cp-sat-73'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

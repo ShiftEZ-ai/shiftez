@@ -159,48 +159,26 @@ def _result(run):
 
 # These native entries have independent lines. They never translate a legacy entry or take over its identity.
 NATIVE_LINE_ENTRIES = frozenset({'spread_evenly', 'allocation_order', 'absence_closure'})
-KNOWN_KINDS = frozenset(kind for kind, *_ in s.RULE_KINDS)
 
 
-def _rule_of(row):
-    """The stored rule of a row; one that cannot be read is an empty rule, never an error."""
+def _department_rule(row):
+    """The catalogue rule of a waiting or active row; {} for one rota's own, an older kind or one that cannot be read."""
     definition = row.get('definition')
     rule = definition.get('rule') if isinstance(definition, dict) else None
-    return rule if isinstance(rule, dict) and all(isinstance(rule.get(key, ''), str) for key in ('kind', 'id')) else {}
-
-
-def _older_entry(row, kind):
-    """The first catalogue's entry a rule of an older kind is listed under: '' for a known kind it has no entry for, None
-    for a rule that cannot be placed because it cannot be read."""
-    try:
-        return migration.entry_of(row)
-    except migration.Kept:
-        return '' if kind in KNOWN_KINDS else None
-    except (KeyError, TypeError, ValueError, AttributeError):
-        return None
+    return rule if (row['status'] in ('active', 'proposed') and isinstance(rule, dict) and rule.get('kind') == 'catalogue'
+                    and isinstance(rule.get('id'), str) and not definition.get('workspace_id')) else {}
 
 
 def _mixed_registry(legacy, native, rows, native_ids):
-    live = [(row, _rule_of(row)) for row in rows if row['status'] in ('active', 'proposed')]
-    # An active or pending legacy entry retains its own editor and approval diff.
-    occupied = {rule.get('id') for _, rule in live
-                if rule.get('kind') == 'catalogue' and rule.get('catalogue_version', 1) == 1}
-    # A pending proposal stays visible for its review or withdrawal, also when an older rule was approved, or the last
-    # native rule retired, meanwhile. One for a single rota is not the department's: its draft may be private.
-    waiting = {rule.get('id') for row, rule in live if row['status'] == 'proposed' and rule.get('catalogue_version') == 2
-               and not row['definition'].get('workspace_id')}
+    """The first catalogue, with each entry in the version of the department's own rule there, waiting or approved."""
+    rules = [(row['status'], rule) for row in rows if (rule := _department_rule(row))]
+    older = {rule['id'] for _, rule in rules if rule.get('catalogue_version', 1) != 2}
+    approved = {rule['id'] for status, rule in rules if status == 'active' and rule['id'] in native_ids}
+    waiting = {rule['id'] for status, rule in rules if status == 'proposed' and rule['id'] != 'team_leads'}
+    shown = (approved | waiting | (NATIVE_LINE_ENTRIES if approved else set())) - older
     entries = {entry['id']: entry for entry in legacy}
-    entries.update((entry['id'], entry) for entry in native
-                   if entry['id'] not in occupied and (entry['id'] in native_ids
-                       or entry['id'] in waiting and (entry['id'] in NATIVE_LINE_ENTRIES or entry['id'] not in entries)
-                       or entry['id'] in NATIVE_LINE_ENTRIES and native_ids))
-    # Both catalogues have a "Rest between duties": an empty older row gives way, or it would read Off beside the one on.
-    # Beside an older rule that cannot be placed it stays: that rule may be its own.
-    first = {entry['id'] for entry in legacy}
-    names = {entry['name'] for entry in entries.values() if entry['id'] not in first}
-    held = occupied | {_older_entry(row, rule.get('kind')) for row, rule in live if rule.get('kind') != 'catalogue'}
-    return [entry for entry in entries.values() if entry['id'] not in first or entry['name'] not in names
-            or entry['id'] in held or None in held]
+    entries.update((entry['id'], entry) for entry in native if entry['id'] in shown)
+    return entries.values()
 
 
 def catalogue_version(db, actor, catalogue_id, status):
@@ -1285,7 +1263,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     """Every catalogue entry with its active editable rule and the version waiting for approval (with what it changes),
     each line's reach today and how many lines a more specific one outranks."""
     from packages.contracts.rule_catalogue import (FAMILIES, RULE_CATALOGUE, RULE_CATALOGUE_V2, CATALOGUE_MAPPING,
-                                                 catalogue_counts, workload_fields)
+                                                 catalogue_counts)
     from packages.domain.rule_lines import attention, inherited, tier, line_validity
     from . import independence
     require_catalogue_read(actor, None if in_force_only else 'policies')
@@ -1339,8 +1317,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
     would, reach = _reach(data, list(tagged.values()), a, b, strength_copies=strength_copies)
     waiting_by_entry = {}
     for row in rows:
-        if row['status'] == 'proposed':
-            waiting_by_entry.setdefault(row['definition']['rule'].get('id'), row)
+        if row['status'] == 'proposed' and (rule := _department_rule(row)):
+            waiting_by_entry.setdefault(rule['id'], row)
     waiting_checks = {}
     for entry in registry:
         if catalogue_id is not None and entry['id'] != catalogue_id:
@@ -1409,19 +1387,18 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         for row in supplements:
             row['reach'] = reached.get(row['id'], 0)
     stored = {line["id"]: line for p in [*active, *projected] for line in p["definition"]["rule"].get("lines") or []}
+    # One name, one answer: an empty row would read Off beside the rule of that name. Rules of an older kind are listed
+    # on the page by themselves, in every state.
+    holds = {entry['id']: bool(entry['rule'] or entry['proposed'] or entry['also_in_force']) for entry in entries}
+    held = {entry['name'] for entry in entries if holds[entry['id']]}
+    entries = [entry for entry in entries if holds[entry['id']] or entry['name'] not in held]
     if version == 2:
         for entry in entries:
             if entry["rule"]:
                 rule = entry["rule"]["definition"]["rule"]
                 visible = [line for line in rule["lines"] if include_hidden or not line.get("ends_on") or line["ends_on"] > str(day)]
                 entry["hidden_lines"] = len(rule["lines"]) - len(visible)
-                entry["rule"] = {**entry["rule"], "definition": {**entry["rule"]["definition"], "rule": {
-                    **rule, "lines": [{**line, **workload_fields(rule, line)} for line in visible]}}}
-            # A proposal's lines read as the editor's do: the measure and period its settings stand for.
-            if entry["proposed"]:
-                rule = entry["proposed"]["definition"]["rule"]
-                entry["proposed"] = {**entry["proposed"], "definition": {**entry["proposed"]["definition"], "rule": {
-                    **rule, "lines": [{**line, **workload_fields(rule, line)} for line in rule.get("lines") or []]}}}
+                entry["rule"] = {**entry["rule"], "definition": {**entry["rule"]["definition"], "rule": {**rule, "lines": visible}}}
         if not include_hidden:
             entries = [entry for entry in entries if entry['also_in_force'] or entry["proposed"] or entry["rule"] and
                        entry["rule"]["definition"]["rule"].get('on', True) and entry["rule"]["definition"]["rule"]["lines"]]
@@ -1464,11 +1441,7 @@ def _captured_rule_details(row):
     kind = definition['rule']['kind']
     details = {key: row.get(key) for key in ('id', 'name', 'starts_on', 'ends_on')}
     if kind == 'catalogue':
-        from packages.contracts.rule_catalogue import workload_fields
         definition = _display_safety_levels(row, captured=True)['definition']
-        rule = definition['rule']
-        definition = {**definition, 'rule': {**rule, 'lines': [
-            {**line, **workload_fields(rule, line)} for line in rule['lines']]}}
     else:
         stored = definition.get('severity', 'mandatory')
         level = effective_severity(kind, stored)
@@ -1489,7 +1462,8 @@ def _display_safety_slots(numbers):
 
 
 def _display_safety_levels(policy, *, captured=False):
-    from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
+    """A rule as the page shows it: why a level is mandatory, and the measure and period a line's settings stand for."""
+    from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number, workload_fields
     from packages.domain.rule_lines import has_value
 
     definition = policy['definition']
@@ -1509,7 +1483,7 @@ def _display_safety_levels(policy, *, captured=False):
             slot = slot_for_number(entry, key, rule, line, numbers)
             if reason := _safety_reason(slot):
                 reasons[key] = reason
-        lines.append({**line, 'mandatory_reasons': reasons} if reasons else line)
+        lines.append({**line, **workload_fields(rule, line), **({'mandatory_reasons': reasons} if reasons else {})})
     return {**policy, 'definition': {**definition, 'rule': {**rule, 'lines': lines}}}
 
 

@@ -171,7 +171,8 @@ def test_the_failed_page_is_where_the_rule_runs():
     assert "if(update==='reload')return;" in app
     assert "button('Reload to update'" in app
     # The dirty-close rule and the update bar are app.ts's, given to the one step.
-    assert "staleHooks({unsaved:()=>unsavedNow()||!!document.querySelector('dialog[open]'),ask:()=>newVersion()});" in app
+    assert "staleHooks({unsaved:()=>reloadLoses()||ownUnconfirmedNow()||!!document.querySelector('dialog[open]'),ask:()=>newVersion()," in app
+    assert "const reloadLoses=()=>unsavedNow()||guardedDirty()||" in app
     # No new polling: the server's build comes from the pulse the app already reads.
     assert "if(!build)return;noticeServerBuild(build);" in app
     assert "seenActivity=p.activity;noticeNewVersion(p.build);" in app  # the start-up pulse it already reads

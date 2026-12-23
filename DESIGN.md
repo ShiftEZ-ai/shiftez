@@ -515,7 +515,8 @@ and a desktop window narrowed below it gets the same rule at once.
   toolbar and data under one banner, "Couldn’t refresh · showing data from HH:MM" (a server error adds the server's message when it is a sentence for people, its problem detail, never a bare status phrase such as "Service unavailable") with Retry inside it (app.ts
   `showStale`); on a rota the footer says "May be out of date" too, and Submit, Approve and Publish wait for a read; a page that showed nothing shows `readFailed()` (above): "Couldn’t load <page>." with the same server-message rule and Retry inside it, plus Report this problem on a 5xx or lost connection. In a tab still
   running an older bundle than the pulse's `build`, that failure reloads once onto the new one ("Updated to the latest
-  version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. An
+  version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. A
+  reload waits for a save of the person's own; one that was refused or not confirmed keeps the page and its reason. An
   error message, an error notice or an uncaught error there (a bug or server fault) takes the same one step
   (`stale_bundle.ts` `updateAfter`, once per bundle).
 - Feedback (`feedback.ts`): one dialog from the account menu, the footer, Ctrl Shift F, Ctrl K

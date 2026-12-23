@@ -130,7 +130,9 @@ import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_setti
 import {WEB_COMMIT} from './build.js';
 import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,OFFLINE_DUTIES_TTL_HOURS_LIMITS} from './generated.js';
 import {upcoming} from './agenda.js';
-import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter} from './stale_bundle.js';
+import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter,afterSaves} from './stale_bundle.js';
+import {openSaveNow} from './api.js';  // an own save a reload would drop
+import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover or side panel
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
@@ -1481,7 +1483,14 @@ function shortcutsDialog(){
 }
 type About={version:string;release:string;commit:string|null;build_date:string|null;image_digest:string|null;dev_build?:string|null;deployment:string;migration:string;
   engines:Record<'compiler'|'validator'|'greedy'|'score'|'fairness',string>;worker:{release:string|null;last_seen_at:string}|null};
-const reloadToUpdate=()=>location.reload();
+/** Reload, pressed: an own save still open ends first (the button is busy meanwhile). One that was not saved keeps the page
+ *  and its reason; the next press reloads. After the wait, with something unsaved, the page's own question: Discard changes
+ *  reloads at once, so its answer never covers what is typed later. A save begun over the question (a message's Undo)
+ *  starts this again. Two buttons pressed (the update bar's, About's) share one wait, so there is one question. */
+let reloadPressed:Promise<unknown>|null=null;
+const reloadToUpdate=(reload:()=>void=()=>location.reload()):unknown=>openSaveNow()?reloadPressed??=afterSaves().then(well=>{reloadPressed=null;return well?reloadToUpdate(reload):undefined;})
+  :reloadLoses()?void leaveGuard('',()=>{if(openSaveNow())void reloadToUpdate(reload);else reloadAgreedOnce(reload);},'Your changes on this page are lost if you reload it.')
+  :reload();
 const WEB_RELEASE=APP_VERSION+(WEB_COMMIT?`+${WEB_COMMIT}`:'');
 /** What is running (GET /api/about): one image carries the API, worker and web client, so any difference is a stale
  *  page or a worker still on another image during a deploy. Builds compare as version+commit (two DEV builds of one
@@ -1507,7 +1516,7 @@ function aboutDialog(){
       body.replaceChildren(el('p',{class:'about-release'},a.version),
         a.dev_build?el('p',{class:'muted about-dev-build'},a.dev_build):'',
         el('div',{class:'about-status'},...(problems.length?problems.map(p=>badge(p,'warn','',{icon:'alert'})):[badge('Frontend and backend run the same release','ok','',{icon:'check'})])),
-        stale?el('div',{class:'about-actions'},button('Reload to update',reloadToUpdate,'primary')):'',
+        stale?el('div',{class:'about-actions'},button('Reload to update',()=>reloadToUpdate(),'primary')):'',
         el('dl',{class:'request-facts about-facts'},...facts.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},v)])),
         el('div',{class:'about-actions'},copy));
     },e=>body.replaceChildren(note((e as Error).message,'error',e)));
@@ -2166,7 +2175,16 @@ function leaving(then?:()=>void,where='another page'){
   return false;
 }
 // Staged Sheet cells (the Bulk editor's and every list's Sheet) live only in this tab: a reload or close asks first.
-window.addEventListener('beforeunload',e=>{if(leaveCheck?.()||sheetStagedCount())e.preventDefault();});
+// `reloadAgreed`: Discard changes already answered for this one reload (reloadToUpdate); not for a later one if it fails.
+let reloadAgreed=false;
+const reloadAgreedOnce=(reload:()=>void)=>{reloadAgreed=true;try{reload();}catch(e){reloadAgreed=false;throw e;}};
+window.addEventListener('beforeunload',e=>{const agreed=reloadAgreed;reloadAgreed=false;if(!agreed&&(leaveCheck?.()||sheetStagedCount()))e.preventDefault();});
+/** Closing or leaving the tab would drop an own save, or its "Check the rota": asked only while there is one. The listener
+ *  exists only then, so it never keeps the page out of the browser's back/forward cache. */
+const askBeforeLeaving=(e:BeforeUnloadEvent)=>{if(me)e.preventDefault();};  // signed out, it is nobody's here
+const guardTab=()=>(openSaveNow()||ownUnconfirmedNow()?window.addEventListener:window.removeEventListener)('beforeunload',askBeforeLeaving);
+for(const t of ['rota-save-pending','rota-saving','rota-saved','rota-save-settled','rota-save-failed','rota-save-outlived','rota-unconfirmed-read'])window.addEventListener(t,guardTab);
+onSessionReset(guardTab);
 /** The address beyond the page: a tab or record (`#system/audit`) and a query (`#requests?type=swap`). Pages read them;
  * a tab switch writes them. Old addresses arrive through ROUTE_ALIASES (routes.ts). */
 let routeParts:string[]=[],routeQuery=new URLSearchParams();
@@ -3001,7 +3019,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     if(update==='reload')return;
     const failedNotice=(retry?:()=>void)=>{
       const failed=readFailed(failedPageName(),e,update==='ask'?undefined:retry,undefined,view==='requests'?requestsWaiting():undefined);
-      if(update==='ask'&&!refused(e))failed.firstChild!.after(' ',button('Reload to update',()=>{if(!reloadFor(serverBuild))reloadToUpdate();},'primary small'));
+      if(update==='ask'&&!refused(e))failed.firstChild!.after(' ',button('Reload to update',()=>reloadToUpdate(()=>{if(!reloadFor(serverBuild))location.reload();}),'primary small'));
       return failed;
     };
     if(drawFailureAction({waited,hasShown,unsaved,update,sessionEnded,unreachable,expired})==='keep-notice'){
@@ -8220,13 +8238,15 @@ async function departmentSettingsPage(target:HTMLElement,mySerial:number){
   let dept=me!.department,deptBase=drawnBase(dept);
   // Every route page: the configured swap route must stay choosable even when it is not on the first page.
   const allRoutes:Row[]=[];
-  const [access,routesLoaded,bulkNow,brandingInit]=await Promise.all([
+  const [accessReply,routesLoaded,bulkNow,brandingInit]=await Promise.all([
     initialAccess?Promise.resolve(initialAccess):get<Row>('/api/access').catch(e=>{if(sessionChanged(e))throw e;accessUnread=(e as Error).message;return {} as Row;}),
     (async()=>{try{for(let offset=0;;offset+=100){const page=await get<{routes:Row[];has_more:boolean}>(`/api/review-routes?limit=100&offset=${offset}`);allRoutes.push(...page.routes);if(!page.has_more)break;}return true;}catch(e){if(sessionChanged(e))throw e;return false;}})(),
     get<{settings:Record<string,number>}>('/api/bulk/settings').then(r=>r.settings).catch(e=>{if(sessionChanged(e))throw e;bulkUnread=(e as Error).message;return {} as Record<string,number>;}),
     brandingPanel(),
   ]);
   if(mySerial!==renderSerial)return;
+  // Its own copy: a save here changes it, and a kept reply is given again when the server answers the same (api.ts kept).
+  const access={...accessReply};
   const routes=allRoutes.filter(r=>r.purpose==='swap'&&r.status==='active');
   // Bulk changes: the department's effective limits (its own, else the deployment's), labels and bounds from the contract.
   // The bulk limits as saved; unread (the request failed), they are shown read only and never sent with a save.
@@ -13801,14 +13821,19 @@ function noticeNewVersion(build:string|null|undefined){
  *  are in About Rota. */
 /** Entries not yet saved on screen: a form's unsaved-changes guard, a docked panel, staged sheet cells. */
 const unsavedNow=()=>!!leaveCheck?.()||dockDirty()||sheetStagedCount()>0;
+/** What a reload would lose of them: also a popover's or side panel's form (guard) and a typed reason to break a rule. */
+const reloadLoses=()=>unsavedNow()||guardedDirty()||[...document.querySelectorAll<HTMLInputElement>('form.wk-override input')].some(i=>!!i.value);
 // maintenance: any failure in an outdated tab (stale_bundle.ts updateAfter) keeps the dirty-close rule: unsaved or a dialog open, the update bar.
-staleHooks({unsaved:()=>unsavedNow()||!!document.querySelector('dialog[open]'),ask:()=>newVersion()});
+// An unconfirmed own save counts too: its reload would take the "Check the rota" away.
+let reloadWaiting:(()=>void)|null=null;
+staleHooks({unsaved:()=>reloadLoses()||ownUnconfirmedNow()||!!document.querySelector('dialog[open]'),ask:()=>newVersion(),
+  waiting:on=>{reloadWaiting?.();reloadWaiting=on?notify('The page reloads once your last change is saved.','info',undefined,undefined,undefined,{stay:true})||null:null;}});
 function newVersion(later=()=>{}){
   const shown=document.querySelector<HTMLElement>('.update-bar .update-detail');
   if(shown)return shown;
-  const unsaved=unsavedNow();
+  const unsaved=reloadLoses();
   const detail=el('span',{class:'update-detail'});
-  const reload=button('Reload',reloadToUpdate,'primary small'),dismiss=button('Later',()=>{later();bar.remove();},'ghost small');
+  const reload=button('Reload',()=>reloadToUpdate(),'primary small'),dismiss=button('Later',()=>{later();bar.remove();},'ghost small');
   const bar=el('div',{class:'update-bar',role:'status'},icon('sparkle'),el('span',{},el('strong',{},`A new version of ${brand().short_name} is ready.`),unsaved?' Reloading loses the entries not yet saved.':'',detail),reload,dismiss);
   document.body.append(bar);
   return detail;

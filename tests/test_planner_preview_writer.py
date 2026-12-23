@@ -1,7 +1,6 @@
 """Synchronous impact previews roll back and leave the instance writer available."""
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
-import ctypes
 from dataclasses import replace
 import logging
 import sqlite3
@@ -704,26 +703,27 @@ RESPONSE_SLACK = 0.15
 WATCH, STANDSTILL = 0.005, 0.05
 
 
+def _note_late_wakeups(now, wait, found):
+    """Until ``wait``, a sleep of WATCH, says that it is over: add [since, until] to ``found`` for each wake-up too late."""
+    last, ended = now(), False
+    while not ended:
+        ended = wait()
+        at = now()
+        if at - last > STANDSTILL:
+            found.append((last + WATCH, at))
+        last = at
+
+
 @contextmanager
 def _standstills(now):
     """[since, until] by ``now`` of each time this process stood still: a full garbage collection, or a machine that ran
     something else. A thread that only sleeps finds them. Whatever a request does or waits for (a statement, a sleep, more
     work) lets that thread run on, so such time is never among them. Threads take turns ten times as often meanwhile:
-    at Python's usual 5 ms, three or more busy threads can keep it waiting for as long as a standstill."""
+    at Python's usual 5 ms, several busy threads can keep it waiting for as long as a standstill."""
     found, over, turns = [], Event(), sys.getswitchinterval()
-
-    def watch():
-        last, ended = now(), False
-        while not ended:
-            ended = over.wait(WATCH)
-            at = now()
-            if at - last > STANDSTILL:
-                found.append((last + WATCH, at))
-            last = at
-
     with ThreadPoolExecutor(1) as pool:
         sys.setswitchinterval(turns / 10)
-        watching = pool.submit(watch)
+        watching = pool.submit(_note_late_wakeups, now, lambda: over.wait(WATCH), found)
         try:
             yield found
         finally:
@@ -732,12 +732,11 @@ def _standstills(now):
             sys.setswitchinterval(turns)
 
 
-def test_a_time_in_which_no_thread_could_run_is_found():
-    with _standstills(monotonic) as found:
-        sleep(0.02)
-        began = monotonic()
-        ctypes.PyDLL(None).usleep(200_000)  # unlike every other call that waits, it lets no other thread run
-    assert any(since <= began + WATCH and until >= began + 0.2 for since, until in found), (began, found)
+def test_only_a_wakeup_far_too_late_is_a_standstill():
+    # Made-up seconds: on time, a little late, far too late, on time, and far too late again just as the watch ends.
+    seconds, waits, found = iter([10, 10.005, 10.05, 10.35, 10.355, 11]), iter([False, False, False, False, True]), []
+    _note_late_wakeups(lambda: next(seconds), lambda: next(waits), found)
+    assert found == [(10.05 + WATCH, 10.35), (10.355 + WATCH, 11)]
 
 
 def _a_trace(**changes):

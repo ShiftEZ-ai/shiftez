@@ -33,23 +33,33 @@ function glide(node:HTMLElement,first:DOMRect,last:DOMRect,bow:number,m:Motion){
   let ended=false;const end=()=>{if(ended)return;ended=true;flying--;if(!node.getAnimations().some(x=>x!==a&&x.playState==='running'))node.classList.remove('asl-flying');};
   a.onfinish=end;a.oncancel=end;
 }
-/* The grid is true at every moment without any animation: what changed stands there at once, in full, and what left is
- * gone. An animation only moves it or brings up its colour, so a browser that stays on its first frame never shows a chip
- * without a name or a person who has left. */
+/* What changed never waits for an animation: it stands there at once, in full, and what left is gone. A browser that stays
+ * on an animation's first frame never shows a chip without a name or a person who has left. Only a flight (glide) starts
+ * elsewhere, in the chip's old cell (#4232). */
+/** Ends animations at once. One without an end refuses, and stays as it is. */
+const endNow=(list:Animation[])=>{for(const a of list)try{a.finish();}catch{/* it has no end */}};
 // Paper shows the run's grid as it is (the stylesheet's print rule does not reach script animations).
-globalThis.addEventListener?.('beforeprint',()=>{for(const a of document.getAnimations())if(!(a instanceof CSSAnimation||a instanceof CSSTransition))a.finish();});
+globalThis.addEventListener?.('beforeprint',()=>endNow(document.getAnimations().filter(a=>!(a instanceof CSSAnimation||a instanceof CSSTransition))));
 const RISE=300,FADE=260,CARET=420;
-/** Shows `node`, already as it is now, coming in: rising a little (its box clips what is outside, so the first frame can be read), or fading. */
+/** `retype`: a caret stands behind a new or changed text for a moment. The newest one on a text takes it away again. */
+const carets=new WeakMap<HTMLElement,Animation>();
+function caret(node:HTMLElement,m:Motion){
+  node.classList.add('asl-caret');
+  const a=node.animate([{opacity:.75},{opacity:.75,offset:.8},{opacity:0}],{duration:CARET*m.speed,pseudoElement:'::after'});
+  carets.set(node,a);a.onfinish=a.oncancel=()=>{if(carets.get(node)===a)node.classList.remove('asl-caret');};
+}
+/** Shows `node` (a chip, or a text), already as it is now, coming in: rising a little (its box clips what is outside, so
+ *  the first frame can be read), or fading; `retype` with a caret behind its name or code. */
 function enter(node:HTMLElement,style:Style,m:Motion){
   if(style==='none')return;
   if(style==='roll')node.animate([{opacity:.6,transform:'translateY(15%)'},{opacity:1,transform:'none'}],{duration:RISE*m.speed,easing:EASE});
   else node.animate([{opacity:.6},{opacity:1}],{duration:FADE*m.speed,easing:'ease-out'});
+  if(style==='retype')caret(node.querySelector<HTMLElement>('b,.pchip-name')||node,m);
 }
-/** A name or code that changed: `retype` adds a caret behind it for a moment. */
+/** A name or code that changed. */
 function swapText(node:HTMLElement|null,to:string,style:Style,m:Motion){
   if(!node||node.textContent===to)return;
   node.textContent=to;enter(style==='fade'?node.parentElement||node:node,style,m);
-  if(style==='retype'){node.classList.add('asl-caret');node.animate([{opacity:.75},{opacity:.75,offset:.8},{opacity:0}],{duration:CARET*m.speed,pseudoElement:'::after'}).onfinish=()=>node.classList.remove('asl-caret');}
 }
 /** A count that changed (the Open places "+n", a gap's "+ 2 open places") nudges once. */
 const nudge=(node:HTMLElement,m:Motion)=>{if(!m.reduced)node.animate([{opacity:.6,transform:'translateY(-3px)'},{opacity:1,transform:'none'}],{duration:180*m.speed});};
@@ -314,7 +324,7 @@ function viewIn(root:ParentNode,c:Ctx):View|null{
  *  (Exported with peopleView, weekView and inFlight for the Node unit tests.) */
 export const inFlight=()=>flying;
 export function play(view:View,ops:Op[],settings:AnimationSettings,f:Batch,instant=false){
-  const m={speed:settings.speed,reduced:reducedMotion()};
+  const m={speed:settings.speed,reduced:instant||settings.mode==='off'||reducedMotion()};
   for(const op of ops){
     let style:Style=instant?'none':styleOf(op,{settings,view:view.kind,rows:view.rows(op),reduced:m.reduced});
     let need=0;if(style==='fly'){need=op.t==='swap'?2:1;if(flying+need>settings.max_concurrent_flights){style=fallback(settings);need=0;}else flying+=need;}
@@ -466,7 +476,7 @@ function start(id:string,first:LiveHooks):Run{
     const s=settings();
     // Off (the department's or this viewer's Still): moving chips land at once and the grid holds still; motion turned
     // back on shows what changed meanwhile, at once.
-    if(!done&&s.mode==='off'){if(!held){held=true;flush();view?.grid.getAnimations({subtree:true}).forEach(a=>a.finish());}}
+    if(!done&&s.mode==='off'){if(!held){held=true;flush();if(view)endNow(view.grid.getAnimations({subtree:true}));}}
     else if(held){held=false;model.take();if(view&&!model.lost){flush(diff(shown,target,day));shown=new Set(target);}}
     // No grid bound yet (the first read can carry events): the queue waits, or its changes would be taken unshown.
     if(done||model.lost||!queue.length||!view)return;

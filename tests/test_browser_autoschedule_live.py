@@ -348,12 +348,14 @@ def test_the_live_grid_is_true_while_its_animations_stand_still(browser, cp_serv
             expect(at(session, person)).to_have_count(1)
             expect(at(session, person)).to_have_text(re.compile(r'\w'))
             seen = at(session, person).evaluate("""n=>{const t=n.querySelector('b,.pchip-name'),r=t.getBoundingClientRect(),o=n.getBoundingClientRect();
-              return {opacity:getComputedStyle(n).opacity*getComputedStyle(t).opacity,inside:(Math.min(r.bottom,o.bottom)-Math.max(r.top,o.top))/r.height};}""")
+              return {opacity:getComputedStyle(n).opacity*getComputedStyle(t).opacity,inside:(Math.min(r.bottom,o.bottom)-Math.max(r.top,o.top))/r.height,caret:t.matches('.asl-caret')};}""")
             assert seen['opacity'] >= .55 and seen['inside'] >= .8, seen
+            assert seen['caret'] == (style == 'retype'), seen  # what tells Retype from Fade
         expect(at(s1, a)).to_have_count(0)
         expect(at(s2, b)).to_have_count(0)
         page.evaluate("() => dispatchEvent(new Event('beforeprint'))")  # on paper every change is finished
         assert page.evaluate("() => document.querySelector('#schedule-view').getAnimations({subtree: true}).filter(a => !(a instanceof CSSAnimation)).length") == 0
+        expect(page.locator('.asl-caret')).to_have_count(0)
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
@@ -383,6 +385,9 @@ def test_a_rolling_text_never_shares_its_box_with_the_old_one(browser, cp_server
             assert text.count() == 1, text.all_text_contents()
             seen = text.evaluate(SEEN)
             assert seen['opacity'] >= .55 and seen['inside'] >= .8, seen
+        # The time bar is as long as the time it says.
+        bar = page.locator('.asl-bar').evaluate("n=>({said:Number(n.getAttribute('aria-valuenow')),shown:Math.round(new DOMMatrix(getComputedStyle(n.firstElementChild).transform).a*100)})")
+        assert bar['said'] == bar['shown'] > 0, bar
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

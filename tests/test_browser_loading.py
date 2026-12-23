@@ -523,6 +523,11 @@ def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(
         assert first['opacity'] == ('1' if 'startup.js' in lost else '0') and first['moving'] == 0, first
         assert bool(page.evaluate('() => window.__waits')) == ('startup.js' not in lost)  # the wait is 300 ms, by a timer
         wait_until(page, lambda: page.evaluate(START)['opacity'] == '1', 'the start screen stayed blank', 10)
+        # Printed during those 300 ms (the wait set again by hand), it is on the paper.
+        page.evaluate("() => document.documentElement.classList.add('starting')")
+        assert page.evaluate(START)['opacity'] == '0'
+        page.emulate_media(media='print')
+        assert page.evaluate(START)['opacity'] == '1'
     finally:
         context.close()
 

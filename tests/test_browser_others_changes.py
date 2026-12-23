@@ -177,6 +177,55 @@ def test_a_colleagues_named_change_is_read_around_an_edit_of_ones_own(desk, orde
     d.shows(what, checked=order in {'before_my_undo', 'during_my_undo'})
 
 
+def unreadable(d, status, code):
+    """Every read of the open rota is refused from now on, then a colleague's change asks for one."""
+    rota = re.compile(r'/api/workspaces/' + d.id + r'(/parts.*|\?.*)?$')
+    d.page.route(rota, lambda route: route.fulfill(status=status, json={'error': {'code': code, 'message': 'Synthetic failure.'}}))
+    d.change(ABSENCE)
+    d.settle()
+    return lambda: d.page.unroute(rota)
+
+
+@pytest.mark.parametrize('status,code,then', [(503, 'DATABASE_UNAVAILABLE', 'periodic_check'), (500, 'INTERNAL_ERROR', 'retry'),
+                                              (500, 'INTERNAL_ERROR', 'next_change')])
+def test_a_rota_that_cannot_be_read_again_stays_on_screen_as_possibly_old(desk, status, code, then):
+    """The rota shown stays usable under "Couldn't refresh", never an empty page beside a footer that still counts. The footer
+    says the same, and Submit waits. A server that was only unavailable is asked again by the page itself."""
+    d = desk()
+    grid = d.page.locator('#main .planner-main').element_handle()
+    chips = d.page.locator('#schedule-view .pchip').count()
+    submit, footer = d.page.locator('.rota-decisions [data-step]'), d.page.locator('.app-footer')
+    expect(submit).not_to_have_attribute('aria-disabled', 'true')
+    readable = unreadable(d, status, code)
+    banner = d.page.locator('#main > .stale-banner')
+    expect(banner).to_contain_text('Couldn’t refresh · showing data from')
+    assert grid.evaluate("g => g === document.querySelector('#main .planner-main:not([inert])')")
+    assert chips and d.page.locator('#schedule-view .pchip').count() == chips
+    expect(footer).to_contain_text('May be out of date')
+    expect(submit).to_have_attribute('aria-disabled', 'true')
+    expect(submit).to_have_attribute('data-tip', 'Couldn’t refresh this rota. Retry first.')
+    readable()
+    if then == 'periodic_check':
+        d.page.clock.run_for(61_000)
+    elif then == 'retry':
+        banner.get_by_role('button', name='Retry', exact=True).click()
+    else:
+        d.change(RULE)
+    d.shows(ABSENCE)
+    expect(banner).to_have_count(0)
+    expect(footer).not_to_contain_text('May be out of date')
+
+
+@pytest.mark.parametrize('status,code', [(403, 'FORBIDDEN'), (404, 'NOT_FOUND')])
+def test_nothing_stays_of_a_rota_that_may_no_longer_be_read(desk, status, code):
+    d = desk()
+    assert d.page.locator('#schedule-view .pchip').count()
+    unreadable(d, status, code)
+    expect(d.page.locator('#schedule-view .pchip')).to_have_count(0)
+    expect(d.page.locator('#main > .stale-banner')).to_have_count(0)
+    expect(d.page.locator('.rota-decisions [data-step]')).to_have_count(0)
+
+
 @pytest.mark.parametrize('what,order', [(RULE, 'before'), (RULE, 'after'), (ABSENCE, 'before'), (DRAFT, 'after')])
 def test_a_change_nobody_names_is_read_beside_an_edit_of_ones_own(desk, order, what):
     """The pulse of my own edit names only that edit, yet carries the newest counters."""

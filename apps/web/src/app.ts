@@ -1750,6 +1750,14 @@ function showStale(on:boolean,error?:unknown){
     if(said)banner.querySelector(':scope>span')?.append(' · '+said);
     banner.prepend(icon('alert'));banner.append(button('Retry',retryRefresh,'secondary small'));staleBanner={text:key,node:banner};}
   main.prepend(staleBanner.node);
+  if(refreshFailed&&view==='schedule'&&!schedSubPage())rotaMayBeOld();
+}
+/** A rota kept on screen after its refresh failed: the footer says so too, and no step (Submit, Approve, Publish) acts on
+ *  it as current. The next draw that reads builds new ones. */
+function rotaMayBeOld(){
+  for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS))addStepHold(b,'stale',{why:'Couldn’t refresh this rota. Retry first.',shown:true});
+  const pills=document.querySelector<HTMLElement>('.app-footer .fix-pills:not(.fix-stale)');
+  if(pills)staleHealth(pills,el('span',{class:'health-pill neutral',role:'status'},icon('clock'),'May be out of date'));
 }
 // #1436: an edit whose complete check follows its reply (the server's deferred kinds) starts the save-to-check clock on
 // a draft's Submit/Merge (data-step). Every step button holds a composable set of named hold reasons (dom.ts addStepHold /
@@ -2773,6 +2781,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const shownBefore=!changedPage&&!keep&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
   const keptBanner=refreshFailed&&staleBanner&&shownBefore.includes(staleBanner.node)?staleBanner.node:null;
   const keptFailed=shownBefore.find((n):n is HTMLElement=>n instanceof HTMLElement&&n.matches('.redraw-failed'))||null;
+  // The same for the rota on screen, read again at the same address (its failed read comes wrapped: rotaFailed).
+  const sameRota=keep&&location.hash===renderedHash&&!!workspaceId&&plannerRota?.id===workspaceId;
   const sk=keep||homeNow||previous.length?null:pageSkeleton();
   // A redraw of the page on screen keeps its card while that page stays usable; the swap below brings it to the new copy.
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
@@ -2974,6 +2984,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     if(quietRenderSerial===serial){quietRenderSerial=0;deferredPlannerBar=null;}
     buildingPage(null);  // a failed build never stays the page being built (alive()); a superseded one was replaced by its successor's
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
+    if(sameRota&&e instanceof Error&&e.cause instanceof ApiError&&e.cause.code!=='ROTA_CHANGED')e=e.cause;
     drawFailure={what:failedPageName(),cause:e};
     const hasShown=keep&&!!main.querySelector('.planner-main:not([inert])')||shownBefore.length>0;
     const sessionEnded=sessionChanged(e);

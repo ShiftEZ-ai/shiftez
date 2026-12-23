@@ -985,7 +985,7 @@ function ruleDetail(i:Item,t:Target,redraw:()=>void):HTMLElement{
   menuSource(more,()=>ruleMenu(i,t,policy,redraw));
   more.addEventListener('click',()=>menu(more,'More actions',()=>ruleMenu(i,t,policy,redraw),{key:RULE_MORE,keep:`[data-rk-row="${CSS.escape(r.id)}"] .rk-detail .rk-more`}));
   acts.append(more);
-  const form=openAct===r.id+':rota'?rotaOnly(r):openAct===r.id+':exc'?exceptionAct(r,t,policy):null;
+  const form=actForm(r,t,policy);
   if(form?.tagName==='FORM'){
     const cancel=button('Cancel',()=>{openAct='';redraw();requestAnimationFrame(()=>document.querySelector<HTMLElement>(`[data-rk-row="${CSS.escape(r.id)}"] .rk-more`)?.focus());},'ghost small');
     d.append(el('div',{class:'rk-act open',id:'rk-a-'+openAct.replace(/[^\w-]/g,'_')},form,cancel));}
@@ -1061,6 +1061,25 @@ function ruleMenu(i:Item,t:Target,policy:Row|undefined,redraw:()=>void):MenuEntr
 }
 /** A change chosen from ⋯ stays open across live refreshes (one at a time). */
 let openAct='';
+/** Its form as drawn (held weakly, as `opener`), and what it was drawn for. */
+let drawnAct:{key:string;rule:MapRule;target:string;form:WeakRef<HTMLElement>}|null=null;
+/** The form of the open change. The rows drawn again for the same rule (its sentences arriving) take the form on screen
+ *  as it is, with what is typed in it and the cursor; a new one would show the old number again. A newer rule map draws
+ *  a new form. */
+function actForm(r:MapRule,t:Target,policy:Row|undefined):HTMLElement|null{
+  const rota=openAct===r.id+':rota';
+  if(!rota&&openAct!==r.id+':exc')return null;
+  const target=JSON.stringify(t),drawn=drawnAct?.key===openAct&&drawnAct.rule===r&&drawnAct.target===target?drawnAct.form.deref():null;
+  if(drawn?.isConnected){
+    const at=document.activeElement;
+    // Moving the form drops its focus; the rows are in place again once this draw has ended.
+    if(at instanceof HTMLElement&&drawn.contains(at))queueMicrotask(()=>{if(at.isConnected&&document.activeElement===document.body)at.focus({preventScroll:true});});
+    return drawn;
+  }
+  const form=rota?rotaOnly(r):exceptionAct(r,t,policy);
+  drawnAct={key:openAct,rule:r,target,form:new WeakRef(form)};
+  return form;
+}
 function disabledAct(label:string,why:string){return el('div',{class:'rk-off'},el('span',{class:'rk-off-label'},label),el('small',{class:'muted'},why));}
 /** "Proposed by Dr A · 8 Nov": who proposed a waiting change and when (the server's privacy-safe name, or none). */
 const proposalWords=(p:RuleMapProposal)=>['Proposed'+(p.by_name?' by '+p.by_name:''),p.at?formatDate(String(p.at).slice(0,10)):''].filter(Boolean).join(' · ');

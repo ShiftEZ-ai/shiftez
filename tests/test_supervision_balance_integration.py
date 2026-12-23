@@ -92,6 +92,7 @@ def test_complete_scheduler_changes_skew_to_two_each_without_changing_hard_cover
     results = []
     for enabled in (False, True):
         candidate = deepcopy(data)
+        candidate['generation_options']['supervision_spread_tiebreak'] = False  # on by default, it evens these too
         candidate['policies'] = [goal] if enabled else []
         result = generate(candidate, 120, workers=1)
         assert result['status'] == 'candidate_feasible', result
@@ -116,6 +117,7 @@ def test_goal_narrows_supervision_spread_whatever_the_machine_speed(h):
     spreads = []
     for enabled in (False, True):
         candidate = deepcopy(data)
+        candidate['generation_options']['supervision_spread_tiebreak'] = False  # on by default, it evens these too
         candidate['policies'] = [goal] if enabled else []
         result = generate(candidate, 60, workers=1, deterministic=True)
         assert result['status'] == 'candidate_feasible', result

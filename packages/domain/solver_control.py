@@ -394,7 +394,8 @@ class SolverControl:
         managed = self.search_budget is not None and (searching or repairing)
         slice_seconds = solver.parameters.max_time_in_seconds if managed else None
         if managed:
-            if self.remaining() <= 0:
+            # Pairing may follow a search that used all its time: its caller's own short limit bounds it.
+            if tier != 'pairing' and self.remaining() <= 0:
                 if searching and self.search_open():
                     self.mark_stop('time_limit')
                 return cp_model.UNKNOWN
@@ -526,7 +527,8 @@ class SolverControl:
                     solver.stop_search()
                 elif tier == 'diagnostics' and self.diagnostic_deadline is not None and time.monotonic() >= self.diagnostic_deadline:
                     solver.stop_search()
-                elif (managed or self.search_budget is None and tier is not None) and self.remaining(self.reserve_seconds) <= 0:
+                elif ((managed and tier != 'pairing' or self.search_budget is None and tier is not None)
+                        and self.remaining(self.reserve_seconds) <= 0):
                     if not stopped_by:
                         stopped_by.append('operator_stop' if self.stopped else 'time_limit')
                     solver.stop_search()

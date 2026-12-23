@@ -58,6 +58,8 @@ from .rule_lines import protected_transition_conflicts, protected_transition_sid
 from .staffing_combinations import union_requirements, membership_classes
 
 CHECKPOINT_INTERVAL_SECONDS = 60
+# Balancing named pairs may use this much of the search time the priorities left, and at least this much after them.
+PAIRING_SECONDS, PAIRING_GRACE_SECONDS = 10, 2
 _PERMITTED_DIAGNOSTIC_DEFICITS = frozenset({
     'COVERAGE_GAP', 'CAPABILITY_GAP', 'DISTINCT_PERSON_GAP', 'SCOPED_COVERAGE_GAP', 'QUOTA_BELOW_MINIMUM', 'LEAD_GAP',
 })
@@ -3626,9 +3628,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         bounds[tier].append(flag)
 
     def balance_pairings(may_search, *, settling=False):
-        """Balance the named pairs of the schedule in hand (supervision_balance.py), within the time left.
+        """Balance the named pairs of the schedule in hand (supervision_balance.py).
 
-        `settling` does it for the rota a ranked order starts from, whose links the order then keeps. It leaves that
+        No priority gives up search time for it: it has a short part of the time they left, or, when they left none,
+        a moment of its own after the search. `settling` does it for the rota a ranked order starts from, whose links the order then keeps. It leaves that
         order the time it needs, and an unproven result there is no stop: the search goes on.
         """
         nonlocal values, pairs, overtime_values, lead_values
@@ -3646,26 +3649,24 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                for p in data['policies']):
             guarded.append(components['preferences'][0])
 
+        allowance = available_search()
+        if settling:
+            order_stages = sum(t >= ranked_start for t in searched)
+            allowance = (allowance - order_reserve(allowance, order_stages, quickest or 0)) / (1 + order_stages)
+        else:
+            allowance = max(allowance, min(PAIRING_GRACE_SECONDS, (control.search_budget or time_budget_seconds) / 10))
+        until = clock() + min(allowance, PAIRING_SECONDS)
+
         def solve(candidate, stage):
-            remaining = available_search()
-            if settling:
-                order_stages = sum(t >= ranked_start for t in searched)
-                remaining = (remaining - order_reserve(remaining, order_stages, quickest or 0)) / (1 + order_stages)
-            if not may_search or not control.search_open():
-                return None
-            if remaining <= 0:
-                if not settling:
-                    control.mark_stop('time_limit')
+            remaining = until - clock()
+            if not may_search or remaining <= 0 or not control.search_open():
                 return None
             solver = new_solver()
             set_solve_budget(solver, remaining / (len(STAGES) - STAGES.index(stage)))
-            control.context.update(tier=len(names) + STAGES.index(stage), objective_names=[*names, *STAGES])
             control.stage('improving')
             found = control.solve(solver, candidate, 'pairing')
             if deterministic:
                 spent[0] += control.last_solve_deterministic_time
-            if found != cp_model.OPTIMAL and not settling:
-                control.mark_stop('time_limit')
             # Copy the values: the response does not outlive this solver.
             return found == cp_model.OPTIMAL, (list(solver.response_proto.solution)
                                                if found in (cp_model.OPTIMAL, cp_model.FEASIBLE) else None)
@@ -3687,6 +3688,8 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 for flag in bounds.get(t, ()):
                     solution[flag.index] = incumbent[flag.index]
             values, pairs, overtime_values, lead_values = keep_incumbent(solution)
+        if not settling and control.stop_reason in (None, 'optimal') and not all(row['proven_optimal'] for row in rows):
+            control.mark_stop('time_limit')
         return loads, rows
 
     # A constant objective still needs a hard-feasibility solve before any
@@ -3714,11 +3717,6 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 pass_fill_start += fill_extension * (0.5 if shortlist else 1)
             fill_budget_total = allocated_budget
 
-    def explicit_pairings():
-        """Balancing named pairs follows every priority; one more share of the time keeps it reachable."""
-        return int(any(sid not in counted_shifts for sid in supervision_sessions))
-
-    pairing_shares = explicit_pairings()
     for shortlist in [True, False] if left_out and values is None else [False]:
         if control.stopped or coverage_gate_blocked or not compiled_score_complete:
             break  # More search cannot replenish the time to complete a score.
@@ -3805,7 +3803,6 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                 for variable, value in added:
                     fix_hint(variable, value)
                 ranked_fixed = True
-                pairing_shares = explicit_pairings()  # the order names the counted duties' links
             if outcome.get(tier, {}).get('proven_optimal'):
                 if tier not in bounds:  # dropped while an earlier priority improved, which it survived unchanged
                     bound(tier, sum(objectives[tier]), outcome[tier]['value'])
@@ -3863,8 +3860,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                           and not (before_order and t >= ranked_start)]
             shared = remaining - (order_reserve(remaining, sum(t >= ranked_start for t in searched), quickest or 0)
                                   if tier in volume_tiers else 0)
-            share = shared / (sum(1 for t in open_tiers if t >= tier) + (len(open_tiers) if shortlist else 0)
-                              + pairing_shares)
+            share = shared / (sum(1 for t in open_tiers if t >= tier) + (len(open_tiers) if shortlist else 0))
             # Coverage and rule breaches are deficits whose best is usually 0: the core-based worker reaches it
             # 5-10x sooner. The wall-clock shortlist pays one cold start; deterministic work budgets
             # and the full-candidate pass retain the core/portfolio fallback.
@@ -4180,6 +4176,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if values is None:
         return {**result, 'status': 'requirements_conflict' if status == cp_model.INFEASIBLE else
                 'model_invalid' if status == cp_model.MODEL_INVALID else 'unknown_time_limit' if feasibility_only else 'needs_more_time'}
+    if control.flush_checkpoint_solution is not None:
+        # The found places, small and still unchecked: a worker killed during the final check or the save after it resumes
+        # from these, not from an earlier schedule. Taken before the rota below takes them on.
+        control.flush_checkpoint_solution()
     chosen_pairs = {(s, person): supervisor for (s, person, supervisor), chosen in sorted(pairs.items()) if chosen}
 
     original_findings = None

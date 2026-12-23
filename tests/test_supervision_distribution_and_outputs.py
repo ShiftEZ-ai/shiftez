@@ -715,6 +715,54 @@ def test_supervision_balance_without_time_keeps_the_rota_and_claims_no_proof(h, 
     assert _stage(result, 'supervision_spread_tiebreak')['proven_optimal'] is not explicit
 
 
+def _strained(h):
+    """Explicit pairs that a weak preference piles onto the first supervisor until they are balanced."""
+    data, supervisors, trainees, category = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=4, sessions=2)
+    _explicit_pairs(data, category)
+    _policy(data, 'Low preference for the first supervisor', {
+        'kind': 'allocation_preference', 'priority': 10, 'supervisor_ids': [supervisors[0]]}, 'advisory', strength='low')
+    return data, supervisors, trainees
+
+
+def test_supervision_balance_takes_no_search_time_from_the_priorities(h, monkeypatch):
+    from packages.domain.solver_control import SolverControl
+    data, *_ = _strained(h)
+    given, solve = [], SolverControl.solve
+
+    def record(control, solver, model, tier):
+        given[-1].append((tier, solver.parameters.max_deterministic_time))
+        return solve(control, solver, model, tier)
+    monkeypatch.setattr(SolverControl, 'solve', record)
+    for tiebreak in (False, True):
+        given.append([])
+        data['generation_options']['supervision_spread_tiebreak'] = tiebreak
+        result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+        assert result['status'] == 'candidate_feasible'
+    without, with_balance = ([row for row in rows if isinstance(row[0], int)] for rows in given)
+    assert with_balance == without and without
+    assert any(tier == 'pairing' for tier, _ in given[1])
+
+
+def test_supervision_balance_has_a_short_time_of_its_own_after_a_search_that_used_everything(h, monkeypatch):
+    from packages.domain.cp_sat import PAIRING_GRACE_SECONDS
+    from packages.domain.solver_control import SolverControl
+    data, supervisors, trainees = _strained(h)
+    given, solve = [], SolverControl.solve
+
+    def use_everything(control, solver, model, tier):
+        if tier == 'pairing':
+            given.append(solver.parameters.max_deterministic_time)
+        status = solve(control, solver, model, tier)
+        if isinstance(tier, int) and control.context['objective_names'][tier] == 'weighted':
+            control.last_solve_deterministic_time = 1000
+        return status
+    monkeypatch.setattr(SolverControl, 'solve', use_everything)
+    result = cp_sat_generate(data, 15, workers=1, deterministic=True)
+    assert _loads(data, result, supervisors, trainees) == [[3, 1], [3, 1]]  # [4, 0] each without it
+    assert given and max(given) <= min(PAIRING_GRACE_SECONDS, 15 / 10)
+
+
 def test_supervision_balance_survives_an_incumbent_without_complete_score_values(h, monkeypatch):
     from packages.domain.solver_control import SolverControl
     data, supervisors, trainees, category = _multi_session_supervision_data(

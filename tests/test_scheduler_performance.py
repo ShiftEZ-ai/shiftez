@@ -255,6 +255,11 @@ def _assert_score_components_match(result):
             assert value is not None and abs(value - expected) <= 0.0001, (name, value, expected)
 
 
+PRIORITIES = ['coverage', 'desired_coverage', 'weighted']
+# Once the priorities are done, the trainees placed are shared between the supervisors over each week and the rota.
+SUPERVISION_SHARES = ['weekly_supervision_spread_tiebreak', 'rota_supervision_spread_tiebreak']
+
+
 def _run(data):
     """A default run as the worker makes it (2 solver workers, 5-minute budget); the score is packages/domain/score.py's."""
     # process_time includes both solver threads; keep the existing aggregate budget.
@@ -284,7 +289,7 @@ def department_month_priorities(scale_harness):
 
 def test_department_month_reaches_every_priority_quickly(department_month_priorities):
     result, _, names = department_month_priorities
-    assert names == ['coverage', 'desired_coverage', 'weighted']
+    assert names == [*PRIORITIES, *SUPERVISION_SHARES]
     assert result['objectives'][0]['value'] == 0
     components = result['summary']['score']['components']
     assert components['coverage']['value'] == 1
@@ -306,7 +311,7 @@ def parallel_clinic_week_priorities(scale_harness):
 
 def test_parallel_clinic_week_reaches_every_priority(parallel_clinic_week_priorities):
     result, _, names = parallel_clinic_week_priorities
-    assert names == ['coverage', 'desired_coverage', 'weighted']
+    assert names == [*PRIORITIES, SUPERVISION_SHARES[0]]  # one week, so no share over the rota
     assert result['objectives'][0]['value'] == 0
     components = result['summary']['score']['components']
     assert components['coverage']['value'] == 1
@@ -356,7 +361,7 @@ def test_weighted_objective_is_bounded_for_150_people_and_532_sessions(weighted_
     result, evidence = weighted_department_measurement
     assert result['status'] == 'candidate_feasible', evidence
     assert result['validation']['error_count'] == 0
-    assert [step['name'] for step in result['objectives']] == ['coverage', 'desired_coverage', 'weighted'], evidence
+    assert [step['name'] for step in result['objectives']] == [*PRIORITIES, *SUPERVISION_SHARES], evidence
     assert result['weighted_status'] in {'OPTIMAL', 'FEASIBLE'}, evidence
     assert result['objectives'][0]['value'] == 0, evidence
     assert result['objective_components']['coverage']['value'] == 1, evidence

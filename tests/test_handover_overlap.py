@@ -351,7 +351,7 @@ def test_count_each_configured_service_once_at_a_shared_boundary(h):
     keys = {issue_key(f): f['detail']['service_id'] for f in visible}
     assert summary['repair_counts'] == rota_summary(check, compact=True)['repair_counts']
     assert summary['repair_counts']['blocking_tasks'] == len(summary['repair_tasks']) == 2
-    assert {o['finding_key'] for o in summary['observations']} == keys.keys()
+    assert {o['issue_key'] for o in summary['observations']} == keys.keys()
     assert {f['key'] for f in summary['findings']} == keys.keys()
     assert {tuple(t['finding_keys']) for t in summary['repair_tasks']} == {(k,) for k in keys}
     for finding in summary['findings']:
@@ -563,7 +563,7 @@ def test_previous_handover_checks_and_proposals_are_stale():
     assert application_recheckable({'input_manifest': {'components': {'toolchain': digest(current)}},
                                     'quota_policy_limit': 7}, {})
     for validator in ('manual-core-65', 'manual-core-66', 'manual-core-67', 'manual-core-68', 'manual-core-69', 'manual-core-70',
-                      'manual-core-71', 'manual-core-72', 'manual-core-73'):
+                      'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74'):
         old = digest({**current, 'validator': validator})
         snapshot = {'input_manifest': {'components': {'toolchain': old}}, 'quota_policy_limit': 7}
         assert not application_recheckable(snapshot, {})
@@ -598,7 +598,7 @@ def test_pre_handover_validation_cannot_certify_an_unchanged_rota(h):
         token = workspace.validation['fingerprint']
         assert current_check(db, workspace, token)
         db.expunge(workspace)
-        for previous in ('manual-core-69', 'manual-core-70', 'manual-core-71', 'manual-core-72', 'manual-core-73'):
+        for previous in ('manual-core-69', 'manual-core-70', 'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74'):
             workspace.validation = {**workspace.validation, 'engine_version': previous}
             assert not current_check(db, workspace, token)
 

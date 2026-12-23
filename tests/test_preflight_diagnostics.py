@@ -6,13 +6,13 @@ from io import StringIO
 import json
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from packages.domain import cp_sat, reports, schedule_export as export_files
-from packages.domain.finding_identity import finding_key
+from packages.domain.finding_identity import DUTY_TURN_CODES, finding_key, public_finding_key
 from packages.domain.time import aware
 from packages.domain.validation import (
     evaluate,
@@ -418,6 +418,21 @@ def test_staff_view_and_exports_project_redacted_canonical_findings(h):
     assert 'SCOPED_COVERAGE_GAP' not in staff_print.text
     assert 'COVERAGE_TARGET' not in staff_print.text
     assert 'style=' not in staff_print.text
+    # One identity on every surface.
+    with transaction(h.app.state.engine) as db:
+        canonical = next(f for f in db.get(m.Publication, pub_id).validation['findings']
+                         if f['code'] == 'MAX_DUTIES' and f['person_id'] == p0)['finding_key']
+    assert f'data-finding-key="{canonical}"' in team_print.text
+    assert own_finding['finding_key'] == canonical
+    assert f'data-finding-key="{canonical}"' in staff_print.text
+    with transaction(h.app.state.engine) as db:
+        colleague_keys = {f['finding_key'] for f in db.get(m.Publication, pub_id).validation['findings']
+                          if f['person_id'] != p0}
+    assert colleague_keys
+    names = [person['display_name'] for person in h.snapshot(w)['people'].values() if person['id'] != p0]
+    for private in (p1, *names, *colleague_keys):
+        assert private not in json.dumps(staff_resp['findings'])
+        assert private not in staff_print.text
 
     # Surface 6b: Schedule CSV export appends Validation findings section when include_findings=True without breaking default CSV.
     pub_meta = h.get('coordinator', f'/api/publications/{pub_id}')['publication']
@@ -438,6 +453,7 @@ def test_staff_view_and_exports_project_redacted_canonical_findings(h):
     rows = list(csv.reader(StringIO(with_findings_csv.content.decode('utf-8-sig'), newline='')))
     assert ['Validation findings'] in rows
     idx = rows.index(['Validation findings'])
+    assert canonical in {row[export_files.FINDING_COLUMNS.index('Finding key')] for row in rows[idx + 2:] if row}
     assert tuple(rows[idx + 1]) == export_files.FINDING_COLUMNS
     finding_rows = rows[idx + 2:]
     assert any(r[0] == 'MAX_DUTIES' and r[3] == str(r_p0['revision']) and r[4] == 'override' for r in finding_rows)
@@ -450,3 +466,364 @@ def test_staff_view_and_exports_project_redacted_canonical_findings(h):
     sidx = srows.index(['Validation findings'])
     sfindings = srows[sidx + 2:]
     assert len(sfindings) == 1 and sfindings[0][0] == 'MAX_DUTIES' and sfindings[0][6] == p0
+
+
+def test_evidence_state_separates_missing_records_from_records_that_rule_a_person_out(h):
+    from packages.domain.validation import qualification_evidence_state, record_completeness_issues
+    person = h.seed['people'][0]
+    snapshot = h.snapshot(h.shift(h.workspace(), people=[person])['workspace'])
+    snapshot['policies'] = []
+    snapshot.pop('_person_rows', None)  # Rows are edited in place below; read them, not the index.
+    [shift] = snapshot['shifts']
+    definition = shift['type_snapshot']['definition']
+    a, b = aware(shift['start']), aware(shift['end'])
+
+    def states():
+        return {f['code']: qualification_evidence_state(snapshot, person, shift, f)
+                for f in qualification_failures(snapshot, person, shift, definition, a, b)}
+
+    def finding():
+        return next(f for f in evaluate(snapshot, explain_findings=False)['findings'] if f['code'] == 'NOT_ELIGIBLE')
+
+    def pool():
+        return {row['code']: row for row in record_completeness_issues(snapshot, [shift])}
+
+    eligibilities, memberships = snapshot['eligibilities'], snapshot['memberships']
+    snapshot['eligibilities'] = [row for row in eligibilities if row['person_id'] != person]
+    assert states() == {'ELIGIBILITY_MISSING': 'unknown'}
+    assert finding()['evidence_state'] == 'unknown' and 'evidence_state' not in finding()['detail']
+    missing = pool()['ELIGIBILITY_MISSING']
+    assert missing['evidence_state'] == 'unknown'
+
+    # The same clinic with an ended record is confirmed, not missing.
+    snapshot['eligibilities'] = [{**row, 'ends_on': '2026-10-01'} for row in eligibilities]
+    assert states() == {'ELIGIBILITY_MISSING': 'confirmed_ineligible'}
+    assert finding()['evidence_state'] == 'confirmed_ineligible'
+    assert pool()['ELIGIBILITY_ENDED']['evidence_state'] == 'confirmed_ineligible'
+    snapshot['eligibilities'] = eligibilities
+
+    # No rank on file cannot confirm that the rank is refused; a recorded other rank does.
+    definition['allowed_category_ids'] = ['another-rank']
+    assert states() == {'RANK_NOT_ALLOWED': 'confirmed_ineligible'}
+    snapshot['memberships'] = [row for row in memberships if row['person_id'] != person]
+    assert states() == {'MEMBERSHIP_MISSING': 'unknown', 'RANK_NOT_ALLOWED': 'unknown'}
+    assert finding()['evidence_state'] == 'unknown'
+    snapshot['people'][person]['active'] = False
+    assert states() == {'PERSON_INACTIVE': 'confirmed_ineligible'}
+
+    # The pool issue keeps its identity as people's records are filled in.
+    snapshot['people'][person]['active'] = True
+    snapshot['memberships'], definition['allowed_category_ids'] = memberships, []
+    snapshot['eligibilities'] = []
+    everyone = pool()['ELIGIBILITY_MISSING']
+    assert everyone['sample_person_ids'] != missing['sample_person_ids']
+    assert everyone['finding_key'] == missing['finding_key']
+
+
+def test_precheck_groups_carry_evidence_state_and_owner_only_when_known():
+    from packages.domain.solver_progress import precheck_issues
+    known = {'code': 'PROGRAMME_MISSING', 'evidence_state': 'confirmed_ineligible',
+             'owner_roles': ['programme_lead'], 'remediation_path': 'People'}
+    [group] = precheck_issues([known, {**known, 'evidence_state': 'unknown'}, known], 'unresolved')
+    assert (group['evidence_state'], group['owner_roles'], group['remediation_path']) == (
+        'unknown', ['programme_lead'], 'People')
+    assert 'finding_key' not in group
+    s.AutoschedulePrecheckIssue.model_validate(group)
+    [plain] = precheck_issues([{'code': 'TIME_OVERLAP'}], 'protected')
+    assert not {'evidence_state', 'owner_roles', 'remediation_path'} & (
+        plain.keys() | s.AutoschedulePrecheckIssue.model_validate(plain).model_dump().keys())
+
+
+def test_materialized_keys_match_every_observation_without_changing_the_input():
+    import copy
+    from packages.domain.validation import finding_observations, materialize_finding_keys
+    child = {'code': 'SCOPED_COVERAGE_GAP', 'severity': 'error', 'start': 'a', 'end': 'b',
+             'detail': {'required': 2, 'available': 1}}
+    parent = {**child, 'shift_id': 's', 'person_id': None, 'rule_id': 'r', 'detail': {'derived_findings': [child]}}
+    source = [parent, {**parent, 'detail': None}]
+    before = copy.deepcopy(source)
+    keyed = materialize_finding_keys(source)
+    assert source == before
+    observations = list(finding_observations({'findings': keyed}))
+    assert len(observations) == 3
+    # The abbreviated child is read in its parent's context, so all three belong to one issue.
+    assert {f['finding_key'] for f in observations} == {public_finding_key(parent)}
+
+
+def test_whole_partial_scoped_and_quota_checks_publish_the_same_keys(h):
+    from packages.domain.validation import finding_observations, rotation_leave_findings
+    from packages.domain.validation_scope import evaluate_assignments
+    person = h.seed['people'][0]
+    h.policy({'kind': 'max_duties', 'maximum': 0, 'window': 'week'}, {'person_id': person})
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
+              'comparison': 'minimum', 'amount': 9}, {'person_id': person})
+    snapshot = h.snapshot(h.shift(h.workspace(), people=[person])['workspace'])
+    [first] = snapshot['shifts']
+    second = {**deepcopy(first), 'id': 'second'}
+    snapshot.update(shifts=[first, second], focus_ids=[first['id'], 'second'],
+        rotations=[{'id': 'rotation', 'person_id': person, 'rotation_type_id': 'leave-type',
+                    'starts_on': '2026-01-01', 'ends_on': '2027-01-01'}],
+        rotation_types={'leave-type': {'leave_policy': 'not_allowed'}},
+        rotation_leave_availability=[{'id': 'away', 'person_id': person, 'kind': 'recorded_leave',
+                                      'start': first['start'], 'end': first['end']}])
+    scope = {'shifts': {first['id'], 'second'}, 'people': {person}}
+
+    def published(findings):
+        rows = list(finding_observations({'findings': findings}))
+        assert rows and all(row['finding_key'] == public_finding_key(row) for row in rows)
+        return {(row['code'], row['rule_id'], row['shift_id'], row['person_id'], row['start']): row['finding_key']
+                for row in rows}
+
+    whole = published(evaluate(snapshot)['findings'])
+    parts = evaluate({**snapshot, '_partial': scope})
+    partial = published([*parts['session_findings'], *parts['person_findings']])
+    assert {'TIME_OVERLAP', 'MAX_DUTIES', 'QUOTA_BELOW_MINIMUM'} <= {code for code, *_ in partial}
+    assert partial.items() <= whole.items()
+    assert published(evaluate_assignments(snapshot, scope)['findings']) == partial
+    assert published(evaluate(snapshot, quota_only=True)['findings']).items() <= whole.items()
+    assert published(rotation_leave_findings(snapshot)).items() <= whole.items()
+
+
+def test_partial_improvement_keeps_the_same_finding_and_constraint():
+    from packages.domain.feasibility import _comparison_parts, compare_findings
+    from packages.domain.validation import materialize_finding_keys
+    gap = {'code': 'SCOPED_COVERAGE_GAP', 'severity': 'error', 'shift_id': 's', 'person_id': None, 'rule_id': 'r',
+           'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
+    two, one = materialize_finding_keys([{**gap, 'detail': {'required': 2, 'available': n}} for n in (0, 1)])
+    assert two['finding_key'] == one['finding_key']
+    assert _comparison_parts(two)[0] == _comparison_parts(one)[0]
+    assert compare_findings({'findings': [two]}, {'findings': [one]})['new_or_worse_findings'] == []
+    assert len(compare_findings({'findings': [one]}, {'findings': [two]})['new_or_worse_findings']) == 1
+
+
+def test_one_companion_does_not_resolve_a_gap_that_needs_two(h):
+    from packages.domain.rota_summary import issue_key
+    from .test_browser_rule_catalogue import catalogue_rule, line
+    trigger, companion, _ = h.seed['people']
+    rule = catalogue_rule(h, 'companion_cover', [line({'min': {'value': 2, 'level': 'mandatory'}},
+        who={'conditions': [{'field': 'person_ids', 'values': [companion]}]},
+        settings={'minimum_cover': {'when_person_ids': [trigger]}})])
+    saved = h.shift(h.workspace(), people=[trigger])
+    w = saved['workspace']
+    finding = next(f for f in w['validation']['findings'] if f['rule_id'] == rule['id'])
+    for key in (issue_key(finding), finding['finding_key']):
+        reply = h.client('coordinator').post('/api/planner/fill-options', json={
+            'workspace_id': w['id'], 'shift_id': saved['shift_id'], 'expected_revision': w['revision'],
+            'finding_key': key})
+        assert reply.status_code == 200, reply.text
+        eligible = [c for c in reply.json()['candidates'] if c['status'] in ('ok', 'warn')]
+        assert eligible and all(c['resolves'] is False for c in eligible)
+
+
+def test_shared_finding_key_holds_nothing_the_staff_row_hides(h):
+    from types import SimpleNamespace
+    from apps.api.services.schedule_view import staff_safe_findings
+    person, colleague, other = h.seed['people'][:3]
+    base = {'code': 'MAX_DUTIES', 'severity': 'warning', 'message': 'Too many duties', 'shift_id': 'own',
+            'person_id': person, 'rule_id': 'rule', 'rule_version': 1,
+            'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'}
+    actor = SimpleNamespace(identity_id=h.seed['identities']['staff'], organisation_id=h.seed['organisation_id'],
+                            department_id=h.seed['department_id'], person_id=person, roles=frozenset({'staff'}),
+                            permits=lambda *roles: 'staff' in roles)
+
+    def shown(finding):
+        with transaction(h.app.state.engine) as db:
+            [row] = staff_safe_findings(db, actor, [finding], own_shift_ids={'own'})
+        return row
+
+    # Hidden detail never changes the key, so the key cannot confirm a guess about it.
+    first, second = (shown({**base, 'detail': {'partner_id': pid}}) for pid in (colleague, other))
+    assert first == second and colleague not in json.dumps(first)
+    # It can be rebuilt from the row staff read, and planners get the same one.
+    assert first['finding_key'] == public_finding_key(first) == public_finding_key(base)
+    assert public_finding_key({**base, 'start': '2026-10-04T09:00:00+02:00'}) != first['finding_key']
+    # Staff are told a turn is out of order, not which check said so: neither does the key.
+    turns = {shown({**base, 'code': code})['finding_key'] for code in DUTY_TURN_CODES}
+    assert turns == {public_finding_key({**base, 'code': 'DUTY_ALTERNATION_SPLIT'})}
+
+
+def _stored_before_keys(finding):
+    """The finding as an earlier version stored it, at every depth."""
+    if isinstance(finding, dict):
+        return {k: _stored_before_keys(v) for k, v in finding.items() if k not in {'finding_key', 'evidence_state'}}
+    return [_stored_before_keys(v) for v in finding] if isinstance(finding, list) else finding
+
+
+def _keyed(shift, person, **values):
+    from packages.domain.validation import materialize_finding_keys
+    child = {'code': 'RANK_NOT_ALLOWED', 'severity': 'error', 'rule_id': None, 'shift_id': shift, 'person_id': person,
+             'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'detail': {'required': 1}, **values}
+    [finding] = materialize_finding_keys([{**child, 'code': 'UNAVAILABLE', 'detail': {'derived_findings': [child]}}])
+    return finding
+
+
+def test_issues_from_a_check_stored_before_keys_can_still_be_resolved(monkeypatch):
+    from types import SimpleNamespace
+    from apps.api.errors import Problem
+    from apps.api.services import issues
+    fresh = _keyed('one', 'a', evidence_state='confirmed_ineligible')
+    stored = _stored_before_keys(fresh)
+    workspace = SimpleNamespace(validation={'fingerprint': 'old', 'findings': [stored]})
+    monkeypatch.setattr(issues, 'fingerprint', lambda db, w: 'current')
+    monkeypatch.setattr(issues, 'domain_snapshot', lambda db, w: {})
+    monkeypatch.setattr(issues, 'evaluate', lambda source: {'findings': [fresh]})
+    assert issues.chosen(None, workspace, [issues.issue_key(stored)]) == [stored]
+    fresh['severity'] = 'warning'
+    with pytest.raises(Problem) as error:
+        issues.chosen(None, workspace, [issues.issue_key(stored)])
+    assert error.value.code == 'STALE_CHECK'
+
+
+def test_first_edit_after_a_check_stored_before_keys_sends_only_what_changed():
+    from types import SimpleNamespace
+    from apps.api.services.planning import edit_delta
+    findings = [_keyed('one', 'a'), _keyed('two', 'b')]
+
+    def sent(after):
+        delta = edit_delta({'workspace': {'revision': 1}, 'shifts': []}, SimpleNamespace(revision=2, validation={}),
+                           [{'id': 'one', 'participants': [{'person_id': 'a'}]}], [],
+                           {'findings': _stored_before_keys(findings)}, {'findings': after}, current_fingerprint='current')
+        return {row['shift_id'] for row in delta['findings']['items']}
+
+    assert sent(findings) == {'one'}
+    assert sent([findings[0], {**findings[1], 'severity': 'warning'}]) == {'one', 'two'}
+
+
+def test_receipt_from_before_finding_keys_is_checked_again(h):
+    from apps.api.services import planning
+    from apps.api.services.rota_summary import reusable_check
+    from packages.domain.validation import ENGINE_VERSION
+    workspace = h.shift(h.workspace(), people=[])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, workspace['id'])
+        options = db.get(m.Department, row.department_id).generation_defaults
+        current = planning.revalidate(db, row, include_internal=True)
+        assert current['findings'] and all(f['finding_key'] for f in current['findings'])
+        assert reusable_check(row.validation, current['fingerprint'], options)
+        stale = {**row.validation, 'engine_version': 'manual-core-74', 'findings': [
+            {k: v for k, v in f.items() if k not in {'finding_key', 'evidence_state'}} for f in row.validation['findings']]}
+        assert not reusable_check(stale, current['fingerprint'], options)
+        row.validation = stale
+        again = planning.revalidate(db, row, reuse=True)
+        assert again['engine_version'] == ENGINE_VERSION
+        assert [f['finding_key'] for f in again['findings']] == [f['finding_key'] for f in current['findings']]
+
+
+def test_one_finding_key_reads_everywhere_and_targets_the_same_finding(h):
+    from packages.domain.rota_summary import issue_key
+    person = h.seed['people'][0]
+    rule = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {}, severity='advisory')
+    w = h.workspace('Synthetic shared finding key')
+    for day in ('04', '05'):
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[person])['workspace']
+    finding = next(f for f in h.detail(w)['workspace']['validation']['findings'] if f['rule_id'] == rule['id'])
+    key, raw = finding['finding_key'], issue_key(finding)
+    assert key != raw
+
+    # Read: every fix-list part names the finding by the planner's key; cause lists keep the issue key.
+    summary = h.get('coordinator', f"/api/workspaces/{w['id']}/summary")
+    [listed] = [f for f in summary['findings'] if f['rule_id'] == rule['id']]
+    assert (listed['key'], listed['finding_key']) == (raw, key)
+    [observed] = [o for o in summary['observations'] if o['rule_id'] == rule['id']]
+    assert (observed['issue_key'], observed['finding_key']) == (raw, key)
+    [task] = [t for t in summary['repair_tasks'] if observed['id'] in t['observation_ids']]
+    assert raw in task['finding_keys'] and key in task['canonical_finding_keys']
+    fix_list = h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list?view=full")
+    [cause] = [c for c in fix_list['causes'] if raw in c['finding_keys']]
+    assert {(row['issue_key'], row['finding_key']) for row in cause['evidence']} == {(raw, key)}
+
+    # Target: either key finds it for a fill and for a rule adjustment; a key of nothing does not.
+    def fill(finding_key):
+        return h.client('coordinator').post('/api/planner/fill-options', json={
+            'workspace_id': w['id'], 'shift_id': finding['shift_id'] or h.detail(w)['shifts'][0]['id'],
+            'expected_revision': w['revision'], 'finding_key': finding_key})
+
+    def adjust(finding_key, status=200):
+        return h.command('coordinator', 'workspace.rule_adjust', {
+            'policy_id': rule['id'], 'mode': 'set', 'amount': 3, 'finding_key': finding_key,
+            'reason': 'Allow this week'}, w['id'], w['revision'], status=status)
+
+    assert fill('0' * 64).json()['error']['code'] == 'ISSUE_GONE'
+    assert adjust('0' * 64, status=409)['error']['code'] == 'STALE_FINDING'
+    replies = [fill(k) for k in (key, raw)]
+    assert [r.status_code for r in replies] == [200, 200], [r.text for r in replies]
+    assert replies[0].json()['candidates'] == replies[1].json()['candidates']
+    for each in (key, raw):
+        adjusted = adjust(each)['workspace']
+        assert len(adjusted['rule_adjustments']) == 1
+        w = h.command('coordinator', 'workspace.undo', {'reason': 'Undo the allowance'},
+                      adjusted['id'], adjusted['revision'])['workspace']
+        assert not w['rule_adjustments']
+
+    # Published: planners, staff and every export give the same key.
+    _assert_published_readers_give(h, h.publish(w)['publication_id'], rule['id'], key)
+
+
+def test_rota_published_before_finding_keys_reads_with_the_same_key_everywhere(h):
+    from packages.domain.validation import finding_observations
+    person = h.seed['people'][0]
+    rule = h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {}, severity='advisory')
+    w = h.workspace('Synthetic rota published before finding keys')
+    for day in ('04', '05'):
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[person])['workspace']
+    [key] = [f['finding_key'] for f in w['validation']['findings'] if f['rule_id'] == rule['id']]
+    stored = []
+
+    def issue_as_before(_mapper, _connection, publication):
+        # An issued check cannot be edited, so it is written the way the earlier version wrote it.
+        old = _stored_before_keys({**publication.validation, 'engine_version': 'manual-core-74'})
+        first = next(f for f in old['findings'] if f['rule_id'] == rule['id'])
+        old['findings'].append({**first, 'code': 'UNAVAILABLE', 'rule_id': None, 'detail': {'derived_findings': [first]}})
+        publication.validation = old
+        stored.append(deepcopy(old))
+
+    event.listen(m.Publication, 'before_insert', issue_as_before)
+    try:
+        pub_id = h.publish(w)['publication_id']
+    finally:
+        event.remove(m.Publication, 'before_insert', issue_as_before)
+    [old] = stored
+    assert 'finding_key' not in json.dumps(old)
+
+    _assert_published_readers_give(h, pub_id, rule['id'], key)
+    planner = h.get('coordinator', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')['findings']
+    assert all(f['finding_key'] == public_finding_key(f) for f in finding_observations({'findings': planner}))
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Publication, pub_id).validation == old  # Reading never rewrites the issued check.
+
+
+def _assert_published_readers_give(h, pub_id, rule_id, key):
+    """Planner and staff schedules, both prints, CSV and XLSX all name the rule's one finding by `key`."""
+    import io
+    import zipfile
+    for reader in ('coordinator', 'staff'):
+        shown = h.get(reader, '/api/schedule/sessions?start=2026-10-04&end=2026-10-11')['findings']
+        assert [f.get('finding_key') for f in shown if f['rule_id'] == rule_id] == [key]
+    for reader in ('coordinator', 'staff'):
+        printed = h.client(reader).get(f'/api/reports/{pub_id}?format=print&layout=week&on=2026-10-04')
+        assert f'data-finding-key="{key}"' in printed.text
+    publication = h.get('coordinator', f'/api/publications/{pub_id}')['publication']
+    source = {'kind': 'published', 'id': pub_id, 'sequence': publication['sequence'], 'current': publication['current'],
+              'in_force_until': publication['effective_until'] or publication['ends_on']}
+    for shape in ({'format': 'csv', 'grouping': 'day'}, {'format': 'xlsx'}):
+        exported = h.client('coordinator').post(s.SCHEDULE_EXPORT_PATH, json={
+            'source': source, 'include_findings': True, **shape})
+        assert exported.status_code == 200, exported.text
+        body = exported.content
+        if shape['format'] == 'xlsx':
+            with zipfile.ZipFile(io.BytesIO(body)) as book:
+                body = b''.join(book.read(name) for name in book.namelist() if name.endswith('.xml'))
+        assert key.encode() in body
+
+
+def test_saved_acknowledgement_hash_is_unchanged_by_the_published_key():
+    import hashlib
+    from packages.domain.rota_summary import fix_list, issue_key
+    finding = {'code': 'MAX_DUTIES', 'severity': 'warning', 'message': 'Too many duties', 'shift_id': 'x', 'person_id': 'p',
+               'rule_id': 'r', 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'detail': None}
+    [cause] = fix_list({'findings': [finding], 'coverage': []}, {
+        'sessions': [], 'places_filled': 0, 'places_needed': 0, 'places_open': 0})['causes']
+    # As hashed before rows had two keys: `finding_key` held the issue key and there was no `issue_key`.
+    before = [{**{k: v for k, v in row.items() if k != 'issue_key'}, 'finding_key': issue_key(finding)}
+              for row in cause['evidence']]
+    assert cause['evidence_hash'] == hashlib.sha256(json.dumps(before, sort_keys=True).encode()).hexdigest()

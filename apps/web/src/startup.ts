@@ -1,5 +1,10 @@
 import {loadingClock} from './loading_clock.js';
 
+// The start-up screen waits 300 ms (loading.ts SHOW_AFTER), so a quick start never flashes the default brand. This script
+// runs before the page's body: without it nothing is marked and the screen shows at once.
+document.documentElement.classList.add('starting');
+setTimeout(() => document.documentElement.classList.remove('starting'), 300);
+
 // The page's recovery when the app cannot start. index.html requests this script before the app module and its
 // preloads (issue 3273): fetched after them, a burst of failed requests took this script down with the bundle and left
 // the start-up screen with no app, no error and no Retry. So it runs before the module script exists, and hears that
@@ -13,8 +18,8 @@ const moduleFailed = (event: Event) => {
   if (!boot) return;
   // The same words as the app's own start-up failure (app.ts bootFailure, N-12).
   const heading = boot.querySelector('h1');
-  heading?.replaceChildren('Rota can’t be reached');
-  // The bundle failed, not necessarily the server: the deployment's configured short name replaces the default when
+  heading?.replaceChildren('The rota can’t be reached');
+  // The bundle failed, not necessarily the server: the deployment's own short name goes in once
   // the public branding still answers (the same field brand.ts paints into [data-brand-short]).
   void fetch('/api/branding', {credentials: 'same-origin'}).then(r => r.ok ? r.json() : null).then((b: {short_name?: unknown} | null) => {
     const short = typeof b?.short_name === 'string' ? b.short_name.trim() : '';

@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_announcement_receipts import notice
-from .test_browser import browser, live_server, navigate, reads_settled, sign_in  # noqa: F401
+from .test_browser import browser, holding, live_server, navigate, reads_settled, sign_in, wait_held  # noqa: F401
 from .test_browser_inbox import notify_all
 from .test_browser_requests import new_request, published
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
@@ -148,11 +148,18 @@ def test_a_table_that_scrolls_in_a_fixed_page_keeps_its_height_under_a_message_a
     try:
         page.evaluate("""async () => {const me = await fetch('/api/me').then(r => r.json());
             localStorage.setItem('rota.table.' + me.identity_id + '.' + me.department.id + '.rule-line-db', JSON.stringify({layout: 'table', chosen: true}));}""")
-        # The page has its lines checked a moment after it opens, and draws the table again with the answer.
-        with page.expect_response(lambda r: r.url.endswith('/api/rules/catalogue/duties_per_week/check')):
-            navigate(page, 'rules/duties_per_week')
+        # The page has its lines checked a moment after it opens, and draws the table again with the answer: that is awaited.
+        check = '**/api/rules/catalogue/duties_per_week/check'
         table = page.locator('#main .dt-body > .table-scroll')
         cells = table.locator('tbody tr[data-row] [aria-label^="Max: "]')
+        with holding(page) as held:
+            held.hold(check)
+            navigate(page, 'rules/duties_per_week')
+            expect(cells).to_have_count(12)
+            wait_held(page, held[check])
+            table.evaluate("n => {n.dataset.unchecked = '';}")
+            held.release(check)
+        expect(table.and_(page.locator(':not([data-unchecked])'))).to_have_count(1)
         expect(cells).to_have_count(12)
         reads_settled(page)
         before = box(table)

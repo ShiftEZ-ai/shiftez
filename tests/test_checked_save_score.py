@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 from playwright.sync_api import expect
 
+from apps.api.serialization import score_summary
 from .api_command_cases import CASES
 from .api_command_sweep import request_body
 from .test_browser import browser, live_server, reads_settled, sign_in  # noqa: F401
@@ -49,7 +50,7 @@ def test_the_patched_copy_has_the_score_a_full_read_has(h, client_modules):
         patched = patch(client_modules, held, reply.json())
         held = read(h, rota['id'])
         assert patched['workspace']['validation_current'] is True
-        assert patched['workspace']['validation']['score'] == held['workspace']['validation']['score'], name
+        assert patched['workspace']['validation']['score'] == score_summary(held['workspace']['validation']['score']), name
         blocking.append(held['workspace']['validation']['score']['blocking_count'])
     assert blocking == [0, 1, 0, 1, 0]
 
@@ -67,8 +68,23 @@ def says_what_a_full_read_says(h, reply):
         assert 'score' not in check
         return False
     assert isinstance(reply['delta'], dict) and rota['revision'] == reply['workspace']['revision']
-    assert check.get('score') == rota['validation'].get('score')
+    assert check.get('score') == score_summary(rota['validation'].get('score'))
     return True
+
+
+def test_a_reply_says_of_the_score_what_the_page_draws_and_no_more():
+    """At department scale the whole score, with every lost point, is hundreds of kilobytes."""
+    lost = {'component': 'rules', 'points': 0.1, 'text': 'Synthetic', 'person_id': None, 'shift_id': None, 'rule_id': None}
+    people = {f'p{n:03}': {'score': float(n // 2), 'rules': 0.5, 'issues': [] if n == 1 else [{'points': 0.1, 'text': 'Synthetic'}]}
+              for n in reversed(range(160))}
+    drawn = {'score': 49.0, 'uncapped_score': 68.2, 'blocking_count': 1, 'publishable': False, 'gate': {'code': 'X', 'message': 'Synthetic'},
+             'components': {'rules': {'value': 0.5, 'weight': 25, 'lost': 31.8}}, 'why': [lost] * 13}
+    whole = {**drawn, 'version': 'v', 'raw': 68.2, 'settings': {'weights': {}}, 'people': people, 'contributions': [lost] * 900,
+             'coverage_fraction': 1.0, 'rule_weights': [{'rule_id': 'r'}] * 40}
+    # The five lowest who lost something; of one score, in the order the whole list has them.
+    said = {**drawn, 'people': {pid: people[pid] for pid in ('p000', 'p003', 'p002', 'p005', 'p004')}}
+    assert score_summary(whole) == said and [*score_summary(whole)['people']] == [*said['people']]
+    assert score_summary(said) == said and score_summary(None) is None
 
 
 # Every command that edits a rota's sessions. A change list of a published rota has no score, here as in a full read.
@@ -123,6 +139,14 @@ def test_the_footer_says_the_score_of_a_save_checked_at_once(browser, live_serve
     def score(page):
         return page.locator('.app-footer .score-pill')
 
+    def why(page):
+        score(page).click()
+        panel = page.get_by_role('dialog', name='Why this score')
+        expect(panel).to_contain_text('Lost points below add up to')
+        said = panel.inner_text()
+        page.keyboard.press('Escape')
+        return said
+
     def staffed(count):
         for _, page in desks:
             expect(page.locator('#schedule-view button.pchip.draggable')).to_have_count(count, timeout=30_000)
@@ -145,12 +169,13 @@ def test_the_footer_says_the_score_of_a_save_checked_at_once(browser, live_serve
             saves(page, lambda: page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo')).first.click(), 2)
         whole.clear()
         saves(mine, lambda: remove(mine), 1)
-        said = [score(page).get_attribute('aria-label') for _, page in desks]
+        said = [(score(page).get_attribute('aria-label'), why(page)) for _, page in desks]
         if h.app.state.engine.dialect.name == 'sqlite':  # (PostgreSQL's notice holds 8000 bytes: a longer save is read whole)
             assert whole == [], 'the live update was not drawn as it came'
-        for (_, page), label in zip(desks, said):
+        for (_, page), (label, reasons) in zip(desks, said):
             page.reload()
             expect(score(page)).to_have_attribute('aria-label', label, timeout=30_000)
+            assert why(page) == reasons
     finally:
         for context, _ in desks:
             context.close()

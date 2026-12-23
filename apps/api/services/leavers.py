@@ -115,6 +115,7 @@ def anonymise(db, actor, command, settings):
         lock_agent_identity(db, identity.id)
     affected = 1
     name = former_staff_label(person.id)
+    db.info.pop("former_staff", None)  # services/former_staff.py read it before this removal
     person.display_name, person.tags, person.rota_aliases = name, [], []
     for row in tags.members(db, kind="people", member_id=person.id):
         tags.remove_member(db, actor, row, "Former staff member: details removed")

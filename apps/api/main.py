@@ -1034,6 +1034,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "supervision_writes": s.SUPERVISION_WRITES,
+                    "candidate_tier_writes": s.CANDIDATE_TIER_WRITES,
                     "overtime_line_limit_writes": s.OVERTIME_LINE_LIMIT_WRITES,
                     "roles": sorted(actor.roles), "person_id": actor.person_id,
                     "permissions": sorted(name for name in s.PERMISSION_NAMES if actor.permits(*s.PERMISSIONS[name])),
@@ -2671,7 +2672,7 @@ def create_app(settings: Settings | None = None, engine=None):
                           include_evidence, cause_id, evidence_hash)
             if view != 'full':
                 tag_values += (view, revision, fingerprint)
-            tag = revision_etag("workspace-fix-list-2", *tag_values)
+            tag = revision_etag("workspace-fix-list-3", *tag_values)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -2839,6 +2840,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 fresh = saved_check_fresh(db, workspace, current)
             else:
                 fresh = False
+            from .services.former_staff import published_check
+            validation = published_check(db, workspace, validation)
             # A Balance goal's findings are per person over the period (no session): they count on each of that person's sessions.
             findings_by_rule = defaultdict(list)
             for f in validation.get("findings", []):
@@ -2989,7 +2992,8 @@ def create_app(settings: Settings | None = None, engine=None):
             if isinstance(cached, Response):
                 return cached
             db.refresh(workspace, attribute_names=("validation",))
-            validation = normalized_check(workspace.validation) or {}
+            from .services.former_staff import published_check
+            validation = published_check(db, workspace, normalized_check(workspace.validation) or {})
             # The map omits scheduling inputs. Label it from a proven hint or the
             # full warmed fingerprint without building a second snapshot or Fix list.
             from .snapshots import cheap_fingerprints
@@ -3375,6 +3379,8 @@ def create_app(settings: Settings | None = None, engine=None):
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone)
             data['shifts'] = session_actions(db, actor, data['shifts'])
             data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'))
+            from .services.former_staff import published_check
+            data['workspace']['validation'] = published_check(db, workspace, data['workspace']['validation'])
             external = []
             if data["wishes"]:
                 if external_context:
@@ -3425,6 +3431,8 @@ def create_app(settings: Settings | None = None, engine=None):
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
                               if key not in {'fairness_qualification', 'staffing_role_bindings'}})
+        from .services.former_staff import with_current_labels
+        data = with_current_labels(db, data, data.get('people'))
         from .auth import can_read_rules
         for container in (data, data.get('workspace') or {}):
             for key in ('validation', 'original_validation'):
@@ -3498,11 +3506,12 @@ def create_app(settings: Settings | None = None, engine=None):
             operational = project(db, actor, [pub], [{**row, 'publication_id': pub.id} for row in data['shifts']],
                 zone, pub.starts_on, pub.effective_until or pub.ends_on, flagged=True)[pub.id]
             from packages.domain.rota_summary import rota_summary
+            from .services.former_staff import checked
             body = {"current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
                     "operational": operational, "publication": record(pub, exclude=("snapshot", "validation")), "snapshot": data,
                     **({'summary': rota_summary(pub.validation)['issued_counts']}
                        if actor.permits(*s.PERMISSIONS['publications.read_team']) else {}),
-                    "original_validation": without_round_evidence(pub.validation) if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
+                    "original_validation": checked(db, without_round_evidence(pub.validation), pub.snapshot.get('people')) if actor.permits(*s.PERMISSIONS['publications.read_team']) else {"valid_at_publication": pub.validation["valid"]}}
             # as_of is a read timestamp; all meaningful operational changes are fingerprinted.
             tag = 'W/"' + hashlib.sha256(json.dumps(
                 {**body, 'operational': {key: value for key, value in operational.items() if key != 'as_of'}},
@@ -3610,10 +3619,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 result["valid"] = result["error_count"] == 0
             # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
             from packages.domain.rota_summary import normalized_check
-            issued_check = normalized_check(pub.validation) or {}
+            from .services.former_staff import checked, without_removed_names
+            issued_check = checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people'))
             issued = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS,
                       "valid": issued_check.get("valid")}
-            input_changes = [] if own_only else list(entry["input_changes"])
+            input_changes = [] if own_only else without_removed_names(db, entry["input_changes"])
             if not own_only:
                 from .serialization import CHECK_SUMMARY
                 issued.update({key: issued_check[key] for key in CHECK_SUMMARY if key in issued_check},
@@ -3649,7 +3659,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(all(sid in projection['services'] for sid in service_ids or []), 'NOT_FOUND', 'Service not found in this publication', 404)
                 # The department-level score is for planners; personal prints leave it out.
                 score = issued_score if not own_only and not person_id else None
-                check = normalized_check(pub.validation) or {}
+                from .services.former_staff import checked
+                check = checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people'))
                 raw_findings = check.get('findings', [])
                 if own_only or person_id:
                     from .services.schedule_view import staff_safe_findings
@@ -4628,6 +4639,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 remedy = recovery(actor, job, result, stale=value['result_stale'])
                 if remedy is not None:
                     value['recovery'] = remedy
+                if job.status == 'succeeded':
+                    # Apply and selection previews send this back, so a replaced result is refused. It is the identity
+                    # of the projection loaded with the result shown above, never a later read of the row.
+                    from .services.job_reads import row_proposal_identity
+                    value['proposal_identity'] = row_proposal_identity(job)
                 check = workspace.validation or {}
                 current_advisory = {issue_key(f) for f in check.get('findings', []) if f['severity'] == 'warning'}
                 accepted = {a['key'] for a in workspace.accepted_issues or []}
@@ -4666,7 +4682,8 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/jobs/{job_id}/evidence")
     def job_evidence(job_id: str, request: Request, offset: int = Query(0, ge=0),
                      limit: int = Query(50, ge=1, le=100), phase: str | None = None,
-                     diagnostic_index: int | None = Query(None, ge=0), shift_id: str | None = None):
+                     diagnostic_index: int | None = Query(None, ge=0), shift_id: str | None = None,
+                     identity: str | None = Query(None, max_length=64)):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             from .services.job_reads import evidence_page
@@ -4679,6 +4696,9 @@ def create_app(settings: Settings | None = None, engine=None):
                                  offset=offset, limit=limit)
             require(diagnostic_index is None or diagnostic_index < page.pop('diagnostic_count'),
                     'EVIDENCE_NOT_FOUND', 'This explanation is unavailable', 404)
+            # A later page must come from the result whose first page was read.
+            require(identity is None or identity == page['identity'], 'EVIDENCE_STALE',
+                    'This run changed since its evidence was opened. Reopen it to review the current result.', 409)
             page.pop('diagnostic_count', None)
             from .serialization import effective_input_fingerprint
             from .services.job_reads import metadata
@@ -4686,6 +4706,22 @@ def create_app(settings: Settings | None = None, engine=None):
                     'offset': offset, 'limit': limit, 'has_more': offset + limit < page['total'],
                     'input_fingerprint': effective_input_fingerprint(
                         job, projection=metadata(job, load_legacy=False)), 'job_id': job.id}
+
+    @app.get("/api/jobs/{job_id}/ranked-turns", response_model=s.RankedTurnPage)
+    def job_ranked_turns(job_id: str, request: Request, offset: int = Query(0, ge=0),
+                         limit: int = Query(50, ge=1, le=100), identity: str | None = Query(None, max_length=64)):
+        """A run's ranked fair turn rows a page at a time; every page names the result it comes from."""
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            from .services.job_reads import ranked_turn_page
+            job = scoped(db, m.Job, job_id, actor, options=(defer(m.Job.input_snapshot), defer(m.Job.result)))
+            require_role(actor, 'coordinator')
+            require(job.kind == 'generation', 'NOT_FOUND', 'Record not found', 404)
+            scoped(db, m.Workspace, job.workspace_id, actor)
+            page = ranked_turn_page(db, job, offset=offset, limit=limit)
+            require(identity is None or identity == page['proposal_identity'], 'EVIDENCE_STALE',
+                    'This run changed since its turn order was opened. Reopen it to review the current result.', 409)
+            return page
 
     def score_actor_for(request, db, *, write=False):
         from .services.score_check import require_enabled

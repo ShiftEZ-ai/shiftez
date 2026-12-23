@@ -178,7 +178,9 @@ def test_a_lost_role_is_drawn_before_anything_under_way_ends(browser, live_serve
     said = page.locator('.toast').filter(has_text='marked absent' if busy == 'save accepted' else REFUSED)
     expect(said).to_have_count(1)
     expect(new_rota).to_have_count(0)
-    expect(page.locator('.dock-panel, dialog[open]')).to_have_count(0)
+    expect(page.locator('.dock-panel, dialog[open]:not([data-typed])')).to_have_count(0)
+    if busy == 'form saving':
+        expect(page.get_by_role('dialog', name='What you typed', exact=True).get_by_role('textbox')).to_have_value('Winter rota')
 
 
 def test_a_lost_role_is_drawn_under_an_open_menu(browser, live_server, h):

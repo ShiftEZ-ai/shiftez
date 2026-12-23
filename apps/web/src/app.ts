@@ -1213,7 +1213,7 @@ async function showLogin(reason='',resume=''){
     }else institutional.addEventListener('click',()=>{institutional.setAttribute('href',startUrl(remember.input.checked));});
   }
   const chip=continuing?el('div',{class:'login-account'},avatar(continuing.name),
-    el('div',{class:'who',id:'login-account-who'},el('strong',{class:'truncate'},continuing.name),continuing.username?el('small',{class:'truncate'},continuing.username):null),
+    el('div',{class:'who',id:'login-account-who'},el('strong',{},continuing.name),continuing.username?el('small',{},continuing.username):null),
     iconButton('Remove '+continuing.name+' from this device','close',()=>{forgetAccount();if(resume)useAnother();else void showLogin(reason);})):null;
   if(chip)formWrap.append(chip);
   let password:ReturnType<typeof field>|null=null,forget:(()=>void)|null=null;
@@ -14303,7 +14303,7 @@ async function inboxPulse(unread:number,pushEnabled:boolean){
       const action=rule&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)
         ?{label:item.link?.policy_id?'Open proposal':'Open Rules',run:()=>{void openNote(item);}}
         :{label:'Open inbox',run:()=>navigate('inbox')};
-      notify(title,'info',action);
+      notify(title,'info',action,undefined,undefined,action.label==='Open inbox'?{group:'inbox'}:undefined);
     }
   }
 }

@@ -2067,7 +2067,7 @@ let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
 const isUndoRedoAction=(label?:string)=>label==='Undo'||label==='Redo';
 const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
-export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
+export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; group?:string; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
   if (tone === 'error' && sessionChanged(error)) return;
@@ -2085,7 +2085,10 @@ export function notify(message: string, tone = 'success', action?: {label:string
   const tray = document.querySelector('#toast-tray') || document.body.appendChild(el('div',{id:'toast-tray','aria-live':'polite'}));
   if (!tray.hasAttribute('role')) { tray.setAttribute('role','region'); tray.setAttribute('aria-label','Messages'); }
   placeTray(tray as HTMLElement);
-  const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status'},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message));
+  // On a phone two messages of one kind (`group`) cover a card's buttons: the newest takes the other's place and says how many more there are.
+  const group=options?.group,old=group&&phoneQuery.matches?tray.querySelector<HTMLElement>(`:scope>[data-group="${group}"]`):null,more=old?Number(old.dataset.more||0)+1:0;
+  if(old)toastDismiss.get(old)?.(false);
+  const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status',...(group?{'data-group':group,'data-more':more}:{})},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message,more?` · ${more} more`:null));
   let timer = 0;
   // WCAG 2.4.3: a message closing (Undo, Dismiss, its timeout) with focus in it gives focus back to where it came from.
   const done=(restack=true)=>{window.clearTimeout(timer);const had=item.contains(document.activeElement);item.remove();if(restack)scheduleStackToasts(tray);if(had)backFromTray();};

@@ -1989,6 +1989,24 @@ export type DutyAlternation = {
   "priority_groups"?: Array<Conditions>;
 };
 
+export type DutyRelativeDateNotice = {
+  "rule_id": string;
+  "name"?: string | null;
+  "status"?: string | null;
+  "source_kind": "policy" | "fact";
+  "person_id"?: string | null;
+  "workspace_id"?: string | null;
+  "catalogue_id"?: string | null;
+  "line"?: number | null;
+  "line_id"?: string | null;
+  "effect": "never" | "never_met" | "every_date" | "no_effect";
+  "mandatory": boolean;
+  "starts_on"?: string | null;
+  "ends_on"?: string | null;
+  "message": string;
+  "correction": string;
+};
+
 export type DutyReminderRange = {
   "minimum": number;
   "maximum": number;
@@ -2639,6 +2657,7 @@ export type FixList = {
   "causes": Array<FixListCause>;
   "review_items"?: Array<RotaReviewItem>;
   "planning_context"?: Record<string, unknown> | null;
+  "rule_notices"?: Array<DutyRelativeDateNotice>;
 };
 
 export type FixListAction = {
@@ -2710,6 +2729,7 @@ export type FixListLean = {
   "causes": Array<FixListLeanCause>;
   "review_items"?: Array<RotaReviewItem>;
   "planning_context"?: Record<string, unknown> | null;
+  "rule_notices"?: Array<DutyRelativeDateNotice>;
 };
 
 export type FixListLeanAction = {

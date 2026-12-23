@@ -109,9 +109,9 @@ console.log(JSON.stringify({during,codes,gone,well,open:api.openSaveNow(),sent:h
 def test_a_pressed_reload_waits_first_and_its_answer_covers_only_that_reload(client_modules):
     """app.ts reloadToUpdate: with a save open it waits, then asks once about everything typed by then. Discard changes
     silences the browser for that reload only: not after one that failed, nor for the next. A save that was not saved keeps
-    the page, without a question; the next press reloads."""
+    the page, without a question; the next press reloads. Two buttons pressed while it waits ask once."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    press = cut(source, r'\n(const reloadToUpdate = .*?;)\nconst WEB_RELEASE')
+    press = cut(source, r'\n(let reloadPressed = null;\nconst reloadToUpdate = .*?;)\nconst WEB_RELEASE')
     leaving = cut(source, r"\n(let reloadAgreed = false;.*?window\.addEventListener\('beforeunload'.*?\n?.*?\}\);)\n")
     got = node(r"""
 let open=false,typed='',leaveCheck=()=>!!typed,ended=null,question=null,close;const log=[],sheetStagedCount=()=>0;
@@ -126,11 +126,12 @@ log.push('next closing asks: '+closing());
 reloadToUpdate(failing);try{question();}catch(e){log.push(e.message);}log.push('closing after a failure asks: '+closing());
 typed='';open=true;reloadToUpdate(reload);ended(false);await turn();log.push('stays');
 reloadToUpdate(reload);
+const ends=[];open=true;typed='fourth';for(const press of [1,2]){reloadToUpdate(reload);ends.push(ended);}open=false;for(const end of new Set(ends))end();await turn();
 console.log(JSON.stringify(log));
 """)
     assert got == ['waits', 'asks about second', 'waits again', 'asks about third', 'reloads, browser asks: false',
                    'next closing asks: true', 'asks about third', 'Synthetic', 'closing after a failure asks: true',
-                   'stays', 'reloads, browser asks: false']
+                   'stays', 'reloads, browser asks: false', 'asks about fourth']
 
 
 def test_a_save_that_outlives_its_session_stays_open_until_it_is_answered(client_modules):

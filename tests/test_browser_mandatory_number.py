@@ -149,6 +149,22 @@ def test_several_are_one_short_notice_that_leaves_submit_in_view(browser, live_s
         context.close()
 
 
+def test_the_editor_says_what_still_applies_beside_no_minimum(browser, live_server, h):
+    flag(h, legacy=False)
+    everyone, longer = line(numbers=number('min', 8)), line(numbers=number('min', 11), who=person(h.seed['people'][0]))
+    approve(h, offer(h, [everyone, longer], catalogue_id='duty_spacing'))
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        navigate(page, f'rules/duty_spacing/{longer["id"]}')
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='No minimum', exact=True).click()
+        expect(panel.locator('.rc-relation')).to_have_text('The 8 hours for everyone still apply.')
+        expect(panel).not_to_contain_text('Does not override')
+        shot(page, 'editor-still-applies', full_page=False)
+    finally:
+        context.close()
+
+
 def test_the_approver_reads_hours_of_rest_that_go(browser, live_server, h):
     flag(h, legacy=False)
     who = h.seed['people'][0]
@@ -161,7 +177,12 @@ def test_the_approver_reads_hours_of_rest_that_go(browser, live_server, h):
     try:
         navigate(page, 'rules/duty_spacing')
         page.get_by_role('button', name='Review and approve').click()
-        expect(page.locator('.rc-gone-list li')).to_have_text(re.compile(rf'^{re.escape(name)}: ≥ 11 hours.* → no minimum$'))
+        # Safety lines all apply: it is no exemption from everyone's eight hours.
+        kept = 'The 8 hours for everyone still apply.'
+        expect(page.locator('.rc-gone-list li')).to_have_text(f'{name}: ≥ 11 hours between duties → no minimum. {kept}')
+        expect(page.locator('.rc-effect li').first).to_be_visible()  # the review has answered
+        expect(page.locator('.rc-says')).not_to_contain_text('Does not override')
+        expect(page.locator('.rc-line-panel').get_by_text(kept)).to_have_count(1)
         shot(page, 'approval-hours', full_page=False)
     finally:
         context.close()

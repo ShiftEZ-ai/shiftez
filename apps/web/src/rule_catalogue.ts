@@ -1651,6 +1651,13 @@ function withInactive(f:ConditionField):ConditionField{
 }
 /** The relation row's parts (B3–B5): ✓ "Overrides line 4 for Jules Foster · Internship ≥ 1 at the same clinics", or ⚠
  *  "Does not override line 4: its minimum is Mandatory, this one Advisory. Both apply, so …" with its one fix. */
+/** Safety lines all apply, so "no minimum" on one is no exemption from the broader line the server says still binds the same
+ *  people: ["The 8 hours for ","everyone"," still apply."]. null: this line has its own number, or nothing else binds. */
+function stillBinds(e:RuleCatalogueEntry,names:Namer,r:Relation|undefined,w:RuleLine,other:RuleLine|undefined):[string,string,string]|null{
+  const k=r?.reason==='safety'&&other?Object.keys(w.numbers||{}).find(k=>k!=='apply'&&w.numbers[k].value==null&&other.numbers?.[k]?.value!=null):undefined;if(!k)return null;
+  const n=other!.numbers[k].value!,unit=e.measures&&other!.measure?measureWords(other!.measure,n):n===1?ONE[e.unit||'']||e.unit||'':e.unit||'';
+  return [`The ${n} ${unit}`.trim()+' for ',other!.where?.conditions.length?lineScopeWords(other!,names,4):treeText(other!.who,names,'everyone'),`${when(other!)} still ${n===1?'applies':'apply'}.`];
+}
 function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,other:RuleLine,open:()=>void,fix?:()=>void):Child[]{
   const subject=countWords(w.who,names,'everyone'),keys=Object.keys(w.numbers||{}).filter(k=>other.numbers?.[k]);
   const lv=(l:RuleLine,k:string)=>(l.numbers[k]?.level??'mandatory')==='mandatory'?'Mandatory':'Advisory';
@@ -1663,6 +1670,7 @@ function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,ot
     :stricter('max')?(v('max')===0?(unit(0)?`${subject} still has no ${unit(0)}`:`${subject} is still not allowed`):`${subject} still has at most ${v('max')} ${unit(v('max')!)}`):'';
   const t=relationText(r,{subject,broader:`${treeText(other.who,names,'Everyone')} ${numbersText(other,undefined,appliesWord(e))}`.trim(),still,
     strength:k?{label:(LONG_LABELS[k]||numberLabel(e,k)).toLowerCase(),theirs:lv(other,k),mine:lv(w,k)}:null});
+  const kept=stillBinds(e,names,r,w,other);if(kept)[t.lead,t.link,t.tail]=kept;
   const link=el('button',{type:'button',class:'rc-reach-link'},t.link);link.addEventListener('click',open);
   return [icon(t.warn?'alert':'check'),el('span',{},t.lead,link,t.tail),t.fix&&fix?button(t.fix,fix,'secondary small'):''];
 }
@@ -2687,12 +2695,13 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
     build:d=>{
       const section=(head:Child,...body:Child[])=>el('section',{class:'rc-lp-section'},el('h3',{class:'rc-lp-title'},head),...body);
       // What each line says now; how it stands against the broader line once the review has answered.
-      const says=el('div',{class:'rc-says-list'});
+      // `told`: the lines whose remaining limit "Taken away" already says.
+      const says=el('div',{class:'rc-says-list'}),told=new Set<string>();
       const drawSays=(relations:Record<string,Relation>)=>says.replaceChildren(...focus.slice(0,3).map(c=>{const r=relations[c.line.id],other=r&&now.find(l=>l.id===r.line_id);
         const box=el('div',{class:'rc-says'+(r&&other&&!r.overrides?' is-warn':'')},el('span',{class:'rc-says-label'},'This line says'),
           el('p',{class:'rc-says-text'},...lineSays(e,c.line,names,{who:null,where:null},undefined,(p.definition.rule.settings||{}) as Settings,applied?.[c.line.id])));
         if(c.line.apply_max_deficit!=null||c.was?.apply_max_deficit!=null)box.append(el('p',{class:'rc-says-text'},applyLimitWords(c.line)));
-        if(r&&other)box.append(el('p',{class:'rc-relation'},...(relationParts(e,names,r,c.line,other,()=>{d.close();o2(other.id);}) as (Node|string)[])));
+        if(r&&other&&!told.has(c.line.id))box.append(el('p',{class:'rc-relation'},...(relationParts(e,names,r,c.line,other,()=>{d.close();o2(other.id);}) as (Node|string)[])));
         return box;}));
       drawSays({});
       // What the change takes away, and for whom: each number that becomes none, and each line that goes.
@@ -2700,7 +2709,9 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       const gone=[...focus,...lineChanges(before,now).filter(c=>c.kind==='removed')].flatMap(c=>{
         const l=c.line,removed=c.kind==='removed',words:Gone=removed?[[numbersText(l,undefined,appliesWord(e),unitText(e,l,settingsOf(e))||unitWords(e,l)),'line removed'] as [string,string]].filter(x=>x[0]):numbersGone(e,c,now,proposal,settings,settingsOf(e));
         const whose=l.where?.conditions.length?lineScopeWords(l,names,4):treeText(l.who,names,'Everyone',4);
-        return words.length?[el('li',{},el('b',{},whose+': '),goneNode(words))]:[];});
+        const r=(p.relations as Record<string,Relation>|undefined)?.[l.id],still=!removed&&words.length?stillBinds(e,names,r,l,now.find(x=>x.id===r?.line_id)):null;
+        if(still)told.add(l.id);
+        return words.length?[el('li',{},el('b',{},whose+': '),goneNode(words),still?'. '+still.join(''):'')]:[];});
       const bare=(p.check as Check|undefined)?.warnings.find(w=>w.kind==='no_number');
       const list=el('ul',{class:'rc-lp-list rc-effect'});
       const approveWhy=el('small',{class:'why-unavailable'});

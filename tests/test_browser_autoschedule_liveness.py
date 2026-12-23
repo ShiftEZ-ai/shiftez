@@ -6,7 +6,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -18,7 +17,7 @@ from apps.api.db import transaction
 from apps.worker import main as worker_main
 from packages.contracts.schemas import job_stop
 from packages.domain.time import now as clock_now
-from .test_browser import auto_result, auto_setup, browser, live_server, navigate, open_rota, open_scheduling, reads_settled, route_fetch, sign_in, wait_held, wait_run_created  # noqa: F401
+from .test_browser import auto_result, auto_setup, browser, live_server, navigate, open_rota, open_scheduling, reads_settled, route_fetch, sign_in, wait_held, wait_run_created, wait_until  # noqa: F401
 from .test_browser_cp_sat import _process_and_poll, cp_server  # noqa: F401
 from .test_browser_autoschedule_live import Stream, rota
 
@@ -376,7 +375,7 @@ def test_a_run_whose_worker_died_restarts_as_the_same_job_and_a_lost_one_runs_ag
         silence_said(page, panel)
         expect(footer).to_contain_text('Run stopped')
         expect(panel).to_contain_text(LAST_ATTEMPT)
-        expect(panel).not_to_contain_text('taken up again. You')
+        expect(panel).not_to_contain_text('It is taken up again')
         assert [(j['id'], j['attempts']) for j in generation_jobs(h, w)] == [(job['id'], 3)]
         assert worker_main.claim_pending(h.app.state.engine, kinds=('generation',)) is None
         page.reload()
@@ -401,7 +400,7 @@ class RealWorker:
     """The deployed worker in a process of its own, as a container runs it: started again it has the same name. `held`: it
     reports on the run as always, but its solver never ends, so the test can stop it in the middle."""
     ENTRY = """
-import sys, time
+import sys, threading
 from packages.domain.time import pin_clock
 
 mode = sys.argv.pop()
@@ -411,7 +410,7 @@ from apps.worker.main import main
 
 def held(*args, progress=None, **kwargs):
     progress({'stage': 'summarizing', 'elapsed_seconds': 1})
-    time.sleep(3600)
+    threading.Event().wait()
 
 if mode == 'held':
     cp_sat.generate = held
@@ -435,11 +434,11 @@ main()
     def said(self):
         return Path(self.log.name).read_text(encoding='utf-8')
 
-    def until(self, what, ready, seconds=90):
-        end = time.monotonic() + seconds
-        while not ready():
-            assert self.process.poll() is None and time.monotonic() < end, f'{what}: {self.said()[-3000:]}'
-            time.sleep(.1)
+    def until(self, page, what, ready):
+        """Waits for `ready`; a worker that ended by itself ends the wait."""
+        failure = lambda: f'{what}: {self.said()[-3000:]}'
+        wait_until(page, lambda: self.process.poll() is not None or ready(), failure, 90)
+        assert ready(), failure()
 
 
 def test_a_real_worker_killed_in_the_middle_is_said_and_the_run_then_finishes(browser, cp_server, h, tmp_path):
@@ -449,7 +448,7 @@ def test_a_real_worker_killed_in_the_middle_is_said_and_the_run_then_finishes(br
         def stage():
             job, = generation_jobs(h, w)
             return (job['progress'] or {}).get('stage') if job['status'] == 'running' else None
-        worker.until('the worker runs the job', lambda: stage() == 'summarizing')
+        worker.until(page, 'the worker runs the job', lambda: stage() == 'summarizing')
         page.clock.fast_forward(30_500)  # a queued run is asked for at most every 30 s
         expect(panel.locator('.auto-progress')).to_have_attribute('data-liveness', 'active')
         answers(page, 120)  # it lives and only takes long: nothing is said
@@ -463,7 +462,7 @@ def test_a_real_worker_killed_in_the_middle_is_said_and_the_run_then_finishes(br
         assert stage() == 'summarizing'
 
         worker = RealWorker(tmp_path, held=False)
-        worker.until('the run is finished', lambda: generation_jobs(h, w)[0]['status'] == 'succeeded')
+        worker.until(page, 'the run is finished', lambda: generation_jobs(h, w)[0]['status'] == 'succeeded')
         page.clock.fast_forward(30_500)
         expect(panel.get_by_role('region', name='Review')).to_be_visible()
         expect(panel).not_to_contain_text('The run stopped')

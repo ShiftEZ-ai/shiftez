@@ -173,7 +173,7 @@ class StepOutcome:
 
     @classmethod
     def refused(cls, problem, check=None, evidence=None):
-        stale = problem.code.startswith('STALE_') or problem.code == s.RUN_SUPERSEDED
+        stale = problem.code.startswith('STALE_') or problem.code in (s.RUN_SUPERSEDED, 'PROPOSAL_CHANGED')
         return cls('stale' if stale else 'failed', problem.code, problem.message, check, evidence)
 
 
@@ -288,7 +288,11 @@ def run_step(engine, claim, settings, worker_id, cancelled):
                                'The active draft has a provisional or incomplete scheduling proposal', check, evidence)
         if result.get('input_fingerprint') != job.input_fingerprint:
             return StepOutcome('stale', 'STALE_INPUTS', 'The active proposal no longer matches its frozen inputs', check)
-        proposal = s.GenerationApply(workspace_id=workspace.id, job_id=job.id, reason='Apply linked scheduling step')
+        # The sequence applies the result it just judged: the identity of that row, so a result replaced after this
+        # judgement is refused (PROPOSAL_CHANGED) and a strict result with no identity holds (PROPOSAL_REVIEW_REQUIRED).
+        from .job_reads import row_proposal_identity
+        proposal = s.GenerationApply(workspace_id=workspace.id, job_id=job.id, reason='Apply linked scheduling step',
+                                     reviewed_identity=row_proposal_identity(job))
         command = s.Command(kind='generation.apply', target_id=workspace.id,
                             expected_revision=workspace.revision, payload=proposal.model_dump(mode='json'))
         next_options = None

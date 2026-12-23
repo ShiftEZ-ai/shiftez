@@ -2737,6 +2737,9 @@ const valueOf = (c: Control) => c instanceof HTMLInputElement && (c.type === 'ch
  *  (search boxes and row selection do not count).
  *  A successful form save counts as its new starting point; unrelated commands never clear unsaved edits.
  *  `formsOnly` counts only what is inside a <form> (popovers whose other controls apply at once, like filters). */
+const guarded = new WeakMap<HTMLElement,() => boolean>();
+/** Whether anything guarded on the page (a dialog, a popover, a side panel) holds unsaved changes. */
+export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[data-guarded]')].some(root => guarded.get(root)?.());
 export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   const initial = new Map<Element, string>(), touched = new Set<Element>();
   let bar: HTMLElement | null = null, afterClose=close;
@@ -2768,7 +2771,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   });
   const saved=(e:Event)=>{e.stopPropagation();if(e.target instanceof Element)reset(e.target);};
   root.addEventListener('rota-form-saved',saved);
-  const dispose=()=>root.removeEventListener('rota-form-saved',saved);
+  const dispose=()=>{root.removeEventListener('rota-form-saved',saved);if(guarded.get(root)===dirty)guarded.delete(root);};
   const dirty = () => [...touched].some(t => !t.isConnected || !isControl(t) || !initial.has(t) || valueOf(t) !== initial.get(t));
   function tryCloseThen(next:()=>void) {
     afterClose=next;
@@ -2780,6 +2783,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
       () => { bar?.remove(); bar = null; const next=afterClose; afterClose=close; next(); });
     bar = made.bar; root.append(bar); made.keep.focus();
   }
+  root.dataset.guarded='';guarded.set(root,dirty);
   return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose};
 }
 /** The one unsaved-changes choice, for a dialog or panel (guard) and for leaving a page (leaveGuard): "Not saved." and

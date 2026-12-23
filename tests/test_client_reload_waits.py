@@ -1,0 +1,73 @@
+"""#4251: a reload of the page never drops an own save. api.ts openSaveNow says whether one is open, stale_bundle.ts waits
+for it before the reload onto a new version and then decides again."""
+from .test_client_submit_save_hold import HELD_REPLIES, run_api
+
+
+def test_every_open_own_save_counts_and_nothing_else(client_modules):
+    """Waiting for the edit's check, on its way, queued behind another, being confirmed, a closure and a saved view; not an
+    automatic check, not a merge's worker job, and nothing once each has ended."""
+    got = run_api(client_modules, HELD_REPLIES + r"""
+const got={},open=()=>api.openSaveNow(),edit=n=>api.command('shift.update',{workspace_id:'A',n},'s1',1).then(()=>'ok',e=>e.code);
+const next=async()=>{await until(()=>held.length);return held.shift();};
+let allow;api.guardDraftEdits(()=>new Promise(r=>{allow=r;}));
+let save=edit(1);await until(()=>allow);got.guard=[open(),held.length];allow(true);api.guardDraftEdits(null);
+let reply=await next();got.sent=open();
+const second=edit(2);let between=[];window.addEventListener('rota-saved',()=>between.push(open()),{once:true});
+reply.ok();await save;got.queued=[...between,open()];(await next()).ok();await second;got.done=open();
+save=edit(3);(await next()).lose();await until(()=>api.confirmingNow());got.confirming=open();
+virtualClock=true;setTimeout(()=>{},0);await until(()=>held.length);virtualClock=false;held.shift().ok();await save;got.confirmed=open();
+save=closure();reply=await next();got.closure=open();reply.ok();await save;
+save=api.command('table_view.create',{table_key:'people',name:'v',definition:{}});reply=await next();got.view=open();reply.ok();await save;
+save=api.command('job.create',{workspace_id:'A',kind:'validation'});reply=await next();got.check=open();reply.ok();await save;
+const merge=api.beginSaveHold('workspace.merge.apply',['A'],{words:'x',label:'y',run(){}});got.merge=open();
+save=edit(4);reply=await next();got.mergeAndSave=open();reply.ok();await save;merge();got.end=open();
+console.log(JSON.stringify(got));
+""")
+    assert got == {'guard': [True, 0], 'sent': True, 'queued': [True, True], 'done': False, 'confirming': True, 'confirmed': False,
+                   'closure': True, 'view': True, 'check': False, 'merge': False, 'mergeAndSave': True, 'end': False}
+
+
+STALE = r"""
+let reloads=0,unsaved=false;const said=[],asked=[];location.reload=()=>{reloads++;};
+const stale=await import(new URL('stale_bundle.js',import.meta.resolve?.(API)??API));
+stale.staleHooks({unsaved:()=>unsaved,ask:()=>asked.push(1),waiting:on=>said.push(on)});
+const edit=n=>api.command('shift.update',{workspace_id:'A',n},'s1',1).then(()=>'ok',e=>e.code);
+"""
+
+
+def stale(client_modules, body):
+    api = (client_modules / 'api.js').as_uri()
+    return run_api(client_modules, HELD_REPLIES + f"const API='{api}';" + STALE + body)
+
+
+def test_the_own_reload_waits_for_every_save_then_decides_again(client_modules):
+    """Two faults, two saves: one reload, after the second save. Past 3 s the page says what it waits for. Something unsaved
+    by then keeps the page; with nothing open the reload is immediate."""
+    got = stale(client_modules, r"""
+const got={};
+for(const typed of [false,true]){
+  const build='new-'+typed;stale.noticeServerBuild(build);reloads=0;said.length=0;asked.length=0;unsaved=false;
+  const saves=[edit(1),edit(2)];await until(()=>held.length);
+  const answers=[stale.updateAfter(true),stale.updateAfter(true)];
+  let later=false;setTimeout(()=>{later=true;},4000);virtualClock=true;setTimeout(()=>{},0);await until(()=>later);virtualClock=false;
+  const waiting=[reloads,...said];held.shift().ok();await saves[0];await until(()=>held.length);const between=reloads;
+  unsaved=typed;held.shift().ok();await saves[1];await until(()=>said.length===2);await new Promise(r=>realSetTimeout(r,1));
+  got[typed]={answers,waiting,between,end:reloads,said:[...said]};
+}
+unsaved=false;reloads=0;stale.noticeServerBuild('new-idle');got.idle=[stale.updateAfter(true),reloads];
+console.log(JSON.stringify(got));
+""")
+    wait = {'answers': ['ask', 'ask'], 'waiting': [0, True], 'between': 0, 'said': [True, False]}
+    assert got == {'false': {**wait, 'end': 1}, 'true': {**wait, 'end': 0}, 'idle': ['reload', 1]}
+
+
+def test_a_waiting_save_dropped_by_a_new_sign_in_ends_the_wait(client_modules):
+    """The queue never sends a save as another session: it ends then, and a reload that waits for it hears that."""
+    got = stale(client_modules, r"""
+const saves=[edit(1),edit(2)];await until(()=>held.length);
+let gone=false;const wait=stale.afterSaves().then(()=>{gone=true;});
+await signInAgain();const during=[gone,api.openSaveNow()];held.shift().lose();
+const codes=await Promise.all(saves);await wait;
+console.log(JSON.stringify({during,codes,gone,open:api.openSaveNow(),sent:held.length}));
+""")
+    assert got == {'during': [False, True], 'codes': ['SESSION_CHANGED', 'SESSION_CHANGED'], 'gone': True, 'open': False, 'sent': 0}

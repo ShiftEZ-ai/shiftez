@@ -605,6 +605,9 @@ const unconfirmedKeys=new Map<string,{rotas:string[];mark:number}>();
 const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);
 /** The person's own saves on their way (queued, in flight, or retrying). */
 export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;
+/** Whether leaving the page would drop an own save: queued, on its way, retried or being confirmed. A merge's worker job
+ *  (`way`) is not: it runs on the server. */
+export const openSaveNow=()=>{const jobs=[...pendingSaves.values()].filter(p=>p.way).length;return ownInFlight>jobs||pendingSaves.size>jobs;};
 /** Whether ANY step-blocking own save is currently queued, in flight, or retrying. */
 export const stepPendingNow=()=>pendingSaves.size>0;
 /** Whether an unconfirmed own save stands for `rotaId` (or globally via '*'; or any rota when omitted). */
@@ -625,6 +628,7 @@ export const clearUnconfirmedSave=(rotaId?:string,since=unconfirmedMarks)=>{
     const left=rotaId?rotas.filter(r=>r!==rotaId):[];
     if(left.length)unconfirmedKeys.set(k,{rotas:left,mark});else unconfirmedKeys.delete(k);
   }
+  if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-unconfirmed-read'));
 };
 /** What a long save says beside the steps it holds, and how to end it there (a merge job). */
 export type WayOut={words:string;label:string;run:()=>unknown};
@@ -781,8 +785,7 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
   }
   const settlePending=()=>{
     if(!token||!pendingSaves.delete(token))return;
-    if(generation===sessionGeneration&&typeof window!=='undefined')
-      window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
+    if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail:{kind,payload,target_id,rotas}}));
   };
   const run=():Promise<T>=>{
     if(typeof id!=='string'||!id||!DRAFT_EDITS.has(kind)&&!undo)

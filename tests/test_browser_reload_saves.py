@@ -1,0 +1,185 @@
+"""#4251 in Chromium, with held replies: a save of one's own is never lost to a reload of the page, and closing or leaving
+the tab asks only while there is one."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from .rules_support import rule_action, rule_row
+from .test_browser import browser, live_server, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser_audit_schedule_resize import DESKTOP, _rules_rota, _wait_planner_ready
+from .test_browser_planner import _two_strengths_rota
+
+pytestmark = pytest.mark.browser
+
+LOCK = """([rota, shifts, revision]) => {for (const id of shifts) window.importBundle('api.js').then(m =>
+  m.command('shift.action', {workspace_id: rota, shift_ids: [id], action: 'lock', reason: 'Synthetic lock'}, undefined, revision)).catch(() => 0);}"""
+IDLE = "() => window.importBundle('api.js').then(m => !m.openSaveNow())"  # a promise: evaluated, never a page predicate
+WAITS = 'The page reloads once your last change is saved.'
+# Every listener that can ask on leaving, as the page has them now.
+GUARDS = """(() => {const add = window.addEventListener, drop = window.removeEventListener, on = window.leaveGuards = new Set();
+  window.addEventListener = function (type, run, ...rest) {if (type === 'beforeunload') on.add(run); return add.call(this, type, run, ...rest);};
+  window.removeEventListener = function (type, run, ...rest) {if (type === 'beforeunload') on.delete(run); return drop.call(this, type, run, ...rest);};})()"""
+
+
+@pytest.fixture
+def rota(h):
+    w = h.workspace('Synthetic rota')
+    for day in ('2026-10-05', '2026-10-06'):
+        w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00')['workspace']
+    return w
+
+
+def open_rota(browser, live_server, w, route=None):
+    """The rota, in a tab whose server can be updated under it (`deploy`): pulses only from /api/pulse, which says the build."""
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP, route='home')
+    page.newer = []
+
+    def pulse(route):
+        reply = route_fetch(route)
+        body = reply.json()
+        route.fulfill(response=reply, json={**body, 'build': body['build'] + ''.join(page.newer)})
+    page.route('**/api/events*', lambda route: route.abort())
+    page.route('**/api/pulse', pulse)
+    page.goto(f"{live_server}/#{route or 'schedule/week/2026-10-04?edit=' + w['id']}")
+    page.reload()
+    page.locator('.planner-main .wk').wait_for()
+    _wait_planner_ready(page)
+    page.evaluate('() => {window.sameDocument = true;}')
+    return context, page
+
+
+def deploy(page):
+    page.newer.append('-next')
+    page.evaluate("() => {dispatchEvent(new Event('online'));}")
+    expect(page.locator('.update-bar')).to_be_visible(timeout=15000)
+
+
+def own_reload(page):
+    """An old click handler fails in a tab older than its server: it reloads itself."""
+    page.evaluate("() => document.body.addEventListener('click', () => {throw new TypeError('Synthetic old-bundle bug');}, {once: true})")
+    page.evaluate("() => document.body.dispatchEvent(new MouseEvent('click'))")
+
+
+def press_reload(page):
+    page.locator('.update-bar').get_by_role('button', name='Reload', exact=True).click()
+
+
+@pytest.mark.parametrize('leave', [own_reload, press_reload])
+@pytest.mark.parametrize('state', ['queued', 'retried', 'checked'])
+def test_a_reload_waits_until_every_save_is_on_the_server(browser, live_server, h, rota, state, leave):
+    context, page = open_rota(browser, live_server, rota)
+    shifts, held, passing = [s['id'] for s in h.detail(rota)['shifts']], [], []
+
+    def hold(route):
+        if passing or route.request.post_data_json.get('kind') != 'shift.action':
+            return route.continue_()
+        held.append(route)
+        if state == 'retried':
+            route.abort('failed')
+
+    try:
+        page.route('**/api/commands', hold)
+        if state == 'checked':  # the check before an edit is slow
+            page.evaluate("() => window.importBundle('api.js').then(m => m.guardDraftEdits(() => new Promise(r => {(window.allow ||= []).push(r);})))")
+        page.evaluate(LOCK, [rota['id'], shifts, h.detail(rota)['workspace']['revision']])
+        if state == 'checked':
+            page.wait_for_function('() => window.allow?.length')
+        else:
+            wait_held(page, held)
+        deploy(page)
+        leave(page)
+        expect(page.locator('#toast-tray')).to_contain_text(WAITS, timeout=15000)
+        assert page.evaluate('() => window.sameDocument') is True
+        passing.append(True)
+        if state == 'checked':
+            page.evaluate("() => window.importBundle('api.js').then(m => {m.guardDraftEdits(null); window.allow.forEach(r => r(true));})")
+        elif state == 'queued':
+            held.pop().continue_()
+        page.wait_for_function('() => !window.sameDocument', timeout=30000)
+        page.locator('.planner-main .wk').wait_for()
+        assert [s['locked'] for s in h.detail(rota)['shifts']] == [True, True]
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_leaving_the_tab_asks_only_while_a_save_is_open_or_unconfirmed(browser, live_server, h, rota):
+    context, page = open_rota(browser, live_server, rota)
+    asked, held = [], []
+
+    def stay(dialog):
+        asked.append(dialog.type)
+        dialog.dismiss()
+
+    def reload(event):
+        page.locator('.planner-bar').click(position={'x': 2, 'y': 2})  # the browser asks only on a page somebody used
+        with page.expect_event(event, timeout=15000):
+            page.evaluate('() => {setTimeout(() => location.reload());}')
+
+    def stays():
+        page.evaluate('() => {window.sameDocument = true;}')
+        reload('dialog')
+        assert asked.pop() == 'beforeunload' and page.evaluate('() => window.sameDocument') is True
+
+    def leaves():
+        reload('load')
+        assert not asked
+        page.locator('.planner-main .wk').wait_for()
+        _wait_planner_ready(page)
+
+    try:
+        context.add_init_script(GUARDS)
+        page.on('dialog', stay)
+        leaves()
+        guards = page.evaluate('() => window.leaveGuards.size')
+        shift = h.detail(rota)['shifts'][0]['id']
+        page.route('**/api/commands', lambda route: held.append(route) if route.request.post_data_json['kind'] == 'shift.action' else route.continue_())
+        page.evaluate(LOCK, [rota['id'], [shift], h.detail(rota)['workspace']['revision']])
+        wait_held(page, held)
+        assert page.evaluate('() => window.leaveGuards.size') == guards + 1
+        stays()
+        held.pop().continue_()
+        wait_until(page, lambda: page.evaluate(IDLE), 'the save never ended')
+        assert page.evaluate('() => window.leaveGuards.size') == guards  # nothing keeps the page out of the back/forward cache
+        leaves()
+
+        page.route('**/reconcile-closures?*', lambda route: route.abort('failed'))
+        page.evaluate("id => window.importBundle('api.js').then(m => m.reconcileClosures(id, new URLSearchParams({expected_revision: 1})).catch(() => 0))", rota['id'])
+        check = page.locator('.planner-bar .check-rota-btn')
+        expect(check).to_be_visible()
+        stays()
+        check.click()
+        expect(check).to_have_count(0, timeout=15000)
+        assert page.evaluate('() => window.leaveGuards.size') == guards
+        leaves()
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+@pytest.mark.parametrize('form', ['reason', 'adjustment'])
+def test_the_own_reload_keeps_a_typed_form(browser, live_server, h, form):
+    """The fill panel's reason to break a rule, and a rule's adjustment in the rules panel: the update is offered instead."""
+    if form == 'reason':
+        context, page = open_rota(browser, live_server, _two_strengths_rota(h))
+        page.locator('button.pchip.empty, button.pchip.gap').first.click()
+        page.locator('.wk-panel').get_by_role('button', name=re.compile(r'^Break rule and assign ')).first.click()
+        box, typed = page.locator('form.wk-override').get_by_role('textbox').first, 'Only cover available this morning'
+    else:
+        w, _ = _rules_rota(h)
+        context, page = open_rota(browser, live_server, w, f"schedule/week/{w['starts_on']}?edit={w['id']}")
+        page.get_by_role('button', name='Rules for Continuity clinic', exact=True).click()
+        panel = page.get_by_role('dialog', name='Continuity clinic', exact=True)
+        rule_action(rule_row(panel, 'Weekly duty limit'), 'Adjust for this rota')
+        box, typed = panel.get_by_role('form', name='Adjust for this rota', exact=True).get_by_role('spinbutton'), '6'
+    try:
+        box.fill(typed)
+        deploy(page)
+        own_reload(page)
+        expect(page.locator('.update-bar')).to_contain_text('Reloading loses the entries not yet saved.')
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        assert page.evaluate('() => window.sameDocument') is True
+        expect(box).to_have_value(typed)
+    finally:
+        context.close()

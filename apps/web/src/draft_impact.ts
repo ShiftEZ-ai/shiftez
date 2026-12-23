@@ -241,12 +241,12 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   };
   // One calculation at a time: asking again while one runs queues one more run after it (overlapping runs could
   // leave the form with no usable result).
-  let again=false;
+  let again=false,checking=-1;  // checking: the edit (epoch) whose values the latest run reads
   type Prepared={value:Command;body:string};
   const calc=(prepared?:Prepared)=>{
     if(reopen||saving||recovery||session?.problem()||!form.isConnected)return running||Promise.resolve();
     if(running){again=true;return running;}
-    running=(async()=>{do{again=false;await run(prepared);prepared=undefined;}while(again&&!saving&&form.isConnected);})().finally(()=>{running=null;});
+    running=(async()=>{do{again=false;await run(prepared);prepared=undefined;}while(again&&!saving&&!session?.problem()&&form.isConnected);})().finally(()=>{running=null;});
     return running;};
   const calculate=button('Calculate draft impact',calc,'secondary');
   const stopForReopen=(message:string)=>{
@@ -256,7 +256,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   async function run(prepared?:Prepared){
     if(saving||!form.isConnected)return;
     if(!form.reportValidity()){const summary=validationSummary(form);if(summary)output.replaceChildren(note(summary,'error'));return;}
-    captured='';fingerprint='';capturedPreview=null;refused='';const started=epoch;let body='',ended:(()=>string)|undefined;
+    captured='';fingerprint='';capturedPreview=null;refused='';const started=checking=epoch;let body='',ended:(()=>string)|undefined;
     const stopSignal=latestSignal(previewSlot);activePreviewSignal=stopSignal;
     const obsolete=()=>stopSignal.aborted||saving||!form.isConnected||started!==epoch;
     output.replaceChildren(note('Calculating from current server inputs. Nothing has been saved.'));
@@ -342,7 +342,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   let soon=()=>{};
   if(live){let timer=0;cancelLive=()=>{window.clearTimeout(timer);timer=0;};
     soon=()=>{cancelLive();timer=window.setTimeout(async()=>{
-      if(saving||!form.isConnected||calculate.disabled||ready&&!ready()||!probeValidity(form))return;
+      if(saving||!form.isConnected||ready&&!ready()||!probeValidity(form))return;
       if(supervisorRefusal){
         // Only a different, ready proposal may resume automatic calculation.
         const started=epoch,previous=supervisorRefusal;
@@ -354,7 +354,11 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         await calc({value,body});
         return;
       }
-      calculate.click();
+      // A run of earlier values can still be on its way (a slow clock-time lookup), or its spinner still showing, with the
+      // button disabled: these values are checked right after it. A form that must be reopened checks nothing (calc).
+      if(running){if(checking!==epoch)again=true;}
+      else if(calculate.disabled)void calc();
+      else calculate.click();
     },900);};
     form.addEventListener('input',soon);form.addEventListener('change',soon);
     form.addEventListener('supervisors-ready',()=>{if(!running&&!saving&&!captured)soon();});window.setTimeout(soon,50);}

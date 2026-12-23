@@ -334,8 +334,8 @@ def test_valid_schedule_survives_timeout_while_improving(h, monkeypatch):
 
 
 @pytest.mark.parametrize('completion_status,expected', [
-    (cp_model.UNKNOWN, 'needs_more_time'), (cp_model.INFEASIBLE, 'translation_error')])
-def test_uncompleted_score_is_never_retained_as_a_candidate(h, monkeypatch, completion_status, expected):
+    (cp_model.UNKNOWN, 'candidate_feasible'), (cp_model.INFEASIBLE, 'translation_error')])
+def test_an_unfinished_score_is_never_shown_and_a_contradicted_one_drops_the_candidate(h, monkeypatch, completion_status, expected):
     original_solve, completions = SolverControl.solve, []
 
     def incomplete(self, solver, model, tier):
@@ -351,8 +351,16 @@ def test_uncompleted_score_is_never_retained_as_a_candidate(h, monkeypatch, comp
     data['generation_options'] = {'shortlist_width': 0}
     result = generate(data, 5)
     assert completions and result['status'] == expected
-    assert result['weighted_status'] == 'UNKNOWN'
-    assert not result['additions'] and not result['removals']
+    assert result['score_completed'] is False and result['score'] is None and not result['optimality_proven']
+    if completion_status == cp_model.INFEASIBLE:
+        assert result['weighted_status'] == 'UNKNOWN'
+        assert not result['additions'] and not result['removals']
+    else:
+        assert result['validation']['valid'] and result['solver_status'] == 'FEASIBLE'
+        after = copy.deepcopy(data)
+        for row in result['additions']:
+            next(s for s in after['shifts'] if s['id'] == row['shift_id'])['participants'].append(row['participant'])
+        assert evaluate(after)['valid']
 
 
 def test_solver_respects_configurable_rest_across_editing_scope(h):

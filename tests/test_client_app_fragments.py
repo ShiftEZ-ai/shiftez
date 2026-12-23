@@ -207,6 +207,7 @@ async function run(change){
   const w={id:'draft'},serial=1,session=1,events=[],feedback={childNodes:[]},history={childNodes:[]};
   let renderSerial=serial,account=session,view='schedule',workspaceId=w.id,subpage=false,lastSchedulingBody;
   const sessionKey=()=>account,schedSubPage=()=>subpage;
+  const stillShown=id=>events.push(['still shown',id]);  // asked right before the same run is sent
   const load=async()=>events.push('load'),renderPage=async()=>events.push('redraw');
   const job={id:'conflict',revision:3},command=async(kind,options,id)=>{
     events.push([kind,id]);
@@ -229,7 +230,7 @@ async function run(change){
 const cases=['current','stale','oldPanel','fresh','newer','session','rota','view','subpage'];
 console.log(JSON.stringify(Object.fromEntries(await Promise.all(cases.map(async c=>[c,await run(c)])))));
 """)
-    loaded = [['job.continue', 'conflict'], 'load']
+    loaded = [['still shown', 'conflict'], ['job.continue', 'conflict'], 'load']
     assert got['stale'] == got['oldPanel'] == [*loaded, 'redraw']
     for case in ('current', 'fresh', 'newer', 'session', 'rota', 'view', 'subpage'):
         assert got[case] == loaded, case
@@ -247,6 +248,7 @@ let active=false,renderSerial=serial,lastSchedulingBody,pending;
 const command=async(kind,options,id)=>{events.push([kind,id,options.minutes]);renderSerial++;return {job};};
 const renderPage=async()=>events.push('redraw');
 const load=async()=>{events.push('load');lastSchedulingBody={id:w.id,serial:renderSerial,revisions:new Map([[job.id,job.revision]])};};
+const stillShown=id=>events.push(['still shown',id]);
 const defaults={search_minutes:5},maxMinutes=30,doubled=10,reviewable=false,duration=String;
 const button=(_,press)=>press,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
 const timeField=()=>({value:()=>7,input:{reportValidity:()=>true,addEventListener:()=>{}}});
@@ -261,8 +263,8 @@ twice();
 await pending;
 console.log(JSON.stringify(events));
 """)
-    assert got == [['job.create', None, None], 'load', ['job.continue', 'prior', 7], 'load',
-                   ['job.continue', 'prior', 10], 'load']
+    assert got == [['job.create', None, None], 'load', ['still shown', 'prior'], ['job.continue', 'prior', 7], 'load',
+                   ['still shown', 'prior'], ['job.continue', 'prior', 10], 'load']
 
 
 def test_a_background_check_is_one_of_the_drafts_check_requests(client_modules):

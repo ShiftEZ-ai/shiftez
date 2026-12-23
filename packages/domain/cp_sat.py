@@ -4222,6 +4222,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         # The final check reads the rota and the found values, never the model, which is most of the memory by now.
         model = solver = search_model = trial_solver = evaluator = strict_model = objectives = penalties = None
         components = live_coverage = diagnostic_objectives = coverage_deficits = repair_shortfalls = round_pools = None
+        # One variable, expression or objective left anywhere, a finished loop's last one included, keeps the whole
+        # native model. `bounds` is emptied in place, because `bound` holds it too.
+        bounds.clear()
+        objective = flag = variable = pool = order_terms = added = None
         discard_model()
     scoped_cover_gaps = []
 

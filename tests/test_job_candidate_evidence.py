@@ -1221,12 +1221,15 @@ def test_native_checkpoint_cannot_replace_repaired_candidate_before_lease_recove
 def test_an_unscored_schedule_never_stands_beside_the_checkpoint_of_another(request, backend, monkeypatch, failure, older):
     """When the joint write fails, the schedule still arrives, the older checkpoint goes and Continue is not offered."""
     spoil = {'not_packable': lambda state: {**state, 'hint': [object()]},
-             'damaged': lambda state: {**state, 'strict_conflict': {'strict_status': 'synthetic'}}}.get(failure, lambda state: state)
+             'damaged': lambda state: {**state, 'strict_conflict': ['synthetic']}}.get(failure, lambda state: state)
     case = _repaired_generation(request.getfixturevalue(backend), monkeypatch, scored=False, spoil=spoil)
-    write, generate, alone, tried = worker.retry_write, worker.review_allocation_quality, [], []
+    write, review, alone, tried, prepared = worker.retry_write, worker.review_allocation_quality, [], [], []
 
     def reviewed(snapshot, result):
-        """Runs after the search and before the joint write."""
+        """Runs after the search and before the joint write; the finish reviews once more."""
+        if prepared:
+            return review(snapshot, result)
+        prepared.append(True)
         with transaction(case.engine, write=True) as db:
             job = db.get(m.Job, case.job_id)
             if older:
@@ -1235,7 +1238,7 @@ def test_an_unscored_schedule_never_stands_beside_the_checkpoint_of_another(requ
                                          'proposal': proposal_digest(case.callbacks[0])}
             else:
                 job.resume_state = job.resume_checkpoint = None
-        return generate(snapshot, result)
+        return review(snapshot, result)
 
     def fail(engine, operation, **kwargs):
         phase = kwargs.get('context', {}).get('job_phase') if case.callbacks else None
@@ -1243,7 +1246,8 @@ def test_an_unscored_schedule_never_stands_beside_the_checkpoint_of_another(requ
             tried.append(phase)
             if failure == 'timeout':
                 raise database.DatabaseWriteTimeout()
-            raise DataError('synthetic', {}, Exception('string or blob too big'))
+            if failure == 'too_large':
+                raise DataError('synthetic', {}, Exception('string or blob too big'))
         stored = write(engine, operation, **kwargs)
         if phase == 'stage_candidate':
             alone.append(case.stored())
@@ -1253,7 +1257,7 @@ def test_an_unscored_schedule_never_stands_beside_the_checkpoint_of_another(requ
     monkeypatch.setattr(worker, 'retry_write', fail)
     case.run()
 
-    assert bool(tried) == (failure in {'timeout', 'too_large'})
+    assert prepared and bool(tried) == (failure in {'timeout', 'too_large'})
     now, = alone
     done = case.stored()
     for row in (now, done):

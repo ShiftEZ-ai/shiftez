@@ -480,7 +480,7 @@ let liveTick;const window={setInterval:fn=>{liveTick=fn;}};
 const settle=async()=>{for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));};
 function liveNeeds(c){return paths[view].live.includes(c.scope);}
 """ + merge + defer + busy + on_pulse + tick + r"""
-const noteDriftInputs=nothing,sayLiveChanges=()=>{if(LOST){drops++;deferredPulse=null;}return LOST;};
+const noteDriftInputs=nothing,sayLiveChanges=pulse=>{if(LOST){me={...me,roles:pulse.roles};drops++;deferredPulse=null;}return LOST;};  // as drawForRoles
 deferPulse({activity:5,input_revision:1,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:'c'}]});
 poll={activity:6,input_revision:1,availability_revision:1,roles:LOST?[]:['coordinator'],changes:[{scope:'people',id:null}]};
 await onPulse();await settle();

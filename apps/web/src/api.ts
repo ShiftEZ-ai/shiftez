@@ -209,7 +209,7 @@ function requireSession(generation:number,said=SESSION_CHANGED_MESSAGE){if(gener
 /** How a save ended whose reply came after the session it was sent in: the reply is dropped, its outcome can be said. */
 export const SAVE_OUTCOME={saved:'The change you were saving was saved.',refused:'The change you were saving was not saved.',
   unknown:'It is not known whether the change you were saving was saved. Check the page.'} as const;
-/** For the same person on a page started again (app.ts tellSave); nobody else listens. */
+/** For the same person on a page started again (app.ts sayEnded); nobody else listens. */
 const saveOutlived=(e:unknown)=>typeof window!=='undefined'&&window.dispatchEvent(new CustomEvent('rota-save-outlived',{detail:{message:(e as Error).message}}));
 function csrf():string {
   const legacy='rota_csrf=';

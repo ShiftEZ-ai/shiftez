@@ -62,7 +62,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
-import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME,SESSION_CHANGED_MESSAGE} from './api.js';
+import {knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingPanel} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
@@ -1852,9 +1852,10 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
     }else{
       const before=readsDone();
       await redraw;
-      if(refreshFailed||pageFailed||readsDone()<=before||start!==bootAttempt)return;  // one a new start overtook read nothing either
+      if(refreshFailed||pageFailed||readsDone()<=before)return;
     }
-    if(session!==sessionKey())return;
+    // Overtaken by a new start it is no reading of the page now shown, which says the save is unconfirmed and offers the check itself.
+    if(session!==sessionKey()||start!==bootAttempt)return;
     if(targets.length)for(const [id,mark] of read)clearUnconfirmedSave(id,mark);
     else clearUnconfirmedSave(undefined,since);
     if(!ownUnconfirmedNow(checkedRota)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
@@ -1862,6 +1863,7 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
     if(targets.length)await redraw;
     releaseSteps(false,explicitRota);
   }catch(e){
+    if(start!==bootAttempt)return;
     if(unreadable){
       clearUnconfirmedSave(unreadable,since);
       if(!ownUnconfirmedNow(unreadable)){unconfirmedSaid=saveError='';saveUnconfirmed=false;paintSave();}
@@ -2473,6 +2475,7 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
     // A "Show their…" child list re-reads in place (keeps Show more; bulk_children.ts). A failed re-read shows its own
     // error and keeps the stale banner.
     const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):view==='requests'?await refreshRequests():undefined;
+    if(session!==sessionKey()||over())return;
     if(inPlace!==undefined){if(inPlace){refreshFailed=false;showStale(false);}return;}
     foregroundRender=!quiet;await renderPage(quiet,readsBefore);}
   catch(e){if(sessionChanged(e)||over())return;refreshHeard||=heard;
@@ -13987,7 +13990,7 @@ function drawForRoles(roles:string[],keeps?:(panel:string)=>boolean){
   const typed=typedWords([...windows,...(dock?document.querySelectorAll('.dock-panel'):[]),...(main?[main]:[])]);
   dropSteps();dropHoverCard();closePopover();for(const d of windows)closeDialog(d);if(dock)closeDock();
   if(keeps)wordsOnly(toastsNow());
-  tellSave(undefined,!!keeps);clearOfflineDuties();
+  tellSaves(!!keeps);clearOfflineDuties();
   me={...me!,roles};renderSerial++;drops++;  // a draw or a live check begun for the old roles is no answer now
   applyDriftInputs();forgetReads(null);forgetSchedule();forgetDraftFixes(workspaceId);  // read for the old roles, or before a change still waiting to be drawn
   setEarlier([...main?.children||[],...document.querySelectorAll('.topbar :is(.planner-bar,.page-actions)')] as HTMLElement[]);
@@ -14006,39 +14009,47 @@ const wordsOnly=(toasts:HTMLElement[])=>{for(const t of toasts){t.classList.remo
 const saveEnded=(e:Event)=>{const d=(e as CustomEvent).detail||{};
   return e.type==='rota-saved'?d.kind==='generation.apply'&&!applyWrote(d.result)?SAVE_OUTCOME.refused:SAVE_OUTCOME.saved
     :!d.message||d.code==='SAVE_UNCONFIRMED'?SAVE_OUTCOME.unknown:SAVE_OUTCOME.refused;};
-/** How the person's last save ended, and the messages that stood before its own. */
-let lastAnswer:{ended:string;at:number;before:Element[]}|null=null;
-for(const type of ['rota-saved','rota-save-failed'])window.addEventListener(type,e=>{if(ownSave(e))lastAnswer={ended:saveEnded(e),at:Date.now(),before:toastsNow()};});
-onSessionReset(()=>{lastAnswer=null;});
-/** A save under way (or only just answered) as access goes is still answered in one sentence, whatever closed meanwhile.
- *  The page stays: the answer nobody else said (`plain`: without an action). `started`: the app starts again, which drops
- *  the reply and every message, so how the save ended is said once the new page stands. */
-function tellSave(started?:Promise<unknown>,plain=false){
-  const who=me?.identity_id,end=new AbortController(),{signal}=end,last=lastAnswer;
-  const say=async(said:string)=>{await started;if(me?.identity_id===who)notify(said,said===SAVE_OUTCOME.saved?'info':'warning');};
-  if(started&&last&&(Date.now()-last.at<2000||toastsNow().some(t=>!last.before.includes(t))))void say(last.ended);
+/** The person's saves only just answered, or whose own message is still on screen. */
+let answers:{ended:string;at:number;own:HTMLElement[]}[]=[];
+const stillSaid=(a:typeof answers[number])=>Date.now()-a.at<2000||a.own.some(t=>t.isConnected);
+for(const type of ['rota-saved','rota-save-failed'])window.addEventListener(type,e=>{if(!ownSave(e))return;
+  const before=toastsNow(),answer:typeof answers[number]={ended:saveEnded(e),at:Date.now(),own:[]};answers=[...answers.filter(stillSaid),answer];
+  window.setTimeout(()=>{answer.own=toastsNow().filter(t=>!before.includes(t));});});
+/** A save under way as a role goes is still answered in one sentence, whatever closed meanwhile: each answer nobody else
+ *  said (`plain`: without an action). */
+function tellSaves(plain:boolean){
   if(!ownSavingNow())return;
-  if(started){
-    if(stepSaveBlock()?.way)void say(SAVE_OUTCOME.unknown);  // a merge goes on in its job, which nothing here follows now
-    else window.addEventListener('rota-save-outlived',e=>{end.abort();const {message}=(e as CustomEvent).detail;void say(message===SESSION_CHANGED_MESSAGE?SAVE_OUTCOME.unknown:message);},{signal});
-    return;
-  }
-  const answered=(e:Event)=>{if(!ownSave(e))return;end.abort();
+  const who=me?.identity_id,end=new AbortController(),{signal}=end;
+  const answered=(e:Event)=>{if(!ownSave(e))return;if(!ownSavingNow())end.abort();
     const ended=saveEnded(e),said=ended===SAVE_OUTCOME.refused&&String((e as CustomEvent).detail?.message||'')||ended,before=toastsNow();
     window.setTimeout(()=>{const own=toastsNow().filter(t=>!before.includes(t));if(plain)wordsOnly(own);
-      if(!own.length&&![...document.querySelectorAll('dialog[open] form')].some(f=>f.textContent?.includes(said)))void say(said);});};
+      if(!own.length&&me?.identity_id===who&&![...document.querySelectorAll('dialog[open] form')].some(f=>f.textContent?.includes(said)))notify(said,ended===SAVE_OUTCOME.saved?'info':'warning');});};
   for(const type of ['rota-saved','rota-save-failed'])window.addEventListener(type,answered,{signal});
 }
+/** The app started again, which dropped every message and the replies still to come: how those saves ended is said once
+ *  the new page stands. Of several only the worst: it takes the place of a better one said before it. */
+const FROM_BEST:string[]=[SAVE_OUTCOME.saved,SAVE_OUTCOME.unknown,SAVE_OUTCOME.refused];
+let outlived:{who:string;started:Promise<unknown>;heard:number;said:number;at:number;close?:()=>void}|null=null;
+const sayEnded=(message:string)=>{const o=outlived;if(!o)return;
+  o.heard=Math.max(o.heard,FROM_BEST.indexOf(FROM_BEST.includes(message)?message:SAVE_OUTCOME.unknown));
+  void o.started.then(()=>{if(outlived!==o||me?.identity_id!==o.who||o.heard<=o.said)return;
+    o.close?.();o.said=o.heard;o.at=Date.now();o.close=notify(FROM_BEST[o.said],o.said?'warning':'info')||undefined;});};
+window.addEventListener('rota-save-outlived',e=>sayEnded(String((e as CustomEvent).detail?.message)));
+onSessionReset(()=>{answers=[];outlived=null;});
 /** The page is no longer the person's to see: everything it read, drew or had under way ends as it does at a sign-out, and
  *  the app starts again at the same address with the access they have now. */
 function startAgain(said:string){
-  const typed=typedWords([document]);let started=()=>{};
-  dropHoverCard();closePopover();closeDialogs();closeDock();tellSave(new Promise<void>(done=>{started=done;}));clearOfflineDuties();
+  const typed=typedWords([document]),who=me!.identity_id;
+  // A merge goes on in its job, which nothing here follows after this.
+  const last=outlived,ended=[...answers.filter(stillSaid).map(a=>a.ended),...(stepSaveBlock()?.way?[SAVE_OUTCOME.unknown]:[]),
+    ...(last&&last.heard>=0&&(last.heard>last.said||Date.now()-last.at<2000)?[FROM_BEST[last.heard]]:[])];  // a start just before this one
+  dropHoverCard();closePopover();closeDialogs();closeDock();clearOfflineDuties();
   forgetSession();clearSessionState();manualAccessRead();
   root.replaceChildren(el('main',{id:'main',class:'page',tabindex:-1},note(said,'warning')));
-  void boot().then(()=>{if(!me)return;
+  const started=boot().then(()=>{if(!me)return;
     if(said===NO_ROTA_ACCESS&&me.person_id&&allowed('schedule'))said+=' Your own schedule is still here.';
-    notify(said,'info');if(typed.length)showTyped(said,typed);}).finally(started);
+    notify(said,'info');if(typed.length)showTyped(said,typed);});
+  outlived={who,started,heard:-1,said:-1,at:0};ended.forEach(sayEnded);
 }
 /** The published schedule of these days: always the version in force, whatever replaced the one on screen. */
 const publishedHash=(day:string)=>routeHash('schedule',[VERSION_LAYOUTS.includes(schedView)?schedView:'week',day],{edit:'none'});

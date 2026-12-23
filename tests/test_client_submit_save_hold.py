@@ -842,14 +842,18 @@ const wholeRota=async()=>{during();if(unreadable)throw new ApiError('NOT_FOUND',
 """
 
 
-def test_a_check_overtaken_by_a_new_start_clears_nothing(client_modules):
-    """On a page without a rota the refresh is the reading. One that a start for other roles overtook read nothing: the
-    unconfirmed save stands until the next check."""
+@pytest.mark.parametrize('where', ['rota', 'unreadable', 'home'])
+def test_a_check_overtaken_by_a_new_start_clears_nothing(client_modules, where):
+    """The rota answered, was no longer readable, or (on a page without one) the refresh was the reading, after the page
+    started again for other roles: the save stays unconfirmed, with its words and the hold, until the next check."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    assert run_api(client_modules, HELD_REPLIES + CHECK_STUBS + "let saveErrorIn=null;\n" + cut(source, CHECK_FRAGMENT) + r"""
-workspaceId='';mark([]);during=()=>{bootAttempt++;during=()=>{};};
-await checkRotaAfterUnconfirmed();const overtaken=kind('X');await checkRotaAfterUnconfirmed();
-console.log(JSON.stringify([overtaken,kind('X')]));process.exit(0);""") == ['unconfirmed', None]
+    got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS.replace('releaseSteps=()=>{}', 'releaseSteps=()=>{released++;}') + "let saveErrorIn=null,released=0;\n" + cut(source, CHECK_FRAGMENT)
+                  + f"const where={json.dumps(where)};" + r"""
+workspaceId=where==='home'?'':'X';unreadable=where==='unreadable';mark(where==='home'?[]:['X']);saveError='Couldn’t confirm';saveUnconfirmed=true;
+during=()=>{bootAttempt++;during=()=>{};};const now=()=>[kind('X'),saveError,saveUnconfirmed,released];
+await checkRotaAfterUnconfirmed(workspaceId||undefined);const overtaken=now();await checkRotaAfterUnconfirmed(workspaceId||undefined);
+console.log(JSON.stringify([overtaken,now()]));process.exit(0);""")
+    assert got == [['unconfirmed', 'Couldn’t confirm', True, 0], [None, '', False, 1]]
 
 
 def test_read_answered_before_a_mark_never_clears_it(client_modules):

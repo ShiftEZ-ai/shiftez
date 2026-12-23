@@ -117,62 +117,83 @@ const exported={querySelector:()=>({})},form={querySelector:()=>null},exportServ
 const document={querySelector:()=>null,querySelectorAll:q=>q.startsWith('dialog')?[exported,form]:[]};
 const dockDirty=()=>false,dockKey=()=>'',ownSavingNow=()=>false,typedWords=()=>[],dropHoverCard=()=>{},closePopover=()=>{},closeDock=()=>{};
 const closeDialog=d=>log.push(d===form?'form closed':'export closed'),showTyped=()=>{},ACCESS_CHANGED='';
-let me={roles:['coordinator','auditor']},renderSerial=0,drops=0;const applyDriftInputs=()=>{},forgetReads=()=>{},forgetSchedule=()=>{},forgetDraftFixes=()=>{},workspaceId='',tellSave=()=>{},toastsNow=()=>[],wordsOnly=()=>{},setEarlier=()=>{},startForRoles=()=>log.push('drawn for '+me.roles),clearOfflineDuties=()=>{};
+let me={roles:['coordinator','auditor']},renderSerial=0,drops=0;const applyDriftInputs=()=>{},forgetReads=()=>{},forgetSchedule=()=>{},forgetDraftFixes=()=>{},workspaceId='',tellSaves=()=>{},toastsNow=()=>[],wordsOnly=()=>{},setEarlier=()=>{},startForRoles=()=>log.push('drawn for '+me.roles),clearOfflineDuties=()=>{};
 drawForRoles(['auditor'],()=>true);console.log(JSON.stringify([log,reviewRuns.size,stepReads.size]));process.exit(0);""")
     assert got == [['dropped schedule|w1', 'forgot w1', 'form closed', 'drawn for auditor'], 0, 0]
 
 
 SAVED, REFUSED, UNKNOWN = ('The change you were saving was saved.', 'The change you were saving was not saved.',
                            'It is not known whether the change you were saving was saved. Check the page.')
+SAVES = r"""
+globalThis.window=new EventTarget();window.setTimeout=setTimeout;let later=0;const Date={now:()=>1e6+later};
+let me={identity_id:'me'},saving=1;const tray=[],ownSavingNow=()=>saving>0,ownSave=()=>true,applyWrote=r=>!!r?.wrote,onSessionReset=()=>{};
+const toast=textContent=>{const t={textContent,isConnected:true,actions:['Undo'],classList:{remove(){}},querySelectorAll(){return [{remove:()=>this.actions.pop()}];}};
+  tray.push(t);return ()=>{t.isConnected=false;tray.splice(tray.indexOf(t),1);};};
+const notify=toast,document={querySelectorAll:q=>q.startsWith('#')?tray:[]},settle=ms=>new Promise(r=>setTimeout(r,ms));toast('An older message');
+const say=(type,detail)=>window.dispatchEvent(Object.assign(new Event(type),{detail}));
+const fail=(message,code='FORBIDDEN')=>{saving--;say('rota-save-failed',{message,code});},saved=more=>{saving--;say('rota-saved',{...more});},outlived_=message=>say('rota-save-outlived',{message});
+"""
+
+
+def saves(client_modules, body):
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    return node(client_modules, "const {SAVE_OUTCOME,SESSION_CHANGED_MESSAGE}=await at('api.js');" + SAVES
+                + cut(source, r"\n(const toastsNow = .*?\nonSessionReset\(\(\) => \{ answers = \[\]; outlived = null; \}\);)\n") + body
+                + "\nawait settle(30);console.log(JSON.stringify(tray.slice(1).map(t=>t.textContent)));process.exit(0);")
+
+
+@pytest.mark.parametrize('answers, said', [
+    ("fail('No permission');", ['No permission']), ("fail('No permission');toast('No permission');", ['No permission']),
+    ("saved();", [SAVED]), ("saved();toast('Session saved.');", ['Session saved.']),
+    ("saved({kind:'generation.apply'});", [REFUSED]), ("fail('Lost','SAVE_UNCONFIRMED');", [UNKNOWN]),
+    # Two at once: each is answered; the first one's message never stands in for the second's.
+    ("saving=2;saved();toast('Session saved.');await settle(5);fail('No permission');", ['Session saved.', 'No permission'])])
+def test_the_page_that_stays_answers_every_save_under_way(client_modules, answers, said):
+    """Only an answer nobody else has said is added, and nothing to press is left that is no longer theirs."""
+    assert saves(client_modules, "tellSaves(true);" + answers + "await settle(5);if(tray.slice(1).some(t=>t.actions.length&&t.textContent==='Session saved.'))toast('an action is left');") == said
 
 
 @pytest.mark.parametrize('before, after, said', [
-    # The page stays: only an answer nobody else has said, and nothing to press that is no longer theirs.
-    ('', "fail('No permission');", ['No permission']), ('', "fail('No permission');toast('No permission');", []),
-    ('', "saved();fail('A later one');", [SAVED]), ('', "saved();toast('Session saved.');", []),
-    ('', "saved({kind:'generation.apply'});", [REFUSED]), ('', "fail('Lost','SAVE_UNCONFIRMED');", [UNKNOWN]),
-    # The app starts again: how the save ended, once the new page stands.
-    ('again=true;', 'outlived(SAVE_OUTCOME.refused);', ['drawn', REFUSED]), ('again=true;', 'outlived(SAVE_OUTCOME.saved);', ['drawn', SAVED]),
-    ('again=true;', 'outlived(SESSION_CHANGED_MESSAGE);', ['drawn', UNKNOWN]), ('again=true;merging={way:{}};', '', ['drawn', UNKNOWN]),
-    ('again=true;', "me={identity_id:'other'};outlived(SAVE_OUTCOME.saved);", ['drawn']),
-    # Answered just before: its own message goes with the page.
-    ("again=true;saving=false;saved();toast('Staff 01 marked absent.');", '', ['drawn', SAVED]),
-    ("again=true;saving=false;saved();toast('Staff 01 marked absent.');later=60000;", '', ['drawn', SAVED]),
-    ("again=true;saving=false;saved();later=60000;", '', ['drawn'])])  # long ago, and nothing of it on screen
-def test_a_save_on_its_way_is_answered_once(client_modules, before, after, said):
+    ('', 'outlived_(SAVE_OUTCOME.refused);', [REFUSED]), ('', 'outlived_(SAVE_OUTCOME.saved);', [SAVED]),
+    ('', 'outlived_(SESSION_CHANGED_MESSAGE);', [UNKNOWN]), ('', "me={identity_id:'other'};outlived_(SAVE_OUTCOME.saved);", []),
+    # Answered just before, or its own message still up: that goes with the page. Long ago and gone: said already.
+    ('saved();', '', [SAVED]), ("saved();toast('Staff 01 marked absent.');await settle(5);later=60000;", '', [SAVED]),
+    ('saved();await settle(5);later=60000;', '', []),
+    # Of two that ended differently the worse one is said, whichever came first, before the start or after it.
+    ("fail('No');saved();", '', [REFUSED]), ("saved();fail('Lost','SAVE_UNCONFIRMED');", '', [UNKNOWN]),
+    ("fail('No');", 'outlived_(SAVE_OUTCOME.saved);', [REFUSED]), ('saved();', 'await settle(30);outlived_(SAVE_OUTCOME.refused);', [REFUSED]),
+    ('', 'outlived_(SAVE_OUTCOME.saved);await settle(30);outlived_(SAVE_OUTCOME.refused);', [REFUSED]),
+    ('', 'outlived_(SAVE_OUTCOME.refused);await settle(30);outlived_(SAVE_OUTCOME.saved);', [REFUSED]),
+    # A second start right after the first keeps what the first had still to say.
+    ("fail('No');", 'again();outlived_(SAVE_OUTCOME.saved);', [REFUSED])])
+def test_the_app_started_again_says_the_worst_end_of_the_saves(client_modules, before, after, said):
+    """As startAgain runs it: the messages go with the page, and one sentence is said once the new one stands."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    rule = cut(source, r'\n(const toastsNow = .*?\nfunction tellSave\(started, plain = false\) \{.*?\n\})\n')
-    assert node(client_modules, "const {SAVE_OUTCOME,SESSION_CHANGED_MESSAGE}=await at('api.js');" + r"""
-globalThis.window=new EventTarget();window.setTimeout=setTimeout;let later=0;const Date={now:()=>1e6+later};
-let me={identity_id:'me'},again=false,merging=null,saving=true;const log=[],tray=[],ownSavingNow=()=>saving,ownSave=()=>true,notify=words=>log.push(words);
-const stepSaveBlock=()=>merging,applyWrote=r=>!!r?.wrote,onSessionReset=()=>{};
-const toast=textContent=>tray.push({textContent,actions:['Undo'],classList:{remove(){}},querySelectorAll(){return [{remove:()=>this.actions.pop()}];}});
-const document={querySelectorAll:q=>q.startsWith('#')?tray:[]};toast('An older message');
-const say=(type,detail)=>window.dispatchEvent(Object.assign(new Event(type),{detail}));
-const fail=(message,code='FORBIDDEN')=>say('rota-save-failed',{message,code}),saved=more=>say('rota-saved',{...more}),outlived=message=>say('rota-save-outlived',{message});
-""" + rule + '\n' + before + r"""
-const started=new Promise(done=>setTimeout(()=>{log.push('drawn');done();},50));
-tellSave(again?started:undefined,true);""" + after + r"""
-setTimeout(()=>{if(!again&&tray.slice(1).some(t=>t.actions.length))log.push('an action is left');
-  console.log(JSON.stringify(log.filter(l=>again||l!=='drawn')));process.exit(0);},150);""") == said
+    collect = cut(source, r'\n(    const last = outlived, ended = .*?\]; // a start just before this one)\n')
+    assert saves(client_modules, r"""
+const stepSaveBlock=()=>null,again=()=>{
+""" + collect + r"""
+  tray.splice(1);answers=[];outlived={who:'me',started:settle(10),heard:-1,said:-1,at:0};ended.forEach(sayEnded);};
+""" + before + 'again();' + after) == said
 
 
 @pytest.mark.parametrize('read, answer', [('account', "done({roles:['auditor','coordinator']})"), ('account', 'fail(403)'), ('account', 'fail(0)'),
-                                         ('lists', 'done()'), ('lists', 'fail(403)'), ('lists', 'fail(0)')])
+                                         ('lists', 'done()'), ('lists', 'fail(403)'), ('lists', 'fail(0)'),
+                                         ('related', 'done(true)'), ('requests', 'done(true)'), ('requests', 'done(false)')])
 def test_a_refresh_overtaken_by_a_start_draws_nothing(client_modules, read, answer):
-    """The account or the lists were asked for before the role went. They are answered, refused or lost after the page
+    """The account or the lists were asked for before the role went (or a page's own rows, read in place). They are answered, refused or lost after the page
     started for the roles left: nothing of the old account is drawn, adopted or said, not even its refusal."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = node(client_modules, r"""
 const auditor={roles:['auditor']};let me={roles:['auditor','coordinator']},bootAttempt=1,accessRead,refreshForeground=null,refreshScopes,refreshSteady='',refreshChanges=[],inPlace=false,drops=0,
   refreshSkipped,refreshFailed=false,redrawOwed,foregroundRender,pageFailed=false,drawFailure=null,done,fail;
-const savedKinds=new Set(),routeParts=[],view='people',log=[],read=""" + json.dumps(read) + r""",ME_SCOPES=[],LIST_SCOPES=[],forgetReads=()=>{},readAfresh=()=>{},sessionKey=()=>1;
+const savedKinds=new Set(),routeParts=[],read=""" + json.dumps(read) + r""",view=read==='requests'?read:'people',log=[],ME_SCOPES=[],LIST_SCOPES=[],forgetReads=()=>{},readAfresh=()=>{},sessionKey=()=>1;
 const wait=()=>new Promise((yes,no)=>{done=yes;fail=status=>no(Object.assign(new Error('late'),{status}));});
-const background=()=>read==='account'?wait():Promise.resolve(me),loadCatalogues=()=>wait(),followAccess=()=>false,manualAccessRead=()=>{},applyDisplay=()=>{},sessionChanged=()=>false;
-const refused=e=>e.status===403,pageStep=()=>'people/',failedPageName=()=>'People',readerBusy=()=>false,refreshRelated=()=>{},refreshRequests=()=>{},showStale=()=>{};
+const background=()=>read==='account'?wait():Promise.resolve(me),loadCatalogues=()=>read==='lists'?wait():Promise.resolve(),followAccess=()=>false,manualAccessRead=()=>{},applyDisplay=()=>{},sessionChanged=()=>false;
+const refused=e=>e.status===403,pageStep=()=>'people/',failedPageName=()=>'People',readerBusy=()=>false,refreshRelated=()=>wait(),refreshRequests=()=>wait(),showStale=on=>log.push('stale '+on);if(read==='related')routeParts.push('related','x');
 const renderPage=async()=>log.push('drawn'),showConnection=ok=>log.push('connection '+ok),loadNavBadges=()=>log.push('badges'),notify=words=>log.push(words),document={querySelector:()=>null};
 """ + live_state(source) + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n') + r"""
 const run=refreshOnce();await new Promise(r=>setImmediate(r));
-me=auditor;bootAttempt++;""" + answer + r""";await run;
+log.length=0;refreshFailed='its own';me=auditor;bootAttempt++;""" + answer + r""";await run;
 console.log(JSON.stringify([me.roles,log,refreshFailed,drawFailure]));process.exit(0);""")
-    assert got == [['auditor'], [], False, None]
+    assert got == [['auditor'], [], 'its own', None]

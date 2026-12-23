@@ -149,6 +149,34 @@ def test_a_lost_role_beside_an_own_save_that_moved_the_inputs(browser, live_serv
     expect(page.locator('.rota-decisions [data-rota-step]')).to_have_count(1 if role == 'approver' else 0)
 
 
+def test_an_unconfirmed_save_is_still_said_and_checked_after_a_lost_role(browser, live_server, h):
+    """"Check the rota" is pressed, the role goes, and the rota is answered after the page was drawn again. That answer is
+    no reading of the new page: it still says the save is unconfirmed and offers the check, which then works."""
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator', 'approver')
+    page = reader.page
+    w = draft(h, page)
+    page.evaluate("""async id => {const {beginSaveHold} = await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'api.js'));
+        beginSaveHold('shift.update', [id]).unconfirm();}""", w['id'])
+    check = page.locator('.planner-bar .check-rota-btn')
+    expect(check).to_be_visible()
+    old, asked = [], []  # every read of the rota asked for before the role goes waits; later ones pass
+    page.route(re.compile(f"/api/workspaces/{w['id']}\\?view=schedule"), lambda route: route.continue_() if old else asked.append(route))
+    check.click()
+    wait_held(page, asked)
+    reads_settled(page, asked)
+    old.extend(asked)
+    reader.lose('approver')
+    without(page, 'Approver')
+    for route in old:
+        route.continue_()
+    reads_settled(page)
+    expect(check).to_be_visible()
+    expect(page.locator('#save-state')).to_contain_text('Couldn’t confirm')
+    check.click()
+    expect(check).to_have_count(0)
+    expect(page.locator('#save-state')).not_to_contain_text('Couldn’t confirm')
+
+
 @pytest.mark.parametrize('role', ['approver', 'coordinator'])
 def test_a_lost_role_before_a_linked_session_opens(browser, live_server, h, role):
     """The rota is drawn and its session is about to open. The draw for the roles left opens it, with only their actions."""

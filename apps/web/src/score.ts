@@ -55,6 +55,7 @@ export function scoreWhy(score:Row,nameOf:(personId:string)=>string,openShift?:(
     const row=el('button',{type:'button',class:'menu-item issue-item'},text,el('span',{class:'hint'},'Open'));row.addEventListener('click',()=>openShift(w.shift_id));
     return el('li',{},row);
   })):emptyLine('Nothing lost. Every scored part is at its best.'));
+  // A save's reply carries only these five (serialization.score_summary).
   const people=Object.entries((score.people||{}) as Record<string,Row>).filter(([,p])=>p.issues?.length).sort((a,b)=>a[1].score-b[1].score).slice(0,5);
   const who=people.length?el('div',{class:'popover-section'},el('span',{class:'popover-label'},'People most affected'),
     el('ul',{class:'menu-list'},...people.map(([pid,p])=>el('li',{class:'score-line'},el('span',{class:'issue-text'},el('strong',{},`${nameOf(pid)} · ${p.score}`),el('small',{},p.issues.map((i:Row)=>i.text.split(' · ').slice(1).join(' · ')||i.text).join('; '))))))):null;

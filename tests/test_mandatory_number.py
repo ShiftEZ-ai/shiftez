@@ -125,6 +125,18 @@ def test_a_change_that_takes_the_last_number_away_is_refused(h, change):
     offer(h, [exception], row, on=False)
 
 
+def test_a_limit_with_past_dates_has_a_number_and_ending_the_last_one_takes_it_away(h):
+    """A season that is over is no limit without a number: it can be written. Ending the only line in force is refused."""
+    past, only = {'starts_on': '2026-09-01', 'ends_on': '2026-10-01'}, line(numbers=NUMBER)
+    fact = h.command('coordinator', 'person.workload.propose', personal(h, NUMBER, **past))['fact']
+    h.command('approver', 'person.workload.activate', {'reason': 'Review'}, fact['id'], fact['revision'])
+    waiting = offer(h, [line(numbers=NUMBER, **past)])
+    assert 'no_number' not in str(entry_v2(h)['proposed']['check']['warnings'])
+    over = approve(h, waiting)
+    row = approve(h, offer(h, [only], over))
+    refused(offer(h, [{**only, 'ends_on': today(h).isoformat()}], row, 422))
+
+
 def test_a_new_rule_may_start_without_a_line_and_says_so_before_it_is_approved(h):
     waiting = offer(h, [])
     assert {'kind': 'no_number', 'message': NO_NUMBER} in entry_v2(h)['proposed']['check']['warnings']

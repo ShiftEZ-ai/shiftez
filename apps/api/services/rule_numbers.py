@@ -7,7 +7,7 @@ from apps.api.serialization import record
 from packages.contracts.schemas import NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_RETURN
 from packages.domain.duty_relative_dates import within
 from packages.domain.rule_lines import fact_policy
-from packages.domain.rule_numbers import has_number, judgeable, limits_nothing, missing_from, notice, over, same_idea
+from packages.domain.rule_numbers import has_number, judgeable, lacks_number, limits_nothing, missing_from, notice, over, same_idea
 
 from .independence import today
 from .scoring_defaults import seeded_rows
@@ -18,10 +18,6 @@ _FACT = ('id', 'department_id', 'kind', 'person_id', 'status', 'on', 'starts_on'
 
 def _rules(db, policies):
     return [row['definition']['rule'] for row in seeded_rows(db, [record(policy) for policy in policies])]
-
-
-def _lacks(rule, day):
-    return (missing := missing_from(rule)) is not None and missing <= str(day)
 
 
 def _refuse(refused, message=f'{NO_NUMBER} {NO_NUMBER_FIX}'):
@@ -38,7 +34,7 @@ def require_number(db, department_id, rule, replaced=()):
 def check_warnings(db, rule, day, replaced, *, stored):
     """What the rule check says. The approver reads it of any version without a number, also of a new one without a line
     (`stored`); the editor when the change would be refused."""
-    said = _lacks(rule, day) and (stored or limits_nothing(rule, day, _rules(db, replaced)))
+    said = lacks_number(rule, day) if stored else missing_from(rule) is not None and limits_nothing(rule, day, _rules(db, replaced))
     return [{'kind': 'no_number', 'message': NO_NUMBER}] if said else []
 
 

@@ -45,14 +45,6 @@ def has_number(rule, day):
     return _entry(rule) is None or (last := _last_number(rule)) is None or last > str(day)
 
 
-def limits_nothing(rule, day, replaced=()):
-    """Whether a change to this rule is refused: a mandatory limit whose lines have no number from `day` on, or that has
-    no line and takes the number of a rule in `replaced` away. A new rule may start without a line."""
-    missing = missing_from(rule)
-    return missing is not None and missing <= str(day) and (
-        bool(rule.get('lines')) or any(has_number(old, day) for old in replaced))
-
-
 def _end(rule):
     ends = [when(rule, line)[1] for line in rule.get('lines') or []]
     return None if not ends or None in ends else max(map(str, ends))
@@ -62,6 +54,21 @@ def over(rule, day):
     """Whether every line has ended: the rule limits nobody because its time has passed, not because a number is missing."""
     end = _end(rule)
     return end is not None and end <= str(day)
+
+
+def lacks_number(rule, day):
+    """Whether this mandatory limit has no number from `day` on. One that ended together with its number has one: its time
+    is over."""
+    missing = missing_from(rule)
+    return missing is not None and missing <= str(day) and not (missing and over(rule, missing))
+
+
+def limits_nothing(rule, day, replaced=()):
+    """Whether a change to this rule is refused: it has lines and none has a number from `day` on, or it takes the number
+    of a rule in `replaced` away, also by leaving no line or only ended ones. A new rule may start without a line."""
+    missing = missing_from(rule)
+    return missing is not None and missing <= str(day) and (
+        bool(rule.get('lines')) and lacks_number(rule, day) or any(has_number(old, day) for old in replaced))
 
 
 def same_idea(rule, other):

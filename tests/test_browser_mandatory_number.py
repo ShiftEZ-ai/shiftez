@@ -8,7 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_browser import browser, live_server, navigate, open_rota, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import flag, shot
-from .test_mandatory_number import NONE, NUMBER, RULE, before, offer  # noqa: F401
+from .test_mandatory_number import NONE, NUMBER, RULE, SEEN, before, number, offer  # noqa: F401
 from .test_rule_catalogue_api import approve, line, person
 
 pytestmark = pytest.mark.browser
@@ -126,3 +126,42 @@ def test_a_stored_one_is_said_on_the_rules_pages_and_at_every_step_of_a_rota(bro
     finally:
         context.close()
     assert row['status'] == 'active'
+
+
+def test_several_are_one_short_notice_that_leaves_submit_in_view(browser, live_server, h, before):  # noqa: F811
+    flag(h, legacy=False)
+    rules = {ident: row for ident, row in SEEN.items() if ident != 'duties_per_week'}  # the older catalogue's
+    before(lambda: [approve(h, offer(h, [line(numbers=number(key, None), settings=settings)], catalogue_id=ident))
+                    for ident, (key, _, settings) in rules.items()])
+    rota = h.lifecycle(h.shift(h.workspace())['workspace'], 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        open_rota(page, rota['id'])
+        page.get_by_role('button', name='Submit for review…', exact=True).click()
+        dialog = page.get_by_role('dialog', name=re.compile('^Submit'))
+        expect(dialog.locator('.rule-problem')).to_have_count(1)
+        expect(dialog.locator('.rule-problem')).to_contain_text(f'{len(rules)} rules limit nothing, number missing')
+        submit = dialog.get_by_role('button', name='Submit for review', exact=True)
+        expect(submit).to_be_enabled()
+        expect(submit).to_be_in_viewport(ratio=1)
+        shot(page, 'stored-submit-several', full_page=False)
+    finally:
+        context.close()
+
+
+def test_the_approver_reads_hours_of_rest_that_go(browser, live_server, h):
+    flag(h, legacy=False)
+    who = h.seed['people'][0]
+    everyone, longer = line(numbers=number('min', 8)), line(numbers=number('min', 11), who=person(who))
+    row = approve(h, offer(h, [everyone, longer], catalogue_id='duty_spacing'))
+    offer(h, [everyone, {**longer, 'numbers': number('min', None)}], row, catalogue_id='duty_spacing')
+    with transaction(h.app.state.engine) as db:
+        name = db.get(m.Person, who).display_name
+    context, page = sign_in(browser, live_server, 'approver', WIDE)
+    try:
+        navigate(page, 'rules/duty_spacing')
+        page.get_by_role('button', name='Review and approve').click()
+        expect(page.locator('.rc-gone-list li')).to_have_text(re.compile(rf'^{re.escape(name)}: ≥ 11 hours.* → no number$'))
+        shot(page, 'approval-hours', full_page=False)
+    finally:
+        context.close()

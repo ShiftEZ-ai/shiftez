@@ -96,10 +96,10 @@ def stored(h, w):
 def save_without_an_answer(page, dialog, save, kind, stores=True):
     """The server saves, its answer is lost, and so is every repeat until the page gives up asking. `stores=False`: the
     save itself is still on its way. Returns what was sent."""
-    held = []
+    held, over = [], []
 
-    def hold(route):
-        if route.request.post_data_json.get('kind') == kind:
+    def hold(route):  # the route stays: taking it away could lose a request sent at that moment
+        if route.request.post_data_json.get('kind') == kind and not over:
             held.append(route)
         else:
             route.continue_()
@@ -120,7 +120,7 @@ def save_without_an_answer(page, dialog, save, kind, stores=True):
     page.clock.set_system_time(began + 181_000)
     held[1].abort('failed')
     expect(dialog).to_contain_text('Couldn’t confirm whether it saved.')
-    page.unroute('**/api/commands', hold)
+    over.append(True)
     page.clock.set_system_time(began + 5_000)
     return sent
 
@@ -176,8 +176,8 @@ def test_an_exchange_answered_after_signing_in_again_is_not_swapped_back_by_an_e
         w, dialog, save, kind, edit = open_exchange(page, h)
         held = []
 
-        def hold(route):
-            if route.request.post_data_json.get('kind') == kind:
+        def hold(route):  # only this save, not the one after it
+            if route.request.post_data_json.get('kind') == kind and not held:
                 held.append(route)
             else:
                 route.continue_()
@@ -195,7 +195,6 @@ def test_an_exchange_answered_after_signing_in_again_is_not_swapped_back_by_an_e
         expect(shade).to_have_count(0)
         expect(dialog).to_be_visible()
         held[0].fulfill(response=answer)
-        page.unroute('**/api/commands', hold)
         expect(dialog.get_by_role('alert')).to_have_text(re.compile('Couldn’t confirm whether it saved. Check the rota before trying again.'))
         expect(dialog).not_to_contain_text('discarded')
         expect(save).to_be_enabled()
@@ -286,14 +285,14 @@ def test_a_dialog_opened_again_after_a_save_without_an_answer_stores_nothing_by_
     try:
         w, dialog, save, kind, _ = open_exchange(page, h)
         lines = re.compile(r'/api/(events|pulse|workspaces/)')
+        back = []
         if not updates:
-            page.route(lines, lambda route: route.abort('failed'))
+            page.route(lines, lambda route: route.continue_() if back else route.abort('failed'))
         save_without_an_answer(page, dialog, save, kind)
         once = stored(h, w)
         close_exchange(page, dialog)
         fill_exchange(page, dialog)
-        if not updates:
-            page.unroute(lines)
+        back.append(True)
         press_and_nothing_more_is_stored(page, h, w, dialog, save, once)
     finally:
         context.close()

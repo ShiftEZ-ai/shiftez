@@ -2303,7 +2303,7 @@ def propose(db, actor, command):
                     'advisory_catalogue_slot': c.get('_advisory_catalogue_slot', False)}), reference_rows=reference_rows)
         if line.get("calendar_entry_id"):
             scoped(db, m.ProgrammeCalendarEntry, line["calendar_entry_id"], actor)
-    rule_numbers.require_number(db, definition["rule"], independence.today(db, actor.department_id), [current] if current else [])
+    rule_numbers.require_number(db, actor.department_id, definition["rule"], [current] if current else [])
     row = m.Policy(department_id=actor.department_id, kind="catalogue", status="proposed", created_by=actor.identity_id,
                    name=entry["name"], owner=current.owner if current else "Department", source=value.reason,
                    starts_on=current.starts_on if current else date.fromisoformat(conversion['effective_on']) if conversion else independence.today(db, actor.department_id),

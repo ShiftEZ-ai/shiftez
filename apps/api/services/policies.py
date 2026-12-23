@@ -1060,7 +1060,7 @@ def _activation_inputs(db, actor, commands):
             if policy.definition.get('replaces_id'):
                 source_ids.append(policy.definition['replaces_id'])
             sources = [scoped(db, m.Policy, ident, actor) for ident in set(source_ids)]
-            rule_numbers.require_number(db, policy.definition['rule'], independence.today(db, actor.department_id),
+            rule_numbers.require_number(db, actor.department_id, policy.definition['rule'],
                                         [old for old in sources if old.status == 'active'])
             require(seed_line_ids(db, [old.id for old in sources]) <= set(policy.definition.get('seeded_line_ids') or []),
                     'STALE_REVISION', 'This rule changed since it was proposed; reload and propose it again', 409)
@@ -1383,7 +1383,7 @@ def restore_proposal(db, actor, command):
         current = catalogue_version(db, actor, policy.definition["rule"]["id"], "active")
         require(current is None or current.id in (policy.definition.get("merged_ids") or []), "STALE_REVISION",
                 "This rule changed since you opened it; reload and try again", 409)
-        rule_numbers.require_number(db, policy.definition["rule"], independence.today(db, actor.department_id),
+        rule_numbers.require_number(db, actor.department_id, policy.definition["rule"],
                                     [current] if current else [])
         if db.info.get("bulk"):
             # Release any earlier waiting proposal in the database before restoring this one.
@@ -1622,7 +1622,7 @@ def retirement_plan(db, actor, policy, reason, shown=None, *, nothing=False, own
     from .scheduling_facts import guard_goal_change
     guard_goal_change(db, actor, [policy.id])
     restoring = [] if nothing else retirement_brings_back(db, actor, policy, reason, own_only=own_only)
-    numberless = rule_numbers.without_number(db, [old for old, _ in restoring], independence.today(db, actor.department_id), [policy])
+    numberless = rule_numbers.without_number(db, actor.department_id, [old for old, _ in restoring], [policy])
     if numberless and own_only or {old.id for old in numberless}.intersection(version.id for version in shown or ()):
         rule_numbers.refuse_return()
     restoring = [row for row in restoring if row[0] not in numberless]
@@ -2031,7 +2031,7 @@ def restoration_plan(db, actor, policy, shown=None):
     require_shown(shown, leaving)
     require_restorable([policy], leaving, related)
     if previous.snapshot['active']:
-        rule_numbers.require_restore(db, policy, independence.today(db, actor.department_id), leaving)
+        rule_numbers.require_restore(db, actor.department_id, policy, leaving)
     check_policy_references(db, actor, policy.definition)
     if leaving:
         from .scheduling_facts import guard_goal_change

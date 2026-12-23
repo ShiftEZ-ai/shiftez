@@ -209,8 +209,7 @@ def _references(db, actor, value, *, exception_allowed=False, stored=False):
                                    "programme_id": programme_id}})
     policy["definition"] = s.PolicyDefinition.model_validate(
         policy["definition"], context={"stored_quota": stored}).model_dump(mode="json")
-    rule_numbers.require_personal_number(db, actor.department_id, {**policy['definition']['rule'], 'on': value.on},
-                                         independence.today(db, actor.department_id))
+    rule_numbers.require_personal_number(db, actor.department_id, {**policy['definition']['rule'], 'on': value.on})
     check_policy_references(db, actor, policy["definition"])
     require(not definition_issues(policy["definition"], stored_quota=stored), "SOLVER_RULE_INCOMPATIBLE", "Adjust the fact settings before proposing it")
     data, _, _ = people_data(db, actor, independence.today(db, actor.department_id))

@@ -9,6 +9,7 @@ from packages.domain.duty_relative_dates import within
 from packages.domain.rule_lines import fact_policy
 from packages.domain.rule_numbers import has_number, judgeable, limits_nothing, missing_from, notice, over, same_idea
 
+from .independence import today
 from .scoring_defaults import seeded_rows
 
 _POLICY = ('id', 'department_id', 'name', 'kind', 'status', 'active', 'revision', 'starts_on', 'ends_on', 'definition')
@@ -27,10 +28,11 @@ def _refuse(refused, message=f'{NO_NUMBER} {NO_NUMBER_FIX}'):
     require(not refused, 'RULE_NUMBER_MISSING', message, 422)
 
 
-def require_number(db, rule, day, replaced=()):
+def require_number(db, department_id, rule, replaced=()):
     """Refuse a rule that would come into force, or wait for approval, as a mandatory limit without a number. `replaced`:
-    the rules it takes over from."""
-    _refuse(_lacks(rule, day) and limits_nothing(rule, day, _rules(db, replaced)))
+    the rules it takes over from. A rule that keeps its number, as almost every one does, is told without a read."""
+    if missing_from(rule) is not None:
+        _refuse(limits_nothing(rule, today(db, department_id), _rules(db, replaced)))
 
 
 def check_warnings(db, rule, day, replaced, *, stored):
@@ -40,19 +42,18 @@ def check_warnings(db, rule, day, replaced, *, stored):
     return [{'kind': 'no_number', 'message': NO_NUMBER}] if said else []
 
 
-def without_number(db, policies, day, replaced=()):
+def without_number(db, department_id, policies, replaced=()):
     """The earlier versions that would come back in force as limits without a number. One that is over limits nobody."""
-    # The rule's own lines decide almost always; only one without a number needs its seeded lines read.
-    policies = [policy for policy in policies if _lacks(policy.definition['rule'], day)]
+    policies = [policy for policy in policies if missing_from(policy.definition['rule']) is not None]
     if not policies:
         return []
-    gone = _rules(db, replaced)
+    day, gone = today(db, department_id), _rules(db, replaced)
     return [policy for policy, rule in zip(policies, _rules(db, policies), strict=True)
             if limits_nothing(rule, day, gone) and not over(rule, day)]
 
 
-def require_restore(db, policy, day, replaced=()):
-    _refuse(without_number(db, [policy], day, replaced))
+def require_restore(db, department_id, policy, replaced=()):
+    _refuse(without_number(db, department_id, [policy], replaced))
 
 
 def refuse_return():
@@ -64,9 +65,9 @@ def _in_force(db, department_id):
         m.Policy.department_id == department_id, m.Policy.status == 'active', m.Policy.active.is_(True))).all())
 
 
-def require_personal_number(db, department_id, rule, day):
+def require_personal_number(db, department_id, rule):
     """Refuse a personal limit without a number, unless it is an exception to a department rule that has one."""
-    if limits_nothing(rule, day):
+    if missing_from(rule) is not None and limits_nothing(rule, day := today(db, department_id)):
         _refuse(not any(same_idea(rule, broader) and has_number(broader, day) for broader in _in_force(db, department_id)))
 
 

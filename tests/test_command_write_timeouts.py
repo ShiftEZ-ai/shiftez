@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import uuid
 
 from fastapi.testclient import TestClient
+import psycopg
 import pytest
 from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
@@ -213,6 +214,8 @@ def advisory_lock_timeout(bounded,pg,caplog,monkeypatch,request):
                 if not request.node.get_closest_marker("wall_benchmark"):
                     # Keep the write budget available for the diagnostic; PostgreSQL still times out the real lock.
                     patch.setattr(db,"time",SimpleNamespace(monotonic=lambda:started,sleep=time.sleep))
+                    # Waits for a reply are real time: a pause of this process would end one as lost before the lock.
+                    patch.setattr(db._deadline_connection(),"wait",psycopg.Connection.wait)
                 response=client.post("/api/commands",headers={"idempotency-key":key},json={"kind":"workspace.create",
                     "payload":{"name":"Private synthetic lock fixture","starts_on":"2026-10-04","ends_on":"2026-10-11"}})
             elapsed=time.monotonic()-started

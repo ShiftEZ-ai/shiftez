@@ -123,7 +123,9 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
     open_by_shift = {sid: missing for _, sid, _, missing in short}
     evidence_by_shift = defaultdict(list)
     people_exclusions = {}
-    for row in evidence:
+    for position, row in enumerate(evidence):
+        if position % 2048 == 0:
+            check()
         evidence_by_shift[row['shift_id']].append(row)
         if row['shift_id'] in editable:
             codes = {e['code'] for e in row['exclusions']} & {'PERSON_INACTIVE', 'MEMBERSHIP_MISSING'}
@@ -133,7 +135,9 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
     for pid, codes in people_exclusions.items():
         for code in codes:
             excluded[code].add(pid)
-    for row in evidence:
+    for position, row in enumerate(evidence):
+        if position % 2048 == 0:
+            check()
         if row['shift_id'] not in short_ids or shifts[row['shift_id']]['locked']:
             continue
         for exclusion in row['exclusions']:

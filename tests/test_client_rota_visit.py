@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from .test_client_app_fragments import cut
+from .test_client_app_fragments import cut, live_state
 
 
 def node(client_modules, body):
@@ -117,7 +117,7 @@ const exported={querySelector:()=>({})},form={querySelector:()=>null},exportServ
 const document={querySelector:()=>null,querySelectorAll:q=>q.startsWith('dialog')?[exported,form]:[]};
 const dockDirty=()=>false,dockKey=()=>'',ownSavingNow=()=>false,typedWords=()=>[],dropHoverCard=()=>{},closePopover=()=>{},closeDock=()=>{};
 const closeDialog=d=>log.push(d===form?'form closed':'export closed'),showTyped=()=>{},ACCESS_CHANGED='';
-let me={roles:['coordinator','auditor']},renderSerial=0,drops=0;const tellSave=()=>{},setEarlier=()=>{},startForRoles=()=>log.push('drawn for '+me.roles),clearOfflineDuties=()=>{};
+let me={roles:['coordinator','auditor']},renderSerial=0,drops=0;const applyDriftInputs=()=>{},forgetReads=()=>{},forgetSchedule=()=>{},forgetDraftFixes=()=>{},workspaceId='',tellSave=()=>{},setEarlier=()=>{},startForRoles=()=>log.push('drawn for '+me.roles),clearOfflineDuties=()=>{};
 drawForRoles(['auditor'],()=>true);console.log(JSON.stringify([log,reviewRuns.size,stepReads.size]));process.exit(0);""")
     assert got == [['dropped schedule|w1', 'forgot w1', 'form closed', 'drawn for auditor'], 0, 0]
 
@@ -125,7 +125,9 @@ drawForRoles(['auditor'],()=>true);console.log(JSON.stringify([log,reviewRuns.si
 @pytest.mark.parametrize('ends, said', [
     # The page stays: only an answer nobody else has said. The app started again: how the save ended, once it is drawn.
     ("fail('No permission');", ['No permission']), ("fail('No permission');tray.push('No permission. Report');", []),
-    ("saved();fail('A later one');", ['The change you were saving was saved.']), ("saved();tray.push('Session saved. Undo');", []), ("again=true;fail(SAVE_OUTCOME.refused);", ['drawn', 'The change you were saving was not saved.']),
+    ("saved();fail('A later one');", ['The change you were saving was saved.']), ("saved();tray.push('Session saved. Undo');", []),
+    ("saved({kind:'generation.apply'});", ['The change you were saving was not saved.']),
+    ("again=true;merging={way:{}};", ['drawn', 'It is not known whether the change you were saving was saved. Check the page.']), ("again=true;fail(SAVE_OUTCOME.refused);", ['drawn', 'The change you were saving was not saved.']),
     ("again=true;fail(SAVE_OUTCOME.saved);", ['drawn', 'The change you were saving was saved.']),
     ("again=true;fail(SESSION_CHANGED_MESSAGE);", ['drawn', 'It is not known whether the change you were saving was saved. Check the page.']),
     ("again=true;me={identity_id:'other'};fail(SAVE_OUTCOME.saved);", ['drawn'])])
@@ -136,10 +138,11 @@ def test_a_save_on_its_way_is_answered_once(client_modules, ends, said):
 globalThis.window=new EventTarget();window.setTimeout=setTimeout;
 let me={identity_id:'me'},again=false;const log=[],tray=['An older message'],ownSavingNow=()=>true,ownSave=()=>true,notify=words=>log.push(words);
 const document={querySelectorAll:q=>q.startsWith('#')?tray:[]};
-const say=(type,message)=>window.dispatchEvent(Object.assign(new Event(type),{detail:{message,code:again?'SESSION_CHANGED':'FORBIDDEN'}})),fail=m=>say('rota-save-failed',m),saved=()=>say('rota-saved');
-""" + ('again=true;' if 'again' in ends else '') + r"""
+const say=(type,message,more)=>window.dispatchEvent(Object.assign(new Event(type),{detail:{message,...more}})),fail=m=>say(again?'rota-save-outlived':'rota-save-failed',m),saved=more=>say('rota-saved','',more);
+let merging=null;const stepSaveBlock=()=>merging,applyWrote=r=>!!r?.wrote;
+""" + ('again=true;' if 'again' in ends else '') + ('merging={way:{}};' if 'merging' in ends else '') + r"""
 const started=new Promise(done=>setTimeout(()=>{log.push('drawn');done();},50));
-tellSave(again?started:undefined);""" + ends.replace('again=true;', '') + r"""
+tellSave(again?started:undefined);""" + ends.replace('again=true;', '').replace('merging={way:{}};', '') + r"""
 setTimeout(()=>{console.log(JSON.stringify(log.filter(l=>again||l!=='drawn')));process.exit(0);},150);""") == said
 
 
@@ -150,6 +153,6 @@ def test_a_refresh_overtaken_by_a_start_keeps_its_account_to_itself(client_modul
 let me={roles:['auditor']},bootAttempt=1,accessRead,refreshForeground=null,refreshScopes,refreshSteady='',refreshChanges=[],inPlace=false,drops=0,refreshSkipped,refreshFailed,redrawOwed,foregroundRender,answer;
 const savedKinds=new Set(),routeParts=[],view='home',log=[],ME_SCOPES=[],LIST_SCOPES=[],forgetReads=()=>{},readAfresh=()=>{},sessionKey=()=>1;
 const background=()=>new Promise(done=>{answer=done;}),followAccess=()=>false,manualAccessRead=()=>log.push('adopted'),applyDisplay=()=>{},loadCatalogues=async()=>log.push('lists'),sessionChanged=()=>false;
-""" + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n') + r"""
+""" + live_state(source) + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n') + r"""
 const run=refreshOnce();bootAttempt++;answer({roles:['auditor','coordinator']});await run;
 console.log(JSON.stringify([me.roles,log]));process.exit(0);""") == [['auditor'], []]

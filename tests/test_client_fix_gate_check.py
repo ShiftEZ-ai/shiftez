@@ -257,6 +257,7 @@ def manual_check_harness(client_modules):
     return (f"const {{compareCheckedAt}} = await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});"
             f"const {{joinRun,dropRun}} = await import({json.dumps((client_modules / 'loading.js').as_uri())});") + r"""
 const onSessionReset = () => {};
+let stepSaveBlock = () => null;
 const CAPABILITY = {COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead'}, TERMS = {needsCheck:'Needs a check'};
 // An account adopted by refreshOnce carries its own roles; the test's own account follows `roles`.
 let roles = ['coordinator'], session = 1, me = {identity_id:'u1'};
@@ -1090,11 +1091,11 @@ def test_a_withdrawal_read_by_any_refresh_expires_the_press_before_a_regrant_is_
     """refreshOnce adopts the account before it reads the lists and before its early returns. A withdrawal read by a
     refresh that draws nothing (a reader is busy) or that a regrant's refresh overtakes during its list reads expires
     the press and drops its request then: the regrant's draw never revives it. Access kept keeps the press."""
-    from tests.test_client_app_fragments import cut, node
+    from tests.test_client_app_fragments import cut, live_state, node
     from tests.test_client_rota_visit import access_rule
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    refresh_once = cut(source, r'\n(async function refreshOnce\(.*?\n\})\n')
+    refresh_once = live_state(source) + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n')
     render_page = cut(source, r'\n(function renderPage\(.*?)\nasync function drawPage\(')
     harness = re.sub(r"const CAPABILITY = \{.*?\}, TERMS = \{.*?\};", '', manual_check_harness(client_modules), count=1)
     harness = harness.replace('(me.roles ?? roles).includes(k)', 'hasAccess(me.roles ?? roles, k)')

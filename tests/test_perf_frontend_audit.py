@@ -9,6 +9,8 @@ import subprocess
 
 import pytest
 
+from tests.test_client_app_fragments import live_state
+
 
 SCENARIOS = ['ordered', 'roles', 'list-failure', 'account-failure', 'signout-after-account', 'signout-during-lists',
              'quiet', 'local', 'no-account', 'scoped-lists']
@@ -45,7 +47,7 @@ function loadCatalogues(){
   if(scenario==='signout-during-lists'){generation++;me=null;}
   return lists.promise;
 }
-""" + scopes + refresh + r"""
+""" + scopes + live_state(source) + refresh + r"""
 if(scenario==='no-account')me=null;
 const run=refreshOnce();
 if(['local','no-account'].includes(scenario)){

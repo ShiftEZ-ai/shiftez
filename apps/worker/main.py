@@ -607,9 +607,12 @@ def queue_generation_outcome(db, job):
         event_key = f'generation-finished:{job.id}'
         if job.attempts > 1 or job.status == 'failed':
             event_key += f':{job.status}:{job.attempts}'
+        # The code its page and the API take the advice from (job_recovery): a fault its result names goes first.
+        stop = s.job_stop_code(job.error_code if job.status == 'failed' else None,
+                               job.result.get('status') if isinstance(job.result, Mapping) else None)
         db.add(m.Outbox(department_id=job.department_id, kind='generation_finished', event_key=event_key,
                         payload={'job_id': job.id, 'workspace_id': job.workspace_id, 'outcome': outcome,
-                                 **({'stop_code': job.error_code} if job.status == 'failed' else {})}))
+                                 **({'stop_code': stop} if stop else {})}))
 
 
 def resume_days(db, claim=None):

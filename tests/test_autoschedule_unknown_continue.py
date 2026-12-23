@@ -1314,7 +1314,7 @@ def test_nested_evidence_bound_to_the_saved_attempt(request, backend, path, sour
             assert payloads == []
             outcome = 'failed'
         assert events == ([] if revoked else [
-            {'job_id': job_id, 'workspace_id': workspace_id, 'outcome': outcome,
+            {'job_id': job_id, 'workspace_id': workspace_id, 'outcome': outcome, **({} if valid else {'stop_code': 'STALE_SCHEDULER'}),
              'delivery_at_enqueue': {'smtp': False, 'microsoft': False, 'push': False}}])
     if not revoked:
         for view in generation_views(h, workspace_id, job_id):
@@ -1376,7 +1376,7 @@ def test_malformed_private_checkpoint_refuses_only_its_attempt(continuation_h, d
         events = db.scalars(select(m.Outbox.payload).where(m.Outbox.kind == 'generation_finished',
                             m.Outbox.payload['job_id'].as_string() == job_id)).all()
         assert events == ([] if revoked else [
-            {'job_id': job_id, 'workspace_id': workspace['id'], 'outcome': 'failed',
+            {'job_id': job_id, 'workspace_id': workspace['id'], 'outcome': 'failed', 'stop_code': 'STALE_SCHEDULER',
              'delivery_at_enqueue': {'smtp': False, 'microsoft': False, 'push': False}}])
         assert db.get(m.Job, other['id']).status == 'running'
     if not revoked:

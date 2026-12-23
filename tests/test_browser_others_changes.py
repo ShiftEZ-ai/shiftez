@@ -237,7 +237,6 @@ def test_nothing_stays_of_a_rota_that_may_no_longer_be_read(desk, status, code, 
         wait_held(d.page, held)
         d.page.get_by_role('button', name='Send feedback', exact=True).click()
         d.page.locator('dialog[open] textarea').first.press_sequentially('My own words')
-        d.page.unroute(rota_reads(d))
         d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(status, code)))
         for route in held:
             route.fulfill(**refusal(status, code))

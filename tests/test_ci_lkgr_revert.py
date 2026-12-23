@@ -1252,12 +1252,13 @@ def _run_step(job: dict, name: str, cwd: Path, **env: str) -> subprocess.Complet
                           capture_output=True, text=True, check=False)
 
 
-def test_ci_calls_the_release_only_for_a_verified_push_to_main():
+def test_ci_calls_the_release_only_for_a_verified_push_to_main_or_a_hotfix_branch():
     ci, release = _workflow("ci.yml"), _workflow("release.yml")
     job = ci["jobs"]["release"]
     assert job["needs"] == ["ci-gate"]
     assert job["if"] == (
-        "github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'success'")
+        "github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) "
+        "&& needs.ci-gate.result == 'success'")
     assert job["uses"] == "./.github/workflows/release.yml"
     assert job["with"] == {"ci_run_id": "${{ github.run_id }}", "ci_head_sha": "${{ github.sha }}"}
     assert job["secrets"] == "inherit"
@@ -1275,6 +1276,19 @@ def test_ci_calls_the_release_only_for_a_verified_push_to_main():
     assert writers == {"release", "red-main-guard", "quality-report"}
     assert "github.event_name != 'pull_request'" in ci["jobs"]["quality-report"]["if"]
     assert ci["jobs"]["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
+
+
+def test_a_hotfix_push_is_built_and_attested_but_only_main_moves_the_lkgr():
+    jobs = _workflow("release.yml")["jobs"]
+    either = "(github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/'))"
+    for name in ("plan-release", "build-and-publish"):
+        assert either in jobs[name]["if"] and "github.sha == inputs.ci_head_sha" in jobs[name]["if"], name
+    assert "github.ref == 'refs/heads/main' &&" in jobs["record-lkgr"]["if"]
+    assert "release/" not in jobs["record-lkgr"]["if"]
+    # The scan and both attestations run for every build, whatever its branch.
+    build = {step.get("name"): step for step in jobs["build-and-publish"]["steps"]}
+    for name in ("Scan image with Trivy", "Generate SPDX SBOM with Trivy", "Attest build provenance", "Attest SBOM"):
+        assert "if" not in build[name] and "continue-on-error" not in build[name], name
 
 
 def test_private_deploy_target_and_token_are_read_only_from_secrets():

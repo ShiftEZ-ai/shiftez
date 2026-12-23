@@ -797,6 +797,383 @@ def cached_supervisor_context(db, actor, workspace, own_shifts, target):
     return source, people_index(source)
 
 
+def _shallow_snapshot_copy(snapshot):
+    copied = copy.copy(snapshot)
+    if hasattr(snapshot, 'read_quality') and isinstance(snapshot.read_quality, dict):
+        copied.read_quality = dict(snapshot.read_quality)
+    return copied
+
+
+def _estimate_snapshot_bytes(source, *, with_index: bool = False) -> int:
+    """Conservative retained-memory estimate (bytes) across shifts, participants, people, and supporting rows."""
+    shifts = source.get('shifts') or ()
+    participants = sum(len(row.get('participants') or ()) for row in shifts)
+    people = len(source.get('people') or ())
+    supporting = (
+        len(source.get('memberships') or ())
+        + len(source.get('eligibilities') or ())
+        + len(source.get('grants') or ())
+        + len(source.get('availability') or ())
+        + len(source.get('policies') or ())
+        + len(source.get('rotations') or ())
+        + len(source.get('events') or ())
+        + len(source.get('scheduling_facts') or ())
+        + len(source.get('wishes') or ())
+    )
+    has_manifest_sources = bool((source.get('input_manifest') or {}).get('sources'))
+    base = (
+        3_000_000
+        + len(shifts) * 4_500
+        + participants * 1_400
+        + people * 2_500
+        + supporting * 1_400
+    )
+    if has_manifest_sources:
+        base = int(base * 1.45)
+    if with_index:
+        base += 2_000_000 + len(shifts) * 1_500 + participants * 600 + people * 800 + supporting * 300
+    return base
+
+
+def _estimate_why_result_bytes(result) -> int:
+    """Conservative retained-memory estimate (bytes) for one cached Why response."""
+    sessions = result.get('sessions') or ()
+    rows = sum(len(session.get('rows') or ()) for session in sessions)
+    findings = sum(len(row.get('findings') or ()) for session in sessions for row in (session.get('rows') or ()))
+    return 65_536 + len(sessions) * 4_096 + rows * 2_048 + findings * 1_024
+
+
+def _in_write_transaction(db) -> bool:
+    """True when `db` is a write transaction or holds uncommitted/flushed writes that must never touch caches."""
+    if db.new or db.dirty or db.deleted:
+        return True
+    if db.info.get('_snapshot_input_revisions'):
+        return True
+    if getattr(db, 'in_nested_transaction', None) and db.in_nested_transaction():
+        return True
+    bind = getattr(db, 'bind', None)
+    if bind is not None and getattr(bind, 'info', None) and bind.info.get('rota_write') is not None:
+        return True
+    if hasattr(db, 'get_bind'):
+        try:
+            conn_bind = db.get_bind()
+            if getattr(conn_bind, 'info', None) and conn_bind.info.get('rota_write') is not None:
+                return True
+        except Exception:
+            return True
+    return False
+
+
+def _json_safe_stamp(value):
+    """Normalize datetime values (e.g. archived_at in validation_stamp) to UTC/aware ISO strings for hashing."""
+    from collections.abc import Mapping
+    from datetime import datetime
+    from packages.domain.time import aware
+    if isinstance(value, datetime):
+        return aware(value).isoformat()
+    if isinstance(value, Mapping):
+        return {k: _json_safe_stamp(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_stamp(v) for v in value]
+    return value
+
+
+def _snapshot_event_window(workspace, source):
+    """Exact (lo, hi) ISO window over which `domain_snapshot` projected blocking events,
+    including both `rest_after_duty_run` padding (`context_padding`) and `quota_context` widening."""
+    from datetime import date, datetime
+    from types import SimpleNamespace
+    from apps.api.snapshots import snapshot_window
+    from packages.domain.duty_runs import context_padding
+
+    lo = hi = None
+    tz = (source.get('organisation') or {}).get('timezone')
+    if workspace is not None and tz:
+        starts_on = getattr(workspace, 'starts_on', None)
+        ends_on = getattr(workspace, 'ends_on', None)
+        if starts_on is not None and ends_on is not None:
+            ws_dates = SimpleNamespace(
+                starts_on=date.fromisoformat(starts_on) if isinstance(starts_on, str) else starts_on,
+                ends_on=date.fromisoformat(ends_on) if isinstance(ends_on, str) else ends_on,
+            )
+            lo, hi = snapshot_window(ws_dates, tz, padding_days=context_padding(source))
+    for container in (source.get('quota_context'), (source.get('input_manifest') or {}).get('selection')):
+        if not container or not container.get('start') or not container.get('end'):
+            continue
+        c_lo = datetime.fromisoformat(container['start'])
+        c_hi = datetime.fromisoformat(container['end'])
+        lo = c_lo if lo is None else min(lo, c_lo)
+        hi = c_hi if hi is None else max(hi, c_hi)
+    if lo is None or hi is None:
+        return None
+    return (lo.isoformat(), hi.isoformat())
+
+
+def _has_recurring_blocking_events(db, department_ids, event_window):
+    """True when any active recurring blocking event could project clock-dependent occurrences into `event_window`."""
+    if not event_window or not department_ids:
+        return False
+    from datetime import datetime
+    from . import events
+    lo, hi = (datetime.fromisoformat(value) for value in event_window)
+    event_where = events.blocking_sources(department_ids, lo, hi)['events'][1]
+    return db.scalar(select(m.Event.id).where(event_where, m.Event.repeat.is_not(None)).limit(1)) is not None
+
+
+def _cached_events_current(db, workspace, *, cached_at, event_window, has_recurring_events):
+    if not has_recurring_events:
+        return True
+    if cached_at is None or event_window is None:
+        return False
+    return occurrences_unchanged_since(db, workspace, cached_at, event_window)
+
+
+def _staffing_index_key(db, actor, workspace):
+    """Complete tenant/department/input currency key for process-local staffing index reuse."""
+    if (not hasattr(db, 'get_bind')
+            or _in_write_transaction(db)
+            or db.info.get('_planning_preparation') is not None):
+        return None, None
+    stamp = preparation_stamp(db, workspace)
+    if not currency_match(stamp, stamp):
+        return None, None
+    from apps.api.settings import quota_policy_limit
+    from packages.domain import quotas as _quotas
+    dept_ids = [row[0] for row in stamp['department_revisions']]
+    active_policies_stamp = tuple(db.execute(
+        select(m.Policy.id, m.Policy.revision, m.Policy.status, m.Policy.active)
+        .where(m.Policy.department_id.in_(dept_ids), m.Policy.status.in_(('active', 'proposed')))
+        .order_by(m.Policy.id)
+    ).all())
+    external_schedule_stamp = tuple(db.execute(
+        select(m.Publication.id, m.Publication.workspace_id, m.Publication.current, m.Publication.effective_until)
+        .where(m.Publication.department_id.in_(dept_ids))
+        .order_by(m.Publication.id)
+    ).all())
+    shift_stamp = tuple(db.execute(
+        select(func.count(m.Shift.id), func.min(m.Shift.id), func.max(m.Shift.id), func.max(m.Shift.revision))
+        .where(m.Shift.workspace_id == workspace.id)
+    ).one())
+    change_list_row = db.execute(
+        select(m.PublicationChangeList.id, m.PublicationChangeList.revision)
+        .where(m.PublicationChangeList.workspace_id == workspace.id)
+    ).one_or_none()
+    change_list_stamp = (change_list_row.id, change_list_row.revision) if change_list_row is not None else None
+    quota_limits = (quota_policy_limit(), _quotas.MAX_POLICIES, _quotas.MAX_ROWS,
+                    _quotas.MAX_SUBJECTS, _quotas.MAX_SUBJECT_CONTEXTS)
+    engine_ref, pool_ref = _engine_refs(db)
+    key = (
+        engine_ref,
+        actor.organisation_id,
+        actor.department_id,
+        workspace.id,
+        workspace.revision,
+        snapshot_hash(_json_safe_stamp(stamp)),
+        active_policies_stamp,
+        external_schedule_stamp,
+        shift_stamp,
+        change_list_stamp,
+        quota_limits,
+        pool_ref,
+    )
+    return key, (stamp.get('event_local_date'), dept_ids)
+
+
+def _checkout_staffing_index(base_index, *, target_shift=None):
+    """Check out an isolated, request-local shallow view of a cached people_index without mutating the cached entry."""
+    fast = dict(base_index['fast'])
+    for cache_key in ('_restriction_interval_cache', '_scope_matches_cache',
+                      '_coverage_availability_cache', '_candidate_absence_cache',
+                      '_qualification_failures_cache', '_participation_cache',
+                      '_categories_cache', '_capabilities_cache', '_series_candidate_cache',
+                      '_staffing_selection_cache', '_policy_applies_cache', '_scope_interval_cache',
+                      '_line_index_cache', '_bucket_keys_cache', '_cover_trigger_cache',
+                      '_restriction_index_cache', '_allocation_match_cache', '_workload_matches_cache',
+                      '_workload_normalization_cache', '_distribution_cache', '_assignment_presence_cache',
+                      '_date_set_cache', '_leadership_cache', '_person_dates_cache'):
+        fast[cache_key] = {}
+    checked_out = {
+        **base_index,
+        'fast': fast,
+        'loads': {},
+        'dates': {},
+    }
+    if target_shift is not None:
+        tid = target_shift['id']
+        old_shift = base_index['by_id'].get(tid)
+        if old_shift is not None and not old_shift.get('series_state_frozen'):
+            fast['shifts'] = [target_shift if row['id'] == tid else row for row in base_index['fast']['shifts']]
+            checked_out['live'] = [target_shift if row['id'] == tid else row for row in base_index['live']]
+            checked_out['by_id'] = {**base_index['by_id'], tid: target_shift}
+            affected = {p['person_id'] for p in target_shift['participants']}
+            if affected:
+                new_duties = dict(base_index['duties'])
+                for pid in affected:
+                    if pid in new_duties:
+                        new_duties[pid] = [
+                            (target_shift, p, a, b) if row['id'] == tid else (row, p, a, b)
+                            for row, p, a, b in new_duties[pid]
+                        ]
+                checked_out['duties'] = new_duties
+    return checked_out
+
+
+def _get_staffing_bundle(db, actor, workspace):
+    """Return cached immutable draft snapshot + prebuilt people_index for consecutive staffing clicks."""
+    key, event_meta = _staffing_index_key(db, actor, workspace)
+    can_cache = key is not None
+    if can_cache:
+        with _STAFFING_INDEX_LOCK:
+            cached = _lru_get(_STAFFING_INDEX_CACHE, key)
+        if cached is not None:
+            if _cached_events_current(
+                    db, workspace,
+                    cached_at=cached['cached_at'],
+                    event_window=cached['event_window'],
+                    has_recurring_events=cached['has_recurring_events']):
+                return cached
+            with _STAFFING_INDEX_LOCK:
+                _STAFFING_INDEX_CACHE.pop(key, None)
+
+    cached_at = m.now() if can_cache else None
+    source = domain_snapshot(db, workspace, include_manifest_sources=False)
+    focus_ids = [row['id'] for row in source['shifts'] if row.get('workspace_id') == workspace.id]
+    from .published_changes import validation_scope
+    source = _shallow_snapshot_copy(source)
+    validation_scope(db, workspace, source)
+    source.pop('_published_session_checks', None)
+    source['focus_ids'] = focus_ids
+    from packages.domain.conditions import active_rules
+    policies = active_rules(source['policies'], context=source)
+    source['_active_policies'] = policies
+    safety = frozenset(
+        (p['id'], (p.get('template_line') or {}).get('line'), (p.get('template_line') or {}).get('slot'))
+        for p in policies if s.safety_rule(p['definition'])
+    )
+    department_people = frozenset(
+        row['person_id'] for row in source['memberships'] if row['department_id'] == actor.department_id
+    )
+    change_list = (
+        db.scalar(select(m.PublicationChangeList.id).where(m.PublicationChangeList.workspace_id == workspace.id))
+        is not None
+    )
+    shifts_by_id = {row['id']: row for row in source['shifts'] if row.get('workspace_id') == workspace.id}
+    base_index = people_index(source)
+    event_local_date, dept_ids = event_meta if event_meta is not None else (None, None)
+    event_window = _snapshot_event_window(workspace, source) if can_cache else None
+    has_recurring_events = bool(
+        can_cache and (
+            event_local_date is not None
+            or _has_recurring_blocking_events(db, dept_ids, event_window)
+        )
+    )
+    weight_bytes = _estimate_snapshot_bytes(source, with_index=True) if can_cache else 0
+    entry = {
+        'source': source,
+        'focus_ids': focus_ids,
+        'shifts_by_id': shifts_by_id,
+        'department_people': department_people,
+        'change_list': change_list,
+        'safety': safety,
+        'base_index': base_index,
+        'cached_at': cached_at,
+        'event_window': event_window,
+        'has_recurring_events': has_recurring_events,
+        'weight_bytes': weight_bytes,
+    }
+    if can_cache:
+        with _STAFFING_INDEX_LOCK:
+            for old_key in [k for k in _STAFFING_INDEX_CACHE if k[0]() is None or k[-1]() is None]:
+                _STAFFING_INDEX_CACHE.pop(old_key, None)
+            _lru_set(_STAFFING_INDEX_CACHE, key, entry, STAFFING_INDEX_CACHE_LIMIT,
+                     max_weight=STAFFING_INDEX_CACHE_MAX_BYTES,
+                     weight_fn=lambda e: e['weight_bytes'])
+    return entry
+
+
+def cached_supervisor_context(db, actor, workspace, own_shifts, target):
+    """Reuse the cached draft snapshot for supervisor options when no new catalogue refs or publication scope apply."""
+    if getattr(workspace, 'base_publication_id', None) is not None:
+        return None
+    key, _ = _staffing_index_key(db, actor, workspace)
+    if key is None:
+        return None
+    with _STAFFING_INDEX_LOCK:
+        entry = _lru_get(_STAFFING_INDEX_CACHE, key)
+    if entry is None:
+        return None
+    if not _cached_events_current(
+            db, workspace,
+            cached_at=entry['cached_at'],
+            event_window=entry['event_window'],
+            has_recurring_events=entry['has_recurring_events']):
+        with _STAFFING_INDEX_LOCK:
+            _STAFFING_INDEX_CACHE.pop(key, None)
+        return None
+    base_source = entry['source']
+    saved_target = entry['shifts_by_id'].get(target['id'])
+    if (saved_target is None
+            or target['assignment_type_id'] != saved_target['assignment_type_id']
+            or target.get('location_id') != saved_target.get('location_id')
+            or target.get('type_snapshot') != saved_target.get('type_snapshot')
+            or target['assignment_type_id'] not in base_source['types']
+            or (target.get('location_id') and target['location_id'] not in base_source['locations'])
+            or not set(target.get('service_ids', ())) <= base_source['services'].keys()
+            or not all(p['person_id'] in base_source['people']
+                       for row in own_shifts for p in row['participants'])):
+        return None
+    # Dynamic series state needs with_series_state if the draft contains any unfrozen series shift.
+    if any(row.get('series_id') and not row.get('series_state_frozen') for row in own_shifts):
+        return None
+    # Ensure target stays within the workspace's date span so external schedule bounds remain valid.
+    from datetime import date
+    from packages.domain.time import aware, local_midnight
+    zone = base_source['organisation']['timezone']
+    ws_start = local_midnight(date.fromisoformat(str(workspace.starts_on)), zone)
+    ws_end = local_midnight(date.fromisoformat(str(workspace.ends_on)), zone)
+    if aware(target['start']) < ws_start or aware(target['end']) > ws_end:
+        return None
+    external_shifts = [row for row in base_source['shifts'] if row.get('workspace_id') != workspace.id]
+    combined = [*own_shifts, *external_shifts]
+    source = {**base_source, 'shifts': combined,
+              'focus_ids': [row['id'] for row in own_shifts]}
+    # Fast incremental checkout when only one existing live shift changed participants (the common editor case).
+    base_index = entry['base_index']
+    tid = target['id']
+    if (tid in base_index['by_id'] and not inactive(target)
+            and len(own_shifts) == len(entry['shifts_by_id'])
+            and target['start'] == base_index['by_id'][tid]['start']
+            and target['end'] == base_index['by_id'][tid]['end']
+            and all(row['id'] in entry['shifts_by_id']
+                    and (row['id'] == tid or row == entry['shifts_by_id'][row['id']])
+                    for row in own_shifts)):
+        old_shift = base_index['by_id'][tid]
+        checked_out = _checkout_staffing_index(base_index)
+        fast = checked_out['fast']
+        fast['shifts'] = combined
+        fast['focus_ids'] = source['focus_ids']
+        fast['_supervision_commitments'] = _trial_supervision_commitments(fast, old_shift, target['participants'])
+        checked_out['live'] = [target if row['id'] == tid else row for row in base_index['live']]
+        checked_out['by_id'] = {**base_index['by_id'], tid: target}
+        checked_out['times'] = {**base_index['times'], tid: (aware(target['start']), aware(target['end']))}
+        affected = ({p['person_id'] for p in old_shift['participants']}
+                    | {p['person_id'] for p in target['participants']})
+        new_duties = dict(base_index['duties'])
+        for pid in affected:
+            kept_rows = [d for d in base_index['duties'].get(pid, ()) if d[0]['id'] != tid]
+            for p in target['participants']:
+                if p['person_id'] == pid:
+                    kept_rows.append((target, p, aware(p['start']), aware(p['end'])))
+            if kept_rows:
+                kept_rows.sort(key=lambda d: (d[0]['start'], checked_out['order'][d[0]['id']]))
+                new_duties[pid] = kept_rows
+            else:
+                new_duties.pop(pid, None)
+        checked_out['duties'] = new_duties
+        return source, checked_out
+    return source, people_index(source)
+
+
 def _trial_supervision_commitments(data, shift, participants):
     """Update one session in the prepared commitment index without rescanning the rota."""
     from packages.domain.time import aware

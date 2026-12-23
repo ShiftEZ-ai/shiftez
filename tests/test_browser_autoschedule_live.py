@@ -88,12 +88,13 @@ class Stream:
         self.reads += 1
         response = route_fetch(route)
         body = response.json()
-        if self.on:
-            for job in body['jobs'] if 'jobs' in body else [body['job']] if body.get('job') else []:
-                if job.get('kind') == 'generation':
-                    job.update({'status': 'running', 'result': None, 'started_at': clock_now().isoformat(), 'search_control': {'minutes': 2},
-                                'progress': {**self.progress, 'events': self.events[-50:], 'improvements_found': len(self.events)},
-                                **self.extra})
+        # The real run waits in the queue until the test runs the worker. Once shown running it is never shown queued
+        # again: a closed panel asks for a queued run only every 30 s.
+        for job in body['jobs'] if 'jobs' in body else [body['job']] if body.get('job') else []:
+            if job.get('kind') == 'generation' and (self.on or job['status'] == 'queued'):
+                job.update({'status': 'running', 'result': None, 'started_at': clock_now().isoformat(), 'search_control': {'minutes': 2},
+                            'progress': {**self.progress, 'events': self.events[-50:], 'improvements_found': len(self.events)},
+                            **self.extra})
         route.fulfill(response=response, json=body)
 
     def event(self, adds=(), removes=(), **extra):

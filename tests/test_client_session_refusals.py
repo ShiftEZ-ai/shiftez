@@ -1244,3 +1244,36 @@ assert.equal(writes.length,where==='save'?2:1);assert.equal(previews.length,1);
 assert.ok(!closed);assert.ok(!saveButton.disabled);assert.match(form.textContent,/The rota changed again while retrying/);
 await tick(900);await settle();assert.equal(writes.length,where==='save'?2:1);
 """)
+
+
+# A save that the server took although its answer never came: the revision it leads to makes the next save stale.
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('unknown', ['server fault', 'session renewed'])
+def test_after_a_save_that_may_have_gone_through_nothing_is_saved_without_a_new_press(client_modules, kind, unknown):
+    run(client_modules, f"const kind='{kind}',renewed={str(unknown == 'session renewed').lower()};" + REVIEW + r"""
+// The check finds nothing, so without that first save the retry would save by itself.
+found=()=>json(preview);rota.revision=4;
+const save=first,held=hold(),reached=hold();
+first=async()=>{const reply=save();rota.revision=5;reached.send();await held.promise;return renewed?reply:refusal(500,'INTERNAL_ERROR');};
+change(reason,'First');submit(form);await reached.promise;assert.equal(stored.length,1);
+if(renewed){globalThis.document.cookie='';api.clearSessionState();}
+held.send();await done();assert.ok(!closed);
+if(renewed)assert.deepEqual(alerts(),['Couldn’t confirm whether it saved. Check the rota before trying again.']);
+change(reason,'Second');await press();
+assert.equal(stored.length,1,'saved a second time by itself');assert.ok(!closed);
+assert.match(form.textContent,/an earlier save from here could not be confirmed: it may be in the rota already/);
+assert.doesNotMatch(form.textContent,/Nothing was saved/);
+await tick(900);await settle();assert.equal(stored.length,1);
+submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[4,'First'],[5,'Second']]);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_a_read_that_fails_during_the_retry_does_not_count_as_a_save_that_may_have_gone_through(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + REVIEW + r"""
+found=()=>json(preview);const known=read;read=async()=>fail(503);
+change(reason,'First');await press();assert.ok(!closed);assert.deepEqual(stored,[]);
+read=known;submit(form);await until(()=>closed);
+assert.equal(stored.length,1);assert.equal(stored[0].expected_revision,5);
+""")

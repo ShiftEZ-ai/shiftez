@@ -1,0 +1,206 @@
+"""A draft save that the server carried out although its answer never reached the page. Whatever the person does next in the
+dialog, nothing is stored a second time without their knowing (real server, real browser)."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from .test_browser import browser, live_server, sign_in, navigate, planner_tool, route_fetch, wait_held  # noqa: F401
+from .test_browser_draft_check_press import pick
+from .test_browser_schedule import at, show
+from .test_browser_schedule_views import view
+from .test_browser_session import end_sessions, identify_again
+from .test_series_reconciliation import template
+
+pytestmark = pytest.mark.browser
+
+
+def quiet_draft(h, *people):
+    """A draft without open places, so its check finds nothing: the case in which the retry would save by itself."""
+    w = h.workspace('Quiet draft', '2026-10-14', '2026-10-21')
+    for day, person in enumerate(people, 14):
+        w = h.shift(w, *at(day), people=[person])['workspace']
+    return w
+
+
+def open_copy(page, h):
+    w = quiet_draft(h, h.seed['people'][0])
+    show(page, f"schedule/week/2026-10-14?edit={w['id']}")
+    view(page).locator('.wk-check').first.click()
+    expect(view(page).locator('.wk-check').first).to_be_checked()
+    bar = page.locator('#selection-bar')
+    expect(bar).to_contain_text('1')  # drawn after the tick
+    copy = bar.get_by_role('button', name='Copy', exact=True)
+    if copy.count():
+        copy.click()
+    else:
+        bar.get_by_role('button', name=re.compile('More')).click()
+        page.get_by_role('menuitem', name='Copy', exact=True).click()
+    dialog = page.get_by_role('dialog', name=re.compile(r'^Copy 1 session to'))
+    dialog.get_by_label('First day of the copies', exact=True).fill('2026-10-16')
+    note = dialog.get_by_label('Change reason', exact=True)
+    note.fill('First note')
+    return w, dialog, dialog.get_by_role('button', name='Copy into draft', exact=True), 'shift.copy', lambda: note.fill('Second note')
+
+
+def open_exchange(page, h):
+    w = quiet_draft(h, *h.seed['people'][:2])
+    show(page, f"schedule/week/2026-10-14?edit={w['id']}")
+    planner_tool(page, 'Exchange two assignments')
+    dialog = page.get_by_role('dialog', name='Exchange two assignments')
+    for index, label in enumerate(('First assignment', 'Second assignment')):
+        pick(dialog.get_by_label(label, exact=True), index)
+    note = dialog.get_by_label('Change reason', exact=True)
+    note.fill('First note')
+    return w, dialog, dialog.get_by_role('button', name='Exchange', exact=True), 'draft.swap', lambda: note.fill('Second note')
+
+
+def open_add_recurring(page, h):
+    first, second = template(h, days=(4,)), template(h, days=(5,))
+    w = quiet_draft(h, h.seed['people'][0])
+    show(page, f"schedule/week/2026-10-14?edit={w['id']}")
+    planner_tool(page, 'Add recurring sessions')
+    dialog = page.get_by_role('dialog', name='Add recurring sessions', exact=True)
+
+    def choose(series):
+        dialog.get_by_role('button', name=re.compile('^Recurring sessions: ')).click()
+        page.locator('.picker').get_by_role('option', name=re.compile(series['name'])).check()
+        page.keyboard.press('Escape')
+    choose(first)
+    return w, dialog, dialog.get_by_role('button', name='Add sessions', exact=True), 'series.expand', lambda: choose(second)
+
+
+def open_update_recurring(page, h):
+    series = template(h, days=(4,))
+    w = quiet_draft(h, h.seed['people'][0])
+    w = h.command('coordinator', 'series.expand', {'workspace_id': w['id'], 'series_ids': [series['id']]},
+                  revision=w['revision'])['workspace']
+    show(page, f"schedule/week/2026-10-14?edit={w['id']}")
+    planner_tool(page, 'Update recurring sessions')
+    dialog = page.get_by_role('dialog', name='Update recurring sessions', exact=True)
+    note = dialog.get_by_label('Change reason', exact=True)
+    note.fill('First note')
+    return w, dialog, dialog.get_by_role('button', name='Update sessions', exact=True), 'series.reconcile', lambda: note.fill('Second note')
+
+
+DIALOGS = pytest.mark.parametrize('opened', [open_copy, open_exchange, open_add_recurring, open_update_recurring],
+                                  ids=['copy', 'exchange', 'add-recurring', 'update-recurring'])
+
+
+def stored(h, w):
+    """Who works when: what a second save would change."""
+    detail = h.detail(w)
+    return detail['workspace']['revision'], sorted((s['start'], tuple(p['person_id'] for p in s['participants'])) for s in detail['shifts'])
+
+
+def save_without_an_answer(page, dialog, save, kind):
+    """The server saves, its answer is lost, and so is every repeat until the page gives up asking. Returns the key."""
+    held = []
+
+    def hold(route):
+        if route.request.post_data_json.get('kind') == kind:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route('**/api/commands', hold)
+    began = page.evaluate('Date.now()')
+    save.click()
+    wait_held(page, held, count=1)
+    answer = route_fetch(held[0])
+    assert answer.ok, answer.text()
+    key = held[0].request.headers['idempotency-key']
+    held[0].abort('failed')
+    expect(page.locator('#save-state')).to_contain_text('Checking whether it saved', timeout=15000)
+    page.clock.fast_forward(1500)
+    wait_held(page, held, count=2)
+    assert held[1].request.headers['idempotency-key'] == key
+    page.clock.set_system_time(began + 181_000)
+    held[1].abort('failed')
+    expect(dialog).to_contain_text('Couldn’t confirm whether it saved.')
+    page.unroute('**/api/commands', hold)
+    page.clock.set_system_time(began + 5_000)
+    return key
+
+
+@DIALOGS
+@pytest.mark.parametrize('receipt', [True, False], ids=['receipt', 'no-receipt'])
+def test_an_edit_after_a_save_without_an_answer_never_stores_it_twice(browser, live_server, h, opened, receipt):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        w, dialog, save, kind, edit = opened(page, h)
+        before = stored(h, w)
+        save_without_an_answer(page, dialog, save, kind)
+        once = stored(h, w)
+        assert once != before
+        if not receipt:
+            page.route('**/api/commands/*', lambda route: route.abort('failed'))
+        edit()
+        sent = []
+        page.on('request', lambda r: sent.append(r.post_data_json['expected_revision'])
+                if r.url.endswith('/api/commands') and r.post_data_json['kind'] == kind else None)
+        save.click()
+        page.wait_for_function("""() => {const open = document.querySelector('dialog[open]');
+            return !open || /could not be confirmed|went through after all/.test(open.textContent);}""")
+        assert stored(h, w) == once
+        expect(dialog).to_contain_text('Your earlier save went through after all' if receipt else 'it may be in the rota already')
+        assert sent == ([] if receipt else [once[0] - 1])
+    finally:
+        context.close()
+
+
+@DIALOGS
+def test_the_same_values_again_after_a_save_without_an_answer_end_as_that_save(browser, live_server, h, opened):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        w, dialog, save, kind, _ = opened(page, h)
+        key = save_without_an_answer(page, dialog, save, kind)
+        once = stored(h, w)
+        with page.expect_request(lambda r: r.url.endswith('/api/commands') and r.post_data_json['kind'] == kind) as again:
+            save.click()
+        assert again.value.headers['idempotency-key'] == key
+        expect(dialog).to_have_count(0)
+        assert stored(h, w) == once
+    finally:
+        context.close()
+
+
+def test_an_exchange_answered_after_signing_in_again_is_not_swapped_back_by_an_edit(browser, live_server, h):
+    """No outage: the session ends while the save is under way, the person signs in again, then the answer comes. It
+    belongs to the session before, so the page discards it and does not know that the exchange was saved."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        w, dialog, save, kind, edit = open_exchange(page, h)
+        held = []
+
+        def hold(route):
+            if route.request.post_data_json.get('kind') == kind:
+                held.append(route)
+            else:
+                route.continue_()
+        page.route('**/api/commands', hold)
+        save.click()
+        wait_held(page, held)
+        answer = route_fetch(held[0])
+        assert answer.ok, answer.text()
+        once = stored(h, w)
+        end_sessions(h, page)
+        page.evaluate("window.dispatchEvent(new Event('online'))")  # the page reads its state again and finds the session ended
+        shade = page.locator('dialog.login-resume')
+        expect(shade.get_by_role('status')).to_be_visible()
+        identify_again(shade, 'coordinator')[1].click()
+        expect(shade).to_have_count(0)
+        expect(dialog).to_be_visible()
+        held[0].fulfill(response=answer)
+        page.unroute('**/api/commands', hold)
+        expect(dialog.get_by_role('alert')).to_have_text(re.compile('Couldn’t confirm whether it saved. Check the rota before trying again.'))
+        expect(dialog).not_to_contain_text('discarded')
+        expect(save).to_be_enabled()
+        edit()
+        save.click()
+        page.wait_for_function("""() => {const open = document.querySelector('dialog[open]');
+            return !open || /may be in the rota already/.test(open.textContent);}""")
+        assert stored(h, w) == once
+        expect(dialog).to_contain_text('it may be in the rota already')
+        expect(dialog).not_to_contain_text('Nothing was saved')
+    finally:
+        context.close()

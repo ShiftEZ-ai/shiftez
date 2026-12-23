@@ -1,7 +1,7 @@
 import {holdAfterPress,disabledWhy,bidi,reportError,probeValidity,validationSummary,el,button,note,table,dateUnits,formatDate,formatTime,labelOf,namesWords,type Child} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
-import {checkSchedule,abortSlot,get,latestSignal,request,command,ownErrors,rotaMeta,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
+import {checkSchedule,unknownOutcome,UNCONFIRMED_MESSAGE,abortSlot,get,latestSignal,request,command,ownErrors,rotaMeta,ApiError,sessionRefusal,staleSessionInputs,UnavailableChange,UnconfirmedSave} from './api.js';
 import type {Command} from './generated.js';
 import type {Context} from './forms.js';
 import type {supervisorReads,MatchesSeat} from './supervisor_options.js';
@@ -265,6 +265,24 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
   const atRevision=(value:Command):Command=>checkedAt===undefined?value:{...value,expected_revision:checkedAt};
   const readForCheck=async(comparingRefusal?:boolean)=>atRevision(await read(comparingRefusal));
   const movedOn=(error:unknown)=>!session&&error instanceof ApiError&&error.status===409&&['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS'].includes(error.code);
+  // A save whose outcome is unknown (no answer, a server fault, a session renewed meanwhile) may be in the rota already. From
+  // then on this form never saves by itself: a rota that has moved on may have moved on through that very save.
+  let maybeSaved=false,unanswered:{save:UnconfirmedSave;body:string}|undefined;
+  const noteOutcome=(error:unknown,body:string)=>{
+    if(error instanceof UnconfirmedSave)unanswered={save:error,body};
+    if(error instanceof UnconfirmedSave||unknownOutcome(error)||error instanceof ApiError&&(error.status>=500||error.code==='SESSION_CHANGED'))maybeSaved=true;
+  };
+  /** Edited since an unanswered save: its receipt says whether that one went through. Then nothing more is saved from here.
+   *  The same values again need no question: they carry the same key, and the server answers them with that save. No receipt
+   *  proves nothing, since the save may still be running. */
+  const settleUnanswered=async(body:string)=>{
+    const held=unanswered;if(!held||held.body===body)return;
+    const saved=await held.save.checkReceipt(()=>form.isConnected&&held===unanswered).catch(()=>undefined);
+    if(!saved)return;
+    void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
+    stopForReopen('Your earlier save went through after all, so nothing was saved again. What you changed since is not in it. Close this and open it again if you still need that.');
+    throw new Error('');
+  };
   /** The rota as it is now, or a form that is held because it can no longer be edited. */
   const draftNow=async(value:Command):Promise<Row>=>{
     const meta=await rotaMeta(String(value.payload?.workspace_id),path=>get<Row>(path,{fresh:true}) as never)
@@ -452,13 +470,15 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       stillAsked();
       const freshSnap=snapshotPreview(preview);
       // A review at a revision that has moved on again is made anew, never carried over.
-      const changed=checkedAt!==undefined&&value.expected_revision===checkedAt||(seen
+      const changed=maybeSaved||checkedAt!==undefined&&value.expected_revision===checkedAt||(seen
         ?(!capturedPreview||!samePreview(capturedPreview,freshSnap))
         :(!freshSnap.valid||freshSnap.errorCount>0||freshSnap.warningCount>0||freshSnap.findings.length>0));
       if(changed){
         const showLinks=freshCmd.kind==='draft.move'||freshCmd.kind==='shift.update'||freshCmd.kind==='shift.create';
         output.replaceChildren(
-          note(seen
+          note(maybeSaved
+            ?'The rota changed, and an earlier save from here could not be confirmed: it may be in the rota already. Check the rota before you save again.'
+            :seen
             ?'The rota changed while you were working and the draft impact no longer matches what you reviewed. Nothing was saved. Review the updated impact and try saving again.'
             :'The rota changed while you were working and this edit now has new checks to review. Nothing was saved. Review the updated impact and try saving again.','warning'),
           table(['Change','Before','After','Changed fields'],preview.impact.changes.map((r:Row)=>[r.kind,describe(r.before,showLinks),describe(r.after,showLinks),r.fields.join(', ')||'Whole session'])),
@@ -468,7 +488,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         void Promise.resolve().then(()=>ctx.refresh()).catch(()=>{});
         throw new Error('');
       }
-      return await ownErrors(()=>command(freshCmd.kind,freshCmd.payload,freshCmd.target_id??undefined,freshW.revision,preview.source_fingerprint));
+      return await ownErrors(()=>command(freshCmd.kind,freshCmd.payload,freshCmd.target_id??undefined,freshW.revision,preview.source_fingerprint)).catch(error=>{noteOutcome(error,JSON.stringify(freshCmd));throw error;});
     }catch(reconcileError){
       if(reconcileError instanceof Error&&reconcileError.message==='')throw reconcileError;
       const closed=reconcileError instanceof UnavailableChange?reconcileError.message:rotaClosed(reconcileError);
@@ -518,7 +538,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       const checked=atRevision(asRead),value=started===epoch&&!!fingerprint&&JSON.stringify(checked)===captured?checked:asRead;
       const unchanged=session?()=>started===epoch&&session.valid():undefined;
       session?.pin(value.expected_revision??undefined);
-      const now=JSON.stringify(value);stillRefused(now);const ended=endedSupervisor?.();
+      const now=JSON.stringify(value);
+      await settleUnanswered(now);
+      stillRefused(now);const ended=endedSupervisor?.();
       // An unchanged retry after an unanswered or failed (5xx, network) attempt sends that attempt's fingerprint, even
       // when the preview since then is gone or newer: the fingerprint is part of the command, so the same values give
       // the same command and api.ts reuses its Idempotency-Key. If the first attempt was in fact saved, the server then
@@ -532,6 +554,11 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       retryAttempt={body:now,fingerprint:saveFingerprint};
       const reply:Row=await command(value.kind,value.payload,value.target_id??undefined,value.expected_revision??undefined,saveFingerprint,unchanged).catch(async error=>{
         if(error instanceof ApiError&&error.status>0&&error.status<500){retryAttempt=null;recovery=undefined;}
+        if(!session){
+          noteOutcome(error,now);
+          // Its answer was discarded with the session it belonged to. That says nothing about the save itself.
+          if(error instanceof ApiError&&error.code==='SESSION_CHANGED')throw new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0);
+        }
         if(error instanceof UnconfirmedSave){
           if(session&&submitted===edits){
             // “Not saved yet” is no longer known. Keep the original fingerprint only for a same-key retry.

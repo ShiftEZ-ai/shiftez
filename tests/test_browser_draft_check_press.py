@@ -47,9 +47,11 @@ def pick(field, index):
 
 
 def requests_of(page):
+    """The dialog's own checks and saves; the page also sends commands of its own, such as the rota check."""
+    own = ('draft.swap', 'draft.move')
     checks, saves = [], []
-    page.on('request', lambda r: checks.append(r.post_data_json) if r.url.endswith('/api/planner/preview') else None)
-    page.on('request', lambda r: saves.append(r.post_data_json) if r.url.endswith('/api/commands') else None)
+    page.on('request', lambda r: checks.append(r.post_data_json) if r.url.endswith('/api/planner/preview') and r.post_data_json['kind'] in own else None)
+    page.on('request', lambda r: saves.append(r.post_data_json) if r.url.endswith('/api/commands') and r.post_data_json['kind'] in own else None)
     return checks, saves
 
 

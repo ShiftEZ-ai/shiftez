@@ -2136,7 +2136,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             warnings.append({"kind": "inherits", "line": n, "line_id": lines[n]["id"], "other": source, "other_id": lines[source]["id"],
                              "numbers": bad, "inherited": {k: got[k]["value"] for k in bad},
                              "message": f"Line {n + 1} inherits " + " and ".join(f"{k} {got[k]['value']:g}" for k in bad)
-                                        + f" from line {source + 1}, which contradicts its own numbers; give it None"})
+                                        + f" from line {source + 1}, which contradicts its own numbers; choose " + " and ".join(
+                                            {'max': 'No limit', 'min': 'No minimum'}.get(k, f'No {k}') for k in bad)})
         warnings.extend(rule_numbers.check_warnings(db, definition['rule'], today, [current] if current else [], stored=stored))
         for k, n, count in both:
             warnings.append({"kind": "both", "line": n, "line_id": lines[n]["id"], "other": k, "other_id": lines[k]["id"], "people": count,

@@ -805,7 +805,7 @@ and a desktop window narrowed below it gets the same rule at once.
   strength, days, hours and dates. Settings a line sets for itself show in its panel ("Settings for this line", each
   with the rule's value, Edit… and "Use the rule's"); the rule's Settings say when they are only defaults. The reach
   popover names the rota and week it counts; a line whose numbers or settings changed shows a fresh preview, never the
-  old limits. An excluded #tag reads "not #tag"; a who of groups or exclusions groups as "Combined filters". "None" shows only where a number is set or inherited.
+  old limits. An excluded #tag reads "not #tag"; a who of groups or exclusions groups as "Combined filters". "No limit" ("No minimum", "No target") shows only where a number is set or inherited, and is the one wording for a number a line removes.
   A condition setting the contract limits offers only those fields (Companion cover's Who triggers cover: rank, role, tag); named trigger people show only where a rule keeps them, and Keep with conditions replaces them.
 - Collections share one toolbar (`collectionToolbar` in `table_view.ts`), always in this
   order: Saved view (a dropdown named after the view shown: views, New view, Update, Duplicate,

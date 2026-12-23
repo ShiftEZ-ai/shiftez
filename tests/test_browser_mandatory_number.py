@@ -14,7 +14,7 @@ from .test_rule_catalogue_api import approve, line, person
 pytestmark = pytest.mark.browser
 
 WIDE = {'width': 1440, 'height': 900}
-ALONE = 'No number left: the rule limits nothing'
+ALONE = 'Without a number this rule limits nothing.'
 WORDS = '1 rule limits nothing, number missing'
 
 
@@ -26,12 +26,12 @@ def test_the_editor_says_beside_none_that_the_rule_then_limits_nothing(browser, 
     try:
         navigate(page, f'rules/{RULE}/{exception["id"]}')
         panel, bar = page.locator('.rc-line-panel'), page.locator('#main .rc-checkbar')
-        none, said = panel.get_by_role('button', name='None', exact=True), panel.locator('.rc-none-alone')
+        none, said = panel.get_by_role('button', name='No limit', exact=True), panel.locator('.rc-none-alone')
         # An exception beside a number: healthy, and nothing is said.
         with page.expect_response(lambda reply: f'/{RULE}/check' in reply.url):
             none.click()
         expect(none).to_have_attribute('aria-pressed', 'true')
-        expect(panel.locator('.rc-says')).to_contain_text('no number')
+        expect(panel.locator('.rc-says')).to_contain_text('no limit')
         expect(said).to_have_text('')
         panel.get_by_role('button', name='Keep change').click()
         expect(bar).not_to_contain_text(ALONE)
@@ -70,14 +70,14 @@ def test_the_approver_sees_each_number_that_goes_and_for_whom(browser, live_serv
     try:
         navigate(page, f'rules/{RULE}')
         table = page.locator('#main .rc-prop-table')
-        expect(table.locator('tr.rc-prop-changed .rc-prop-gone')).to_have_text('≤ 3 weekends → no number')
-        expect(table.locator('tr.rc-prop-added .rc-prop-gone')).to_have_text('≤ 2 weekends → no number')
+        expect(table.locator('tr.rc-prop-changed .rc-prop-gone')).to_have_text('≤ 3 weekends → no limit')
+        expect(table.locator('tr.rc-prop-added .rc-prop-gone')).to_have_text('≤ 2 weekends → no limit')
         shot(page, 'approval-table', full_page=False)
         page.get_by_role('button', name='Review and approve').click()
         gone = page.locator('.rc-gone-list li')
         expect(gone).to_have_count(2)
-        expect(gone.filter(has_text=names[first])).to_have_text(f'{names[first]}: ≤ 3 weekends → no number')
-        expect(gone.filter(has_text=names[second])).to_have_text(f'{names[second]}: ≤ 2 weekends → no number')
+        expect(gone.filter(has_text=names[first])).to_have_text(f'{names[first]}: ≤ 3 weekends → no limit')
+        expect(gone.filter(has_text=names[second])).to_have_text(f'{names[second]}: ≤ 2 weekends → no limit')
         expect(page.get_by_text('This rule has no number')).to_have_count(0)
         shot(page, 'approval-panel', full_page=False)
         page.get_by_role('button', name='Approve and activate').click()
@@ -161,7 +161,7 @@ def test_the_approver_reads_hours_of_rest_that_go(browser, live_server, h):
     try:
         navigate(page, 'rules/duty_spacing')
         page.get_by_role('button', name='Review and approve').click()
-        expect(page.locator('.rc-gone-list li')).to_have_text(re.compile(rf'^{re.escape(name)}: ≥ 11 hours.* → no number$'))
+        expect(page.locator('.rc-gone-list li')).to_have_text(re.compile(rf'^{re.escape(name)}: ≥ 11 hours.* → no minimum$'))
         shot(page, 'approval-hours', full_page=False)
     finally:
         context.close()

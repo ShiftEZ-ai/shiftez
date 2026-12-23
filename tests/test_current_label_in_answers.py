@@ -3,6 +3,7 @@
 Each answer is made on a copy: the stored change, run and notification stay as they were."""
 from datetime import datetime, timedelta, timezone
 import json
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, select
@@ -232,6 +233,39 @@ def test_a_full_inbox_takes_no_query_for_each_message(h):
     read('somebody left')
     assert [size for size, _ in counts.values()] == [1, 100, 100], counts
     assert len({number for _, number in counts.values()}) == 1, counts
+    # A swap names two people: where one of them has left, one more query reads all the others.
+    pair = SimpleNamespace(id='note', title='', message=names.swap_text(names.swap_step('exchange', 'withdraw')[1], FIRST, 'Colleague'))
+    statements = []
+
+    def listen(*values):
+        statements.append(values[2])
+    event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+    try:
+        with transaction(h.app.state.engine) as db:
+            rows = [(SimpleNamespace(**{**vars(pair), 'id': str(index)}), 'swap', {}, None, None, None, None, *people, 'exchange',
+                     'swap:synthetic:withdraw', None, None) for index in range(100)]
+            shown = names.current_labels(db, rows, None)
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+    assert len(shown) == 100 and not any(FIRST in words['message'] for words in shown.values())
+    assert len([one for one in statements if one.lstrip().upper().startswith('SELECT')]) == 2, statements
+
+
+def test_neither_answer_is_kept_from_before(h):
+    """The inbox and a run carry no tag, so nobody is told that nothing changed; the unread count holds no words."""
+    people = h.seed['people'][:2]
+    person(h, people[0], display_name=FIRST)
+    deliver(h, [('absence_approved', 'synthetic:kept', {'person_id': people[0]}, ('coordinator',))])
+    client = h.client('coordinator')
+    run = h.command('coordinator', 'job.create', {'workspace_id': (w := h.workspace())['id'], 'kind': 'generation'}, revision=w['revision'])['job']['id']
+    for path in ('/api/notifications', '/api/jobs/' + run):
+        reply = client.get(path)
+        assert 'etag' not in reply.headers and 'last-modified' not in reply.headers, path
+        assert 'no-store' in reply.headers['cache-control'], (path, reply.headers['cache-control'])
+    assert FIRST in client.get('/api/notifications').text
+    label = leave(h, people[0])
+    text = client.get('/api/notifications', headers={'if-none-match': '*'}).text
+    assert FIRST not in text and label in text
 
 
 def test_the_title_of_a_published_swap(h, fixed_clock):  # noqa: F811

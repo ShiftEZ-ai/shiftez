@@ -425,7 +425,7 @@ _V2_ENTRIES['duty_alternation'].update(
                     'tolerance_percent': 'Fair rotation tolerance (%)', 'tolerance_units': 'Fair rotation tolerance (turns)',
                     'lead_only': 'Team lead opportunities only', 'priority_groups': 'Priority groups in order'},
     setting_help={'alternation_unit': 'Whole day keeps AM and PM sessions on the same local day with one person and counts them as one turn.',
-                  'sequence_starts_on': 'Optional start date anchoring the alternating sequence; earlier days do not count.',
+                  'sequence_starts_on': 'Optional start date anchoring the alternating sequence; earlier days do not count. Blank counts turns over the default Fair share period, from when this rule starts.',
                   'tolerance_percent': 'Percentage leeway above the lowest turn count before rotation warns.',
                   'tolerance_units': 'Minimum turn leeway above the lowest turn count (0 or blank for strict alternation).',
                   'lead_only': 'On: alternate who is named team lead. Off: alternate who is assigned to the clinic or duty.',

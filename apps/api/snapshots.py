@@ -2519,19 +2519,21 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
     population = applied_population(db, workspace, result) if coverage_window is None else ...
     if population is not ...:
         result['applied_planning_population'] = population
-    # Balance goals read each person's history from the fairness ledger (earlier publications).
+    # Balance goals and duty alternation read each person's history from the fairness ledger (earlier publications).
     from packages.domain.fairness import balance_goals
     result["fairness_strengths"] = scoring.strengths.model_dump()
     result['generation_options'] = json_value(department_settings.get('generation_defaults') or {})
     goals = balance_goals(result) if include_fairness else []
     if fairness_goals_out is not None:
         fairness_goals_out.extend(goals)
-    if goals and include_fairness_history:
+    from packages.domain.patterns import duty_alternation_policies
+    alternations = duty_alternation_policies(result) if include_fairness and include_fairness_history else []
+    if (goals or alternations) and include_fairness_history:
         from .services.fairness import history
         if any(g['definition']['rule']['metric'] in ('overtime_duties', 'overtime_hours') for g in goals):
             result['scheduling_facts'] = _offer_history(db, result['scheduling_facts'],
                 own_publication.created_at if own_publication and not current_scheduling else None)
-        result["fairness_history"] = history(db, result, goals)
+        result["fairness_history"] = history(db, result, goals, alternations)
     if score_context:
         result["score_context"] = score_context
     if include_manifest:

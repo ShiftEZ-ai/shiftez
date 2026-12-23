@@ -260,7 +260,7 @@ def rule_map_content_stamp(db, actor, workspace):
 
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
-    return revision_etag("publication-coverage-v5", publication.id, actor.identity_id, actor.person_id,
+    return revision_etag("publication-coverage-v6", publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          department.catalogue_revision, organisation.revision,

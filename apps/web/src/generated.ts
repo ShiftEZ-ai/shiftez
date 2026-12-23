@@ -6109,6 +6109,7 @@ export type RulesExplainedResponse = {
   "who"?: string | null;
   "rules"?: Array<ExplainedRule>;
   "conflicts"?: Array<ExplainedConflict>;
+  "rules_note"?: string | null;
 };
 
 export type RulesViewSettings = {

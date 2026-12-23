@@ -39284,6 +39284,19 @@
         "maxItems": 2000,
         "title": "Conflicts",
         "type": "array"
+      },
+      "rules_note": {
+        "anyOf": [
+          {
+            "maxLength": 200,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Rules Note"
       }
     },
     "required": [

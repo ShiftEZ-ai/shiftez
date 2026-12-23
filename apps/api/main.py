@@ -3126,7 +3126,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 row['finding_counts'] = counts.get(rid, {'errors': 0, 'warnings': 0})
                 if rid in remediations:
                     row['remediation_type'] = remediations[rid]
-            return {**explained, 'conflicts': explained_conflicts(data)}
+            note = None
+            if workspace.status == 'published':
+                from .publication_rules import unknown_note
+                publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id))
+                note = unknown_note(db, publication, workspace) if publication is not None else None
+            return {**explained, 'conflicts': explained_conflicts(data), 'rules_note': note}
 
     @app.get("/api/rules-explained", response_model=s.DepartmentRulesExplainedResponse)
     def department_rules_explained(request: Request, group_by: Literal['question'] = 'question',
@@ -3583,9 +3588,10 @@ def create_app(settings: Settings | None = None, engine=None):
                 require(bool(visible), "NOT_FOUND", "Publication not found", 404)
             from .services.read_projections import cached, input_stamp
             from .services.published_inputs import publication_input_changes
+            from .publication_rules import unknown_note
             from .snapshots import current_toolchain_digest
             from packages.domain.input_manifest import check_key, digest
-            stamp = digest([input_stamp(db, workspace), tag])
+            stamp = digest([input_stamp(db, workspace), tag, 'rules-note'])
             def build(_, stale):
                 data = domain_snapshot(db, workspace, operational=True)
                 key = check_key(data, current_toolchain_digest())
@@ -3595,7 +3601,9 @@ def create_app(settings: Settings | None = None, engine=None):
                 else:
                     evaluation = without_round_evidence(evaluate(data, _skip_rounds=True))
                 changes = [] if own_only else publication_input_changes(db, pub, actor.organisation_id)
-                return {"evaluation": evaluation, "check_key": key, "input_changes": changes}
+                note = (stale["rules_note"] if isinstance(stale, dict) and "rules_note" in stale
+                        else unknown_note(db, pub, workspace))
+                return {"evaluation": evaluation, "check_key": key, "input_changes": changes, "rules_note": note}
             entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build,
                            reuse=True)[workspace.id]
             result = without_round_evidence(dict(entry["evaluation"]))
@@ -3626,7 +3634,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     "input_revision": org.input_revision, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(), "label": s.CURRENT_ASSESSMENT_LABEL,
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance.",
-                    "issued": issued, "input_changes": input_changes}
+                    "issued": issued, "input_changes": input_changes,
+                    "rules_note": None if own_only else entry["rules_note"]}
 
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,

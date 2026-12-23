@@ -193,6 +193,7 @@ TABLES = {
     "programmes": Table(DEPARTMENT),
     "publication_change_lists": Table(DEPARTMENT, "changes"),
     "publication_people": Table(via("publication_id", "publications")),
+    "publication_rules": Table(DEPARTMENT, "rules"),
     "publications": Table(DEPARTMENT, "snapshot validation"),
     "push_attempts": Table(via("delivery_id", "push_deliveries")),
     "push_deliveries": Table(DEPARTMENT),
@@ -277,6 +278,7 @@ JOB_PAYLOADS = dict.fromkeys((
 # The key before ':' identifies the writer module or storage mechanism.
 FORMATS_BY_WRITER = {
     "api/serialization:CANDIDATE_EVIDENCE_VERSION": scoped("job_candidate_evidence"),
+    "api/publication_rules:FORMAT": scoped("publication_rules"),
     "api/snapshots:COVER_EVIDENCE_FORMAT": scoped("publications"),
     "api/workspace_baselines:BASELINE_WRITE_SCHEMA_VERSION": scoped("workspace_baselines"),
     "api/workspace_baselines:FULL_CAPTURE_SCHEMA_VERSION": scoped("workspace_baselines"),

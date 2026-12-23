@@ -4062,6 +4062,13 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return rule_catalogue.entry_history(db, actor_for(request, db), catalogue_id, version, page, limit)
 
+    @app.get('/api/rules/catalogue/{catalogue_id}/conflicts', response_model=s.RuleFamilyConflicts)
+    def rule_family_conflicts(catalogue_id: str, request: Request, version: int = Query(1, ge=1, le=2), day: s.date | None = None):
+        """The rules of this policy family in force on the same dates, whatever they come from, and how to make them one."""
+        from .services import rule_family
+        with transaction(engine) as db:
+            return rule_family.conflicts(db, actor_for(request, db), catalogue_id, version, day)
+
     @app.get('/api/rules/catalogue/{catalogue_id}/detail')
     def rule_catalogue_detail(catalogue_id: str, request: Request, version: int = Query(1, ge=1, le=2),
                               day: s.date | None = None, policy_id: str | None = None, line_id: str | None = None,
@@ -4432,8 +4439,11 @@ def create_app(settings: Settings | None = None, engine=None):
             from .workspace_baselines import workspace_generation_defaults
             from .baseline_manifest import visible_manifest_summary_for_snapshot
             manifest_summaries = {
-                row.id: visible_manifest_summary_for_snapshot(db, actor, projections[row.id]['input_snapshot'])
-                for row in rows[:limit] if row.kind == 'generation'
+                row.id: visible_manifest_summary_for_snapshot(
+                    db, actor, projections[row.id]['input_snapshot'], result=projections[row.id]['result'])
+                for row in rows[:limit]
+                if row.kind == 'generation'
+                and isinstance((projections[row.id]['result'] or {}).get('generation_manifest'), dict)
             }
             return {**toolbar, **({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
@@ -4525,11 +4535,14 @@ def create_app(settings: Settings | None = None, engine=None):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
             from .baseline_manifest import visible_manifest_summary_for_snapshot
+            status_manifest = (projection['result'] or {}).get('generation_manifest') if isinstance(projection['result'], dict) else None
             value = job_record(job, expired=found[2], include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
                                input_fingerprint=input_fingerprint, include_error_detail=True,
-                               generation_manifest_summary=(visible_manifest_summary_for_snapshot(db, actor, snapshot)
-                                                            if job.kind == 'generation' else None))
+                               generation_manifest_summary=(
+                                   visible_manifest_summary_for_snapshot(db, actor, snapshot, result=projection['result'])
+                                   if job.kind == 'generation' and isinstance(status_manifest, dict)
+                                   and isinstance(status_manifest.get('job'), dict) else None))
             if job.kind == 'generation':
                 from .services.jobs import application_recheckable, superseded_flag
                 deferred = (job.status in {'queued', 'running'}
@@ -4608,6 +4621,12 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
                 result = job_result_with_reconciliation(job, result)
             result = public_generation_result(checkpoint_result(result, found[3]))
+            if (job.kind == 'generation' and job.id not in legacy and found[3] not in ('private', 'absent')
+                    and isinstance(result, dict) and 'generation_manifest' not in result):
+                launch = ((retained.get('result') or {}).get('generation_manifest')
+                          or (snapshot.get('generation_manifest') if isinstance(snapshot, dict) else None))
+                if isinstance(launch, dict):
+                    result = {**result, 'generation_manifest': launch}
             if job.kind != 'generation' and isinstance(result, dict):
                 result = without_round_evidence(result)
             include_events = job.kind == 'generation' and job.status == 'running'
@@ -4618,8 +4637,10 @@ def create_app(settings: Settings | None = None, engine=None):
             from .baseline_manifest import visible_manifest_summary_for_snapshot
             value = job_record(job, expired=found[2], input_snapshot=snapshot, result_summary=result, include_events=include_events,
                                input_fingerprint=effective_input_fingerprint(job, projection=retained),
-                               generation_manifest_summary=(visible_manifest_summary_for_snapshot(db, actor, snapshot)
-                                                            if job.kind == 'generation' else None),
+                               generation_manifest_summary=(
+                                   visible_manifest_summary_for_snapshot(db, actor, snapshot, result=result)
+                                   if job.kind == 'generation' and isinstance(result, dict)
+                                   and isinstance(result.get('generation_manifest'), dict) else None),
                                include_error_detail=True)
             if job.kind == 'generation':
                 from packages.domain.solver_rules import COMPILER_VERSION

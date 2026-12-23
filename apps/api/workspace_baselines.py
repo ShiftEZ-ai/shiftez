@@ -2007,7 +2007,7 @@ def verify_generation_snapshot(db, workspace, snapshot):
     baseline_id = reference.get("id") if isinstance(reference, Mapping) else None
     require(isinstance(baseline_id, str) and baseline_id, "BASELINE_MISSING", "The generation snapshot has no immutable baseline reference", 409)
     row = db.get(m.WorkspaceBaseline, baseline_id)
-    require(row is not None and row.workspace_id == workspace.id,
+    require(row is not None and workspace is not None and row.workspace_id == workspace.id,
             "BASELINE_INVALID", "The generation baseline is missing or belongs to another draft", 409)
     expected = baseline_reference(row)
     require(reference.get("hash") == expected["hash"] and
@@ -2015,22 +2015,39 @@ def verify_generation_snapshot(db, workspace, snapshot):
             "BASELINE_INVALID", "The generation baseline hash no longer matches its reference", 409)
     require(reference.get("schema_version") in (None, expected["schema_version"]),
             "BASELINE_INVALID", "The generation baseline schema no longer matches its reference", 409)
-    # Row-level manifest provenance is additive.  Older jobs have no manifest
-    # reference and continue to verify against the aggregate baseline hash.
-    manifest_ref = reference.get("manifest") if isinstance(reference, Mapping) else None
-    if isinstance(manifest_ref, Mapping):
-        from .baseline_manifest import baseline_manifest_summary, manifest_is_intact
-        actual_manifest = baseline_manifest_summary(row)
-        require(actual_manifest is not None,
+    # Row-level manifest provenance is additive.  Legacy baselines without a
+    # manifest row continue to verify against the aggregate baseline hash; when
+    # a manifest row exists it must always pass its integrity check.
+    from .baseline_manifest import require_intact_manifest
+    db_manifest, _ = require_intact_manifest(db, row.id)
+    if isinstance(reference, Mapping) and "manifest" in reference and reference["manifest"] is not None:
+        manifest_ref = reference["manifest"]
+        require(isinstance(manifest_ref, Mapping),
+                "BASELINE_INVALID", "The generation baseline manifest reference is invalid", 409)
+        require(db_manifest is not None,
                 "BASELINE_INVALID", "The generation baseline manifest is missing", 409)
-        db_manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(
-            m.WorkspaceBaselineManifest.baseline_id == row.id))
-        require(manifest_is_intact(db, db_manifest),
-                "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
-        require(manifest_ref.get("manifest_hash") == actual_manifest.get("manifest_hash"),
+        require(isinstance(manifest_ref.get("manifest_hash"), str)
+                and manifest_ref.get("manifest_hash") == db_manifest.manifest_hash
+                and manifest_ref.get("id") in (None, db_manifest.id)
+                and manifest_ref.get("baseline_id") in (None, row.id)
+                and manifest_ref.get("workspace_id") in (None, workspace.id)
+                and manifest_ref.get("dependency_count") in (None, db_manifest.dependency_count),
                 "BASELINE_INVALID", "The generation baseline manifest no longer matches its reference", 409)
     verify(row)
     return row
+
+
+def bind_generation_baseline_reference(db, workspace, snapshot):
+    """Verify and bind the immutable baseline and manifest reference on a generation snapshot."""
+    if not isinstance(snapshot, Mapping) or not snapshot.get("baseline"):
+        return snapshot, None
+    row = verify_generation_snapshot(db, workspace, snapshot)
+    bound = baseline_reference(row, include_manifest=True)
+    if snapshot["baseline"] == bound:
+        return snapshot, row
+    updated = {**snapshot, "baseline": bound}
+    verify_generation_snapshot(db, workspace, updated)
+    return updated, row
 
 
 def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=None, result=None, status=None):
@@ -2155,11 +2172,11 @@ def projection(row):
     }
 
 
-def baseline_reference(row):
+def baseline_reference(row, *, include_manifest=False):
     """Canonical baseline identity shared by projections, jobs and worker validation."""
     if row is None:
         return None
-    return {
+    reference = {
         "id": row.id,
         "hash": row.payload_hash,
         "snapshot_hash": row.payload_hash,
@@ -2167,6 +2184,12 @@ def baseline_reference(row):
         "created_at": aware(row.created_at).isoformat() if row.created_at else None,
         "included_sources": row.included_sources or [],
     }
+    if include_manifest:
+        from .baseline_manifest import baseline_manifest_summary
+        row_manifest = baseline_manifest_summary(row)
+        if row_manifest is not None:
+            reference["manifest"] = row_manifest
+    return reference
 
 
 def attach(db, workspace, value, *, baseline=None):

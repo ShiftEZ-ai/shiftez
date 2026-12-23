@@ -370,6 +370,7 @@ CACHES = {
              scoped("departments")),
     "api/services/rule_masks:_MASKS": scoped("workspaces"),
     **_names("api/services/schedule_view", "_summaries _schedule_etags _operational_cache", scoped("departments")),
+    "api/services/schedule_view:_revision_stamp_query": platform("Query structure"),
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "

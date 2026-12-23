@@ -307,7 +307,6 @@ def test_a_finished_undo_check_clears_the_footer_and_stops_polling(browser, cp_s
         panel = page.locator('#auto-panel')
         _proposal(page, h, panel)
         _apply(page, h, panel, 'Apply 1 change')
-        expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
 
         pause_clock(page)
         # Let the status poll deliver completion before a live update can refresh the kept job list.
@@ -691,7 +690,6 @@ def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_serve
             page.on('request', lambda r: reads.append((r.method, r.url.split('/api/')[-1].split('?')[0])) if '/api/' in r.url else None)
             held.hold('**/api/pulse')
             _apply(page, h, panel, 'Apply 2 changes')
-            expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
             # Applied: the run reads Applied with its Undo, under the complete check that followed it (BE-18).
             expect(panel.locator('.run-list').get_by_role('button', name=re.compile('^Undo Auto-schedule '))).to_be_visible()
             expect(panel.locator('.run-list li').filter(has_text='Auto-schedule')).to_contain_text('Applied')

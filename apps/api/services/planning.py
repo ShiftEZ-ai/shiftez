@@ -1105,18 +1105,20 @@ def page_fix_list_delta(db, workspace, delta, *, current=None):
 
 
 def versioned_fix_list_reply(reply):
-    """Keep old open tabs safe while new tabs consume the bounded lean patch.
+    """Put compact edit receipts on a new wire key so pre-release tabs reject them.
 
-    The pre-release client sees ``workspace_reread_required`` and drops its held
-    list before reading /fix-list.  Updated clients recognise the wire version
-    and can still apply the bounded patch in place.  A receipt written before
-    this field existed has no version and therefore falls back to the same read.
+    The pre-release client only reads ``fix_list_delta``.  Omitting that key on
+    new edit replies makes its existing ``fixDeltaOf`` return null, which takes
+    the authoritative read path while leaving the schedule edit delta intact.
+    Current clients read the versioned key and apply it in place.
     """
     delta = reply.get('fix_list_delta') if isinstance(reply, dict) else None
     if not isinstance(delta, dict):
         return reply
-    return {**reply, 'workspace_reread_required': True,
-            'fix_list_delta': {**delta, 'wire_version': 2}}
+    if not isinstance(reply.get('delta'), dict):
+        return reply
+    return {key: value for key, value in reply.items() if key != 'fix_list_delta'} | {
+        'fix_list_delta_v2': {**delta, 'wire_version': 2}}
 
 
 def rota_fix_list(workspace, *, validation=None, summary=None):

@@ -324,6 +324,7 @@ class LiveChange(Schema):
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
     fix_list_delta: dict[str, Any] | None = None
+    fix_list_delta_v2: dict[str, Any] | None = None
     workspace_reread_required: bool = False
     # The write's Idempotency-Key is delivered only to its authenticated writer. The sending page can skip a
     # change it has already received in the write reply.

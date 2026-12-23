@@ -291,7 +291,7 @@ def leave_display_mode(department, actor, person_id, *, own=None, absence_report
 def bulk_overlap_labels(db, actor, body):
     """Only these output positions can supply findings to the live leave lookup."""
     fields = ('warnings', 'impacts', 'conflicts', 'overlap_conflicts', 'validation',
-              'health', 'fix_list', 'fix_list_delta', 'double_booking_conflicts')
+              'health', 'fix_list', 'fix_list_delta', 'fix_list_delta_v2', 'double_booking_conflicts')
     slots = []
 
     def add(record, *keys):

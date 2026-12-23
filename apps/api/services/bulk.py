@@ -1138,7 +1138,8 @@ def _finish_session_creation(db, actor, groups):
         peers = [row for sid, row in shifts.items() if sid not in created]
         _count_operations(db.info['bulk'], len(peers))
         delta = result.pop('delta', None)
-        fixes = result.pop('fix_list_delta', None)  # a null in its patch is a value: never compacted
+        fix_key = 'fix_list_delta_v2' if 'fix_list_delta_v2' in result else 'fix_list_delta'
+        fixes = result.pop(fix_key, None)  # a null in its patch is a value: never compacted
         aggregates = {key: result.pop(key) for key in ('issues', 'health') if key in result}
         summary = compact_reply(result)
         for index, reply in enumerate(group['replies']):
@@ -1146,7 +1147,7 @@ def _finish_session_creation(db, actor, groups):
             if index == 0:
                 reply['shifts'].extend(peers)
                 reply['affected_count'] += len(peers)
-                reply.update(_compact_session_evidence(aggregates), **({'fix_list_delta': fixes} if fixes else {}))
+                reply.update(_compact_session_evidence(aggregates), **({fix_key: fixes} if fixes else {}))
                 if delta is not None:
                     # The page draws this reply: its check brings the score, as a single save's does.
                     reply.update(compact_reply({'validation': result['validation'], 'delta': delta}))
@@ -3056,7 +3057,9 @@ def apply(db, actor, command, settings):
             "authorization_commands": executed,
             **({"delta": delta, "workspace": workspace_reply['workspace'],
                 "validation": workspace_reply.get('validation'), "health": workspace_reply.get('health'),
-                "fix_list_delta": workspace_reply.get('fix_list_delta'),
-                "workspace_reread_required": workspace_reply.get('workspace_reread_required', False)}
+                **({'fix_list_delta_v2': workspace_reply['fix_list_delta_v2']}
+                   if workspace_reply.get('fix_list_delta_v2') is not None else {}),
+                **({'workspace_reread_required': True}
+                   if workspace_reply.get('workspace_reread_required') is True else {})}
                 if workspace_reply is not None else {"delta": None}),
             "message": f"{applied_count} records processed."})

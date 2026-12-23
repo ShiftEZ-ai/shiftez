@@ -165,7 +165,7 @@ class Department:
                      'lean_patch': {**found['lean_patch'], 'review_items': delta.review_digest([])}}
             self.edits.append({'name': name, 'reply': {'workspace': {'id': 'rota', 'revision': self.revision},
                 'validation': {key: check[key] for key in ('fingerprint', 'evaluated_at')},
-                'workspace_reread_required': True, 'fix_list_delta': found}})
+                'fix_list_delta_v2': found}})
 
     def edit(self, name, change):
         data = deepcopy({'shifts': self.data['shifts']})
@@ -203,24 +203,24 @@ def test_every_size_of_rota_is_a_reload_after_each_edit_and_its_patch_is_small(h
     rota.back_and_again('delete')
     seen = visit(client_modules, tmp_path, rota.states, rota.edits)
     assert [(row['edit'], row['load'], row['diffs']) for row in seen if row['diffs']] == []
-    by_name = {step['name']: bool(step['reply']['fix_list_delta'].get('lean_patch')) for step in rota.edits}
+    by_name = {step['name']: bool(step['reply']['fix_list_delta_v2'].get('lean_patch')) for step in rota.edits}
     for row in seen:
         if by_name[row['edit']]:
             assert row['kept'] and not row['reads']['lean']
         else:
             assert not row['kept'] and row['reads']['lean']
-    sizes = {step['name']: size_of(step['reply']['fix_list_delta']) for step in rota.edits}
+    sizes = {step['name']: size_of(step['reply']['fix_list_delta_v2']) for step in rota.edits}
     print(size, 'filled' if filled else 'sparse', len(data['shifts']), 'sessions', sizes)
     assert max(sizes.values()) <= PATCH_BYTES, sizes
     for step in rota.edits:
-        patch = step['reply']['fix_list_delta'].get('lean_patch')
+        patch = step['reply']['fix_list_delta_v2'].get('lean_patch')
         if patch:
             assert len(patch['rows']) <= delta.MAX_PATCH_ROWS
 
 
 def broken(reply, ids, change):
     reply = deepcopy(reply)
-    change(reply['fix_list_delta'], ids)
+    change(reply['fix_list_delta_v2'], ids)
     return reply
 
 
@@ -242,7 +242,7 @@ def test_a_patch_that_does_not_give_the_servers_list_is_never_shown(h, client_mo
     rota = Rota(h, ruled(h))
     reply = rota.seat(rota.shifts()[0], h.seed['people'][0])
     [good, _] = visit(client_modules, tmp_path, rota.states, rota.edits)
-    assert good['kept'] and not good['reads']['lean'] and reply['fix_list_delta']['changed']
+    assert good['kept'] and not good['reads']['lean'] and reply['fix_list_delta_v2']['changed']
     ids = [cause['id'] for cause in rota.states[1]['lean']['causes']]
     assert len(ids) > 1
     seen = visit(client_modules, tmp_path, rota.states, [{'name': 'assign', 'reply': broken(reply, ids, change)}])
@@ -297,7 +297,7 @@ def test_a_merged_draft_replies_with_the_delta_and_no_whole_list(h, client_modul
     rota = Rota(h, workspace)
     proposal = preview(h, source, workspace)
     reply = rota.step('merge', merge_apply(h, workspace, proposal))
-    assert 'fix_list' not in reply and reply['fix_list_delta']['lean_patch']['base']
+    assert 'fix_list' not in reply and reply['fix_list_delta_v2']['lean_patch']['base']
     seen = visit(client_modules, tmp_path, rota.states, rota.edits)
     assert_every_edit_is_a_reload(seen, kept=False)
     assert [(row['kept'], row['reads']['lean']) for row in seen] == [(False, 1)] * 2

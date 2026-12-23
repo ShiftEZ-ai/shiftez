@@ -70,11 +70,12 @@ const code=ts.transpileModule(process.argv[1],{compilerOptions:{target:ts.Script
 const exports={};
 vm.runInNewContext(code,{exports,Row:Object,console});
 const old=exports;
-const reply={workspace:{id:'r',revision:2},workspace_reread_required:true,
+const reply={workspace:{id:'r',revision:2},
+  fix_list_delta_v2:{cleared:[],new:[],changed:['a'],lean_patch:{base:'x',result:'y',rows:{},place:[]},summary:{must:1,could:0},wire_version:2}};
+const legacy={workspace:{id:'r',revision:2},
   fix_list_delta:{cleared:[],new:[],changed:['a'],lean_patch:{base:'x',result:'y',rows:{},place:[]},summary:{must:1,could:0}}};
-const withoutMarker={...reply,workspace_reread_required:false};
 const stale={causes:[{id:'a',level:'must',new:false,sentence:'old'}]};
-const d=old.fixDeltaOf(withoutMarker),staleAfter=old.applyFixDelta(stale,d);
+const d=old.fixDeltaOf(legacy),staleAfter=old.applyFixDelta(stale,d);
 let reads=0;
 if(old.fixDeltaOf(reply)!==null)throw Error('pre-release must reject the new reply');
 if(staleAfter.causes[0].sentence!=='old')throw Error('fixture did not prove stale-row behavior');

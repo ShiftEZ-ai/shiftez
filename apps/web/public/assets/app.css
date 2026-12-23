@@ -1230,8 +1230,6 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
   .team-calendar tbody th{min-width:128px;max-width:128px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-/* Paper shows a page as it is, never on its way in: every animation is over at once (none would start it anew afterwards). */
-@media print{*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;transition:none!important}}
 
 /* ---------- Print ---------- */
 /* ── Planner header, toolbar and auto-schedule side panel ── */
@@ -7030,6 +7028,8 @@ button[aria-busy=true]:disabled{cursor:progress}
 .fb-measuring .fb-unstick{position:relative;inset:auto}
 .tl-dragging,.tl-dragging *{cursor:grabbing;user-select:none}
 .export-page *{animation:none;transition:none}
+/* Paper shows a page as it is, never on its way in: every animation is over at once (none would start it anew afterwards). */
+@media print{*,*::before,*::after{animation-duration:0s;animation-delay:0s;transition:none}}
 
 /* ---------- Target size (WCAG 2.2 SC 2.5.8 AA, INN-040) ----------
    --target-min: every pointer target is at least 24 × 24 CSS px. A glyph that must stay small keeps its look and takes

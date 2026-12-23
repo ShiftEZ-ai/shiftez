@@ -140,6 +140,10 @@ def copy_manifest(db, source, copy):
     earlier = _manifest_of(db, source.id)
     if earlier is None:
         return None
+    evidence = _intact_evidence(db, earlier)
+    from .errors import require
+    require(evidence is not None,
+            "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
     manifest = m.WorkspaceBaselineManifest(
         department_id=copy.department_id, workspace_id=copy.workspace_id, baseline_id=copy.id,
         schema_version=earlier.schema_version, dependency_count=earlier.dependency_count,
@@ -147,7 +151,7 @@ def copy_manifest(db, source, copy):
     db.add(manifest)
     db.flush()
     db.add_all([m.WorkspaceBaselineDependency(department_id=copy.department_id, manifest_id=manifest.id, **item)
-                for item in _evidence(db, earlier)])
+                for item in evidence])
     db.flush()
     return manifest
 
@@ -166,12 +170,18 @@ def _dependency(row):
     }
 
 
+def _intact_evidence(db, manifest):
+    if manifest is None:
+        return None
+    evidence = _evidence(db, manifest)
+    if manifest.dependency_count != len(evidence) or _evidence_hash(evidence) != manifest.manifest_hash:
+        return None
+    return evidence
+
+
 def manifest_is_intact(db, manifest):
     """Recompute the immutable manifest digest from its child rows."""
-    if manifest is None:
-        return False
-    evidence = _evidence(db, manifest)
-    return manifest.dependency_count == len(evidence) and _evidence_hash(evidence) == manifest.manifest_hash
+    return _intact_evidence(db, manifest) is not None
 
 
 # The records of one department, read by their own `department_id`. A kind in neither set is not shown: classify it here.
@@ -220,19 +230,6 @@ def _by_mode(db, visible):
     row = m.WorkspaceBaselineDependency
     return dict(db.execute(select(row.mode, func.count()).where(visible).group_by(row.mode)
                            .execution_options(include_withdrawn=True)).all())
-
-
-def _counts(manifest, db):
-    counts = manifest.source_counts if isinstance(manifest.source_counts, dict) else {}
-    # Older writers may have stored only source totals.  The page remains useful
-    # when exact mode counters are absent, so derive them from the child rows.
-    if not any(key in counts for key in ("captured", "live", "safety_overlay", "derived")):
-        rows = db.execute(select(m.WorkspaceBaselineDependency.mode,
-                                 func.count(m.WorkspaceBaselineDependency.id))
-                          .where(m.WorkspaceBaselineDependency.manifest_id == manifest.id)
-                          .group_by(m.WorkspaceBaselineDependency.mode)).all()
-        counts = {mode: amount for mode, amount in rows}
-    return counts
 
 
 def manifest_projection(manifest, counts, total):
@@ -292,7 +289,7 @@ def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None):
 
 def dependencies_page(db, actor, baseline_id, *, limit=100, offset=0, source_family=None, mode=None):
     manifest = _manifest_of(db, baseline_id)
-    if manifest is None:
+    if manifest is None or not manifest_is_intact(db, manifest):
         return {"items": [], "total": 0, "limit": limit, "offset": offset,
                 "has_more": False, "manifest": None}
     row = m.WorkspaceBaselineDependency
@@ -318,7 +315,10 @@ def baseline_manifest_summary(baseline):
     if db is None:
         return None
     manifest = _manifest_of(db, baseline.id)
-    if manifest is None:
+    evidence = _intact_evidence(db, manifest)
+    if evidence is None:
         return None
-    return manifest_projection(manifest, _counts(manifest, db), manifest.dependency_count)
+    from collections import Counter
+    counts = Counter(item["mode"] for item in evidence)
+    return manifest_projection(manifest, counts, manifest.dependency_count)
 

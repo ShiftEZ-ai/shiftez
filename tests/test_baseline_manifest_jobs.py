@@ -411,6 +411,9 @@ def test_finished_job_detail_status_and_list_manifest_handling_is_consistent(h):
         assert "baseline_dependency_count" not in manifest["generation"]
         assert "baseline_dependency_counts" not in manifest["generation"]
     assert h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/refresh-preview")["manifest"] is None
+    assert h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/dependencies") == {
+        "items": [], "total": 0, "limit": 100, "offset": 0, "has_more": False, "manifest": None,
+    }
 
     # 4. Defense-in-depth: scoped_generation_manifest itself fails closed on a mismatched manifest hash.
     from apps.api.serialization import scoped_generation_manifest
@@ -502,5 +505,82 @@ def test_terminal_worker_paths_bind_manifest_before_verify_and_fail_closed_on_co
         with pytest.raises(Problem) as refused:
             worker.retain_generation_completion(db, row, proposal)
         assert refused.value.code == "BASELINE_INVALID"
+
+
+@pytest.mark.parametrize("corruption", ["modify_row", "delete_row", "insert_row", "tamper_manifest_hash"])
+def test_manifest_summary_and_dependencies_page_fail_closed_on_corrupted_manifest(h, corruption):
+    from apps.api.workspace_baselines import (baseline_reference, bind_generation_baseline_reference,
+                                              generation_manifest, verify_generation_snapshot)
+
+    engine = h.app.state.engine
+    workspace = h.shift(h.workspace(f"Corrupt summary {corruption}"), people=[])["workspace"]
+    before_page = h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/dependencies")
+    assert before_page["items"] and before_page["total"] > 0 and before_page["manifest"] is not None
+
+    with transaction(engine, write=True) as db:
+        baseline = latest_baseline(db, workspace["id"])
+        assert baseline_manifest.baseline_manifest_summary(baseline) is not None
+        if corruption == "tamper_manifest_hash":
+            manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(
+                m.WorkspaceBaselineManifest.baseline_id == baseline.id))
+            assert manifest is not None
+            if db.get_bind().dialect.name == "sqlite":
+                db.execute(text("DROP TRIGGER IF EXISTS workspace_baseline_manifests_no_update"))
+                try:
+                    db.execute(update(m.WorkspaceBaselineManifest).where(
+                        m.WorkspaceBaselineManifest.id == manifest.id).values(
+                        manifest_hash="0" * 64 if manifest.manifest_hash != "0" * 64 else "1" * 64))
+                finally:
+                    db.execute(text(
+                        "CREATE TRIGGER workspace_baseline_manifests_no_update "
+                        "BEFORE UPDATE ON workspace_baseline_manifests "
+                        "BEGIN SELECT RAISE(ABORT, 'immutable workspace_baseline_manifests'); END"
+                    ))
+            else:
+                db.execute(text("ALTER TABLE workspace_baseline_manifests DISABLE TRIGGER workspace_baseline_manifests_guard"))
+                try:
+                    db.execute(update(m.WorkspaceBaselineManifest).where(
+                        m.WorkspaceBaselineManifest.id == manifest.id).values(
+                        manifest_hash="0" * 64 if manifest.manifest_hash != "0" * 64 else "1" * 64))
+                finally:
+                    db.execute(text("ALTER TABLE workspace_baseline_manifests ENABLE TRIGGER workspace_baseline_manifests_guard"))
+            db.flush()
+        else:
+            _corrupt_dependency(db, baseline.id, corruption)
+
+    # Public dependencies page and refresh preview fail closed instead of exposing corrupt rows or manifest.
+    assert h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/dependencies") == {
+        "items": [], "total": 0, "limit": 100, "offset": 0, "has_more": False, "manifest": None,
+    }
+    assert h.get("coordinator", f"/api/workspaces/{workspace['id']}/baseline/refresh-preview")["manifest"] is None
+
+    # Internal summary, reference binding, legacy pre-fix verification/binding, copy_manifest, generation_manifest, and job.create all fail closed.
+    with transaction(engine) as db:
+        ws_row = db.get(m.Workspace, workspace["id"])
+        baseline = latest_baseline(db, workspace["id"])
+        assert baseline_manifest.baseline_manifest_summary(baseline) is None
+        with pytest.raises(Problem) as ref_err:
+            baseline_reference(baseline, include_manifest=True)
+        assert ref_err.value.code == "BASELINE_INVALID"
+        with pytest.raises(Problem) as gen_err:
+            generation_manifest(baseline, {"workspace": {"id": ws_row.id, "revision": ws_row.revision}})
+        assert gen_err.value.code == "BASELINE_INVALID"
+        legacy_snapshot = {"baseline": baseline_reference(baseline)}
+        assert "manifest" not in legacy_snapshot["baseline"]
+        with pytest.raises(Problem) as verify_err:
+            verify_generation_snapshot(db, ws_row, legacy_snapshot)
+        assert verify_err.value.code == "BASELINE_INVALID"
+        with pytest.raises(Problem) as bind_err:
+            bind_generation_baseline_reference(db, ws_row, legacy_snapshot)
+        assert bind_err.value.code == "BASELINE_INVALID"
+        with pytest.raises(Problem) as copy_err:
+            baseline_manifest.copy_manifest(db, baseline, baseline)
+        assert copy_err.value.code == "BASELINE_INVALID"
+
+    rejected = h.command("coordinator", "job.create", {
+        "workspace_id": workspace["id"], "kind": "generation",
+    }, revision=workspace["revision"], status=409)
+    assert rejected["error"]["code"] == "BASELINE_INVALID"
+
 
 

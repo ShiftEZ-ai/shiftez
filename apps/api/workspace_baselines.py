@@ -2016,18 +2016,19 @@ def verify_generation_snapshot(db, workspace, snapshot):
     require(reference.get("schema_version") in (None, expected["schema_version"]),
             "BASELINE_INVALID", "The generation baseline schema no longer matches its reference", 409)
     # Row-level manifest provenance is additive.  Legacy baselines without a
-    # manifest row and older jobs without a manifest reference continue to
-    # verify against the aggregate baseline hash.
+    # manifest row continue to verify against the aggregate baseline hash; when
+    # a manifest row exists it must always pass its integrity check.
+    from .baseline_manifest import _manifest_of, manifest_is_intact
+    db_manifest = _manifest_of(db, row.id)
+    if db_manifest is not None:
+        require(manifest_is_intact(db, db_manifest),
+                "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
     if isinstance(reference, Mapping) and "manifest" in reference and reference["manifest"] is not None:
         manifest_ref = reference["manifest"]
         require(isinstance(manifest_ref, Mapping),
                 "BASELINE_INVALID", "The generation baseline manifest reference is invalid", 409)
-        from .baseline_manifest import _manifest_of, manifest_is_intact
-        db_manifest = _manifest_of(db, row.id)
         require(db_manifest is not None,
                 "BASELINE_INVALID", "The generation baseline manifest is missing", 409)
-        require(manifest_is_intact(db, db_manifest),
-                "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
         require(isinstance(manifest_ref.get("manifest_hash"), str)
                 and manifest_ref.get("manifest_hash") == db_manifest.manifest_hash
                 and manifest_ref.get("id") in (None, db_manifest.id)
@@ -2073,8 +2074,12 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
     require("continuation" not in snapshot or valid_continuation(continuation),
             "STALE_SCHEDULER", "The previous run cannot be verified. Start a fresh run", 409)
     predecessor = continuation["from_job_id"] if continuation else None
-    from .baseline_manifest import baseline_manifest_summary
-    row_manifest = baseline_manifest_summary(row)
+    from .baseline_manifest import _manifest_of, baseline_manifest_summary
+    db = object_session(row)
+    db_manifest = _manifest_of(db, row.id) if db is not None else None
+    row_manifest = baseline_manifest_summary(row) if db_manifest is not None else None
+    require(db_manifest is None or row_manifest is not None,
+            "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
     return {
         "format": GENERATION_MANIFEST_VERSION,
         "workspace": {"id": snapshot.get("workspace", {}).get("id", row.workspace_id),
@@ -2187,9 +2192,13 @@ def baseline_reference(row, *, include_manifest=False):
         "included_sources": row.included_sources or [],
     }
     if include_manifest:
-        from .baseline_manifest import baseline_manifest_summary
-        row_manifest = baseline_manifest_summary(row)
-        if row_manifest is not None:
+        from .baseline_manifest import _manifest_of, baseline_manifest_summary
+        db = object_session(row)
+        db_manifest = _manifest_of(db, row.id) if db is not None else None
+        if db_manifest is not None:
+            row_manifest = baseline_manifest_summary(row)
+            require(row_manifest is not None,
+                    "BASELINE_INVALID", "The generation baseline manifest failed its integrity check", 409)
             reference["manifest"] = row_manifest
     return reference
 

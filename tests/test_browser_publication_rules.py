@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from apps.api import publication_rules
 from packages.contracts.schemas import PUBLISHED_RULES_UNKNOWN
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -31,6 +31,12 @@ def test_planners_read_that_some_rules_are_not_known_and_staff_do_not(browser, l
         page.get_by_role('button', name='Next week', exact=True).click()
         expect(pill(page)).to_have_attribute('data-ctip', PUBLISHED_RULES_UNKNOWN, timeout=20000)
         look('footer', page)
+        # The Fix list judges the published rota anew: the sentence stands beside its verdict, open for reading.
+        navigate(page, 'schedule/issues?draft=' + draft['id'])
+        gate = page.locator('.fix-gate')
+        expect(gate).to_contain_text(PUBLISHED_RULES_UNKNOWN, timeout=20000)
+        expect(gate).not_to_have_class(re.compile(r'\bok\b'))
+        look('fix-list', page)
     finally:
         context.close()
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)

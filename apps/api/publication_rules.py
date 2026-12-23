@@ -123,7 +123,7 @@ def keep(db, publication, sources):
              'bindings': sorted([row['source_policy_id'], row['source_revision']] for row in sources['source_bindings']),
              'captured': bool(sources['captured'])}
     if unknown:
-        # A rule read without one of its fields could be weaker: the row says so, and its readers with it (unknown_note).
+        # A rule read without one of its fields could be weaker: the row says so, and its readers with it (`_read`).
         rules['incomplete'] = sorted(unknown)
         log.warning('publication_rules_unknown_fields', extra={'fields': sorted(unknown)})
     db.add(m.PublicationRules(publication_id=publication.id, department_id=publication.department_id,
@@ -149,7 +149,7 @@ def _rule(value, entries, unknown):
 
 def _read(db, publication, source_bindings=()):
     """(the readable parts of this publication's row, whether that is all of it). A part that is missing or damaged is
-    left out, never guessed: its reader falls back, and `unknown_note` says that some rules are not known."""
+    left out, never guessed: its reader falls back, and says that some rules are not known (`_rules_note`)."""
     row = db.get(m.PublicationRules, publication.id)
     if row is None or row.format != FORMAT or not isinstance(row.rules, dict):
         return {}, False
@@ -158,14 +158,16 @@ def _read(db, publication, source_bindings=()):
         entries = _entries(publication)
         rules = [_rule(value, entries, unknown) for value in stored]
         parts['policies'] = [rule for rule in rules if rule is not None]
-        whole &= not unknown and None not in rules
+        # A check can use two revisions of one rule, or one revision on two bases (MARKS), but never the same one twice.
+        versions = {(rule['id'], rule['revision'], *(str(rule.get(mark)) for mark in sorted(MARKS))) for rule in parts['policies']}
+        whole &= not unknown and len(versions) == len(rules)
     if isinstance(stored := row.rules.get('exceptions'), list):
         parts['exceptions'] = [dict(value) for value in stored if isinstance(value, dict) and set(EXCEPTION) <= value.keys()]
-        whole &= len(parts['exceptions']) == len(stored)
+        whole &= len({str(value['id']) for value in parts['exceptions']}) == len(stored)
     if isinstance(stored := row.rules.get('bindings'), list):
         pairs = [tuple(pair) for pair in stored if isinstance(pair, list) and [*map(type, pair)] == [str, int]]
         parts['source_bindings'] = _bindings(db, pairs, source_bindings, publication)
-        whole &= len(parts['source_bindings']) == len(stored)
+        whole &= len(parts['source_bindings']) == len(stored) == len(set(pairs))
     if isinstance(row.rules.get('captured'), bool):
         parts['captured'] = row.rules['captured']
     whole &= parts.keys() == {'policies', 'exceptions', 'source_bindings', 'captured'}
@@ -177,8 +179,12 @@ def _read(db, publication, source_bindings=()):
 def checked_rules(db, publication, source_bindings):
     """The rules this publication was checked with, as snapshot inputs, and `captured`. Only what its row can say: empty
     without a row (issued before the table existed, or by an earlier release during an update). `source_bindings`:
-    those in force when it was published."""
-    parts, _ = _read(db, publication, source_bindings)
+    those in force when it was published. `_rules_note` when that is not all of it: `evaluate` copies it into every new
+    check of the rota, and an answer that lists its rules takes it from the snapshot."""
+    from packages.contracts.schemas import PUBLISHED_RULES_UNKNOWN
+    parts, whole = _read(db, publication, source_bindings)
+    if not whole:
+        parts['_rules_note'] = PUBLISHED_RULES_UNKNOWN
     if policies := parts.get('policies'):
         P, sources = m.Policy, {p.get('_source_policy_id') or p['id'] for p in policies}
         words = {ident: {'name': name, 'owner': owner, 'source': source} for ident, name, owner, source in db.execute(
@@ -203,13 +209,6 @@ def _bindings(db, wanted, issued, publication):
             if (row.source_policy_id, row.source_revision) in missing:
                 known[row.source_policy_id, row.source_revision] = row.data
     return [known[pair] for pair in wanted if pair in known]
-
-
-def unknown_note(db, publication):
-    """The sentence for a publication whose rules this release does not know in full: it has no row, or its row has a
-    part, a rule or a field that cannot be read. None otherwise."""
-    from packages.contracts.schemas import PUBLISHED_RULES_UNKNOWN
-    return None if _read(db, publication)[1] else PUBLISHED_RULES_UNKNOWN
 
 
 def _supported():

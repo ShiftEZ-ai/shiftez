@@ -21,10 +21,11 @@ from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
 def fingerprint_environment(db, actor, workspace=None):
     """Inputs that can change without moving a workspace or organisation revision."""
     from apps.api.snapshots import _baseline_hint
+    from apps.api.publication_rules import SUPPORTED
     from .events import projection_expiry
 
     baseline = _baseline_hint(db, workspace) if workspace is not None else None
-    return digest([current_toolchain_digest(), projection_expiry(db, actor.organisation_id), baseline,
+    return digest([current_toolchain_digest(), SUPPORTED, projection_expiry(db, actor.organisation_id), baseline,
                    *advice_cache_hint(workspace.status if workspace is not None else 'draft').values()])
 
 

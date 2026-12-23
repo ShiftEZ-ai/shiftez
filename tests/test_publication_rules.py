@@ -282,9 +282,28 @@ def test_a_publication_without_a_row_never_counts_as_known(h, monkeypatch, chang
     assert not kept(h)
     assert notes(h, publication_id, draft) == (PUBLISHED_RULES_UNKNOWN, PUBLISHED_RULES_UNKNOWN)
     assert h.get('staff', f'/api/publications/{publication_id}/coverage')['rules_note'] is None
+    assert h.get('coordinator', f"/api/workspaces/{draft['id']}/fix-list")['summary']['rules_note'] == PUBLISHED_RULES_UNKNOWN
     again = h.publish(duty(h, fast_workspace(h, 'Changed rota', base=publication_id), 8, people=[h.seed['people'][1]]))
     assert set(kept(h)) == {again['publication_id']}
     assert notes(h, again['publication_id'], again['workspace']) == (None, None)
+
+
+def judged(h, publication_id, rota):
+    """The note in every answer that checks or lists a published rota's rules anew."""
+    get, rota_path = lambda path: h.get('coordinator', path), f"/api/workspaces/{rota['id']}"
+    shift = h.detail(rota)['shifts'][0]['id']
+    csv = h.client('coordinator').get(f'{rota_path}/quotas').text.splitlines()
+    rows = [dict(zip(csv[0].split(','), line.rsplit(',', csv[0].count(',')), strict=False)) for line in csv[1:]]
+    return {'coverage': get(f'/api/publications/{publication_id}/coverage')['rules_note'],
+            'rules explained': get(f'{rota_path}/rules-explained')['rules_note'],
+            'rule map': get(f'{rota_path}/rule-map').get('rules_note'),
+            'rules of a session': get(f'{rota_path}/shifts/{shift}/rules')['rules_note'],
+            'fix list': get(f'{rota_path}/fix-list')['summary'].get('rules_note'),
+            'fix list, short': get(f'{rota_path}/fix-list?view=lean')['summary'].get('rules_note'),
+            'summary': get(f'{rota_path}/summary')['fix_list']['summary'].get('rules_note'),
+            'score review': get(f'{rota_path}/score-review').get('rules_note'),
+            'quota export': get(f'{rota_path}/quotas?format=json').get('rules_note'),
+            'quota file': (PUBLISHED_RULES_UNKNOWN if rows and all(PUBLISHED_RULES_UNKNOWN in line for line in csv[1:]) else None)}
 
 
 def edited(change):
@@ -306,6 +325,9 @@ UNREADABLE = {
     'a field of a later release': edited(lambda rules, rule: rule['definition']['rule'].update(future_field=1)),
     'a damaged rule': edited(lambda rules, rule: rule.pop('definition')),
     'a binding that is not found': edited(lambda rules, rule: rules['bindings'].append([rule['id'], 7])),
+    'the same rule twice': edited(lambda rules, rule: rules['policies'].append(rule)),
+    'the same exception twice': edited(lambda rules, rule: rules['exceptions'].extend(
+        [{**dict.fromkeys(publication_rules.EXCEPTION), 'id': rule['id'], 'status': 'retired'}] * 2)),
     'a damaged exception': edited(lambda rules, rule: rules['exceptions'].append({'id': rule['id']})),
     'another format': lambda row: set_committed_value(row, 'format', 2),
     'no content': lambda row: set_committed_value(row, 'rules', None),
@@ -318,11 +340,13 @@ UNREADABLE = {
 def test_a_row_this_release_cannot_read_in_full_is_said_and_never_an_error(h, monkeypatch):
     readable = rest(h, 10)
     h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
+              'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}, {'person_ids': h.seed['people'][:1]})
     draft = ready(h, duty(h, fast_workspace(h, 'Issued rota')))
     publication_id = h.lifecycle(draft, 'publish')['publication_id']
     record_absence(h, START, END)
     known = (rules(h, draft), recheck(h, publication_id))
-    assert notes(h, publication_id, draft) == (None, None)
+    assert set(judged(h, publication_id, draft).values()) == {None}
     for name, damage in UNREADABLE.items():
         def damaged(row, _context):
             damage(row)
@@ -330,9 +354,9 @@ def test_a_row_this_release_cannot_read_in_full_is_said_and_never_an_error(h, mo
         try:
             with monkeypatch.context() as release:  # Another release: what the one before remembered is not asked.
                 release.setattr(publication_rules, 'SUPPORTED', name, raising=False)
-                assert notes(h, publication_id, draft) == (PUBLISHED_RULES_UNKNOWN, PUBLISHED_RULES_UNKNOWN), name
+                said = judged(h, publication_id, draft)
+                assert [key for key, value in said.items() if value != PUBLISHED_RULES_UNKNOWN] == [], name
                 assert recheck(h, publication_id) == known[1], name
-                assert h.get('coordinator', f"/api/workspaces/{draft['id']}/fix-list")['causes'] is not None, name
                 assert readable['id'] in {row[0] for row in rules(h, draft)[0]}, name
         finally:
             event.remove(m.PublicationRules, 'load', damaged)

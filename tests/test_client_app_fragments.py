@@ -784,9 +784,10 @@ def test_a_failed_refresh_toasts_only_when_the_page_shows_nothing_of_its_own(cli
     refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
 let me={}, drops=0, refreshForeground=null, refreshScopes, refreshSteady='', refreshChanges=[], accessRead, inPlace=true, refreshSkipped,
-  refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, banner=null;
+  refreshFailed=false, redrawOwed=false, foregroundRender=false, pageFailed=false, banner=null, drawFailure=null;
 const savedKinds=new Set(), routeParts=[], toasts=[];
 const pageStep=()=>'people/', sessionKey=()=>1, view='people';
+const refused=e=>e.status===403, failedPageName=()=>'People';
 const forgetReads=()=>{}, readAfresh=()=>{}, applyDisplay=()=>{}, showConnection=()=>{}, loadNavBadges=()=>{};
 const ME_SCOPES=[], LIST_SCOPES=[], loadCatalogues=async()=>{}, readerBusy=()=>false, renderPage=async()=>{};
 const background=async()=>{throw new Error('Connection lost.');};
@@ -1837,7 +1838,7 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     still follow their own paths."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     drawn = cut(source, r'\n(function drawnGuard\(serial, shown\) \{.*?\})\n')
-    draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore\) \{.*?\n\})\n')
+    draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore, denied\) \{.*?\n\})\n')
     catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*\}$')
     action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')

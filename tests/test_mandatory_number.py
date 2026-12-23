@@ -168,6 +168,19 @@ def test_a_proposal_made_before_the_update_is_refused_at_the_approval(h, before,
     assert approve(h, offer(h, [line(numbers=NUMBER)]))['status'] == 'active'
 
 
+def test_beside_an_older_rule_each_refusal_says_its_own_reason(h, before):
+    """#4260 lets a waiting version 2 rule start beside an older rule, and refuses a new one: one reason at a time."""
+    waiting = before(offer, h, [line(numbers=number('min', None))], catalogue_id='duty_spacing')
+    healthy = offer(h, [line(numbers=NUMBER)])
+    h.policy({'kind': 'max_duties', 'maximum': 9, 'window': 'week'})
+    refused(h.command('approver', 'policy.activate', {'reason': 'Review'}, waiting['id'], waiting['revision'], status=422)['error'])
+    assert approve(h, healthy)['status'] == 'active'
+    # A new one is told about the older rule first, with a number or without; its own missing number comes after that.
+    for value in (None, 6):
+        error = offer(h, [line(numbers=number('max', value))], catalogue_id='days_in_a_row', status=409)
+        assert error['code'] == 'DEPARTMENT_CONVERSION_REQUIRED' and NO_NUMBER not in error['message']
+
+
 def test_a_restore_that_brings_one_back_is_refused(h, stored):
     gone = h.command('approver', 'policy.retire', {'reason': 'It limits nothing'}, stored['id'], stored['revision'])['record']
     refused(h.client('approver').get(f"/api/policies/{gone['id']}/restoration").json()['error'])
@@ -377,7 +390,7 @@ def test_the_rules_list_stored_before_the_update_is_built_again(h, stored, monke
     from apps.api.services import rule_catalogue
     path, client, stamp = '/api/rules/catalogue?version=2', h.client('coordinator'), rule_catalogue._catalogue_stamp
     with monkeypatch.context() as patch:
-        patch.setattr(rule_catalogue, '_catalogue_stamp', lambda *args: ('rules-in-force-v13', *stamp(*args)[1:]))
+        patch.setattr(rule_catalogue, '_catalogue_stamp', lambda *args: ('rules-in-force-v12', *stamp(*args)[1:]))
         patch.setattr(rule_numbers, 'stored', lambda *args: [])
         old = client.get(path)
         assert old.json()['rule_notices'] == []

@@ -71,6 +71,7 @@ export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;nav
   /** Existing dated exception requests and their independent approval. */exceptions?:()=>void;
   staffing?:()=>void;
   /** Shared full rule detail, including source and history. */openRule?:(rule:Row)=>void;
+  /** The same detail for a catalogue rule without a page of its own: Review while it waits, Retire once in force. */openSheet?:(rule:Row)=>void;
   /** Resolve a policy UUID or scheduling-fact UUID to its canonical rule/line or person-fact destination. */
   resolveSource?:(id:string,opts?:{lineId?:string;personId?:string})=>Promise<boolean>;
   /** One row of a rule: a catalogue rule's line, or an older rule's person row. */openLine?:(ruleId:string,at:{lineId?:string;personId?:string})=>void;
@@ -598,8 +599,10 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   let data=await (o.ahead||readRuleCatalogue(ctx,{version,fresh:o.opening&&(drafts.size>0||anyRuleProposing())}));
   learnLive(data);
   const entry=o.parts[0]&&data.entries.find(e=>e.id===o.parts[0]);
-  if(entry){rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}
+  const unlisted=o.parts[0]?unlistedNote(unlistedRules(ctx,data).filter(p=>p.definition.rule.id===o.parts[0]),o):'';
+  if(entry){target.append(unlisted);rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}
   if(o.parts[0]){
+    if(unlisted){target.append(sectionHead('Rules',''),unlisted);return;}
     if(o.resolveSource&&await o.resolveSource(o.parts[0],{lineId:o.parts[1]}))return;
     target.append(note('This rule is not available. Choose one from Rules.','warning'));return;
   }
@@ -3400,6 +3403,19 @@ export function moreActions(label:string,items:Child[],pending=0):HTMLElement{
 export const keptRules=(ctx:Context)=>(ctx.catalogues.policies||[]).filter(p=>p.status==='active'&&p.kind!=='catalogue'&&!p.definition?.workspace_id);
 /** Proposals for an older rule kind (not in the catalogue): one list for the ⋯ menu's count and Waiting for approval. */
 export const olderPending=(ctx:Context)=>(ctx.catalogues.policies||[]).filter(p=>p.status==='proposed'&&p.kind!=='catalogue');
+/** Version 2 rules beside older ones that the first catalogue's list has no row for, or shows by its own fields. */
+export const unlistedRules=(ctx:Context,data:Catalogue):Row[]=>{
+  if(data.catalogue_version===2||data.source)return [];
+  const shown=new Set(data.entries.flatMap(e=>[e.rule,...e.also_in_force||[],...(e.proposed?.definition.rule.catalogue_version||1)===(e.catalogue_version||1)?[e.proposed]:[]].map(r=>r?.id)));
+  return (ctx.catalogues.policies||[]).filter(p=>(p.status==='active'||p.status==='proposed')&&p.definition?.rule?.catalogue_version===2&&!p.definition.workspace_id&&!shown.has(p.id));};
+export const unlistedName=(p:Row)=>catalogueEntryOf(p.definition.rule)?.name||labelOf(p);
+/** One sentence that names them, each opening its detail; '' when there is none. */
+export function unlistedNote(rules:Row[],o:Options):HTMLElement|''{
+  if(!rules.length||!o.openSheet)return '';
+  const box=note(rules.length>1?'Open these rules here: ':'Open this rule here: ');
+  rules.forEach((p,i)=>box.append(i?', ':'',button(unlistedName(p),()=>o.openSheet!(p),'',{class:'link-button',...popup('dialog')}),
+    p.status==='proposed'?` (${WAITING.toLowerCase()})`:''));
+  box.append('.');return box;}
 const recordName=(ctx:Context)=>(kind:string,id:string)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id));
 /** What an older rule does, in words (its Effect in Other pending rules). */
 export const olderEffect=(ctx:Context,p:Row)=>ruleSentence(p.definition.rule,p.definition,recordName(ctx));

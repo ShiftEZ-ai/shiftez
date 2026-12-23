@@ -1,4 +1,4 @@
-"""Small faults of a phone's screens (issues 4269 to 4277), at 320 and 390 px, light and dark: nothing shows through, runs into,
+"""Small faults of a phone's screens (issues 4269 to 4277, 4301), at 320 and 390 px, light and dark: nothing shows through, runs into,
 covers or cuts what stands beside it."""
 import io
 
@@ -214,5 +214,37 @@ def test_a_forms_buttons_stay_at_the_bottom_when_a_message_comes_and_goes(browse
                 .every(x => {const r = x.getBoundingClientRect(); return r.bottom <= over.top || r.top >= over.bottom;});}""")
         dialog.locator('#toast-tray').get_by_role('button', name='Dismiss message', exact=True).click()
         assert gap() == 0
+    finally:
+        context.close()
+
+
+# Each control of the footer: the points 21 px from its middle that miss it, and the room its 44 px target takes.
+TARGETS = """() => [...document.querySelectorAll('.app-footer :is(button,a[href])')].filter(n => n.checkVisibility({visibilityProperty: true}) && n.getBoundingClientRect().width).map(n => {
+    const r = n.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2, w = Math.max(44, r.width) / 2;
+    const missed = [[0, -21], [0, 21], [-21, 0], [21, 0]].filter(([dx, dy]) => !n.contains(document.elementFromPoint(x + dx, y + dy)));
+    return {name: n.getAttribute('aria-label') || n.innerText, key: n.classList.contains('footer-key'), missed, left: x - w, right: x + w};})"""
+
+
+@pytest.mark.parametrize('width,height,theme', SCREENS)
+@pytest.mark.parametrize('role', ['staff', 'coordinator'])
+def test_every_footer_control_is_hit_44_px_wide_and_high(browser, live_server, h, width, height, theme, role):
+    """Issue 4301: "1 more status item" was hit on its 24 px only; no target reaches into the next one's."""
+    published(h)
+    context, page = on_phone(browser, live_server, width, height, theme, role)
+    try:
+        for screen in ('schedule', 'requests'):
+            navigate(page, screen)
+            reads_settled(page)
+            status = page.locator('.app-footer .page-status > .footer-status')
+            # A count, a control among the words and one item more than a phone's row holds.
+            status.evaluate("""s => {const words = document.createElement('span'), more = document.createElement('span'), act = document.createElement('button');
+                act.type = 'button'; act.className = 'link-button'; act.textContent = 'Try again'; words.append('12 people ', act); more.textContent = 'One more'; s.prepend(words); s.append(more);}""")
+            expect(status.locator('.footer-key')).to_be_visible()
+            page.evaluate(FRAMES)
+            found = page.evaluate(TARGETS)
+            assert any(t['key'] for t in found) and any(t['name'] == 'Try again' for t in found), found
+            assert not [t for t in found if t['missed']], (screen, found)
+            found.sort(key=lambda t: t['left'])
+            assert all(a['right'] <= b['left'] + 1 for a, b in zip(found, found[1:])), (screen, found)
     finally:
         context.close()

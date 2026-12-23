@@ -3994,7 +3994,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* A slow background read (api.ts updatingNow): neutral, not a warning (LEAD-UIUX, supersedes D-1's "Server busy"). */
 .footer-updating:not([hidden]){flex:none;display:inline-flex;align-items:center;gap:var(--space-1-5);color:var(--muted)}
 .footer-updating>.spinner{width:12px;height:12px}
-.footer-status>:not(.health-pills){min-width:0;overflow:hidden;text-overflow:ellipsis}.app-footer .footer-status>.health-pills{flex:none}
+/* Long words end in an ellipsis; the cut is sideways only, for a control's 44 px target stands above and below it. */
+.footer-status>:not(.health-pills,.footer-key){min-width:0;overflow-x:clip;overflow-y:visible;text-overflow:ellipsis}.app-footer .footer-status>.health-pills{flex:none}
 .footer-status>.dt-count+:is(.footer-total,.muted):not(:empty){margin-left:calc(-1 * var(--space-1-5))}.footer-status>.dt-count+:is(.footer-total,.muted):not(:empty)::before{content:"· "}
 .app-footer .health-pills{gap:var(--space-1);flex-wrap:nowrap;min-width:0}
 .app-footer .health-pill{height:26px;font-size:var(--text-xs);padding:0 calc(var(--space-2-5) - var(--space-px))}

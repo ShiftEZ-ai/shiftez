@@ -13,7 +13,7 @@ from apps.api.db import transaction
 
 from .api_command_cases import CASES
 from .governance_support import retirement_vote
-from .test_browser import browser, close_popover, live_server, navigate, open_rota, reads_settled, route_fetch, sign_in, toolbar, wait_held  # noqa: F401
+from .test_browser import browser, close_popover, live_server, navigate, open_rota, reads_settled, reconnect, route_fetch, sign_in, toolbar, wait_held  # noqa: F401
 from .test_browser_live_scopes import command
 from .test_browser_person_profile import open_person, person
 from .test_browser_rule_catalogue import flag, rule_action
@@ -221,6 +221,34 @@ def test_a_rota_that_cannot_be_read_again_stays_on_screen_as_possibly_old(desk, 
     d.shows(ABSENCE)
     expect(banner).to_have_count(0)
     expect(footer).not_to_contain_text('May be out of date')
+
+
+@pytest.mark.parametrize('status,code,then', [(500, 'INTERNAL_ERROR', 'retry'), (500, 'INTERNAL_ERROR', 'reconnect'),
+                                              (503, 'DATABASE_UNAVAILABLE', 'periodic_check')])
+def test_a_refresh_that_finds_nothing_new_lifts_what_the_failed_one_held(desk, status, code, then):
+    """Nobody changed anything: the page is read again all the same, and nobody stays locked out of Submit."""
+    d = desk()
+    submit, footer = d.page.locator('.rota-decisions [data-step]'), d.page.locator('.app-footer')
+    said, read = footer.locator('.page-status').inner_text(), []
+    d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(status, code)))
+    reconnect(d.page)
+    d.settle()
+    expect(footer).to_contain_text('May be out of date')
+    expect(submit).to_have_attribute('aria-disabled', 'true')
+    d.page.unroute(rota_reads(d))
+    d.page.on('response', lambda r: rota_reads(d).search(r.url) and read.append(r.status))
+    if then == 'periodic_check':
+        d.page.clock.run_for(61_000)
+    elif then == 'retry':
+        d.page.locator('#main > .stale-banner').get_by_role('button', name='Retry', exact=True).click()
+    else:
+        reconnect(d.page)
+    d.settle()
+    assert read and set(read) <= {200, 304}
+    expect(d.page.locator('#main > .stale-banner')).to_have_count(0)
+    expect(submit).not_to_have_attribute('aria-disabled', 'true')
+    expect(submit).not_to_have_attribute('data-tip', re.compile('refresh this rota'))
+    assert footer.locator('.page-status').inner_text() == said
 
 
 @pytest.mark.parametrize('status,code', [(403, 'FORBIDDEN'), (404, 'NOT_FOUND')])

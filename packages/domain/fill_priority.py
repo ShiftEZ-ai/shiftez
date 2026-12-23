@@ -922,6 +922,10 @@ _SKIP_CATEGORY = {
 }
 
 
+# People whose mandatory rules are checked one at a time for each skipped place (every check is a rule evaluation).
+SKIP_CANDIDATE_LIMIT = 20
+
+
 def _skip_exclusion_message(data, exclusion, policy_names):
     code = exclusion['code']
     if code == 'UNAVAILABLE':
@@ -969,9 +973,12 @@ def _overlapping_mandatory_shift(data, pid, shift, live_shifts):
     return found
 
 
-def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_filled_sids=(),
-                                evidence_by_shift=None, blocking=None, live_shifts=None, candidate_limit=20):
-    """Structured skip-reason entry explaining why a higher-priority shift was left unfilled or bypassed."""
+def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_filled_sids=(), evidence_by_shift=None,
+                                blocking=None, live_shifts=None, candidate_limit=SKIP_CANDIDATE_LIMIT):
+    """Structured skip-reason entry explaining why a higher-priority shift was left unfilled or bypassed.
+
+    `candidate_limit` bounds how many people have their mandatory rules checked one at a time; 0 turns those checks
+    off. Someone past the limit is reported as not checked, never as needed elsewhere."""
     from .candidate_evidence import candidate_evidence
     from .conditions import reported_rule_id
     from .validation import evaluate, finding_observations
@@ -1045,7 +1052,13 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
                     person_reasons.append({'code': code, 'category': cat, 'message': msg,
                                            'rule_id': None, 'other_shift_id': other['id']})
                     tally(code, cat, msg, None)
-                if not person_reasons and tried < candidate_limit:
+                if not person_reasons and tried >= candidate_limit:
+                    msg = (f'not checked: only the first {candidate_limit} candidates are checked' if candidate_limit
+                           else 'not checked: this run did not check each candidate')
+                    person_reasons.append({'code': 'NOT_CHECKED', 'category': 'not_checked', 'message': msg,
+                                           'rule_id': None})
+                    tally('NOT_CHECKED', 'not_checked', msg)
+                elif not person_reasons:
                     tried += 1
                     found = sorted(blocker_fn(shift, pid), key=lambda f: (f['code'], f.get('rule_id') or ''))
                     for f in found:
@@ -1055,11 +1068,11 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
                         msg = policy_names.get(rid) or f.get('message') or code.lower().replace('_', ' ')
                         person_reasons.append({'code': code, 'category': cat, 'message': msg, 'rule_id': rid})
                         tally(code, cat, msg, rid)
-                if not person_reasons:
-                    msg = 'assigned elsewhere or needed for other mandatory cover'
-                    person_reasons.append({'code': 'NEEDED_ELSEWHERE', 'category': 'mandatory_cover_elsewhere',
-                                           'message': msg, 'rule_id': None})
-                    tally('NEEDED_ELSEWHERE', 'mandatory_cover_elsewhere', msg, None)
+                    if not found:
+                        msg = 'checked: no single mandatory rule blocks this person'
+                        person_reasons.append({'code': 'NO_BLOCKER_FOUND', 'category': 'no_blocker_found',
+                                               'message': msg, 'rule_id': None})
+                        tally('NO_BLOCKER_FOUND', 'no_blocker_found', msg)
             candidates.append({
                 'person_id': pid,
                 'display_name': data.get('people', {}).get(pid, {}).get('display_name', pid),
@@ -1103,7 +1116,8 @@ def explain_priority_shift_skip(data, shift, policy, *, members, desired, lower_
     }
 
 
-def skipped_priority_services(data, shifts=None, focus=None, *, evidence_by_shift=None, blocking=None):
+def skipped_priority_services(data, shifts=None, focus=None, *, evidence_by_shift=None, blocking=None,
+                              candidate_limit=SKIP_CANDIDATE_LIMIT):
     """Structured skip-reason diagnostics for higher-priority services left unfilled or bypassed in allocation_order chains."""
     from .conditions import counting_views
     from .generation import allocation_policy_matches
@@ -1208,7 +1222,7 @@ def skipped_priority_services(data, shifts=None, focus=None, *, evidence_by_shif
                     skipped.append(explain_priority_shift_skip(
                         data, shift, policy, members=members, desired=desired,
                         lower_filled_sids=lower_filled, evidence_by_shift=evidence_by_shift,
-                        blocking=blocking, live_shifts=live_shifts))
+                        blocking=blocking, live_shifts=live_shifts, candidate_limit=candidate_limit))
     skipped.sort(key=lambda r: (-r['priority_tier'], r['start'], r['shift_id']))
     return skipped
 

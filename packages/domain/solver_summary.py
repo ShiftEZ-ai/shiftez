@@ -123,7 +123,9 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
     open_by_shift = {sid: missing for _, sid, _, missing in short}
     evidence_by_shift = defaultdict(list)
     people_exclusions = {}
-    for row in evidence:
+    for position, row in enumerate(evidence):
+        if position % 2048 == 0:
+            check()
         evidence_by_shift[row['shift_id']].append(row)
         if row['shift_id'] in editable:
             codes = {e['code'] for e in row['exclusions']} & {'PERSON_INACTIVE', 'MEMBERSHIP_MISSING'}
@@ -133,7 +135,9 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
     for pid, codes in people_exclusions.items():
         for code in codes:
             excluded[code].add(pid)
-    for row in evidence:
+    for position, row in enumerate(evidence):
+        if position % 2048 == 0:
+            check()
         if row['shift_id'] not in short_ids or shifts[row['shift_id']]['locked']:
             continue
         for exclusion in row['exclusions']:
@@ -287,11 +291,11 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
     exclusion_labels = {'PERSON_INACTIVE': 'marked inactive', 'MEMBERSHIP_MISSING': 'no department membership',
                         'PROGRAMME_MISSING': 'no active required programme membership'}
     from . import leadership
-    from .fill_priority import skipped_priority_services
+    from .fill_priority import SKIP_CANDIDATE_LIMIT, skipped_priority_services
     from .patterns import rotation_decision_rationale
     skipped_priority = skipped_priority_services(
         data, live, focus, evidence_by_shift=evidence_by_shift or None,
-        blocking=blocking if trial_limit > 0 else None)
+        blocking=blocking, candidate_limit=min(trial_limit, SKIP_CANDIDATE_LIMIT))
     lead_decisions = leadership.lead_decision_rationale(data, live, focus)
     rotation_decisions = rotation_decision_rationale(data, live, focus)
     return {'required_places': required, 'filled_places': filled, 'rota_summary': summary,

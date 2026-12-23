@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from .client_clock import CLOCK
+from .client_clock import RUNNING_CLOCK
 
 # Just enough DOM for notify(): a tree, classes, attributes, text, events and simple selectors (tag, #id, .class,
 # :not(.class), [attr], ':scope>' children, comma lists; a descendant selector matches on its last part).
@@ -59,12 +59,10 @@ globalThis.document={cookie:'rota_csrf=fictional',body,activeElement:body,create
   addEventListener(){},removeEventListener(){}};
 """
 
-TOAST_CLOCK = CLOCK + "virtualClock=true;globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};\n"
-
 
 @pytest.mark.parametrize('late_ms', [0, 60])
 def test_a_slow_undo_keeps_its_toast_saying_the_footers_words_until_it_settles(client_modules, late_ms):
-    script = FAKE_DOM + TOAST_CLOCK + f"""
+    script = FAKE_DOM + RUNNING_CLOCK + f"""
 globalThis.window=globalThis;const t=new EventTarget();
 window.addEventListener=t.addEventListener.bind(t);window.removeEventListener=t.removeEventListener.bind(t);window.dispatchEvent=t.dispatchEvent.bind(t);
 const sent=[];let release=null;
@@ -80,13 +78,13 @@ await api.command('shift.update',{{assignments:['person-a']}},'shift-1',4);
 dom.notify('Session saved','success');
 const toasts=()=>body.querySelectorAll('.toast'),words=n=>n.querySelector(':scope>span:not(.spinner)').textContent;
 const undo=toasts()[0].querySelector('.toast-action');const offered=undo.textContent;undo.click();
-await until(()=>toasts()[0]?.classList.contains('working'));
+await until('saving',()=>toasts()[0]?.classList.contains('working'));
 const saving={{toast:words(toasts()[0]),footer:api.savingWords()}};
-await until(()=>api.confirmingNow()&&release);
-setTimeout(()=>{{virtualClock=false;}},15000);await until(()=>!virtualClock);  // past a message's own 10 s, within the replay's 20 s
+await until('checking',()=>api.confirmingNow()&&release);
+setTimeout(()=>{{virtualClock=false;}},15000);await until('time passes',()=>!virtualClock);  // past a message's own 10 s, within the replay's 20 s
 const checking={{toast:words(toasts()[0]),footer:api.savingWords(),count:toasts().length,action:!!toasts()[0].querySelector('.toast-action')}};
 release();virtualClock=true;setTimeout(()=>{{}},0);
-await until(()=>toasts().length===1&&!toasts()[0].classList.contains('working'));
+await until('outcome',()=>toasts().length===1&&!toasts()[0].classList.contains('working'));
 console.log(JSON.stringify({{offered,saving,checking,after:words(toasts()[0]),sent}}));
 """
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
@@ -104,13 +102,13 @@ def test_a_check_result_landing_after_the_person_moved_on_is_no_toast(client_mod
     """maintenance: a session panel's result ("… 63 must fix left in the rota") lands with the refresh after the save's check,
     46 s later; the panel had closed. It is no late toast: it is said in the polite live region, and the footer's rota
     health (redrawn by that refresh) shows the counts. Only the person's own save message (with Undo) was a toast."""
-    script = FAKE_DOM + TOAST_CLOCK + f"""
+    script = FAKE_DOM + RUNNING_CLOCK + f"""
 globalThis.window=globalThis;const t=new EventTarget();
 window.addEventListener=t.addEventListener.bind(t);window.removeEventListener=t.removeEventListener.bind(t);window.dispatchEvent=t.dispatchEvent.bind(t);
 const loading=await import({json.dumps((client_modules / 'loading.js').as_uri())});
 const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});
 dom.notify('Session saved.','success');const saved=body.querySelectorAll('.toast').length;
-const start=clock;setTimeout(()=>{{}},46000);await until(()=>clock-start>=46000);
+const start=clock;setTimeout(()=>{{}},46000);await until('46 s later',()=>clock-start>=46000);
 loading.say('Dr. Example added to the draft. 63 must fix left in the rota.');  // planner_week's closed-panel result
 const live=body.querySelector('#loading-live');
 console.log(JSON.stringify({{saved,toasts:body.querySelectorAll('.toast').map(n=>n.textContent),live:live?.textContent,polite:live?.getAttribute('aria-live'),role:live?.getAttribute('role')}}));

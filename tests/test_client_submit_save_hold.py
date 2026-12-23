@@ -482,10 +482,10 @@ const form=dlg.querySelector('form');
 const submitConfirm=async()=>{{
   const err=form.querySelector('[aria-live="assertive"]'),was=err.textContent;
   form.dispatchEvent(new Event('submit',{{bubbles:true,cancelable:true}}));
-  await until(()=>err.textContent&&err.textContent!==was);return err.textContent;
+  await until('refusal said',()=>err.textContent&&err.textContent!==was);return err.textContent;
 }};
 const held=api.command('shift.update',{{workspace_id:'w-app',shift_id:'s1'}},undefined,2);
-await until(()=>releaseSave);
+await until('save sent',()=>releaseSave);
 const msgSaving=await submitConfirm();
 releaseSave();await held;
 
@@ -777,7 +777,7 @@ def test_save_lost_after_signing_in_again_marks_its_own_rota(client_modules):
 const got=[];
 for(const [name,send] of [['command',()=>api.command('shift.update',{workspace_id:'A'},undefined,1).catch(e=>e.code)],['closure',closure]])
   for(const how of ['ok','lose']){
-    held.length=0;const save=send();await until(()=>held.length);
+    held.length=0;const save=send();await until('write sent',()=>held.length);
     await signInAgain();const during=[kind('A'),kind('B')];
     events.length=0;held[0][how]();const code=await save;
     got.push({name,how,during,code,after:[kind('A'),kind('B')],saving:api.ownSavingNow(),failed:events.filter(e=>e.startsWith('rota-save-failed'))});
@@ -798,7 +798,7 @@ def test_closure_of_a_signed_out_account_says_nothing_to_the_next_person(client_
     got = run_api(client_modules, HELD_REPLIES + r"""
 const got=[];
 for(const how of ['lose','limit']){
-  held.length=0;const save=closure();await until(()=>held.length);
+  held.length=0;const save=closure();await until('write sent',()=>held.length);
   api.clearSessionState();await signInAgain();events.length=0;
   if(how==='lose')held[0].lose();else virtualClock=true,setTimeout(()=>{},0);
   await save;virtualClock=false;
@@ -813,7 +813,7 @@ def test_signing_in_again_ends_the_checking_words_at_once(client_modules):
     """`confirming` starts anew with the session: "Checking whether it saved…" ends while the old request goes on."""
     got = run_api(client_modules, HELD_REPLIES + r"""
 const save=api.command('shift.update',{workspace_id:'A'},undefined,1).catch(e=>e.code);
-await until(()=>held.length);held[0].lose();await until(()=>api.confirmingNow());
+await until('write sent',()=>held.length);held[0].lose();await until('checking',()=>api.confirmingNow());
 await signInAgain();
 const now=[api.confirmingNow(),kind('A'),api.stepSaveBlock('A').words];
 virtualClock=true;setTimeout(()=>{},0);await save;virtualClock=false;
@@ -902,16 +902,16 @@ globalThis.fetch=async(p,o)=>{
 const {get,background,command,sessionChanged,onSessionChange,awaitJob,ApiError,beginSaveHold,UNCONFIRMED_MESSAGE}=api;
 const STAGE={checking:'Checking'},elapsed=()=>null,reportError=e=>{throw e;};
 """ + cut(source, r'\n(function mergeFailed\(.*?\nasync function mergeJob\(.*?\n\})\n') + r"""
-const more=async n=>{const at=polls;await until(()=>polls>=at+n);};
+const more=async n=>{const at=polls;await until('more job reads',()=>polls>=at+n);};
 const signInAgain=async()=>(await api.probeSession()).adopt();await signInAgain();
 virtualClock=true;const got={};
 for(const end of ['succeeded','failed','cancelled','gone','signed out']){
   const seen=[],look=()=>{const b=api.stepSaveBlock('A');seen.push(b&&[b.kind,b.way?.label??null]);};
   const done=mergeJob('workspace.merge.apply',{},{id:'A'},1,()=>{}).then(r=>r,e=>e.code);
-  await until(()=>api.stepSaveBlock('A')?.way);look();
+  await until('way out offered',()=>api.stepSaveBlock('A')?.way);look();
   await more(2);api.leavePage();await more(2);look();
   await signInAgain();await more(2);look();
-  const at=clock;down=true;await until(()=>clock>at+400_000);look();down=false;
+  const at=clock;down=true;await until('retry window over',()=>clock>at+400_000);look();down=false;
   if(end==='signed out')api.clearSessionState();else if(end==='cancelled')await api.stepSaveBlock('A').way.run();else status=end;
   const result=await done;look();got[end]={seen,result,saving:api.ownSavingNow()};api.clearUnconfirmedSave();
   if(end==='signed out')await signInAgain();

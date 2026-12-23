@@ -6,6 +6,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import event
 from starlette.requests import Request
 
 from apps.api import models as m
@@ -282,6 +283,32 @@ def test_live_updates_follow_the_setting_for_each_reader(h):
             assert bool(set(kinds_named(sent))) == (mode != 'none' or role in DECIDERS), (mode, role)
             # A change that is not marked as shared carries its rota's ID only, in every setting.
             assert plain == {'scope': 'workspace', 'id': 'rota'}, (mode, role)
+
+
+def test_wording_reads_the_department_once_and_only_when_it_is_needed(h):
+    """A rota without an absence: explaining a duty reads the department once for every role."""
+    for role in READERS:
+        if role not in h.seed['identities']:
+            identity(h, role, [role])
+    rota = h.shift(h.workspace('Synthetic rota'), people=[h.seed['people'][0]])['workspace']
+    duty = h.detail(rota)['shifts'][0]['id']
+    statements = []
+    record = lambda _connection, _cursor, statement, *_: statements.append(' '.join(statement.split()))
+    read = lambda: [text for text in statements if text.startswith('SELECT departments.') and 'FROM departments WHERE departments.id = ' in text]
+    for role in ('coordinator', *READERS):
+        client = h.client(role)
+        event.listen(h.app.state.engine, 'before_cursor_execute', record)
+        try:
+            statements.clear()
+            answer = client.post('/api/planner/why', json={'workspace_id': rota['id'], 'expected_revision': rota['revision'], 'shift_ids': [duty]})
+            assert answer.status_code == 200 and len(read()) == 1, (role, read())
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', record)
+    # Those who decide on leave, and an answer without content, need no setting at all.
+    decider, reader = (SimpleNamespace(department_id='department', person_id=None, permits=lambda *asked, role=role: role in asked)
+                       for role in ('coordinator', 'auditor'))
+    body = {'findings': [{'code': 'UNAVAILABLE', 'classification': FACT}]}
+    assert with_leave_wording(None, decider, body) is body and with_leave_wording(None, reader, []) == []
 
 
 @pytest.mark.parametrize('roles,mode,general', [

@@ -1133,7 +1133,8 @@ def create_app(settings: Settings | None = None, engine=None):
                     changes = [{key: value for key, value in change.items()
                                 if key not in {'delta', 'workspace', 'validation', 'health', 'fix_list_delta'}}
                                for change in changes]
-                changes = with_leave_wording(db, actor, changes)
+                else:
+                    changes = with_leave_wording(db, actor, changes)
             progress = {}
             unread = db.scalar(select(func.count()).select_from(m.Notification).where(
                 m.Notification.identity_id == actor.identity_id, m.Notification.read_at.is_(None),

@@ -116,14 +116,18 @@ def _same_away_cause(cause):
 
 def with_leave_wording(db, actor, body):
     """`body` in this reader's leave wording; the caller's own value is never changed."""
+    if not body or actor.permits(*LEAVE_DECIDERS):
+        return body  # Nothing to word, or the same words in every setting: the setting is not read.
     department = current_request_parent(db, m.Department, actor.department_id)
     return _neutral(body) if general_leave_wording(department, actor) else body
 
 
 def disclose_leave(db, actor, body, *, category_only=False, own_only=False, opaque_fields=()):
     """`body` in this reader's leave wording, with `leave` on every UNAVAILABLE item. Use the returned value."""
-    return _add_leave(db, actor, with_leave_wording(db, actor, body), category_only=category_only, own_only=own_only,
-                      opaque_fields=opaque_fields)
+    department = current_request_parent(db, m.Department, actor.department_id)  # Held here, so it is read once.
+    if general_leave_wording(department, actor):
+        body = _neutral(body)
+    return _add_leave(db, actor, body, category_only=category_only, own_only=own_only, opaque_fields=opaque_fields)
 
 
 def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_fields=()):

@@ -37,6 +37,12 @@ N.prototype.matches=function(s){
 };
 const main=document.createElement('main');main.id='main';body.append(main);
 const api=await mod('api.js'),dom=await mod('dom.js'),picker=await mod('date_picker.js');
+// A busy button shows its spinner after 300 ms and then keeps it, and stays disabled, for at least 400 ms: on a slow
+// machine a test's next press or automatic check met a disabled button and did nothing. Here no work counts as slow.
+{
+  const {SHOW_AFTER}=await mod('loading.js'),start=globalThis.setTimeout;
+  globalThis.setTimeout=(run,ms,...rest)=>ms===SHOW_AFTER?0:start(run,ms,...rest);
+}
 ctx.me.person_id='p1';ctx.me.roles=['staff'];ctx.me.display_name='Staff 01';
 ctx.permits=(...ks)=>ks.some(k=>dom.hasAccess(ctx.me.roles,k));
 """ + case + """

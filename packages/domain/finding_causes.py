@@ -312,6 +312,7 @@ EDIT_NON_REFUSING_CODES = (COVERAGE_CODES - DRAFT_STAFFING_GAP_CODES) | MINIMUM_
 # Home and the draft Fix list use the same value; the user-facing wording belongs
 # to the projections, while this value identifies the underlying clinical fact.
 DUTIES_DURING_APPROVED_LEAVE = 'duties_during_approved_leave'
+APPROVED_LEAVE_SENTENCE = 'Duties during approved leave'
 
 
 def approved_leave_duty_ids(data, person_id):

@@ -93,8 +93,9 @@ def stored(h, w):
     return detail['workspace']['revision'], sorted((s['start'], tuple(p['person_id'] for p in s['participants'])) for s in detail['shifts'])
 
 
-def save_without_an_answer(page, dialog, save, kind):
-    """The server saves, its answer is lost, and so is every repeat until the page gives up asking. Returns the key."""
+def save_without_an_answer(page, dialog, save, kind, stores=True):
+    """The server saves, its answer is lost, and so is every repeat until the page gives up asking. `stores=False`: the
+    save itself is still on its way. Returns what was sent."""
     held = []
 
     def hold(route):
@@ -106,9 +107,11 @@ def save_without_an_answer(page, dialog, save, kind):
     began = page.evaluate('Date.now()')
     save.click()
     wait_held(page, held, count=1)
-    answer = route_fetch(held[0])
-    assert answer.ok, answer.text()
-    key = held[0].request.headers['idempotency-key']
+    if stores:
+        answer = route_fetch(held[0])
+        assert answer.ok, answer.text()
+    sent = {'body': held[0].request.post_data, 'headers': held[0].request.all_headers()}
+    key = sent['key'] = sent['headers']['idempotency-key']
     held[0].abort('failed')
     expect(page.locator('#save-state')).to_contain_text('Checking whether it saved', timeout=15000)
     page.clock.fast_forward(1500)
@@ -119,7 +122,7 @@ def save_without_an_answer(page, dialog, save, kind):
     expect(dialog).to_contain_text('Couldn’t confirm whether it saved.')
     page.unroute('**/api/commands', hold)
     page.clock.set_system_time(began + 5_000)
-    return key
+    return sent
 
 
 @DIALOGS
@@ -153,7 +156,7 @@ def test_the_same_values_again_after_a_save_without_an_answer_end_as_that_save(b
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         w, dialog, save, kind, _ = opened(page, h)
-        key = save_without_an_answer(page, dialog, save, kind)
+        key = save_without_an_answer(page, dialog, save, kind)['key']
         once = stored(h, w)
         with page.expect_request(lambda r: r.url.endswith('/api/commands') and r.post_data_json['kind'] == kind) as again:
             save.click()
@@ -164,7 +167,8 @@ def test_the_same_values_again_after_a_save_without_an_answer_end_as_that_save(b
         context.close()
 
 
-def test_an_exchange_answered_after_signing_in_again_is_not_swapped_back_by_an_edit(browser, live_server, h):
+@pytest.mark.parametrize('reopened', [False, True], ids=['same-dialog', 'opened-again'])
+def test_an_exchange_answered_after_signing_in_again_is_not_swapped_back_by_an_edit(browser, live_server, h, reopened):
     """No outage: the session ends while the save is under way, the person signs in again, then the answer comes. It
     belongs to the session before, so the page discards it and does not know that the exchange was saved."""
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -195,12 +199,129 @@ def test_an_exchange_answered_after_signing_in_again_is_not_swapped_back_by_an_e
         expect(dialog.get_by_role('alert')).to_have_text(re.compile('Couldn’t confirm whether it saved. Check the rota before trying again.'))
         expect(dialog).not_to_contain_text('discarded')
         expect(save).to_be_enabled()
-        edit()
-        save.click()
-        page.wait_for_function("""() => {const open = document.querySelector('dialog[open]');
-            return !open || /may be in the rota already/.test(open.textContent);}""")
-        assert stored(h, w) == once
-        expect(dialog).to_contain_text('it may be in the rota already')
+        if reopened:
+            close_exchange(page, dialog)
+            fill_exchange(page, dialog)
+        else:
+            edit()
+        press_and_nothing_more_is_stored(page, h, w, dialog, save, once)
         expect(dialog).not_to_contain_text('Nothing was saved')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('order', ['first stored before the second arrives', 'first arrives after the second is stored'])
+def test_a_first_save_still_running_when_its_receipt_is_asked_is_stored_only_once(browser, live_server, h, order):
+    """The receipt says nothing yet, and the first save reaches the store later: just before the edited second one, or after
+    it. Either way exactly one of the two is stored until the person presses again."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        w, dialog, save, kind, edit = open_exchange(page, h)
+        before = stored(h, w)
+        first = save_without_an_answer(page, dialog, save, kind, stores=False)
+        assert stored(h, w) == before
+        second = []
+
+        def hold(route):  # only the second save, not what follows it
+            if route.request.post_data_json.get('kind') == kind and not second:
+                second.append(route)
+            else:
+                route.continue_()
+        page.route('**/api/commands', hold)
+        edit()
+        with page.expect_response(lambda r: r.url.endswith('/api/commands/' + first['key'])) as receipt:
+            save.click()
+        assert receipt.value.status == 404
+        wait_held(page, second)
+
+        def arrive():
+            return page.context.request.post(live_server + '/api/commands', data=first['body'], headers=first['headers'])
+        if order.startswith('first stored'):
+            assert arrive().status == 200
+            once = stored(h, w)
+            second[0].continue_()
+            expect(dialog).to_contain_text('it may be in the rota already')
+            assert stored(h, w) == once
+        else:
+            second[0].continue_()
+            expect(dialog).to_have_count(0)
+            once = stored(h, w)
+            late = arrive()
+            assert (late.status, late.json()['error']['code']) == (409, 'STALE_REVISION')
+            assert stored(h, w) == once
+        assert once[0] == before[0] + 1
+    finally:
+        context.close()
+
+
+def close_exchange(page, dialog):
+    dialog.get_by_role('button', name='Cancel', exact=True).click()
+    discard = page.get_by_role('button', name=re.compile('^Discard'))
+    page.wait_for_function("""() => !document.querySelector('dialog[open]')
+        || [...document.querySelectorAll('dialog[open] button')].some(b => b.textContent.startsWith('Discard'))""")
+    if discard.count():
+        discard.click()
+    expect(dialog).to_have_count(0)
+
+
+def fill_exchange(page, dialog):
+    planner_tool(page, 'Exchange two assignments')
+    for index, label in enumerate(('First assignment', 'Second assignment')):
+        pick(dialog.get_by_label(label, exact=True), index)
+    dialog.get_by_label('Change reason', exact=True).fill('Second note')
+
+
+def press_and_nothing_more_is_stored(page, h, w, dialog, save, once):
+    save.click()
+    page.wait_for_function("""() => {const open = document.querySelector('dialog[open]');
+        return !open || /may be in the rota already|try saving again/.test(open.textContent);}""")
+    assert stored(h, w) == once
+    expect(dialog).to_contain_text('an earlier save of yours could not be confirmed: it may be in the rota already')
+
+
+@pytest.mark.parametrize('updates', [True, False], ids=['live-updates', 'no-live-updates'])
+def test_a_dialog_opened_again_after_a_save_without_an_answer_stores_nothing_by_itself(browser, live_server, h, updates):
+    # The browser's clock is moved to end the page's three minutes of asking; the session case below does without that.
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        w, dialog, save, kind, _ = open_exchange(page, h)
+        lines = re.compile(r'/api/(events|pulse|workspaces/)')
+        if not updates:
+            page.route(lines, lambda route: route.abort('failed'))
+        save_without_an_answer(page, dialog, save, kind)
+        once = stored(h, w)
+        close_exchange(page, dialog)
+        fill_exchange(page, dialog)
+        if not updates:
+            page.unroute(lines)
+        press_and_nothing_more_is_stored(page, h, w, dialog, save, once)
+    finally:
+        context.close()
+
+
+def test_a_dialog_opened_while_the_rota_is_read_again_stores_nothing_by_itself(browser, live_server, h):
+    """The page ends its hold when that read is done, but the dialog still shows the rota from before it."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        w, dialog, save, kind, _ = open_exchange(page, h)
+        save_without_an_answer(page, dialog, save, kind)
+        once = stored(h, w)
+        close_exchange(page, dialog)
+        reads, released = [], []
+
+        def hold(route):
+            if released:
+                route.continue_()
+            else:
+                reads.append(route)
+        page.route(re.compile(r'/api/workspaces/' + w['id']), hold)
+        page.get_by_role('button', name='Check the rota', exact=True).first.click()
+        wait_held(page, reads)
+        fill_exchange(page, dialog)
+        released.append(True)
+        for read in reads:
+            read.continue_()
+        expect(page.locator('#save-state')).not_to_contain_text('Couldn’t confirm')
+        press_and_nothing_more_is_stored(page, h, w, dialog, save, once)
     finally:
         context.close()

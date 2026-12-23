@@ -487,8 +487,12 @@ const PLAIN:Record<string,string>={
 // UNAVAILABLE_OUTCOME, the one list); every other 503 (COMMAND_WRITE_TIMEOUT included: a commit-phase failure can follow
 // the save), uncoded or unlisted, is unknown and confirmed as above, never said "not saved".
 const definiteRefusal=(code:string)=>(UNAVAILABLE_OUTCOME as Record<string,string>)[code]==='definite';
-export const unknownOutcome=(e:unknown)=>e instanceof ApiError&&(e.code==='NETWORK_UNCERTAIN'||e.code==='UNEXPECTED_RESPONSE'
+const unknownOutcome=(e:unknown)=>e instanceof ApiError&&(e.code==='NETWORK_UNCERTAIN'||e.code==='UNEXPECTED_RESPONSE'
   ||[502,504].includes(e.status)||e.status===503&&!definiteRefusal(e.code));
+/** Whether this save may be stored although no answer said so. An unlisted server fault does not rule it out either, and an
+ *  answer discarded with the session it belonged to says nothing. A definite refusal, whatever its status, does rule it out. */
+const mayBeSaved=(e:unknown)=>e instanceof UnconfirmedSave||unknownOutcome(e)
+  ||e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.status>=500&&!definiteRefusal(e.code));
 const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 // The first try with no answer by COMMAND_TIMEOUT_MS is abandoned and its outcome is unknown (confirmed as above), so
 // "Saving…" never hangs. A replay of a committed command answers at once with its receipt, so each replay gets only
@@ -626,6 +630,18 @@ export const clearUnconfirmedSave=(rotaId?:string,since=unconfirmedMarks)=>{
     if(left.length)unconfirmedKeys.set(k,{rotas:left,mark});else unconfirmedKeys.delete(k);
   }
 };
+/** Per rota, the newest revision for which an own edit was sent whose outcome is unknown (Infinity: sent without one). It
+ *  outlasts the hold above: that ends once the page has read the rota again, while a form opened before still shows the
+ *  rota from before. */
+const maybeSavedAt=new Map<string,number>();
+const noteMaybeSaved=(kind:string,rotas:string[],revision=Infinity)=>{
+  if(!DRAFT_EDITS.has(kind)&&kind!=='workspace.undo'&&kind!=='workspace.redo')return;
+  for(const r of rotas.length?rotas:[UNCONFIRMED_ALL])maybeSavedAt.set(r,Math.max(maybeSavedAt.get(r)??0,rotas.length===1?revision:Infinity));
+};
+/** Whether the rota as it was at `revision` may lack an own edit that is stored all the same. A later revision either shows
+ *  that edit or proves that it can no longer be stored. */
+export const mayLackOwnSave=(rotaId:string,revision:number)=>ownUnconfirmedNow(rotaId)
+  ||[rotaId,UNCONFIRMED_ALL].some(r=>(maybeSavedAt.get(r)??-1)>=revision);
 /** What a long save says beside the steps it holds, and how to end it there (a merge job). */
 export type WayOut={words:string;label:string;run:()=>unknown};
 const pendingWay=()=>[...pendingSaves.values()].find(p=>p.way)?.way;
@@ -860,6 +876,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     const sameSession=generation===sessionGeneration;
     // Mark unconfirmed BEFORE removing token / decrementing ownInFlight / firing rota-save-settled so Submit never unlocks.
     if(blocks&&sameSession&&(caught instanceof UnconfirmedSave||(caught as ApiError)?.code==='SAVE_UNCONFIRMED'))markUnconfirmed(rotas,key);
+    if(mayBeSaved(caught))noteMaybeSaved(kind,rotas,expected_revision);
     if(sameSession){
       if(checking&&own)confirming--;
       inFlight=Math.max(0,inFlight-1);

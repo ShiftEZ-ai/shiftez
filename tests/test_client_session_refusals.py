@@ -1261,7 +1261,7 @@ held.send();await done();assert.ok(!closed);
 if(renewed)assert.deepEqual(alerts(),['Couldn’t confirm whether it saved. Check the rota before trying again.']);
 change(reason,'Second');await press();
 assert.equal(stored.length,1,'saved a second time by itself');assert.ok(!closed);
-assert.match(form.textContent,/an earlier save from here could not be confirmed: it may be in the rota already/);
+assert.match(form.textContent,/an earlier save of yours could not be confirmed: it may be in the rota already/);
 assert.doesNotMatch(form.textContent,/Nothing was saved/);
 await tick(900);await settle();assert.equal(stored.length,1);
 submit(form);await until(()=>closed);
@@ -1276,4 +1276,117 @@ found=()=>json(preview);const known=read;read=async()=>fail(503);
 change(reason,'First');await press();assert.ok(!closed);assert.deepEqual(stored,[]);
 read=known;submit(form);await until(()=>closed);
 assert.equal(stored.length,1);assert.equal(stored[0].expected_revision,5);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('status,code', [(503, 'RULE_CATALOGUE_BUSY'), (503, 'DATABASE_READ_TIMEOUT'), (429, 'RATE_LIMITED')])
+def test_a_definite_refusal_is_never_taken_for_a_save_that_may_have_gone_through(client_modules, kind, status, code):
+    run(client_modules, f"const kind='{kind}',status={status},code='{code}';" + REVIEW + r"""
+found=()=>json(preview);const save=first;first=()=>refusal(status,code);
+change(reason,'First');await press();assert.ok(!closed);assert.deepEqual(stored,[]);assert.equal(writes.length,1);
+// The rota moved on through somebody else: the ordinary retry saves these values, without a word about an earlier save.
+change(reason,'Second');submit(form);await until(()=>closed);
+assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[5,'Second']]);
+assert.doesNotMatch(form.textContent,/may be in the rota|could not be confirmed/);
+""")
+
+
+# A save that ends without any answer: api.ts asks again until its time is up. The harness lets that time pass at once.
+UNANSWERED = REVIEW + r"""
+let ahead=0;const begun=Date.now,later=globalThis.setTimeout;Date.now=()=>begun()+ahead;
+globalThis.setTimeout=(run,ms,...rest)=>{if(ms>=1000&&ms<60000){ahead+=ms;return later(run,0,...rest);}return later(run,ms,...rest);};
+found=()=>json(preview);rota.revision=4;
+const store=first,ask=globalThis.fetch,receipts=new Map(),lost=()=>{throw new TypeError('no answer');};
+let silent=true,commits=true,asked=[],receipt=key=>receipts.has(key)?json({status:'committed',result:receipts.get(key)}):refusal(404,'RECEIPT_NOT_FOUND');
+globalThis.fetch=async(path,opts={})=>{
+  if(path.startsWith('/api/commands/')){const key=decodeURIComponent(path.slice(14));asked.push(key);return silent?lost():receipt(key);}
+  if(path!=='/api/commands'||!silent)return ask(path,opts);
+  const key=new Headers(opts.headers).get('Idempotency-Key'),q=JSON.parse(opts.body);writes.push(q);
+  if(commits&&!receipts.has(key)&&q.expected_revision===rota.revision){stored.push(q);rota.revision++;receipts.set(key,{workspace:{...rota}});}
+  return lost();
+};
+const unanswered=async note=>{
+  silent=true;change(reason,note);submit(form);
+  while(saveButton.hasAttribute('aria-busy')){for(const [id,timer] of [...timers])if(timer.ms<60000){timers.delete(id);ahead+=timer.ms;timer.fn();}await settle();}
+  silent=false;assert.match(form.textContent,/Couldn’t confirm whether it saved/);
+};
+const warned=/it may be in the rota already/;
+"""
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('answer', ['fails', 'refused', 'slow'])
+def test_without_a_usable_receipt_nothing_is_saved_by_itself(client_modules, kind, answer):
+    run(client_modules, f"const kind='{kind}',how='{answer}';" + UNANSWERED + r"""
+await unanswered('First');assert.equal(stored.length,1);
+const held=hold();
+receipt=how==='fails'?lost:how==='refused'?()=>refusal(403,'FORBIDDEN'):async()=>{await held.promise;return refusal(404,'RECEIPT_NOT_FOUND');};
+const before=writes.length;change(reason,'Second');submit(form);await until(()=>asked.length);await settle();
+if(how==='slow'){assert.equal(writes.length,before,'nothing is sent while the receipt is on its way');held.send();}
+await done();await settle();
+assert.ok(!closed);assert.equal(stored.length,1);assert.match(form.textContent,warned);
+await tick(900);await settle();assert.equal(stored.length,1);
+submit(form);await until(()=>closed);assert.deepEqual(stored.map(q=>q.payload.reason),['First','Second']);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+def test_after_two_saves_without_an_answer_nothing_is_saved_by_itself(client_modules, kind):
+    run(client_modules, f"const kind='{kind}';" + UNANSWERED + r"""
+// The first one was stored; the edited second one never was, because the first had moved the rota on.
+await unanswered('First');receipt=()=>refusal(404,'RECEIPT_NOT_FOUND');
+await unanswered('Second');assert.deepEqual(stored.map(q=>q.payload.reason),['First']);
+receipt=key=>receipts.has(key)?json({status:'committed',result:receipts.get(key)}):refusal(404,'RECEIPT_NOT_FOUND');
+change(reason,'Third');await press();
+assert.deepEqual(stored.map(q=>q.payload.reason),['First']);assert.ok(!closed);
+assert.match(form.textContent,/it may be in the rota already|went through after all/);
+""")
+
+
+@pytest.mark.parametrize('kind', DIALOG_KINDS)
+@pytest.mark.parametrize('how', ['no answer', 'server fault'])
+@pytest.mark.parametrize('opened', ['after it', 'before it', 'after the rota was read again'])
+def test_another_form_never_repeats_by_itself_a_save_that_may_have_gone_through(client_modules, kind, how, opened):
+    # The page's hold on the rota ends as soon as the rota was read again; a form opened before that read still shows the old rota.
+    run(client_modules, f"const kind='{kind}',how='{how}',opened='{opened}';" + UNANSWERED + r"""
+const open=revision=>{
+  const other={closed:false},box=document.createElement('div');main.append(box);
+  dom.formInto(box,()=>{other.closed=true;},()=>{},f=>{
+    const note=document.createElement('textarea');f.append(note);
+    return draftImpact(f,ctx,()=>({kind,expected_revision:revision,payload:{workspace_id:'w1',reason:note.value}}),false);
+  });
+  other.form=box.querySelector('form');other.note=other.form.querySelector('textarea');const save=buttonText(other.form,'Save');
+  other.press=async()=>{submit(other.form);await until(()=>other.closed||!save.hasAttribute('aria-busy'));await settle();};
+  return other;
+};
+let other=opened==='before it'?open(4):null;
+if(how==='no answer'){await unanswered('First');assert.ok(api.ownUnconfirmedNow('w1'));}
+else{
+  silent=false;first=()=>{store();rota.revision++;return refusal(500,'INTERNAL_ERROR');};
+  change(reason,'First');await press();assert.ok(!closed);
+}
+assert.equal(stored.length,1);assert.equal(rota.revision,5);
+if(opened==='after it')other=open(4);
+api.clearUnconfirmedSave('w1');assert.ok(!api.ownUnconfirmedNow('w1'));
+if(opened==='after the rota was read again'){
+  // It shows that save already. Somebody else then moves the rota on: the ordinary retry.
+  other=open(5);rota.revision=6;change(other.note,'Second');await other.press();
+  assert.ok(other.closed);assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[4,'First'],[6,'Second']]);
+}else{
+  change(other.note,'Second');await other.press();
+  assert.ok(!other.closed);assert.equal(stored.length,1,'saved a second time by itself');assert.match(other.form.textContent,warned);
+  await tick(900);await settle();assert.equal(stored.length,1);
+  await other.press();assert.ok(other.closed);
+  assert.deepEqual(stored.map(q=>[q.expected_revision,q.payload.reason]),[[4,'First'],[5,'Second']]);
+}
+""")
+
+
+def test_an_unknown_save_in_one_rota_says_nothing_about_another(client_modules):
+    run(client_modules, "const kind='draft.swap';" + UNANSWERED + r"""
+const swap=(workspace_id,revision)=>api.command('draft.swap',{workspace_id,reason:'Elsewhere'},undefined,revision);
+silent=false;first=()=>refusal(500,'INTERNAL_ERROR');await assert.rejects(swap('w2',9));
+assert.ok(api.mayLackOwnSave('w2',9));assert.ok(api.mayLackOwnSave('w2',4));assert.ok(!api.mayLackOwnSave('w2',10));
+assert.ok(!api.mayLackOwnSave('w1',4));
 """)

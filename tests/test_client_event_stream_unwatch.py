@@ -134,7 +134,7 @@ let renewResult = true, panelUnwatch = null;
 const pulses = [], queued = [], polls = [], driftNotes = [], liveChangeNotes = [], panelJobs = [];
 const sessionRecovery = () => async () => renewResult;
 const noteDriftInputs = (c, rev) => driftNotes.push([c, rev]);
-const sayLiveChanges = p => liveChangeNotes.push(p);
+const sayLiveChanges = p => {{ liveChangeNotes.push(p); return false; }};  // the page did not start again
 const savingNow = () => false;
 const ownChange = () => false;
 const hasListChange = (changes, _own, scopes, moved) =>

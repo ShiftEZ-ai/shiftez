@@ -39,11 +39,11 @@ function glide(node:HTMLElement,first:DOMRect,last:DOMRect,bow:number,m:Motion){
 // Paper shows the run's grid as it is (the stylesheet's print rule does not reach script animations).
 globalThis.addEventListener?.('beforeprint',()=>{for(const a of document.getAnimations())if(!(a instanceof CSSAnimation||a instanceof CSSTransition))a.finish();});
 const RISE=300,FADE=260,CARET=420;
-/** Shows `node`, already as it is now, coming in: rising from inside its box (it clips what is outside), or fading. */
+/** Shows `node`, already as it is now, coming in: rising a little (its box clips what is outside, so the first frame can be read), or fading. */
 function enter(node:HTMLElement,style:Style,m:Motion){
   if(style==='none')return;
-  if(style==='roll')node.animate([{opacity:.4,transform:'translateY(50%)'},{opacity:1,transform:'none'}],{duration:RISE*m.speed,easing:EASE});
-  else node.animate([{opacity:.4},{opacity:1}],{duration:FADE*m.speed,easing:'ease-out'});
+  if(style==='roll')node.animate([{opacity:.6,transform:'translateY(15%)'},{opacity:1,transform:'none'}],{duration:RISE*m.speed,easing:EASE});
+  else node.animate([{opacity:.6},{opacity:1}],{duration:FADE*m.speed,easing:'ease-out'});
 }
 /** A name or code that changed: `retype` adds a caret behind it for a moment. */
 function swapText(node:HTMLElement|null,to:string,style:Style,m:Motion){
@@ -52,7 +52,7 @@ function swapText(node:HTMLElement|null,to:string,style:Style,m:Motion){
   if(style==='retype'){node.classList.add('asl-caret');node.animate([{opacity:.75},{opacity:.75,offset:.8},{opacity:0}],{duration:CARET*m.speed,pseudoElement:'::after'}).onfinish=()=>node.classList.remove('asl-caret');}
 }
 /** A count that changed (the Open places "+n", a gap's "+ 2 open places") nudges once. */
-const nudge=(node:HTMLElement,m:Motion)=>{if(!m.reduced)node.animate([{opacity:.4,transform:'translateY(-3px)'},{opacity:1,transform:'none'}],{duration:180*m.speed});};
+const nudge=(node:HTMLElement,m:Motion)=>{if(!m.reduced)node.animate([{opacity:.6,transform:'translateY(-3px)'},{opacity:1,transform:'none'}],{duration:180*m.speed});};
 
 /* ---- the grids ---- */
 /** A saved chip the preview changes stands for another assignment until Apply redraws the grid: a copy takes its place,

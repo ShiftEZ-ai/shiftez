@@ -753,3 +753,7 @@ def test_the_live_grid_is_true_without_its_animations():
     assert not re.findall(r"textContent\s*=\s*''|el\('(?:b|span)',\{[^{}]*\},''\)\)", live)
     ends = re.findall(r'\.?(?:onfinish|oncancel)\s*=\s*([^;]+);', live)
     assert ends and not [e for e in ends if '.remove()' in e or 'textContent' in e], ends
+    # Small text in boxes that clip: strong and nearly in place from the first frame, or half a line is all there is to read.
+    starts = re.findall(r'\.animate\(\[\{([^{}]*)\}', live)
+    assert starts and not [f for f in starts if any(float(v) < .6 for v in re.findall(r'opacity:([\d.]+)', f))
+                           or any(float(v) > 20 for v in re.findall(r'([\d.]+)%', f))], starts

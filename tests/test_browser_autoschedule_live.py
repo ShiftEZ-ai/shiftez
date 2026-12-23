@@ -349,7 +349,7 @@ def test_the_live_grid_is_true_while_its_animations_stand_still(browser, cp_serv
             expect(at(session, person)).to_have_text(re.compile(r'\w'))
             seen = at(session, person).evaluate("""n=>{const t=n.querySelector('b,.pchip-name'),r=t.getBoundingClientRect(),o=n.getBoundingClientRect();
               return {opacity:getComputedStyle(n).opacity*getComputedStyle(t).opacity,inside:(Math.min(r.bottom,o.bottom)-Math.max(r.top,o.top))/r.height};}""")
-            assert seen['opacity'] >= .35 and seen['inside'] >= .5, seen
+            assert seen['opacity'] >= .55 and seen['inside'] >= .8, seen
         expect(at(s1, a)).to_have_count(0)
         expect(at(s2, b)).to_have_count(0)
         page.evaluate("() => dispatchEvent(new Event('beforeprint'))")  # on paper every change is finished
@@ -382,7 +382,7 @@ def test_a_rolling_text_never_shares_its_box_with_the_old_one(browser, cp_server
         for text in (step, name):
             assert text.count() == 1, text.all_text_contents()
             seen = text.evaluate(SEEN)
-            assert seen['opacity'] >= .35 and seen['inside'] >= .5, seen
+            assert seen['opacity'] >= .55 and seen['inside'] >= .8, seen
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

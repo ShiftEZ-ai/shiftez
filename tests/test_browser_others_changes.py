@@ -251,6 +251,27 @@ def test_a_refresh_that_finds_nothing_new_lifts_what_the_failed_one_held(desk, s
     assert footer.locator('.page-status').inner_text() == said
 
 
+def test_the_fix_list_kept_after_a_failed_refresh_holds_submit_too(desk):
+    d = desk()
+    navigate(d.page, f'schedule/issues?draft={d.id}')
+    submit, footer = d.page.locator('.fix-bar [data-step]'), d.page.locator('.app-footer')
+    expect(submit).not_to_have_attribute('aria-disabled', 'true')
+    d.settle()
+    reads = re.compile(r'/api/(me|catalogues|workspaces/.*)(\?.*)?$')  # every read of the refresh
+    d.page.route(reads, lambda route: route.fulfill(**refusal(500, 'INTERNAL_ERROR')))
+    reconnect(d.page)
+    d.settle()
+    expect(footer).to_contain_text('May be out of date')
+    expect(submit).to_have_attribute('aria-disabled', 'true')
+    expect(submit).to_have_attribute('data-tip', 'Couldn’t refresh this rota. Retry first.')
+    d.page.unroute(reads)
+    d.page.locator('#main > .stale-banner').get_by_role('button', name='Retry', exact=True).click()
+    d.settle()
+    expect(d.page.locator('#main > .stale-banner')).to_have_count(0)
+    expect(submit).not_to_have_attribute('aria-disabled', 'true')
+    expect(footer).not_to_contain_text('May be out of date')
+
+
 @pytest.mark.parametrize('status,code', [(403, 'FORBIDDEN'), (404, 'NOT_FOUND')])
 @pytest.mark.parametrize('typing', [False, True], ids=['reading', 'typing'])
 def test_nothing_stays_of_a_rota_that_may_no_longer_be_read(desk, status, code, typing):

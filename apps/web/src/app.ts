@@ -1761,10 +1761,10 @@ function showStale(on:boolean,error?:unknown){
     if(said)banner.querySelector(':scope>span')?.append(' · '+said);
     banner.prepend(icon('alert'));banner.append(button('Retry',retryRefresh,'secondary small'));staleBanner={text:key,node:banner};}
   main.prepend(staleBanner.node);
-  if(refreshFailed&&view==='schedule'&&!schedSubPage())rotaMayBeOld();
+  if(refreshFailed&&view==='schedule')rotaMayBeOld();
 }
-/** A rota kept on screen after its refresh failed: the footer says so too, and no step (Submit, Approve, Publish) acts on
- *  it as current. The next draw that reads builds new ones. */
+/** A rota or its Fix list kept on screen after its refresh failed: the footer says so too, and no step (Submit, Approve,
+ *  Publish) acts on it as current. The next draw that reads builds new ones. */
 function rotaMayBeOld(){
   for(const b of document.querySelectorAll<HTMLElement>(STEP_BUTTONS))addStepHold(b,'stale',{why:'Couldn’t refresh this rota. Retry first.',shown:true});
   const pills=document.querySelector<HTMLElement>('.app-footer .fix-pills:not(.fix-stale)');

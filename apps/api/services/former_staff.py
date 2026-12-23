@@ -102,26 +102,27 @@ def checked(db, validation, people=None):
     return with_current_labels(db, validation, people or ((validation or {}).get('fix_list_context') or {}).get('people'))
 
 
-def _recorded(value):
-    """id -> name from the entries of an answer that have both."""
-    found = {}
-    for item in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
-        found.update(_recorded(item))
-    if isinstance(value, dict) and isinstance(pid := value.get('person_id') or value.get('id'), str):
-        found.update({pid: value[key] for key in ('name', 'person_name', 'display_name') if isinstance(value.get(key), str) and value[key]})
-    return found
-
-
 def of_run(db, actor, job, answer):
     """A job's answer for a reader. The people it recorded are read only where the answer is about one who left."""
-    if not _mentioned(answer, set(db.scalars(erased_people(actor.organisation_id)))):
+    P, H, organisation = m.Person, m.DefinitionHistory, actor.organisation_id
+    erased = set(db.scalars(erased_people(organisation)))
+    gone = left(db, _mentioned(answer, erased)) if erased else {}
+    if not gone:
         return answer
-    source, result = m.Job.input_snapshot, m.Job.result
-    # A generation run records its people, a rule check those of both sides, and a rota check or a preview keeps them in
-    # its result. Fill options have each name beside its id only.
-    kept = db.execute(select(source['people'], source['baseline', 'people'], result['fix_list_context', 'people'],
-                             result['validation', 'fix_list_context', 'people']).where(m.Job.id == job.id)).one()
-    answer = with_current_labels(db, answer, next(filter(None, kept), None) or _recorded(answer))
+    people = db.scalar(select(m.Job.input_snapshot['people']).where(m.Job.id == job.id))
+    if people:
+        answer = with_current_labels(db, answer, people, gone=gone)
+    else:
+        # Only an Auto-schedule run records its people beside its answer. Of any other job, take each name they have had.
+        people = dict(db.execute(select(P.id, P.display_name).where(P.organisation_id == organisation)).all())
+        names = {}
+        for pid, name in db.execute(select(H.object_id, H.snapshot['display_name'].as_string()).where(
+                H.kind == 'people', H.object_id.in_(gone)).order_by(H.object_id, H.object_revision)):
+            if name and name != gone[pid]:
+                names.setdefault(pid, {})[name] = True
+        for turn in range(max(map(len, names.values()), default=0)):
+            now = {pid: [*had][turn] for pid, had in names.items() if turn < len(had)}
+            answer = with_current_labels(db, answer, {**people, **now}, gone={pid: gone[pid] for pid in now})
     result = answer.get('result') if isinstance(answer, dict) else None
     if isinstance(result, dict) and result.get('changes_by_cause'):
         # A row here has its cause's sentence and id, and only the cause names its people by id.

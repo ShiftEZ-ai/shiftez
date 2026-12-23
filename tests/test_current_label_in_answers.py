@@ -19,6 +19,7 @@ from apps.api.services.audit_log import former_staff_label
 from apps.api.services.common import neutral_notification_title
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF
 from apps.worker import main as worker
+from packages.contracts.tenancy import JOB_PAYLOADS
 from packages.domain.candidate_evidence import candidate_evidence
 from .api_command_cases import at
 from .governance_support import identity
@@ -27,6 +28,7 @@ from .outbox_support import process_one_after_undo
 from .test_former_staff_label import FIRST, STAYS, leave, person
 from .test_leave_disclosure import setting
 from .test_leave_wording_everywhere import PERIOD, kinds_named, table, world  # noqa: F401
+from .test_perf5_edit_reply import merge_setup, queued_preview
 from .test_published_changes import change
 from .test_staff_swaps import _build_source_pair, fixed_clock  # noqa: F401
 from .test_swap_name_privacy import SUFFIX, published_swap
@@ -232,8 +234,32 @@ def test_a_finished_run_and_its_parts(h):
     assert saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot') == before
 
 
-def queued(h, kind, workspace, person_id):
-    """Start one job of this kind that is about the person."""
+JOBS_WITHOUT_A_NAME = {
+    'catalogue_proof': 'compares rules and scores of whole rotas; its result has ids, counts and yes or no',
+    'generation_sequence': 'its own answer has ids and fixed sentences, and /api/jobs/{id} refuses it',
+    'swap_audience': 'keeps a count only',
+}
+
+
+def about_one_person(h, person_id):
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'metric': 'duties',
+              'comparison': 'minimum', 'amount': 3}, {'person_id': person_id})
+
+
+def start_job(h, kind, person_id, colleague):
+    """Queue one job of this kind that is about the person."""
+    if kind in ('merge_preview', 'merge_apply'):
+        target, source = merge_setup(h)
+        about_one_person(h, person_id)
+        preview = queued_preview(h, target, source)
+        if kind == 'merge_preview':
+            return preview
+        assert h.process_jobs()
+        merge = h.get('coordinator', '/api/jobs/' + preview['id'])['job']['result']['merge']['id']
+        return h.command('coordinator', 'workspace.merge.apply', {'merge_id': merge, 'reason': 'Synthetic merge'}, target['id'], target['revision'])['job']
+    about_one_person(h, person_id)
+    workspace = h.shift(h.workspace(), people=[person_id])['workspace']
+    workspace = h.shift(workspace, at(6), at(6, '12:00'), people=[] if kind == 'fill_options' else [colleague])['workspace']
     body = {'workspace_id': workspace['id'], 'expected_revision': workspace['revision']}
     if kind == 'fill_options':
         shift = next(row['id'] for row in h.detail(workspace['id'])['shifts'] if not row['participants'])
@@ -244,39 +270,46 @@ def queued(h, kind, workspace, person_id):
             'workspace_id': workspace['id'], 'assignment_type_id': h.seed['type'], 'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
             **when, 'participants': [{'person_id': person_id, **when}], 'attributes': {}, 'override_reason': 'Synthetic assignment for a preview'}})
     else:
-        return h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': kind}, revision=workspace['revision'])['job']['id']
+        return h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': kind}, revision=workspace['revision'])['job']
     assert reply.status_code == 202, reply.text
-    return reply.json()['job']['id']
+    return reply.json()['job']
 
 
 @BACKENDS
-@pytest.mark.parametrize('kind', ['generation', 'feasibility', 'validation', 'fill_options', 'planner_preview'])
+@pytest.mark.parametrize('kind', sorted(JOB_PAYLOADS.keys() - JOBS_WITHOUT_A_NAME))
 def test_each_kind_of_job_about_a_rule_for_one_person(h, kind):
-    """Each kind keeps its people in another place, and a run groups its changes under the sentence of a cause."""
+    """The kinds come from the list that scripts/check_tenancy.py holds complete. A new one is tried here, or gets its reason."""
     people = named_people(h)
-    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'metric': 'duties',
-              'comparison': 'minimum', 'amount': 3}, {'person_id': people[0]})
-    workspace = h.shift(h.workspace(), people=people[:1])['workspace']
-    workspace = h.shift(workspace, at(6), at(6, '12:00'), people=[] if kind == 'fill_options' else people[1:2])['workspace']
-    run = queued(h, kind, workspace, people[0])
+    run = start_job(h, kind, *people[:2])['id']
     assert h.process_jobs()
     path = '/api/jobs/' + run
-    kept = {part: h.get('coordinator', path + part)['job'] for part in ('', '?full=true', '/status')}
-    named = {part for part, job in kept.items() if FIRST in json.dumps(job)}
+
+    def answers():
+        replies = {part: h.client('coordinator').get(path + part) for part in ('', '?full=true', '/status')}
+        # Nothing for a browser to keep, so there is no older answer to show again.
+        assert all(reply.headers['cache-control'] == 'no-store' and 'etag' not in reply.headers for reply in replies.values())
+        shown = {part: reply.json()['job'] for part, reply in replies.items()}
+        return {**shown, 'list': h.get('coordinator', '/api/jobs?workspace_id=' + shown['']['workspace_id'])}
+    kept = answers()
+    named = {part for part, answer in kept.items() if FIRST in json.dumps(answer)}
     assert named == {'', '?full=true'} | ({'/status'} if kind in ('validation', 'fill_options') else set())
-    assert all(job['status'] == 'succeeded' for job in kept.values())
+    assert kept['']['status'] == 'succeeded'
     before = saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot')
     label = leave(h, people[0])
-    for part, earlier in kept.items():
-        shown = h.get('coordinator', path + part)['job']
-        assert FIRST not in json.dumps(shown) and (label in json.dumps(shown)) == (part in named), part
-        assert (SECOND in json.dumps(shown)) == (SECOND in json.dumps(earlier)), part
-    if kind == 'generation':
-        grouped, earlier = (job['result']['changes_by_cause'] for job in (h.get('coordinator', path)['job'], kept['']))
-        assert any(label in str(row['sentence']) for row in grouped)
-        assert [{**row, 'sentence': str(row['sentence']).replace(label, FIRST)} for row in grouped] == [
-            {**row, 'sentence': str(row['sentence'])} for row in earlier]
-    assert FIRST not in h.client('coordinator').get(f'/api/jobs?workspace_id={workspace["id"]}').text
+    # A run that was stopped or failed later may still have the result it had by then.
+    for status in ('succeeded', 'running', 'failed', 'cancelled'):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Job, run).status = status
+        for part, shown in answers().items():
+            assert FIRST not in json.dumps(shown), (part, status)
+            if status == 'succeeded':
+                assert (label in json.dumps(shown)) == (part in named), part
+                assert (SECOND in json.dumps(shown)) == (SECOND in json.dumps(kept[part])), part
+        if status == 'succeeded' and kind == 'generation':
+            grouped, earlier = (job['result']['changes_by_cause'] for job in (h.get('coordinator', path)['job'], kept['']))
+            assert any(label in str(row['sentence']) for row in grouped)
+            assert [{**row, 'sentence': str(row['sentence']).replace(label, FIRST)} for row in grouped] == [
+                {**row, 'sentence': str(row['sentence'])} for row in earlier]
     assert saved(h, m.Job, run, 'result', 'result_summary', 'input_snapshot') == before
 
 

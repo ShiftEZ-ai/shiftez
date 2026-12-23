@@ -27,7 +27,7 @@ import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
 import {ruleProblemDetails,type RuleNotice} from './rule_notices.js';
-import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext} from './generated.js';
+import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {goalMeasure,METRIC_WORDS,RANKED_METRICS,RANKED_OFF,RANKED_TURNS,rankedMeasure,turnSettings} from './balance_goal.js';
@@ -71,6 +71,7 @@ export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;nav
   /** Existing dated exception requests and their independent approval. */exceptions?:()=>void;
   staffing?:()=>void;
   /** Shared full rule detail, including source and history. */openRule?:(rule:Row)=>void;
+  /** The same detail for a catalogue rule without a page of its own: Review while it waits, Retire once in force. */openSheet?:(rule:Row)=>void;
   /** Resolve a policy UUID or scheduling-fact UUID to its canonical rule/line or person-fact destination. */
   resolveSource?:(id:string,opts?:{lineId?:string;personId?:string})=>Promise<boolean>;
   /** One row of a rule: a catalogue rule's line, or an older rule's person row. */openLine?:(ruleId:string,at:{lineId?:string;personId?:string})=>void;
@@ -598,8 +599,10 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   let data=await (o.ahead||readRuleCatalogue(ctx,{version,fresh:o.opening&&(drafts.size>0||anyRuleProposing())}));
   learnLive(data);
   const entry=o.parts[0]&&data.entries.find(e=>e.id===o.parts[0]);
-  if(entry){rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}
+  const unlisted=o.parts[0]?unlistedNote(unlistedRules(ctx,data).filter(p=>p.definition.rule.id===o.parts[0]),o):'';
+  if(entry){target.append(unlisted);rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}
   if(o.parts[0]){
+    if(unlisted){target.append(sectionHead('Rules',''),unlisted);return;}
     if(o.resolveSource&&await o.resolveSource(o.parts[0],{lineId:o.parts[1]}))return;
     target.append(note('This rule is not available. Choose one from Rules.','warning'));return;
   }
@@ -965,6 +968,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     movedNote(e,names,()=>void refresh()),waiting||'',
     ...ruleProblemDetails(dateNotices,{openLine:id=>panel.open(id),has:id=>saved.some(l=>l.id===id)}),issues,
     editable&&e.legacy_leads?leadsNote(e.legacy_leads):'',
+    editable?familyNote(e,names,changes,refresh):'',
     table.root,marks.watch(table.root,...(waiting?[waiting]:[])),add?el('div',{class:'rc-add'},add):'',
     live&&o.inDraft?o.inDraft(live):'',
     footerStatus(status));
@@ -1043,6 +1047,72 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
       throw new Error('Duty type leadership changed. Review the updated lines, then propose again.');}throw err;}
     notify(`Proposed; ${e.name} applies once another authorised person approves it.`);await refresh();},'Propose',el('div',{class:'span-2'},on.wrap,shown));
   void load();
+}
+type FamilyVersion=RuleFamilyConflicts['versions'][number];
+const FAMILY_SOURCES:Record<FamilyVersion['source'],string>={catalogue:'This rule',rota_only:'Rota-only rule',legacy:'Older rule'};
+/** One version of a family conflict: what it is, its revision, the dates it applies and why it cannot be joined. */
+export function familyVersionWords(v:FamilyVersion):string{
+  const dates=validText({starts_on:v.effective_from,ends_on:v.effective_to});
+  return [`${FAMILY_SOURCES[v.source]} “${v.name}”`,v.workspace_name||'',`version ${v.revision}`,dates,v.status==='proposed'?'waiting for approval':'',v.reason?`stays: ${v.reason}`:''].filter(Boolean).join(' · ');
+}
+/** The saved lines as the server's consolidation leaves them: changed in place, new ones after, dropped ones gone. */
+export function familyLines(saved:RuleLine[],resolution:NonNullable<RuleFamilyConflicts['resolution']>):RuleLine[]{
+  const changed=new Map(resolution.changed_lines.map(l=>[String(l.id),l as unknown as RuleLine])),gone=new Set(resolution.removed_line_ids);
+  return [...saved.filter(l=>!gone.has(l.id)).map(l=>changed.get(l.id)||l),...[...changed.values()].filter(l=>!saved.some(s=>s.id===l.id))];
+}
+/** Which rotas follow a consolidation: said before proposing it and before approving it. */
+export const FAMILY_ROTAS='Rotas in draft, submitted or approved follow the one version once it is approved; a draft made earlier also keeps the limits it captured. Published rotas keep the rules they were approved under.';
+/** One line of a replaced rule: what it says, and what each line that takes its place says. */
+export function replacedLineWords(e:RuleCatalogueEntry,line:RuleFamilyConflicts['replaces'][number]['lines'][number],names:Namer,rule:Settings={}):string[]{
+  const was=line.was as unknown as RuleLine,now=line.now as unknown as RuleLine[];
+  if(!now.length)return [`${changeWords(e,{kind:'removed',line:was},names,rule)[1]} → no line for the same people, places and dates`];
+  return now.map(l=>{const [before,after]=changeWords(e,{kind:'changed',line:l,was},names,rule);return before===after?`${after} (kept)`:delta(before||'',after);});
+}
+/** The rules one version replaces, each with its old and new lines, and which rotas that reaches. */
+function replacedRules(e:Entry,replaces:RuleFamilyConflicts['replaces'],names:Namer,rule:Settings):HTMLElement[]{
+  return [el('p',{class:'dt-pop-label'},'Replaced once approved'),
+    el('ul',{class:'rc-diff'},...replaces.map(r=>el('li',{},familyVersionWords(r.policy),
+      el('ul',{class:'rc-diff'},...capped(r.lines.flatMap(l=>replacedLineWords(e,l,names,rule)).map(text=>el('li',{},text)),['line','lines']))))),
+    el('small',{class:'muted'},FAMILY_ROTAS)];
+}
+/** A waiting proposal that takes over other rules names them where it is decided; nothing for any other proposal. */
+function proposalReplaces(e:Entry,names:Namer):HTMLElement|string{
+  const p=e.proposed!;
+  if(!((p.definition.merged_ids||[]) as string[]).some(id=>id!==e.rule?.id))return '';
+  const box=el('div',{class:'rc-replaces'});
+  const load=()=>void request<RuleFamilyConflicts>(`/api/rules/catalogue/${encodeURIComponent(e.id)}/conflicts?version=${e.catalogue_version||1}`).then(found=>
+    box.replaceChildren(...(found.replaces.length?replacedRules(e,found.replaces,names,(p.definition.rule.settings||{}) as Settings):[])))
+    .catch(err=>{if(!sessionChanged(err))box.replaceChildren(readFailed('the rules this change replaces',err,load));});
+  load();
+  return box;
+}
+/** Other rules of this family in force on the same dates (rota-only or older ones), before anything is edited: which
+ *  versions, and one version that takes their place. Drawn when the read answers; nothing when there is no conflict. */
+function familyNote(e:Entry,names:Namer,changes:()=>number,refresh:()=>Promise<void>):HTMLElement{
+  const box=el('div',{class:'rc-family'});
+  const load=()=>void request<RuleFamilyConflicts>(`/api/rules/catalogue/${encodeURIComponent(e.id)}/conflicts?version=${e.catalogue_version||1}`).then(found=>{
+    if(!found.versions.length||!found.resolution){box.replaceChildren();return;}
+    const resolution=found.resolution,n=note(`${plural(found.versions.length,'version')} of this rule apply on the same dates.`,'warning');
+    const join=button('Combine into one version…',()=>{
+      if(changes()){notify('Propose or discard your changes first.','warning');return;}
+      combineFamily(e,found,resolution,names,refresh);},'secondary small');
+    if(!resolution.supported)disabledWhy(join,`Cannot be combined yet: ${resolution.reason}`);
+    n.append(el('ul',{class:'rc-diff'},...found.versions.map(v=>el('li',{},familyVersionWords(v)))),el('div',{class:'actions'},join));
+    box.replaceChildren(n);
+  }).catch(err=>{if(!sessionChanged(err))box.replaceChildren(readFailed('other versions of this rule',err,load));});
+  load();
+  return box;
+}
+/** Propose the server's consolidation exactly as shown (it makes the lines again from the same versions). */
+function combineFamily(e:Entry,found:RuleFamilyConflicts,resolution:NonNullable<RuleFamilyConflicts['resolution']>,names:Namer,refresh:()=>Promise<void>){
+  const saved=linesOf(e);
+  const intro=el('div',{class:'span-2'},...replacedRules(e,found.replaces,names,settingsOf(e)),
+    el('p',{class:'dt-pop-label'},'Lines of the one version'),changeList(e,saved,familyLines(saved,resolution),names,settingsOf(e)),
+    ...resolution.notes.map(x=>el('small',{class:'muted'},x.message)));
+  confirmAction(`Combine into one version of ${e.name}`,'It applies to every rota on these dates. Retiring it later brings the separate rules back.',async reason=>{
+    await command('rule.propose',{catalogue_id:e.id,catalogue_version:resolution.catalogue_version,expected_policy_id:resolution.expected_policy_id,
+      expected_revision:resolution.expected_revision,on:true,consolidates:resolution.consolidates,reason});
+    notify(`Proposed; ${e.name} applies once another authorised person approves it.`);await refresh();},'Propose',intro);
 }
 /** Group-by values of a line (the rule page's hidden properties). */
 export function groupings(ctx:Context,names:Namer,today:string){
@@ -2617,7 +2687,7 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     mine?(selfApproves?' · Your self-approval permission lets you activate it with a reason; it is recorded as self-approved.':' · Another person approves it.'):'');
   return el('section',{class:'notice warning rc-waiting','aria-label':'Proposed change, waiting for approval'},
     el('div',{class:'rc-waiting-head'},el('strong',{},'Proposed change · waiting for approval'),el('span',{class:'grow'}),...actions),
-    summary,table,settings||'',checked,who);
+    summary,table,settings||'',proposalReplaces(e,names),checked,who);
 }
 /** B5: the approver's decision in the docked panel: what each proposed line says and how it stands against the broader
  *  line, the proposer's reason, and the effect on the drafts its dates overlap only (D6). "Approve and activate" is one
@@ -2781,7 +2851,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         }).catch(err=>{if(sessionChanged(err)){if(d.body.isConnected)d.close();return;}throw err;});
       };
       d.body.classList.add('rc-lp-body');
-      d.body.append(says,protection,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
+      d.body.append(says,proposalReplaces(e,names),protection,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
         section(el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine)),effect),canApprove?acknowledgement:'',
         // Using a self-approval permission is said before deciding, as it is recorded.
         el('footer',{class:'rc-lp-foot rc-decide-foot'},decline||'',el('span',{class:'grow'}),selfApproval||'',canApprove?approveWhy:'',canApprove?approve:''));
@@ -3360,6 +3430,19 @@ export function moreActions(label:string,items:Child[],pending=0):HTMLElement{
 export const keptRules=(ctx:Context)=>(ctx.catalogues.policies||[]).filter(p=>p.status==='active'&&p.kind!=='catalogue'&&!p.definition?.workspace_id);
 /** Proposals for an older rule kind (not in the catalogue): one list for the ⋯ menu's count and Waiting for approval. */
 export const olderPending=(ctx:Context)=>(ctx.catalogues.policies||[]).filter(p=>p.status==='proposed'&&p.kind!=='catalogue');
+/** Version 2 rules beside older ones that the first catalogue's list has no row for, or shows by its own fields. */
+export const unlistedRules=(ctx:Context,data:Catalogue):Row[]=>{
+  if(data.catalogue_version===2||data.source)return [];
+  const shown=new Set(data.entries.flatMap(e=>[e.rule,...e.also_in_force||[],...(e.proposed?.definition.rule.catalogue_version||1)===(e.catalogue_version||1)?[e.proposed]:[]].map(r=>r?.id)));
+  return (ctx.catalogues.policies||[]).filter(p=>(p.status==='active'||p.status==='proposed')&&p.definition?.rule?.catalogue_version===2&&!p.definition.workspace_id&&!shown.has(p.id));};
+export const unlistedName=(p:Row)=>catalogueEntryOf(p.definition.rule)?.name||labelOf(p);
+/** One sentence that names them, each opening its detail; '' when there is none. */
+export function unlistedNote(rules:Row[],o:Options):HTMLElement|''{
+  if(!rules.length||!o.openSheet)return '';
+  const box=note(rules.length>1?'Open these rules here: ':'Open this rule here: ');
+  rules.forEach((p,i)=>box.append(i?', ':'',button(unlistedName(p),()=>o.openSheet!(p),'',{class:'link-button',...popup('dialog')}),
+    p.status==='proposed'?` (${WAITING.toLowerCase()})`:''));
+  box.append('.');return box;}
 const recordName=(ctx:Context)=>(kind:string,id:string)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id));
 /** What an older rule does, in words (its Effect in Other pending rules). */
 export const olderEffect=(ctx:Context,p:Row)=>ruleSentence(p.definition.rule,p.definition,recordName(ctx));

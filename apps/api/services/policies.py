@@ -990,15 +990,17 @@ def _activation_commands(command):
 def _require_catalogue_predecessors(db, actor, pending, decisions):
     """Check the entire batch against one active set, again inside the serialized writer."""
     from .catalogue_version import catalogue_state
-    from .rule_catalogue import NATIVE_LINE_ENTRIES
+    from .rule_family import require_as_proposed
+    from packages.domain.rule_family import family_of
     from apps.api.errors import require_compatible_supervision
 
+    activating = {policy.id for policy, _ in pending}
     proposals = [(policy, decision) for (policy, _), decision in zip(pending, decisions, strict=True)
                  if policy.kind == 'catalogue']
     if not proposals:
         return
     active = policies_with_status(db, actor, 'active')
-    department, native = catalogue_state(db, actor.department_id, active)
+    native = catalogue_state(db, actor.department_id, active).native
     by_entry = {}
     for policy in active:
         if policy.kind == 'catalogue':
@@ -1012,19 +1014,29 @@ def _require_catalogue_predecessors(db, actor, pending, decisions):
         entry, version = rule['id'], rule.get('catalogue_version', 1)
         require(entry not in seen, 'STALE_REVISION', message, 409)
         seen.add(entry)
-        if entry == 'team_leads':
-            continue  # Its reviewed leadership conversion owns the source list.
         current = by_entry.get(entry, {})
         merged = set(definition.get('merged_ids') or ())
+        # The proposal names every rule it retires, and that list is what a later retirement brings back: an approver adds
+        # none, and takes none of a grouping's out of it. Version 1 also accepts its only version before, repeated.
+        require(set(decision.replaces_ids) <= (merged if version == 1 and merged <= current.keys() else set()),
+                'REPLACEMENT_KIND', 'Review other rule retirements separately', 409)
+        if entry == 'team_leads':
+            continue  # Its reviewed leadership conversion owns the source list.
         if predecessor := definition.get('replaces_id'):
             merged.add(predecessor)
+        # A consolidation says itself which of its rules changed, before the checks every other proposal goes through.
+        consolidates = bool(merged - current.keys()) and require_as_proposed(db, actor, proposal, activating)
         if version == 2:
-            require(department != 1 or native and (entry in native or entry in NATIVE_LINE_ENTRIES),
-                    'STALE_REVISION', message, 409)
-            require(not decision.replaces_ids, 'REPLACEMENT_KIND', 'Review other rule retirements separately', 409)
-            require(merged == current.keys() and len(current) <= 1 and all(
-                row.definition['rule'].get('catalogue_version') == 2 for row in current.values()),
-                'STALE_REVISION', message, 409)
+            # Older rules approved meanwhile change nothing for this rule: each rule is checked and solved by its own
+            # version, and the other order of approvals gives the same rules. Only this entry's own original, or a rule
+            # it takes over, can go stale.
+            # Rota-only and older rules of the same family may retire with the version before (rule.propose
+            # `consolidates`), each still in force; another catalogue rule never does.
+            sources = [scoped(db, m.Policy, ident, actor) for ident in sorted(merged - current.keys())]
+            require(current.keys() <= merged and len(current) <= 1 and (consolidates or not sources) and all(
+                row.definition['rule'].get('catalogue_version') == 2 for row in current.values())
+                and all(row.status == 'active' and row.kind != 'catalogue' and family_of(record(row), version) == entry
+                        for row in sources), 'STALE_REVISION', message, 409)
         else:
             # A legacy grouping can also retire primitives. Only authenticated
             # seeded defaults can cross versions during an ordinary legacy edit.
@@ -1059,7 +1071,13 @@ def _activation_inputs(db, actor, commands):
             source_ids = [*(policy.definition.get('merged_ids') or []), *value.replaces_ids]
             if policy.definition.get('replaces_id'):
                 source_ids.append(policy.definition['replaces_id'])
-            sources = [scoped(db, m.Policy, ident, actor).id for ident in set(source_ids)]
+            sources = set(db.scalars(select(m.Policy.id).where(
+                m.Policy.department_id == actor.department_id, m.Policy.id.in_(source_ids))))
+            require(set(value.replaces_ids) <= sources, 'NOT_FOUND', 'Record not found', 404)
+            # A rule whose rota was made private since is not this approver's to read, so it is never named.
+            hidden = sorted(set(source_ids) - sources)
+            require(not hidden, 'STALE_REVISION', 'A rule this version replaces is no longer shared. Decline this proposal '
+                    'and combine the rules again', 409, {'policy_ids': hidden})
             require(seed_line_ids(db, sources) <= set(policy.definition.get('seeded_line_ids') or []),
                     'STALE_REVISION', 'This rule changed since it was proposed; reload and propose it again', 409)
         checked = check_policy(db, actor, policy.definition, preview=False)
@@ -1132,6 +1150,9 @@ def activation_weakens_safety(db, actor, policy, replaces_ids=(), *, predecessor
         before.extend(old for old in policies_with_status(db, actor, 'active')
                       if old.id not in replaced and old.definition.get('calendar_entry_id') == entry)
     before = [record(old) for old in before if old.status == 'active']
+    if policy.kind == 'catalogue':
+        from .rule_family import as_department_rules
+        before = as_department_rules(db, actor, before)
     after = [{**record(policy), 'status': 'active'}]
     if before and weakens_safety_rules(seeded_rows(db, before), after):
         return True
@@ -1820,7 +1841,10 @@ def retirement_brings_back(db, actor, policy, reason=None, *, own_only=False):
         if "retired_by" in row.snapshot:
             return row.snapshot["retired_by"] in accepted
         return any(owner in accepted for owner in owners.get(old_id, ()))
-    return [(members[old_id], last[old_id]) for old_id in candidates if retired_by_lineage(old_id)]
+    back = [old_id for old_id in candidates if retired_by_lineage(old_id)]
+    from .rule_family import require_all_back
+    require_all_back(db, actor, policy, set(old_ids) - set(superseded) - set(back), members)
+    return [(members[old_id], last[old_id]) for old_id in back]
 
 
 def _lineage(db, actor, policy):

@@ -1,21 +1,18 @@
-"""A waiting version 2 rule and an approved rule of an older kind: approval, the true reason for a refusal, and which
-older rules decide the department's catalogue version on its own day."""
+"""A waiting version 2 rule and an approved rule of an older kind: the waiting one starts whatever state the older one is
+in, the older one stays on the page, and a refused new rule is told the true reason and a way out that works."""
 import uuid
 from copy import deepcopy
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import date, datetime, timedelta
 
 import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.conditions import active_rules
-from packages.domain.rule_lines import SCORING_DEFAULT_SOURCE, department_catalogue_version
-from .clock_support import freeze_clock
 from .governance_support import retire_rule
 from .test_rule_catalogue_api import approve, propose
-from .test_rule_catalogue_v2_api import preview
+from .test_rule_catalogue_v2_api import preview, proposed
 
 databases = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 
@@ -190,44 +187,6 @@ def test_solver_and_saved_check_keep_both_versions(h):
     assert {waiting['id'], cap['id']} <= {row[2] for row in findings(h, rota) if row[1] == 'error'}
 
 
-# On either side of the date line: the same moment is a different day in each.
-@pytest.mark.parametrize('zone', ['Pacific/Auckland', 'Pacific/Honolulu'])
-@databases
-def test_only_rules_that_can_still_apply_decide_the_version_on_the_departments_day(h, monkeypatch, zone):
-    today = date(2026, 10, 14)
-    edge = datetime(2026, 10, 14, tzinfo=ZoneInfo(zone))  # the department's own midnight
-    with transaction(h.app.state.engine, write=True) as db:
-        db.get(m.Organisation, h.seed['organisation_id']).timezone = zone
-    clock = [edge - timedelta(minutes=1)]
-    freeze_clock(monkeypatch, lambda: clock[0].astimezone(timezone.utc))
-    ending = older_policy(h, ends_on=today.isoformat())  # the end is exclusive: its last day is the 13th
-    assert version(h) == 1
-    clock[0] = edge
-    assert version(h) == 2
-    clock[0] = edge + timedelta(minutes=1)
-    fresh = propose(h, 'days_in_a_row', [number(6, 'max')], catalogue_version=2)['record']
-    assert activate(h, fresh)['record']['status'] == 'active'
-    retire_rule(h, ending, 'Independent retirement')
-    off = older_policy(h, active=False)
-    assert off['status'] == 'active' and off['active'] is False
-    assert version(h) == 2
-    # A rule that begins tomorrow will bind, and nothing will ask again when it starts: it counts from its approval.
-    future = older_policy(h, starts_on=(today + timedelta(days=1)).isoformat())
-    assert version(h) == 1
-    retire_rule(h, future, 'Independent retirement')
-    assert version(h) == 2
-
-
-@databases
-def test_a_quota_is_over_with_its_block_unless_it_repeats(h):
-    quota = {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 3,
-             'starts_on': '2020-01-01', 'ends_on': '2020-02-01'}
-    older_policy(h, quota)
-    assert version(h) == 2
-    older_policy(h, {**quota, 'ends_on': None, 'repeat': True, 'window_alignment': 'calendar_month'})
-    assert version(h) == 1
-
-
 @databases
 def test_a_refused_new_rule_names_the_older_rule_and_the_next_step(h):
     older = h.policy(WEEKLY_CAP)
@@ -272,27 +231,70 @@ def test_a_rule_in_the_older_form_is_not_sent_to_a_conversion_another_rule_block
     assert not preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == named + MOVE
     one_rota = h.policy({'kind': 'min_rest', 'hours': 8}, workspace_id=h.workspace()['id'])
     assert preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == named + RETIRE
-    with transaction(h.app.state.engine, write=True) as db:  # over, it decides nothing, but no conversion takes it along
+    with transaction(h.app.state.engine, write=True) as db:  # over, but no conversion takes it along
         row = db.get(m.Policy, one_rota['id'])
         row.starts_on, row.ends_on = date(2020, 1, 1), date(2020, 2, 1)
     assert preview(h)['blocked'] and refused(h, 'days_in_a_row', current) == named + RETIRE
     assert refused(h, 'workload_limit') == named + RETIRE
 
 
+STATES = {'on': {}, 'off': {}, 'ended': {'starts_on': date(2020, 1, 1), 'ends_on': date(2020, 2, 1)}, 'future': {'starts_on': date(2031, 1, 1)}}
+
+
+def older_catalogue_rule(h, entry, line, state, **fields):
+    """An approved rule of the first catalogue: on, switched off, over or not yet begun (no command dates a whole one)."""
+    row = approve(h, propose(h, entry, [line], on=state != 'off', **fields)['record'])
+    with transaction(h.app.state.engine, write=True) as db:
+        stored = db.get(m.Policy, row['id'])
+        for field, value in STATES[state].items():
+            setattr(stored, field, value)
+    return row
+
+
+def on_the_page(h, row):
+    return row['id'] in {(entry.get('rule') or {}).get('id') for entry in h.get('coordinator', '/api/rules/catalogue')['entries']}
+
+
+@pytest.mark.parametrize('state', STATES)
+@databases
+def test_an_older_rule_stays_on_the_page_and_stops_no_waiting_rule_in_any_state(h, state):
+    """Switched off, over or not yet begun, it can still be opened, switched on or retired: the department stays on the
+    first catalogue. A new version 2 rule is refused with the true reason; a waiting one starts."""
+    waiting = waiting_rest(h)
+    assert version(h) == 2
+    older = older_catalogue_rule(h, 'rest_between_duties', number(8), state)
+    assert version(h) == 1 and on_the_page(h, older)
+    assert activate(h, waiting)['record']['status'] == 'active'
+    assert version(h) == 1 and on_the_page(h, older)
+    assert refused(h, 'workload_limit') == f'"{older["name"]}" is stored in the older form. ' + RETIRE
+    if state == 'off':  # switched on again beside the newer rule: both are in force
+        again = approve(h, propose(h, 'rest_between_duties', [number(8)], policy_id=older['id'], revision=older['revision'])['record'])
+        with transaction(h.app.state.engine) as db:
+            assert {db.get(m.Policy, ident).status for ident in (again['id'], waiting['id'])} == {'active'}
+
+
 @pytest.mark.parametrize('entry,line,settings', [('days_in_a_row', number(6, 'max'), {}),
     ('allocation_order', {'id': str(uuid.uuid4()), 'numbers': {'session_priority': {'value': 10, 'level': 'medium'}}},
      {'settings': {'allocation_preference': {'priority': 0}}})], ids=['days_in_a_row', 'allocation_order'])
+@pytest.mark.parametrize('state', ['off', 'ended'])
 @databases
-def test_a_switched_off_rule_in_the_older_form_is_to_be_retired(h, entry, line, settings):
-    """It decides nothing but holds its place, so no department conversion is suggested for it, with a live older rule
-    beside it or not. It does not stand in the way of that other rule's conversion either."""
-    current = approve(h, propose(h, entry, [line], on=False, **settings)['record'])
-    named = f'"{current["name"]}" is stored in the older form. '
-    assert version(h) == 2 and refused(h, entry, current) == named + RETIRE
-    older = h.policy(WEEKLY_CAP)
-    assert version(h) == 1 and refused(h, entry, current) == named + RETIRE
-    assert not preview(h)['blocked'] and preview(h)['proof']['identical']
-    assert refused(h, 'workload_limit') == f'"{older["name"]}" is stored in the older form. ' + MOVE
+def test_the_way_out_that_is_offered_works(h, state, entry, line, settings):
+    """One rule per entry: the older one holds its place. Moving it along is offered only where the conversion does it."""
+    older = older_catalogue_rule(h, entry, line, state, **settings)
+    assert refused(h, entry, older) == f'"{older["name"]}" is stored in the older form. ' + MOVE
+    change = proposed(h)
+    h.command('approver', 'rule.catalogue.activate', {'reason': 'Independent full review'}, change['id'], change['revision'])
+    assert version(h) == 2
+
+
+@databases
+def test_a_rule_that_is_not_active_is_not_sent_to_the_conversion(h):
+    """The conversion passes over it, so the department would stay where it is: retiring it is the way out."""
+    older = older_policy(h, active=False)
+    assert version(h) == 1
+    assert refused(h, 'workload_limit') == f'"{older["name"]}" is stored in the older form. ' + RETIRE
+    retire_rule(h, older, 'Independent retirement')
+    assert version(h) == 2 and propose(h, 'workload_limit', [], catalogue_version=2)['record']['status'] == 'proposed'
 
 
 def test_the_older_rule_is_named_only_to_rule_readers():
@@ -307,27 +309,6 @@ def test_the_older_rule_is_named_only_to_rule_readers():
     assert 'Synthetic private cap' in older_form_refusal(reader, older, movable=True)
     hidden = older_form_refusal(other, older, movable=True)
     assert 'Synthetic private cap' not in hidden and 'older form' in hidden
-
-
-@pytest.mark.parametrize('idle', ['off', 'ended'])
-@databases
-def test_an_idle_older_catalogue_rule_keeps_its_place(h, idle):
-    """It no longer decides the version, but one catalogue place holds one rule: the refusal says so at once."""
-    older = approve(h, propose(h, 'days_in_a_row', [number(6, 'max')], **({'on': False} if idle == 'off' else {}))['record'])
-    if idle == 'ended':
-        with transaction(h.app.state.engine, write=True) as db:  # no command dates a whole catalogue rule
-            row = db.get(m.Policy, older['id'])
-            row.starts_on, row.ends_on = date(2020, 1, 1), date(2020, 2, 1)
-    assert version(h) == 2
-    for query in ('', '?version=2&include_hidden=true'):
-        h.get('coordinator', '/api/rules/catalogue' + query)
-    denied = propose(h, 'days_in_a_row', [number(5, 'max')], policy_id=older['id'], revision=older['revision'],
-                     catalogue_version=2, status=409)['error']
-    assert denied['code'] == 'DEPARTMENT_CONVERSION_REQUIRED'
-    assert denied['message'].startswith(f'"{older["name"]}" is stored in the older form. Retire it, ')
-    assert propose(h, 'workload_limit', [], catalogue_version=2)['record']['status'] == 'proposed'
-    retire_rule(h, older, 'Independent retirement')
-    assert activate(h, propose(h, 'days_in_a_row', [number(5, 'max')], catalogue_version=2)['record'])['record']['status'] == 'active'
 
 
 @pytest.mark.parametrize('entry', ['spread_evenly', 'allocation_order', 'absence_closure'])
@@ -442,55 +423,3 @@ def test_a_changed_original_is_still_refused_beside_an_older_rule(h):
                       catalogue_version=2)['record']
     retire_rule(h, current, 'Retire the reviewed original')
     assert activate(h, changed, status=409)['error']['code'] == 'STALE_REVISION'
-
-
-@pytest.mark.parametrize('state', ['active', 'retired-off', 'ended'])
-@databases
-def test_a_converted_department_admits_no_older_rule_because_it_is_idle(h, state):
-    """Being ended or switched off never stands in for the provenance of a seeded default."""
-    from types import SimpleNamespace
-    from apps.api.errors import Problem
-    from apps.api.services.policies import require_policy_version
-
-    goal = h.policy({'kind': 'balance_goal', 'metric': 'hours', 'aim': 'equal_share'}, severity='advisory')
-    with transaction(h.app.state.engine, write=True) as db:
-        row = db.get(m.Policy, goal['id'])
-        if state == 'retired-off':
-            row.status, row.active = 'retired', False
-        if state == 'ended':
-            row.starts_on, row.ends_on = date(2020, 1, 1), date(2020, 2, 1)
-        db.flush()
-        actor = SimpleNamespace(department_id=h.seed['department_id'])
-        successor = {**row.definition, 'replaces_id': row.id}
-        for definition, retained in ((row.definition, [row]), (successor, [])):
-            with pytest.raises(Problem) as refused:
-                require_policy_version(db, actor, definition, retained=retained, converted='synthetic-conversion')
-            assert refused.value.code == 'USE_CATALOGUE_V2'
-        db.rollback()
-
-
-def test_the_domain_answer_needs_a_day_to_leave_a_rule_out():
-    rule = {'id': 'older', 'kind': 'max_duties', 'status': 'active', 'active': True, 'starts_on': '2020-01-01',
-            'ends_on': '2026-10-14', 'source': 'Constructed fixture', 'definition': {'rule': WEEKLY_CAP}}
-    day = date(2026, 10, 14)
-    assert rule['source'] != SCORING_DEFAULT_SOURCE
-    assert department_catalogue_version([rule]) == 1
-    assert department_catalogue_version([rule], day=day) == 2
-    assert department_catalogue_version([rule], day=day - timedelta(days=1)) == 1
-    assert department_catalogue_version([{**rule, 'ends_on': None, 'active': False}], day=day) == 2
-    assert department_catalogue_version([{**rule, 'starts_on': '2027-01-01', 'ends_on': None}], day=day) == 1
-
-
-@pytest.mark.parametrize('end', ['', '10/14/2020', '0000-bad', '2020-02-30', '2020-10-14T00:00:00+02:00',
-                                 datetime(2020, 10, 14, tzinfo=timezone.utc), 0, None], ids=repr)
-def test_only_a_real_date_ends_an_older_rule(end):
-    """A damaged end must never make a rule look over: the rule goes on counting."""
-    day = date(2026, 10, 14)
-    row = {'id': 'older', 'kind': 'max_duties', 'status': 'active', 'active': True, 'source': 'Constructed fixture',
-           'ends_on': end, 'definition': {'rule': WEEKLY_CAP}}
-    quota = {**row, 'kind': 'block_quota', 'ends_on': None, 'definition': {'rule': {
-        'kind': 'block_quota', 'starts_on': '2020-01-01', 'ends_on': end}}}
-    assert [department_catalogue_version([rule], day=day) for rule in (row, quota)] == [1, 1]
-    for good in ('2020-10-14', date(2020, 10, 14)):
-        quota['definition']['rule']['ends_on'] = good
-        assert [department_catalogue_version([rule], day=day) for rule in ({**row, 'ends_on': good}, quota)] == [2, 2]

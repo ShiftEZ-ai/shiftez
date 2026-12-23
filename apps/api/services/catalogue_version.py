@@ -6,7 +6,7 @@ from typing import NamedTuple
 from apps.api import models as m
 from apps.api.auth import can_read_rules
 from apps.api.serialization import record
-from packages.domain.rule_lines import SCORING_DEFAULT_SOURCE, idle, older_rules
+from packages.domain.rule_lines import SCORING_DEFAULT_SOURCE, older_rules
 from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
 
 
@@ -14,19 +14,11 @@ class CatalogueState(NamedTuple):
     version: int
     native: set  # entry IDs of the native rules that already preclude a department conversion
     older: list  # the rules in the older form that make the version 1
-    convertible: bool  # no native rule and no older rule, idle ones included, stands in the way of a conversion
+    convertible: bool  # the department conversion could take every one of them along
 
 
 def department_version(db, department_id, policies=None):
     return catalogue_state(db, department_id, policies).version
-
-
-def is_scoring_default(db, department_id, policy):
-    """Whether one approved older-kind rule is a seeded default or its reviewed successor, whatever its dates or state."""
-    default_actor_id = _default_actor_id(db)
-    policy = {**record(policy), 'status': 'active'}
-    return not older_rules([policy], default_actor_id=default_actor_id,
-                           lineage=_lineage(db, department_id, [policy], default_actor_id))
 
 
 def older_form_refusal(actor, rules, *, movable):
@@ -40,17 +32,12 @@ def older_form_refusal(actor, rules, *, movable):
     return f'{subject} {verb} stored in the older form. {step}, then propose this rule again.'
 
 
-def _default_actor_id(db):
-    return db.scalar(select(m.Identity.id).where(m.Identity.issuer == MAINTENANCE_ISSUER,
-        m.Identity.subject == MAINTENANCE_SUBJECT, m.Identity.disabled.is_(True)))
-
-
-def catalogue_state(db, department_id, policies=None, *, day=None):
-    """The department's catalogue version on `day` (its own today by default), and the rules that decide it."""
+def catalogue_state(db, department_id, policies=None):
+    """The department's catalogue version, and the rules that decide it."""
     from packages.domain.rule_catalogue_migration import native_default
-    from .independence import today
 
-    default_actor_id, day = _default_actor_id(db), day or today(db, department_id)
+    default_actor_id = db.scalar(select(m.Identity.id).where(m.Identity.issuer == MAINTENANCE_ISSUER,
+        m.Identity.subject == MAINTENANCE_SUBJECT, m.Identity.disabled.is_(True)))
     if policies is None:
         policies = dict.fromkeys([*db.scalars(select(m.Policy).where(
             m.Policy.department_id == department_id, m.Policy.status == 'active')),
@@ -58,20 +45,6 @@ def catalogue_state(db, department_id, policies=None, *, day=None):
         policies = [p for p in policies if p not in db.deleted
                     and p.department_id == department_id and p.status == 'active']
     policies = [p if isinstance(p, dict) else record(p) for p in policies]
-    native = {rule['id'] for p in policies if p['status'] == 'active' and p['kind'] == 'catalogue'
-              and (rule := p['definition']['rule']).get('catalogue_version') == 2
-              and rule['id'] != 'team_leads' and not native_default(p, default_actor_id)}
-    by_form = older_rules(policies, default_actor_id=default_actor_id,
-                          lineage=_lineage(db, department_id, policies, default_actor_id))
-    older = [p for p in by_form if not idle(p, day)]
-    # plan_v2 takes no one-rota rule and no override along, not even one that is over.
-    stays = any(p.get('active', True) and (p['definition'].get('workspace_id') or p['definition'].get('overrides'))
-                for p in by_form)
-    return CatalogueState(1 if older else 2, native, older, not native and not stays)
-
-
-def _lineage(db, department_id, policies, default_actor_id):
-    """The stored versions a seeded default's reviewed successors replaced."""
     lineage, seen = [], {p['id'] for p in policies}
     pending = [p for p in policies if p['status'] == 'active']
     while pending:
@@ -92,4 +65,10 @@ def _lineage(db, department_id, policies, default_actor_id):
             lineage.append(previous)
             if previous['kind'] == policy['kind']:
                 pending.append(previous)
-    return lineage
+    native = {rule['id'] for p in policies if p['status'] == 'active' and p['kind'] == 'catalogue'
+              and (rule := p['definition']['rule']).get('catalogue_version') == 2
+              and rule['id'] != 'team_leads' and not native_default(p, default_actor_id)}
+    older = older_rules(policies, default_actor_id=default_actor_id, lineage=lineage)
+    # plan_v2 takes no one-rota rule and no override along, and passes over a rule that is not active.
+    stays = any(not p.get('active', True) or p['definition'].get('workspace_id') or p['definition'].get('overrides') for p in older)
+    return CatalogueState(1 if older else 2, native, older, not native and not stays)

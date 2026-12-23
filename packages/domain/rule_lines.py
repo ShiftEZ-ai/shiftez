@@ -15,7 +15,6 @@ import json
 import uuid
 from collections import Counter
 from copy import deepcopy
-from datetime import date, datetime
 from functools import lru_cache
 
 from pydantic import ValidationError
@@ -41,32 +40,9 @@ def read_quality_for(value):
     return quality if quality is not None else {}
 
 
-def _over(end, day):
-    """Whether an exclusive end date has passed on `day`. Only a real calendar date can end a rule: anything else (no
-    date, a damaged one, a moment whose day depends on a time zone) leaves the rule counting."""
-    if isinstance(end, str):
-        try:
-            end = date.fromisoformat(end)
-        except ValueError:
-            return False
-    return isinstance(end, date) and not isinstance(end, datetime) and end <= day
-
-
-def idle(policy, day):
-    """Switched off, or past its last day: it binds no duty from `day` on. A rule that begins later is not idle: it
-    will bind, and nothing decides the version again when it starts."""
-    rule = policy['definition']['rule']
-    ends = [policy.get('ends_on')]
-    if rule['kind'] == 'block_quota' and not rule.get('repeat') and not policy['definition'].get('per_person'):
-        ends.append(rule.get('ends_on'))
-    return (not policy.get('active', True) or rule['kind'] == 'catalogue' and not rule.get('on', True)
-            or any(_over(end, day) for end in ends))
-
-
-def older_rules(policies, *, default_actor_id=None, lineage=(), day=None):
-    """The active rules in the older form; verified default replacement lineages stay exempt. `day`: the department's
-    day, to leave out the rules that are idle from then on. Without it each rule is judged by its form alone, as the
-    provenance of one rule must be."""
+def older_rules(policies, *, default_actor_id=None, lineage=()):
+    """The active rules in the older form, which make a department author the first catalogue: switched off, ended or not
+    yet begun ones too, as each can still be opened and changed. Verified default replacement lineages stay exempt."""
     policies = list(policies)
     by_id = {p['id']: p for p in [*lineage, *policies]}
 
@@ -90,13 +66,12 @@ def older_rules(policies, *, default_actor_id=None, lineage=(), day=None):
 
     return [p for p in policies if p.get('status') == 'active'
             and (p['kind'] != 'catalogue' or p['definition']['rule'].get('catalogue_version', 1) == 1)
-            and not (day is not None and idle(p, day))
             and not (p['kind'] != 'catalogue' and seeded_default(p))]
 
 
-def department_catalogue_version(policies, *, default_actor_id=None, lineage=(), day=None):
-    """Older rules require conversion: 1 while any of them counts (older_rules), otherwise 2."""
-    return 1 if older_rules(policies, default_actor_id=default_actor_id, lineage=lineage, day=day) else 2
+def department_catalogue_version(policies, *, default_actor_id=None, lineage=()):
+    """Legacy catalogues require conversion: 1 while the department has an older rule, otherwise 2."""
+    return 1 if older_rules(policies, default_actor_id=default_actor_id, lineage=lineage) else 2
 
 
 def scoring_default_id(department_id, key):

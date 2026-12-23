@@ -1266,7 +1266,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
               and not p['definition'].get('workspace_id')]
     registry = RULE_CATALOGUE_V2 if version == 2 else RULE_CATALOGUE
     if version == 1 and capture is None and catalogue_id is None:
-        state = catalogue_state(db, actor.department_id, rows, day=day)
+        state = catalogue_state(db, actor.department_id, rows)
         if state.version == 1:
             registry = _mixed_registry(RULE_CATALOGUE, RULE_CATALOGUE_V2, rows, state.native)
     entry_ids = {entry['id'] for entry in registry}
@@ -2190,10 +2190,9 @@ def propose(db, actor, command):
     state = (catalogue_state(db, actor.department_id) if value.catalogue_id != 'team_leads'
              and (version == 2 or current_rule.get('catalogue_version') == 2) else None)
     if state and version == 2 and current and current_rule.get('catalogue_version', 1) != 2:
-        # One rule per entry: an idle older rule no longer decides the version, but it still holds this entry.
-        counts = current.id in {p['id'] for p in state.older}
+        # One rule per entry: the older rule holds this one, switched off or ended as well.
         raise Problem(409, 'DEPARTMENT_CONVERSION_REQUIRED',
-                      older_form_refusal(actor, [record(current)], movable=counts and state.convertible))
+                      older_form_refusal(actor, [record(current)], movable=state.convertible))
     if value.catalogue_id in NATIVE_LINE_ENTRIES:
         require(not current or current_rule.get('catalogue_version', 1) == version,
                 'DEPARTMENT_CONVERSION_REQUIRED', 'Keep the current rule version or use reviewed department conversion', 409)

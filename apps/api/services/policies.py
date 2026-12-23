@@ -633,7 +633,7 @@ def require_policy_version(db, actor, *definitions, retained=(), converted=False
             m.CatalogueConversion.department_id == actor.department_id, m.CatalogueConversion.status == 'active'))
     if not converted:
         return
-    from .catalogue_version import is_scoring_default
+    from .catalogue_version import department_version
 
     def admitted(definition):
         rule = definition['rule']
@@ -643,12 +643,17 @@ def require_policy_version(db, actor, *definitions, retained=(), converted=False
             return False
         # Existing approved defaults and their reviewed successors retain their authenticated provenance on Undo.
         old = next((p for p in retained if p.definition == definition and p.approved_by is not None), None)
-        if old is None and (previous := definition.get('replaces_id')):
+        if old is not None:
+            candidate = {**record(old), 'status': 'active'}
+        elif previous := definition.get('replaces_id'):
             old = scoped(db, m.Policy, previous, actor)
             if not (old.status == 'active' and old.active and old.kind == rule['kind'] == old.definition['rule']['kind']
                     and old.definition['severity'] == 'advisory'):
                 return False
-        return old is not None and is_scoring_default(db, actor.department_id, old)
+            candidate = old
+        else:
+            return False
+        return department_version(db, actor.department_id, [candidate]) == 2
 
     require(all(admitted(d) for d in definitions), 'USE_CATALOGUE_V2',
             'Propose v2 catalogue lines or person scheduling facts in a converted department', 409)

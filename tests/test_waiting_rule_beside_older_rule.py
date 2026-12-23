@@ -265,6 +265,31 @@ def test_a_refusal_names_all_that_stands_in_the_way_and_its_way_out_works(h):
         assert propose(h, entry, [line] if line else [], catalogue_version=2)['record']['status'] == 'proposed'
 
 
+def person_exception(h, cap):
+    h.command('coordinator', 'exception.create', {'policy_id': cap['id'], 'person_id': h.seed['people'][0], 'starts_on': '2026-10-01',
+        'ends_on': '2027-10-01', 'reason': 'Synthetic dated exception'})
+
+
+BLOCKERS = {
+    'nothing': (WEEKLY_CAP, None), 'another_proposal_waits': (WEEKLY_CAP, lambda h, older: None),
+    'overtime_without_people': ({'kind': 'allocation_overtime'}, None), 'no_entry_for_it': ({'kind': 'spread_evenly', 'maximum_gap': 1}, None),
+    'an_exception': (WEEKLY_CAP, person_exception)}
+
+
+@pytest.mark.parametrize('blocker', BLOCKERS)
+@databases
+def test_the_conversion_is_offered_exactly_where_its_own_preview_goes_through(h, blocker):
+    rule, block = BLOCKERS[blocker]
+    if blocker == 'another_proposal_waits':
+        waiting_rest(h)
+    older = h.policy(rule, severity='advisory' if rule['kind'] == 'allocation_overtime' else 'mandatory', exception=blocker == 'an_exception')
+    if block:
+        block(h, older)
+    blocked = preview(h)['blocked']
+    assert bool(blocked) == (blocker != 'nothing')
+    assert refused(h, 'workload_limit') == refusal(older, move=not blocked)
+
+
 @databases
 def test_a_line_entry_beside_a_native_rule_waits_for_its_own_older_rule_only(h):
     line = {'id': str(uuid.uuid4()), 'numbers': {'session_priority': {'value': 10, 'level': 'medium'}}}
@@ -595,17 +620,19 @@ def test_a_rule_that_is_not_active_is_not_sent_to_the_conversion(h):
     assert version(h) == 2 and propose(h, 'workload_limit', [], catalogue_version=2)['record']['status'] == 'proposed'
 
 
-def test_the_older_rule_is_named_only_to_rule_readers():
+def test_the_older_rule_is_named_only_to_rule_readers(monkeypatch):
     from types import SimpleNamespace
+    from apps.api.services import rule_catalogue_v2
     from apps.api.services.catalogue_version import older_form_refusal
     from packages.contracts.schemas import PERMISSIONS
 
-    older = [{'name': 'Synthetic private cap', 'definition': {}}]
+    older = [{'id': 'cap', 'name': 'Synthetic private cap'}]
+    monkeypatch.setattr(rule_catalogue_v2, 'plan', lambda db, actor: {'blocked': [], 'bindings': [{'source_policy_id': 'cap'}]})
     reader = SimpleNamespace(permits=lambda *roles: bool(set(roles) & {'coordinator'}))
     other = SimpleNamespace(permits=lambda *roles: bool(set(roles) & {'staff'}))
     assert 'staff' not in PERMISSIONS['rules.read']
-    assert 'Synthetic private cap' in older_form_refusal(reader, older, movable=True)
-    hidden = older_form_refusal(other, older, movable=True)
+    assert 'Synthetic private cap' in older_form_refusal(None, reader, older)
+    hidden = older_form_refusal(None, other, older)
     assert 'Synthetic private cap' not in hidden and 'older form' in hidden
 
 

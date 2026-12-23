@@ -14,16 +14,18 @@ class CatalogueState(NamedTuple):
     version: int
     native: set  # entry IDs of the native rules that already preclude a department conversion
     older: list  # the rules in the older form that make the version 1
-    convertible: bool  # the department conversion could take every one of them along
 
 
 def department_version(db, department_id, policies=None):
     return catalogue_state(db, department_id, policies).version
 
 
-def older_form_refusal(actor, rules, *, movable):
+def older_form_refusal(db, actor, rules):
     """Why a new version 2 rule must wait for these older rules, and the next step. Only rule readers are told a name.
-    `movable`: the reviewed department conversion could take the rules along."""
+    The reviewed department conversion is offered only where its own preview takes every one of the rules along."""
+    from .rule_catalogue_v2 import plan
+    preview = plan(db, actor)
+    movable = not preview['blocked'] and {p['id'] for p in rules} <= {row['source_policy_id'] for row in preview['bindings']}
     more, named = len(rules) - 1, can_read_rules(actor)
     subject = (f'"{min(p["name"] for p in rules)}"' + (f' and {more} more rule{"s" if more > 1 else ""}' if more else '')
                if named else 'A rule of this department')
@@ -69,6 +71,4 @@ def catalogue_state(db, department_id, policies=None):
               and (rule := p['definition']['rule']).get('catalogue_version') == 2
               and rule['id'] != 'team_leads' and not native_default(p, default_actor_id)}
     older = older_rules(policies, default_actor_id=default_actor_id, lineage=lineage)
-    # plan_v2 takes no one-rota rule and no override along, and passes over a rule that is not active.
-    stays = any(not p.get('active', True) or p['definition'].get('workspace_id') or p['definition'].get('overrides') for p in older)
-    return CatalogueState(1 if older else 2, native, older, not native and not stays)
+    return CatalogueState(1 if older else 2, native, older)

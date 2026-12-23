@@ -536,7 +536,8 @@ def test_a_sentence_about_one_person_stays_readable(field, text):
     """As WRITTEN: stored messages keep these words, so a line never leaves this list."""
     note = SimpleNamespace(**{'title': '', 'message': '', field: text.format(a=SECOND)})
     kind = 'credential_impact' if 'affected' in text else ''
-    assert names._one_name(note, kind, {'sessions': [{'type': 'Clinic'}]}, 'Label') == {field: text.format(a='Label')}
+    for payload in ({'sessions': [{'type': 'Clinic'}]}, {'sessions': []}, {}):  # a message without its duties is still read
+        assert names._one_name(note, kind, payload, 'Label') == {field: text.format(a='Label')}
 
 
 def test_a_sentence_that_can_be_read_in_two_ways():

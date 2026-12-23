@@ -92,7 +92,7 @@ def _rewritten(message, write, pair, names, gone, reader):
 def _one_name(note, kind, payload, name):
     places = NAMED
     if kind == "credential_impact":  # the affected duties follow the name, and the first one begins with its type
-        first = re.escape(payload["sessions"][0]["type"])
+        first = re.escape(((payload.get("sessions") or [{}])[0]).get("type") or "")
         places = (("message", re.compile(rf"(\d+ published duties affected for )(.+?)(\. {first}.*)", re.DOTALL)),)
     for field, pattern in places:
         if found := pattern.fullmatch(getattr(note, field) or ""):

@@ -1,7 +1,9 @@
 """Deterministic work-count, SQL-count and parity proofs for Lane W fast command write path."""
 from collections import Counter, OrderedDict
+from copy import deepcopy
 from datetime import date
 import gc
+import weakref
 from uuid import uuid4
 
 from sqlalchemy import event, select
@@ -650,3 +652,57 @@ def test_verified_baseline_row_state_is_cleared_on_drop_eviction_reset_and_gc(h,
         workspace_baselines.clear_baseline_rows(db)
         assert '_baseline_rows' not in db.info
         assert '_verified_baseline_state' not in db.info
+
+
+def test_verified_baseline_state_cannot_cross_rows_on_reused_address(h, monkeypatch):
+    """A reused object address never makes row 1's payload available to row 2."""
+    w1 = h.shift(h.workspace('Address reuse baseline one'))['workspace']
+    w2 = h.shift(h.workspace('Address reuse baseline two'))['workspace']
+    engine = h.app.state.engine
+    org_id = h.seed['organisation_id']
+    real_id = id
+    known = []
+
+    def reused_address(value):
+        if not isinstance(value, m.WorkspaceBaseline):
+            return real_id(value)
+        for stored_ref, token in known:
+            if stored_ref() is value:
+                return token
+        dead = next((item for item in known if item[0]() is None), None)
+        if dead is not None:
+            known.remove(dead)
+        token = dead[1] if dead is not None else real_id(value)
+        known.append((weakref.ref(value), token))
+        return token
+
+    monkeypatch.setattr(workspace_baselines, 'id', reused_address, raising=False)
+    # Keep the stale entry in place so this reproduces the old unguarded
+    # ``state.pop(id(row))`` path after row 1 has been collected.
+    monkeypatch.setattr(workspace_baselines, '_prune_dead_baseline_state', lambda state: None)
+
+    with transaction(engine) as db:
+        row1 = workspace_baselines.latest_for_verified(db, w1['id'], org_id)
+        payload1 = workspace_baselines.verify_in_transaction(db, row1)
+        old_id = workspace_baselines.id(row1)
+        workspace_baselines._set_baseline_state(db, row1, w1['id'], ('raw', org_id, payload1))
+        db.expunge(row1)
+        del row1
+        gc.collect()
+
+        row2 = workspace_baselines.latest(db, w2['id'])
+        assert workspace_baselines.id(row2) == old_id, 'deterministic allocator must reuse row 1 address for row 2'
+        row2_payload = deepcopy(row2.canonical_payload)
+        row2_payload['address_reuse_marker'] = w2['id']
+        workspace_baselines.set_committed_value(row2, 'canonical_payload', row2_payload)
+        workspace_baselines.set_committed_value(row2, 'payload_hash', workspace_baselines.snapshot_hash(row2_payload))
+        stale = db.info['_verified_baseline_state']
+        legacy_entry = stale.pop(workspace_baselines.id(row2), None)
+        assert legacy_entry is not None
+        assert legacy_entry[4][2] == payload1
+        stale[workspace_baselines.id(row2)] = legacy_entry
+
+        payload2 = workspace_baselines.verify_in_transaction(db, row2)
+        assert payload2 == workspace_baselines.verify(row2)
+        assert payload2 != payload1
+        assert payload2['address_reuse_marker'] == w2['id']

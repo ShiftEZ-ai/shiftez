@@ -1677,9 +1677,13 @@ def _pop_baseline_state(db, row):
     if not state:
         return None
     _prune_dead_baseline_state(state)
-    item = state.pop(id(row), None)
-    if item is None or item[0]() is not row:
+    item = state.get(id(row))
+    # The address is only an index.  Both the weak-reference identity and the
+    # immutable row key must match before any payload can leave this cache.
+    if (item is None or item[0]() is not row
+            or (item[2], item[3]) != (row.id, row.payload_hash)):
         return None
+    state.pop(id(row), None)
     return item[4]
 
 

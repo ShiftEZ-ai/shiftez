@@ -18,7 +18,7 @@ from packages.domain import conditions
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
-from . import bulk_selection, leave_types, training
+from . import bulk_selection, former_staff, leave_types, training
 from .leave_disclosure import leave_wording
 from .schedule_view import staff_rows, staff_safe_findings
 
@@ -233,8 +233,7 @@ def _stored_findings(db, actor, start, end, ids, zone):
     publications = current_publications(db, [actor.department_id], start, end, light=True)
     revisions = dict(db.execute(select(m.Workspace.id, m.Workspace.content_revision).where(
         m.Workspace.id.in_([p.workspace_id for p in publications]))).all()) if publications else {}
-    checks = dict(db.execute(select(m.Publication.id, m.Publication.validation).where(
-        m.Publication.id.in_([p.id for p in publications]))).all()) if publications else {}
+    checks = former_staff.publication_checks(db, [p.id for p in publications])
     findings = []
     for publication in publications:
         check = checks[publication.id] or {}

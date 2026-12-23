@@ -70,3 +70,17 @@ def test_each_answer_and_refusal_has_its_own_outcome(client_modules):
              'INVALID_CONTEXT_DRAFT', 'SOLVER_UNAVAILABLE', None]
     assert run(client_modules, 'a[0].map(c=>m.continuationOutcome(null,c??undefined))', codes) == [
         'stale', 'stale', 'proposal', 'allocation_quality_held', 'superseded', 'busy', 'error', 'error', 'error']
+
+
+def test_the_check_carries_the_reviewed_identity_and_a_result_belongs_to_it(client_modules):
+    """Issue 3851: the later draft check sends the identity of the result that was reviewed, as Apply does, and its
+    answer is kept only for that result; a refusal because the proposal changed asks for a new review."""
+    bound = {**JOB, 'proposal_identity': 'reviewed-a'}
+    sent = run(client_modules, 'm.continuationInput(a[0],undefined,4,"later",9).proposal', bound)
+    assert sent['reviewed_identity'] == 'reviewed-a'
+    assert 'reviewed_identity' not in run(client_modules, 'm.continuationInput(a[0],undefined,4,"later",9).proposal', JOB)
+    keys = run(client_modules, 'a.map(j=>m.continuationKey(m.continuationInput(j,undefined,4,"later",9)))',
+               bound, {**JOB, 'proposal_identity': 'reviewed-b'}, JOB)
+    assert len(set(keys)) == 3
+    assert run(client_modules, 'a[0].map(c=>m.continuationOutcome(null,c))',
+               ['PROPOSAL_CHANGED', 'PROPOSAL_REVIEW_REQUIRED']) == ['proposal', 'proposal']

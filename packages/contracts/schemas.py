@@ -2314,7 +2314,7 @@ class GenerationOptions(Schema):
     # Titles and descriptions are the words every screen uses for these times (GENERATION_TIME_FIELDS, one source).
     search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
-        title='Search time', description='Preparation and final checks do not use the search time.')
+        title='Search time', description='How long the search improves the schedule. Preparation, final checks and finding a first schedule may take extra time.')
     max_search_minutes: int = Field(default=AUTO_SCHEDULE_LIMITS['default_max_minutes'],
         ge=AUTO_SCHEDULE_LIMITS['minimum_minutes'], le=AUTO_SCHEDULE_LIMITS['maximum_minutes'], strict=True,
         title='Maximum search time', description='The longest a run may search, Add time included.')
@@ -2343,7 +2343,7 @@ class GenerationOptions(Schema):
         description='Used to say why a place cannot be filled.')
     generation_stop_grace_seconds: int = Field(default=10, ge=1, le=15, strict=True,
         title='Time to finish after Stop',
-        description='Shared allowance for final checks and scoring after Stop. An unchecked incumbent stays resumable; an unfinished score is unavailable.')
+        description='A schedule already found always finishes its final checks. Scoring that takes longer than this is left out.')
     mode: Literal['rebalance', 'fill_gaps'] = 'fill_gaps'
     weight_preset: GenerationWeightPreset = 'department_defaults'
     objective_order: list[Literal['targets', 'preferences', 'changes', 'balance']] = Field(
@@ -9627,6 +9627,7 @@ class AutoscheduleProgress(BaseModel):
     time_limit_seconds: float | None = None
     first_solution_seconds: float | None = None
     search_elapsed_seconds: float = 0
+    search_waited_seconds: float | None = None
     best_score: AutoscheduleBestScore | None = None
     precheck_issues: list[AutoschedulePrecheckIssue] = Field(default_factory=list,
         max_length=AUTOSCHEDULE_PRECHECK_LIMITS['issues'])

@@ -1272,7 +1272,7 @@ def _proposal_placements(snapshot, proposal):
     return kept | {(a['shift_id'], a['participant']['person_id']) for a in proposal['additions']}
 
 
-def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministic=False):
+def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministic=False, on_start=lambda: None):
     """Try adding work only for people below a mandatory minimum, within the diagnostic allowance."""
     validation = result.get('validation', {})
     if time_budget <= 0 or cancelled and cancelled():
@@ -1310,6 +1310,7 @@ def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministi
         from .cp_sat import generate as solve
     except ImportError:
         return result
+    on_start()
     repaired = solve(candidate, remaining, workers=1, diagnostic_proposal=True, deterministic=deterministic,
                      cancelled=lambda: time.monotonic() >= deadline or bool(cancelled and cancelled()))
     if (not repaired.get('additions') or repaired.get('removals') or not repaired.get('summary')

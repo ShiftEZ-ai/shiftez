@@ -4,7 +4,7 @@ import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
 import {command,applyWrote,get,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
-import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityReceipt,type GenerationOutcome as Outcome} from './generated.js';
+import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityReceipt,type DecisionSkippedPerson,type GenerationOutcome as Outcome,type GenerationSummary,type LeadSelectedPerson,type RotationSelectedPerson} from './generated.js';
 import {shownScore,scoreDelta} from './score.js';
 import {currency} from './planning_context.js';
 import type {Row} from './types.js';
@@ -723,24 +723,20 @@ export function inputsChanged(job:Row,f:RunFacts,h:{person:(id:string)=>string;s
       left&&rec.reconciliation_allowance_exhausted?`The check ran out of time, so ${left===1?'it was':'they were'} not applied and may still fit.`:'')]};
 }
 
-function decisionPersonName(row:Row,name?:(kind:string,id:string)=>string):string{
-  return String(row.display_name||(row.person_id&&name?name('people',String(row.person_id)):row.person_id)||'');
+type PersonNamer=(kind:string,id:string)=>string;
+type DecisionRow=LeadSelectedPerson|RotationSelectedPerson|DecisionSkippedPerson;
+function decisionPersonName(row:DecisionRow,name?:PersonNamer):string{
+  return row.display_name||(name?name('people',row.person_id):row.person_id);
 }
-function decisionPersonItem(row:Row,name?:(kind:string,id:string)=>string):Child[]{
-  const who=decisionPersonName(row,name);
-  const reasons=Array.isArray(row.reasons)?(row.reasons as Row[]).map(r=>String(r.message||r.code||'')).filter(Boolean):[];
-  const detail=String(row.message||row.reason||reasons.join('; ')||'');
-  const tier=row.matched_tier_label?` (${String(row.matched_tier_label)})`:'';
-  const out:Child[]=[];
-  if(who)out.push(bidi(who));
-  if(tier)out.push(tier);
-  if(detail)out.push(who?`: ${detail}`:detail);
-  return out;
+function decisionPersonItem(row:DecisionRow,name?:PersonNamer):Child[]{
+  const detail='message' in row?row.message:row.reasons.map(r=>r.message).join('; ');
+  const tier=row.matched_tier_label?` (${row.matched_tier_label})`:'';
+  return [bidi(decisionPersonName(row,name)),tier,detail?`: ${detail}`:''].filter(Boolean);
 }
-function decisionEntry(head:string,selected:Row[],skipped:Row[],name?:(kind:string,id:string)=>string):HTMLElement{
+function decisionEntry(head:string,selected:DecisionRow[],skipped:DecisionRow[],name?:PersonNamer):HTMLElement{
   const parts:Child[]=[];
   if(head)parts.push(el('strong',{},head));
-  const joinRows=(label:string,items:Row[])=>{
+  const joinRows=(label:string,items:DecisionRow[])=>{
     if(!items.length)return;
     const nodes:Child[]=[];
     items.slice(0,6).forEach((item,idx)=>{
@@ -756,23 +752,18 @@ function decisionEntry(head:string,selected:Row[],skipped:Row[],name?:(kind:stri
 }
 /** Structured placement & rotation rationale from CP-SAT summary (`skipped_priority_services`, `lead_decisions`,
  *  `rotation_decisions`). Returns null when all three lists are empty so existing summaries stay compact. */
-export function solverRationale(job:Row,o:{zone?:string;name?:(kind:string,id:string)=>string}={}):HTMLElement|null{
-  const s=(job.result?.summary||{}) as Row,zone=o.zone||departmentTimeZone();
-  const skipped=Array.isArray(s.skipped_priority_services)?(s.skipped_priority_services as Row[]):[];
-  const leads=Array.isArray(s.lead_decisions)?(s.lead_decisions as Row[]):[];
-  const rotations=Array.isArray(s.rotation_decisions)?(s.rotation_decisions as Row[]):[];
+export function solverRationale(job:Row,o:{zone?:string;name?:PersonNamer}={}):HTMLElement|null{
+  const s=(job.result?.summary||{}) as GenerationSummary,zone=o.zone||departmentTimeZone();
+  // A run stored before these lists existed has none of them.
+  const skipped=s.skipped_priority_services||[],leads=s.lead_decisions||[],rotations=s.rotation_decisions||[];
   if(!skipped.length&&!leads.length&&!rotations.length)return null;
   const sections:HTMLElement[]=[];
   if(skipped.length){
     sections.push(el('section',{'aria-label':'Higher-priority services skipped'},
       el('h4',{},'Higher-priority services skipped'),
       el('ul',{class:'why-list'},...skipped.map(item=>{
-        const svcs=Array.isArray(item.service_names)&&item.service_names.length?(item.service_names as string[]).join(', '):String(item.assignment_type_name||'');
-        const when=item.start?formatDay(String(item.start),zone,true):'';
-        const tier=item.priority_tier!=null?`Priority tier ${item.priority_tier}`:'';
-        const head=[svcs,when,tier].filter(Boolean).join(' · ');
-        const reasons=Array.isArray(item.reasons)?(item.reasons as Row[]).map(r=>String(r.message||r.code||'')).filter(Boolean).join('; '):'';
-        const body=String(item.message||reasons||'');
+        const svcs=item.service_names.length?item.service_names.join(', '):item.assignment_type_name||'';
+        const head=[svcs,formatDay(item.start,zone,true),`Priority tier ${item.priority_tier}`].filter(Boolean).join(' · '),body=item.message;
         return el('li',{},head?el('strong',{},head):'',head&&body?' — ':'',body);
       }))));
   }
@@ -780,17 +771,16 @@ export function solverRationale(job:Row,o:{zone?:string;name?:(kind:string,id:st
     sections.push(el('section',{'aria-label':'Lead decisions'},
       el('h4',{},'Lead decisions'),
       el('ul',{class:'why-list'},...leads.map(item=>{
-        const head=[String(item.assignment_type_name||''),item.start?formatDay(String(item.start),zone,true):''].filter(Boolean).join(' · ');
-        return decisionEntry(head,Array.isArray(item.selected)?(item.selected as Row[]):[],Array.isArray(item.skipped)?(item.skipped as Row[]):[],o.name);
+        const head=[item.assignment_type_name,formatDay(item.start,zone,true)].filter(Boolean).join(' · ');
+        return decisionEntry(head,item.selected,item.skipped,o.name);
       }))));
   }
   if(rotations.length){
     sections.push(el('section',{'aria-label':'Rotation decisions'},
       el('h4',{},'Rotation decisions'),
       el('ul',{class:'why-list'},...rotations.map(item=>{
-        const when=item.day?formatDate(String(item.day),zone):item.start?formatDay(String(item.start),zone,true):'';
-        const head=[String(item.rule_name||''),String(item.assignment_type_name||''),when].filter(Boolean).join(' · ');
-        return decisionEntry(head,Array.isArray(item.selected)?(item.selected as Row[]):[],Array.isArray(item.skipped)?(item.skipped as Row[]):[],o.name);
+        const head=[item.rule_name,item.assignment_type_name,formatDate(item.day,zone)].filter(Boolean).join(' · ');
+        return decisionEntry(head,item.selected,item.skipped,o.name);
       }))));
   }
   return el('details',{class:'auto-rationale'},el('summary',{},'Placement & rotation decisions'),...sections);

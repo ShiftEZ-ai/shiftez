@@ -21,6 +21,10 @@ def stop_clock(monkeypatch):
     # Patch this module's clock without freezing worker leases or Python thread waits.
     monkeypatch.setattr(solver_control, 'time', SimpleNamespace(
         monotonic=lambda: now[0], thread_time=time.thread_time))
+    # The search times its first check on the real clock and keeps several times that back from the grace held here, so a
+    # busy machine could use up the grace. The formula stays real; only what it measures stands still too.
+    reserve = cp_sat.validation_reserve
+    monkeypatch.setattr(cp_sat, 'validation_reserve', lambda data, measured_seconds: reserve(data, .01))
     return now
 
 

@@ -291,11 +291,11 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
     exclusion_labels = {'PERSON_INACTIVE': 'marked inactive', 'MEMBERSHIP_MISSING': 'no department membership',
                         'PROGRAMME_MISSING': 'no active required programme membership'}
     from . import leadership
-    from .fill_priority import skipped_priority_services
+    from .fill_priority import SKIP_CANDIDATE_LIMIT, skipped_priority_services
     from .patterns import rotation_decision_rationale
     skipped_priority = skipped_priority_services(
         data, live, focus, evidence_by_shift=evidence_by_shift or None,
-        blocking=blocking if trial_limit > 0 else None)
+        blocking=blocking, candidate_limit=min(trial_limit, SKIP_CANDIDATE_LIMIT))
     lead_decisions = leadership.lead_decision_rationale(data, live, focus)
     rotation_decisions = rotation_decision_rationale(data, live, focus)
     return {'required_places': required, 'filled_places': filled, 'rota_summary': summary,

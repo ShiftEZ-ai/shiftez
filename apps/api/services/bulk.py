@@ -1147,7 +1147,8 @@ def _finish_session_creation(db, actor, groups):
                 reply['affected_count'] += len(peers)
                 reply.update(_compact_session_evidence(aggregates))
                 if delta is not None:
-                    reply['delta'] = delta
+                    # The page draws this reply: its check brings the score, as a single save's does.
+                    reply.update(compact_reply({'validation': result['validation'], 'delta': delta}))
 
 
 def _merge_edit_deltas(rows):

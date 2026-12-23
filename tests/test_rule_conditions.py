@@ -549,3 +549,29 @@ def test_named_people_shortcut_never_excludes_a_match():
                        tree(tree(line('person_ids', 'p')))):
         named = named_people({'conditions': conditions})
         assert matches(conditions, OCT, person='q') <= (named is None or 'q' in named)
+
+
+def test_round_bookings_population_cache_is_bound_to_launch_role_bindings():
+    """The launch population must not reuse a role condition answer from current facts."""
+    from packages.domain.conditions import scope_matches_throughout
+    from packages.domain.fill_priority import RoundBookings
+
+    start, end = T('2026-10-12T08:00:00+02:00'), T('2026-10-12T12:00:00+02:00')
+    current = {
+        'organisation': {'timezone': 'Etc/GMT-2'}, 'people': {'p': {}}, 'shifts': [],
+        'focus_ids': [], 'workspace': {},
+        'generation_role_bindings': {'p': [{'role': 'current', 'starts_on': '2020-01-01'}]},
+    }
+    launch = {
+        'shifts': [],
+        'generation_role_bindings': {'p': [{'role': 'launch', 'starts_on': '2020-01-01'}]},
+    }
+    population = RoundBookings(current, launch).population
+    scope = {'conditions': tree(line('roles', 'launch'))}
+    shift = {'assignment_type_id': 'T', 'service_ids': [], 'location_id': None}
+    cache = {}
+    population['_scope_matches_cache'] = cache
+    current['_scope_matches_cache'] = cache
+
+    assert scope_matches_throughout(population, scope, 'p', shift, start, end, rotation_at=start)
+    assert not scope_matches_throughout(current, scope, 'p', shift, start, end, rotation_at=start)

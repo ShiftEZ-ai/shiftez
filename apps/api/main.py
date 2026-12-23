@@ -1077,7 +1077,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/time/resolve", response_model=s.TimeResolveResult, response_model_exclude_none=True)
     def resolve_time(request: Request, local: str, choice: s.AwareDatetime | None = None, include_unresolved: bool = False,
-                     series_id: str | None = None):
+                     series_id: str | None = None, whole_day: bool = False):
         from .services.time_resolution import resolve
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -1086,7 +1086,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 require_role(actor, 'admin', 'coordinator', 'approver')
                 series = scoped(db, m.RecurringSeries, series_id, actor)
                 zone = stored_series_definition(series.definition).timezone
-            return {**resolve(local, zone, choice, include_unresolved=include_unresolved), "timezone": zone}
+            return {**resolve(local, zone, choice, include_unresolved=include_unresolved, whole_day=whole_day), "timezone": zone}
 
     @app.post("/api/time/resolve", response_model=s.TimeResolveBatchResult, response_model_exclude_none=True)
     def resolve_times(value: s.TimeResolveBatchInput, request: Request):
@@ -1635,7 +1635,8 @@ def create_app(settings: Settings | None = None, engine=None):
             query = query.add_columns(is_test_identity(m.Person, db, organisation_id=actor.organisation_id))
         if kind == 'department_content' and content_stamp is not None:
             from .services.conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
-            versions = query.with_only_columns(cls.id, cls.revision).order_by(None).order_by(cls.id)
+            from .services.announcements import content_versions
+            versions = query.with_only_columns(*content_versions()).order_by(None).order_by(cls.id)
             checked = db.execute(query.add_columns(row_revision_stamp(db, versions) == content_stamp)).all()
             rows = [row for row, _ in checked]
             # Compare in the row read's own database snapshot before caching a value under the earlier stamp.
@@ -3882,7 +3883,8 @@ def create_app(settings: Settings | None = None, engine=None):
             if workspace_id is not None:
                 return rule_catalogue.catalogue(db, actor, version, include_hidden, actual_day, workspace_id=workspace_id)
             stamp = rule_catalogue.catalogue_stamp(db, actor)
-            tag = rule_catalogue.catalogue_etag(actor, version, include_hidden, actual_day, stamp)
+            tag = rule_catalogue.catalogue_etag(actor, version, include_hidden, actual_day,
+                                                (stamp, rule_catalogue.source_stamp(db, actor)))
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -4331,7 +4333,7 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.conditional_reads import conditional_response, revision_etag
             department = db.get(m.Department, actor.department_id)
             organisation = db.get(m.Organisation, department.organisation_id)
-            from .services.job_reads import (current_source_digest, generation_currency, job_stamp,
+            from .services.job_reads import (currency_stamp, current_source_digest, generation_currency, job_stamp,
                                               history_versions, projected_job_metadata, reconciliation_column,
                                               result_stale, result_state_column)
             from .serialization import effective_input_fingerprint
@@ -4354,7 +4356,7 @@ def create_app(settings: Settings | None = None, engine=None):
             stamp = job_stamp(db, department_id=actor.department_id, now=now,
                               history=(history_filters, offset, limit) if conditional else None)
             if conditional:
-                stamp, visibility = stamp
+                stamp, visibility, run_rotas = stamp
             tag = revision_etag("jobs-list", actor.department_id, actor.identity_id, actor.person_id,
                                 sorted(actor.roles), workspace_id, status, limit, offset,
                                 (workspace.revision, workspace.status) if workspace else None,
@@ -4374,8 +4376,12 @@ def create_app(settings: Settings | None = None, engine=None):
                                              'content_revision': workspace.content_revision, **undo}}
                 # A name or its visibility can change independently of the jobs and draft.
                 tag = revision_etag('jobs-list-undo', tag, undo_revision, toolbar)
+            def page_tag():
+                # The rotas of the listed runs and what they are planned from move without the runs themselves.
+                return revision_etag('jobs-page-2', tag, visibility, currency_stamp(
+                    db, actor, run_rotas | ({workspace.id} if workspace else set())))
             if conditional or operator_only:
-                cached = conditional_response(request, tag if operator_only else revision_etag('jobs-page', tag, visibility))
+                cached = conditional_response(request, tag if operator_only else page_tag())
                 if isinstance(cached, Response):
                     return cached
                 response.headers.update(cached)
@@ -4392,7 +4398,9 @@ def create_app(settings: Settings | None = None, engine=None):
             if not conditional:
                 visibility = [(row.id, row.revision, row.attempts, *versions)
                               for row, _, _, _, _, *versions in found[:limit]]
-            response.headers.update({'ETag': revision_etag('jobs-page', tag, visibility), 'Cache-Control': 'private, no-cache'})
+                run_rotas = {row.workspace_id for row, *_ in found[:limit] if row.kind == 'generation'}
+                # Before the currencies are worked out, so a change in between is never missed by the next read.
+                response.headers.update({'ETag': page_tag(), 'Cache-Control': 'private, no-cache'})
             rows = [item[0] for item in found]
             expired = {row.id for row, _, timed_out, *_ in found if timed_out}
             projections = projected_job_metadata(db, [(row, state, receipt) for row, _, _, state, receipt, *_ in found[:limit]])
@@ -4620,10 +4628,6 @@ def create_app(settings: Settings | None = None, engine=None):
                 if full and 'run_context' not in snapshot:
                     from .serialization import job_run_context
                     value['run_context'] = job_run_context(job.input_snapshot)
-                from .services.job_recovery import recovery
-                remedy = recovery(actor, job, result, stale=value['result_stale'])
-                if remedy is not None:
-                    value['recovery'] = remedy
                 if job.status == 'succeeded':
                     # Apply and selection previews send this back, so a replaced result is refused. It is the identity
                     # of the projection loaded with the result shown above, never a later read of the row.
@@ -4638,6 +4642,11 @@ def create_app(settings: Settings | None = None, engine=None):
                                     and check.get('fingerprint') == current and issue_key(f) in current_advisory
                                     and issue_key(f) not in accepted)}
                     for f in ((result or {}).get('validation') or {}).get('findings', []) if f.get('severity') == 'warning']}
+            if job.kind in s.JOB_STOPS:
+                from .services.job_recovery import recovery
+                remedy = recovery(actor, value, result, stale=job.kind == 'generation' and value['result_stale'])
+                if remedy is not None:
+                    value['recovery'] = remedy
             if job.kind == 'feasibility':
                 from packages.domain.solver_rules import COMPILER_VERSION
                 from .snapshots import feasibility_fingerprint

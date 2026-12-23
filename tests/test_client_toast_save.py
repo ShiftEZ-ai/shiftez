@@ -6,6 +6,10 @@ import json
 from pathlib import Path
 import subprocess
 
+import pytest
+
+from .client_clock import RUNNING_CLOCK
+
 # Just enough DOM for notify(): a tree, classes, attributes, text, events and simple selectors (tag, #id, .class,
 # :not(.class), [attr], ':scope>' children, comma lists; a descendant selector matches on its last part).
 FAKE_DOM = r"""
@@ -55,25 +59,16 @@ globalThis.document={cookie:'rota_csrf=fictional',body,activeElement:body,create
   addEventListener(){},removeEventListener(){}};
 """
 
-# Timers run on a virtual clock (Date.now too): the earliest fires 20 ms of real time after the last one; `paused` stops it.
-CLOCK = r"""
-const realSetTimeout=setTimeout;let clock=1e6,seq=0,pumping=false,paused=false;const timers=new Map();Date.now=()=>clock;
-const pump=()=>{pumping=false;if(paused)return;let next=null;for(const [id,t] of timers)if(!next||t.at<next[1].at)next=[id,t];if(!next)return;
-  timers.delete(next[0]);clock=Math.max(clock,next[1].at);next[1].run();if(timers.size&&!pumping){pumping=true;realSetTimeout(pump,20);}};
-globalThis.setTimeout=(fn,ms=0,...args)=>{const id=++seq;timers.set(id,{at:clock+ms,run:()=>fn(...args)});if(!pumping){pumping=true;realSetTimeout(pump,20);}return id;};
-globalThis.clearTimeout=id=>{timers.delete(id);};globalThis.setInterval=()=>0;globalThis.clearInterval=()=>{};
-const until=async(what,f)=>{for(let i=0;i<1000;i++){if(f())return;await new Promise(r=>realSetTimeout(r,5));}throw new Error('never: '+what);};
-"""
 
-
-def test_a_slow_undo_keeps_its_toast_saying_the_footers_words_until_it_settles(client_modules):
-    script = FAKE_DOM + CLOCK + f"""
+@pytest.mark.parametrize('late_ms', [0, 60])
+def test_a_slow_undo_keeps_its_toast_saying_the_footers_words_until_it_settles(client_modules, late_ms):
+    script = FAKE_DOM + RUNNING_CLOCK + f"""
 globalThis.window=globalThis;const t=new EventTarget();
 window.addEventListener=t.addEventListener.bind(t);window.removeEventListener=t.removeEventListener.bind(t);window.dispatchEvent=t.dispatchEvent.bind(t);
 const sent=[];let release=null;
 globalThis.fetch=async(path,options)=>{{const c=JSON.parse(options.body);sent.push(c.kind);
   const reply=r=>new Response(JSON.stringify(r),{{headers:{{'Content-Type':'application/json'}}}});
-  if(c.kind==='shift.update')return reply({{workspace:{{id:'ws-1',revision:5,content_revision:2}}}});
+  if(c.kind==='shift.update'){{await late({late_ms});return reply({{workspace:{{id:'ws-1',revision:5,content_revision:2}}}});}}
   // The Undo: its first try never answers (the client gives up at its timeout), its replay waits for release().
   if(sent.filter(k=>k==='workspace.undo').length===1)return new Promise((_,fail)=>options.signal.addEventListener('abort',()=>fail(new DOMException('Aborted','AbortError'))));
   return new Promise(done=>{{release=()=>done(reply({{workspace:{{id:'ws-1',revision:7,content_revision:1}}}}));}});}};
@@ -86,9 +81,9 @@ const undo=toasts()[0].querySelector('.toast-action');const offered=undo.textCon
 await until('saving',()=>toasts()[0]?.classList.contains('working'));
 const saving={{toast:words(toasts()[0]),footer:api.savingWords()}};
 await until('checking',()=>api.confirmingNow()&&release);
-const start=clock;setTimeout(()=>{{paused=true;}},15000);await until('time passes',()=>paused);  // past a message's own 10 s, within the replay's 20 s
+setTimeout(()=>{{virtualClock=false;}},15000);await until('time passes',()=>!virtualClock);  // past a message's own 10 s, within the replay's 20 s
 const checking={{toast:words(toasts()[0]),footer:api.savingWords(),count:toasts().length,action:!!toasts()[0].querySelector('.toast-action')}};
-release();paused=false;setTimeout(()=>{{}},0);
+release();virtualClock=true;setTimeout(()=>{{}},0);
 await until('outcome',()=>toasts().length===1&&!toasts()[0].classList.contains('working'));
 console.log(JSON.stringify({{offered,saving,checking,after:words(toasts()[0]),sent}}));
 """
@@ -107,7 +102,7 @@ def test_a_check_result_landing_after_the_person_moved_on_is_no_toast(client_mod
     """maintenance: a session panel's result ("… 63 must fix left in the rota") lands with the refresh after the save's check,
     46 s later; the panel had closed. It is no late toast: it is said in the polite live region, and the footer's rota
     health (redrawn by that refresh) shows the counts. Only the person's own save message (with Undo) was a toast."""
-    script = FAKE_DOM + CLOCK + f"""
+    script = FAKE_DOM + RUNNING_CLOCK + f"""
 globalThis.window=globalThis;const t=new EventTarget();
 window.addEventListener=t.addEventListener.bind(t);window.removeEventListener=t.removeEventListener.bind(t);window.dispatchEvent=t.dispatchEvent.bind(t);
 const loading=await import({json.dumps((client_modules / 'loading.js').as_uri())});

@@ -4146,6 +4146,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if values is None:
         return {**result, 'status': 'requirements_conflict' if status == cp_model.INFEASIBLE else
                 'model_invalid' if status == cp_model.MODEL_INVALID else 'unknown_time_limit' if feasibility_only else 'needs_more_time'}
+    if control.flush_checkpoint_solution is not None:
+        # The found places, small and still unchecked: a worker killed during the final check or the save after it resumes
+        # from these, not from an earlier schedule. Taken before the rota below takes them on.
+        control.flush_checkpoint_solution()
     chosen_pairs = {(s, person): supervisor for (s, person, supervisor), chosen in sorted(pairs.items()) if chosen}
 
     original_findings = None

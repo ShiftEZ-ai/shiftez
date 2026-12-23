@@ -450,6 +450,21 @@ if(mode==='unchanged'){
 
 
 @pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
+def test_an_open_form_never_takes_the_revision_of_another_planners_change(client_modules, kind):
+    """The page reads the rota as another planner left it while the form still shows the sessions from before. Sent with
+    that revision, the server would take the form for an answer to the change and replace it."""
+    run(client_modules, f"const kind='{kind}',mode='read';" + REVISION + r"""
+const others=globalThis.fetch;
+globalThis.fetch=async(path,opts)=>path==='/api/workspaces/w1'?json({workspace:{...workspace,revision:5},shifts:[]}):others(path,opts);
+await api.get('/api/workspaces/w1',{fresh:true});assert.equal(api.knownRevision('w1'),5);
+submit(form);await settle();await tick(50);await settle();
+assert.deepEqual(writes,[]);
+assert.equal(form.isConnected,true);assert.equal(typed(),before);
+assert.match(form.textContent,/rota changed.*reopen/i);
+""")
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
 @pytest.mark.parametrize('late', [False, True])
 def test_fingerprint_refusal_requires_reopening_only_the_current_proposal(client_modules, kind, late):
     run(client_modules, f"const kind='{kind}',late={json.dumps(late)};" + MOVE + ACCOUNT + r"""

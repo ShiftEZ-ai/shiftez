@@ -1044,7 +1044,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   navBadges={};scheduleReviews=0;badgesLoaded=0;badgesRun++;badgesLoading=false;badgesOwed=null;lastSaved=0;forgetNames();
   inboxSnapshot='';inboxPulseKey='';inboxPending=null;inboxPendingPath='';publishedCache=null;
   connectionInterrupted=false;reconnectQueued=false;
-  deferredPulse=null;burst=null;pulseOwed=false;seenActivity=null;ownActivities.clear();inputSaves.clear();heardRotas.clear();inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
+  deferredPulse=null;heldUntold=false;burst=null;pulseOwed=false;seenActivity=null;ownActivities.clear();inputSaves.clear();heardRotas.clear();inboxAlerts=freshInboxAlerts();seenUnread=null;tabPushEnabled=false;streamSeen=0;streamLost=false;streamFailures=0;streamResume=0;lastPoll=0;booting=false;
   setBadge(0);
   document.querySelector('#toast-tray')?.replaceChildren();
   directoryRows=null;personPanel=null;rotaTotal=null;configPicked=false;pendingMembershipPreset=null;
@@ -13722,6 +13722,8 @@ function listen(){
 window.addEventListener('job-subscriptions-changed',()=>{if(me)listen();});
 window.addEventListener('session-expired',()=>{clearOfflineDuties();stream?.close();stream=null;watchPanelJob('');tabPushEnabled=false;setBadge(0);});
 let lastPoll=0,deferredPulse:Row|null=null;
+/** The kept update came while a save was on its way: it may be that save's own, so nobody was told of it yet. */
+let heldUntold=false;
 /** Two pulses as one: the newer state with both pulses' changes (either naming none: everything changed). */
 // Bounded: past 64 distinct changes (a form open through a long import) it becomes one full refresh.
 function mergePulse(older:Row|null,newer:Row):Row{
@@ -13862,7 +13864,7 @@ async function onPulse(given?:Row){
     const late=!given&&seenActivity!==null&&seenActivity!==asked&&pulse.activity<seenActivity;
     const moved=seenActivity!==null&&pulse.activity!==seenActivity&&!(late&&(pulse.activity===asked||ownActivities.has(pulse.activity)));
     // A pulse that overtakes this page's own save waits for the save's reply (which names the value it leads to).
-    if(moved&&savingNow()){deferPulse(pulse);return;}
+    if(moved&&savingNow()){deferPulse(pulse);heldUntold=true;return;}
     const opsWatch=view==='system'&&routeParts[0]==='operations'&&opsBusy;
     // The pulse names what changed (null: anything may have): only what the page shows is read again. An owed redraw, a
     // lost connection or a busy worker on Operations still refresh in full.
@@ -13912,7 +13914,8 @@ async function onPulse(given?:Row){
         forgetSchedule();
       }
     };
-    const hold=(p:Row)=>{held=true;deferPulse(p);};
+    // One read like one naming nothing is kept as such: a named change that joins it later would seem to explain it.
+    const hold=(p:Row)=>{held=true;deferPulse(unsaid&&!savingNow()?{...p,changes:null}:p);};
     if(!busy)forgetting();
     const needed=changes?.filter(c=>!own(c)&&liveNeeds(c));
     const editing=editingNow();
@@ -13956,8 +13959,8 @@ async function onPulse(given?:Row){
       const shown=!owed&&needed?.length?needed:undefined,tell=()=>{if(!needed||needed.length)notifyChangedWhileEditing(needed??null);};
       // Someone is typing or a form is open: keep the update and apply it when they are done.
       // An open popover (rota health, score, a filter) is not pulled from under the reader either.
-      if(readerBusy()){hold(pulse);if(!replayed)tell();}
-      else{deferredPulse=null;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;await refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady);
+      if(readerBusy()){hold(pulse);if(savingNow())heldUntold=true;else if(!replayed||heldUntold){heldUntold=false;tell();}}
+      else{deferredPulse=null;heldUntold=false;const before=seenActivity;see();refreshHeard||=heard;if(shown)adopt();const account=sessionKey();drawn=true;await refresh(true,shown?new Set(shown.map(c=>c.scope)):undefined,shown,false,steady);
         if(refreshSkipped&&sessionKey()===account){refreshHeard||=heard;deferPulse(pulse);tell();}
         // A dropped read failed the refresh: it paid nothing, so this pulse's activity is not counted as seen and the
         // redraw stays owed; the next pulse or reconnect reads again (issue 3287), never sooner. Unless a newer pulse or

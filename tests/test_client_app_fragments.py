@@ -18,7 +18,8 @@ def cut(source, pattern):
 
 def live_state(source):
     """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
-    names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard')
+    names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard',
+             'let heldUntold')
     return '\n'.join(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names) + '\n'
 
 
@@ -1257,6 +1258,23 @@ await onPulse(named(6));await onPulse(named(7));
 console.log(JSON.stringify(asked));
 """)
     assert got == [None, ['workspace']]  # everything once, then only what is named
+
+
+@pytest.mark.parametrize('explained,first', [(True, ['rules']), (False, None)])
+def test_a_kept_update_nobody_explained_is_read_in_full_with_the_next_one(client_modules, explained, first):
+    """A menu holds back the update of an own edit whose reply did not say why the inputs moved. A colleague's rule
+    change then joins it: it says why its own inputs moved, not why those had."""
+    got = reconnect_pulse(client_modules, r"""
+const heldAlready=()=>false,forgetDraftFixes=nothing;showConnection=(ok,error)=>{if(!ok)throw error;};
+redrawOwed=refreshFailed=footerLeft=dropping=false;paths.schedule.live.push('rules');ownActivities.add(6);
+ownChange=c=>c.command==='mine';if(""" + json.dumps(explained) + r""")inputSaves.add('mine');
+let menu=true;document.querySelector=s=>s.includes('.popover')&&menu?{}:null;
+await onPulse({...server,input_revision:2,changes:[{scope:'workspace',id:'w1',command:'mine'}]});
+if(asked.length)throw Error('Drawn under the open menu');
+menu=false;await onPulse({...server,activity:7,input_revision:3,changes:[{scope:'rules',id:'r1'}]});
+console.log(JSON.stringify(asked));
+""")
+    assert got == [first]
 
 
 def connection_footer(client_modules, body):

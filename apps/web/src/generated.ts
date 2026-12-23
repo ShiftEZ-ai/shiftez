@@ -2526,6 +2526,7 @@ export type FillOptionsInput = {
   "replace_assignment_id"?: string | null;
   "finding_key"?: string | null;
   "supervisor_person_id"?: string | null;
+  "person_id"?: string | null;
 };
 
 export type FillOptionsResult = {

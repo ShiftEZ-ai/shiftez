@@ -261,7 +261,7 @@ def test_give_away_transfers_only_offered_duty_through_review_and_publication(pg
         "Give-away offered", "Give-away agreed", "Give-away rota change in review", "Give-away published"}
     assert not notices["staff_three"]
     acceptance = next(n for n in notices["staff"] if n["title"] == "Give-away accepted by recipient")
-    assert "still needed" in acceptance["message"] and "exact pair" not in acceptance["message"]
+    assert acceptance["message"].endswith("You need to confirm.") and "exact pair" not in acceptance["message"]
     assert second not in str(notices) and "private medical" not in str(notices)
 
 

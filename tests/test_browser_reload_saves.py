@@ -266,3 +266,29 @@ def test_a_pressed_reload_asks_first_when_something_is_typed(browser, live_serve
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+def test_text_typed_while_a_pressed_reload_waits_for_a_save_is_asked_about(browser, live_server, h):
+    """Reload was pressed with nothing typed and waits for a save. What is typed meanwhile is not reloaded away."""
+    context, page = open_page(browser, live_server, 'admin', 'configuration/department')
+    held, field = [], page.get_by_label('Department name', exact=True)
+    try:
+        expect(field).to_be_visible(timeout=20000)
+        page.evaluate('() => {window.sameDocument = true;}')
+        page.route('**/api/commands', lambda route: held.append(route))
+        page.evaluate("""() => {window.importBundle('api.js').then(m =>
+            m.command('table_view.create', {table_key: 'people', name: 'Synthetic view', definition: {}})).catch(() => 0);}""")
+        wait_held(page, held)
+        deploy(page)
+        press_reload(page)
+        expect(page.locator('#toast-tray')).to_contain_text(WAITS, timeout=15000)
+        field.fill('Fictional unsaved department')
+        held.pop().fulfill(json={})
+        question = page.get_by_role('dialog', name='Leave this page?', exact=True)
+        expect(question).to_contain_text('Your changes on this page are lost if you reload it.')
+        question.get_by_role('button', name='Keep editing', exact=True).click()
+        expect(field).to_have_value('Fictional unsaved department')
+        assert page.evaluate('() => window.sameDocument') is True
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()

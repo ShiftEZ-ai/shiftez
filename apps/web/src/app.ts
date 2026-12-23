@@ -1803,13 +1803,21 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
   const session=sessionKey();
   const known=unconfirmedRotaIds();
   const targets=explicitRota?[explicitRota]:known.length?known:((id)=>id?[id]:[])(checkViewDraft()||workspaceId);
+  const checkedRota=explicitRota||checkViewDraft()||workspaceId;
+  let unreadable:string|undefined;
   forgetSchedule();inPlace=false;
   // Start the visible page redraw before the fresh whole-rota reconciliation. A check may still be running, and its
   // current words and hold must remain on screen while the redraw waits for the authoritative read (#4137).
   const redraw=refresh();
   try{
     if(targets.length){
-      for(const id of targets)await wholeRota(id,true,true,true);
+      for(const id of targets){
+        try{await wholeRota(id,true,true,true);}
+        catch(e){
+          if(e instanceof ApiError&&(e.status===403||e.status===404||e.code==='NOT_FOUND'))unreadable=id;
+          throw e;
+        }
+      }
     }else{
       const before=readsDone();
       await redraw;
@@ -1818,14 +1826,14 @@ async function checkRotaAfterUnconfirmed(explicitRota?:string){
     if(session!==sessionKey())return;
     if(targets.length)for(const id of targets)clearUnconfirmedSave(id);
     else clearUnconfirmedSave();
-    if(!ownUnconfirmedNow()){saveError='';saveUnconfirmed=false;paintSave();}
+    if(!ownUnconfirmedNow(checkedRota)){saveError='';saveUnconfirmed=false;paintSave();}
     settleRefusal();
     if(targets.length)await redraw;
     releaseSteps(false,explicitRota);
   }catch(e){
-    if(targets.length&&e instanceof ApiError&&(e.status===403||e.status===404||e.code==='NOT_FOUND')){
-      for(const id of targets)clearUnconfirmedSave(id);
-      saveError='';saveUnconfirmed=false;paintSave();settleRefusal();releaseSteps(false,explicitRota);return;
+    if(unreadable){
+      clearUnconfirmedSave(unreadable);
+      saveError='';saveUnconfirmed=false;paintSave();settleRefusal();releaseSteps(false,unreadable);return;
     }
     if(!sessionChanged(e))notify(couldntLoad('the rota',e),'error',undefined,e);
   }
@@ -1844,6 +1852,9 @@ window.addEventListener('rota-save-settled',e=>{const d=(e as CustomEvent).detai
   if(!d.kind)deferringSaveCount.clear();else bumpDefer(d,-1);
   paintSave();releaseSteps();settleRefusal();});  // any refusal ends "Saving…" (a refused Undo says no more)
 window.addEventListener('rota-save-checking',e=>{if(!ownSave(e))return;paintSave();holdSteps();});
+// Re-sign-in ends the previous confirmation wording immediately. Any old request still on the wire keeps its ordinary
+// save hold until it settles, while the footer and step text are redrawn without "Checking whether it saved…".
+window.addEventListener('rota-session-changed',()=>{paintSave();releaseSteps();});
 // A save confirmed after an unknown outcome: the page reads the rota again, so it shows what the server has.
 window.addEventListener('rota-saved',e=>{if(!ownSave(e))return;const d=(e as CustomEvent).detail;
   bumpDefer(d||{},-1);

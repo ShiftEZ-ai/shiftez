@@ -50,7 +50,7 @@ globalThis.fetch=async(p,o)=>{
   const b=o?.body?JSON.parse(o.body):null;
   if(!b)return J({identity_id:'me'});
   sent.push(b.kind);
-  if(['workspace.submit','workspace.publish','workspace.approve','workspace.merge.apply'].includes(b.kind))
+  if(['workspace.submit','workspace.publish','workspace.approve','workspace.merge.apply','publication.changes.submit'].includes(b.kind))
     return J({workspace:{id:b.target_id||'A',revision:9}});
   return new Promise(r=>{
     held.push(()=>r(J({workspace:{id:b.payload?.workspace_id||b.target_id||'A',revision:(b.expected_revision||1)+1}})));
@@ -145,7 +145,7 @@ const waitHeld=()=>held.length?Promise.resolve():new Promise(r=>heldWaiters.push
 globalThis.fetch=async(p,o)=>{
   const b=o?.body?JSON.parse(o.body):null;
   if(!b)return J({identity_id:'me'});
-  if(['workspace.submit','workspace.publish','workspace.approve','workspace.merge.apply'].includes(b.kind))
+  if(['workspace.submit','workspace.publish','workspace.approve','workspace.merge.apply','publication.changes.submit'].includes(b.kind))
     return J({workspace:{id:b.target_id||'A',revision:9}});
   if(mode==='drop')throw new TypeError('connection dropped');
   return new Promise(r=>{
@@ -172,6 +172,7 @@ const perRota={
   publishA:await tryStep('workspace.publish','A'),
   approveA:await tryStep('workspace.approve','A'),
   mergeA:await tryStep('workspace.merge.apply','A'),
+  publicationChangesA:await tryStep('publication.changes.submit','A'),
   submitB:await tryStep('workspace.submit','B'),
 };
 
@@ -209,6 +210,7 @@ const midSaveEnded=await midSave;
 const afterAdopt={
   midSaveEnded,
   anySaving:api.ownSavingNow(),
+  checking:api.confirmingNow(),
   pending:api.stepPendingNow(),
   blockA:api.stepSaveBlock('A'),
   submitA:await tryStep('workspace.submit','A'),
@@ -217,7 +219,6 @@ const afterAdopt={
 const afterSave=api.command('shift.update',{workspace_id:'A',n:4},undefined,6);await waitHeld();
 held.splice(0).forEach(f=>f());await afterSave;
 const afterAdoptNextSave=api.stepSaveBlock('A');
-api.clearUnconfirmedSave('A');
 const afterAdoptReconciled=api.stepSaveBlock('A');
 
 // 6. clearSessionState() (sign-out) clears both pending and unconfirmed cleanly.
@@ -235,7 +236,7 @@ console.log(JSON.stringify({
     assert pr['r1'] == 'SAVE_UNCONFIRMED'
     assert pr['settledSnap']['pending'] is False and pr['settledSnap']['unconfirmedA'] is True
     assert pr['unconfirmedA'] is True and pr['unconfirmedB'] is False and pr['ids'] == ['A']
-    for k in ('submitA', 'publishA', 'approveA', 'mergeA'):
+    for k in ('submitA', 'publishA', 'approveA', 'mergeA', 'publicationChangesA'):
         assert pr[k]['ok'] is False and pr[k]['code'] == 'SAVE_UNCONFIRMED'
         assert 'your last change was saved' in pr[k]['message']
     assert pr['submitB']['ok'] is True
@@ -247,11 +248,12 @@ console.log(JSON.stringify({
     assert gu['rUnknown'] == 'SAVE_UNCONFIRMED'
     assert gu['unconfirmedA'] is True and gu['unconfirmedB'] is True
     assert gu['submitA']['ok'] is False and gu['submitB']['ok'] is False
-    assert got['afterClearGlobal'] == {'unconfirmedA': True, 'unconfirmedB': True}
+    assert got['afterClearGlobal'] == {'unconfirmedA': False, 'unconfirmedB': True}
 
     aa = got['afterAdopt']
     assert aa['midSaveEnded'] == 'SESSION_CHANGED'
     assert aa['anySaving'] is False and aa['pending'] is False
+    assert aa['checking'] is False
     assert aa['blockA']['kind'] == 'unconfirmed'
     assert aa['submitA']['ok'] is False and aa['submitA']['code'] == 'SAVE_UNCONFIRMED'
     assert got['afterAdoptNextSave']['kind'] == 'unconfirmed'
@@ -708,6 +710,34 @@ console.log(JSON.stringify({before,held,after:api.stepSaveBlock('A'),saving:api.
     assert got['after'] is None and got['saving'] is False
 
 
+def test_merge_hold_hands_over_to_unconfirmed_when_panel_closes(client_modules):
+    """A merge panel closing during an unknown job outcome ends the pending hold and leaves a rota check."""
+    got = run_api(client_modules, r'''
+const hold=api.beginSaveHold('workspace.merge.apply',['A']);
+const before=api.stepSaveBlock('A');
+hold.unconfirm();
+console.log(JSON.stringify({before,after:api.stepSaveBlock('A'),saving:api.ownSavingNow(),unconfirmed:api.ownUnconfirmedNow('A')}));
+''')
+    assert got['before']['kind'] == 'saving'
+    assert got['after']['kind'] == 'unconfirmed'
+    assert got['saving'] is False and got['unconfirmed'] is True
+
+
+def test_closure_timeout_uses_save_budget_and_becomes_unconfirmed(client_modules):
+    """The counted closure write has the ordinary 150 s budget and fails closed into an unconfirmed hold."""
+    got = run_api(client_modules, r'''
+globalThis.fetch=async(_p,o)=>new Promise((_resolve,reject)=>o.signal?.addEventListener('abort',()=>reject(new TypeError('aborted'))));
+virtualClock=true;
+const save=api.request('/api/workspaces/A/reconcile-closures?expected_revision=1',{method:'POST',body:'{}'}).catch(e=>e.code);
+const result=await save;
+virtualClock=false;
+console.log(JSON.stringify({result,saving:api.ownSavingNow(),unconfirmed:api.ownUnconfirmedNow('A'),block:api.stepSaveBlock('A')}));
+''')
+    assert got['result'] == 'SAVE_UNCONFIRMED'
+    assert got['saving'] is False and got['unconfirmed'] is True
+    assert got['block']['kind'] == 'unconfirmed'
+
+
 def test_bulk_item_target_id_scopes_unconfirmed_hold(client_modules):
     got = run_api(client_modules, r'''
 const J=o=>new Response(JSON.stringify(o),{headers:{'Content-Type':'application/json','X-Session-Id':'s1'}});
@@ -728,3 +758,5 @@ def test_unreadable_unconfirmed_rota_drops_its_hold():
     source = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
     assert "e.status===403||e.status===404||e.code==='NOT_FOUND'" in source
     assert 'clearUnconfirmedSave(id)' in source
+    assert 'let unreadable:string|undefined' in source
+    assert 'clearUnconfirmedSave(unreadable)' in source

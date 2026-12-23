@@ -108,7 +108,11 @@ async function mergeJob<T>(kind:string,payload:Record<string,unknown>,rota:Row,r
     seen(job);const last=await awaitJob(job,{seen,stop});if(!last)return null;
     if(last.status!=='succeeded')throw mergeFailed(last);
     return (await get<{job:{result:T}}>('/api/jobs/'+job.id)).job.result;
-  }finally{hold?.();}
+  }finally{
+    // Closing the panel while Apply is still in flight makes its outcome unknown. End the merge hold and expose the
+    // rota check as the safe way out instead of leaving an endless "wait until your change finishes saving".
+    if(hold){if(stop?.())hold.unconfirm();else hold();}
+  }
 }
 
 export interface MergeHooks{rota:Row;time:(iso:string)=>string;day:(iso:string)=>string;ring:(shiftIds:string[])=>void;done:(rotaId:string)=>unknown;

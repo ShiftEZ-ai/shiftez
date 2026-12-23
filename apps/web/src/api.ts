@@ -199,6 +199,10 @@ function notifySession<T>(listeners:Set<(value:T)=>void>,value:T){
 }
 function nextSession(){
   sessionGeneration++;
+  // A fresh account/session must not inherit which rotas an earlier '*' mark had already read.
+  unconfirmedWildcardRead.clear();
+  confirming=0;
+  if(typeof window!=='undefined'&&typeof window.dispatchEvent==='function')window.dispatchEvent(new CustomEvent('rota-session-changed'));
   notifySession(sessionChanges,null);
 }
 function requireSession(generation:number){if(generation!==sessionGeneration)throw new ApiError('SESSION_CHANGED',SESSION_CHANGED_MESSAGE,0);}
@@ -251,6 +255,8 @@ export const serverNow=(now=Date.now())=>serverClockOffsetMs===null?now:now+serv
 function sayHealth(){const now=serverDown?'down':'ok';if(now!==health){health=now;if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('server-health',{detail:now}));}}
 export const serverHealth=()=>health;
 type RequestOptions=RequestInit & {question?:true};
+/** The write budget shared by ordinary saves and the counted closure write. */
+export const SAVE_TIMEOUT_MS=150_000;
 type SessionProbe=(binding:SessionBinding|null)=>void;
 const readMethod=(method?:string)=>!method||method==='GET'||method==='HEAD';
 function sendRequest<T>(path:string, options:RequestOptions = {}, onSession?:SessionProbe):Promise<T> {
@@ -490,7 +496,7 @@ const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 // rolling deploy fits in it).
 // shortcut: 150 s is above the server's command_write_budget_ms (120 s, apps/api/settings.py), which is not exposed to the
 // client; if that budget becomes configurable per deployment, serve it (e.g. on /api/me) and read it here.
-export const COMMAND_TIMEOUT_MS=150_000,REPLAY_TIMEOUT_MS=20_000,CONFIRM_WINDOW_MS=180_000;
+export const COMMAND_TIMEOUT_MS=SAVE_TIMEOUT_MS,REPLAY_TIMEOUT_MS=20_000,CONFIRM_WINDOW_MS=180_000;
 export const UNCONFIRMED_MESSAGE='Couldn’t confirm whether it saved. Check the rota before trying again.';
 /** Wording for rota-step holds and Submit/Publish/Approve dialogs: clearly names the last CHANGE, never the step itself. */
 export const UNCONFIRMED_CHANGE_MESSAGE='Couldn’t confirm whether your last change was saved. Check the rota before trying again.';
@@ -587,6 +593,8 @@ let ownInFlight=0;
 const pendingSaves=new Map<symbol,{kind:string;rotas:string[];generation:number}>();
 /** Unconfirmed own saves: per rota when known, or UNCONFIRMED_ALL ('*') when the rota ID was unknown. */
 const ownUnconfirmedRotas=new Set<string>();
+/** Rotas freshly read since the current global '*' mark was recorded. */
+const unconfirmedWildcardRead=new Set<string>();
 /** Idempotency keys of saves that became unconfirmed, so confirming that exact save (same key / receipt) clears it. */
 const unconfirmedKeys=new Map<string,string[]>();
 const otherPending=(exclude?:symbol|null)=>pendingSaves.size>(exclude&&pendingSaves.has(exclude)?1:0);
@@ -596,13 +604,15 @@ export const ownSavingNow=()=>ownInFlight>0||pendingSaves.size>0;
 export const stepPendingNow=()=>pendingSaves.size>0;
 /** Whether an unconfirmed own save stands for `rotaId` (or globally via '*'; or any rota when omitted). */
 export const ownUnconfirmedNow=(rotaId?:string)=>
-  ownUnconfirmedRotas.has(UNCONFIRMED_ALL)||(rotaId?ownUnconfirmedRotas.has(rotaId):ownUnconfirmedRotas.size>0);
+  rotaId?ownUnconfirmedRotas.has(rotaId)||ownUnconfirmedRotas.has(UNCONFIRMED_ALL)&&!unconfirmedWildcardRead.has(rotaId)
+    :ownUnconfirmedRotas.has(UNCONFIRMED_ALL)||ownUnconfirmedRotas.size>0;
 /** Known rota IDs currently marked unconfirmed (excludes the global '*' sentinel). */
 export const unconfirmedRotaIds=()=>[...ownUnconfirmedRotas].filter(id=>id!==UNCONFIRMED_ALL);
 /** Clears unconfirmed state for one rota after a successful server read. A global hold needs its own receipt. */
 export const clearUnconfirmedSave=(rotaId?:string)=>{
-  if(!rotaId){ownUnconfirmedRotas.clear();unconfirmedKeys.clear();return;}
+  if(!rotaId){ownUnconfirmedRotas.clear();unconfirmedWildcardRead.clear();unconfirmedKeys.clear();return;}
   ownUnconfirmedRotas.delete(rotaId);
+  if(ownUnconfirmedRotas.has(UNCONFIRMED_ALL))unconfirmedWildcardRead.add(rotaId);
   // A global '*' receipt may cover several rotas. Reading one named rota cannot prove it is reconciled.
   for(const [k,rs] of unconfirmedKeys){
     const left=rs.filter(r=>r!==rotaId);
@@ -621,15 +631,19 @@ const stepDecisionBlock=(kind:string,payload:Record<string,unknown>,target_id?:s
   return null;
 };
 /** Keep a save hold alive across a queued worker job whose command reply only contains the job id. */
-export function beginSaveHold(kind:string,rotas:string[]):()=>void{
+export type SaveHold=(()=>void)&{unconfirm:()=>void};
+export function beginSaveHold(kind:string,rotas:string[]):SaveHold{
   const token=Symbol(kind),generation=sessionGeneration,detail={kind,payload:{},target_id:rotas[0],rotas};
   pendingSaves.set(token,{kind,rotas,generation});ownInFlight++;
   window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
   window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
-  return ()=>{if(!pendingSaves.delete(token))return;ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));};
+  const release=(()=>{if(!pendingSaves.delete(token))return;ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));}) as SaveHold;
+  release.unconfirm=()=>{if(!pendingSaves.has(token))return;markUnconfirmed(rotas);window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));release();};
+  return release;
 }
 function markUnconfirmed(rotas:string[],key?:string){
   const targets=rotas.length?rotas:[UNCONFIRMED_ALL];
+  if(targets.includes(UNCONFIRMED_ALL))unconfirmedWildcardRead.clear();
   for(const r of targets)ownUnconfirmedRotas.add(r);
   if(key)unconfirmedKeys.set(key,targets);
 }
@@ -642,11 +656,15 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
   window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
   window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
   const finish=()=>{if(!pendingSaves.delete(token))return;ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));};
-  return sendRequest<T>(path,options).then(result=>{finish();window.dispatchEvent(new CustomEvent('rota-saved',{detail:{...detail,result}}));return result;},error=>{
-    const unknown=unknownOutcome(error);if(unknown)markUnconfirmed(rotas);
-    finish();window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:unknown?'SAVE_UNCONFIRMED':(error as ApiError)?.code,message:unknown?UNCONFIRMED_CHANGE_MESSAGE:(error as Error)?.message}}));
-    throw error;
-  });
+  const stop=new AbortController();let timedOut=false;
+  const timer=setTimeout(()=>{timedOut=true;stop.abort();},SAVE_TIMEOUT_MS);
+  if(options.signal){if(options.signal.aborted)stop.abort();else options.signal.addEventListener('abort',()=>stop.abort(),{once:true});}
+  return sendRequest<T>(path,{...options,signal:stop.signal}).then(result=>{finish();window.dispatchEvent(new CustomEvent('rota-saved',{detail:{...detail,result}}));return result;},error=>{
+    const cause=timedOut?new ApiError('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.',0):error;
+    const unknown=unknownOutcome(cause);if(unknown)markUnconfirmed(rotas);
+    finish();window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:unknown?'SAVE_UNCONFIRMED':(cause as ApiError)?.code,message:unknown?UNCONFIRMED_CHANGE_MESSAGE:(cause as Error)?.message}}));
+    throw unknown?new ApiError('SAVE_UNCONFIRMED',UNCONFIRMED_MESSAGE,0):cause;
+  }).finally(()=>clearTimeout(timer));
 }
 type SessionPendingSettlement={pending:boolean;converted:boolean};
 function settlePendingOnSessionChange(convertToUnconfirmed:boolean):SessionPendingSettlement{

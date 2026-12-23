@@ -12,7 +12,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 
 from .governance_support import retirement_vote
-from .test_browser import browser, close_popover, live_server, navigate, open_rota, reads_settled, sign_in, toolbar, wait_held  # noqa: F401
+from .test_browser import browser, close_popover, live_server, navigate, open_rota, reads_settled, route_fetch, sign_in, toolbar, wait_held  # noqa: F401
 from .test_browser_live_scopes import command
 from .test_browser_person_profile import open_person, person
 from .test_browser_rule_catalogue import flag, rule_action
@@ -226,7 +226,7 @@ def test_a_periodic_check_answered_before_my_edit_and_heard_after_it(desk, what)
     d, late = desk(), []
     if what:
         d.change(what, named=False)
-    d.page.route('**/api/pulse', lambda route: route.continue_() if late else late.append((route, route.fetch())))
+    d.page.route('**/api/pulse', lambda route: route.continue_() if late else late.append((route, route_fetch(route))))
     d.page.clock.run_for(61_000)
     wait_held(d.page, late)
     d.undo()

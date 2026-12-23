@@ -6069,8 +6069,7 @@ LIVE_RECHECK_BASIS = "today's availability and safety rules"
 CURRENT_ASSESSMENT_LABEL = "Current safety assessment"
 ISSUED_ASSESSMENT_LABEL = "Issued assessment"
 ISSUED_ASSESSMENT_BASIS = "As issued at publication, from the publication record. Not re-run."
-PUBLISHED_RULES_UNKNOWN = ('Some rules this rota was checked with are not known. '
-                           'Publish a change to it to check it again.')
+PUBLISHED_RULES_UNKNOWN = RULES_NOT_KNOWN + ' Publish a change to it to check it again.'
 
 
 class JobPlanningContext(Schema):

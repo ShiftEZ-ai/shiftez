@@ -346,6 +346,9 @@ def test_a_copy_edited_while_the_changed_rota_is_checked_is_not_saved_by_itself(
         with page.expect_request(lambda r: r.url.endswith('/api/commands') and r.post_data_json['kind'] == 'shift.copy') as sent:
             save.click()
         assert sent.value.post_data_json['payload']['reason'] == 'Second note'
+        expect(dialog).to_contain_text('The rota changed before this copy was checked, so nothing was saved.')
+        assert copies(h, d) == before
+        save.click()
         expect(dialog).to_have_count(0)
         assert copies(h, d) == before + 1
     finally:
@@ -381,7 +384,7 @@ def test_a_copy_reviewed_after_the_rota_changed_saves_once_when_pressed_again(br
         dialog, save, note = copy_first_session(page, h, d, lambda: h.shift(d, *at(18), people=[]))
         before = copies(h, d)
         save.click()
-        expect(dialog).to_contain_text('Nothing was saved. Review the updated impact and try saving again.')
+        expect(dialog).to_contain_text('The rota changed before this copy was checked, so nothing was saved.')
         assert copies(h, d) == before
         expect(note).to_have_value('First note')
         save.click()

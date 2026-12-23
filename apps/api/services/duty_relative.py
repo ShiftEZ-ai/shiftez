@@ -30,25 +30,36 @@ def stored(connection, department_ids=None, *, statuses=('active', 'proposed'), 
     return found
 
 
-def _public(notice):
-    return {key: value for key, value in notice.items() if key != 'department_id'}
+def department_rows(db, department_id, statuses, *, facts=True):
+    """Every rule and personal limit of a department in these states, as stored: (rules, personal limits). The one read for
+    everything that is said about them."""
+    def rows(cls, names):
+        return [dict(row) for row in db.execute(select(*(getattr(cls, name) for name in names)).where(
+            cls.department_id == department_id, cls.status.in_(statuses)).order_by(cls.id)).mappings()]
+    return rows(m.Policy, (*_POLICY, 'revision')), rows(m.SchedulingFact, (*_FACT, 'revision', 'calendar_entry_id')) if facts else []
+
+
+def _said(db, department_id, statuses):
+    """What is said about them: (dates relative to the duty, limits without a number)."""
+    from .scoring_defaults import seeded_rows
+    policies, facts = department_rows(db, department_id, statuses)
+    return ([notice for row in [*policies, *facts] for notice in notices(row)],
+            rule_numbers.described(policies, facts, lambda rows: seeded_rows(db, rows)))
 
 
 def department_notices(db, department_id, day, *, waiting=True, ended=False):
     """In force or waiting, for the Rules pages; a line whose dates have passed is left out (not on its own rule's page, which
     an older rota opens: `ended`), and so is a rule of one rota. With the rules that have no number (rule_numbers.py)."""
-    statuses = ('active', 'proposed') if waiting else ('active',)
-    return ([_public(notice) for notice in stored(db, [department_id], statuses=statuses)
-             if (ended or within(notice, day)) and notice['workspace_id'] is None]
-            + [notice for notice in rule_numbers.true_on(rule_numbers.stored(db, department_id, statuses), day)
-               if notice['workspace_id'] is None])
+    dated, numberless = _said(db, department_id, ('active', 'proposed') if waiting else ('active',))
+    return [notice for notice in [*(notice for notice in dated if ended or within(notice, day)),
+                                  *rule_numbers.true_on(numberless, day, ended=ended)] if notice['workspace_id'] is None]
 
 
 def rota_notices(db, department_id, workspaces):
     """{rota id: the rules in force that can apply on its days}: one read for any number of rotas. The rules as they are
     now, so a corrected or retired one is gone at once, before the rota is checked again."""
-    found, numberless = stored(db, [department_id], statuses=('active',)), rule_numbers.stored(db, department_id, ('active',))
-    return {workspace.id: [notice for notice in
-                           [_public(notice) for notice in found if within(notice, workspace.starts_on, workspace.ends_on)]
-                           + rule_numbers.true_on(numberless, workspace.starts_on, workspace.ends_on)
-                           if notice['workspace_id'] in (None, workspace.id)] for workspace in workspaces}
+    dated, numberless = _said(db, department_id, ('active',))
+    return {workspace.id: [notice for notice in [
+        *(notice for notice in dated if within(notice, workspace.starts_on, workspace.ends_on)),
+        *rule_numbers.true_on(numberless, workspace.starts_on, workspace.ends_on)]
+        if notice['workspace_id'] in (None, workspace.id)] for workspace in workspaces}

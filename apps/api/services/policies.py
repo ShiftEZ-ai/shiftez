@@ -1059,7 +1059,7 @@ def _activation_inputs(db, actor, commands):
             if policy.definition.get('replaces_id'):
                 source_ids.append(policy.definition['replaces_id'])
             sources = [scoped(db, m.Policy, ident, actor) for ident in set(source_ids)]
-            rule_numbers.require_number(db, actor.department_id, policy.definition['rule'],
+            rule_numbers.require_number(db, actor, policy,
                                         [old for old in sources if old.status == 'active'])
             require(seed_line_ids(db, [old.id for old in sources]) <= set(policy.definition.get('seeded_line_ids') or []),
                     'STALE_REVISION', 'This rule changed since it was proposed; reload and propose it again', 409)
@@ -1382,8 +1382,7 @@ def restore_proposal(db, actor, command):
         current = catalogue_version(db, actor, policy.definition["rule"]["id"], "active")
         require(current is None or current.id in (policy.definition.get("merged_ids") or []), "STALE_REVISION",
                 "This rule changed since you opened it; reload and try again", 409)
-        rule_numbers.require_number(db, actor.department_id, policy.definition["rule"],
-                                    [current] if current else [])
+        rule_numbers.require_number(db, actor, policy, [current] if current else [])
         if db.info.get("bulk"):
             # Release any earlier waiting proposal in the database before restoring this one.
             db.flush()

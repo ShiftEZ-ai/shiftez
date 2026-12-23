@@ -1655,7 +1655,7 @@ function withInactive(f:ConditionField):ConditionField{
  *  people: ["The 8 hours for ","everyone"," still apply."]. null: this line has its own number, or nothing else binds. */
 function stillBinds(e:RuleCatalogueEntry,names:Namer,r:Relation|undefined,w:RuleLine,other:RuleLine|undefined):[string,string,string]|null{
   const k=r?.reason==='safety'&&other?Object.keys(w.numbers||{}).find(k=>k!=='apply'&&w.numbers[k].value==null&&other.numbers?.[k]?.value!=null):undefined;if(!k)return null;
-  const n=other!.numbers[k].value!,unit=e.measures&&other!.measure?measureWords(other!.measure,n):n===1?ONE[e.unit||'']||e.unit||'':e.unit||'';
+  const n=other!.numbers[k].value!,unit=e.measures&&other!.measure?measureWords(other!.measure,n):n===1?ONE[columnUnit(e,k)]||columnUnit(e,k):columnUnit(e,k);
   return [`The ${n} ${unit}`.trim()+' for ',other!.where?.conditions.length?lineScopeWords(other!,names,4):treeText(other!.who,names,'everyone'),`${when(other!)} still ${n===1?'applies':'apply'}.`];
 }
 function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,other:RuleLine,open:()=>void,fix?:()=>void):Child[]{
@@ -2547,11 +2547,11 @@ const lineScopeChanged=(c:Change)=>!!c.was&&(lineJSON(c.was.who)!==lineJSON(c.li
 type Gone=[string,string][];
 /** The numbers a change leaves without a value: the line's own, or the broader line's that it removes (the server's
  *  line_replaces). A number left out is the broader line's while one sets it (`inherited`). */
-export function numbersGone(e:RuleCatalogueEntry,c:Change,lines:readonly RuleLine[],p:{line_replaces?:Record<string,RuleLineReplacement[]>;check?:{inherited?:Record<string,Inherited>}}|null|undefined,rule:Settings={},beforeRule:Settings=rule):Gone{
+export function numbersGone(e:RuleCatalogueEntry,c:Change,lines:readonly RuleLine[],p:{line_replaces?:Record<string,RuleLineReplacement[]>;inherited?:Record<string,Inherited>}|null|undefined,rule:Settings={},beforeRule:Settings=rule):Gone{
   if(c.kind==='removed')return [];
   const now=c.line.numbers||{},value=(l:RuleLine|undefined,k:string)=>l?.numbers?.[k]?.value??null;
   const said=(l:RuleLine,k:string,settings:Settings):[string,string]=>[numbersText({numbers:{[k]:{value:value(l,k)}}} as unknown as RuleLine,undefined,appliesWord(e),unitText(e,l,settings)||unitWords(e,l)),noNumberText(k).toLowerCase()];
-  const own=Object.keys(c.was?.numbers||{}).filter(k=>value(c.was,k)!=null&&value(c.line,k)==null&&(k in now||p?.check?.inherited?.[c.line.id]?.[k]?.value==null));
+  const own=Object.keys(c.was?.numbers||{}).filter(k=>value(c.was,k)!=null&&value(c.line,k)==null&&(k in now||p?.inherited?.[c.line.id]?.[k]?.value==null));
   const fresh=Object.keys(now).filter(k=>k!=='apply'&&value(c.line,k)==null&&!own.includes(k)&&!(c.was?.numbers&&k in c.was.numbers));
   const taken=(p?.line_replaces?.[c.line.id]||[]).flatMap(r=>{const l=lines.find(x=>x.id===r.replaced_line_id);
     return l?r.numbers.filter(k=>fresh.includes(k)&&value(l,k)!=null).map(k=>said(l,k,rule)):[];});
@@ -3006,19 +3006,23 @@ export function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleL
   const unitCell=(l:RuleLine,s:Settings=rule)=>{const u=unitFor(l,s);return u?el('small',{class:'muted'},' '+u):'';};
   const KIND={added:['Added','ok'],changed:['Changed','warn'],removed:['Removed','err']} as const;
   const wasText=(now:string,then:string|undefined)=>then!==undefined&&then!==now?el('small',{class:'rc-prop-was'},'was '+then):'';
+  const relations=e.proposed?.relations as Record<string,Relation>|undefined;
   const row=(l:RuleLine,kind:Change['kind']|'same',was?:RuleLine)=>{
     const t=(f:(x:RuleLine)=>string)=>wasText(f(l),was&&f(was));
     const rowSettings=kind==='removed'?beforeSettings:rule;
     const applied=(kind==='removed'?e.applied_strengths:proposed)?.[l.id];
     const numberWords=(x:RuleLine,levels?:AppliedLine,s:Settings=rowSettings)=>numbersText(x,undefined,appliesWord(e),unitFor(x,s),levels);
-    const gone=kind==='same'?[]:numbersGone(e,{kind,line:l,was},lines,e.proposed as {line_replaces?:Entry['line_replaces'];check?:Check}|null,rule,beforeSettings),bare=!numberWords(l,applied);
+    const gone=kind==='same'?[]:numbersGone(e,{kind,line:l,was},lines,e.proposed as Parameters<typeof numbersGone>[3],rule,beforeSettings),bare=!numberWords(l,applied);
+    const kept=kind==='same'||kind==='removed'?null:stillBinds(e,names,relations?.[l.id],l,lines.find(x=>x.id===relations?.[l.id]?.line_id));
     const same=was&&['who','where','numbers','apply_max_deficit','weekdays','start_time','end_time','starts_on','ends_on'].every(k=>JSON.stringify((l as Record<string,unknown>)[k]??null)===JSON.stringify((was as Record<string,unknown>)[k]??null));
     return el('tr',{class:'rc-prop-'+kind},
       el('td',{},kind==='same'?el('span',{class:'muted'},'Unchanged'):badge(KIND[kind][0],KIND[kind][1]),same&&!combinationSlot(e)?el('small',{class:'rc-prop-note'},'note or settings'):''),
       el('td',{},pills(ctx,l.who,names,'Everyone',openTag,'Who',2,key),t(x=>treeText(x.who,names,'Everyone'))),
       el('td',{},pills(ctx,l.where,names,'All clinics',openTag,'Where',2,key),t(x=>treeText(x.where,names,'All clinics'))),
       el('td',{},...(bare?[]:[numbersNode(l,undefined,()=>'a broader line',appliesWord(e),key,applied),unitCell(l,rowSettings)]),
-        gone.length?goneNode(gone):bare?el('span',{class:'muted'},noLimitWords(l)||'—'):'',
+        // A space: a number that stays can stand before one that goes.
+        gone.length?[' ',goneNode(gone)]:bare?el('span',{class:'muted'},noLimitWords(l)||'—'):'',
+        kept?el('small',{class:'muted'},kept.join('')):'',
         gone.length&&bare?'':wasText(numberWords(l,applied,rowSettings),was&&numberWords(was,e.applied_strengths?.[was.id],beforeSettings)),
         l.apply_max_deficit!=null||was?.apply_max_deficit!=null?el('div',{},applyLimitWords(l),t(applyLimitWords)):'',
         kind==='same'?'':combinationChangeList({kind,line:l,was},names)),

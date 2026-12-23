@@ -1352,11 +1352,12 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                         "proposed": waiting and {**waiting, "diff": diff,
                                                                          'created_by_name': authors.get(waiting.get('created_by')),
                                                                          "check": {
-                                                                             **{k: found[k] for k in ("duplicates", "overlaps", "warnings", "issues", "counting_attention", "inherited")},
+                                                                             **{k: found[k] for k in ("duplicates", "overlaps", "warnings", "issues", "counting_attention")},
                                                                              **({'applied_strengths': strengths.get(waiting['id'], {})}
                                                                                 if strengths is not None else {})},
                                                                          "line_specificity": found.get('line_specificity', {}),
                                                                          'relations': found.get('relations', {}),
+                                                                         'inherited': found['inherited'],
                                                                          'line_replaces': found['line_replaces']},
                         "line_specificity": {line['id']: tier(line) for line in tagged[rule['id']]['definition']['rule']['lines']} if rule else {},
                         "line_validity": {line['id']: line_validity(rule, line, day) for line in lines} if rule else {},
@@ -1632,8 +1633,7 @@ def _rule_notices(db, actor, day, capture=None, ended=False):
         from packages.domain.duty_relative_dates import notices, within
         policies, facts = ([row for row in rows if row['status'] == 'active']
                            for rows in (capture.policies, capture.inputs['scheduling_facts']))
-        numberless = rule_numbers.described([row for row in policies if row['kind'] == 'catalogue'], facts,
-                                            lambda: [row['definition']['rule'] for row in policies if row.get('active', True)])
+        numberless = rule_numbers.described(policies, facts)
         return ([notice for row in [*policies, *facts] for notice in notices(row) if within(notice, day)]
                 + rule_numbers.true_on(numberless, day))
     from .duty_relative import department_notices
@@ -2311,12 +2311,12 @@ def propose(db, actor, command):
                     'advisory_catalogue_slot': c.get('_advisory_catalogue_slot', False)}), reference_rows=reference_rows)
         if line.get("calendar_entry_id"):
             scoped(db, m.ProgrammeCalendarEntry, line["calendar_entry_id"], actor)
-    rule_numbers.require_number(db, actor.department_id, definition["rule"], [current] if current else [])
     row = m.Policy(department_id=actor.department_id, kind="catalogue", status="proposed", created_by=actor.identity_id,
                    name=entry["name"], owner=current.owner if current else "Department", source=value.reason,
                    starts_on=current.starts_on if current else date.fromisoformat(conversion['effective_on']) if conversion else independence.today(db, actor.department_id),
                    ends_on=current.ends_on if current else None, active=True,
                    definition=stored_definition(definition))
+    rule_numbers.require_number(db, actor, row, [current] if current else [])
     db.add(row)
     db.flush()
     history(db, actor, "policy", row, value.reason)

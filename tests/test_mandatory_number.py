@@ -6,9 +6,10 @@ import pytest
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import independence, rule_numbers
+from apps.api.services.duty_relative import department_notices
 from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES
 from packages.contracts.schemas import NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_RETURN
-from packages.domain.rule_numbers import limits_nothing, missing_from, notice
+from packages.domain.rule_numbers import lines_limit_nothing, missing_from, notice
 from .test_bulk import preview
 from .test_home import identity
 from .test_rule_catalogue_api import approve, entry, line, person, propose
@@ -47,7 +48,7 @@ def before(monkeypatch):
     """Run a step as it ran before this check existed."""
     def run(step, *args, **more):
         with monkeypatch.context() as patch:
-            patch.setattr(rule_numbers, 'limits_nothing', lambda *args: False)
+            patch.setattr(rule_numbers, '_refuse', lambda *args: None)
             return step(*args, **more)
     return run
 
@@ -83,13 +84,13 @@ def test_the_catalogue_says_which_numbers_are_limits(v, ident, key):
     limit = ident not in NEEDS_NONE and not advisory
     assert (missing_from(rule(None)) == '') == limit
     assert missing_from(rule(3)) is None and missing_from(rule(None, on=False)) is None
-    assert limits_nothing(rule(None), '2026-10-05') == limit
+    assert lines_limit_nothing(rule(None), '2026-10-05') == limit
     if limit:
         other = {'id': 'b', 'numbers': {key: {'value': 3, 'level': 'mandatory'}}}
         assert missing_from({**rule(None), 'lines': [*rule(None)['lines'], other]}) is None
         ending = {**rule(None), 'lines': [*rule(None)['lines'], {**other, 'ends_on': '2026-11-01'}]}
         assert missing_from(ending) == '2026-11-01'
-        assert [limits_nothing(ending, day) for day in ('2026-10-31', '2026-11-01')] == [False, True]
+        assert [lines_limit_nothing(ending, day) for day in ('2026-10-31', '2026-11-01')] == [False, True]
 
 
 # Every way into force ------
@@ -320,6 +321,11 @@ def test_a_stored_one_can_be_retired_and_other_rules_change_as_before(h, stored)
 
 def test_only_readers_of_the_rules_are_told_and_it_counts_once_beside_the_date_notices(h, stored):
     identity(h, 'programme', ['programme_lead'])
+    with transaction(h.app.state.engine, write=True) as db:  # the same rule also has a date relative to the duty
+        kept = db.get(m.Policy, stored['id'])
+        rule = kept.definition['rule']
+        dated = {'match': 'all', 'conditions': [{'field': 'date', 'op': 'before', 'value': {'kind': 'relative', 'token': 'duty_week'}}]}
+        kept.definition = {**kept.definition, 'rule': {**rule, 'lines': [{**rule['lines'][0], 'where': dated}]}}
     for role in ('coordinator', 'approver', 'auditor', 'programme', 'staff', 'credentialer'):
         home = h.get(role, '/api/home')
         said = [row for row in home['attention'] if row['key'] == 'rule_problems']
@@ -350,7 +356,7 @@ def test_no_rota_loses_its_verdict_in_any_state(h, stored, monkeypatch):
         rota = h.lifecycle(rota, action, 'approver' if action == 'approve' else 'coordinator')['workspace']
         *checked, said = verdict()
         with monkeypatch.context() as patch:
-            patch.setattr(rule_numbers, 'stored', lambda *args: [])
+            patch.setattr(rule_numbers, 'described', lambda *args: [])
             *unnamed, silent = verdict()
         assert checked == unnamed and silent == [[], []], state
         assert checked[1] == state and checked[0]['valid'] is True and checked[0]['error_count'] == 0
@@ -371,7 +377,8 @@ def test_a_rota_is_judged_from_its_first_day(h, before):
 
 
 @pytest.mark.parametrize('path,module,name', [
-    ('/api/workspaces', 'workspace_reads', 'workspace-list-3'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-4')])
+    ('/api/workspaces', 'workspace_reads', 'workspace-list-3'), ('/api/workspaces/{rota}/fix-list', 'conditional_reads', 'workspace-fix-list-4'),
+    ('/api/workspaces/{rota}/summary', 'workspace_reads', 'workspace-summary-v5')])
 def test_a_reply_a_page_kept_from_before_the_update_is_read_again(h, stored, monkeypatch, path, module, name):
     from apps.api.services import conditional_reads, workspace_reads
     owner = {'workspace_reads': workspace_reads, 'conditional_reads': conditional_reads}[module]
@@ -391,7 +398,7 @@ def test_the_rules_list_stored_before_the_update_is_built_again(h, stored, monke
     path, client, stamp = '/api/rules/catalogue?version=2', h.client('coordinator'), rule_catalogue._catalogue_stamp
     with monkeypatch.context() as patch:
         patch.setattr(rule_catalogue, '_catalogue_stamp', lambda *args: ('rules-in-force-v12', *stamp(*args)[1:]))
-        patch.setattr(rule_numbers, 'stored', lambda *args: [])
+        patch.setattr(rule_numbers, 'described', lambda *args: [])
         old = client.get(path)
         assert old.json()['rule_notices'] == []
     rule_catalogue._catalogue_cache.clear()  # another process after the release: only the database still holds the old list
@@ -434,7 +441,103 @@ def test_a_damaged_rule_does_not_stop_the_pages_that_name_the_others(h, before, 
         broken = db.get(m.Policy, rows[0]['id'])
         broken.definition = {**broken.definition, 'rule': {**broken.definition['rule'], **damage}}
     with transaction(h.app.state.engine) as db:
-        found = rule_numbers.true_on(rule_numbers.stored(db, h.seed['department_id'], ('active',)), independence.today(db, h.seed['department_id']))
+        found = department_notices(db, h.seed['department_id'], independence.today(db, h.seed['department_id']))
     # A rule whose number can still be read is named, whatever else is damaged.
     named = [rows[0]['id']] if 'settings' in str(damage) else []
     assert {said['rule_id'] for said in found} == {*named, rows[1]['id']}
+
+
+# From the review ------
+
+NATIVE = {'spread_evenly': ('max', 1), 'supervision_continuity': ('min', 2)}
+
+
+@pytest.mark.parametrize('ident', NATIVE)
+def test_a_mandatory_rule_whose_catalogue_default_is_advice_keeps_its_number_too(h, ident):
+    row = approve(h, offer(h, [line(numbers=number(*NATIVE[ident]))], catalogue_id=ident))
+    refused(offer(h, [], row, 422, ident))
+
+
+@pytest.mark.parametrize('before_', ['advisory', 'switched_off'])
+def test_taking_away_a_number_that_held_nobody_is_allowed(h, before_):
+    level = 'medium' if before_ == 'advisory' else 'mandatory'
+    row = approve(h, offer(h, [line(numbers={'max': {'value': 2, 'level': level}})], on=before_ != 'switched_off'))
+    assert approve(h, offer(h, [], row, on=True))['definition']['rule']['lines'] == []
+
+
+@pytest.mark.parametrize('broader', ['off', 'inactive', 'one_rota', 'over', 'damaged'])
+def test_a_personal_exception_needs_a_department_rule_that_binds(h, before, broader):
+    """One switched off, over, of a single rota, or that cannot be read is no rule to be an exception to."""
+    if broader == 'one_rota':
+        h.policy({'kind': 'max_duties', 'maximum': 4, 'window': 'week'}, workspace_id=h.workspace()['id'])
+    else:
+        row = approve(h, offer(h, [line(numbers=number('max', 5), settings=WEEK)], catalogue_id='workload_limit', on=broader != 'off'))
+        with transaction(h.app.state.engine, write=True) as db:
+            kept = db.get(m.Policy, row['id'])
+            if broader == 'inactive':
+                kept.active = False
+            elif broader == 'over':
+                kept.starts_on, kept.ends_on = date(2020, 1, 1), date(2020, 2, 1)
+            elif broader == 'damaged':
+                kept.definition = {**kept.definition, 'rule': None}
+    if broader != 'damaged':  # what else a damaged rule stops is not decided here
+        refused(h.command('coordinator', 'person.workload.propose', personal(h, NONE), status=422)['error'])
+    with transaction(h.app.state.engine, write=True) as db:
+        fact = m.SchedulingFact(department_id=h.seed['department_id'], kind='workload', person_id=h.seed['people'][0], status='active', on=True,
+                                proposed_by=h.seed['identities']['coordinator'], reason='Stored before',
+                                data={'catalogue_id': 'workload_limit', 'catalogue_version': 2, 'line': {**personal(h, NONE)['line']}})
+        db.add(fact)
+        db.flush()
+        said = department_notices(db, h.seed['department_id'], independence.today(db, h.seed['department_id']))
+        assert [(n['rule_id'], n['effect']) for n in said] == [(fact.id, 'no_number')]
+
+
+def test_a_rule_that_is_over_is_explained_on_its_own_page(h, before):
+    """An older rota names it, and Open rule leads there."""
+    row = before(lambda: approve(h, offer(h, [line(numbers=NONE)])))
+    with transaction(h.app.state.engine, write=True) as db:
+        kept = db.get(m.Policy, row['id'])
+        kept.starts_on, kept.ends_on = date(2026, 9, 1), date(2026, 10, 1)
+    assert h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices'] == []
+    [said] = h.get('coordinator', f'/api/rules/catalogue/{RULE}/detail?version=2')['rule_notices']
+    assert (said['rule_id'], said['effect'], said['ends_on']) == (row['id'], 'no_number', '2026-10-01')
+
+
+def test_a_waiting_rule_without_a_line_is_not_said_to_be_blocked(h, before):
+    offer(h, [])
+    before(offer, h, [line(numbers=number('max', None))], catalogue_id='days_in_a_row')
+    [said] = h.get('coordinator', '/api/rules/catalogue?version=2')['rule_notices']
+    assert (said['catalogue_id'], said['status']) == ('days_in_a_row', 'proposed')
+    assert said['message'].endswith('cannot be approved like this.')
+
+
+def test_a_home_stored_before_the_update_is_built_again(h, stored, monkeypatch):
+    from apps.api.services import home
+    h.workspace()  # Home is kept in the database beside a rota
+
+    def problems():
+        return [n['effect'] for row in h.get('coordinator', '/api/home')['attention'] if row['key'] == 'rule_problems' for n in row['sample']]
+    with monkeypatch.context() as old:
+        old.setattr(home, '_HOME_PROJECTION_VERSION', 22)
+        old.setattr(rule_numbers, 'described', lambda *args: [])
+        assert problems() == []
+    home._HOME_CACHE.clear()
+    assert problems() == ['no_number']
+
+
+def test_the_notices_cost_two_reads_however_many_kinds_there_are(h, stored):
+    from sqlalchemy import event
+    read = []
+
+    def seen(connection, cursor, statement, *more):
+        read.append(statement)
+    for expected in (3, 2):  # the seeded lines are read only when a rule may lack its number
+        with transaction(h.app.state.engine) as db:
+            event.listen(h.app.state.engine, 'before_cursor_execute', seen)
+            read.clear()
+            department_notices(db, h.seed['department_id'], date(2026, 10, 5))
+            count = len(read)
+            event.remove(h.app.state.engine, 'before_cursor_execute', seen)
+        assert count == expected, read
+        if expected == 3:
+            h.command('approver', 'policy.retire', {'reason': 'It limits nothing'}, stored['id'], stored['revision'])

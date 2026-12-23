@@ -17,6 +17,7 @@ from apps.api.snapshots import scheduling_inputs
 from .common import scoped, expected, bump_inputs, history, history_version
 from .date_sets import check_policy_references
 from .person_record import require_person
+from .scoring_defaults import seeded_rows
 from . import independence, rule_numbers
 
 READERS = s.PERMISSIONS["fairness.read_team"]
@@ -209,7 +210,8 @@ def _references(db, actor, value, *, exception_allowed=False, stored=False):
                                    "programme_id": programme_id}})
     policy["definition"] = s.PolicyDefinition.model_validate(
         policy["definition"], context={"stored_quota": stored}).model_dump(mode="json")
-    rule_numbers.require_personal_number(db, actor.department_id, {**policy['definition']['rule'], 'on': value.on})
+    if not value.line.source_bindings:  # one person's part of a converted rule cannot be retired: clearing it is how it ends
+        rule_numbers.require_personal_number(db, actor.department_id, {**policy['definition']['rule'], 'on': value.on})
     check_policy_references(db, actor, policy["definition"])
     require(not definition_issues(policy["definition"], stored_quota=stored), "SOLVER_RULE_INCOMPATIBLE", "Adjust the fact settings before proposing it")
     data, _, _ = people_data(db, actor, independence.today(db, actor.department_id))
@@ -628,6 +630,16 @@ def read_fact(db, actor, fact_id):
     return {"fact": out if actor.permits(*READERS) else own_fact(out, actor.person_id)}
 
 
+def _numberless(db, actor, rows, day):
+    from .duty_relative import department_rows
+    own = [row for row in rows if row['status'] in ('active', 'proposed')]
+    if not rule_numbers.described([], own):
+        return []
+    policies, _ = department_rows(db, actor.department_id, ('active',), facts=False)
+    return [said for said in rule_numbers.true_on(rule_numbers.described(policies, own, lambda found: seeded_rows(db, found)), day, ended=True)
+            if said['source_kind'] == 'fact']
+
+
 def read_person_facts(db, actor, person_id, on=None):
     """Only this department's records; effective values come from the domain's one resolver."""
     from .policies import people_data
@@ -668,7 +680,7 @@ def read_person_facts(db, actor, person_id, on=None):
         from packages.domain.duty_relative_dates import notices
         # One that has ended too: an older rota names it, and Open rule leads here.
         return {**result, 'rule_notices': [notice for row in rows if row['status'] in ('active', 'proposed') for notice in notices(row)]
-                + rule_numbers.true_on(rule_numbers.stored(db, actor.department_id, ('active', 'proposed'), person_id), day)}
+                + _numberless(db, actor, rows, day)}
     return {**result, **{key: [own_fact(row, person_id) for row in result[key]] for key in ("active", "proposed", "history")},
             "effective": [own_rule(row, person_id) for row in effective if _concerns(row, person_id)]}
 

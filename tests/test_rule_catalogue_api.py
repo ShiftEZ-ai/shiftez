@@ -344,8 +344,7 @@ def test_rule_amendment_keeps_each_omitted_field(h, omitted):
         with transaction(h.app.state.engine, write=True) as db:
             db.add(m.PolicySeedLine(id=seed['id'], department_id=h.seed['department_id'],
                                     policy_id=live['id'], policy_revision=live['revision'], line=seed))
-    # A rule that is on keeps a number: its last one cannot be taken away (test_mandatory_number.py).
-    changes = {'on': True, 'settings': {}, 'lines': [line(numbers={'max': {'value': 4}})]}
+    changes = {'on': True, 'settings': {}, 'lines': []}
     del changes[omitted]
     payload = {'catalogue_id': catalogue_id, 'expected_policy_id': live['id'],
                'expected_revision': live['revision'], 'reason': 'Review amended rule settings', **changes}
@@ -353,9 +352,7 @@ def test_rule_amendment_keeps_each_omitted_field(h, omitted):
         stale = h.command('coordinator', 'rule.propose', {**payload, 'expected_line_ids': []}, status=409)
         assert stale['error']['code'] == 'STALE_REVISION'
     amended = h.command('coordinator', 'rule.propose', payload)['record']['definition']['rule']
-    assert {field: amended[field] for field in changes if field != 'lines'} == {field: value for field, value in changes.items() if field != 'lines'}
-    if 'lines' in changes:
-        assert [(item['id'], item['numbers']['max']['value']) for item in amended['lines']] == [(changes['lines'][0]['id'], 4)]
+    assert {field: amended[field] for field in changes} == changes
     if omitted == 'lines':
         assert [item['id'] for item in amended['lines']] == [original['lines'][0]['id'], seed['id']]
     else:

@@ -749,7 +749,7 @@ def test_heartbeat_commits_a_pending_checkpoint(pg, monkeypatch):
 
 
 @pytest.mark.postgres
-def test_checkpoint_and_heartbeat_do_not_invert_postgres_writer_locks(pg, monkeypatch):
+def test_checkpoint_and_heartbeat_do_not_invert_postgres_writer_locks(pg, monkeypatch, request):
     job_id = unscoped_generation_job(pg)
     engine = pg.app.state.engine.execution_options(
         rota_write_settings=replace(pg.settings, command_lock_timeout_ms=100, command_write_budget_ms=1_000))
@@ -832,6 +832,9 @@ def test_checkpoint_and_heartbeat_do_not_invert_postgres_writer_locks(pg, monkey
     monkeypatch.setattr(worker, 'heartbeat', hold_followup_heartbeat)
     monkeypatch.setattr(worker, 'retry_write', tracked_retry_write)
     monkeypatch.setattr(cp_sat, 'generate', solving)
+    # Late in a test process a full collection stops every thread for about as long as a write may take here.
+    request.addfinalizer(gc.enable)
+    gc.disable()
     assert worker.process_one(engine, settings=replace(pg.settings, generation_engine='cp_sat'))
     assert not errors
     assert committed == ['heartbeat', 'checkpoint']

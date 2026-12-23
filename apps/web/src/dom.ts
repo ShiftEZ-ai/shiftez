@@ -484,10 +484,8 @@ let legendSeq=0;
 export type LegendUse={hover?:(on:boolean)=>void;act?:()=>void;note?:string;aria?:string};
 const legendFits=new WeakMap<Element,(force?:boolean)=>void>();
 function fitLegends(scope:ParentNode,force=false){
-  for(const key of scope.querySelectorAll('.view-legend')){
-    sizeMounted(key);
-    legendFits.get(key)?.(force);
-  }
+  sizeMounted();
+  for(const key of scope.querySelectorAll('.view-legend'))legendFits.get(key)?.(force);
 }
 let legendEventsWired=false;
 const isPrintMedia=()=>typeof matchMedia==='function'&&!!matchMedia('print')?.matches;
@@ -2737,6 +2735,9 @@ const valueOf = (c: Control) => c instanceof HTMLInputElement && (c.type === 'ch
  *  (search boxes and row selection do not count).
  *  A successful form save counts as its new starting point; unrelated commands never clear unsaved edits.
  *  `formsOnly` counts only what is inside a <form> (popovers whose other controls apply at once, like filters). */
+const guarded = new WeakMap<HTMLElement,() => boolean>();
+/** Whether anything guarded on the page (a dialog, a popover, a side panel) holds unsaved changes. */
+export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[data-guarded]')].some(root => guarded.get(root)?.());
 export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   const initial = new Map<Element, string>(), touched = new Set<Element>();
   let bar: HTMLElement | null = null, afterClose=close;
@@ -2768,7 +2769,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   });
   const saved=(e:Event)=>{e.stopPropagation();if(e.target instanceof Element)reset(e.target);};
   root.addEventListener('rota-form-saved',saved);
-  const dispose=()=>root.removeEventListener('rota-form-saved',saved);
+  const dispose=()=>{root.removeEventListener('rota-form-saved',saved);if(guarded.get(root)===dirty)guarded.delete(root);};
   const dirty = () => [...touched].some(t => !t.isConnected || !isControl(t) || !initial.has(t) || valueOf(t) !== initial.get(t));
   function tryCloseThen(next:()=>void) {
     afterClose=next;
@@ -2780,6 +2781,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
       () => { bar?.remove(); bar = null; const next=afterClose; afterClose=close; next(); });
     bar = made.bar; root.append(bar); made.keep.focus();
   }
+  root.dataset.guarded='';guarded.set(root,dirty);
   return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose};
 }
 /** The one unsaved-changes choice, for a dialog or panel (guard) and for leaving a page (leaveGuard): "Not saved." and
@@ -3279,6 +3281,20 @@ export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close(
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
  *  runs now, before the next page reads the state). */
 export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))closeDialog(d);}
+/** Text fields someone types in from empty: only those words are certainly their own (a field that came
+ *  filled in, a pick from a list or a search may name other people). */
+const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])',typedIn=new WeakMap<Element,boolean>();
+globalThis.document?.addEventListener?.('beforeinput',e=>{const t=e.target;
+  if((t instanceof HTMLTextAreaElement||t instanceof HTMLInputElement)&&t.matches(TYPED_FIELD)&&(!t.value||!typedIn.has(t)))typedIn.set(t,!t.value);},true);
+/** The words typed in the fields of these windows or panels, before they close without asking. */
+export const typedWords=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
+  .filter(f=>typedIn.get(f)).map(f=>f.value.trim()).filter(Boolean);
+/** Gives them back once the form around them had to go: the words alone. */
+export function showTyped(why:string,words:string[]){
+  const {dialog}=showDialog('What you typed',why+' The form you had open was closed. Copy what you still need.',body=>
+    body.append(...words.map(w=>{const box=el('textarea',{readonly:true,rows:Math.min(8,w.split('\n').length+1),'aria-label':'What you typed'});box.value=w;return box;})));
+  dialog.dataset.typed='';
+}
 /** Leaving a page (Back, a link, the menu) while an open form dialog holds unsaved changes: that dialog asks its own
  *  "Close anyway?" and nothing else happens; Discard changes closes it and goes on to `then`. Windows above it, unchanged,
  *  close first so the question can be answered. False when no open form has unsaved changes (leaving closes them all). */

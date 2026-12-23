@@ -31,13 +31,14 @@ const scenario=JSON.parse(process.argv[1]);
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};};
 const account=deferred(),lists=deferred(),calls=[];
 const flush=()=>new Promise(r=>setImmediate(r));  // every pending continuation runs (no time passes)
-let generation=0,drops=0,me={roles:['coordinator']},accessRead={},inPlace=scenario==='local',
+let generation=0,bootAttempt=0,drops=0,me={roles:['coordinator']},accessRead={},inPlace=scenario==='local',
     view=scenario==='local'?'schedule':'people',routeParts=[],plannerMemo={},refreshForeground=scenario!=='quiet'?'people/':null,
     refreshFailed=false,pageFailed=false,refreshSkipped=false,redrawOwed=false,readCount=0,
     refreshSteady='',refreshScopes=scenario==='scoped-lists'?new Set(['rules']):undefined;
 const savedKinds=new Set(scenario==='local'?['shift.update']:[]);
 const sessionKey=()=>generation,pageStep=()=>'people/',readAfresh=()=>{},redraw=()=>calls.push('redraw'),
     background=path=>{calls.push(path);return account.promise;},
+    followAccess=now=>{calls.push('access:'+now.roles);return false;},  // what a withdrawal ends: test_client_rota_visit.py
     applyDisplay=()=>calls.push('display'),manualAccessRead=()=>{},loadNavBadges=()=>calls.push('badges'),
     readerBusy=()=>scenario==='quiet',renderPage=(quiet,before,denied)=>{drawnRefusal=denied;calls.push('render');},refreshRelated=async()=>undefined,showStale=()=>{},
     sessionChanged=e=>e.code==='SESSION_CHANGED',showConnection=ok=>calls.push(ok?'online':'offline'),
@@ -66,8 +67,9 @@ if(['local','no-account'].includes(scenario)){
   else if(scenario==='account-refused')account.reject(new ApiError('FORBIDDEN','Not available for your role.',403));
   else account.resolve({roles:scenario==='roles'?['staff']:['coordinator']});
   await flush();
+  // The new roles are followed before anything is drawn or read with them.
   if(scenario==='account-refused')assert.deepEqual(calls,['/api/me','render']);  // no lists; the page draws the refusal
-  else if(scenario!=='account-failure')assert.deepEqual(calls,['/api/me','display','catalogues']);
+  else if(scenario!=='account-failure')assert.deepEqual(calls,['/api/me','access:'+(scenario==='roles'?'staff':'coordinator'),'display','catalogues']);
   if(scenario==='roles')assert.deepEqual(me.roles,['staff']);  // the lists were asked for as the new account
   if(scenario==='signout-after-account'){generation++;me=null;lists.reject(Object.assign(new Error('signed out'),{code:'SESSION_CHANGED'}));}
   else if(scenario==='list-failure')lists.reject(new Error('lists unavailable'));

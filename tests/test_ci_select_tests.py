@@ -1128,7 +1128,7 @@ def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
                 found.add(name)
         return found
 
-    assert started(("full-ci",)) == started(()) == {"static", "plan", "tests", "browser", "ci-gate", "review-gate"}
+    assert started(("full-ci",)) == started(()) == {"static", "plan", "tests", "browser", "ci-gate"}
 
 
 def gate_passes(event, *results):

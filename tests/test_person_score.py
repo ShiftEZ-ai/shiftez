@@ -252,8 +252,9 @@ def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypat
     shift_id = h.detail(workspace)['shifts'][0]['id']
     h.publish(workspace)
     fixed = {'UNAVAILABLE', 'TIME_OVERLAP', 'LEAD_NOT_QUALIFIED'}
-    useful = schedule_view._STAFF_SAFE_SHIFT_CODES - fixed
-    kinds = sorted({*swaps.AUDIENCE_WORDS, *useful, *fixed, 'BALANCE_PAIR', 'A_KIND_ADDED_LATER'})
+    worded = set(schedule_view._STAFF_WORDS)
+    useful = schedule_view._STAFF_SAFE_SHIFT_CODES - fixed - worded
+    kinds = sorted({*swaps.AUDIENCE_WORDS, *useful, *fixed, 'BALANCE_PAIR', 'A_KIND_ADDED_LATER', *worded})
     quoted = f'Raw text about {COLLEAGUES[0]} {colleagues[0]}'
     base = {'severity': 'warning', 'rule_id': None, 'start': None, 'end': None,
             'detail': {'skipped_candidates': [{'person_id': colleagues[0], 'display_name': COLLEAGUES[0]}]}}
@@ -275,9 +276,10 @@ def test_staff_view_covers_every_stored_finding_kind_and_score_line(h, monkeypat
 
     mine = own_answer(h, me, colleagues)
     shown = {(row['code'], row['shift_id']): row['message'] for row in mine['findings']}
-    assert {code for code, sid in shown if sid} == useful | fixed
+    assert {code for code, sid in shown if sid} == useful | fixed | worded
     assert {code for code, sid in shown if not sid} == schedule_view._STAFF_SAFE_PERIOD_CODES
     assert all(message == f'Own {code}' for (code, _), message in shown.items() if code in useful)
+    assert all(message == schedule_view._STAFF_WORDS[code][0] for (code, _), message in shown.items() if code in worded)
     own_lines = ['Own score line', schedule_view.STAFF_SHARED_LINE, schedule_view.STAFF_SHARED_LINE]
     assert [(row['text'], row['points']) for row in mine['contributions']] == [(text, 1.0) for text in own_lines]
     assert [row['text'] for row in mine['person_score']['issues']] == own_lines

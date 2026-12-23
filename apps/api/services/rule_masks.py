@@ -32,10 +32,19 @@ def rule_masks(db, workspace):
             if key in _MASKS:
                 _MASKS.move_to_end(key)
             else:
+                # Reclaim dead engine entries and cap superseded tokens per workspace (keeping save + rule_map warm).
+                same_scope = []
+                for existing in list(_MASKS):
+                    if existing[0]() is None:
+                        _MASKS.pop(existing, None)
+                    elif existing[:3] == scope:
+                        same_scope.append(existing)
+                while len(same_scope) >= 2:
+                    _MASKS.pop(same_scope.pop(0), None)
                 _MASKS[key] = {}
             # Entries fill after they are returned, so every call checks the total. The entry asked for is the
             # newest and is never evicted, so a rota whose masks alone exceed MASK_LIMIT still reuses them.
-            total = sum(map(len, _MASKS.values()))
+            total = sum(len(entry) for entry in _MASKS.values())
             while len(_MASKS) > LIMIT or total > MASK_LIMIT and len(_MASKS) > 1:
                 total -= len(_MASKS.popitem(last=False)[1])
             return _MASKS[key]

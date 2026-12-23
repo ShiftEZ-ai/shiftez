@@ -12,6 +12,26 @@ def python_budget(seconds):
     return seconds * (7 if coverage.Coverage.current() or os.getenv('SCALE_CPROFILE') else 1)
 
 
+def check_budgets(record_property, measured):
+    """Record every CPU time of {name: (seconds, limit)}, then fail with all that are over, not only the first."""
+    over = [name for name, (seconds, limit) in measured.items() if not seconds < python_budget(limit)]
+    for name, (seconds, _) in measured.items():
+        record_property(f'{name}_seconds', round(seconds, 3))
+    if over:
+        record_property('over_limit', over)
+    assert not over, 'CPU seconds over the limit: ' + ', '.join(
+        f'{name} {measured[name][0]:.2f} (limit {python_budget(measured[name][1]):g})' for name in over)
+
+
+def test_check_budgets_records_every_number_and_names_every_breach():
+    recorded = {}
+    check_budgets(recorded.__setitem__, {'read': (0.5, 1)})
+    assert recorded == {'read_seconds': 0.5}
+    with pytest.raises(AssertionError, match=r'preview 30\.00 .*, add 60\.00 '):
+        check_budgets(recorded.__setitem__, {'preview': (30.0, 1), 'create': (0.1, 1), 'add': (60.0, 1)})
+    assert recorded['over_limit'] == ['preview', 'add'] and recorded['create_seconds'] == 0.1
+
+
 @pytest.mark.parametrize('filename,function,condition', [
     ('test_backend_scale.py', 'test_department_interactive_paths', "sum(measured['sql'].values()) <= sql_budgets[name]"),
     ('test_scheduler_performance.py', 'test_month_for_eighty_people_builds_a_compact_model_and_validates_quickly', 'len(preparation) == 1'),

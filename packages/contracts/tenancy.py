@@ -342,7 +342,7 @@ CACHES = {
         _observation_neutral_content
         _planning_group_authority_contexts _preparation_parents _prepared_external_schedule
         _request_authority _request_parents _request_workspace_criteria _snapshot_department_ids
-        _snapshot_input_revisions _verified_baselines announcement_recipient_contexts anonymised_records
+        _snapshot_input_revisions _verified_baselines _verified_baseline_state announcement_recipient_contexts anonymised_records
         bulk_department_people bulk_relationship_references bulk_staged_authorized condition_contexts
         condition_viewer_facts default_rotas event_recipient_contexts read_projection_inputs read_snapshots
         write_domain_snapshots
@@ -382,14 +382,16 @@ CACHES = {
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
     **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN", platform("SQLAlchemy column projection metadata")),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),
+    "api/workspace_baselines:_VERIFIED_BASELINES": scoped("workspaces"),
     **_names("contracts/schemas", "_primitive_adapter table_condition_definitions table_condition_registry "
              "condition_field_definition", platform("Validation schema")),
     "domain/conditions:_is_date_field": platform("Field metadata"),
     **_names("domain/conditions", "_bucket_descriptor _bucket_tree", scoped("departments")),
     "domain/date_sets:_resolved_entry": scoped("date_sets"),
+    "domain/fairness:_date_range": platform("Calendar arithmetic"),
     "domain/participation:_cached_presence_intervals": scoped("assignments"),
     **_names("domain/rule_lines", "_valid _sources _expanded", scoped("policies")),
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
-    **_names("domain/time", "_parsed local_midnight _local_stamp", platform("Calendar arithmetic")),
-    **_names("domain/validation", "_midnight _workload_windows", platform("Calendar arithmetic")),
+    **_names("domain/time", "_parsed local_midnight _local_stamp zone_info parse_date", platform("Calendar arithmetic")),
+    **_names("domain/validation", "_authority_intervals _workload_windows", platform("Calendar arithmetic")),
 }

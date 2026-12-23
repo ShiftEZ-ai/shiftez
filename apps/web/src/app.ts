@@ -1036,7 +1036,7 @@ function forgetSession(){stopSigninRecovery();setTableAccount();watchPanelJob(''
   window.clearTimeout(checkDueTimer);checkDueTimer=undefined;window.clearTimeout(checkSettleTimer);checkSettleTimer=undefined;
   window.clearTimeout(recheckTimer);recheckTimer=undefined;
   autoChecking=false;autoCheckKey='';checkJob=null;checkOwn=null;checkCancelled='';checkGone='';checkUnstarted='';checkStop=null;checkSync=false;checkExplicit=false;checkLost=checkRejoined='';
-  quietRenderSerial=0;heldRenderSerial=0;deferredPlannerBar=null;drawnDrafts.clear();sayLateCheck=null;
+  quietRenderSerial=0;heldRenderSerial=0;deferredPlannerBar=null;drawnDrafts.clear();sayLateCheck=null;readOnlySession=()=>{};
   checkRows.clear();checkSettled.clear();checksEnded.clear();checkTaken.clear();checkOwed.clear();checkActivities.clear();jobWorkers.clear();workerReads.clear();workerReadAt.clear();
   leaveCheck=null;
   plannerPutBack.end();
@@ -2769,7 +2769,9 @@ async function drawPage(live=false,readsBefore?:number){
       // A linked session is marked only after mounting; explicit detail links open the session panel (draft or published).
       if(view==='schedule'&&!schedSubPage()&&routeShift){const id=routeShift;requestAnimationFrame(()=>{
         if(serial===renderSerial&&routeShift===id){routeShift='';
-          const draftShift=scheduleCache.drafts.get(workspaceId)?.shifts.find(s=>String(s.id)===id);
+          // From the rota this draw shows: a live update may have emptied the cache since, which says nothing of the session.
+          const drawnHere=drawnDrafts.get(serial),drawn=drawnHere&&!partial(drawnHere)&&String(drawnHere.workspace.id)===workspaceId?heldDraft(drawnHere):scheduleCache.drafts.get(workspaceId);
+          const draftShift=drawn?.shifts.find(s=>String(s.id)===id);
           const publishedShift=!draftShift&&!workspaceId?exportSessions.find(s=>String(s.id)===id):undefined;
           const at=draftShift||publishedShift;
           const person=routePerson||(shiftLink?.id===id?shiftLink.person:'');

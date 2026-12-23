@@ -1,5 +1,6 @@
 """#4251: a reload of the page never drops an own save. api.ts openSaveNow says whether one is open, stale_bundle.ts waits
 for it before the reload onto a new version and then decides again."""
+from .test_client_app_fragments import cut, node
 from .test_client_submit_save_hold import HELD_REPLIES, run_api
 
 
@@ -71,3 +72,28 @@ const codes=await Promise.all(saves);await wait;
 console.log(JSON.stringify({during,codes,gone,open:api.openSaveNow(),sent:held.length}));
 """)
     assert got == {'during': [False, True], 'codes': ['SESSION_CHANGED', 'SESSION_CHANGED'], 'gone': True, 'open': False, 'sent': 0}
+
+
+def test_a_pressed_reload_waits_first_and_its_answer_covers_only_that_reload(client_modules):
+    """app.ts reloadToUpdate: with a save open it waits, then asks once about everything typed by then. Discard changes
+    silences the browser for that reload only: not after one that failed, nor for the next."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    press = cut(source, r'\n(const reloadToUpdate = .*?;)\nconst WEB_RELEASE')
+    leaving = cut(source, r"\n(let reloadAgreed = false;.*?window\.addEventListener\('beforeunload'.*?\n?.*?\}\);)\n")
+    got = node(r"""
+let open=false,typed='',leaveCheck=()=>!!typed,ended=null,question=null,close;const log=[],sheetStagedCount=()=>0;
+const window={addEventListener:(_,run)=>{close=run;}},openSaveNow=()=>open,reloadLoses=()=>!!typed;
+const afterSaves=()=>new Promise(done=>{ended=()=>{open=false;done();};}),leaveGuard=(_,go)=>{log.push('asks about '+typed);question=go;};
+const closing=()=>{let asks=false;close({preventDefault(){asks=true;}});return asks;},turn=()=>new Promise(r=>setTimeout(r));
+""" + press + leaving + r"""
+const reload=()=>{log.push('reloads, browser asks: '+closing());},failing=()=>{throw new Error('Synthetic');};
+open=true;typed='first';reloadToUpdate(reload);log.push('waits');typed='second';ended();await turn();
+open=true;question();log.push('waits again');typed='third';ended();await turn();question();
+log.push('next closing asks: '+closing());
+reloadToUpdate(failing);try{question();}catch(e){log.push(e.message);}log.push('closing after a failure asks: '+closing());
+typed='';reloadToUpdate(reload);
+console.log(JSON.stringify(log));
+""")
+    assert got == ['waits', 'asks about second', 'waits again', 'asks about third', 'reloads, browser asks: false',
+                   'next closing asks: true', 'asks about third', 'Synthetic', 'closing after a failure asks: true',
+                   'reloads, browser asks: false']

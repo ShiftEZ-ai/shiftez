@@ -16,6 +16,8 @@ pytestmark = pytest.mark.browser
 
 LOCK = """([rota, shifts, revision]) => {for (const id of shifts) window.importBundle('api.js').then(m =>
   m.command('shift.action', {workspace_id: rota, shift_ids: [id], action: 'lock', reason: 'Synthetic lock'}, undefined, revision)).catch(() => 0);}"""
+SAVE = """() => {window.importBundle('api.js').then(m =>
+  m.command('table_view.create', {table_key: 'people', name: 'Synthetic view', definition: {}})).catch(() => 0);}"""
 IDLE = "() => window.importBundle('api.js').then(m => !m.openSaveNow())"  # a promise: evaluated, never a page predicate
 WAITS = 'The page reloads once your last change is saved.'
 # Every listener that can ask on leaving, as the page has them now.
@@ -268,27 +270,41 @@ def test_a_pressed_reload_asks_first_when_something_is_typed(browser, live_serve
         context.close()
 
 
-def test_text_typed_while_a_pressed_reload_waits_for_a_save_is_asked_about(browser, live_server, h):
-    """Reload was pressed with nothing typed and waits for a save. What is typed meanwhile is not reloaded away."""
+@pytest.mark.parametrize('before', ['', 'First text'])
+def test_text_typed_while_a_pressed_reload_waits_for_a_save_is_asked_about(browser, live_server, h, before):
+    """Reload waits for a save first and asks afterwards, once, so the answer covers everything typed until then, whether
+    or not something was typed at the press. A save begun over the question is waited for too, and then it asks again."""
     context, page = open_page(browser, live_server, 'admin', 'configuration/department')
     held, field = [], page.get_by_label('Department name', exact=True)
     try:
         expect(field).to_be_visible(timeout=20000)
         page.evaluate('() => {window.sameDocument = true;}')
         page.route('**/api/commands', lambda route: held.append(route))
-        page.evaluate("""() => {window.importBundle('api.js').then(m =>
-            m.command('table_view.create', {table_key: 'people', name: 'Synthetic view', definition: {}})).catch(() => 0);}""")
+        page.evaluate(SAVE)
         wait_held(page, held)
         deploy(page)
+        if before:
+            field.fill(before)
         press_reload(page)
         expect(page.locator('#toast-tray')).to_contain_text(WAITS, timeout=15000)
+        question = page.get_by_role('dialog', name='Leave this page?', exact=True)
+        expect(question).to_have_count(0)
         field.fill('Fictional unsaved department')
         held.pop().fulfill(json={})
-        question = page.get_by_role('dialog', name='Leave this page?', exact=True)
         expect(question).to_contain_text('Your changes on this page are lost if you reload it.')
         question.get_by_role('button', name='Keep editing', exact=True).click()
         expect(field).to_have_value('Fictional unsaved department')
+        press_reload(page)
+        expect(question).to_be_visible()
+        page.evaluate(SAVE)
+        wait_held(page, held)
+        question.get_by_role('button', name='Discard changes', exact=True).click()
+        expect(question).to_have_count(0)
+        expect(page.locator('#toast-tray')).to_contain_text(WAITS, timeout=15000)
         assert page.evaluate('() => window.sameDocument') is True
+        held.pop().fulfill(json={})
+        question.get_by_role('button', name='Discard changes', exact=True).click()
+        page.wait_for_function('() => !window.sameDocument')
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

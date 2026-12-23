@@ -11,6 +11,8 @@ from apps.api.auth import can_read_rules
 from apps.api.input_changes import POLICY_INPUT_FIELDS
 from apps.api.snapshots import domain_snapshot, policies_as_of
 from packages.contracts import schemas as s
+from packages.domain.conditions import active_rules, policy_rule_ids
+from packages.domain.rule_map import adjusted_rules
 from packages.domain.solver_rules import definition_issues
 
 
@@ -27,7 +29,7 @@ def _reviewed_at(db, workspace):
 
 def _readable(policies):
     return [row for row in policies if isinstance(row.get('definition'), dict) and isinstance(row['definition'].get('rule'), dict)
-            and all(row.get(field) for field in ('id', 'revision', 'name', 'starts_on'))]
+            and type(row.get('revision')) is int and all(isinstance(row.get(field), str) for field in ('id', 'name', 'starts_on'))]
 
 
 def _supported(row):
@@ -48,61 +50,94 @@ def _content(row):
     return json.dumps([row.get(field) for field in POLICY_INPUT_FIELDS], sort_keys=True, default=str)
 
 
+def _catalogue_entry(row):
+    entry = row['definition']['rule'].get('id')
+    return entry if isinstance(entry, str) else None
+
+
 def _earlier_versions(row):
-    """What a new version stands in for: the rule it replaces or merges, or its catalogue entry."""
+    """What a new version stands in for: the rule it replaces, or those it merges."""
     definition = row['definition']
-    return {definition.get('replaces_id'), *(definition.get('merged_ids') or ())} - {None}
+    merged = definition.get('merged_ids')
+    return {ident for ident in (definition.get('replaces_id'), *(merged if isinstance(merged, list) else ())) if isinstance(ident, str)}
 
 
 def _recorded_rules(db, workspace):
-    """The rules the stored check used, as it recorded them (`rota_summary.fix_list_context`); not the whole check.
-    None when it holds no list of them, or one that cannot be read."""
+    """The rules the stored check used, as it recorded them (`rota_summary.fix_list_context`); not the whole check. Personal
+    facts stand in the same list and are no rules. None when the list is missing or not as a check writes it."""
     sources = db.scalar(select(m.Workspace.validation['fix_list_context']['sources']).where(m.Workspace.id == workspace.id))
     if not isinstance(sources, dict):
         return None
-    try:
-        keys = [json.loads(key) for key in sources]
-    except ValueError:
-        return None
-    if not all(isinstance(key, list) and key and isinstance(key[0], str) for key in keys):
-        return None
-    return {key[0] for key in keys}
+    used = set()
+    for key, source in sources.items():
+        try:
+            ident, _line, _slot = json.loads(key)
+        except (TypeError, ValueError):
+            return None
+        if (not isinstance(ident, str) or not isinstance(source, dict) or not isinstance(source.get('kind'), str)
+                or source.get('source_kind') not in ('policy', 'fact')):
+            return None
+        if source['source_kind'] == 'policy':
+            used.add(ident)
+    return used
+
+
+def _switched_off(workspace, today):
+    """The rules this rota does without on purpose: a decision of its review, not something its check misses."""
+    entries = [entry for entry in workspace.rule_adjustments or [] if entry['mode'] == 'off' and entry['policy_id'] in today]
+    return {entry['policy_id'] for entry in entries if adjusted_rules(today[entry['policy_id']], entries) is None}
+
+
+def _exist(db, idents):
+    return not idents or db.scalar(select(func.count()).select_from(m.Policy).where(m.Policy.id.in_(idents))) == len(idents)
+
+
+def used_rules(policies):
+    """The rules a check's policies stand for, also where the check reads a copy of one."""
+    return {ident for policy in policies for ident in policy_rule_ids(policy)}
 
 
 def compare(db, workspace, *, checked=None):
     """{'state', 'changed': [...], 'not_checked': [...]} for a submitted or approved rota. `checked`: the rules of a check just
     made; without them, the rules of the stored check, and of the check Publish would make where that leaves a question.
-    Without the time of the review, a readable version of each rule or the stored check's rules, or with a rule in force that
-    this release does not know, `state` is 'unknown'."""
+
+    `state` is 'unknown' unless the time of the review is known, this release knows every rule in force then and now, and
+    the stored list is whole: well formed, each rule in it exists, and no unchanged rule the check uses is missing from it.
+    A rule in it can be in force neither then nor now: a draft keeps a rule that was retired after the draft was made."""
     since, department = _reviewed_at(db, workspace), [workspace.department_id]
     now_rows = policies_as_of(db, None, m.now(), department_ids=department)
     then_rows = policies_as_of(db, None, since, department_ids=department) if since else now_rows
     today, then = (_in_force(_readable(rows), workspace) for rows in (now_rows, then_rows))
-    known = since is not None and all(len(_readable(rows)) == len(rows) for rows in (now_rows, then_rows))
+    known = (since is not None and all(len(_readable(rows)) == len(rows) for rows in (now_rows, then_rows))
+             and all(map(_supported, [*today.values(), *(row for ident, row in then.items() if row != today.get(ident))])))
+    off = _switched_off(workspace, today) if known else set()
     if checked is None:
         checked = _recorded_rules(db, workspace)
-        if checked is None or not known or not all(_supported(today[ident]) for ident in today.keys() - checked):
-            known, checked = False, today.keys()
-        elif today.keys() - checked:
+        known = known and checked is not None and _exist(db, checked - today.keys() - then.keys())
+        if known and (unlisted := today.keys() - checked - off):
             # Only the rules: no duty, colleague's rota or fairness history is read for them.
-            checked = {row['id'] for row in domain_snapshot(db, workspace, own_shifts=[], include_external=False,
-                include_fairness=False, include_objectives=False, include_manifest=False)['policies']}
-    not_checked = [today[ident] for ident in today.keys() - checked]
+            inputs = domain_snapshot(db, workspace, own_shifts=[], include_external=False,
+                                     include_fairness=False, include_objectives=False, include_manifest=False)
+            checked, applied = used_rules(inputs['policies']), used_rules(active_rules(inputs['policies'], context=inputs))
+            known = not any(ident in applied and ident in then and _content(today[ident]) == _content(then[ident]) for ident in unlisted)
+        if not known:
+            checked = today.keys()
+    not_checked = [today[ident] for ident in today.keys() - checked - off]
     left_out = {row['id'] for row in not_checked}
     replaced, catalogue = set(), set()
     changed = []
     for ident, row in today.items():
         if ident in then and _content(row) == _content(then[ident]):
             continue
-        entry = row['definition']['rule'].get('id')
+        entry = _catalogue_entry(row)
         before = ident in then or bool(_earlier_versions(row) & then.keys()) or bool(entry) and any(
-            old['definition']['rule'].get('id') == entry for old in then.values())
+            _catalogue_entry(old) == entry for old in then.values())
         replaced |= _earlier_versions(row)
         catalogue |= {entry} - {None}
         if ident not in left_out:
             changed.append({'id': ident, 'revision': row['revision'], 'name': row['name'], 'change': 'changed' if before else 'added'})
     changed += [{'id': ident, 'revision': row['revision'], 'name': row['name'], 'change': 'removed'} for ident, row in then.items()
-                if ident not in today and ident not in replaced and row['definition']['rule'].get('id') not in catalogue]
+                if ident not in today and ident not in replaced and _catalogue_entry(row) not in catalogue]
     order = {'changed': 0, 'added': 1, 'removed': 2}
     state = 'unknown' if not known else 'changed' if changed or not_checked else 'same'
     return {'state': state, 'changed': sorted(changed, key=lambda row: (order[row['change']], row['name'], row['id'])),

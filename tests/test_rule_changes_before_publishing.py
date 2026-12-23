@@ -14,6 +14,7 @@ from apps.api.services import approved_rules
 from .governance_support import identity
 from .test_mandatory_rule_after_draft import BOTH, FRIDAY, SATURDAY, step
 from .test_rule_catalogue_api import approve, line, propose
+from .test_rule_family_consolidation import activate, catalogue_rule, conflicts, consolidate, line as family_line
 
 SAME = {'state': 'same', 'changed': [], 'not_checked': []}
 LIMIT = {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}
@@ -228,7 +229,23 @@ def sources(value):
     return stored(lambda check: {**check, 'fix_list_context': {**check['fix_list_context'], 'sources': value}})
 
 
+def edited(change):
+    """The stored list of rules after `change` of its entries {(id, line, slot): entry}, written back as a check writes it."""
+    def edit(check):
+        entries = change({tuple(json.loads(key)): entry for key, entry in check['fix_list_context']['sources'].items()})
+        return {**check, 'fix_list_context': {**check['fix_list_context'], 'sources': {
+            key if isinstance(key, str) else json.dumps(key): entry for key, entry in entries.items()}}}
+    return stored(edit)
+
+
 NOT_KNOWN = {
+    'a rule that does not exist': edited(lambda rows: {**rows, (str(uuid4()), None, None): next(iter(rows.values()))}),
+    'half a list': edited(lambda rows: {key: row for key, row in rows.items() if key[0] != min(rows)[0]}),
+    'an empty list': sources({}), 'empty entries': edited(lambda rows: dict.fromkeys(rows, {})),
+    'an entry of an unknown source': edited(lambda rows: {key: {**row, 'source_kind': 'later'} for key, row in rows.items()}),
+    'a number for a rule': edited(lambda rows: {**rows, (5, None, None): next(iter(rows.values()))}),
+    'a number for a key': edited(lambda rows: {**rows, '5': next(iter(rows.values()))}),
+    'a short key': edited(lambda rows: {(key[0],): row for key, row in rows.items()}),
     'no list': stored(lambda check: {key: value for key, value in check.items() if key != 'fix_list_context'}),
     'an empty place': sources(None), 'another shape': sources(['rule']), 'unreadable keys': sources({'rule': {}}),
     'keys of another shape': sources({'"rule"': {}}), 'a version that cannot be read': unreadable_version, 'no time of the review': without_time}
@@ -238,7 +255,9 @@ NOT_KNOWN = {
 @pytest.mark.parametrize('missing', NOT_KNOWN)
 def test_what_cannot_be_compared_is_never_told_as_no_change(h, missing):
     weekly = weekly_limit(h, 5)
+    h.policy({'kind': 'run_length', 'maximum': 6}, severity='advisory')
     rota = approved(h)
+    assert told(h, rota) == SAME
     with transaction(h.app.state.engine, write=True) as db:
         NOT_KNOWN[missing](db, db.get(m.Workspace, rota['id']))
     assert told(h, rota) == {**SAME, 'state': 'unknown'}
@@ -248,6 +267,77 @@ def test_what_cannot_be_compared_is_never_told_as_no_change(h, missing):
         found = told(h, rota)
         assert found['state'] == 'unknown' and names(found, 'changed') == [('Duties per week', 'changed')]
         assert published(h, rota)[0]['state'] == 'changed'
+
+
+LATER = {'kind': {'kind': 'synthetic_later_kind'}, 'catalogue entry': {'id': 'synthetic_later_entry'}, 'catalogue version': {'catalogue_version': 99}}
+
+
+@BOTH
+@pytest.mark.parametrize('when', ['now', 'at the approval'])
+@pytest.mark.parametrize('part', LATER)
+def test_a_rule_of_the_check_that_this_release_does_not_know_is_not_compared(h, part, when):
+    weekly = weekly_limit(h, 5)
+    rota = approved(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        row, submitted = db.get(m.Policy, weekly['id']), db.get(m.Workspace, rota['id']).submitted_at
+        later = {**row.definition, 'rule': {**row.definition['rule'], **LATER[part]}}
+        versions = [(row.revision + 1, later, m.now())] if when == 'now' else [
+            (row.revision + 1, later, submitted - timedelta(seconds=1)), (row.revision + 2, row.definition, m.now())]
+        for revision, definition, at in versions:
+            db.add(m.DefinitionHistory(department_id=row.department_id, kind='policy', object_id=row.id, object_revision=revision, created_at=at,
+                actor_id=h.seed['identities']['coordinator'], reason='Synthetic later release', snapshot={**weekly, 'revision': revision, 'definition': definition}))
+    found = told(h, rota)
+    assert found['state'] == 'unknown' and names(found, 'changed') == [('Duties per week', 'changed')] and found['not_checked'] == []
+
+
+@BOTH
+def test_a_rule_the_draft_kept_and_a_personal_limit_are_part_of_a_whole_list(h):
+    """Two kinds of id that no rule in force has, then or now."""
+    retired = h.policy({'kind': 'run_length', 'maximum': 6}, severity='advisory')
+    limit = h.command('coordinator', 'person.workload.propose', {'kind': 'workload', 'catalogue_id': 'workload_limit', 'catalogue_version': 2,
+        'person_id': h.seed['people'][0], 'reason': 'Synthetic limit',
+        'line': line(numbers={'max': {'value': 6, 'level': 'mandatory'}}, settings={'max_duties': {'window': 'week'}})})['fact']
+    h.command('approver', 'person.workload.activate', {'reason': 'Independent review'}, limit['id'], limit['revision'])
+    rota = draft(h)
+    h.command('approver', 'policy.retire', {'reason': 'Synthetic retirement'}, retired['id'], retired['revision'])
+    approved(h, rota)
+    with transaction(h.app.state.engine) as db:
+        listed = {json.loads(key)[0] for key in db.get(m.Workspace, rota['id']).validation['fix_list_context']['sources']}
+    assert {retired['id'], limit['id']} <= listed
+    assert told(h, rota) == SAME
+
+
+@BOTH
+def test_a_rule_added_between_the_draft_and_submit_is_part_of_the_check(h):
+    rota = draft(h)
+    weekly_limit(h, 5)
+    approved(h, rota)
+    assert told(h, rota) == SAME
+
+
+@BOTH
+def test_rules_combined_into_one_read_as_one_change(h):
+    rota = draft(h)
+    current = catalogue_rule(h, 'duties_per_week', [family_line(5)])
+    only = h.policy({'kind': 'max_duties', 'maximum': 4, 'window': 'week'}, workspace_id=rota['id'])
+    approved(h, rota)
+    assert told(h, rota) == SAME
+    combined = activate(h, consolidate(h, 'duties_per_week', conflicts(h, 'duties_per_week'))['record'])
+    assert set(combined['definition']['merged_ids']) == {current['id'], only['id']}
+    with transaction(h.app.state.engine) as db:
+        found = approved_rules.compare(db, db.get(m.Workspace, rota['id']))
+    assert found == {'state': 'changed', 'not_checked': [], 'changed': [
+        {'id': combined['id'], 'revision': combined['revision'], 'name': combined['name'], 'change': 'changed'}]}
+
+
+@BOTH
+def test_a_rule_switched_off_for_this_rota_is_not_offered_again(h):
+    rule = h.policy({'kind': 'run_length', 'maximum': 6}, severity='advisory')
+    rota = draft(h)
+    h.command('coordinator', 'workspace.rule_adjust', {'policy_id': rule['id'], 'mode': 'off', 'reason': 'Synthetic reason'},
+              rota['id'], h.detail(rota)['workspace']['revision'])
+    step(h, rota, 'submit', status=200)
+    assert told(h, rota) == SAME
 
 
 @BOTH

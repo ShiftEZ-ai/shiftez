@@ -26,8 +26,13 @@ def _limit(entry, rule, line, key):
 def _last_number(rule):
     """The first day on which no line has a number any more: '' when none ever has, None when one always has."""
     lines = [row for line in rule.get('lines') or [] for row in (line, line.get('source_default')) if row]
-    ends = [when(rule, line)[1] for line in lines if any(has_value(line, key) for key in line.get('numbers') or {})]
-    return None if None in ends else max(map(str, ends), default='')
+    last = ''
+    for line in lines:
+        if any(has_value(line, key) for key in line.get('numbers') or {}):
+            if (end := when(rule, line)[1]) is None:
+                return None
+            last = max(last, str(end))
+    return last
 
 
 def missing_from(rule):

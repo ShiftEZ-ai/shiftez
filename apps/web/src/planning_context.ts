@@ -14,6 +14,10 @@ export const EXCLUSION_WORDS:Record<PlanningExclusion['code'],string>={UNAVAILAB
   RANK_NOT_ALLOWED:'Rank not permitted',PERSON_INACTIVE:'Employee inactive',PROGRAMME_MISSING:'Required programme membership missing',EXTERNAL_ROTATION:'External rotation',CAPABILITY_NOT_GRANTED:'Required clinical capability missing',
   DUTY_NOT_EDITABLE:'Duty is protected',USUAL_ASSIGNEES_FIXED:'Usual people are fixed on this duty',OVERTIME_NOT_ALLOWED:'Overtime not allowed',
   OUTSIDE_GENERATION_POPULATION:'Not in the people chosen for this run',SUPERVISION_UNAVAILABLE:TEAM_PROBLEM_WORDS.needs};
+/** Whether nothing is recorded yet, or a record rules the person out. */
+const EVIDENCE_WORDS:Record<EvidenceState,string>={unknown:'Not recorded',confirmed_ineligible:'Ruled out'};
+type EvidenceState=NonNullable<PlanningExclusion['evidence_state']>;
+const evidenceWord=(state?:EvidenceState|null)=>state?EVIDENCE_WORDS[state]:'';
 const RECORD_WORDS:Record<PlanningRecordReference['collection'],string>={memberships:'Membership',eligibilities:'Clinic eligibility',grants:'Capability',rotations:'Rotation',availability:'Absence',programme_memberships:'Programme membership'};
 
 /** Whether a stored run still fits its rota. Only the server says an auto-schedule result is current
@@ -65,7 +69,7 @@ function post<T>(path:string,body:object):Promise<T>{
 const span=(a:string,b:string,zone:string)=>`${formatDate(a,zone)} ${formatTime(a,zone)}–${formatTime(b,zone)}`;
 const record=(r:PlanningRecordReference,zone:string)=>[RECORD_WORDS[r.collection],r.start&&r.end?span(r.start,r.end,zone)
   :r.starts_on?`${formatDate(r.starts_on)}${r.ends_on?' – '+formatDate(r.ends_on):''}`:r.ends_on?`until ${formatDate(r.ends_on)}`:''].filter(Boolean).join(' ');
-const exclusion=(x:PlanningExclusion,name:Name,zone:string)=>[EXCLUSION_WORDS[x.code],x.service_id?name('services',x.service_id):'',x.rule_id?name('policies',x.rule_id):'',
+const exclusion=(x:PlanningExclusion,name:Name,zone:string)=>[EXCLUSION_WORDS[x.code],evidenceWord(x.evidence_state),x.service_id?name('services',x.service_id):'',x.rule_id?name('policies',x.rule_id):'',
   ...(x.related_records||[]).map(r=>record(r,zone))].filter(Boolean).join(' · ');
 /** The server refused because its rota check is missing or old: the check is the coordinator's explicit action. */
 const needsCheck=(e:unknown)=>e instanceof ApiError&&['CHECK_REQUIRED','STALE_INPUTS'].includes(e.code);
@@ -98,7 +102,7 @@ export function readinessRegion(o:{workspace:string;input:()=>PlanningContextInp
       const poolBlock=pool.length?[el('p',{},el('strong',{},'Incomplete active candidate records')),
         el('ul',{class:'why-list','aria-label':'Candidate pool record gaps'},...pool.map(g=>{
           const fc=failureClassBadge(g.failure_class);
-          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],
+          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],evidenceWord(g.evidence_state),
             g.service_id?o.name('services',g.service_id):'',g.assignment_type_id?o.name('assignment_types',g.assignment_type_id):'',
             ownerRolesText(g.owner_roles),g.remediation_path||''].filter(Boolean).join(' · '));
         }))]:[];
@@ -106,7 +110,7 @@ export function readinessRegion(o:{workspace:string;input:()=>PlanningContextInp
       out.replaceChildren(read,...(shortfalls?[shortfalls]:[]),...poolBlock,el('p',{},el('strong',{},`Recorded for the people already assigned · ${plural(r.sessions,'session')}`)),
         r.groups.length?el('ul',{class:'why-list'},...r.groups.map(g=>{
           const fc=failureClassBadge(g.failure_class);
-          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],g.service_id?o.name('services',g.service_id):'',
+          return el('li',{},...(fc?[fc,' ']:[]),[plural(g.people,'person','people'),EXCLUSION_WORDS[g.code],evidenceWord(g.evidence_state),g.service_id?o.name('services',g.service_id):'',
             o.name('assignment_types',g.assignment_type_id),span(g.start,g.end,o.zone),
             ownerRolesText(g.owner_roles),g.remediation_path||''].filter(Boolean).join(' · '));
         })):emptyLine('Nothing recorded rules them out.'),

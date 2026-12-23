@@ -6,6 +6,7 @@
  *  feedback capture's renderer one page per image at the chosen image quality (never the screen's pixel density), CSV from
  *  the view's table (a view without one is drawn as the List). Always in the light theme. */
 import {el,button,withIcon,select,check,field,notify,showDialog,popover,menu as openMenu,menuSource,opens,refreshMenu,download,fileName,icon,iconButton,multiPick,phoneQuery,plural,dayRange,formatDay,readFailed,WEEKDAYS,legend,emptyLine} from './dom.js';
+import {rotaVisit} from './rota_visit.js';
 import {ApiError,downloadBlob,sessionChanged,type BinaryDownloadOptions,type BinaryDownloadResult} from './api.js';
 import {dateRange,dateValue,lastIncludedDate} from './date_picker.js';
 import {segment} from './view_settings.js';
@@ -1158,7 +1159,10 @@ export function exportDialog(host:ExportHost){
     const saved=(e:Event)=>{if(String((e as CustomEvent).detail?.kind).startsWith('table_view.'))void reload().catch(()=>{});};
     if(!paged)window.addEventListener('rota-saved',saved);
     // The Schedule is put back once, as the dialog closes (by any way); a preview still drawing then is dropped.
-    onClose(()=>{closed=true;serial++;serverAbort?.abort();serverAbort=null;window.removeEventListener('rota-saved',saved);host.restore();});
+    // Pages copied from a rota end with the visit that drew them; a host with pages of its own (Rules) has none.
+    const visit=paged?undefined:rotaVisit(),ended=()=>{printing?.();close();};
+    visit?.addEventListener('abort',ended,{once:true});
+    onClose(()=>{closed=true;serial++;sources=[];visit?.removeEventListener('abort',ended);serverAbort?.abort();serverAbort=null;window.removeEventListener('rota-saved',saved);host.restore();});
     const stage=el('div',{class:'export-preview',role:'img','aria-label':'Preview of the pages'});
     const serverAlert=el('div',{class:'export-server-error',role:'alert',hidden:true});
     const form=el('div',{class:'export-form','data-lookup':''});  // settings are kept for the session: closing loses nothing

@@ -241,8 +241,9 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   // (serialization.compact_reply puts it on the workspace, or beside it as `validation`).
   // Provisional check fields belong only to the reply that carries them, never inherited from an earlier provisional check.
   const summary=(w.validation||reply!.validation||{}) as Row;
-  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,...base}=old;
-  const validation={...base,...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage,...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
+  // A save checked at once leaves nothing of the earlier score: the reply's own, or none until the rota is read again.
+  const {scope:_scope,stale_since:_staleSince,stale_shift_ids:_staleShifts,quota_report:_oldQuota,score:earlier,...base}=old;
+  const validation={...base,...(summary.scope==='command_changes'&&earlier!==undefined?{score:earlier}:{}),...withoutDetail(summary,SCHEDULE_DETAIL_FIELDS.check),findings,coverage,...(quotaReport!==undefined?{quota_report:quotaReport}:{})};
   const hasCurrent=summary.scope==='command_changes'||typeof w.validation_current==='boolean'||typeof held.workspace.validation_current==='boolean';
   const current=summary.scope==='command_changes'?false
     :typeof w.validation_current==='boolean'?w.validation_current

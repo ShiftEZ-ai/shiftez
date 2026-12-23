@@ -95,7 +95,7 @@ def test_unknown_time_limit_keeps_preparation_through_finish_prune_continue_and_
 
 EARLIER_ENGINES = [('score', 'score-v13'), ('score', 'score-v14'), ('fairness', 'fairness-v12'),
                    ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('validator', 'manual-core-72'),
-                   ('validator', 'manual-core-73')]
+                   ('validator', 'manual-core-73'), ('validator', 'manual-core-74')]
 
 
 def engine_identity(patch, component, version):

@@ -454,7 +454,7 @@ def test_summary_observation_contract_keeps_existing_role_and_privacy_scope(h, r
     summary = h.get('summary-reader', f"/api/workspaces/{w['id']}/summary", status=200 if allowed else 403)
     if allowed:
         assert summary['observations'] and summary['repair_tasks']
-        assert all(set(o) == {'id','finding_key','code','severity','shift_id','person_id','rule_id','rule_version','remediation_type','start','end','line','slot'} for o in summary['observations'])
+        assert all(set(o) == {'id','finding_key','issue_key','code','severity','shift_id','person_id','rule_id','rule_version','remediation_type','start','end','line','slot'} for o in summary['observations'])
         assert 'private_reason' not in str(summary)
 
 

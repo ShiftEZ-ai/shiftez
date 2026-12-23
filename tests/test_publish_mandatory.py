@@ -12,8 +12,8 @@ from tests.test_overtime_extra_cover import extra_type, place_extra_cover
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)], ids=['sqlite', 'postgresql'])
 def rota(request, monkeypatch):
+    h = request.getfixturevalue(request.param)  # before the clock stops: a first use builds the shared template
     freeze_clock(monkeypatch, aware('2026-10-04T00:00:00+02:00'))
-    h = request.getfixturevalue(request.param)
     duty_type = extra_type(h)
     person = h.seed['people'][0]
     h.policy({'kind': 'allocation_overtime'}, {'person_id': person}, severity='advisory')

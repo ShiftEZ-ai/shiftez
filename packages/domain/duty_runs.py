@@ -6,8 +6,7 @@ from datetime import date, datetime, timedelta
 from math import ceil
 
 from packages.contracts.schemas import DUTY_RUN_MAX_DAYS, DUTY_RUN_MAX_REST_HOURS, MAX_DUTY_DURATION_MINUTES
-from .time import aware, duration_hours, local_midnight
-from .weekends import _zone_info
+from .time import aware, duration_hours, local_midnight, zone_info
 
 CAP = 'max_consecutive_duty_days'
 REST = 'rest_after_duty_run'
@@ -65,7 +64,7 @@ def checks(data, policy, pid, duties):
     rule = policy['definition']['rule']
     cap = rule['kind'] == CAP
     width = rule['maximum'] + 1 if cap else rule['run_days']
-    zone = _zone_info(data['organisation']['timezone'])
+    zone = zone_info(data['organisation']['timezone'])
     types = set(rule['assignment_type_ids'])
     by_day = defaultdict(list)
     for index, duty in enumerate(duties):
@@ -119,7 +118,7 @@ def rest_reaches_workspace(data, last, work):
     if not period:
         return False
     zone = data['organisation']['timezone']
-    day = last.start.astimezone(_zone_info(zone)).date()
+    day = last.start.astimezone(zone_info(zone)).date()
     first = date.fromisoformat(str(period['starts_on']))
     end = date.fromisoformat(str(period['ends_on']))
     # Removing a continuation on the following day can expose a breach in fixed work.

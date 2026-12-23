@@ -7,19 +7,13 @@ Readers only: nothing here mutates its arguments.
 
 from datetime import timedelta
 from functools import lru_cache
-from zoneinfo import ZoneInfo
 
 from packages.contracts.schemas import WEEKEND_DAYS_DEFAULT, WEEKEND_START_DEFAULT
 
 from .participation import presence_intervals
-from .time import aware
+from .time import aware, zone_info
 
 ONE = timedelta(days=1)
-
-
-@lru_cache(maxsize=64)
-def _zone_info(name):
-    return ZoneInfo(name)
 
 
 def weekend_of(day, rule):
@@ -30,7 +24,7 @@ def weekend_of(day, rule):
 
 @lru_cache(maxsize=8192)
 def _presence_days_cached(intervals, zone):
-    tz = zone if isinstance(zone, ZoneInfo) else _zone_info(zone)
+    tz = zone_info(zone)
     days = set()
     for lo, hi in intervals:
         day, last = lo.astimezone(tz).date(), (hi - timedelta(microseconds=1)).astimezone(tz).date()

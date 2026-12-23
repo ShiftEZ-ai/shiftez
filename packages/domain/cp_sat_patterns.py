@@ -236,8 +236,9 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
         seq_start = ctx['sequence_starts_on']
         strict_zero_tol = (rule.get('tolerance_units') in (None, 0)
                            and Fraction(str(rule.get('tolerance_percent', 0))) == 0)
-        bound = len(units)
-        turns = defaultdict(int)
+        prior_turns = ctx['prior_turns']
+        bound = len(units) + max(prior_turns.values(), default=0)
+        turns = defaultdict(int, prior_turns)
         prev_worked = {}
 
         def var_for(shift, pid):
@@ -321,8 +322,8 @@ def add_patterns(model, data, by_person, strengths, *, check=None, shape_breache
                     else:
                         breach_flag = turn_breach
                     record_breach(pid, breach_flag, weight_mult=10)
-                    # Deterministic cadence anchor tie-break on the first governed unit when sequence_starts_on is set.
-                    if alternation_losses is not None and seq_start is not None and unit_idx == 0 and pos > 0:
+                    # Deterministic cadence anchor tie-break on the first unit of the whole sequence when sequence_starts_on is set.
+                    if alternation_losses is not None and seq_start is not None and unit_idx == 0 and not prior_turns and pos > 0:
                         alternation_losses.append(pos * w)
             for pid, w in worked_today.items():
                 if not (isinstance(w, int) and not w):

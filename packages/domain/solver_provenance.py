@@ -100,15 +100,9 @@ def policy_name(policy, *, data=None, row=None, person_ids=(), session_ids=(), s
     static_cache = data.get('_policy_name_static') if data is not None else None
     if static_cache is not None:
         static = static_cache.get(id(policy))
-        if static is not None and len(static) >= 4 and static[3] is not policy:
-            static = None
     if static is None:
         definition_hash = hashlib.sha256(json.dumps(policy['definition'], sort_keys=True, default=str).encode()).hexdigest()
-        static = (definition_hash, {}, {}, policy)
-        if static_cache is not None:
-            static_cache[id(policy)] = static
-    elif len(static) == 2:
-        static = (static[0], static[1], {}, policy)
+        static = (definition_hash, {}, {}, policy)  # the rule stays alive with its address
         if static_cache is not None:
             static_cache[id(policy)] = static
     line_id = row.get('line_id', line.get('id'))

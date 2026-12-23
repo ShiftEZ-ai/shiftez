@@ -10,7 +10,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_people_picker import other_department_people
 from .test_browser import open_add_session, browser, live_server, sign_in, navigate, save_dialog, open_session  # noqa: F401
-from .test_browser import open_rota
+from .test_browser import holding, open_rota, wait_held
 
 pytestmark = pytest.mark.browser
 OVERTIME = re.compile('^Overtime — ')
@@ -159,6 +159,68 @@ def test_session_people_follow_local_day_and_keep_saved_nonmembers(browser, live
         save_dialog(form, 'Save draft session')
         [saved] = h.detail(w)['shifts'][0]['participants']
         assert (saved['person_id'], saved['supervisor_person_id'], saved['fixed']) == (trainee, shared, True)
+    finally:
+        context.close()
+
+
+def test_a_supervisor_who_left_by_the_new_day_leaves_the_open_list_and_can_be_replaced(browser, live_server, h):
+    """A duty without supervision rules moves past its saved supervisor's last day. The refused check arrives while the
+    list is open: the list, the typed text and the focus stay, the old day still works, and another choice saves."""
+    person, left, _ = h.seed['people']
+    w = h.shift(h.workspace(), people=[person])['workspace']
+    session = h.detail(w)['shifts'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.scalar(select(m.Assignment).where(m.Assignment.shift_id == session['id'])).supervisor_person_id = left
+        for membership in db.scalars(select(m.Membership).where(m.Membership.person_id == left)):
+            membership.ends_on = date(2026, 10, 5)
+
+    def move(day):
+        form.get_by_label('Session start', exact=True).fill(f'{day}T08:00')
+        form.get_by_label('Session end', exact=True).fill(f'{day}T12:00')
+
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        form = edit_session(page)
+        named = form.locator('select[name="Named supervisor"]')  # the open list carries the same label
+        save = form.get_by_role('button', name='Save draft session', exact=True)
+        expect(named).to_have_value(left)
+        form.get_by_role('checkbox', name=KEEP).check()
+        with holding(page) as held:
+            held.hold('**/api/planner/preview')
+            move('2026-10-05')
+            expect(named).to_have_accessible_description('Not a current department member on Mon 5 Oct 2026.')
+            named.press('Enter')
+            search = page.get_by_role('combobox', name='Search Named supervisor')
+            options = page.get_by_role('listbox', name='Named supervisor')
+            page.keyboard.type('not')
+            expect(options.get_by_role('option')).to_have_count(1)
+            wait_held(page, held['**/api/planner/preview'])
+            with page.expect_response('**/api/planner/preview') as refused:
+                held.release('**/api/planner/preview')
+            assert refused.value.status == 404
+        expect(named).to_have_accessible_description(re.compile('can.t stay as named supervisor on Mon 5 Oct 2026'))
+        expect(save).to_be_disabled()
+        expect(options).to_be_visible()
+        expect(search).to_be_focused()
+        expect(search).to_have_value('not')
+
+        search.press('Escape')  # clears the text, then closes the list
+        expect(search).to_have_value('')
+        search.press('Escape')
+        expect(named).to_be_focused()
+        move('2026-10-04')
+        expect(named).to_have_accessible_description('')
+        expect(save).to_be_enabled()
+
+        move('2026-10-05')
+        expect(save).to_be_disabled()
+        named.click()
+        options.get_by_role('option', name='Not specified').click()
+        expect(save).to_be_enabled()
+        save_dialog(form, 'Save draft session')
+        saved = h.detail(w)['shifts'][0]
+        assert saved['start'].startswith('2026-10-05')
+        assert (saved['participants'][0]['supervisor_person_id'], saved['participants'][0]['fixed']) == (None, True)
     finally:
         context.close()
 

@@ -18,7 +18,7 @@ from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 import httpx
 import apps.api.services.catalogue_proof_identity as proof_identity
-from sqlalchemy import Text, cast, delete, event, func, inspect, literal, literal_column, or_, select, text, tuple_, update
+from sqlalchemy import Text, and_, case, cast, delete, event, func, inspect, literal, literal_column, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
@@ -35,6 +35,7 @@ from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
+                                    VALIDATION_PRIORITY_KEY,
                                     clear_generation_recovery_marker, damaged_generation_context, generation_currency_inputs,
                                     job_progress_record, progress_mapping, progress_stage,
                                     job_read_metadata, json_value)
@@ -47,7 +48,7 @@ from apps.api.services.generation_resume import (clear_clash_candidate_evidence,
                                                  GENERATION_RUN_ERROR_RESULTS, RESUMABLE_GENERATION_RESULTS,
                                                  damaged_checkpoint, damaged_generation_result, damaged_generation_resume,
                                                  damaged_search_control,
-                                                 generation_search_receipt, search_seconds)
+                                                 generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
 from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
                                          queued_job_admission)
@@ -1006,7 +1007,7 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
         job = db.get(m.Job, claim['id'], with_for_update=True,
                      options=[load_only(m.Job.status, m.Job.attempts, m.Job.worker_id, m.Job.input_fingerprint, m.Job.result,
                                         m.Job.revision, m.Job.department_id, m.Job.requested_by, m.Job.kind, m.Job.workspace_id,
-                                        m.Job.search_control, m.Job.read_metadata, m.Job.supersedes)])
+                                        m.Job.search_control, m.Job.read_metadata, m.Job.supersedes, m.Job.resume_checkpoint)])
         if not owns_running_attempt(job, claim) or job.input_fingerprint != claim.get('input_fingerprint'):
             return False
         if generation_refusal(db, job, snapshot=claim['input']):
@@ -1014,6 +1015,8 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
         if (damaged_generation_result(job.result) or staged_generation_result(job.result or {})
                 or not generation_candidate_current(db, job, claim)):
             return False
+        if result.get('score_completed') is False and not checkpoint_belongs(job.resume_checkpoint, result):
+            clear_generation_resume(db, job_id=job.id)  # Continue must never go on from another schedule.
         store_generation_candidate(job, prepared, key, projections=projections)
         job.revision += 1
         live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
@@ -1163,6 +1166,45 @@ def refuse_generation_attempt(db, job, reason, *, release=...):
     queue_generation_outcome(db, job)
 
 
+_CLAIM_FAIRNESS_LOCK = threading.Lock()
+_CLAIM_FAIRNESS: WeakKeyDictionary[object, dict[tuple[str, ...], dict[str, object]]] = WeakKeyDictionary()
+
+
+def _claim_fairness_key(db, kinds):
+    bind = db.get_bind()
+    engine = getattr(bind, 'engine', bind)
+    lane = tuple(sorted(kinds)) if kinds is not None else ()
+    return engine, lane
+
+
+def _read_claim_fairness(db, kinds):
+    """Return (prefer_edit_over_aged, last_edit_org) for this lane, validated against committed DB rows."""
+    engine, lane = _claim_fairness_key(db, kinds)
+    with _CLAIM_FAIRNESS_LOCK:
+        state = dict(_CLAIM_FAIRNESS.get(engine, {}).get(lane) or {})
+    if not state:
+        return False, None
+    ids = {jid for jid in (state.get('last_id'), state.get('last_edit_id')) if jid}
+    # Ignore rolled-back claims or rows removed between test runs; recovered leases reset to queued too.
+    present = set(db.scalars(select(m.Job.id).where(m.Job.id.in_(ids), m.Job.status != 'queued'))) if ids else set()
+    prefer_edit = bool(state.get('prefer_edit')) if state.get('last_id') in present else False
+    last_edit_org = state.get('last_edit_org') if state.get('last_edit_id') in present else None
+    return prefer_edit, last_edit_org
+
+
+def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=None):
+    engine, lane = _claim_fairness_key(db, kinds)
+    with _CLAIM_FAIRNESS_LOCK:
+        lanes = _CLAIM_FAIRNESS.setdefault(engine, {})
+        prev = lanes.get(lane) or {}
+        lanes[lane] = {
+            'last_id': job_id,
+            'prefer_edit': bool(was_aged and not was_edit),
+            'last_edit_id': job_id if was_edit else prev.get('last_edit_id'),
+            'last_edit_org': edit_org if was_edit else prev.get('last_edit_org'),
+        }
+
+
 def claim_job(db, *, recovering_worker=None, kinds=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
     from apps.api.workspace_baselines import retain_terminal_generation_manifest
@@ -1307,7 +1349,58 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     queued = select(m.Job).where(wanted, queued_job_admission(now, settings), generation_sequence.ready_to_lease())
     if recovering_worker is not None and expired:
         queued = queued.order_by(m.Job.id.in_([old.id for old in expired]).desc())
-    job = db.scalar(queued.order_by(m.Job.created_at, m.Job.id).limit(1)
+    # Deferred edit checks are the interactive user's confirmation. Give them the first turn while
+    # they are fresh, while keeping all other kinds level with background checks and guaranteeing
+    # every queued job of any kind cannot be starved past thirty seconds. When aged jobs (>= 30 s)
+    # are waiting, alternate between the oldest aged job and the oldest edit check so fresh edit
+    # checks never stall behind an aged backlog; within edit checks, avoid claiming the same
+    # organisation twice in a row while another organisation is waiting. The mark lives in the
+    # small progress column, so claiming never parses a potentially multi-megabyte input snapshot.
+    prefer_edit, last_edit_org = _read_claim_fairness(db, kinds)
+    aged = m.Job.created_at <= now - timedelta(seconds=30)
+    priority_mark = func.coalesce(m.Job.progress[VALIDATION_PRIORITY_KEY].as_string(), '')
+    validation_edit = and_(
+        m.Job.kind == 'validation',
+        priority_mark == 'edit',
+    )
+    if last_edit_org is not None:
+        job_org = func.coalesce(
+            select(m.Department.organisation_id).where(
+                m.Department.id == m.Job.department_id
+            ).correlate(m.Job).scalar_subquery(),
+            '',
+        )
+        other_org_edit = and_(validation_edit, job_org != last_edit_org)
+        same_org_edit = and_(validation_edit, job_org == last_edit_org)
+        aged_fair = and_(aged, ~same_org_edit)
+        if prefer_edit:
+            priority = case(
+                (other_org_edit, 0),
+                (validation_edit, 1),
+                (aged, 2),
+                else_=3,
+            )
+        else:
+            priority = case(
+                (aged_fair, 0),
+                (other_org_edit, 1),
+                (aged, 2),
+                (validation_edit, 3),
+                else_=4,
+            )
+    elif prefer_edit:
+        priority = case(
+            (validation_edit, 0),
+            (aged, 1),
+            else_=2,
+        )
+    else:
+        priority = case(
+            (aged, 0),
+            (validation_edit, 1),
+            else_=2,
+        )
+    job = db.scalar(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     if job is None:
         return None
@@ -1375,6 +1468,11 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     initial_stage = ('preparing' if job.kind == 'generation'
                      and job.input_snapshot.get('_deferred_generation') else 'checking')
     previous = progress_mapping(job.progress) or {}
+    was_edit = job.kind == 'validation' and previous.get(VALIDATION_PRIORITY_KEY) == 'edit'
+    was_aged = aware(job.created_at) <= aware(now) - timedelta(seconds=30)
+    edit_org = (db.scalar(select(m.Department.organisation_id).where(m.Department.id == job.department_id))
+                if was_edit else None)
+    _record_claim_fairness(db, kinds, job_id=job.id, was_aged=was_aged, was_edit=was_edit, edit_org=edit_org)
     job.progress = {"stage": initial_stage, "elapsed_seconds": 0,
                     **({key: previous.get(key, default) for key, default in
                         [('events', []), ('solution', None), ('improvements_found', 0), ('precheck_issues', []),
@@ -1412,6 +1510,23 @@ def check_inputs_unchanged(db, workspace, stamp):
     # The snapshot widens its window to block-quota periods; its manifest recorded the window it read.
     # Always compare: the hint drops the local date after the window ends, yet an overnight occurrence still counts.
     return occurrences_unchanged_since(db, workspace, since, window)
+
+
+def validation_source_changed(engine, claim):
+    """Read the small live revision used to stop a check after a newer edit is committed."""
+    source = (claim.get('input') or {}).get('workspace') or {}
+    expected = source.get('content_revision') if isinstance(source, Mapping) else None
+    workspace_id = source.get('id') if isinstance(source, Mapping) else None
+    if not workspace_id or not isinstance(expected, int):
+        return False
+    try:
+        with transaction(engine) as db:
+            current = db.scalar(select(m.Workspace.content_revision).where(m.Workspace.id == workspace_id))
+        return current is not None and current != expected
+    except SQLAlchemyError:
+        # A transient probe failure cannot prove staleness. The finish writer still has its
+        # authoritative input guard and will refuse an outdated result.
+        return False
 
 
 def stage_feasibility_result(db, claim, result):
@@ -1865,13 +1980,16 @@ def _renew_locked_job(db, claim, job, progress):
 
 
 RESUME_CHECKPOINT_FIELDS = frozenset({'hint', 'has_solution', 'result', 'checkpoint_assignments', 'provisional',
-                                      'search_elapsed_seconds', 'diagnostic_proposal', 'strict_conflict', 'confirmed'})
+                                      'search_elapsed_seconds', 'diagnostic_proposal', 'strict_conflict', 'confirmed',
+                                      'proposal'})
 
 
 def checkpoint_fields(state, fingerprint):
     checkpoint = {key: value for key, value in state.items()
-                  if key != 'result' and (key in RESUME_CHECKPOINT_FIELDS or key == 'key')}
+                  if key not in {'result', 'proposal'} and (key in RESUME_CHECKPOINT_FIELDS or key == 'key')}
     candidate = state.get('result')
+    if validated_proposal(candidate, fingerprint):
+        checkpoint['proposal'] = proposal_digest(candidate)
     if unvalidated_checkpoint(candidate) and matching_proposal(candidate, fingerprint):
         checkpoint['result'] = candidate
     return checkpoint
@@ -1930,8 +2048,8 @@ WORKER_ID = os.getenv('ROTA_WORKER_ID') or f"{socket.gethostname()}:{os.getpid()
 JOB_HEARTBEAT_SECONDS = 3
 GENERATION_HEARTBEAT_SECONDS = 1
 ALIVE_FILE = os.getenv("ROTA_WORKER_ALIVE_FILE", "")
-_beat: dict[int, float] = {}  # per database engine
-_app_beat: dict[int, float] = {}
+_beat = WeakKeyDictionary()  # per database engine
+_app_beat = WeakKeyDictionary()
 
 
 def _touch_alive_file():
@@ -1943,9 +2061,9 @@ def _touch_alive_file():
 def ping_app_heartbeat(engine):
     """Report a healthy worker pass to the configured monitor, at most once a minute."""
     url = env_alias("HEARTBEAT_APP_URL", "")
-    if not url or time.monotonic() - _app_beat.get(id(engine), -60.0) < 60:
+    if not url or time.monotonic() - _app_beat.get(engine, -60.0) < 60:
         return
-    _app_beat[id(engine)] = time.monotonic()
+    _app_beat[engine] = time.monotonic()
     try:
         with httpx.Client(timeout=3, follow_redirects=False, trust_env=False) as client:
             with client.stream("GET", url) as response:
@@ -1959,7 +2077,7 @@ def heartbeat(engine, *, deadline=None, record_worker=True):
     if not record_worker:
         _touch_alive_file()
         return
-    if time.monotonic() - _beat.get(id(engine), -60.0) < 10:
+    if time.monotonic() - _beat.get(engine, -60.0) < 10:
         return
     def write(db):
         H = m.WorkerHeartbeat
@@ -1973,7 +2091,7 @@ def heartbeat(engine, *, deadline=None, record_worker=True):
         }))
     try:
         retry_write(engine, write, deadline=deadline, serialize=False)
-        _beat[id(engine)] = time.monotonic()
+        _beat[engine] = time.monotonic()
         _touch_alive_file()
         ping_app_heartbeat(engine)
     except Exception as exc:  # a missing heartbeat must never stop the work itself
@@ -2728,25 +2846,44 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     result['phase_timings'] = {**(result.get('phase_timings') or {}),
                                                'request_preparation_seconds': preparation_elapsed}
                 result = with_generation_continuation(claim['input'], result)
-                if native_cp_sat and (result.get('status') in GENERATION_RUN_ERROR_RESULTS or (
+                # A schedule delivered without a score can be continued. A stored proposal accepts no checkpoint, so its last
+                # one is stored in one write with this proposal: an interruption leaves both or neither. When that write
+                # fails, the proposal is stored alone below, any other checkpoint goes and Continue is not offered.
+                unscored = (result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}
+                            and result.get('score_completed') is False)
+                if native_cp_sat and (unscored or result.get('status') in GENERATION_RUN_ERROR_RESULTS or (
                         result.get('status') in RESUMABLE_GENERATION_RESULTS
                         and result.get('stop_reason') == 'operator_stop')):
                     try:
+                        if unscored:
+                            with checkpoint_lock:
+                                if pending_checkpoint is not None:
+                                    pending_checkpoint = {**pending_checkpoint, 'result': result}
                         persist_checkpoint()
-                        with checkpoint_write_lock:
-                            attempt_write(persist_generation_terminal, engine, claim, result, deadline=lease_deadline)
+                        if not unscored:
+                            with checkpoint_write_lock:
+                                attempt_write(persist_generation_terminal, engine, claim, result, deadline=lease_deadline)
                     except DatabaseCommitUnconfirmed:
                         raise  # The attempt defers below; the stored checkpoint or receipt decides.
                     except DatabaseWriteTimeout:
                         log.warning('generation_terminal_receipt_write_timeout',
                                     extra={'error_code': 'DatabaseWriteTimeout'})
+                    except Exception as exc:
+                        if not unscored:
+                            raise
+                        with checkpoint_lock:
+                            pending_checkpoint = encoded_preparation = None  # refused as it is: never tried again
+                        log.warning('generation_checkpoint_refused', extra={
+                            'job_id': claim['id'], 'error_code': type(exc).__name__})
                 if isinstance(result.get('validation'), dict) and {'findings', 'coverage'} <= result['validation'].keys():
                     presentation_error = result.pop('_fix_list_presentation_error', None)
                     if validated_proposal(result, claim.get('input_fingerprint')):
                         # Do not block behind an in-flight heartbeat's checkpoint_write_lock; DB writer locking and
                         # monotonic checkpoint_job guards protect the canonical candidate while attempt_write +
                         # renew's unconfirmed check stop any write after an unconfirmed commit.
-                        attempt_write(persist_generation_candidate, engine, claim, result, deadline=lease_deadline)
+                        if attempt_write(persist_generation_candidate, engine, claim, result, deadline=lease_deadline) and unscored:
+                            with checkpoint_lock:
+                                pending_checkpoint = encoded_preparation = None  # none is accepted any more
                     from packages.domain.rota_summary import generation_fix_lists, generation_fix_lists_fallback
                     try:
                         projection = generation_fix_lists(claim['input'], result,
@@ -2905,8 +3042,19 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 from apps.api.services.planning import revalidate
                 from packages.domain.solver_control import Cancelled
                 from apps.api.errors import require
+                last_revision_probe = [0.0]
+                source_changed = [False]
                 def check_cancelled():
                     if stopped.is_set():
+                        raise Cancelled()
+                    # A newer save supersedes this same-rota check. Probe outside the
+                    # repeatable-read snapshot at a bounded rate so large validations stop
+                    # during their next domain checkpoint instead of running to completion.
+                    now = time.monotonic()
+                    if now - last_revision_probe[0] >= 0.25:
+                        last_revision_probe[0] = now
+                        source_changed[0] = validation_source_changed(engine, claim)
+                    if source_changed[0]:
                         raise Cancelled()
                 reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
                           if engine.dialect.name == 'postgresql' else engine)
@@ -2945,7 +3093,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             coded_failure = (isinstance(exc, InteractiveWriteRefused)
                              or claim['kind'] in {'catalogue_proof', 'validation', 'planner_preview',
                                                   'fill_options', 'merge_preview', 'merge_apply'})
-            error = error or (getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
+            superseded_validation = (claim['kind'] == 'validation' and 'source_changed' in locals()
+                                     and source_changed[0])
+            error = error or ('STALE_INPUTS' if superseded_validation else
+                              getattr(exc, 'code', type(exc).__name__) if coded_failure else type(exc).__name__)
             log.warning("job_failed", extra={"job_id": claim["id"], "kind": claim["kind"], "error_code": error, "lane": lane,
                 **job_exception_fields(exc)})
         finally:

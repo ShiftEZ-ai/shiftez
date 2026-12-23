@@ -8,7 +8,7 @@ from datetime import date, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in, toolbar, wait_held, holding  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in, toolbar, wait_held, holding, pause_clock  # noqa: F401
 
 pytestmark = pytest.mark.browser
 ROUTE = 'system/bulk'
@@ -1826,8 +1826,7 @@ def test_paste_adds_leave_rows_reviewed_as_new_with_one_undo_and_one_audit_batch
         page.route('**/api/bulk/resolve', lambda route: held.append(route))
         picker_choose(page, dialog, 'Type for every row', 'Recorded leave')
         wait_held(page, held)  # the type's reading is on its way
-        # Python's pause_at numeric argument uses seconds; an ISO instant preserves the pinned test calendar.
-        page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))  # the note's debounce cannot end
+        pause_clock(page)  # the note's debounce cannot end
         dialog.get_by_label('Private note for every row', exact=True).fill('Added from the planner')
         with page.expect_response('**/api/bulk/resolve') as reply:
             held[0].continue_()

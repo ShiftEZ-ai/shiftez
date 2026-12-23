@@ -20,8 +20,8 @@ from .generation_outcome import safety_count_conflict
 from .generation_scope import population_allows, protects_existing, scope_receipt, selected_session_ids
 from .validation import attached_to, evaluate, finding_observations, index_person_rows, person_rows, capabilities_for, categories_for, policy_applies, scope_intervals, valid_dates, qualified, qualified_supervisor, rotation_blocks, restriction_blocks, lead_qualified, person_active_for_interval
 from .validation import OVER_MAXIMUM, coverage_boundaries, coverage_boundary_inputs, draft_type_safety_key, effective_type_definition, participation_for, prepare_assignment_trials, staffing_applies, supervision_commitments, trainee_intervals, named_people, session_matches, session_scope, person_free, TrialPresence, within_dates
-from .time import aware, duration_hours, local_midnight, union_hours, overlaps
-from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, rule_holds, scope_tree, scope_applies, scope_matches_throughout
+from .time import aware, duration_hours, local_midnight, union_hours, overlaps, zone_info
+from .conditions import active_rules, bucket_keys, counting_key, counting_views, cover_trigger_ids, freeze_key, rule_holds, scope_tree, scope_applies, scope_matches_throughout
 from .conditions import safety_scope_inputs, scope_segments
 from .conditions import eligible_supervisors, supervisor_condition, trainee_place_placement
 from .supervision_levelling import levelled_order, session_spread_policies
@@ -41,7 +41,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 51: keep mandatory handover deficits through trials and refuse unresolved proposals.
 # 53: keep overtime candidates bound to each person's approved limits, through every approved group
 #     and conversion, and only while a live offer still holds the captured one.
-ALGORITHM_VERSION = "bounded-greedy-53"
+# 54: count prior turns from fairness_history in DutyAlternation (#4211).
+ALGORITHM_VERSION = "bounded-greedy-54"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -200,25 +201,9 @@ def unmet_requirements(validation):
             if f['code'] in {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'}]]
 
 
-from .weekends import _zone_info
-
-
-def _freeze_scope(value):
-    kind = type(value)
-    if kind is dict:
-        return tuple((k, _freeze_scope(value[k])) for k in sorted(value))
-    if kind is list:
-        return ('list', tuple(_freeze_scope(item) for item in value))
-    if kind is tuple:
-        return ('tuple', tuple(_freeze_scope(item) for item in value))
-    if kind is set or kind is frozenset:
-        return ('set', tuple(sorted((_freeze_scope(item) for item in value), key=str)))
-    return value
-
-
 def preference_window(data, policy, shift):
     rule, zone = policy['definition']['rule'], data['organisation']['timezone']
-    day = aware(shift['start']).astimezone(_zone_info(zone)).date()
+    day = aware(shift['start']).astimezone(zone_info(zone)).date()
     first = (day - timedelta(days=(day.weekday() - data['organisation']['week_start']) % 7)
              if rule.get('balance_window', 'week') == 'week'
              else day - timedelta(days=rule.get('balance_window_days', 28) - 1))
@@ -243,7 +228,7 @@ def allocation_policy_matches(data, policy, shift, pid):
         if meta is None or meta[0] is not policy:
             signature = ('allocation_scope', policy['status'], policy.get('active', True),
                          policy['department_id'], policy.get('starts_on'), policy.get('ends_on'),
-                         _freeze_scope(scope))
+                         freeze_key(scope))
             meta = cache[policy_key] = (policy, person_free(scope), named_people(scope),
                                         cache.setdefault(signature, {}))
         entry = cache[session_key] = (policy, session_matches(data, scope, shift), meta[1], meta[2], meta[3])
@@ -1291,7 +1276,7 @@ def _proposal_placements(snapshot, proposal):
     return kept | {(a['shift_id'], a['participant']['person_id']) for a in proposal['additions']}
 
 
-def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministic=False):
+def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministic=False, on_start=lambda: None):
     """Try adding work only for people below a mandatory minimum, within the diagnostic allowance."""
     validation = result.get('validation', {})
     if time_budget <= 0 or cancelled and cancelled():
@@ -1329,6 +1314,7 @@ def repair_minima(snapshot, result, time_budget, *, cancelled=None, deterministi
         from .cp_sat import generate as solve
     except ImportError:
         return result
+    on_start()
     repaired = solve(candidate, remaining, workers=1, diagnostic_proposal=True, deterministic=deterministic,
                      cancelled=lambda: time.monotonic() >= deadline or bool(cancelled and cancelled()))
     if (not repaired.get('additions') or repaired.get('removals') or not repaired.get('summary')
@@ -2113,7 +2099,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             active = ctx['active_tier'].get(sid, [])
             if active and pid not in active:
                 tier_miss += 1
-            turns = defaultdict(int)
+            turns = defaultdict(int, ctx['prior_turns'])
             prev_worked = {}
             earlier_today = set()
             target_unit_tier = []

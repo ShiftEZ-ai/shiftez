@@ -208,11 +208,17 @@ class ScoreModel:
     def record(self, output, operation, operands):
         program = getattr(self.model, '_score_program', None)
         if program is not None:
+            # A department's score has many thousand steps, and one step can read every choice: notice Stop in both.
+            check = getattr(self.model, '_check_budget', None) or (lambda: None)
+            if len(program['ops']) % 64 == 0:
+                check()
             domains = self.domains
             var_exprs = self.var_exprs
             int_var = cp_model.IntVar
             encoded = []
-            for x in operands:
+            for position, x in enumerate(operands, 1):
+                if position % 2048 == 0:
+                    check()
                 kind = type(x)
                 if kind is int or kind is dict:
                     encoded.append(x)
@@ -381,17 +387,7 @@ class ScoreModel:
                     self.model.add_bool_and([x.Not() for x in live]).only_enforce_if(value.Not())
             else:
                 self.model.add_max_equality(value, live)
-        program = getattr(self.model, '_score_program', None)
-        if program is not None:
-            if all_bool:
-                var_exprs = self.var_exprs
-                program['ops'].append([value.index, 'max', [
-                    var_exprs[x.index] if x.index in var_exprs
-                    else var_exprs.setdefault(x.index, {'offset': 0, 'terms': [[x.index, 1]]})
-                    for x in live
-                ]])
-            else:
-                self.record(value, 'max', live)
+        self.record(value, 'max', live)
         return value
 
     def positive(self, expression):
@@ -671,6 +667,7 @@ def workload_component(model, data, choices, participants, measure, *, policy=No
     quantities = {key: amount * scale // unit for key, amount in quantities.items()}
     bounds = {pid: [0, 0] for pid in people}
     for key, amount in quantities.items():
+        check()
         low, high = q.bounds(aug_choices[key])
         bounds[key[1]][0] += min(amount * low, amount * high)
         bounds[key[1]][1] += max(amount * low, amount * high)

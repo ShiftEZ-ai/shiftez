@@ -207,9 +207,12 @@ time,.ag-time{white-space:nowrap}
    page was 1px taller than the window; a short table in a positioned .table-scroll showed a scrollbar). */
 :is(body,.table-scroll)>.sr-only{top:0;left:0}
 /* Start-up: the emblem and the app's name in the middle of the screen on both axes, a thin accent
-   line under them. It fades in after 300 ms, so a quick start never shows it; the emblem breathes slowly while it waits.
+   line under them. For its first 300 ms only the background shows (`starting`: a script's timer, never an animation that
+   could stay on its first frame; without the script it shows at once), so a quick start never flashes it; the emblem
+   breathes slowly while it waits.
    A failed start keeps the same centred column with the reason and its buttons. Reduced motion: all of it, standing still. */
-.boot{box-sizing:border-box;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-4);padding:var(--space-8) var(--space-4);text-align:center;animation:fade-in .2s var(--ease) .3s both}
+.boot{box-sizing:border-box;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-4);padding:var(--space-8) var(--space-4);text-align:center}
+:is(.starting .boot,.boot.starting):not(.boot-failed){opacity:0}
 .boot>h1{margin:0;font-size:var(--text-xl);font-weight:650;letter-spacing:-.2px;color:var(--ink)}
 .boot-emblem{display:block;width:72px;height:72px;object-fit:contain;border-radius:50%}
 .boot-emblem.brand-supplied{border-radius:0}
@@ -217,7 +220,6 @@ time,.ag-time{white-space:nowrap}
 @keyframes boot-breathe{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.04);opacity:.86}}
 .boot-failed>:is(.notice,.hint){max-width:440px;margin:0;text-align:left}
 .boot-failed>.actions{justify-content:center}
-.boot.boot-failed{animation-delay:0s}  /* a failure was already waited for: it shows at once */
 .offline-duties{box-sizing:border-box;min-height:100vh;min-height:100dvh;width:100%;max-width:520px;margin:0 auto;padding:var(--space-6) var(--space-4) var(--space-8);display:flex;flex-direction:column;gap:var(--space-3-5)}
 .offline-duties-head{display:flex;align-items:center;gap:var(--space-3);min-width:0}
 .offline-duties-head .boot-emblem{width:44px;height:44px;flex:none}
@@ -326,23 +328,25 @@ kbd,.kbd{font-family:var(--mono);font-size:var(--text-2xs);padding:var(--space-p
 
 /* ---------- Popovers & menus ---------- */
 .popover{position:fixed;z-index:var(--z-popover);min-width:240px;max-width:min(360px,calc(100vw - 24px));max-height:calc(100dvh - var(--status-footer-height,0px) - 16px);background:var(--surface);color:var(--ink);border:1px solid var(--control-line);border-radius:var(--r-lg);box-shadow:var(--sh-lg);overflow:auto;overscroll-behavior:contain;animation:pop .12s var(--ease)}
-@keyframes pop{from{opacity:0;transform:translateY(4px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes pop{from{transform:translateY(4px)}}
 /* Opened upwards (popover() sets data-side): it rises into place instead, so its painted box never dips below where it
-   is placed, over its button or the footer. Scale stays about the centre, as tether() takes it back out. */
+   is placed, over its button or the footer. Its arrow makes the same move, so the two never come apart. */
 .popover[data-side=above]{animation-name:pop-up}
-@keyframes pop-up{from{opacity:0;transform:translateY(-4px) scale(.98)}to{opacity:1;transform:none}}
+@keyframes pop-up{from{transform:translateY(-4px)}}
 /* Anything that opens is tied to what opened it (tether() in dom.ts): the trigger keeps an accent ring and tint while its
    panel is open, a hover card rings what it describes, a side panel's item stays highlighted, and an arrow on the panel's
    edge points at the trigger. */
 .is-open{outline:2px solid var(--accent);outline-offset:1px}
 button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
 .is-pointed,.is-explained{outline:2px solid var(--accent);outline-offset:1px}
-.pop-arrow{position:fixed;width:9px;height:9px;margin:0;padding:0;inset:auto;overflow:visible;background:var(--surface);border:1px solid var(--control-line);transform:translate(-50%,-50%) rotate(45deg);pointer-events:none;animation:arrow-in .14s var(--ease)}
+.pop-arrow{position:fixed;width:9px;height:9px;margin:0;padding:0;inset:auto;overflow:visible;background:var(--surface);border:1px solid var(--control-line);transform:translate(-50%,-50%) rotate(45deg);pointer-events:none;animation:arrow-in .12s var(--ease)}
+@keyframes arrow-in{from{translate:0 4px}}
+.popover[data-side=above]+.pop-arrow{animation-name:arrow-up}
+@keyframes arrow-up{from{translate:0 -4px}}
 .pop-arrow.top{border-right-color:transparent;border-bottom-color:transparent}
 .pop-arrow.bottom{border-left-color:transparent;border-top-color:transparent}
 .pop-arrow.left{border-top-color:transparent;border-right-color:transparent}
 .pop-arrow.right{border-bottom-color:transparent;border-left-color:transparent}
-@keyframes arrow-in{from{opacity:0}to{opacity:1}}
 @media (prefers-reduced-motion:reduce){.pop-arrow{animation:none}}
 .popover-head{display:flex;align-items:center;gap:var(--space-2-5);padding:var(--space-3) var(--space-3-5);border-bottom:1px solid var(--line)}
 /* maintenance: a popover taller than its room scrolls between its head and foot, which stay in view (Reset, Save as view). */
@@ -488,7 +492,9 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
    2 px bar under the top bar; busy buttons; content fading in. Reduced motion keeps every state, without movement. */
 @keyframes shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
 /* Keep fixed action bars viewport-relative when the reveal animation retains its final state. */
-@keyframes fade-in{from{opacity:0}}
+/* No entrance starts invisible: a browser may go on painting its first frame, and that must still be read. Content in
+   its place starts pale; what floats over other content only moves, or both would show (tests/test_web_design.py). */
+@keyframes fade-in{from{opacity:.4}}
 @keyframes top-progress{0%{left:-35%}60%,100%{left:100%}}
 .loading{display:block;position:relative;padding:var(--space-2) 0;transition:opacity .15s var(--ease)}
 /* A page's skeleton fills its content area (loading.ts skeleton fill: measured down to the footer), never overflowing past it. */
@@ -548,7 +554,7 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 /* Under the bar, it gives back its own height: the emblem and name never move when it appears. */
 .loading.sk-boot>.sk-slow{justify-content:center;flex-wrap:nowrap;white-space:nowrap;height:24px;margin:var(--space-3-5) 0 calc(-1 * var(--space-9) - var(--space-0-5))}
 @media (prefers-reduced-motion:reduce){.sk-boot .sk::after{left:0;width:100%;opacity:.7}}
-.fade-in{animation:fade-in .2s var(--ease) both;animation-delay:calc(var(--i,0) * 80ms)}
+.fade-in{animation:fade-in .2s var(--ease)}
 .top-progress{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;pointer-events:none;opacity:0;transition:opacity .15s var(--ease)}
 .top-progress.on{opacity:1}
 /* Calm reviewed: a slow, soft sweep without a glow, only while the person waits (loading.ts track). */
@@ -562,6 +568,8 @@ button[aria-busy=true]:disabled{cursor:progress}
 @media (prefers-reduced-motion:reduce){.top-progress::after{left:0;width:100%;opacity:.7}.fade-out{display:none}}
 #toast-tray{position:fixed;right:20px;bottom:max(20px,calc(var(--status-footer-height,0px) + var(--sticky-key-height,0px) + 8px));width:min(420px,calc(100% - 40px));z-index:2600;display:flex;flex-direction:column;gap:var(--space-2)}
 dialog #toast-tray{bottom:20px}
+/* On a phone what scrolls under the messages ends with room for them (dom.ts makeRoom). */
+[data-message-room]::after{content:"";display:block;flex:none;height:var(--message-room)}
 /* An open action menu sits above messages (the person just opened it): its items stay clickable where a message overlaps. */
 .popover.menu-list{z-index:2700}
 .toast{background:var(--ink);color:var(--bg);border-radius:var(--r-lg);padding:var(--space-3) var(--space-4);font-size:calc((var(--text-sm) + var(--text-base)) / 2);line-height:1.5;box-shadow:var(--sh-lg);animation:pop .16s var(--ease)}
@@ -2950,7 +2958,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .picker[popover]{inset:auto;margin:0}
 .picker:not(.sheet){animation:pop .12s var(--ease)}
 .picker.sheet{animation:sheet-in .12s var(--ease)}
-@keyframes sheet-in{from{opacity:0;transform:translateY(16px)}}
+@keyframes sheet-in{from{transform:translateY(16px)}}
 /* The panel lives inside its field, so its own controls are styled with enough weight that the host's field or grid
    styles (.field input, .pp-row input) never reach them. */
 .picker .picker-search{width:100%;height:auto;min-height:36px;padding:calc(var(--space-2) - var(--space-px)) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface);color:var(--ink);font:inherit}
@@ -3227,12 +3235,12 @@ details>summary{padding:var(--space-1-5) 0}
 .wk-grid .wk-cell.today{background-color:color-mix(in srgb,var(--accent) 5%,transparent)}
 
 /* Motion (all switched off by the global prefers-reduced-motion rule). */
-@keyframes pv-fade{from{opacity:0;transform:translateY(4px)}}
-@keyframes pv-from-right{from{opacity:.2;transform:translateX(14px)}}
-@keyframes pv-from-left{from{opacity:.2;transform:translateX(-14px)}}
-@keyframes pv-pop{from{opacity:0;transform:scale(.86)}}
+@keyframes pv-fade{from{opacity:.4;transform:translateY(4px)}}
+@keyframes pv-from-right{from{opacity:.4;transform:translateX(14px)}}
+@keyframes pv-from-left{from{opacity:.4;transform:translateX(-14px)}}
+@keyframes pv-pop{from{opacity:.4;transform:scale(.86)}}
 @keyframes pv-flash{from{background-color:var(--accent-ring)}}
-@keyframes pv-count{from{opacity:0;transform:translateY(-6px)}}
+@keyframes pv-count{from{opacity:.4;transform:translateY(-6px)}}
 @keyframes pv-working{from{background-position:-70% 0}to{background-position:170% 0}}
 .pv-enter{animation:pv-fade .18s var(--ease)}
 .pv-next{animation:pv-from-right .18s var(--ease)}
@@ -3505,8 +3513,8 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 /* Pinned panel: beside the grid on wide screens, in the flow below it on narrower ones. Never modal. */
 .rk-panel{position:relative;width:var(--panel-w,380px);flex:none;display:flex;flex-direction:column;min-height:0;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);box-shadow:var(--sh-md);overflow:hidden;animation:rk-in .16s var(--ease)}
 .page-planner .rk-panel{align-self:stretch}
-@keyframes rk-in{from{opacity:0;transform:translateX(8px)}to{opacity:1;transform:none}}
-@keyframes rk-up{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+@keyframes rk-in{from{transform:translateX(8px)}to{transform:none}}
+@keyframes rk-up{from{transform:translateY(12px)}to{transform:none}}
 .rk-head{display:flex;align-items:flex-start;gap:var(--space-2-5);padding:var(--space-3) var(--space-3-5);border-bottom:1px solid var(--line)}
 .rk-head>div:not(.side-head-actions){flex:1;min-width:0}
 .rk-head h2{margin:0;font-size:var(--text-md);font-weight:700;line-height:1.3}
@@ -3539,7 +3547,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-detail{padding:var(--space-1) var(--space-3) var(--space-3) calc(var(--space-8) + var(--space-0-5));display:flex;flex-direction:column;gap:var(--space-1-5);background:var(--subtle);animation:rk-open .14s var(--ease)}
 .rk-detail>p{margin:0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);line-height:1.45;color:var(--ink-2)}
 .rk-acts{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1-5);margin-top:var(--space-0-5)}
-@keyframes rk-open{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+@keyframes rk-open{from{opacity:.4;transform:translateY(-3px)}to{opacity:1;transform:none}}
 .rk-act{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);padding:var(--space-2) var(--space-2-5)}
 .rk-act>small{display:block;margin-top:var(--space-1);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2)}
 .rk-act-title{display:block;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:650}
@@ -3966,7 +3974,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .group-problems ul{margin:var(--space-1-5) 0 0;padding-left:var(--space-4-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 @media (max-width:720px){.rule-filter-row{grid-template-columns:1fr}}
 @media (prefers-reduced-motion:no-preference){.rule-detail:not([hidden]){animation:rule-open .16s cubic-bezier(.16,1,.3,1)}}
-@keyframes rule-open{from{opacity:0;transform:translateY(-3px)}}
+@keyframes rule-open{from{opacity:.4;transform:translateY(-3px)}}
 
 /* ---------- Status footer ----------
    One footer per screen: the screen's own status on the left (rota health and score, table counts…), general status
@@ -4787,7 +4795,7 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .selection-bar{position:fixed;left:var(--sel-left,50%);bottom:calc(var(--status-footer-height,0px) + 10px);transform:translateX(-50%);z-index:var(--z-bottom-bar);min-height:var(--selection-bar-h);box-sizing:border-box;display:flex;align-items:center;gap:var(--space-0-5);width:max-content;max-width:min(var(--sel-max,100vw),calc(100vw - 16px));padding:calc(var(--space-1-5) - var(--space-px));border-radius:var(--r-lg);background:var(--ink);color:var(--bg);box-shadow:var(--sh-lg);overflow-x:auto;scrollbar-width:none;animation:sel-in .15s ease-out}
 .selection-bar[hidden]{display:none}
 .selection-bar.compact .sel-words{display:none}
-@keyframes sel-in{from{opacity:0;transform:translate(-50%,8px)}}
+@keyframes sel-in{from{transform:translate(-50%,8px)}}
 .sel-head{display:flex;align-items:center;gap:var(--space-2);padding:0 var(--space-2) 0 calc(var(--space-1) - var(--space-px));flex:none;min-width:0}
 .sel-badge{min-width:26px;height:26px;padding:0 var(--space-1-5);display:grid;place-items:center;border-radius:var(--r);background:var(--accent);color:var(--accent-ink);font-weight:700;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-variant-numeric:tabular-nums}
 .sel-words{display:flex;flex-direction:column;line-height:1.15;min-width:0;max-width:220px}
@@ -5229,6 +5237,9 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .feedback-button:hover{color:var(--ink)}
 /* A phone keeps its footer to one row: Send feedback is in the account menu there. */
 @media(max-width:720px){.feedback-button{display:none}}
+.notice.rule-problem>.icon{flex:none}
+.notice.rule-problem-details>ul{list-style:none;margin:var(--space-2) 0;padding:0;display:grid;gap:var(--space-1-5)}
+.notice.rule-problem-details li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5) var(--space-3)}
 .notice .notice-report{color:inherit;text-decoration:underline;font-size:inherit;padding:0}
 .dialog.fb-dialog{max-width:1080px}
 /* Desktop: what you write on the left, the screenshot on the right; one column below 900px. */
@@ -6147,7 +6158,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .asl-liveness[hidden]{display:none}
 .automatic-scheduling .button[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-text);border-color:var(--accent)}
 .asl-left{min-width:8.5ch;font:500 var(--text-xs) var(--mono);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
-.asl-result{position:fixed;right:20px;bottom:calc(var(--status-footer-height,36px) + 12px);z-index:900;width:min(380px,calc(100vw - 32px));display:grid;gap:var(--space-3-5);padding:var(--space-4);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-lg);animation:pv-fade .3s var(--ease)}
+.asl-result{position:fixed;right:20px;bottom:calc(var(--status-footer-height,36px) + 12px);z-index:900;width:min(380px,calc(100vw - 32px));display:grid;gap:var(--space-3-5);padding:var(--space-4);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:var(--sh-lg);animation:pop .3s var(--ease)}
 .asl-result header{display:flex;gap:var(--space-2-5);align-items:center}
 .asl-result header strong{flex:1;font-size:calc((var(--text-base) + var(--text-md)) / 2)}
 .asl-result dl{display:flex;flex-wrap:wrap;gap:var(--space-0-5) calc(var(--space-5) + var(--space-0-5));margin:0}

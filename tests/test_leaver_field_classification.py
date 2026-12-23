@@ -1,5 +1,8 @@
 """Every field of a person record and of the directory is classified; anonymising a leaver clears each personal one."""
+import csv
+import io
 import json
+from urllib.parse import quote
 
 import pytest
 from sqlalchemy import select
@@ -85,3 +88,144 @@ def test_anonymising_a_leaver_clears_every_personal_field_on_the_record_and_in_a
     for name, shown in {**reads(), "reply": reply}.items():
         assert not private & set(texts(shown)), name
         assert not [value for value in private if len(value) > 6 and value in json.dumps(shown)], name
+
+
+def test_audit_endpoints_name_removed_people_consistently_without_mutating_stored_events(harness, tmp_path):
+    from datetime import timedelta
+    from tests.test_accounts import with_users_file
+    from tests.test_review_routes import route
+
+    h = with_users_file(harness, tmp_path)
+    distinctive = "Synthetic Zephyr Quartz"
+    person = h.configure("people", {"display_name": distinctive})["record"]
+    pid = person["id"]
+
+    # Invite the person (creates account.invite with stored detail.target_label), grant a role,
+    # add a self-approval permission, delegate a review step to them, and record a notification-style audit event.
+    invited = h.command("admin", "account.invite", {
+        "username": "zephyr.quartz",
+        "display_name": distinctive,
+        "email": "zephyr.quartz@example.test",
+        "roles": ["staff"],
+        "person_id": pid,
+        "reason": "Synthetic invite",
+    })["record"]
+    identity_id = invited["id"]
+    h.command("admin", "role.grant", {
+        "identity_id": identity_id,
+        "role": "approver",
+        "starts_on": "2026-10-01",
+        "reason": "Synthetic role grant",
+    })
+    h.command("admin", "self_approval.grant", {
+        "identity_id": identity_id,
+        "actions": ["request.decide"],
+        "starts_on": "2026-10-01",
+        "reason": "Synthetic self approval",
+    })
+    review_route = route(h, [{"key": "approver_step", "label": "Department approval", "role": "approver"}])
+    h.command("approver", "review_delegation.create", {
+        "route_id": review_route["id"],
+        "step_key": "approver_step",
+        "delegate_id": identity_id,
+        "starts_at": (m.now() - timedelta(minutes=1)).isoformat(),
+        "expires_at": (m.now() + timedelta(days=1)).isoformat(),
+        "reason": "Synthetic delegation",
+    })
+
+    # Record a notification/outbox-shaped audit event referencing the person with name fields in detail.
+    notif_event_id = m.uid()
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.AuditEvent(
+            id=notif_event_id,
+            department_id=h.seed["department_id"],
+            actor_id=h.seed["identities"]["admin"],
+            action="notification.acknowledge",
+            target_id=identity_id,
+            reason="Synthetic notification record",
+            detail={
+                "person_id": pid,
+                "target_label": distinctive,
+                "person_name": distinctive,
+                "display_name": distinctive,
+                "invitee_name": distinctive,
+                "recipient_name": distinctive,
+            },
+            correlation_id="corr-synth-notif-leaver",
+        ))
+
+    # Capture stored AuditEvent details before anonymisation.
+    with transaction(h.app.state.engine) as db:
+        invite_before = db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.department_id == h.seed["department_id"],
+            m.AuditEvent.action == "account.invite",
+            m.AuditEvent.target_id == identity_id,
+        )).one()
+        invite_event_id = invite_before.id
+        invite_detail_before = dict(invite_before.detail)
+        assert distinctive in invite_detail_before["target_label"]
+
+    # Mark inactive and anonymise via person.anonymise.
+    listed = next(row for row in h.get("admin", "/api/catalogues?include=people&people_scope=department")["people"] if row["id"] == pid)
+    inactive = h.configure("people", {"display_name": listed["display_name"], "active": False}, pid, listed["revision"])["record"]
+    h.command("admin", "person.anonymise", {"reason": "Synthetic removal"}, pid, inactive["revision"])
+
+    expected_name = f"Former staff member {pid[:8]}"
+
+    # Read all three audit endpoints: /api/audit, /api/audit.csv, and /api/audit.jsonl.
+    api_resp = h.client("auditor").get("/api/audit?limit=100")
+    assert api_resp.status_code == 200, api_resp.text
+    api_json = api_resp.json()
+    api_raw = json.dumps(api_json)
+
+    csv_resp = h.client("auditor").get("/api/audit.csv")
+    assert csv_resp.status_code == 200, csv_resp.text
+    csv_text = csv_resp.text
+    csv_rows = list(csv.DictReader(io.StringIO(csv_text)))
+
+    jsonl_resp = h.client("auditor").get("/api/audit.jsonl")
+    assert jsonl_resp.status_code == 200, jsonl_resp.text
+    jsonl_text = jsonl_resp.text
+    jsonl_rows = [json.loads(line) for line in jsonl_text.splitlines() if line]
+
+    # Former name must not appear anywhere in any of the three responses.
+    assert distinctive not in api_raw
+    assert distinctive not in csv_text
+    assert distinctive not in jsonl_text
+
+    # Searching by the former name must not surface the removed person's events.
+    search_resp = h.get("auditor", "/api/audit?people=false&q=" + quote(distinctive))
+    assert not any(ev["id"] in {invite_event_id, notif_event_id} for ev in search_resp["events"])
+
+    # Canonical "Former staff member" naming appears consistently across all three endpoints.
+    api_invite = next(ev for ev in api_json["events"] if ev["id"] == invite_event_id)
+    jsonl_invite = next(ev for ev in jsonl_rows if ev["id"] == invite_event_id)
+    csv_invite = next(row for row in csv_rows if row["action"] == "account.invite" and expected_name in row["what_changed"])
+
+    assert api_invite["target_label"] == f"{expected_name} · Staff"
+    assert api_invite["detail"]["target_label"] == api_invite["target_label"]
+    assert jsonl_invite["detail"]["target_label"] == api_invite["target_label"]
+    assert api_invite["summary"] == jsonl_invite["summary"] == csv_invite["what_changed"]
+    assert "Former staff member" in api_invite["summary"]
+
+    # Notification/detail name fields are consistently projected in both /api/audit and /api/audit.jsonl.
+    api_notif = next(ev for ev in api_json["events"] if ev["id"] == notif_event_id)
+    jsonl_notif = next(ev for ev in jsonl_rows if ev["id"] == notif_event_id)
+    for ev in (api_notif, jsonl_notif):
+        for key in ("target_label", "person_name", "display_name", "invitee_name", "recipient_name"):
+            assert ev["detail"][key] == expected_name
+
+    # Role, self-approval, and delegation summaries also use the canonical label consistently across all three.
+    for action in ("role.grant", "self_approval.grant", "review_delegation.create"):
+        api_match = [ev["summary"] for ev in api_json["events"] if ev["action"] == action and expected_name in ev["summary"]]
+        jsonl_match = [ev["summary"] for ev in jsonl_rows if ev["action"] == action and expected_name in ev["summary"]]
+        csv_match = [row["what_changed"] for row in csv_rows if row["action"] == action and expected_name in row["what_changed"]]
+        assert api_match and api_match == jsonl_match and set(api_match) == set(csv_match), action
+
+    # Stored AuditEvent rows in the database remain strictly immutable (never mutated by read projection).
+    with transaction(h.app.state.engine) as db:
+        invite_after = db.get(m.AuditEvent, invite_event_id)
+        assert invite_after.detail == invite_detail_before
+        notif_after = db.get(m.AuditEvent, notif_event_id)
+        assert notif_after.detail["target_label"] == distinctive
+        assert notif_after.detail["recipient_name"] == distinctive

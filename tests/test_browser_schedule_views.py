@@ -6,6 +6,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
 from .browser_seed import seeded
 from .test_browser import browser, live_server, sign_in, route_fetch, wait_held, save_dialog, planner_tool, planner_filter, filter_pick, navigate, view_settings, pick_calendar_layout, choose_radio, close_popover, retained_grid_scroll_listeners  # noqa: F401
@@ -237,6 +238,51 @@ def test_copy_picks_a_target_day_with_presets_and_an_optional_note(browser, live
         expect(swap.get_by_role('button', name='Exchange', exact=True)).to_be_visible()
         expect(swap.get_by_label('Change reason', exact=True)).not_to_have_attribute('required', '')
         expect(swap).not_to_contain_text('employee-consent')
+    finally:
+        context.close()
+
+
+def test_copying_past_a_supervisors_last_day_can_choose_another_day_and_save(browser, live_server, h):
+    """The copies carry the named supervisor. The default day is past that person's last day: the dialog says so, keeps
+    what was typed, and copies to an earlier day once that has been checked."""
+    _, d = october(h)
+    left = h.seed['people'][1]
+    with transaction(h.app.state.engine, write=True) as db:
+        shifts = select(m.Shift.id).where(m.Shift.workspace_id == d['id'])
+        for assignment in db.scalars(select(m.Assignment).where(m.Assignment.shift_id.in_(shifts), m.Assignment.person_id != left)):
+            assignment.supervisor_person_id = left
+        for membership in db.scalars(select(m.Membership).where(m.Membership.person_id == left)):
+            membership.ends_on = date(2026, 10, 20)
+    before = len([s for s in h.detail(d)['shifts'] if s['start'].startswith('2026-10-16')])
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        view(page).locator('.wk-check').first.click()
+        expect(view(page).locator('.wk-check').first).to_be_checked()
+        bar = page.locator('#selection-bar')
+        copy = bar.get_by_role('button', name='Copy', exact=True)
+        if copy.count():
+            copy.click()
+        else:
+            bar.get_by_role('button', name=re.compile('More')).click()
+            page.get_by_role('menuitem', name='Copy', exact=True).click()
+        dialog = page.get_by_role('dialog', name=re.compile(r'^Copy 1 session to'))
+        first = dialog.get_by_label('First day of the copies', exact=True)
+        save = dialog.get_by_role('button', name='Copy into draft', exact=True)
+        expect(first).to_have_value('Wed 21 Oct 2026')
+        dialog.get_by_label('Change reason', exact=True).fill('Synthetic copy note')
+        with page.expect_response(lambda r: r.url.endswith('/api/commands')) as refused:
+            save.click()
+        assert refused.value.status == 404
+        expect(dialog.get_by_role('alert').filter(has_text='A named supervisor in these sessions')).to_be_visible()
+        expect(save).to_be_disabled()
+        first.fill('2026-10-16')
+        dialog.get_by_role('button', name='Calculate draft impact', exact=True).click()
+        expect(save).to_be_enabled()
+        expect(dialog.get_by_label('Change reason', exact=True)).to_have_value('Synthetic copy note')
+        save_dialog(dialog, 'Copy into draft')
+        expect(dialog).to_have_count(0)
+        assert len([s for s in h.detail(d)['shifts'] if s['start'].startswith('2026-10-16')]) == before + 1
     finally:
         context.close()
 

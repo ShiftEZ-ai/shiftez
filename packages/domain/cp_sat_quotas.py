@@ -1,6 +1,6 @@
 """Translate canonical quota rows and assignment contributions to integer bounds."""
 from bisect import bisect_left
-from datetime import date, timedelta
+from datetime import timedelta
 import math
 from collections import defaultdict
 from fractions import Fraction
@@ -136,7 +136,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
     check = data.get('_check_budget', lambda: None)
     zone = data['organisation']['timezone']
     workspace = data['workspace']
-    workspace_id = workspace['id']
+    workspace_id = workspace.get('id')
     department_id = workspace['department_id']
     types = data['types']
     dept_memberships = [m for m in data['memberships'] if m['department_id'] == department_id]
@@ -147,14 +147,6 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
     )
     policy_meta_cache = {}
     shift_match_cache = {}
-    midnight_cache = {}
-
-    def _midnight(day_str):
-        cached = midnight_cache.get(day_str)
-        if cached is None:
-            cached = midnight_cache[day_str] = local_midnight(date.fromisoformat(day_str), zone)
-        return cached
-
     closure_policies = active_absence_closure_policies(data)
     closed_by_person = defaultdict(list)
     closed_const = None
@@ -189,14 +181,14 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 first_own, last_own = str(workspace['starts_on']), str(workspace['ends_on'])
                 p_start, p_end = (str(policy['starts_on']) if policy.get('starts_on') else first_own,
                                   str(policy['ends_on']) if policy.get('ends_on') else last_own)
-                own_a = max(a_p, _midnight(max(first_own, p_start)))
-                own_b = min(b_p, _midnight(min(last_own, p_end)))
+                own_a = max(a_p, local_midnight(max(first_own, p_start), zone))
+                own_b = min(b_p, local_midnight(min(last_own, p_end), zone))
                 if rule.get('starts_on') and rule.get('ends_on'):
                     first_ext, last_ext = str(rule['starts_on']), str(rule['ends_on'])
                     pe_start = str(policy['starts_on']) if policy.get('starts_on') else first_ext
                     pe_end = str(policy['ends_on']) if policy.get('ends_on') else last_ext
-                    ext_a = max(a_p, _midnight(max(first_ext, pe_start)))
-                    ext_b = min(b_p, _midnight(min(last_ext, pe_end)))
+                    ext_a = max(a_p, local_midnight(max(first_ext, pe_start), zone))
+                    ext_b = min(b_p, local_midnight(min(last_ext, pe_end), zone))
             meta = policy_meta_cache[policy_id_key] = (
                 a_p, b_p, explicit, clip_window, own_a, own_b, ext_a, ext_b,
                 frozenset(rule['assignment_type_ids']) if rule['assignment_type_ids'] else None,
@@ -245,7 +237,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         metric = row['metric']
         fast_duty_metric = metric in {'duties', 'lead_turns'} and not is_live_zero
         all_unit_weights = True
-        for shift, participant, s_start, s_end, x in (*by_person.get(pid, ()), *closed_by_person.get(pid, ())):
+        for shift, participant, _, _, x in (*by_person.get(pid, ()), *closed_by_person.get(pid, ())):
             check()
             sid = shift['id']
             shift_info = shift_cache.get(sid)
@@ -293,8 +285,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                         or rule['metric'] == 'lead_turns' and not participant.get('team_lead')):
                     continue
                 eff_a, eff_b = shift_info
-                start_t = s_start if participant['start'] == shift['start'] else aware(participant['start'])
-                end_t = s_end if participant['end'] == shift['end'] else aware(participant['end'])
+                start_t, end_t = aware(participant['start']), aware(participant['end'])
                 if not overlaps(eff_a, eff_b, start_t, end_t):
                     continue
                 if is_person_free:

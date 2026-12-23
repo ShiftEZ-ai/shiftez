@@ -17,6 +17,7 @@ import pytest
 pytestmark = pytest.mark.invariant(guards=("tests/",))
 ALLOWED = {
     "test_browser.py": 2,  # live_server's readiness poll of the starting server; PW_API_DELAY_MS (opt-in load simulation)
+    "test_generated_undo.py": 1,  # Waits exactly as long as a 429 reply asks, and only the thorough profile ever gets one.
 }
 FIXED_WAIT = re.compile(r"wait_for_timeout\(|\bsleep\(|networkidle['\"]")
 

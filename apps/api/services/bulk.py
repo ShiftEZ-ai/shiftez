@@ -1138,7 +1138,7 @@ def _finish_session_creation(db, actor, groups):
         peers = [row for sid, row in shifts.items() if sid not in created]
         _count_operations(db.info['bulk'], len(peers))
         delta = result.pop('delta', None)
-        aggregates = {key: result.pop(key) for key in ('issues', 'health', 'fix_list', 'fix_list_delta') if key in result}
+        aggregates = {key: result.pop(key) for key in ('issues', 'health', 'fix_list_delta') if key in result}
         summary = compact_reply(result)
         for index, reply in enumerate(group['replies']):
             reply.update(summary, shifts=[shifts[reply['shift_id']]])
@@ -3055,6 +3055,6 @@ def apply(db, actor, command, settings):
             "authorization_commands": executed,
             **({"delta": delta, "workspace": workspace_reply['workspace'],
                 "validation": workspace_reply.get('validation'), "health": workspace_reply.get('health'),
-                "fix_list": workspace_reply.get('fix_list'), "fix_list_delta": workspace_reply.get('fix_list_delta')}
+                "fix_list_delta": workspace_reply.get('fix_list_delta')}
                 if workspace_reply is not None else {"delta": None}),
             "message": f"{applied_count} records processed."})

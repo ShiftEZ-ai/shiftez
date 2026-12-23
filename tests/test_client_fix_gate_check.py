@@ -1104,7 +1104,7 @@ def test_a_withdrawal_read_by_any_refresh_expires_the_press_before_a_regrant_is_
     start_again = cut(source, r'\n(function startAgain\(said\) \{.*?\n\})\n')
     got = node(access_rule(client_modules) + harness + start_again + r"""
 let sourcePublication = '', showsDraft = true, bootAttempt = 0, outlived = null;
-const drawForRoles = () => {}, answers = [], stillSaid = () => true, sayEnded = () => {}, clearOfflineDuties = () => {}, typedWords = () => [], dropHoverCard = () => {}, closePopover = () => {}, closeDialogs = () => {}, closeDock = () => {};
+const drawForRoles = () => {}, answers = [], stillSaid = () => true, unsentSaves = () => 0, totalOf = () => 0, FROM_BEST = [], SAVE_OUTCOME = {}, sayEnded = () => {}, clearOfflineDuties = () => {}, typedWords = () => [], dropHoverCard = () => {}, closePopover = () => {}, closeDialogs = () => {}, closeDock = () => {};
 const forgetSession = () => {me = null;}, clearSessionState = () => {session++;}, el = () => null, note = () => null, root = {replaceChildren() {}};
 const allowed = () => true, boot = async () => {me = coordinator;await renderPage();};
 let inPlace = false, refreshScopes, refreshSteady = '', refreshChanges = [], accessRead = null, refreshForeground = null, drops = 0;

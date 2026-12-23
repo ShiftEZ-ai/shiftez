@@ -1081,7 +1081,9 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     summary = rota_summary(result, accepted_issues=workspace.accepted_issues or [], compact=True,
                            cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))
     return {**reply, 'health': health(workspace, validation=result, summary=summary),
-            'fix_list': rota_fix_list(workspace, validation=result, summary=summary)}
+            # An edit's Fix list is `fix_list_delta`: the whole list grows with the rota (4.4 MB on a department's), and
+            # the receipt stores this reply. `/fix-list` reads the whole one; an applied auto-schedule still carries it.
+            **({'fix_list': rota_fix_list(workspace, validation=result, summary=summary)} if generation_apply else {})}
 
 
 def rota_fix_list(workspace, *, validation=None, summary=None):

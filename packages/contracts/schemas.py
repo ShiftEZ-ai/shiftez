@@ -12924,7 +12924,9 @@ class BulkApplyResult(Schema):
     workspace: dict[str, Any] | None = None
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
-    fix_list: dict[str, Any] | None = None
+    fix_list: dict[str, Any] | None = Field(default=None,
+        description='Only on the replay of a receipt stored before edit replies stopped carrying the whole Fix list. '
+                    'New replies send fix_list_delta; read /api/workspaces/{workspace_id}/fix-list for the whole list.')
     fix_list_delta: dict[str, Any] | None = None
     receipt_id: ID | None = None
     activity: int | None = Field(default=None, ge=0)

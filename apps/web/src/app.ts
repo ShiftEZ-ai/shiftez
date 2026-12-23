@@ -131,7 +131,7 @@ import {WEB_COMMIT} from './build.js';
 import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_CONTROL_DEFAULTS,GENERATION_SEARCH_FINISHED_STAGES,BULK_SETTING_FIELDS,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SWAP_LIMITS,SWAP_KINDS,EVENT_HORIZON_MAX_DAYS,MAX_APPROVALS_REQUIRED,GENERATION_STOP_FIELDS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,OFFLINE_DUTIES_TTL_HOURS_LIMITS} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter,afterSaves} from './stale_bundle.js';
-import {openSaveNow} from './api.js';  // an own save a reload would drop
+import {openSaveNow,unsentSaves} from './api.js';  // own saves a reload or a new start would drop
 import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover or side panel
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
@@ -11772,9 +11772,11 @@ function laterDraftCheck(result:Row,rota:WorkspaceData,chosen:()=>Chosen|null,cl
 // Proposals the coordinator discarded in this browser session (the job itself stays in history).
 const dismissedJobs=new Set<string>();
 /** The run whose buttons the open Auto-schedule panel shows (`data-run`, set by each draw). */
-const shownRun=()=>document.querySelector<HTMLElement>('#auto-panel:not([hidden]) .automatic-scheduling')?.dataset.run;
-/** Right before Apply, Stop, Add time, Continue or Cancel is sent: its run is still the one shown. */
-const stillShown=(id:string)=>{const now=shownRun();if(now&&now!==id)throw new Error('The panel now shows another run · nothing was done.');};
+const shownPanel=()=>document.querySelector<HTMLElement>('#auto-panel:not([hidden]) .automatic-scheduling')?.dataset;
+const shownRun=()=>shownPanel()?.run;
+/** Right before a button of a run sends anything: its run is still the one shown. A panel that has read no run yet, or
+ *  whose rota has none, names no run: with `rota` it must at least be that rota's. */
+const stillShown=(id:string,rota?:string)=>{const now=shownPanel();if(now?.run&&now.run!==id||rota&&now&&now.rota!==rota)throw new Error('The panel now shows another run · nothing was done.');};
 /** A press in the Auto-schedule panel is for the run it began on. The panel draws its buttons again when a job changes,
  *  and the browser then gives the click to whatever is drawn in that place. It acts only on the button pressed, or on the
  *  same button of the same run drawn again (`key`). A click without a press (a screen reader, element.click()) acts. */
@@ -12234,7 +12236,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     await renderPage();
   };
   const continueJob=async(id:string,options:{reason:string;minutes?:number})=>{
-    stillShown(id);
+    stillShown(id,w.id);
     const continued=await command<Row>('job.continue',options,id).catch(e=>supersededRun(e,w.id));
     if(continued.preparation_expired)notify('Cached preparation expired. This attempt rebuilds from your saved inputs.','info');
     await loadQueuedJob(continued.job);
@@ -12361,6 +12363,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     if(step===3&&review&&editable&&n){
       const job=review;
       const discard=armed(button('Discard',async()=>{
+        stillShown(job.id,w.id);
         // Saved with the job (job.dismiss, audited: maintenance), so a reload or another browser shows it discarded too. A server
         // without that command keeps the discard in this browser session, as before.
         await command('job.dismiss',{reason:'Discard this proposal'},job.id,job.revision).catch(e=>{if(!(e instanceof ApiError&&(e.code==='UNKNOWN_COMMAND'||e.status===422)))throw e;});
@@ -12371,9 +12374,10 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       const apply=holdOnRefusal(button(kept?`Apply ${plural(kept.kept,'change')}`:rechecked(job)?'Check again and apply':`Apply ${plural(n,'change')}`,async()=>{
         await applyJob(job,kept?{addition_indexes:kept.additions,removal_indexes:kept.removals}:undefined);await refresh();},worse?'secondary':'primary'));
       if(worse)discard.className='button primary';
-      foot.replaceChildren(discard,el('span',{class:'grow'}),...(kept?[button('Run again with the changes',()=>queue('generation'),'link-button')]:[]),apply);
+      foot.replaceChildren(discard,el('span',{class:'grow'}),...(kept?[button('Run again with the changes',()=>{stillShown(job.id,w.id);return queue('generation');},'link-button')]:[]),apply);
     }else if(step===3&&continuation)foot.replaceChildren(validate,el('span',{class:'grow'}),continuation);
-    else if(step===3&&shortfall&&editable&&cpSat)foot.replaceChildren(validate,el('span',{class:'grow'}),button('Fill everything else',()=>fillRest(shortfall!),'primary',{disabled:!runnable(),why:runReason(),'data-tip':'Fills every place that can be filled; the rest stays open for you.'}));
+    else if(step===3&&shortfall&&editable&&cpSat){const conflicted=shortfall;  // the run this button is drawn for, not a later one
+      foot.replaceChildren(validate,el('span',{class:'grow'}),button('Fill everything else',()=>fillRest(conflicted),'primary',{disabled:!runnable(),why:runReason(),'data-tip':'Fills every place that can be filled; the rest stays open for you.'}));}
     // A run going: the earlier steps lead back to it (its progress and Stop), never to a second run.
     // ME-03: on Review & apply its progress holds Stop and Cancel, so the footer offers no second Run or check.
     else if(active||st().starting)foot.replaceChildren();
@@ -12486,7 +12490,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
   // an older run), a new run with the same options does the same. No confirm: the press is the choice, its cost is on the
   // card, and nothing is applied before Review; the run's history records the choice as its reason.
   const fillRest=async(conflicted:Row)=>{
-    if(!conflicted.result?.resume_available)return queue('generation',true,{on_conflict:'continue_flagged'});
+    if(!conflicted.result?.resume_available){stillShown(conflicted.id,w.id);return queue('generation',true,{on_conflict:'continue_flagged'});}
     await continueJob(conflicted.id,{reason:'Chosen: Fill everything else (broken rules flagged Must fix)'});};
   // Continue a run from its saved checkpoint (job.continue) for the minutes chosen; nothing is applied until reviewed.
   const resumeControls=(latest:Row,tone:string)=>{const saved=st().resume;
@@ -12725,7 +12729,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           const more=timeField('search_minutes',Math.min(maxMinutes,before*2),{max:maxMinutes});
           const said=()=>{const n=more.value();return Number.isFinite(n)?duration(n*60):'…';};
           const again=button(`Run again for ${said()}`,()=>{if(!more.input.reportValidity())return;
-            minutes.set(more.value());st().minutes=more.value();return queue('generation');},'primary');
+            stillShown(latest.id,w.id);minutes.set(more.value());st().minutes=more.value();return queue('generation');},'primary');
           more.input.addEventListener('input',()=>{again.textContent=`Run again for ${said()}`;});
           continuation=again;feedback.append(more.wrap);
         }
@@ -14036,12 +14040,13 @@ const toastsNow=()=>[...document.querySelectorAll<HTMLElement>('#toast-tray .toa
 /** A message keeps its words; what it offers to do (Undo, Open) belonged to the role that is gone. */
 const wordsOnly=(toasts:HTMLElement[])=>{for(const t of toasts){t.classList.remove('with-action');t.querySelectorAll('.toast-action').forEach(b=>b.remove());}};
 const saveEnded=(e:Event)=>{const d=(e as CustomEvent).detail||{};
-  return e.type==='rota-saved'?d.kind==='generation.apply'&&!applyWrote(d.result)?SAVE_OUTCOME.refused:SAVE_OUTCOME.saved
+  return e.type==='rota-save-unsent'?SAVE_OUTCOME.unsent:e.type==='rota-saved'?d.kind==='generation.apply'&&!applyWrote(d.result)?SAVE_OUTCOME.refused:SAVE_OUTCOME.saved
     :!d.message||d.code==='SAVE_UNCONFIRMED'?SAVE_OUTCOME.unknown:SAVE_OUTCOME.refused;};
 /** The person's saves only just answered, or whose own message is still on screen. */
 let answers:{ended:string;at:number;own:HTMLElement[]}[]=[];
 const stillSaid=(a:typeof answers[number])=>Date.now()-a.at<2000||a.own.some(t=>t.isConnected);
-for(const type of ['rota-saved','rota-save-failed'])window.addEventListener(type,e=>{if(!ownSave(e))return;
+const SAVE_ENDS=['rota-saved','rota-save-failed','rota-save-unsent'];
+for(const type of SAVE_ENDS)window.addEventListener(type,e=>{if(!ownSave(e))return;
   const before=toastsNow(),answer:typeof answers[number]={ended:saveEnded(e),at:Date.now(),own:[]};answers=[...answers.filter(stillSaid),answer];
   window.setTimeout(()=>{answer.own=toastsNow().filter(t=>!before.includes(t));});});
 /** A save under way as a role goes is still answered in one sentence, whatever closed meanwhile: each answer nobody else
@@ -14049,20 +14054,29 @@ for(const type of ['rota-saved','rota-save-failed'])window.addEventListener(type
 function tellSaves(plain:boolean){
   if(!ownSavingNow())return;
   const who=me?.identity_id,end=new AbortController(),{signal}=end;
-  const answered=(e:Event)=>{if(!ownSave(e))return;if(!ownSavingNow())end.abort();
-    const ended=saveEnded(e),said=ended===SAVE_OUTCOME.refused&&String((e as CustomEvent).detail?.message||'')||ended,before=toastsNow();
+  const ends=()=>{if(!ownSavingNow())end.abort();};
+  const answered=(e:Event)=>{if(!ownSave(e))return;ends();
+    const ended=saveEnded(e),said=(ended===SAVE_OUTCOME.refused||ended===SAVE_OUTCOME.unsent)&&String((e as CustomEvent).detail?.message||'')||ended,before=toastsNow();
     window.setTimeout(()=>{const own=toastsNow().filter(t=>!before.includes(t));if(plain)wordsOnly(own);
       if(!own.length&&me?.identity_id===who&&![...document.querySelectorAll('dialog[open] form')].some(f=>f.textContent?.includes(said)))notify(said,ended===SAVE_OUTCOME.saved?'info':'warning');});};
-  for(const type of ['rota-saved','rota-save-failed'])window.addEventListener(type,answered,{signal});
+  for(const type of SAVE_ENDS)window.addEventListener(type,answered,{signal});
+  window.addEventListener('rota-save-settled',()=>window.setTimeout(ends),{signal});  // one never sent is settled only after its end is told
 }
 /** The app started again, which dropped every message and the replies still to come: how those saves ended is said once
- *  the new page stands. Of several only the worst: it takes the place of a better one said before it. */
-const FROM_BEST:string[]=[SAVE_OUTCOME.saved,SAVE_OUTCOME.unknown,SAVE_OUTCOME.refused];
-let outlived:{who:string;started:Promise<unknown>;heard:number;said:number;at:number;close?:()=>void}|null=null;
+ *  the new page stands, all in one sentence; a later end replaces it with the new count. */
+const FROM_BEST:string[]=[SAVE_OUTCOME.saved,SAVE_OUTCOME.unknown,SAVE_OUTCOME.refused,SAVE_OUTCOME.unsent];
+const ENDED=[['was saved','were saved'],['could not be confirmed','could not be confirmed'],['was not saved','were not saved'],['was not sent','were not sent']];
+const countWord=(n:number)=>['','one','two','three','four','five'][n]||String(n);
+const totalOf=(ends:number[])=>ends.reduce((a,b)=>a+b,0);
+/** One save: its own sentence. Several: "One change was saved, one was not sent." (`ends`: how many, by FROM_BEST). */
+const endsSaid=(ends:number[])=>{if(totalOf(ends)===1)return FROM_BEST[ends.indexOf(1)];
+  const said=ends.flatMap((n,i)=>n?[{n,how:ENDED[i][n>1?1:0]}]:[]).map(({n,how},i)=>`${countWord(n)}${i?'':n>1?' changes':' change'} ${how}`).join(', ');
+  return said.replace(/^./,c=>c.toUpperCase())+'.'+(ends[1]?' Check the page.':'');};
+let outlived:{who:string;started:Promise<unknown>;ends:number[];told:number;at:number;close?:()=>void}|null=null;
 const sayEnded=(message:string)=>{const o=outlived;if(!o)return;
-  o.heard=Math.max(o.heard,FROM_BEST.indexOf(FROM_BEST.includes(message)?message:SAVE_OUTCOME.unknown));
-  void o.started.then(()=>{if(outlived!==o||me?.identity_id!==o.who||o.heard<=o.said)return;
-    o.close?.();o.said=o.heard;o.at=Date.now();o.close=notify(FROM_BEST[o.said],o.said?'warning':'info')||undefined;});};
+  o.ends[FROM_BEST.indexOf(FROM_BEST.includes(message)?message:SAVE_OUTCOME.unknown)]++;
+  void o.started.then(()=>{const all=totalOf(o.ends);if(outlived!==o||me?.identity_id!==o.who||all===o.told)return;
+    o.close?.();o.told=all;o.at=Date.now();o.close=notify(endsSaid(o.ends),all===o.ends[0]?'info':'warning')||undefined;});};
 window.addEventListener('rota-save-outlived',e=>sayEnded(String((e as CustomEvent).detail?.message)));
 onSessionReset(()=>{answers=[];outlived=null;});
 /** The page is no longer the person's to see: everything it read, drew or had under way ends as it does at a sign-out, and
@@ -14070,15 +14084,15 @@ onSessionReset(()=>{answers=[];outlived=null;});
 function startAgain(said:string){
   const typed=typedWords([document]),who=me!.identity_id;
   // A merge goes on in its job, which nothing here follows after this.
-  const last=outlived,ended=[...answers.filter(stillSaid).map(a=>a.ended),...(stepSaveBlock()?.way?[SAVE_OUTCOME.unknown]:[]),
-    ...(last&&last.heard>=0&&(last.heard>last.said||Date.now()-last.at<2000)?[FROM_BEST[last.heard]]:[])];  // a start just before this one
+  const last=outlived,ended=[...answers.filter(stillSaid).map(a=>a.ended),...(stepSaveBlock()?.way?[SAVE_OUTCOME.unknown]:[]),...Array<string>(unsentSaves()).fill(SAVE_OUTCOME.unsent),
+    ...(last&&(totalOf(last.ends)>last.told||Date.now()-last.at<2000)?last.ends.flatMap((n,i)=>Array<string>(n).fill(FROM_BEST[i])):[])];  // a start just before this one
   dropHoverCard();closePopover();closeDialogs();closeDock();clearOfflineDuties();
   forgetSession();clearSessionState();manualAccessRead();
   root.replaceChildren(el('main',{id:'main',class:'page',tabindex:-1},note(said,'warning')));
   const started=boot().then(()=>{if(!me)return;
     if(said===NO_ROTA_ACCESS&&me.person_id&&allowed('schedule'))said+=' Your own schedule is still here.';
     notify(said,'info');if(typed.length)showTyped(said,typed);});
-  outlived={who,started,heard:-1,said:-1,at:0};ended.forEach(sayEnded);
+  outlived={who,started,ends:FROM_BEST.map(()=>0),told:0,at:0};ended.forEach(sayEnded);
 }
 /** The published schedule of these days: always the version in force, whatever replaced the one on screen. */
 const publishedHash=(day:string)=>routeHash('schedule',[VERSION_LAYOUTS.includes(schedView)?schedView:'week',day],{edit:'none'});

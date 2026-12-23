@@ -418,7 +418,7 @@ def test_planner_rechecks_for_a_dialog_at_the_background_swap(client_modules):
     assert 'redraw(true)' in check_due_call, check_due_call
     assert 'redraw(true)' in check_seen_call, check_seen_call
     got = node(r"""
-const serial=4, renderSerial=4, keep=true, frameShown=null, homeNow=null, view='schedule', routeParts=[];
+const serial=4, renderSerial=4, keep=true, sameRota=false, frameShown=null, homeNow=null, view='schedule', routeParts=[];
 const main={setAttribute(){}}, restoreFrame=()=>{}, buildingPage=()=>{}, waitToolbar=()=>{}, waitDrafts=()=>{};
 function swap({quiet, open=false, active=null, saved=false, dirty=false}){
   const ownSaveCount=saved?1:0, savesAtStart=0;

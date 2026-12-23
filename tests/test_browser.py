@@ -185,6 +185,9 @@ def live_server(h,monkeypatch,tmp_path,request):
         return instance
     process=None
     if forked:
+        # SQLite must not be open across a fork: the server would inherit this process's record of its locks, and its reads
+        # fail with "disk I/O error" (a 503 to the page). A fixture that used `h` before the server left connections open.
+        h.app.state.engine.dispose()
         process=multiprocessing.get_context("fork").Process(target=lambda:server().run(sockets=[sock]),daemon=True)
         process.start()
         alive=process.is_alive

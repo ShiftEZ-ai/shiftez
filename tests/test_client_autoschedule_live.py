@@ -226,6 +226,27 @@ def test_a_week_session_emptied_on_resume_keeps_its_cell_for_the_next_fill(clien
     assert out == {'emptied': ['+ 1 open place'], 'refilled': ['b'], 's1': ['b', 'c'], 's2': ['d']}
 
 
+def test_a_caret_goes_with_the_newest_change_and_nothing_moves_while_catching_up(client_modules):
+    """Retype: two changes of one name in a row keep the caret until the second ends or is cancelled. Caught up at once,
+    or with motion off, no animation starts, not even a count's nudge."""
+    options = json.dumps((client_modules/'generation_options.js').as_uri())
+    out = node(client_modules, 'autoschedule_live.js', FAKE_DOM + (
+        "const made=[];N.prototype.animate=function(frames,o){const a={caret:o.pseudoElement==='::after'};made.push(a);return a;};"
+        "const ctx={shift:()=>undefined,day:()=>'1',duty:()=>({code:'C',hue:'teal',name:'Clinic',time:''}),name:p=>p,label:p=>p};"
+        "const set=(await import(" + options + ")).animationSettings,f={add(o){o.first?.();o.write();o.last?.();o.play?.();}};"
+        "const grid=document.createElement('div'),cell=document.createElement('div');cell.className='wk-cell';grid.append(cell);"
+        "const chip=document.createElement('span'),name=document.createElement('span');name.className='pchip-name';name.textContent='a';chip.className='pchip duty-teal';"
+        "Object.assign(chip.dataset,{shift:'s1',person:'a',livePreview:''});chip.append(name);cell.append(chip);"
+        "const view=m.weekView(grid,ctx),retype=set({autoschedule_animation:{mode:'retype'}}),there=()=>!!grid.querySelector('.asl-caret');"
+        "m.play(view,[{t:'person',s:'s1',from:'a',to:'b'}],retype,f);m.play(view,[{t:'person',s:'s1',from:'b',to:'c'}],retype,f);"
+        "const [one,two]=made.filter(a=>a.caret);one.onfinish();const first=there();two.oncancel();const second=there();"
+        "made.length=0;m.play(view,[{t:'leave',s:'s1',p:'c'}],retype,f);const nudged=made.length;"
+        "made.length=0;m.play(view,[{t:'fill',s:'s1',p:'d'},{t:'leave',s:'s1',p:'d'}],retype,f,true);const caughtUp=made.length;"
+        "m.play(view,[{t:'fill',s:'s1',p:'d'},{t:'leave',s:'s1',p:'d'}],set({autoschedule_animation:{mode:'off'}}),f);"
+        "console.log(JSON.stringify({first,second,nudged,caughtUp,off:made.length}));"))
+    assert out == {'first': True, 'second': False, 'nudged': 1, 'caughtUp': 0, 'off': 0}
+
+
 def test_a_live_change_never_puts_anyone_inside_or_leaves_them_in_a_supervision_team_box(client_modules):
     """A Week team box (team_view.ts, one row per member) holds a supervisor's and their trainees' own chips. A fill lands in the
     session's cell, not inside the team; a change to a member opens the team into plain chips (live events carry no

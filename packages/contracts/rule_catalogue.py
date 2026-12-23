@@ -358,12 +358,15 @@ for _e in RULE_CATALOGUE:
                                 'share_bound': 'Share bound',
                                 'exclude_fixed_schedule': 'Exclude fixed-schedule staff',
                                 'alternation_unit': 'Alternation unit',
-                                'sequence_starts_on': 'Sequence starts on'}
+                                'sequence_starts_on': 'Sequence starts on',
+                                'tiers': 'Tier eligibility, in order'}
         _e['setting_help'] = {
             'share_bound': 'Target aims at the share from both sides; maximum caps the share with zero penalty below it and may be mandatory.',
             'exclude_fixed_schedule': 'Leave people with fixed recurring sessions out of this fair-share redistribution. Their own workload rules and safety checks still apply.',
             'alternation_unit': 'Whole day counts AM and PM sessions on the same local day as one turn and keeps the same lead across the day.',
-            'sequence_starts_on': 'Optional start date anchoring the alternating turn sequence.'}
+            'sequence_starts_on': 'Optional start date anchoring the alternating turn sequence.',
+            'tiers': 'Ranked fair turns: each place goes to the first tier with someone who can take it, '
+                     'then to whoever in that tier has the fewest turns.'}
         _e['setting_option_labels'] = {
             'comparison': {'within_group': 'Each group on its own', 'pooled': 'Pool these groups together'},
             'share_bound': {'target': 'Target share', 'maximum': 'Maximum share (cap)'},

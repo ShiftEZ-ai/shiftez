@@ -866,6 +866,8 @@ def test_weekly_proof_requires_the_report_and_its_literal_solver_reason(supervis
         assert not accepted({**report, 'reason': reason})
     assert not accepted({**report, 'rules': []})
     assert not accepted({**report, 'decision': 'not_applicable'})
+    # An empty fingerprint identifies no roster, even when the check holds the same empty value.
+    assert not current_round_proof({**data, 'fingerprint': ''}, {**validation, 'fingerprint': '', 'weekly_rounds': report})
 
 
 @pytest.mark.parametrize('strict_job', ['sqlite', pytest.param('pg', marks=pytest.mark.postgres)], indirect=True)

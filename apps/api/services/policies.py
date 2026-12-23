@@ -308,6 +308,9 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, s.BalanceGoal):
         condition_references(db, actor, definition.rule.partners, reference_rows=reference_rows)
         condition_references(db, actor, definition.rule.within, reference_rows=reference_rows)
+        # Ranked fair turn tiers name people, ranks and other records like any scope: this department's only.
+        for tier in definition.rule.tiers or ():
+            condition_references(db, actor, tier, reference_rows=reference_rows)
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
         for service_id in definition.rule.service_ids:

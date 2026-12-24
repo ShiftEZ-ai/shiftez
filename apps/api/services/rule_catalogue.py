@@ -911,8 +911,9 @@ def _gives_way(line_overlaps):
     return sum(any(o["winner"] not in (line, None) for o in items) for line, items in line_overlaps.items())
 
 
-def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1):
-    """New undated repeating quotas follow line validity; explicit finite counting bodies retain their dates."""
+def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1, block_start=None):
+    """New undated repeating quotas follow line validity; explicit finite counting bodies retain their dates. `block_start`:
+    where a line counted over one block begins, when that is not `start`."""
     from datetime import date, timedelta
     from packages.contracts.rule_catalogue import catalogue_entry
     from packages.domain.rule_lines import _settings, undated_quota
@@ -936,6 +937,7 @@ def with_blocks(catalogue_id, settings, lines, start, catalogue_version=1):
                     line = {**line, 'starts_on': first, 'ends_on': line.get('ends_on'),
                             'settings': {**(line.get('settings') or {}), 'block_quota': own}}
                 elif not repeating:
+                    first = line.get("starts_on") or str(block_start or start)
                     line = {**line, "starts_on": first, "ends_on": line.get("ends_on") or (date.fromisoformat(str(first)) + timedelta(days=365)).isoformat()}
         except (KeyError, TypeError, ValueError, AttributeError):
             pass
@@ -1803,6 +1805,48 @@ def _check_issue(error):
     return {'field': '.'.join(map(str, error['loc'])), 'code': 'INVALID_RULE_DEFINITION', 'message': message}
 
 
+def already_ended(given, line, today):
+    """The refusal of a line whose start is so long ago that the end the app gives it has passed: it would never count."""
+    if given.get('ends_on') or not line.get('ends_on') or line['ends_on'] > str(today):
+        return None
+    last = date.fromisoformat(line['ends_on']) - timedelta(days=1)
+    return s.LIMIT_ALREADY_ENDED.format(day=f'{last.day} {last:%b %Y}')
+
+
+def _block_start(current, rule, line, today):
+    """(where a limit counted over one block begins when it has no first day of its own, whether it is new). A new one begins
+    today, or with a rule that begins later; a stored one that waits for its dates, sent as it was, with its rule. None: as
+    every other line, among them one that names the first day of its block or an end that has passed."""
+    from packages.domain.rule_lines import _settings, undated_quota
+    old = current.definition['rule'] if current else {}
+    was = next((one for one in old.get('lines') or [] if one['id'] == line.get('id')), None)
+    if was is not None and all(was.get(key) == line.get(key) for key in ('starts_on', 'ends_on')) and undated_quota(old, was):
+        return current.starts_on, False
+    block = {**_settings(rule, line).get('block_quota', {}), **(line.get('period') or {})}
+    end = line.get('ends_on') or block.get('ends_on')
+    if block.get('starts_on') or end and str(end) <= str(today):
+        return None, not end
+    return max(today, current.starts_on) if current else today, True
+
+
+def _dated_lines(current, catalogue_id, settings, given, version, today, start):
+    """(the lines with the dates the app gives those without, the refusals of new ones that would already be over). The check
+    and the proposal both ask here, so the dates the check names are the dates that are saved. `start`: where a line begins
+    that is no limit counted over one block (`_block_start`)."""
+    rule = {'id': catalogue_id, 'settings': settings or {}, 'catalogue_version': version}
+    out, ended = [], []
+    for n, line in enumerate(given):
+        try:
+            first, new = _block_start(current, rule, line, today)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            first, new = None, False  # one that cannot be read is for the validation to name
+        [dated] = with_blocks(catalogue_id, settings, [line], start, version, first)
+        out.append(dated)
+        if new and (refusal := already_ended(line, dated, today)):
+            ended.append({'field': f'definition.rule.lines.{n}', 'code': 'LIMIT_ALREADY_ENDED', 'message': refusal})
+    return out, ended
+
+
 def check(db, actor, catalogue_id, body, *, display_strengths=False):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
@@ -1987,7 +2031,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     previous = {line['id']: line for line in current.definition['rule'].get('lines') or []} if current else {}
     previous_ids = previous.keys()
     given = _kept_safety_numbers(entry, body, body.get("lines") or [], previous)
-    lines = with_blocks(catalogue_id, body.get("settings"), given, today, entry.get("catalogue_version", 1))
+    lines, ended = _dated_lines(current, catalogue_id, body.get("settings"), given, entry.get("catalogue_version", 1), today, today)
     dated = {line["id"]: [line["starts_on"], line["ends_on"]] for line, was in zip(lines, given) if isinstance(line, dict) and isinstance(was, dict)
              and (line.get("starts_on"), line.get("ends_on")) != (was.get("starts_on"), was.get("ends_on"))}
     try:
@@ -2004,7 +2048,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     lines = definition["rule"]["lines"]
     counting = counting_attention({'definition': definition, 'ends_on': policy_ends_on})
     from packages.domain.rule_lines import duplicates as same_lines
-    issues = definition_issues(value, stored_quota=stored)
+    issues = ended + definition_issues(value, stored_quota=stored)
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
                    "message": f"Lines {k + 1} and {n + 1} are the same line (what they count, who, where, days and dates overlap)"}
@@ -2275,11 +2319,16 @@ def propose(db, actor, command):
     edited = {line.id: line for line in value.lines}
     require(all(not default or ident in edited for ident, default in defaults.items()),
             'SOURCE_BINDING_IMMUTABLE', 'Keep the line carrying an approved source default', 409)
-    # A quota line without a block gets one (a year from the rule's start), shown on the line, not hidden in the rule.
+    # A quota line without a block gets one, a year at most, shown on the line, not hidden in the rule.
     start = (current.starts_on if current else date.fromisoformat(conversion['effective_on']) if conversion
              else min([independence.today(db, actor.department_id), *(date.fromisoformat(str(row['starts_on'])) for row in superseded)]))
-    body = {"on": value.on, "settings": value.settings, "catalogue_version": value.catalogue_version,
-            "lines": with_blocks(value.catalogue_id, value.settings, authored, start, value.catalogue_version)}
+    if conversion or superseded:  # rules that already apply move into this one: their limits begin where they began
+        dated, ended = with_blocks(value.catalogue_id, value.settings, authored, start, value.catalogue_version), []
+    else:
+        dated, ended = _dated_lines(current, value.catalogue_id, value.settings, authored, value.catalogue_version,
+                                    independence.today(db, actor.department_id), start)
+    require(not ended, 'LIMIT_ALREADY_ENDED', ended[0]['message'] if ended else '', 422, ended)
+    body = {"on": value.on, "settings": value.settings, "catalogue_version": value.catalogue_version, "lines": dated}
     entry = catalogue_entry(value.catalogue_id, value.catalogue_version)
     if entry is not None:
         body['lines'] = _kept_safety_numbers(entry, body, body['lines'], previous)

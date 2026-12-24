@@ -163,7 +163,8 @@ def assert_stale_compiler_receipt(approval_receipt, version):
 
 
 @pytest.mark.parametrize("previous", ["cp-sat-56", "cp-sat-57", "cp-sat-58", "cp-sat-59",
-                                      "cp-sat-60", "cp-sat-61", "cp-sat-62", "cp-sat-63", "cp-sat-64"])
+                                      "cp-sat-60", "cp-sat-61", "cp-sat-62", "cp-sat-63", "cp-sat-64",
+                                      "cp-sat-69"])
 def test_superseded_overtime_compiler_receipts_are_rejected_on_unchanged_inputs(approval_receipt, previous):
     assert_stale_compiler_receipt(approval_receipt, previous)
 
@@ -276,7 +277,8 @@ def test_safety_cannot_acknowledge_missing_or_incomplete_receipt(backend, with_r
 # A receipt built by an earlier score, fairness or validator engine must not approve a rule even when
 # its data inputs are unchanged. Each stale case has a current control on the same synthetic inputs.
 EARLIER_ENGINES = [('score', 'score-v13'), ('score', 'score-v14'), ('fairness', 'fairness-v12'),
-                   ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('validator', 'manual-core-72')]
+                   ('fairness', 'fairness-v13'), ('fairness', 'fairness-v14'), ('validator', 'manual-core-72'),
+                   ('validator', 'manual-core-73'), ('validator', 'manual-core-74')]
 
 
 def engine_module(component):

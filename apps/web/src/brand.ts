@@ -15,6 +15,9 @@ let titleStem='';
 
 /** The branding now shown. */
 export const brand=():Readonly<BrandingPublic>=>current;
+let known=false;
+/** The deployment's branding has been read: until then `brand()` is the generated default. */
+export const brandKnown=()=>known;
 /** A logo the server supplied, not the bundled one: drawn exactly as supplied (no circular crop). */
 const suppliedLogo=(url:string)=>url!==BRANDING_DEFAULTS.emblem_url&&url!==BRANDING_DEFAULTS.wordmark_url;
 
@@ -75,7 +78,7 @@ let asked=0;
  *  when both logos have settled (tests). */
 export function applyBranding(next:BrandingPublic):Promise<void>{
   if(next.revision&&next.revision<current.revision)return Promise.resolve();
-  const mine=++asked;
+  const mine=++asked;known=true;
   current={...next,emblem_url:current.emblem_url,emblem_alt:current.emblem_alt,wordmark_url:current.wordmark_url,wordmark_alt:current.wordmark_alt};
   paint();
   return Promise.all((['emblem','wordmark'] as const).map(async kind=>{

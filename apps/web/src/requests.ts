@@ -29,7 +29,7 @@ import {approveWithBalance,loadLeaveBalances} from './leave_balances.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {absenceWords} from './published_changes_api.js';
-import {moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge} from './dom.js';  // the one "+N" and its words (UX › controls S9)
+import {moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge,startsDay} from './dom.js';  // the one "+N" and its words (UX › controls S9)
 
 /** What the page needs from the shell: the address query, a way to change it, the published rota at a day, and the nav badge. */
 export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void;onCount?:(toDecide:number)=>void}
@@ -96,7 +96,7 @@ const decider=(r:Row)=>r.source==='pattern'||isOvertime(r)?roleForCapability(CAP
 // A person's scheduling fact (quota, target, overtime offer, calendar protection) waiting for an independent approver.
 const FACT_FAMILY:Record<string,string>={workload:'person.workload',target:'person.workload',overtime_offer:'person.overtime',protected_time:'calendar.protection'};
 /** A person fact's numbers in the Rules' line sentence (amountWords, read aloud as words, never "≤"/"→"): "At most 3 duties
- *  per calendar week · Mandatory"; a number it clears as the Rules' None ("No maximum"). */
+ *  per calendar week · Mandatory"; a number it clears as the Rules' "No limit". */
 function factNumbers(r:Row):string{
   const e=catalogueEntryOf({kind:'catalogue',id:r.catalogue_id,catalogue_version:2})||catalogueEntryOf({kind:'catalogue',id:r.catalogue_id});
   const l={numbers:r.numbers||{},measure:r.measure??null,period:r.period??null} as RuleLine;
@@ -106,7 +106,7 @@ function factNumbers(r:Row):string{
     l.settings={balance_goal:{metric:r.goal_measure??null,period:p?.kind??null,period_days:p?.days,period_months:p?.months,
       starts_on:p?.starts_on,ends_on:p?.ends_on}};
   }
-  const cleared=Object.entries(l.numbers).filter(([k,n])=>n.value==null&&k!=='apply').map(([k])=>noNumberText(e?numberLabel(e,k,true):k));
+  const cleared=Object.entries(l.numbers).filter(([k,n])=>n.value==null&&k!=='apply').map(([k])=>noNumberText(k,e?numberLabel(e,k,true):k));
   const a=e&&(Object.values(l.numbers).some(n=>n.value!=null)||l.numbers.apply)?amountWords(e,l):null;
   const said=a?a.text.replace(/^./,c=>c.toUpperCase())+(a.level===undefined?'':' · '+levelWords(a.level)):e?'':numbersText(l);
   return [said,...cleared].filter(Boolean).join(' · ');
@@ -698,10 +698,17 @@ function title(r:Row){
   if(untakenOffer(r))return r.kind==='give'?'Open give-away':'Open swap';
   return `${fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name} and ${fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name}`;
 }
+/** The reader's own request on Home: a swap says what it is and with whom, for they know that they are in it. Home's row
+ *  carries the proposer's id as person_id and never the recipient's. */
+export function ownRequestTitle(r:Row,ctx:Context){
+  if(r.source!=='swap'||untakenOffer(r))return title(r);
+  const proposed=r.person_id===ctx.me.person_id,other=proposed?fullName(r.recipient_person_id,r.recipient_name)||r.recipient_name:fullName(r.proposer_person_id,r.proposer_name)||r.proposer_name;
+  return r.kind==='give'?`Give-away ${proposed?'to':'from'} ${other}`:`Swap with ${other}`;
+}
 /** Whole days read as dates ("20 – 21 Oct 2026 · all day"); anything else keeps its times. */
 function spanParts(start:string,end:string,zone:string):string[]{
   const a=toLocal(start,zone),b=toLocal(end,zone);
-  if(a.slice(11,16)==='00:00'&&b.slice(11,16)==='00:00'){const last=lastIncludedDate(b);return [formatDate(a.slice(0,10),zone),...(last===a.slice(0,10)?[]:['– '+formatDate(last,zone)]),'· all day'];}
+  if(startsDay(start,zone)&&startsDay(end,zone)){const last=lastIncludedDate(b);return [formatDate(a.slice(0,10),zone),...(last===a.slice(0,10)?[]:['– '+formatDate(last,zone)]),'· all day'];}
   return a.slice(0,10)===b.slice(0,10)?[formatDate(start,zone),`· ${formatTime(start,zone)}–${formatTime(end,zone)}`]:[formatDate(start,zone),formatTime(start,zone),'– '+formatDate(end,zone),formatTime(end,zone)];
 }
 function whenParts(r:Row,zone:string):string[]{
@@ -718,7 +725,7 @@ const when=(r:Row,zone:string)=>whenParts(r,zone).join(' ');
 /** A request's first and last day (both included) in the department's calendar: what Dates · Start / End filter on. */
 const firstDay=(r:Row,zone:string)=>{const v=r.start||r.offered_assignment?.start;return v?toLocal(v,zone).slice(0,10):r.first_day||r.starts_on||'';};
 const lastDay=(r:Row,zone:string)=>{const v=r.end||r.offered_assignment?.end;
-  if(v){const t=toLocal(v,zone);return t.slice(11,16)==='00:00'?lastIncludedDate(t):t.slice(0,10);}
+  if(v){const t=toLocal(v,zone);return startsDay(v,zone)?lastIncludedDate(t):t.slice(0,10);}
   if(r.source==='pattern'||r.source==='scheduling_fact')return r.ends_on?lastIncludedDate(r.ends_on):'';  // ends_on is exclusive; none: End is empty
   return r.last_day||firstDay(r,zone);};
 export const requestWhenNode=(r:Row,zone:string)=>dateUnits(whenParts(r,zone));

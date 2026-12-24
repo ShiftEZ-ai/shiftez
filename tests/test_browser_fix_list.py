@@ -15,6 +15,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, open_rota, route_fetch, toolbar, condition, fix_list_reply  # noqa: F401
 from .test_browser import fix_pill
+from .test_browser_session_address import escape_from_nowhere
 
 pytestmark = pytest.mark.browser
 SHOTS = os.getenv('FIX_LIST_SHOTS')
@@ -66,7 +67,7 @@ def fix_list(workspace_id, must=True, acknowledged=False, safety=False, rank=Non
                cause(5, 'could', 91, 'Workload is uneven across 32 people', 'Fair share', 'rebalance', score_gain=4.1)]
     causes += [cause(10 + i, 'could', 6 - i, f'Target {i + 1} is one duty off', 'Duties per period', 'rebalance') for i in range(5)]
     m = sum(c['level'] == 'must' for c in causes)
-    return {'workspace_id': workspace_id, 'revision': 1, 'fingerprint': 'x', 'causes': causes,
+    return {'workspace_id': workspace_id, 'revision': None, 'fingerprint': 'x', 'causes': causes,
             'summary': {'must': m, 'could': len(causes) - m, 'checked_at': '2026-10-02T07:00:00Z', 'places_filled': 509,
                         'places_total': 516, 'places_open': 7, 'checks_must': 77, 'checks_could': 289, 'fairness_checks': 91,
                         'acknowledged': 3 if acknowledged else 0, 'submit_blocked': bool(m),
@@ -76,7 +77,7 @@ def fix_list(workspace_id, must=True, acknowledged=False, safety=False, rank=Non
 
 
 def serve(page, workspace_id, population_note=None, **options):
-    """The maintenance shapes: the Fix list itself, and the same object on the rota list's summaries and on Home's draft row."""
+    """Always at the revision of the rota itself. The maintenance shapes: the Fix list itself, and the same object on the rota list's summaries and on Home's draft row."""
     body = fix_list(workspace_id, **options)
     if population_note:
         body['summary']['population_note'] = population_note
@@ -89,7 +90,7 @@ def serve(page, workspace_id, population_note=None, **options):
         data = reply.json()
         for w in data.get('workspaces', []):
             if w.get('id') == workspace_id:
-                w.setdefault('health', {}).setdefault('summary', {})['fix_list'] = body
+                w.setdefault('health', {}).setdefault('summary', {})['fix_list'] = {**body, 'revision': w['revision']}
         route.fulfill(response=reply, body=json.dumps(data))
     page.route(re.compile(r'.*/api/workspaces\?.*'), rotas)
 
@@ -111,9 +112,10 @@ def serve(page, workspace_id, population_note=None, **options):
         except ValueError:
             return route.fulfill(response=reply)
         if isinstance(data.get('health'), dict) and data.get('workspace', {}).get('id') == workspace_id:
-            data['health'].setdefault('summary', {})['fix_list'] = body
+            listed = {**body, 'revision': data['workspace']['revision']}
+            data['health'].setdefault('summary', {})['fix_list'] = listed
             if isinstance(data.get('summary'), dict):
-                data['summary']['fix_list'] = body
+                data['summary']['fix_list'] = listed
         route.fulfill(response=reply, body=json.dumps(data))
     page.route(re.compile(r'.*/api/commands$'), replies)
     page.route(re.compile(r'.*/api/workspaces/' + re.escape(workspace_id) + r'(\?.*)?$'), replies)
@@ -455,8 +457,16 @@ def test_focus_mode_rings_a_causes_sessions_and_steps_with_j_and_k(browser, live
         expect(bar).to_contain_text('Weekend Urgent Care needs more seniors than the caps allow')
         expect(page.locator(f'#main [data-session~="{shift}"].cause-ring').first).to_be_visible()
         shot(page, 'r3-focus', {'width': 1440})
-        page.keyboard.press('Escape')
+        # Beside an open session panel, with the focus on nothing: Esc leaves the cause first, then closes the panel.
+        page.locator('#schedule-view button.pchip').first.click()
+        session = page.locator('.wk-panel')
+        expect(session).to_be_visible()
+        expect(bar).to_be_visible()
+        escape_from_nowhere(page)
         expect(bar).to_have_count(0)
+        expect(session).to_be_visible()
+        escape_from_nowhere(page)
+        expect(session).to_have_count(0)
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

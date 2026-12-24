@@ -51,7 +51,7 @@ def test_solver_receipt_distinguishes_unfinished_score_from_no_candidate(client_
         'solver_status': 'UNKNOWN', 'score': None, 'score_completed': False, 'change_count': 0}}
     text = run(client_modules, "console.log(JSON.stringify(a.map(j=>m.solverReceipt(j).textContent)));",
                [candidate, empty])
-    assert text[0].endswith(' · score unfinished')
+    assert text[0].endswith(' · score not calculated yet')
     assert text[1].endswith(' · no score: nothing placed')
 
 
@@ -98,7 +98,7 @@ def test_solver_receipt_of_a_stopped_run_ignores_its_capped_summary_score(client
         'score': None, 'change_count': 1, 'summary': {'score_saved': {'score': 80}}}}
     text = run(client_modules, "console.log(JSON.stringify(a.map(j=>m.solverReceipt(j).textContent)));",
                [stopped, finished])
-    assert text[0].endswith(' · score unfinished')
+    assert text[0].endswith(' · score not calculated yet')
     assert text[1].endswith(' · score: 80')
 
 

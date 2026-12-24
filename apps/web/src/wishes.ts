@@ -223,7 +223,7 @@ export function wishFields(ctx:Context,form:HTMLElement,data:WishList,person:str
       if(!fresh||dateValue(first.input)!==a||dateValue(last.input)!==b||chosenPerson()!==pid)return;
       if(fresh.status==='unavailable'){rangeOutcome={status:'unavailable',error:fresh.error};showBudget();paintClosed();return;}
       const info:RangeInfo={person:pid,start:a,end,usage:fresh.data.usage,settled:fresh.data.settled||[]};
-      rangeOutcome={status:fresh.status,data:info};data.usage=fresh.data.usage;showBudget();paintClosed();};
+      rangeOutcome={status:fresh.status,data:info};showBudget();paintClosed();};
     first.input.addEventListener('change',()=>{const a=dateValue(first.input),b=dateValue(last.input);if(a&&(!b||b<a))setDateValue(last.input,a);showBudget();void reread();});
     last.input.addEventListener('change',()=>void reread());
     who?.input.addEventListener('change',()=>{showBudget();void reread();});

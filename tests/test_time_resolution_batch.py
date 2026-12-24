@@ -95,6 +95,44 @@ def test_time_resolution_batch_keeps_valid_times_and_reports_clock_changes(h, cl
         assert error['message'] == 'The chosen time does not belong to this local time. Choose one of the times offered.'
 
 
+def set_zone(h, zone):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = zone
+
+
+@pytest.mark.parametrize('zone,day,start', [
+    ('Africa/Cairo', '2027-04-30', '2027-04-29T22:00:00+00:00'),    # 00:00 goes to 01:00
+    ('America/Havana', '2025-11-02', '2025-11-02T04:00:00+00:00'),  # 00:00 happens twice: the first
+    (ZONE, '2027-03-14', '2027-03-14T05:00:00+00:00'),              # changes at 02:00: midnight is ordinary
+])
+def test_a_whole_day_starts_at_its_first_moment_and_an_exact_time_is_still_refused(h, zone, day, start):
+    set_zone(h, zone)
+    client, midnight = h.client('coordinator'), day + 'T00:00'
+    assert client.get('/api/time/resolve', params={'local': midnight, 'whole_day': True}).json()['instant'] == start
+    assert client.post('/api/time/resolve', json={'locals': [midnight], 'whole_day': True}).json() == {
+        'instants': [start], 'timezone': zone}
+    exact = client.get('/api/time/resolve', params={'local': midnight})
+    assert exact.status_code == (200 if zone == ZONE else 422)
+    for wrong in ({'local': day + 'T08:00'}, {'local': midnight, 'choice': start}):
+        refused = client.get('/api/time/resolve', params={**wrong, 'whole_day': True})
+        assert refused.status_code == 422 and refused.json()['error']['code'] == 'LOCAL_TIME_INVALID'
+
+
+@pytest.mark.parametrize('zone,local,words', [
+    ('Africa/Cairo', '2027-04-30T00:30', 'Clocks go forward on Fri 30 Apr 2027, so 00:30 doesn’t exist. Enter 01:00 or another time.'),
+    ('America/Havana', '2025-11-02T00:15', 'Clocks go back on Sun 2 Nov 2025, so 00:15 happens twice. Enter another time.'),
+    (ZONE, '2027-03-14T02:30', 'Clocks go forward on Sun 14 Mar 2027, so 02:30 doesn’t exist. Enter 03:00 or another time.'),
+    ('Pacific/Apia', '2011-12-30T08:00',
+     'Clocks go forward on Fri 30 Dec 2011, so 08:00 doesn’t exist. Enter Sat 31 Dec 2011 00:00 or another time.'),
+])
+def test_a_refused_exact_time_names_its_day_and_time_in_plain_words(h, zone, local, words):
+    set_zone(h, zone)
+    client = h.client('coordinator')
+    for refused in (client.get('/api/time/resolve', params={'local': local}),
+                    client.post('/api/time/resolve', json={'locals': ['2027-06-01T08:00', local]})):
+        assert refused.status_code == 422 and refused.json()['error']['message'] == words
+
+
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('offset,utc_hour,rest_hours', [('-04:00', '05', 2.5), ('-05:00', '06', 3.5)])
 def test_shift_round_trips_the_selected_offset_and_checks_elapsed_rest(h, clock_change_zone, offset, utc_hour, rest_hours):

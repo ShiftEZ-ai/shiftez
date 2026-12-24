@@ -152,6 +152,25 @@ document.querySelector = s => document.body.querySelector(s);
 document.querySelectorAll = s => s === '[data-live-pause]' ? onPage : document.body.querySelectorAll(s);
 """
 )
+# Home is read once it is at rest, however long that takes: every reply has come and been read, and no card waits for one.
+AT_REST = r"""
+let reading = 0;
+const counted = async work => { reading++; try { return await work(); } finally { reading--; } };
+for (const how of ['json', 'text']) {
+  const read = Response.prototype[how];
+  Response.prototype[how] = function () { return counted(() => read.call(this)); };
+}
+const turn = (ms = 0) => new Promise(done => setTimeout(done, ms));
+const answers = (reply, slow = 0) => { globalThis.fetch = url => counted(async () => { if (slow) await turn(slow); return reply(url); }); };
+const atRest = async page => {
+  const until = performance.now() + 30000;
+  // A few quiet turns: a reply just read is drawn, and its legend painted, in the next ones.
+  for (let quiet = 0; quiet < 8; quiet = reading || page.querySelector('.loading') ? 0 : quiet + 1) {
+    if (performance.now() > until) throw new Error(`Home never came to rest: ${reading} replies are still awaited`);
+    await turn();
+  }
+};
+"""
 
 
 def render_home(
@@ -165,6 +184,7 @@ def render_home(
     phone: bool = False,
     person_id: str | None = None,
     has_setup_gap: bool = False,
+    slow_ms: int = 0,
 ):
     """Run the real compiled homePage() in Node against mocked Home API responses and return a structured snapshot."""
     payload = {
@@ -179,9 +199,11 @@ def render_home(
         'phone': phone,
         'person_id': person_id,
         'has_setup_gap': has_setup_gap,
+        'slow_ms': slow_ms,
     }
     script = (
         HOME_DOM
+        + AT_REST
         + f"const cfg = JSON.parse(process.argv[1]);\n"
         + f"const dom = await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         + f"const homeMod = await import({json.dumps((client_modules / 'home.js').as_uri())});\n"
@@ -194,7 +216,7 @@ globalThis.Date = class extends RealDate {
   static now() { return fixedMs; }
 };
 
-globalThis.fetch = async (url) => {
+answers(async url => {
   const path = String(url);
   const json = body => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
   if (path.startsWith('/api/home/rotas')) return json({ workspaces: cfg.rotas, limit: 100, offset: 0, has_more: false });
@@ -211,7 +233,7 @@ globalThis.fetch = async (url) => {
   if (path.startsWith('/api/content')) return json({ items: [] });
   if (path.startsWith('/api/requests/all')) return json({ items: [] });
   return json({});
-};
+}, cfg.slow_ms);
 
 const navigated = [];
 const selectedWorkspaces = [];
@@ -254,8 +276,7 @@ const hooks = {
 };
 
 await homeMod.homePage(ctx, main, hooks);
-// Flush card fetches, showReviews redraw, and legend microtask paint().
-for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0));
+await atRest(main);
 
 const rotaCard = main.querySelector('.home-rota');
 const footerNode = main.querySelector('.footer-status');
@@ -931,3 +952,9 @@ def test_home_rota_strip_keys_every_bar_mark_and_styles_review_states():
     ):
         assert swatch in css, swatch
 
+
+def test_the_strip_shows_its_months_however_slow_the_replies_are(client_modules):
+    """Home is read when it is at rest, not after a number of turns: a busy computer read it before its rotas had come. Here the
+    replies come only after a card already shows that it waits."""
+    seen = render_home(client_modules, roles=['approver'], rotas=[_rota('pub-sep', 'Sep pub', 'published', '2026-09-01', '2026-10-01')], slow_ms=450)
+    assert {m['month']: m['stateText'] for m in seen['rota']['months']}['2026-09'] == 'Published'

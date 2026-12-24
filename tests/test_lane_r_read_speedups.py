@@ -1014,7 +1014,328 @@ def test_schedule_caches_respect_etag_version_and_4048_staff_finding_allowlist(h
     assert pub_sources and pub_sources[0]["operational"]["fingerprint"] != "STALE_PRE_4048"
 
     # Bumping _DAYS_ETAG_VERSION also invalidates warm days If-None-Match immediately.
-    monkeypatch.setattr(schedule_view, "_DAYS_ETAG_VERSION", "days-v3")
-    r_days_v3 = staff.get(days_url, headers={"If-None-Match": etag_days_v4})
-    assert r_days_v3.status_code == 200
-    assert r_days_v3.headers["etag"] != etag_days_v4
+    monkeypatch.setattr(schedule_view, "_DAYS_ETAG_VERSION", schedule_view._DAYS_ETAG_VERSION + "-next")
+    r_days_next = staff.get(days_url, headers={"If-None-Match": etag_days_v4})
+    assert r_days_next.status_code == 200
+    assert r_days_next.headers["etag"] != etag_days_v4
+
+
+def test_schedule_caches_never_serve_stale_data_across_undo_restore_and_different_edit(h, monkeypatch):
+    """edit -> read -> Undo -> different edit -> read (plus archive -> restore where content_revision repeats)
+    must never serve a stale cached answer from _schedule_etags, _operational_cache, or _summaries."""
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    person = h.seed["people"][0]
+    w, pub_res, _ = _publish_single_shift(
+        h, "Undo Cache Pub", "2027-02-01", "2027-03-01",
+        "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00",
+    )
+    pub_id = pub_res["publication_id"]
+    h.command("coordinator", "availability.record", {
+        "person_id": person, "kind": "actual_absence",
+        "start": "2027-02-12T09:00:00+00:00", "end": "2027-02-12T10:00:00+00:00",
+        "private_reason": "Synthetic absence for undo cache test",
+    })
+    amendment = fast_workspace(h, "Undo Cache Amendment", start="2027-02-01", end="2027-03-01", base=pub_id)
+    clone, = h.detail(amendment)["shifts"]
+    client = h.client("coordinator")
+    days_url = "/api/schedule/days?start=2027-02-01&end=2027-03-01"
+    sess_url = "/api/schedule/sessions?start=2027-02-01&end=2027-03-01"
+
+    def warning_state(resp):
+        pub_src = next(src for src in resp.json()["sources"] if src["id"] == pub_id)
+        return pub_src["operational"]["warnings"][0]["action"]["amendment_shift_state"]
+
+    # Prime warm caches at initial matched state.
+    r0_days = client.get(days_url)
+    r0_sess = client.get(sess_url)
+    assert warning_state(r0_days) == warning_state(r0_sess) == "matched"
+
+    # 1. First edit (cancel the cloned duty) -> read (warms caches at first edit).
+    edit1 = h.command("coordinator", "shift.action", {
+        "workspace_id": amendment["id"], "shift_ids": [clone["id"]],
+        "action": "cancel", "reason": "First edit before undo",
+    }, revision=amendment["revision"])["workspace"]
+    r1_days = client.get(days_url, headers={"If-None-Match": r0_days.headers["etag"]})
+    r1_sess = client.get(sess_url, headers={"If-None-Match": r0_sess.headers["etag"]})
+    assert r1_days.status_code == 200 and r1_sess.status_code == 200
+    assert warning_state(r1_days) == warning_state(r1_sess) == "changed_or_missing"
+    assert r1_days.json()["days"].get("2027-02-12", [])
+    e1_days, e1_sess = r1_days.headers["etag"], r1_sess.headers["etag"]
+
+    # 2. Undo -> read (returns to matched, must invalidate first edit's caches).
+    undone = h.command("coordinator", "workspace.undo", {"reason": "Undo first edit"},
+                       target=amendment["id"], revision=edit1["revision"])["workspace"]
+    r2_days = client.get(days_url, headers={"If-None-Match": e1_days})
+    r2_sess = client.get(sess_url, headers={"If-None-Match": e1_sess})
+    assert r2_days.status_code == 200 and r2_sess.status_code == 200
+    assert warning_state(r2_days) == warning_state(r2_sess) == "matched"
+    e2_days, e2_sess = r2_days.headers["etag"], r2_sess.headers["etag"]
+
+    # 3. Different edit (add a second duty on Feb 13 instead of cancelling Feb 12) -> read.
+    edit2 = fast_shift(h, undone, "2027-02-13T08:00:00+00:00", "2027-02-13T12:00:00+00:00")["workspace"]
+    r3_days = client.get(days_url, headers={"If-None-Match": e1_days})
+    r3_sess = client.get(sess_url, headers={"If-None-Match": e1_sess})
+    assert r3_days.status_code == 200 and r3_sess.status_code == 200
+    assert client.get(days_url, headers={"If-None-Match": e2_days}).status_code == 200
+    assert warning_state(r3_days) == warning_state(r3_sess) == "matched"
+    # The draft day summary must reflect the new Feb 13 duty, never the undone Feb 12 cancel.
+    feb13_draft = [row for row in r3_days.json()["days"].get("2027-02-13", []) if row["source"] == amendment["id"]]
+    assert feb13_draft and feb13_draft[0]["sessions"] == 1
+
+    # 4. Archive -> restore repeats content_revision while advancing monotonic revision: must never collide.
+    archived = h.command("coordinator", "workspace.archive", {"reason": "Archive before restore"},
+                         target=amendment["id"], revision=edit2["revision"])["workspace"]
+    r_arch_days = client.get(days_url, headers={"If-None-Match": r3_days.headers["etag"]})
+    r_arch_sess = client.get(sess_url, headers={"If-None-Match": r3_sess.headers["etag"]})
+    assert r_arch_days.status_code == 200 and r_arch_sess.status_code == 200
+    assert warning_state(r_arch_days) == warning_state(r_arch_sess) == "not_created"
+
+    restored = h.command("coordinator", "workspace.restore", {"reason": "Restore amendment"},
+                         target=amendment["id"], revision=archived["revision"])["workspace"]
+    assert restored["content_revision"] == edit2["content_revision"]
+    assert restored["revision"] > edit2["revision"]
+    r_rest_days = client.get(days_url, headers={"If-None-Match": r_arch_days.headers["etag"]})
+    r_rest_sess = client.get(sess_url, headers={"If-None-Match": r_arch_sess.headers["etag"]})
+    assert r_rest_days.status_code == 200 and r_rest_sess.status_code == 200
+    assert warning_state(r_rest_days) == warning_state(r_rest_sess) == "matched"
+
+
+def test_amendment_attributes_and_type_definition_commands_invalidate_warm_schedule_caches(h, monkeypatch):
+    """Real shift.update (custom attributes) and shift.action refresh_types (type_snapshot) commands on an
+    amendment draft immediately invalidate warm _schedule_etags and _operational_cache."""
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    person = h.seed["people"][0]
+    typ = h.configure("assignment_types", {
+        "name": "Custom Demand Type", "starts_on": "2020-01-01",
+        "definition": {"fields": [{"key": "focus", "label": "Focus", "kind": "text"}]},
+    })["record"]
+    w = fast_workspace(h, "AttrType Pub", start="2027-02-01", end="2027-03-01")
+    w = fast_shift(h, w, "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00", typ=typ["id"])["workspace"]
+    pub_id = fast_publish(h, w)["publication_id"]
+    h.command("coordinator", "availability.record", {
+        "person_id": person, "kind": "actual_absence",
+        "start": "2027-02-12T09:00:00+00:00", "end": "2027-02-12T10:00:00+00:00",
+        "private_reason": "Synthetic absence for attr/type invalidation",
+    })
+    amendment = fast_workspace(h, "AttrType Amendment", start="2027-02-01", end="2027-03-01", base=pub_id)
+    clone, = h.detail(amendment)["shifts"]
+    client = h.client("coordinator")
+    days_url = "/api/schedule/days?start=2027-02-01&end=2027-03-01"
+    sess_url = "/api/schedule/sessions?start=2027-02-01&end=2027-03-01"
+
+    def action_of(resp):
+        return next(src for src in resp.json()["sources"] if src["id"] == pub_id)["operational"]["warnings"][0]["action"]
+
+    # Prime warm caches.
+    r0_days = client.get(days_url)
+    r0_sess = client.get(sess_url)
+    assert action_of(r0_days)["amendment_shift_state"] == "matched"
+    assert action_of(r0_sess)["amendment_shift_state"] == "matched"
+
+    # 1. Real shift.update changing custom attributes.
+    updated_ws = h.command("coordinator", "shift.update", {
+        "workspace_id": amendment["id"], "shift_id": clone["id"],
+        "assignment_type_id": clone["assignment_type_id"], "location_id": clone["location_id"],
+        "service_ids": clone["service_ids"], "start": clone["start"], "end": clone["end"],
+        "attributes": {"focus": "changed"},
+        "participants": [{k: p[k] for k in s.ParticipantInput.model_fields if k in p} for p in clone["participants"]],
+        "override_reason": "Synthetic attribute demand edit",
+    }, revision=amendment["revision"])["workspace"]
+    r1_days = client.get(days_url, headers={"If-None-Match": r0_days.headers["etag"]})
+    r1_sess = client.get(sess_url, headers={"If-None-Match": r0_sess.headers["etag"]})
+    assert r1_days.status_code == 200 and r1_sess.status_code == 200
+    assert action_of(r1_days)["amendment_shift_state"] == "changed_or_missing"
+    assert action_of(r1_sess)["amendment_shift_state"] == "changed_or_missing"
+
+    # Undo back to matched, warm caches again, then change type_snapshot via real shift.action(refresh_types).
+    undone_ws = h.command("coordinator", "workspace.undo", {"reason": "Undo attribute edit"},
+                          target=amendment["id"], revision=updated_ws["revision"])["workspace"]
+    r2_days = client.get(days_url)
+    r2_sess = client.get(sess_url)
+    assert action_of(r2_days)["amendment_shift_state"] == "matched"
+    assert action_of(r2_sess)["amendment_shift_state"] == "matched"
+
+    h.configure("assignment_types", {
+        "name": "Renamed Custom Demand Type", "starts_on": "2020-01-01",
+        "definition": {"fields": [{"key": "focus", "label": "Focus", "kind": "text"}]},
+    }, typ["id"], typ["revision"])
+    h.command("coordinator", "shift.action", {
+        "workspace_id": amendment["id"], "shift_ids": [clone["id"]],
+        "action": "refresh_types", "reason": "Refresh duty type snapshot",
+    }, revision=undone_ws["revision"])
+    r3_days = client.get(days_url, headers={"If-None-Match": r2_days.headers["etag"]})
+    r3_sess = client.get(sess_url, headers={"If-None-Match": r2_sess.headers["etag"]})
+    assert r3_days.status_code == 200 and r3_sess.status_code == 200
+    assert action_of(r3_days)["amendment_shift_state"] == "changed_or_missing"
+    assert action_of(r3_sess)["amendment_shift_state"] == "changed_or_missing"
+
+
+def test_schedule_revision_stamp_is_one_query_and_never_reads_shifts(h, monkeypatch):
+    """_schedule_revision_stamp runs as one compact UNION ALL and never touches shifts, assignments, or shift_services."""
+    from apps.api.auth import authenticate
+
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    _, pub_res, _ = _publish_single_shift(
+        h, "Stamp Pub", "2027-02-01", "2027-03-01",
+        "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00",
+    )
+    fast_workspace(h, "Stamp Amendment", start="2027-02-01", end="2027-03-01",
+                   base=pub_res["publication_id"])
+    client = h.client("coordinator")
+    start_d, end_d = date(2027, 2, 1), date(2027, 3, 1)
+
+    for drafts in (False, True):
+        with transaction(h.app.state.engine) as db:
+            actor = authenticate(db, client.cookies["rota_session"])
+            zone, rows = schedule_view.sources(db, actor, start_d, end_d, drafts=drafts)
+            org = db.get(m.Organisation, actor.organisation_id)
+            dept = db.get(m.Department, actor.department_id)
+            _, sql = _count_queries(
+                h.app.state.engine,
+                lambda: schedule_view._schedule_revision_stamp(db, actor, zone, start_d, end_d, org, dept, rows),
+            )
+        assert len(sql) == 1, f"Expected 1 SQL query for _schedule_revision_stamp (drafts={drafts}), got {len(sql)}"
+        lowered = sql[0].lower()
+        assert "from shifts" not in lowered and "join shifts" not in lowered
+        assert "from assignments" not in lowered and "from shift_services" not in lowered
+
+
+def test_schedule_revision_stamp_builds_its_statement_once_and_binds_each_readers_values(h, monkeypatch):
+    """Readers share the statement (#4299), never its values: each department and window keeps its own stamp."""
+    from dataclasses import replace
+    from apps.api.auth import authenticate
+
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    _publish_single_shift(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        other = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic other department")
+        db.add(other)
+        db.flush()
+        other_id = other.id
+        db.add(m.Availability(
+            department_id=h.seed["department_id"], person_id=h.seed["people"][0], kind="approved_leave",
+            start=datetime(2027, 2, 10, 9, tzinfo=timezone.utc), end=datetime(2027, 2, 10, 11, tzinfo=timezone.utc),
+            counts_as_unavailable=True, retracted=False, private_reason="",
+            recorded_by=h.seed["identities"]["coordinator"]))
+    client = h.client("coordinator")
+    february, april = (date(2027, 2, 1), date(2027, 3, 1)), (date(2027, 4, 1), date(2027, 5, 1))
+    with transaction(h.app.state.engine) as db:
+        actor = authenticate(db, client.cookies["rota_session"])
+        org = db.get(m.Organisation, actor.organisation_id)
+
+        def stamp(window, department_id=actor.department_id):
+            department = db.get(m.Department, department_id)
+            return schedule_view._schedule_revision_stamp(
+                db, replace(actor, department_id=department_id), "UTC", *window, org, department, [])
+
+        asked = [(february,), (april,), (february, other_id)]
+        fresh = []
+        for args in asked:
+            schedule_view._revision_stamp_query.cache_clear()
+            fresh.append(stamp(*args))
+        assert len(set(fresh)) == 3
+
+        def rebuilt(*_args):
+            raise AssertionError("the stamp's statement was built again")
+
+        monkeypatch.setattr(schedule_view, "union_all", rebuilt)
+        assert [stamp(*args) for args in asked] == fresh
+        assert [stamp(*args) for args in reversed(asked)] == fresh[::-1]
+
+
+def test_days_without_a_published_source_skip_the_stamp_and_are_never_out_of_date(h, monkeypatch):
+    """With no projection to reuse the tag itself is the currency check (#4299): 304 only while the answer is the same."""
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    stamps, original = [], schedule_view._schedule_revision_stamp
+    monkeypatch.setattr(schedule_view, "_schedule_revision_stamp",
+                        lambda *a, **kw: (stamps.append(1), original(*a, **kw))[1])
+    url = "/api/schedule/days?start=2027-02-01&end=2027-03-01"
+    planner, staff = h.client("coordinator"), h.client("staff")
+    workspace = fast_workspace(h, "Draft only", start="2027-02-01", end="2027-03-01")
+    first = fast_shift(h, workspace, "2027-02-12T08:00:00+00:00", "2027-02-12T12:00:00+00:00")["workspace"]
+
+    def read(client, tag=None):
+        response = client.get(url, headers={"If-None-Match": tag} if tag else {})
+        if tag is None or response.status_code == 304:
+            return response
+        assert response.status_code == 200 and response.headers["etag"] != tag
+        assert client.get(url, headers={"If-None-Match": response.headers["etag"]}).status_code == 304
+        return response
+
+    def draft_days(response):
+        return {day: rows[0]["sessions"] for day, rows in response.json()["days"].items()}
+
+    before, empty = read(planner), read(staff)
+    assert draft_days(before) == {"2027-02-12": 1} and empty.json()["sources"] == [] == list(empty.json()["days"])
+    assert read(planner, before.headers["etag"]).status_code == 304
+    assert read(staff, empty.headers["etag"]).status_code == 304
+
+    second = fast_shift(h, first, "2027-02-13T08:00:00+00:00", "2027-02-13T12:00:00+00:00")["workspace"]
+    edited = read(planner, before.headers["etag"])
+    assert draft_days(edited) == {"2027-02-12": 1, "2027-02-13": 1}
+    # A draft is private to planners: the member of staff on it learns nothing, not even that something changed.
+    assert read(staff, empty.headers["etag"]).status_code == 304
+    undone = h.command("coordinator", "workspace.undo", {"reason": "Undo the second duty"},
+                       target=workspace["id"], revision=second["revision"])["workspace"]
+    restored = read(planner, edited.headers["etag"])
+    assert draft_days(restored) == {"2027-02-12": 1}
+    h.configure("date_sets", {"name": "Synthetic dates", "entries": [
+        {"name": "Synthetic day", "first_day": "2027-02-20", "last_day": "2027-02-20"}]})
+    marked = read(planner, restored.headers["etag"])
+    assert list(marked.json()["date_set_markers"]) == ["2027-02-20"]
+    assert not stamps
+
+    # The first publication turns the stamp on, and reaches everyone who held an earlier answer.
+    fast_publish(h, undone)
+    published = read(planner, marked.headers["etag"])
+    assert published.json()["sources"][0]["kind"] == "published"
+    assert read(staff, empty.headers["etag"]).json()["days"]
+    assert stamps
+
+
+def test_readers_in_turn_see_only_their_own_published_duties_and_the_amended_ones(h, monkeypatch):
+    """One warm published source: every reader gets their own duties, and an amendment moves a duty between them at once."""
+    from dataclasses import replace
+    from apps.api.auth import authenticate
+
+    freeze_clock(monkeypatch, datetime(2027, 2, 10, 9, 0, tzinfo=timezone.utc))
+    people = h.seed["people"][:3]
+    workspace = fast_workspace(h, "Shared source", start="2027-02-01", end="2027-03-01")
+    for index, person in enumerate(people):
+        day = f"2027-02-{12 + index}"
+        workspace = fast_shift(h, workspace, f"{day}T08:00:00+00:00", f"{day}T12:00:00+00:00",
+                               people=[person])["workspace"]
+    publication = fast_publish(h, workspace)["publication_id"]
+    client = h.client("staff")
+    with transaction(h.app.state.engine) as db:
+        actor = replace(authenticate(db, client.cookies["rota_session"]), roles=frozenset({"staff"}))
+
+    def read(person, tag=None):
+        with transaction(h.app.state.engine) as db:
+            new_tag, body = schedule_view.days(db, replace(actor, person_id=person), date(2027, 2, 1), date(2027, 3, 1),
+                                               if_none_match=tag)
+        return new_tag, body and {day: [duty["shift_id"] for row in rows for duty in row["duties"]]
+                                  for day, rows in body["days"].items()}
+
+    warm = [read(person) for person in people]
+    assert [list(days) for _, days in warm] == [["2027-02-12"], ["2027-02-13"], ["2027-02-14"]]
+    assert len({shift for _, days in warm for shifts in days.values() for shift in shifts}) == 3
+    assert [read(person)[1] for person in people] == [days for _, days in warm]
+    assert [read(person, tag) for person, (tag, _) in zip(people, warm)] == [(tag, None) for tag, _ in warm]
+    # Another reader's tag never answers for this one.
+    assert read(people[1], warm[0][0]) == warm[1]
+
+    amendment = fast_workspace(h, "Move one duty", start="2027-02-01", end="2027-03-01", base=publication)
+    duty = next(row for row in h.detail(amendment)["shifts"] if row["start"].startswith("2027-02-12"))
+    kept = {key: duty["participants"][0][key] for key in s.ParticipantInput.model_fields if key in duty["participants"][0]}
+    amendment = h.command("coordinator", "shift.update", {
+        "workspace_id": amendment["id"], "shift_id": duty["id"], "assignment_type_id": duty["assignment_type_id"],
+        "location_id": duty["location_id"], "service_ids": duty["service_ids"], "start": duty["start"], "end": duty["end"],
+        "attributes": duty["attributes"], "participants": [{**kept, "person_id": people[1]}],
+        "override_reason": "Synthetic move between readers",
+    }, revision=amendment["revision"])["workspace"]
+    # Unpublished, it stays private to planners.
+    assert [read(person)[1] for person in people] == [days for _, days in warm]
+    fast_publish(h, amendment)
+    moved = [read(person, tag)[1] for person, (tag, _) in zip(people, warm)]
+    assert [list(days) for days in moved] == [[], ["2027-02-12", "2027-02-13"], ["2027-02-14"]]

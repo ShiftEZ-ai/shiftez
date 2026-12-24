@@ -89,8 +89,8 @@ def test_workload_and_target_numbers_use_the_rules_line_sentence(client_modules)
     assert said({**hours, 'numbers': TARGET['numbers'], 'goal_measure': 'duties', 'goal_period': {'kind': 'month'}}) == (
         'About 4 hours in any 14 days · Advisory · medium')
     assert said({**quota, 'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 3, 'level': 'mandatory'}}}) ==         'Between 1 and 3 duties per calendar week · Mandatory'
-    # Cleared (was "Remove personal maximum"): the Rules' None chip says "No maximum for this line".
-    assert said({**quota, 'numbers': {'max': {'value': None, 'level': None}}}) == 'No maximum'
+    # Cleared (was "Remove personal maximum"): the Rules' chip says "No limit for this line".
+    assert said({**quota, 'numbers': {'max': {'value': None, 'level': None}}}) == 'No limit'
     target = {**TARGET, 'goal_measure': 'hours', 'goal_period': {'kind': 'rolling', 'months': 12, 'days': None},
               'measure': 'hours', 'period': None}
     assert words(client_modules, 0, target) == [

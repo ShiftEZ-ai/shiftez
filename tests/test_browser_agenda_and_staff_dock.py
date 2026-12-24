@@ -5,8 +5,10 @@
 import pytest
 from playwright.sync_api import expect
 
+from . import legend_guard
 from .legend_guard import assert_legend_matches
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser_kept_reads import live_pulse
 from .test_browser_qa_planner import clinic
 from .test_browser_requests import day, published
 from .test_browser_schedule_views import close_popover, view_settings
@@ -171,3 +173,39 @@ def test_desktop_staff_docked_schedule_toolbar_chip_and_session_key_in_light_and
             assert_legend_matches(page, root='.dock-panel .wk-session')
     finally:
         coord_ctx.close()
+
+
+def test_the_guard_reads_a_docked_sessions_key_through_its_redraw_and_misses_a_key_that_is_gone(browser, live_server, h, monkeypatch):
+    """CI job 158096980288: the Schedule redrew the open session between the guard's two reads. The new key is in its
+    place before the next frame, so the guard reads that one; with no key drawn there it fails."""
+    published(h)
+    moved = [0]
+    context, page = sign_in(browser, live_server, 'staff', viewport=DESKTOP)
+    live_pulse(page, 'publication', moved)  # someone else published: the Schedule redraws in place
+    try:
+        navigate(page, f'schedule/week/{day()}')
+        page.locator('.wk-grid .pchip:not(.gap)').first.click()
+        key = page.locator('.dock-panel .wk-session-key > .view-legend')
+        expect(key).to_be_visible()
+        checked, keep = legend_guard._checked_entries, True
+
+        def after_a_redraw(page, *read):
+            found = key.element_handle()
+            # The session's details are no longer those the panel was drawn from, so the redraw draws the panel again.
+            page.evaluate("() => { document.querySelector('.dock-panel [data-session-dock]').dataset.sessionDockSig = ''; }")
+            moved[0] += 1
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+            page.wait_for_function('key => !key.isConnected', arg=found)
+            expect(key).to_be_visible()
+            if not keep:
+                key.evaluate('key => key.remove()')
+            return checked(page, *read)
+
+        monkeypatch.setattr(legend_guard, '_checked_entries', after_a_redraw)
+        assert_legend_matches(page, root='.dock-panel .wk-session')
+        keep = False
+        with pytest.raises(AssertionError, match='The legend left the page, with no key in its place'):
+            assert_legend_matches(page, root='.dock-panel .wk-session')
+        assert moved == [2]
+    finally:
+        context.close()

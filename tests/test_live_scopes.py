@@ -136,6 +136,7 @@ def test_workspace_edit_delta_reaches_the_pulse_history(history):
     async def scenario():
         history.attach(asyncio.get_running_loop())
         change = live.command_changes('shift.update', {'workspace_id': workspace_id}, result)[0]
+        change['shared'] = True
         history.receive(json.dumps({'department_id': 'department', **change}))
         await drain_callbacks()
         assert history.changes_since('department', 0) == [change]
@@ -148,7 +149,8 @@ def test_oversized_workspace_edit_delta_keeps_a_bare_wakeup():
     result['delta']['shifts'] = [{'id': result['delta']['shifts'][0]['id'], 'payload': 'x' * 200} for _ in range(100)]
     calls = []
     db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
-                         execute=lambda sql, params: calls.append((str(sql), params)))
+                         execute=lambda sql, params: calls.append((str(sql), params)), info={},
+                         get=lambda _model, ident: SimpleNamespace(id=ident, department_id='department', access_version_id=None, access_version=None))
     live.signal(db, 'department', scope='workspace', id=workspace_id, delta=result['delta'],
                 workspace=result['workspace'], validation=result['validation'], health=result['health'],
                 fix_list_delta=result['fix_list_delta'])

@@ -45,9 +45,9 @@ export function gapsOf(kind:string,rows:Row[]):(Missing&{count:number;most:boole
   for(const m of live.flatMap(r=>missingOf(kind,r))){const x=out.get(m.text)||{...m,count:0,most:false};x.count++;x.most=x.count>live.length/2;out.set(m.text,x);}
   return [...out.values()];
 }
-/** What the list says once, above itself: the gaps (a press lists those records) and the hours most of them keep. */
+/** What the list says once, above itself: the gaps, each a button that lists those records, and the hours most of them keep. */
 export const saidOnce=(gaps:(Missing&{count:number})[],show:(m:Missing)=>void,hours=''):HTMLElement|null=>gaps.length||hours?el('div',{class:'rec-once'},
-  gaps.length?el('p',{class:'rec-todo'},icon('alert'),...gaps.map(g=>button(`${g.text} · ${g.count}`,()=>show(g),'link-button'))):null,
+  ...gaps.map(g=>{const b=button(`${g.text} · ${g.count}`,()=>show(g),'rec-gap',{'data-tip':'Show them'});b.prepend(icon('alert'));b.append(icon('chevronRight'));return b;}),
   hours?el('p',{class:'rec-usual'},icon('clock'),el('span',{},'Usual hours: ',el('b',{},hours))):null):null;
 const CHIPS=2;
 export function factChips(facts:Fact[],mark:HTMLElement|null=null):HTMLElement{

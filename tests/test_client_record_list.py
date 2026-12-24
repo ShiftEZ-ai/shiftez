@@ -55,6 +55,15 @@ out={missing:rows.map(r=>missingOf('services',r).map(m=>m.text)),gaps:gaps.map(g
     assert out['chips'] == [[], [], [], ['Virtual'], ['In person']]  # the ones that have a mode say it
 
 
+def test_what_many_miss_is_a_button_with_its_count_that_lists_them(client_modules):
+    out = node(client_modules, """
+let asked=null;const gaps=gapsOf('services',[{mode:'unspecified',calendar_id:'day'},{mode:'unspecified',calendar_id:'day'},{mode:'virtual',calendar_id:'day'}]);
+const said=saidOnce(gaps,m=>{asked=m.filter;}),pressable=said.querySelectorAll('button');pressable[0].click();
+out={buttons:pressable.map(b=>b.textContent),asked};
+""")
+    assert out == {'buttons': ['Mode not set · 2'], 'asked': ['c0', 'Not specified']}
+
+
 def test_the_hours_most_services_keep_are_said_once_and_a_row_names_only_other_hours(client_modules):
     out = node(client_modules, """
 const row=(calendar_id,active=true)=>({mode:'physical',calendar_id,active}),rows=[row('day'),row('day'),row('late'),row(null)],usual=usualHours('services',rows);

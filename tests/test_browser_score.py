@@ -143,8 +143,8 @@ def test_admin_edits_scoring_settings_with_live_explanation_and_reset(browser, l
         pane.get_by_role('radio', name='Fairness first', exact=True).check()
         expect(most).to_have_text(re.compile('^Fairness matters most, then coverage'))
         expect(pane.get_by_label('Coverage weight', exact=True)).to_be_hidden()
-        pane.get_by_role('button', name='Use default for Priorities', exact=True).click()
-        expect(pane.get_by_role('radio', name='Recommended', exact=True)).to_be_checked()
+        expect(pane.get_by_role('button', name='Use default for Priorities', exact=True)).to_have_count(0)  # Recommended is one of the mixes
+        pane.get_by_role('radio', name='Recommended', exact=True).check()
         expect(pane.get_by_role('region', name='Unsaved changes')).to_be_hidden()
         pane.get_by_role('radio', name='Your own mix', exact=True).check()
         expect(pane.locator('details')).to_have_count(0)

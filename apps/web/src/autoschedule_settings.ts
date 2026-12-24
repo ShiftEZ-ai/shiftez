@@ -130,7 +130,7 @@ function entries(v:Values,factory:Values,parts:{search:(c:ReturnType<typeof dura
     ['scoring.wish_debt_cap',number('scoring.wish_debt_cap',{min:1,max:MAX_SCORE_INPUT,integer:false})],
     ...(['wish_priority_decay','wish_granted_credit','wish_history_periods'] as const).map((k):[string,SettingControl]=>[`scoring.${k}`,number(`scoring.${k}`,WISH_PRIORITY_FIELDS[k])]),
   ];
-  return rows.map(([k,c])=>[k,c,{fallback:factory[k]}]);
+  return rows.map(([k,c])=>[k,c,{fallback:factory[k],shown:k==='scoring.weights'}]);  // Recommended is the first of its cards
 }
 
 /** "Weights 35 / 25 / 40 / 10 / 5 · tiers 1 / 3 / 10 / 30" in the contract's order (SCORE_WEIGHT_LABELS, STRENGTH_LABELS). */

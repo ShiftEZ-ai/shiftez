@@ -449,8 +449,8 @@ and a desktop window narrowed below it gets the same rule at once.
   **Services, Duty types, Locations and Leave types are one short line each** (`record_list.ts`), as the Rules list: colour,
   name, code, at most two chips for what differs from the usual (Virtual, session hours, the place it is inside), one
   number under a heading that holds its unit, and Edit as a small mark. In use, in person and any location are silent;
-  Inactive, Archived, Upcoming and an end date are said. A gap is said once above the list with how many records have
-  it (a press lists them) and marked on a row, in a word ("Hours"), only while
+  Inactive, Archived, Upcoming and an end date are said. A gap is said once above the list, a button with how many
+  records have it, which lists them, and marked on a row, in a word ("Hours"), only while
   most records do have it; where most miss it the rows are silent and one that has it says so ("In person"). The opening hours
   most services keep are said there too ("Usual hours: …"); a row names only hours that differ. A repeated type is a group heading. The
   columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.

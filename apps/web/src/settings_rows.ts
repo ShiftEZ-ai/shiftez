@@ -108,6 +108,7 @@ export function leadTimesControl(value:unknown):SettingControl{
 
 export interface RowOptions{/** Said instead of the setting's own line (what this department has set up). */line?:string;
   /** Why it cannot be changed here, always shown. */locked?:string;/** The default when the server says it, not the contract. */fallback?:unknown;
+  /** The default is itself one of the choices shown, by name: no line says it a second time. */shown?:boolean;
   /** Beside the line: where the next step is. */link?:Node|null}
 export type SettingEntry=[key:string,control:SettingControl,options?:RowOptions];
 let rowIds=0;
@@ -121,7 +122,7 @@ function row(key:string,d:SettingDef,c:SettingControl,o:RowOptions){
   const says=[d.unit&&c.label?el('span',{class:'set-unit',id:id+'-unit'},d.unit):null,line?el('p',{class:'set-line',id:id+'-line'},line):null,o.locked?el('p',{class:'set-line set-locked',id:id+'-why'},o.locked):null];
   const described=[c.named.getAttribute('aria-describedby'),says[0]?.id,more?.id||says[1]?.id,says[2]?.id].filter(Boolean).join(' ');if(described)c.named.setAttribute('aria-describedby',described);
   const back=button('Use default',()=>{c.write(fallback);(c.inputs().find(i=>!i.disabled&&(i.type!=='radio'||(i as HTMLInputElement).checked))||c.named).focus();},'link-button',{'aria-label':`Use default for ${d.label}`});
-  const was=fallback===undefined?null:el('p',{class:'set-default',hidden:true},`Default: ${c.say(fallback)} `,o.locked?null:back);
+  const was=fallback===undefined||o.shown?null:el('p',{class:'set-default',hidden:true},`Default: ${c.say(fallback)} `,o.locked?null:back);
   c.node.classList.add('set-control');if(says[0])c.named.after(says[0]);
   const node=el('div',{class:'set-row'+(c.wide?' set-wide':''),'data-setting':key},el('div',{class:'set-text'},name,more?helpButton(`About ${d.label}`,d.more!,'set-help'):null,says[1],more,says[2],o.link||null),el('div',{class:'set-side'},c.node,was));
   return {key,d,c,node,fallback,sync:(edited:boolean)=>{node.classList.toggle('edited',edited);if(more){more.hidden=!edited;if(says[1])says[1].hidden=edited;}if(was)was.hidden=same(c.read(),fallback);}};

@@ -1075,6 +1075,46 @@ def test_a_held_button_holds_a_home_card_five_seconds_at_most_and_a_refusal_neve
             expect(page.get_by_text(DRAWN)).to_have_count(0)
 
 
+@pytest.mark.parametrize('pointer', INPUTS)
+def test_an_answer_that_waits_for_a_held_button_never_comes_back_over_a_refusal(browser, live_server, h, pointer):
+    """"Needs you" reads itself again at a moment its answer names (a delegation that starts or ends). A good answer waits for
+    the button; the next one is refused and drawn at once. Letting go brings nothing of the older one back."""
+    context, page = on_phone(browser, live_server, h, 390, 568, has_touch=pointer == 'touch')
+    try:
+        needs, reads = page.locator('#main .home-needs'), []
+
+        def home(route):
+            reads.append(route)
+            if len(reads) == 3:
+                route.fulfill(**refusal(403, 'FORBIDDEN'))
+            else:
+                reply = route_fetch(route)
+                route.fulfill(response=reply, json={**reply.json(), 'review_refresh_in_ms': 1000})
+        page.route(HOME, home)
+        page.reload()
+        home_drawn(page)
+        expect(needs).to_contain_text('A required notice')
+        button = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+        button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
+        press = Press(page, pointer, button)
+        pause_clock(page)
+        for count in (2, 3):  # the good one, then the refused one, while the button is held
+            wait_until(page, lambda: len(reads) >= count or page.clock.run_for(100), 'the card never read itself again')
+            reads_settled_in_press(page)
+        refused = needs.get_by_text('Not available for your role.')
+        wait_until(page, lambda: refused.count() or step_clock(page), 'the refusal waits for the press')
+        expect(needs).not_to_contain_text('A required notice')
+        press.release()
+        page.clock.resume()
+        page.wait_for_function('() => window.clicks')
+        page.clock.run_for(500)  # the press has ended for the page as well, and what waited for it has run
+        page.evaluate(FRAMES)
+        expect(refused).to_be_visible()
+        expect(needs).not_to_contain_text('A required notice')
+    finally:
+        context.close()
+
+
 # The rules themselves, on a small part of a real page: `part` holds the buttons One and Two and an input in its label;
 # `draw()` puts new ones in their place, the focus moving along, as a redraw of the app does.
 BENCH = """async () => {const dom = await importBundle('dom.js'), host = document.createElement('div');

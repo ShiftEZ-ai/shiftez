@@ -79,10 +79,15 @@ const joinNodes=(parts:(Child|Child[]|null|undefined|false)[]):Child[]=>parts.fi
 /** What a card draws moves what is below it: now, or once no button of the page is held down. */
 const whenFree=(run:()=>void)=>{const main=document.querySelector('#main');if(main)whenPressEnds(main,run);else run();};
 const unpressed=()=>new Promise<void>(whenFree);
+/** One more read or drawing of `host`. What it gives says whether it is still the newest: what waited for a button or a menu
+ *  never comes over something newer, a refusal above all. */
+const turns=new WeakMap<HTMLElement,number>();
+const turn=(host:HTMLElement)=>{const mine=(turns.get(host)||0)+1;turns.set(host,mine);return ()=>turns.get(host)===mine;};
 /** Whatever arrives while Home is still off-screen is kept; a visible skeleton settles first (loading.ts); content already
  *  read stays under an open menu, then gives way in place. `now`: a refused read's content never waits, menu or not. */
-const put=(host:HTMLElement,content:Node[],now=false)=>!host.isConnected?host.replaceChildren(...content)
-  :host.querySelector(':scope>.loading')?swapWhen(host,()=>now?null:unpressed(),...content):now?redraw(host,content):menuClosed(host).then(unpressed).then(()=>redraw(host,content));
+const put=(host:HTMLElement,content:Node[],now=false)=>{const newest=turn(host);
+  return !host.isConnected?host.replaceChildren(...content):host.querySelector(':scope>.loading')?swapWhen(host,()=>now?null:unpressed(),...content)
+    :now?redraw(host,content):menuClosed(host).then(unpressed).then(()=>{if(newest())redraw(host,content);});};
 const menuClosed=async(host:HTMLElement)=>{while(host.isConnected&&host.querySelector('.is-open'))await new Promise(done=>setTimeout(done,250));};
 /** New content for a card on screen: the reader's place and focus stay. */
 const redraw=(host:HTMLElement,content:Node[])=>{holdPlace(()=>keepFocus(host,()=>host.replaceChildren(...content)));sizeMounted();closeOrphanPopover();};
@@ -280,12 +285,12 @@ export function setupCard(ctx:Context,counts:Record<string,number>,rotas:number|
 
 /** A Home card: heading, a right-hand part (`aside`, filled by the loader when it depends on the data) and a body that
  *  loads alone — skeleton, then content, or the error with Retry. */
-function card(cls:string,title:string,load:(aside:HTMLElement)=>Promise<Node[]>,aside:Child='',rendered?:(body:HTMLElement)=>void){
+function card(cls:string,title:string,load:(aside:HTMLElement,newest:()=>boolean)=>Promise<Node[]>,aside:Child='',rendered?:(body:HTMLElement)=>void){
   const id=`home-${cls}-title`,right=el('span',{class:'home-aside'},aside),body=el('div',{class:'home-body'}),heading=el('h2',{id,tabindex:-1},title);
   const node=el('section',{class:`panel home-card home-${cls}`,'aria-labelledby':id},el('div',{class:'home-head'},heading,right),body);
   // A Retry keeps the reader's place (H-12): the heading once the card loaded, the new Retry if it failed again.
-  const run=(retried=false)=>{body.replaceChildren(skeleton('lines',`Loading ${title.toLowerCase()}…`));
-    waiting(node,load(right).then(async content=>{recovered(cls);await put(body,content);if(content.every(n=>n.parentNode===body))rendered?.(body);if(retried)heading.focus();},(e:Error)=>{if(sessionChanged(e))return;
+  const run=(retried=false)=>{const newest=turn(node);body.replaceChildren(skeleton('lines',`Loading ${title.toLowerCase()}…`));
+    waiting(node,load(right,newest).then(async content=>{if(!newest())return;recovered(cls);await put(body,content);if(content.every(n=>n.parentNode===body))rendered?.(body);if(retried)heading.focus();},(e:Error)=>{if(sessionChanged(e)||!newest())return;
       node.hidden=false;const again=loadFailed(title,e,retry,cls);void put(body,[again],refused(e));if(retried)again.querySelector('button')?.focus();}));};
   const retry=()=>run(true);
   run();
@@ -503,7 +508,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
   const node=el('section',{class:'panel home-card home-needs','aria-labelledby':'home-needs-title'},el('div',{class:'home-head'},heading,el('span',{class:'home-aside home-links'},extra||'')),body);
   // away: items a phone leaves to a desktop; they still count, so a phone never says All clear while one waits.
   let rows:Need[]|null=null,acks:Need[]=[],away:Need[]=[];
-  const draw=()=>whenFree(paint),paint=()=>{if(!rows)return;const all=[...acks,...rows];
+  const draw=()=>{const newest=turn(body);whenFree(()=>{if(newest())paint();});},paint=()=>{if(!rows)return;const all=[...acks,...rows];
     // D-021 (ruling 10 Nov, reverses H-05): the rows and "N items need a desktop" are on the card; the footer never
     // repeats their count, nor All clear (ME-17).
     // maintenance: it names them ("1 item needs a desktop: Rule change"), so a phone never hides what waits behind a count.
@@ -524,7 +529,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
   const take=(data:HomeData|Error,retried=false)=>{
     clearTimeout(reviewTimer);
     if(lifetime.aborted||!alive(node))return;
-    if(data instanceof Error){if(sessionChanged(data))return;status('What needs you is unavailable');
+    if(data instanceof Error){if(sessionChanged(data))return;if(refused(data))rows=null;status('What needs you is unavailable');
       const again=()=>read(true);
       const failed=loadFailed('what needs you',data,again,'needs');
       void put(body,[failed],refused(data));if(retried)failed.querySelector('button')?.focus();return;}
@@ -813,7 +818,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   if(hero)hero.hidden=true;
   // Add to calendar sits on the hero when there is one, else beside All.
   const subscribe=calendarButton(hooks.subscription,true);
-  const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async()=>{
+  const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async(_,newest)=>{
     const account=ctx.me,generation=offlineDutiesGeneration();
     const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),async path=>{
       try{return await hooks.readDutyCalendar(path);}
@@ -825,7 +830,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
     });
     if(hooks.phone&&ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
     const next=duties[0];
-    if(hero){await menuClosed(hero);await unpressed();if(!alive(list))return [];if(!next)hero.hidden=true;}
+    if(hero){await menuClosed(hero);await unpressed();if(!alive(list)||!newest())return [];if(!next)hero.hidden=true;}
     if(hero&&next){holdPlace(()=>keepFocus(hero,()=>drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next))));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     if(list.isConnected)restoreHomeSubscription(hooks.subscription);

@@ -1,16 +1,19 @@
 """A worker that is stopped in an orderly way hands its jobs over at once, and no late write of it counts (issue 4562)."""
 import os
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 
 from apps.api import models as m
@@ -147,6 +150,87 @@ def test_every_late_write_of_the_stopped_worker_is_refused(h, two, when):
         worker.prepare_deferred_generation(engine, first, settings)
     worker.hand_over_job(engine, job_id, claim['attempt'], deadline=soon())  # not even a second hand-over
     assert columns(h, job_id) == before
+
+
+def lease_over(h, job_id):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Job, job_id).heartbeat_at = m.now() - timedelta(seconds=JOB_LEASE_SECONDS + 1)
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
+def test_two_workers_that_see_the_run_at_the_same_moment_take_it_once(h, two, monkeypatch):
+    job_id = generation_job(h)
+    engine = two('old')
+    give_up(engine, worker.claim_pending(engine))
+    two('new')
+    seen, both = worker.lost_jobs, threading.Barrier(2, timeout=20)
+
+    def lost_jobs(*args, **kwargs):
+        lost = seen(*args, **kwargs)
+        both.wait()
+        return lost
+
+    monkeypatch.setattr(worker, 'lost_jobs', lost_jobs)
+    with ThreadPoolExecutor(2) as pool:
+        claims = list(pool.map(lambda _: worker.claim_pending(engine), range(2)))
+    [taken] = [claim for claim in claims if claim]
+    assert (taken['id'], taken['attempt']) == (job_id, 2)
+    assert [entry['status'] for entry in columns(h, job_id)['read_metadata']['attempt_history']] == ['handed_over']
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
+def test_a_hand_over_that_waits_for_the_worker_taking_the_run_changes_nothing(h, two, monkeypatch):
+    """The lease ended just before the stop, and another worker is recovering the run while the old one gives it up."""
+    job_id = generation_job(h)
+    engine = two('old')
+    claim = worker.claim_pending(engine)
+    lease_over(h, job_id)
+    two('new')
+    recover, late = worker.recover_job, threading.Thread(target=give_up, args=(engine, claim))
+
+    def recover_job(db, job):
+        recover(db, job)
+        db.flush()
+        late.start()
+        until, waits = soon(4), False
+        while not waits and time.monotonic() < until:
+            with engine.connect() as other:
+                waits = other.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
+                                          "AND wait_event_type = 'Lock')"))
+        assert waits, 'The hand-over did not wait for the row'
+
+    monkeypatch.setattr(worker, 'recover_job', recover_job)
+    taken = worker.claim_pending(engine)
+    late.join(20)
+    assert not late.is_alive() and (taken['id'], taken['attempt']) == (job_id, 2)
+    row = columns(h, job_id)
+    assert (row['status'], row['attempts'], row['worker_id']) == ('running', 2, 'new')
+    assert hand_over.KEY not in row['read_metadata'] and row['error_code'] == 'WORKER_LEASE_EXPIRED'
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
+def test_a_worker_that_comes_during_the_hand_over_takes_the_run_in_its_next_pass(h, two, monkeypatch):
+    job_id = generation_job(h)
+    engine = two('old')
+    claim = worker.claim_pending(engine)
+    lease_over(h, job_id)
+    signalled, during = worker.live.signal, []
+
+    def before_the_commit(*args, **kwargs):
+        monkeypatch.setattr(worker.live, 'signal', signalled)
+        during.append(worker.claim_pending(two('new')))
+        return signalled(*args, **kwargs)
+
+    monkeypatch.setattr(worker.live, 'signal', before_the_commit)
+    give_up(engine, claim)
+    assert during == [None] and columns(h, job_id)['worker_id'] is None
+    assert worker.claim_pending(two('new'))['attempt'] == 2
+    row = columns(h, job_id)
+    assert [entry['status'] for entry in row['read_metadata']['attempt_history']] == ['handed_over']
+    assert row['error_code'] is None
 
 
 @BOTH
@@ -384,36 +468,102 @@ if mode != 'free':
     cp_sat.generate = held
 from apps.worker import main, orderly_stop
 orderly_stop.END_SECONDS = 4 if mode == 'deaf' else orderly_stop.END_SECONDS
+if mode == 'away':
+    orderly_stop.HAND_OVER_SECONDS = 2
 main.main()
 """
 
 
-@pytest.mark.skipif(os.name == 'nt', reason='SIGTERM ends a process at once there')
-@pytest.mark.parametrize('mode', ['kind', 'deaf'], ids=['its search ends', 'the solver does not come back'])
-def test_a_real_worker_hands_over_on_sigterm_and_ends(h, tmp_path, monkeypatch, mode):
+@contextmanager
+def real_worker(h, tmp_path, mode, job_id):
+    """The worker 'old' as a process of its own that is searching; `said()` is its log."""
     from packages.domain.time import now as clock_now
-    job_id = generation_job(h)
     env = {**os.environ, 'ROTA_SOLVER_WORKERS': '1', 'ROTA_WORKER_ID': 'old', 'ROTA_GENERATION_ENGINE': 'cp_sat',
            'DATABASE_URL': h.settings.database_url}
-    with open(tmp_path / 'worker.log', 'w', encoding='utf-8') as log:
+    path = tmp_path / 'worker.log'
+
+    def said():
+        return path.read_text(encoding='utf-8')
+
+    with open(path, 'w', encoding='utf-8') as log:
         process = subprocess.Popen([sys.executable, '-c', WORKER, 'old', mode, clock_now().isoformat()], env=env, stdout=log,
                                    stderr=log, cwd=Path(__file__).resolve().parents[1])
-        said = Path(log.name)
         try:
             until = soon(90)
             stage = None
             while stage != 'finding' and process.poll() is None and time.monotonic() < until:
                 time.sleep(.1)
                 stage = (columns(h, job_id)['progress'] or {}).get('stage')
-            assert stage == 'finding', said.read_text(encoding='utf-8')[-3000:]
-            process.send_signal(signal.SIGTERM)
-            process.send_signal(signal.SIGTERM)  # a second one does not cut it short
-            code = process.wait(30)
+            assert stage == 'finding', said()[-3000:]
+            yield process, said
         finally:
             process.kill()
             process.wait()
+
+
+ON_POSIX = pytest.mark.skipif(os.name == 'nt', reason='SIGTERM ends a process at once there')
+
+
+@ON_POSIX
+@pytest.mark.parametrize('mode', ['kind', 'deaf'], ids=['its search ends', 'the solver does not come back'])
+def test_a_real_worker_hands_over_on_sigterm_and_ends(h, tmp_path, monkeypatch, mode):
+    job_id = generation_job(h)
+    with real_worker(h, tmp_path, mode, job_id) as (process, said):
+        process.send_signal(signal.SIGTERM)
+        process.send_signal(signal.SIGTERM)  # a second one does not cut it short
+        code = process.wait(30)
     row = columns(h, job_id)
-    assert (row['status'], row['attempts'], row['worker_id']) == ('running', 1, None), said.read_text(encoding='utf-8')[-3000:]
+    assert (row['status'], row['attempts'], row['worker_id']) == ('running', 1, None), said()[-3000:]
     assert code == (128 + signal.SIGTERM if mode == 'deaf' else 0)
     monkeypatch.setattr(worker, 'WORKER_ID', 'new')
     assert worker.claim_pending(h.app.state.engine)['attempt'] == 2
+
+
+@ON_POSIX
+@pytest.mark.parametrize('mode', ['kind', 'away'], ids=['in time', 'too late'])
+def test_a_second_sigterm_while_the_hand_over_waits_for_the_database(h, two, tmp_path, mode):
+    """Too late: the worker ends all the same, and the run waits for its lease as after a crash, which costs one try."""
+    job_id = generation_job(h)
+    with real_worker(h, tmp_path, mode, job_id) as (process, said):
+        busy = sqlite3.connect(h.app.state.engine.url.database, timeout=20, isolation_level=None)
+        try:
+            busy.execute('BEGIN IMMEDIATE')
+            process.send_signal(signal.SIGTERM)
+            until = soon(10)
+            while 'worker_stop_requested' not in said() and time.monotonic() < until:
+                time.sleep(.05)
+            time.sleep(.5)
+            process.send_signal(signal.SIGTERM)
+            time.sleep(.5)
+            assert process.poll() is None, said()[-3000:]  # it still tries
+            if mode == 'away':
+                process.wait(30)
+        finally:
+            busy.close()
+        process.wait(30)
+    row, new = columns(h, job_id), two('new')
+    if mode == 'kind':
+        assert row['worker_id'] is None and 'job_handed_over' in said(), said()[-3000:]
+        assert worker.claim_pending(new)['attempt'] == 2 and columns(h, job_id)['error_code'] is None
+        return
+    assert (row['status'], row['attempts'], row['worker_id']) == ('running', 1, 'old') and 'job_hand_over_failed' in said()
+    assert worker.claim_pending(new) is None
+    lease_over(h, job_id)
+    assert worker.claim_pending(new)['attempt'] == 2
+    assert columns(h, job_id)['error_code'] == 'WORKER_LEASE_EXPIRED'
+
+
+@ON_POSIX
+def test_a_signal_ends_the_sleep_between_two_passes_only_once():
+    """The first one ends the sleep; the next ones must not break off the wait for the hand-over that follows."""
+    stop, before = OrderlyStop(), signal.getsignal(signal.SIGTERM)
+    unlisten = stop.listen(lambda: None)
+    try:
+        stop.sleeping = True
+        with pytest.raises(SystemExit):
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+        assert stop.asked.is_set()
+    finally:
+        unlisten()
+    assert signal.getsignal(signal.SIGTERM) is before

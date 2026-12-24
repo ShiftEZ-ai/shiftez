@@ -117,6 +117,7 @@ class OrderlyStop:
 
         def in_the_main_thread(_signal, _frame):
             if self.sleeping:
+                self.sleeping = False  # once only: another signal must not break off the wait for the hand-over
                 self.ask()
                 raise SystemExit(0)
 

@@ -70,7 +70,7 @@ import {relatedPage,refreshRelated} from './bulk_children.js';
 import {setRuleNumber} from './bulk_rule.js';
 import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
 import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
-import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,flight,skeleton,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
+import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,flight,skeleton,stillLoading,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
 import {selectionBar} from './selection_bar.js';
@@ -2826,18 +2826,19 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   // Home redrawn in the background (a live update) keeps its page and frame on screen, and in use, until the new cards
   // have answered; then only the parts that differ change (home.ts patchHome). Never for another person or role.
   const homeNow=view==='home'&&!waited&&frame?.root.isConnected&&frame.key===frameKey()?document.querySelector<HTMLElement>('#main[data-loaded-view=home] [data-home]'):null;
-  // Configuration: switching sections keeps the old section on screen (inert) until the new one is ready, instead of a
-  // blank "Loading…". shortcut: Configuration only; pages that query their own DOM while loading would see the stale copy.
-  // SW3-A-23: the Fix list too: a background refresh keeps the list on screen (inert) instead of the page skeleton.
-  const previous=changedPage||homeNow||!(view==='configuration'||view==='schedule'&&schedSubPage()||!waited)?[]:[...document.querySelector('#main')?.childNodes||[]];
-  // A live update's redraw reads while that page stays usable, so someone may open a filter or a dialog on it meanwhile.
-  // What the frame shows for it (title, actions, footer status) is kept, so the redraw can give way at the swap (below).
-  const frameShown=quiet&&!keep&&previous.length?{title:document.querySelector('.topbar .page-title'),actions:[...document.querySelector('.topbar .page-actions')?.childNodes||[]],
-    status:[...document.querySelector('.app-footer .page-status')?.childNodes||[]]}:null;
   // The same page already on screen: if this read fails at the server or the connection, it stays (with the stale banner).
   // Another rota's Fix list is another page.
   const draftIn=(hash:string)=>new URLSearchParams(hash.split('?')[1]).get('draft');
   const shownBefore=!changedPage&&!keep&&draftIn(renderedHash)===draftIn(location.hash)&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
+  // Until the new one is ready the old page stays on screen (inert), instead of a blank "Loading…": a Configuration section
+  // while the next one is opened, the Fix list (SW3-A-23), and any page read again at its own address, as after a save
+  // made on it. Never one held from before a change of role or rota (`earlier`).
+  const sameShown=!earlier&&shownBefore.length>0&&location.hash===renderedHash;
+  const previous=changedPage||homeNow||!(view==='configuration'||view==='schedule'&&schedSubPage()||!waited||sameShown)?[]:[...document.querySelector('#main')?.childNodes||[]];
+  // A live update's redraw reads while that page stays usable, so someone may open a filter or a dialog on it meanwhile.
+  // What the frame shows for it (title, actions, footer status) is kept, so the redraw can give way at the swap (below).
+  const frameShown=quiet&&!keep&&previous.length?{title:document.querySelector('.topbar .page-title'),actions:[...document.querySelector('.topbar .page-actions')?.childNodes||[]],
+    status:[...document.querySelector('.app-footer .page-status')?.childNodes||[]]}:null;
   const keptBanner=refreshFailed&&staleBanner&&shownBefore.includes(staleBanner.node)?staleBanner.node:null;
   const keptFailed=shownBefore.find((n):n is HTMLElement=>n instanceof HTMLElement&&n.matches('.redraw-failed'))||null;
   // The same for the rota on screen, read again at the same address (its failed read comes wrapped: rotaFailed).
@@ -2894,7 +2895,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   };
   if(keep)main.removeAttribute('data-loaded-view');else if(!homeNow){if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
     // (#main only now: focusing it while empty lays the page out short, and the reader's place is lost.)
-    if(document.activeElement===document.body){if(active?.isConnected)active.focus({preventScroll:true});else if(pageHeld)focusRedrawnMain(main);}staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);}else body.append(sk!);}
+    if(document.activeElement===document.body){if(active?.isConnected)active.focus({preventScroll:true});else if(pageHeld)focusRedrawnMain(main);}staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);
+    if(waited)stillLoading(body,()=>serial===renderSerial&&body.isConnected&&previous.some(n=>n.parentNode===body));}else body.append(sk!);}
   // maintenance: a read meeting rules being rebuilt (api.ts projectionReady): the old content gives way to the page's skeleton.
   let waiting=sk;const updating=()=>{if(serial!==renderSerial||waiting||keep||homeNow)return;waiting=pageSkeleton();body.inert=false;body.replaceChildren(waiting);};
   window.addEventListener('projection-updating',updating);

@@ -1843,6 +1843,11 @@ DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the w
 # A mandatory limit without a number in any line (packages/domain/rule_numbers.py).
 NO_NUMBER = 'This rule has no number, so it limits nothing.'
 NO_NUMBER_FIX = 'Enter one, or retire the rule.'
+LIMIT_ALREADY_ENDED = 'This limit would already have ended on {day}. Enter a later start.'
+# A mandatory limit counted over one block, which the app itself ends after a year (rule_lines.limits_running_out).
+LIMIT_RUNS_OUT = 'This mandatory limit runs out. After its last day it is no longer checked.'
+LIMIT_RAN_OUT = 'This mandatory limit has run out. It is no longer checked.'
+LIMIT_RUN_OUT_FIX = 'Under Needs attention, renew it for a year or let it end.'
 # A stored rule that does not match the contract (packages/domain/rule_damage.py): one sentence, true of every damage.
 RULE_DAMAGED = 'This rule is damaged and may not apply as written.'
 RULE_DAMAGED_FIX = 'Retire it, then add it again.'
@@ -5710,8 +5715,8 @@ class RotaReviewItem(Schema):
 
 
 class DutyRelativeDateNotice(Schema):
-    """What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory
-    limit without a number. It never blocks a rota by itself."""
+    """What a stored rule that does not do what it says does now: a line with a date relative to the duty, a mandatory
+    limit without a number, or one that the app ends. It never blocks a rota by itself."""
     rule_id: str
     name: str | None = None
     status: str | None = None
@@ -5721,7 +5726,7 @@ class DutyRelativeDateNotice(Schema):
     catalogue_id: str | None = None
     line: int | None = Field(default=None, ge=0)
     line_id: str | None = None
-    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number', 'damaged')]
+    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number', 'runs_out', 'ran_out', 'damaged')]
     opens: bool | None = Field(default=None, exclude_if=lambda value: value is None)  # of a damaged rule: whether its page can be opened
     mandatory: bool
     starts_on: date | None = None

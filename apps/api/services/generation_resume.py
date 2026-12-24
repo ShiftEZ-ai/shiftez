@@ -305,15 +305,26 @@ def requeue_conflicted_generation(job, snapshot, search_control, *, prepared, ch
     job.revision += 1
 
 
+EVIDENCE_DELETE = 10_000  # rows of one statement: a run may have many times more, and each statement has a time limit
+
+
+def delete_candidate_evidence(connection, job_id, start=0):
+    """Remove a run's candidate rows from `start` on."""
+    evidence = m.JobCandidateEvidence.__table__
+    last = connection.scalar(select(func.max(evidence.c.ordinal)).where(evidence.c.job_id == job_id))
+    for first in range(start, -1 if last is None else last + 1, EVIDENCE_DELETE):
+        connection.execute(delete(evidence).where(
+            evidence.c.job_id == job_id, evidence.c.ordinal >= first, evidence.c.ordinal < first + EVIDENCE_DELETE))
+
+
 def clear_candidate_evidence(db, job, *, replacing=False):
     """Clear rows no result refers to, under the lock on their run: an earlier phase's, or an attempt's that ended early."""
     if not replacing and (job.status not in {'failed', 'cancelled'}
                           or CANDIDATE_EVIDENCE_REF in (job.result or {})):
         return
-    evidence = m.JobCandidateEvidence.__table__
     owner = select(m.Job.id).where(m.Job.id == job.id, m.Job.department_id == job.department_id,
                                    m.Job.kind == 'generation')
-    db.connection().execute(delete(evidence).where(evidence.c.job_id == owner.scalar_subquery()))
+    delete_candidate_evidence(db.connection(), owner.scalar_subquery())
 
 
 def resume_expired(job, days):

@@ -11,7 +11,7 @@ import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewIte
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree,displayLineNote} from './rule_catalogue.js';
+import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree,displayLineNote,hasRunOut,learnRunOut} from './rule_catalogue.js';
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
@@ -32,7 +32,7 @@ import {WAITING,linesOf,isOn,numberText,noLimitWords,draftOf,draftView,keepDraft
   type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ruleNotice,writeAddress} from './routes.js';
-import {ruleProblemMark} from './rule_notices.js';
+import {ruleProblemMark,runsOut} from './rule_notices.js';
 
 type Mode=NonNullable<RulesViewSettings['mode']>;
 /** `order`: the columns after Rule / who, as moved (Move left / right). `filters` + `conditions`: the shared Filter's
@@ -92,12 +92,15 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
   shadowed:{label:'Applies to no one',tone:'warn',level:'could',about:'more specific lines replace every number it sets, for all its people today'},
   both:{label:'Both apply',tone:'warn',level:'could',about:'equally specific lines both count; the stricter number binds'},
   duplicate:{label:'Duplicate',tone:'err',level:'must',about:'the same who, where and days twice'},
+  ended:{label:'Ended',tone:'warn',level:'could',about:'a mandatory limit that is no longer checked'},
   ending:{label:'Ending soon',tone:'info',level:'could',about:`valid dates end within ${RULE_ENDING_DAYS} days`},
   counting_ends:{label:'Counting ends early',tone:'warn',level:'could',about:'a counting period ends before the line stops applying'},
   nobody:{label:'Reaches nobody',tone:'',level:'could',about:'no active person matches today'},
   blocks:{label:'Blocks a draft',tone:'err',level:'must',about:'a mandatory line causes schedule issues'}};
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
 const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:'',level:'could' as const};
+/** The kind an issue is shown as: one whose last day has passed is no longer "ending soon". */
+const shownKind=(x:Issue)=>x.kind==='ending'&&x.facts.days<0?'ended':x.kind;
 /** Older-kind proposals are rows of Waiting for approval: their one property is that they wait, so they show when the
  *  Filter asks for waiting rules and nothing else in it excludes them; a search matches their name. */
 export const olderShown=(older:Row[],t:Conditions|null,name?:(text:string)=>boolean):Row[]=>
@@ -185,9 +188,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // (a missing grouping already reads the new default); widths, wraps and the rest stay, and a grouping chosen since is kept.
     if(!kept.question_default){if(kept.group==='family')kept.group='question';kept.question_default=true;write(store,{...kept,viewId:id});}state={...kept,conditions:kept.conditions||null,then_sort:kept.then_sort||[],widths:kept.widths||{}};viewId=id;}
   const s=state;
-  const openWaiting=new URLSearchParams(location.hash.split('?')[1]||'').get('status')==='waiting';
+  const linked=new URLSearchParams(location.hash.split('?')[1]||'').get('status'),openWaiting=linked==='waiting';
   if(openWaiting){viewId='';preset='';s.mode='rules';s.filters={state:[WAITING]};s.conditions=null;write(store,{...s,viewId});}
-  const clearWaitingQuery=()=>{if(new URLSearchParams(location.hash.split('?')[1]||'').get('status')==='waiting')writeAddress('#rules');};
+  const openAttention=linked==='attention';
+  if(openAttention){viewId='';preset='';s.mode='attention';s.filters={};s.conditions=null;s.group='kind';write(store,{...s,viewId});}
+  const clearWaitingQuery=()=>{if(['waiting','attention'].includes(new URLSearchParams(location.hash.split('?')[1]||'').get('status')||''))writeAddress('#rules');};
   // By question needs the projection; when its read failed (rule_catalogue.ts says so) the list groups by family.
   const grouping=(v:State=s)=>v.group==='question'&&!byQuestion?'family':v.group;
   // A rule's summary by its catalogue entry: the first the server lists (its order), never a wording of our own.
@@ -202,8 +207,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const names=namer(ctx),all=unlisted.length?data.entries.filter(e=>e.rule||e.proposed||!unlistedNames.has(e.name)):data.entries,byId=new Map(all.map(e=>[e.id,e])),families=new Map(data.families.map(f=>[f.id,f.name]));
   // Catalogue v2 defaults to current lines; retained empty/off/ended data is available in the collection filter.
   const validity=new Map(captured?all.flatMap(e=>Object.entries(e.line_validity||{})):[]);
+  if(!captured)learnRunOut(data.rule_notices);
   const effective=(l:RuleLine)=>validity.get(l.id)?.effective??effectiveOf(l,data.day);
-  const v2=data.catalogue_version===2,ended=(l:RuleLine)=>v2&&effective(l)==='ended';
+  const v2=data.catalogue_version===2,ended=(l:RuleLine)=>v2&&effective(l)==='ended'&&!hasRunOut(l);
   // Read through draftView (no copy of every line per question): the list asks these several times per rule per draw.
   const availability=(e:Entry)=>!ruleView(e).lines.length?'Empty':!isOn(e)?'Off':ruleView(e).lines.every(ended)?'Ended only':'In use';
   const current=(e:Entry)=>!v2||!!e.proposed||ruleChanges(e)>0||isOn(e)&&ruleView(e).lines.some(l=>!ended(l));
@@ -237,7 +243,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const issues=()=>actionableAll.filter(x=>!x.acknowledged&&(captured||!applied.has(x.id))),acked=actionableAll.filter(x=>x.acknowledged);
   const attentionCount=attentionLineCount;
   /** One number for actionable items needing attention, matching the Needs attention view. */
-  const attentionTotal=()=>attentionCount(issues())+new Set((data.rule_notices||[]).map(n=>n.rule_id)).size;
+  const attentionTotal=()=>attentionCount(issues())+new Set((data.rule_notices||[]).filter(n=>!runsOut(n)).map(n=>n.rule_id)).size;  // a limit the app ends is an issue of its own
   /** Acknowledge issues for everyone (or take that back), with Undo; the page reads them again from the server. */
   async function ack(list:Issue[],on:boolean,note=''){
     if(!list.length)return false;
@@ -325,7 +331,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   let saved:SavedView<Saved>[]=[],viewsError:unknown=null;
   const loadSaved=()=>{void readViews<Saved>('rule-tree',saved).then(outcome=>{
     if(outcome.status==='unavailable'){viewsError=outcome.error;toolbar.sync();return;}
-    viewsError=null;saved=outcome.data;const open=openWaiting?undefined:openingView('rule-tree',saved);
+    viewsError=null;saved=outcome.data;const open=openWaiting||openAttention?undefined:openingView('rule-tree',saved);
     if(open!==undefined&&((open?.id||'')!==viewId||!open&&!!preset)){viewId=open?.id||'';preset='';Object.assign(s,open?stateOf(open.definition):{...DEFAULT,filters:{},then_sort:[]});save();rebuild();return;}
     if(viewId&&!saved.some(x=>x.id===viewId)){viewId='';save();}toolbar.sync();
   }).catch(e=>{if(!sessionChanged(e))throw e;});};
@@ -664,7 +670,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       el('span',{class:'rt-n','aria-label':`${e.name} · Line ${n+1}${slotKinds?` (${slotKinds})`:''}`},String(n+1)),
       el('span',{class:'rt-ln-who'},pills(ctx,l.who,names,'Everyone',openTag,'Who',2,marks)),
       el('span',{class:'rt-ln-what'},el('span',{class:'rt-ln-when'},...when.flatMap((w,i)=>i?[' · ',w]:[w])),el('span',{class:'rt-ln-num'},...lock,num,tail),
-        el('span',{class:'rt-ln-flags'},state?badge(state,'info'):'',ov.some(o=>isActionableOverlap(e,l,o,liveByRule.get(e.id)||new Map(),data.day,effective))?badge('⚠ Overlaps','warn'):'',days!==null&&days>=0&&days<=RULE_ENDING_DAYS?badge(`⚠ Ends in ${plural(days,'day')}`,'warn'):'',
+        el('span',{class:'rt-ln-flags'},state?badge(state,'info'):'',ov.some(o=>isActionableOverlap(e,l,o,liveByRule.get(e.id)||new Map(),data.day,effective))?badge('⚠ Overlaps','warn'):'',days!==null&&days>=0&&days<=RULE_ENDING_DAYS?badge(`⚠ Ends in ${plural(days,'day')}`,'warn'):hasRunOut(l)&&l.ends_on?badge(`⚠ Ended ${formatDate(lastIncludedDate(l.ends_on))}`,'warn'):'',
           reached===0?reachNode(reached,l,data.day):'')),
       el('span',{class:'rt-ln-open'},captured?'':button('↗',()=>go(`rules/${e.id}/${l.id}`),'',{class:'icon-button bare','aria-label':`Open line ${n+1} of ${e.name}`,'data-tip':'Open in the rule'})));
   }
@@ -772,14 +778,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function issuesShown(v:State=s){
     const shown=v.mode==='acknowledged'?acked:issues(),q=searching(v),t=tree(v);
     return {shown,list:shown.filter(x=>{const e=byId.get(x.catalogue_id);
-      const f:Record<string,string[]>={kind:[KINDS[x.kind]?.label||x.kind],rule:[e?.name||'']};
-      const hit=!q||(normalSearch(v.search_options)?[e?.name,KINDS[x.kind]?.label,what(x)].some(q.name):q.name([e?.name,KINDS[x.kind]?.label,what(x)].join(' ')))||!!e&&linesOf(e).some(l=>x.line_ids.includes(l.id)&&q.line(e,l));
+      const f:Record<string,string[]>={kind:[KINDS[shownKind(x)]?.label||x.kind],rule:[e?.name||'']};
+      const hit=!q||(normalSearch(v.search_options)?[e?.name,KINDS[shownKind(x)]?.label,what(x)].some(q.name):q.name([e?.name,KINDS[shownKind(x)]?.label,what(x)].join(' ')))||!!e&&linesOf(e).some(l=>x.line_ids.includes(l.id)&&q.line(e,l));
       return hit&&(!t||holds(t,k=>f[k]||[],choice));})};
   }
   function drawAttention(){
     const {shown,list}=issuesShown();
     const tbody=el('tbody',{role:'rowgroup'});
-    const kinds=s.group===''?[{kind:'',items:list}]:[...Object.keys(KINDS),...new Set(list.map(x=>x.kind).filter(k=>!KINDS[k]))].map(kind=>({kind,items:list.filter(x=>x.kind===kind)})).filter(g=>g.items.length);
+    const kinds=s.group===''?[{kind:'',items:list}]:[...Object.keys(KINDS),...new Set(list.map(shownKind).filter(k=>!KINDS[k]))].map(kind=>({kind,items:list.filter(x=>shownKind(x)===kind)})).filter(g=>g.items.length);
     const pick=(label:string,ids:string[])=>{const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':label}) as HTMLInputElement;
       setTriState(b,triStateOf(ids.filter(i=>picked.has(i)).length,ids.length));b.addEventListener('change',()=>{for(const i of ids)b.checked?picked.add(i):picked.delete(i);draw();});return checkTarget(b);};
     for(const g of kinds){
@@ -788,9 +794,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       for(const x of g.items)tbody.append(issueRow(x,pick));
     }
     // The Fix list's level words (DESIGN.md), from each kind's level (KINDS), never its badge tone.
-    const must=list.filter(x=>kindOf(x.kind).level==='must').length;
+    const must=list.filter(x=>kindOf(shownKind(x)).level==='must').length;
     count.textContent=[levelCounts(must,list.length-must),sourceLabel].filter(Boolean).join(' · ');toolbar.shown(list.length,shown.length,['issue','issues']);
-    const notices=s.mode==='attention'?ruleProblemMark(data.rule_notices,o.openNotice):[];
+    const notices=s.mode==='attention'?ruleProblemMark(data.rule_notices?.filter(n=>!runsOut(n)),o.openNotice):[];
     body.replaceChildren(...notices,list.length?el('div',{class:'table-scroll rt-scroll',tabindex:0,'aria-label':'Issues'},el('table',{class:'dt-table rt-table rt-issues',role:'table'},
       el('thead',{role:'rowgroup'},el('tr',{role:'row'},el('th',{class:'dt-check',role:canEdit?'columnheader':'cell',...(canEdit?{'aria-label':'Select'}:{})},canEdit?pick('Select every issue shown',list.map(x=>x.id)):''),...ISSUE_COLS.map(c=>{
         const button=columnHeader({label:c.label,wrap:{on:s.wrap.includes(c.key),set:on=>setWrapped(c.key,on)},wrapAll:{on:allWrapped(),set:setWrapAll},
@@ -806,7 +812,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(body.isConnected)closeOrphanPopover();
     // Every issue picked, also one a search or filter hides now: the bar's count and its actions agree.
     const chosenIssues=()=>shown.filter(x=>picked.has(x.id));
-    const detail=[...new Set(chosenIssues().map(x=>KINDS[x.kind]?.label))].join(' · ');
+    const detail=[...new Set(chosenIssues().map(x=>KINDS[shownKind(x)]?.label))].join(' · ');
     if(s.mode==='acknowledged'){bar.show(picked.size&&canEdit?{count:picked.size,noun:['issue','issues'],detail,clear:()=>{picked.clear();draw();},actions:[
       {label:'Take back',icon:'reset',run:()=>void ack(chosenIssues(),false)}]}:null);return;}
     bar.show(picked.size&&canEdit?{count:picked.size,noun:['issue','issues'],detail,clear:()=>{picked.clear();draw();},actions:[
@@ -815,9 +821,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   /** Draft fixes and shared acknowledgements have different effects; confirm their actual union before changing either. */
   function applyRecommended(chosen:Issue[]){
-    const ready=chosen.filter(x=>{const e=byId.get(x.catalogue_id);return e&&editable(e)&&x.fixes[0].kind!=='resolve';});
+    const ready=chosen.filter(x=>{const e=byId.get(x.catalogue_id);return e&&editable(e)&&x.fixes[0].kind!=='resolve'&&x.fixes[0].recommended;});
     const keep=ready.filter(x=>!x.fixes[0].ops.length),edits=ready.filter(x=>x.fixes[0].ops.length),skipped=chosen.length-ready.length;
-    const left=skipped?`${plural(skipped,'issue')} must be opened individually (a draft rota or a rule awaiting approval).`:'';
+    const left=skipped?`${plural(skipped,'issue')} must be opened individually (a draft rota, a rule awaiting approval, or a choice only you can make).`:'';
     if(!ready.length){notify(left||'No recommended fixes selected.','info');return;}
     const run=async(note='')=>{
       let staged=0;for(const x of edits)if(fix(x,x.fixes[0],false))staged++;
@@ -839,6 +845,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(x.kind==='inherits')return `${cap(L(f.line))} inherits ${Object.entries(f.inherited as Record<string,{value:number;from:string}>).map(([k,v])=>`${k} ${numberText(v)} from ${L(v.from)}`).join(' and ')}, which contradicts its own numbers`;
     if(x.kind==='both')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} both apply to ${p}: the stricter number binds`;
     if(x.kind==='duplicate')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} are the same line (who, where, days and what they count)`;
+    if(x.kind==='ending'&&f.days<0)return `Ended ${formatDate(f.last_day)}. No longer checked`;
     if(x.kind==='ending')return `Ends ${formatDate(f.last_day)} (${plural(f.days,'day')})`;
     if(x.kind==='counting_ends')return countingEndText(f as unknown as {counting_end:string;validity_end:string|null});
     if(x.kind==='nobody')return 'No active person matches this scope today';
@@ -858,9 +865,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // The line a removal targets: its own id, else its one op's (a fix may carry only the op).
     if(f.kind==='remove')return `Remove ${L(f.line_id??f.ops[0]?.line_id??x.line_ids[0])}`+(f.recommended&&x.kind==='both'?` (${L(x.line_ids.find(i=>i!==f.line_id)!)} already covers it)`:'');
     if(f.kind==='extend')return `Extend to ${formatDate(lastIncludedDate(f.ops[0].ends_on!))}`;
+    if(f.kind==='renew')return `Renew for a year from ${formatDate(f.ops[0].renew!.starts_on)}`;
     if(f.kind==='advisory')return `Make ${f.ops.map(op=>L(op.line_id)).join(', ')} advisory`;
     if(f.kind==='resolve')return `Open Fix list (${f.workspace})`;
-    const outcome={both:'Keep both',ending:'Let it end',nobody:'Keep',duplicate:'Keep both'}[x.kind]||'Keep';
+    const outcome={both:'Keep both',ending:'Let it end',ended:'Leave it ended',nobody:'Keep',duplicate:'Keep both'}[shownKind(x)]||'Keep';
     return action?`${outcome} · acknowledge…`:outcome;
   }
   function issueRow(x:Issue,pick:(label:string,ids:string[])=>HTMLElement){
@@ -886,16 +894,16 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     };
     const bestLabel=isOverlap&&!best.ops.length&&x.kind==='both'?'Keep both':fixWords(x,best,true);
     const extraFixes=isOverlap?overlapChoices():can&&rest.length?rest.map(f=>button(fixWords(x,f,true),()=>fix(x,f),'',{class:'link-button'})):[];
-    return el('tr',{class:'rt-issue',role:'row','data-issue':x.id},el('td',{class:'dt-check',role:'cell'},canEdit?pick(`Select ${KINDS[x.kind]?.label} in ${e?.name}`,[x.id]):''),
+    return el('tr',{class:'rt-issue',role:'row','data-issue':x.id},el('td',{class:'dt-check',role:'cell'},canEdit?pick(`Select ${KINDS[shownKind(x)]?.label} in ${e?.name}`,[x.id]):''),
       cell('issue-rule',wrapped('issue-rule').trim(),e?
         captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}):''),
       cell('issue-lines',wrapped('issue-lines').trim(),x.lines.length?lineCell:el('span',{class:'muted'},'The rule')),
       cell('issue-what',wrapped('issue-what').trim(),el('span',{class:'rt-what-text'},description)),
       cell('issue-recommendation',(a?'rt-acked':'rt-recommendation')+wrapped('issue-recommendation'),el('div',{class:'rt-rec'},
-        el('div',{class:'rt-best'},el('small',{class:'rt-star'},'★ Recommended'),
+        el('div',{class:'rt-best'},best.recommended?el('small',{class:'rt-star'},'★ Recommended'):'',
           !a&&can?button(bestLabel,()=>fix(x,best),'secondary small rt-recommended-action'):el('span',{class:'rt-choice'},fixWords(x,best))),
         a?el('div',{class:'rt-ack-detail'},el('div',{},`Acknowledged · ${a.by||'Someone'} · ${formatDate(a.at)}`),a.note?el('small',{class:'muted'},a.note):'',
-          canEdit?button('Take back',()=>void ack([x],false),'',{class:'link-button','aria-label':`Take back the acknowledgement of ${KINDS[x.kind]?.label} in ${e?.name}`}):'')
+          canEdit?button('Take back',()=>void ack([x],false),'',{class:'link-button','aria-label':`Take back the acknowledgement of ${KINDS[shownKind(x)]?.label} in ${e?.name}`}):'')
         :extraFixes.length?el('div',{class:'rt-fixes'},...extraFixes):'')));
   }
   /** A fix goes into the rule's draft (the same proposal as every other change); keeping is an acknowledgement. */
@@ -910,6 +918,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     for(const op of f.ops){const i=d.lines.findIndex(l=>l.id===op.line_id),stored=linesOf(e).find(l=>l.id===op.line_id);
       if(i<0){if(op.remove)continue;return blocked();}if(!stored)return blocked();
       const line=d.lines[i];
+      // The old line stays until its last day. What a conversion or an offer fixed on it belongs to that line alone.
+      if(op.renew){const {source_bindings,source_default,overtime_pins,...again}=JSON.parse(JSON.stringify(stored)) as RuleLine;
+        if(again.period?.kind==='block')again.period={kind:'block'};  // the old line's counting dates are its own
+        d.lines.splice(i+1,0,{...again,id:crypto.randomUUID(),...op.renew} as RuleLine);continue;}
       if(op.remove){if(!same(line,stored))return blocked();d.lines.splice(i,1);continue;}
       if(op.numbers)for(const key of new Set([...Object.keys(stored.numbers),...Object.keys(op.numbers)])){
         const was=stored.numbers[key],want=op.numbers[key];if(same(was,want))continue;

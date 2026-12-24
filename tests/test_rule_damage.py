@@ -1,16 +1,20 @@
 """A stored rule that does not match the contract has a notice, in one sentence that is true of every damage; nothing else changes."""
 from copy import deepcopy
 from datetime import date
-import json
+from itertools import product
 import uuid
-
-import pytest
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services.duty_relative import department_rows
+from apps.api.services.rule_catalogue import with_blocks
 from packages.contracts import schemas
+from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2
 from packages.domain import rule_damage
+from packages.domain.conditions import active_rules
 from packages.domain.rule_damage import damaged, notices
+from packages.domain.rule_lines import issues
+from packages.domain.solver_rules import definition_issues
 
 
 def uid(number):
@@ -74,19 +78,21 @@ DAMAGE = {
     'unknown field of a line': but(LISTED, *ONE, moon=1), 'unknown condition': but(LISTED, *ONE, who=MOON), 'line begins on no date': but(LISTED, *ONE, starts_on='not-a-date'),
     'line ends on an impossible date': but(LISTED, *ONE, ends_on='2026-02-30'), 'weekdays of a line as text': but(LISTED, *ONE, weekdays=['0', '1']),
     'weekdays of a second line as text': catalogue('rest_between_duties', line(), line(2, weekdays=['0', '1'])),
+    'weight of an older rule as text': but(stored('balance_goal', 'advisory', metric='duties'), 'rule', weight='5'),
+    'weight of a line is a word': catalogue('fair_share', goal({'metric': 'duties', 'weight': 'heavy'}), version=2),
     'weight is a word': catalogue('fair_share', goal({'metric': 'duties'}), version=2, balance_goal={'weight': 'heavy'}),
     'negative weight beside incomplete advice': catalogue('fair_share', goal({}), goal({'metric': 'duties'}, 2), version=2, balance_goal={'weight': -5}),
     'unknown field of an offer': catalogue('overtime_offers', line(key='apply', value=None, level='medium', bogus=1)),
 }
+DATES = [{'starts_on': start, 'ends_on': end} for start, end in (('2026-10-01', None), ('2026-10-01', '2027-10-01'), ('2028-10-01', None), ('2028-10-01', '2029-10-01'))]
 NOTED = {'_source_identity': uid(50)}
 TIERS = {'balance_goal': {'metric': 'duties', 'aim': 'tiered_turns', 'tiers': [PEOPLE]}}
 HIDDEN = {  # behind a note of the app's own, or where only the contract's own parts look
     'turned dates behind a note': catalogue('rest_between_duties', line(starts_on='2026-11-01', ends_on='2026-10-01', **NOTED)),
     'no capacity behind a note': but(DAMAGE['capacity without its number'], 'rule', _note=1), 'no end behind a note': but(DAMAGE['counting block without its end'], 'rule', _note=1),
     'turns that must be applied': catalogue('fair_share', line(key='apply', value=None, settings=TIERS), version=2),
-    'weight as text': catalogue('fair_share', goal({'metric': 'duties', 'weight': '5'}), version=2),
-    'weight of the rule as text': catalogue('fair_share', goal({'metric': 'duties'}), version=2, balance_goal={'weight': '5'}),
     'switched off with a negative number': but(but(LISTED, 'rule', on=False), *NUMBER, value=-5),
+    'for a rota that is no id': {**LISTED, 'workspace_id': 'moon'},
     'a number too long to write': but(REST, 'rule', hours=10 ** 5000),
 }
 # What older releases stored, or what reads oddly and is applied as it says. An optional field that is missing is healthy.
@@ -105,6 +111,9 @@ HEALTHY = {
     'quota for the dates of its rule': catalogue('other_counts_per_period', line(key='max', value=9, settings={'block_quota': {'metric': 'duties'}})),
     'smallest counting block': {'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum', 'amount': 5,
                                                                               'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}},
+    'for one rota': {**LISTED, 'workspace_id': uid(22)}, 'older rule for one rota': {**REST, 'workspace_id': uid(22)},
+    'weight as text': catalogue('fair_share', goal({'metric': 'duties', 'weight': '5'}), version=2),
+    'weight of the rule as text': catalogue('fair_share', goal({'metric': 'duties'}), version=2, balance_goal={'weight': '5'}),
     'supervision without its ranks': {'scope': {}, 'severity': 'mandatory', 'rule': {'kind': 'supervision_limit', 'mode': 'capacity', 'maximum': 1}},
 }
 
@@ -116,7 +125,72 @@ def row(definition, **changes):
 
 def test_every_damage_is_one_and_no_healthy_form_is():
     assert [name for name, body in {**DAMAGE, **HIDDEN}.items() if not damaged(row(body))] == []
-    assert [name for name, body in HEALTHY.items() if damaged(row(body))] == []
+    # A counting limit without dates counts over the dates of its rule. Without an end there is no block, and the check refuses it (#4395).
+    assert [(name, dates) for name, body in HEALTHY.items() for dates in DATES if damaged(row(body, **dates))] == [
+        ('quota for the dates of its rule', dates) for dates in DATES if dates['ends_on'] is None]
+
+
+# Stored as text and still applied as if it were not, but explanations or the page of the rules fail beside them. Only a direct
+# change stores these; the app never does.
+APPLIED = {'listed number as text', 'weekdays of a line as text', 'weekdays of a second line as text'}
+
+
+def test_no_damage_is_named_that_the_check_does_not_notice():
+    """The check cannot read it, refuses it, or applies something else than the same body put right."""
+    def applied(body):
+        copies = active_rules([row(deepcopy(body), kind=kind_of(body))])
+        return [{key: value for key, value in copy.items() if not key.startswith('_')} for copy in copies]
+
+    def unnoticed(body):
+        try:
+            found = applied(body)
+            if definition_issues(deepcopy(body), historical=True, defer_goals=True):
+                return False
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError, OverflowError):
+            return False
+        return found == applied(schemas.PolicyDefinition.model_validate(deepcopy(body), context={'historical': True}).model_dump(mode='json'))
+    assert {name for name, body in {**DAMAGE, **HIDDEN}.items() if unnoticed(body)} == APPLIED
+
+
+def catalogue_forms(start):
+    """Every entry of both catalogues with each number at each level, as the app stores it: what it needs filled in, dates written from its start."""
+    needs = {'type_order': [uid(1), uid(2)], 'from_type_ids': [uid(1)], 'to_type_ids': [uid(2)], 'assignment_type_ids': [uid(1)], 'run_days': 2, 'from_location_id': uid(3),
+             'to_location_id': uid(4), 'mode': 'together', 'person_ids': [uid(5), uid(6)], 'service_id': uid(7), 'from_type_id': uid(1), 'to_type_id': uid(2),
+             'from_start': '08:00', 'to_start': '11:00'}
+    for version, entries in ((1, RULE_CATALOGUE), (2, RULE_CATALOGUE_V2)):
+        for entry in entries:
+            settings = deepcopy(entry['default_settings'])
+            for kind, fields in entry['needs'].items():
+                settings.setdefault(kind, {}).update({field: needs[field] for field in fields})
+            if entry['id'] == 'companion_cover':
+                settings.setdefault('minimum_cover', {})['when_conditions'] = {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [uid(8)]}]}
+            measure = {'measure': entry['measures'][0], 'period': {'kind': 'calendar_week'}} if entry.get('measures') else {}
+            for key, level, amount in product(entry['numbers'], entry['levels'], (1, 2)):
+                own = {**deepcopy(entry['default_line']), 'id': uid(1), 'numbers': {key: {'value': None if key == 'apply' else amount, 'level': level}},
+                       **(measure if key != 'apply' else {})}
+                body = {'severity': 'mandatory', 'rule': {'kind': 'catalogue', 'id': entry['id'], 'catalogue_version': version, 'on': True, 'settings': settings,
+                                                         'lines': with_blocks(entry['id'], settings, [own], start, version)}}
+                try:  # the app refuses the others when they are proposed, so they are never stored
+                    made = schemas.PolicyDefinition.model_validate(body).model_dump(mode='json')
+                except ValueError:
+                    continue
+                if not issues(made):
+                    yield f"{version} {entry['id']} {key} {amount} {level}", made
+
+
+def test_no_rule_the_app_stores_is_called_damaged(h):
+    """Read back from the database as the notice reads them; with and without an end, begun or still to begin."""
+    forms = [(name, body, dates) for dates in DATES for name, body in catalogue_forms(dates['starts_on'])]
+    assert {name.split()[1] for name, *_ in forms} == {entry['id'] for entry in (*RULE_CATALOGUE, *RULE_CATALOGUE_V2)}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(m.Policy.__table__.insert(), [{
+            'id': str(uuid.uuid4()), 'revision': 1, 'department_id': h.seed['department_id'], 'name': name, 'kind': 'catalogue', 'definition': body, 'status': 'retired',
+            'active': False, 'owner': 'Synthetic owner', 'source': 'Synthetic', 'created_by': h.seed['identities']['coordinator'],
+            **{key: value and date.fromisoformat(value) for key, value in dates.items()}} for name, body, dates in forms])
+    with transaction(h.app.state.engine) as db:
+        rules, _ = department_rows(db, h.seed['department_id'], ('retired',))
+    assert len(rules) == len(forms) > 1000
+    assert [(rule['name'], rule['starts_on'], rule['ends_on']) for rule in rules if damaged(rule)] == []
 
 
 def test_the_judge_never_raises():
@@ -227,6 +301,17 @@ def test_beside_every_damage_home_and_the_rota_list_name_it_and_what_a_person_ca
 
 # One of each way a page or the check can fail beside a damage, and some where none does.
 SEVERAL = ('empty', 'no rule', 'hours as text', 'scope is null', 'condition that is a date', 'overtime as text', 'line is null', 'line begins on no date', 'negative listed number')
+
+
+def test_a_counting_limit_without_any_end_is_named_where_the_rules_page_and_the_rota_do_not_open(h):
+    alone(h)
+    made = h.workspace()
+    ident = store(h, HEALTHY['quota for the dates of its rule'], kind='catalogue', ends_on=None)
+    h.client('approver')._transport.raise_server_exceptions = False
+    assert h.client('approver').get('/api/rules/catalogue?version=1').status_code == 422
+    assert [(one['rule_id'], one['effect']) for one in problems(h)] == [(ident, 'damaged')]
+    [listed] = [one for one in h.get('approver', '/api/workspaces')['workspaces'] if one['id'] == made['id']]
+    assert [one['rule_id'] for one in listed['rule_notices']] == [ident]
 
 
 def test_nothing_but_the_notice_changes(h, monkeypatch, several=SEVERAL):

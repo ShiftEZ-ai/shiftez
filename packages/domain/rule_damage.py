@@ -4,6 +4,7 @@ It says nothing about what the rota check does with a damaged one, changes no li
 from datetime import date
 from functools import lru_cache
 import json
+from uuid import UUID
 
 from pydantic import ValidationError
 
@@ -46,6 +47,10 @@ def _rule_differs(record):
     stored = {key: value for key, value in record['definition'].items() if key not in ('authoring_set_id', 'authoring_replaces')}
     if _types(PolicyDefinition, stored) or _settings_differ(stored['rule'], *(stored['rule'].get('lines') or ())):
         return True
+    if stored['rule']['kind'] == 'catalogue' and stored.get('workspace_id'):
+        # The contract refuses a catalogue rule for one rota only; a stored one is checked in its rota like any other rule.
+        UUID(stored['workspace_id'])
+        stored = {**stored, 'workspace_id': None}
     if stored['rule'].get('id') == 'fair_share':
         # An exception takes the number away; the level beside "no number" says nothing.
         stored = json.loads(json.dumps(stored))
@@ -61,8 +66,10 @@ def _rule_differs(record):
 
 
 def _settings_differ(*parts):
-    """The settings of a catalogue rule and its lines are parts of the older single rules: read by those, types and names."""
-    return any(_types(_MODELS[kind], {**block, 'kind': kind}) for part in parts for kind, block in (part.get('settings') or {}).items() if kind in _MODELS)
+    """The settings of a catalogue rule and its lines are parts of the older single rules: read by those, types and names.
+    A weight stored as text counts as its number in all the app does, so its type alone is no damage; `_values` reads it."""
+    return any(issue['loc'] != ('weight',) or not isinstance(block['weight'], str) for part in parts for kind, block in (part.get('settings') or {}).items() if kind in _MODELS
+               for issue in _types(_MODELS[kind], {**block, 'kind': kind}))
 
 
 def _fact_differs(record):

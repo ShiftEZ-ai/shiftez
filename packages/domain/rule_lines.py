@@ -2536,16 +2536,26 @@ def _fix(kind, recommended=False, ops=(), **more):
 
 
 def _ranked(fixes):
-    """The recommended fix first (exactly one is)."""
+    """The recommended fix first. A mandatory limit the app ends has none: a person decides."""
     return sorted(fixes, key=lambda f: not f['recommended'])
 
 
-def attention(rows, would, today, findings=(), soon=30):
+ENDING_DAYS = 30
+
+
+def ending_facts(line, day):
+    """A line's last day, and the days from `day` until then: negative once it is over."""
+    from datetime import date, timedelta
+    last = date.fromisoformat(str(line['ends_on'])) - timedelta(days=1)
+    return {'last_day': str(last), 'days': (last - date.fromisoformat(str(day))).days}
+
+
+def attention(rows, would, today, findings=(), soon=ENDING_DAYS):
     """Issues in the catalogue rules in force, each with a recommended fix and alternatives, in a stable order (kind,
     then the rule's catalogue order, then its lines). Read through the same checks as propose: `both_apply`,
     `duplicates`; `would` is the people each line holds for today alone (line id → set). Kinds:
     shadowed (every number replaced for everyone today), both (equal tiers both apply), duplicate,
-    ending (its last day within `soon` days), nobody (valid today, holds for no one: keep, as dated memberships may change),
+    ending (its last day within `soon` days, or a mandatory limit the app has ended), nobody (valid today, holds for no one: keep, as dated memberships may change),
     blocks (mandatory lines have errors in rotas being planned, one issue per set of lines with
     the drafts inside: `findings` carry `workspace_id`, `workspace` and the validator's `rule_id`, `detail.line`).
     Words are the client's: an issue carries facts and line ids only."""
@@ -2564,6 +2574,7 @@ def attention(rows, would, today, findings=(), soon=30):
         index = {i: n for n, i in enumerate(ids)}
         people = [would.get(i, set()) for i in ids]
         active = [line_validity(row, line, today)['effective'] == 'active' for line in lines]
+        running_out = limits_running_out(row, today, today + timedelta(days=soon + 2))
 
         def issue(kind, at, facts=None, fixes=(), count=None, key=''):
             return {'id': f"{kind}:{row['id']}:{key or '+'.join(ids[n] for n in at)}", 'kind': kind, 'rule_id': row['id'],
@@ -2602,9 +2613,15 @@ def attention(rows, would, today, findings=(), soon=30):
                 out.append(issue('counting_ends', [n], {key: counting_ends[n][key] for key in ('counting_end', 'validity_end')},
                                  fixes=[_fix('acknowledge', True)]))
             end = end and date.fromisoformat(str(end))
-            if end and today < end and (end - today).days - 1 <= soon:
-                out.append(issue('ending', [n], {'last_day': str(end - timedelta(days=1)), 'days': (end - today).days - 1}, fixes=[
-                    _fix('acknowledge', True), _fix('extend', False, [{'line_id': ids[n], 'ends_on': str(end + timedelta(days=365))}])]))
+            soon_over = end and today < end and (end - today).days - 1 <= soon
+            if n in running_out or soon_over and not (one_block(rule, line) and _continued(lines, n, today)):
+                if one_block(rule, line):  # a block is a year at most, so its end cannot move: the limit goes on in a new line
+                    first = max(end, today)
+                    more = _fix('renew', False, [{'line_id': ids[n], 'renew': {'starts_on': str(first), 'ends_on': str(first + timedelta(days=BLOCK_YEAR))}}])
+                else:
+                    more = _fix('extend', False, [{'line_id': ids[n], 'ends_on': str(end + timedelta(days=365))}])
+                keep = _fix('acknowledge', n not in running_out)
+                out.append(issue('ending', [n], ending_facts(line, today), fixes=[more, keep]))
             valid = (not start or str(start) <= str(today)) and (not end or today < end)
             if valid and within(row, today) and not people[n]:
                 # Named people may join or return later, just as a group can gain members after today.
@@ -2667,6 +2684,62 @@ def undated_quota(rule, line):
         return False
     return (any(_slot(entry, k, rule, line, keys)['kind'] == 'block_quota' for k in keys)
             and not (line.get('starts_on') and line.get('ends_on')) and not (block.get('starts_on') and block.get('ends_on')))
+
+
+BLOCK_YEAR = 365  # days a limit counted over one block holds when nobody gives it an end
+
+
+def _quota_block(rule, line):
+    return {**catalogue_entry(rule['id'], rule.get('catalogue_version', 1))['default_settings'].get('block_quota', {}),
+            **_settings(rule, line).get('block_quota', {})}
+
+
+def _repeats(block):
+    return block.get('window_alignment', 'rolling') in ('fixed', 'calendar_week', 'calendar_month') or bool(block.get('window_days'))
+
+
+def one_block(rule, line):
+    """Whether a line is a quota counted over its own dates, once, instead of over weeks, months or runs of days."""
+    return undated_quota(rule, {**line, 'ends_on': None}) and not _repeats(_quota_block(rule, line))
+
+
+def ends_after_block_year(rule, line):
+    """Whether a line has the end `with_blocks` writes when nobody gives one. A person can choose the same dates, and nothing
+    stored tells the two apart."""
+    from datetime import date
+    start, end = line.get('starts_on'), line.get('ends_on')
+    return bool(start and end) and (date.fromisoformat(str(end)) - date.fromisoformat(str(start))).days == BLOCK_YEAR and one_block(rule, line)
+
+
+def _continued(lines, n, day):
+    """Whether another line sets the same limit (for whom, where, when and what it counts; its number may differ) after line n
+    ends, from that day or `day`, the later one."""
+    def same(line):
+        return {key: line.get(key) for key in ('who', 'where', 'weekdays', 'start_time', 'end_time', 'settings')}
+    line, end = lines[n], str(lines[n]['ends_on'])
+    return any(k != n and same(other) == same(line) and _binding(line) <= _binding(other)
+               and (not other.get('ends_on') or str(other['ends_on']) > end)
+               and (not other.get('starts_on') or str(other['starts_on']) <= max(end, str(day))) for k, other in enumerate(lines))
+
+
+def _binding(line):
+    return {key for key, number in (line.get('numbers') or {}).items() if number.get('value') is not None and number.get('level', 'mandatory') == 'mandatory'}
+
+
+def limits_running_out(row, day, until):
+    """The places of a rule's mandatory lines that the app itself ends, before `until`, with nothing to take over from them on
+    `day`. A line that a person ended on another day is that person's decision, as is the end of the whole rule. A damaged
+    rule is not judged here, and never stops the pages that list the others."""
+    try:
+        rule = row['definition']['rule']
+        if rule['kind'] != 'catalogue' or not rule.get('on', True) or row['definition'].get('workspace_id'):
+            return []  # one of a single rota has no place under Needs attention, where a limit is renewed or let go
+        lines = rule.get('lines') or []
+        return [n for n, line in enumerate(lines) if line.get('ends_on') and str(line['ends_on']) < str(until) and _binding(line)
+                and ends_after_block_year(rule, line) and not (row.get('ends_on') and str(row['ends_on']) <= str(line['ends_on']))
+                and not _continued(lines, n, day)]
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return []
 
 
 def issues(definition):

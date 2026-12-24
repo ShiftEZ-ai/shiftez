@@ -6,7 +6,7 @@ import json
 import os
 import sys
 import socket
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 from pathlib import Path
 import time
@@ -21,7 +21,7 @@ from sqlalchemy import Text, and_, case, cast, delete, event, func, inspect, lit
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
-from sqlalchemy.orm import defer, load_only
+from sqlalchemy.orm import defer, load_only, object_session
 from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
@@ -30,7 +30,9 @@ from apps.api.services.common import may_name_swap
 from apps.api import live
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
                          is_transient_database_error, make_engine, retry_write, transaction)
-from apps.api.logging_setup import configure_logging
+from apps.api.logging_setup import configure_logging, set_service
+from apps.api.tracing import bind_trace, current_trace, extract_trace_refs, reset_trace, start_span, trace_context
+from apps.api import metrics
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
 from apps.api.serialization import (CANDIDATE_EVIDENCE_REF, GENERATION_RECOVERY_MARKER, JOB_GENERATION_CURRENCY, JOB_RESULT_VISIBILITY,
@@ -482,8 +484,9 @@ def dispatch_pending(engine):
 
 def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     """One bounded transaction, retaining per-event savepoints and retry evidence."""
+    settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
     if limit is None:
-        limit = (db.get_bind().get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
+        limit = settings.worker_batch_size
     require_current_schema(db)
     from apps.api.services import announcements, events as event_service
     from . import cover_alerts
@@ -508,6 +511,11 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             bound_org = event_org
         elif event_org != bound_org:
             continue
+        event_trace_token = None
+        if settings.tracing_enabled:
+            event_trace = extract_trace_refs(event.trace_metadata, event.payload)
+            event_trace_token = bind_trace(start_span(
+                event_trace.get("traceparent"), correlation_id=event_trace.get("correlation_id") or event.id))
         try:
             if event.kind == duty_reminders.KIND:
                 # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot
@@ -555,6 +563,9 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             event.next_attempt_at = m.now() + timedelta(seconds=min(3600, 2 ** event.attempts))
             log.warning("outbox_dispatch_failed", extra={"outbox_id": event.id, "kind": event.kind, "attempts": event.attempts,
                                                          "state": event.state, "error_code": event.last_error})
+        finally:
+            if event_trace_token is not None:
+                reset_trace(event_trace_token)
         event.revision += 1
         departments.add(event.department_id)
         live.signal(db, event.department_id, scope="inbox", id=event.id)
@@ -1124,6 +1135,40 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
 MAX_ATTEMPT_HISTORY = 10
 
 
+def _record_phase_timings(job, *, started_at=..., completed_at=...):
+    session = object_session(job)
+    bind = session.get_bind() if session is not None else None
+    settings = bind.get_execution_options().get("rota_write_settings") if bind is not None else None
+    if settings is not None and not settings.tracing_enabled:
+        return
+    resolved_started = job.started_at if started_at is ... else started_at
+    resolved_completed = job.completed_at if completed_at is ... else completed_at
+    phase_timings = {}
+    if (job.attempts or 0) <= 1 and isinstance(job.created_at, datetime) and isinstance(resolved_started, datetime):
+        phase_timings["queue_wait_ms"] = round(max(0.0, (aware(resolved_started) - aware(job.created_at)).total_seconds()) * 1000, 2)
+    if isinstance(resolved_started, datetime) and isinstance(resolved_completed, datetime):
+        phase_timings["total_ms"] = round(max(0.0, (aware(resolved_completed) - aware(resolved_started)).total_seconds()) * 1000, 2)
+    raw_phases = (job.progress or {}).get("phase_timings") if isinstance(job.progress, Mapping) else None
+    if isinstance(raw_phases, Mapping):
+        prep_parts = [
+            float(raw_phases[k]) for k in ("request_preparation_seconds", "preparation_seconds")
+            if isinstance(raw_phases.get(k), (int, float)) and not isinstance(raw_phases.get(k), bool) and raw_phases.get(k) >= 0
+        ]
+        if prep_parts:
+            phase_timings["preparation_ms"] = round(sum(prep_parts) * 1000, 2)
+        search_s = next(
+            (raw_phases[k] for k in ("solve_seconds", "solver_seconds", "search_seconds")
+             if isinstance(raw_phases.get(k), (int, float)) and not isinstance(raw_phases.get(k), bool) and raw_phases.get(k) >= 0),
+            None,
+        )
+        if search_s is not None:
+            phase_timings["search_ms"] = round(float(search_s) * 1000, 2)
+    if phase_timings:
+        current_meta = dict(job.trace_metadata) if isinstance(job.trace_metadata, Mapping) else {}
+        current_meta["phase_timings"] = phase_timings
+        job.trace_metadata = current_meta
+
+
 def _record_attempt(job, *, worker_id=None, release=..., started_at=..., completed_at=..., status=None, error_code=...):
     resolved_worker = job.worker_id if worker_id is None else worker_id
     resolved_release = build()["release"] if release is ... else release
@@ -1149,6 +1194,7 @@ def _record_attempt(job, *, worker_id=None, release=..., started_at=..., complet
     if isinstance(resolved_release, str) and resolved_release.strip():
         updated["worker_release"] = resolved_release
     job.read_metadata = updated
+    _record_phase_timings(job, started_at=resolved_started, completed_at=resolved_completed)
 
 
 def refuse_generation_attempt(db, job, reason, *, release=...):
@@ -1491,7 +1537,8 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
             "department_id": job.department_id, "requested_by": job.requested_by, "lease_started": lease_started,
             "queued_at": job.created_at,
             "resume_state": job.resume_state, 'resume_checkpoint': job.resume_checkpoint,
-            "search_control": job.search_control, "progress": job.progress}
+            "search_control": job.search_control, "progress": job.progress,
+            "trace_metadata": job.trace_metadata, "read_metadata": job.read_metadata}
 
 
 def check_inputs_unchanged(db, workspace, stamp):
@@ -1803,6 +1850,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 if 'input_snapshot' in values:
                     job.input_snapshot, job.read_metadata = _completed_generation_evidence(
                         job.input_snapshot, job.read_metadata, completed_at_iso)
+            else:
+                _record_phase_timings(job, started_at=job.started_at, completed_at=completed_at)
             queue_generation_outcome(db, job)
             if prepared is not None:
                 dialect = db.get_bind().dialect
@@ -1885,7 +1934,7 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                     department_id=job.department_id, actor_id=job.requested_by,
                     action=event_action(command.kind, result), target_id=job.workspace_id,
                     reason=command.payload['reason'], detail={**subject_detail(db, command.kind, result), 'job_id': job.id,
-                        'input_changes': list(db.info.get('_input_changes', {}).values())}, correlation_id=job.id)))
+                        'input_changes': list(db.info.get('_input_changes', {}).values())}, correlation_id=current_trace().get("correlation_id") or job.id)))
         except Problem as rejected:
             if not record_merge_refusal:
                 raise
@@ -2516,6 +2565,17 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     """One pass of the main loop, or with `kinds` one claim without maintenance.
 
     `recovered` is called once this pass's claim has committed, before the claimed job runs."""
+    # Guarantee any job/outbox trace context bound during this pass is always restored on any exit path.
+    outer_trace = bind_trace(current_trace())
+    try:
+        return _process_one_impl(engine, scheduler=scheduler, solver_workers=solver_workers, settings=settings,
+                                 recover_owned=recover_owned, kinds=kinds, recovered=recovered)
+    finally:
+        reset_trace(outer_trace)
+
+
+def _process_one_impl(engine, *, scheduler=None, solver_workers=1, settings=None, recover_owned=False, kinds=None,
+                      recovered=None):
     settings = settings or engine.get_execution_options().get("rota_write_settings") or Settings.from_env()
     pass_engine = engine
     interactive = kinds is not None
@@ -2553,7 +2613,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         claim['resume_days'] = settings.generation_resume_days
         result, error, error_detail = None, None, None
         started = time.monotonic()
+        trace_token = None
+        if settings.tracing_enabled:
+            trace_info = extract_trace_refs(claim.get("trace_metadata"), claim.get("read_metadata"))
+            trace_token = bind_trace(start_span(
+                trace_info.get("traceparent"), correlation_id=trace_info.get("correlation_id") or claim["id"]))
         _memory_probe('before_job', claim)
+        metrics.record_job(claim["kind"], "started")
         log.info("job_started", extra={"job_id": claim["id"], "kind": claim["kind"], "attempt": claim["attempt"],
                                        "lane": lane})
         stopped, finished = threading.Event(), threading.Event()
@@ -2955,7 +3021,16 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 except Exception as exc:
                     log.warning("job_heartbeat_failed", extra={"job_id": claim["id"], "kind": claim["kind"],
                                                                "error_code": type(exc).__name__})
-        monitor = threading.Thread(target=maintain_lease, daemon=True)
+        job_trace = current_trace() if settings.tracing_enabled else None
+
+        def _run_lease():
+            if job_trace:
+                with trace_context(job_trace):
+                    maintain_lease()
+            else:
+                maintain_lease()
+
+        monitor = threading.Thread(target=_run_lease, daemon=True)
         monitor.start()
         solver_started = solver_finished = None
         defer_finish = False
@@ -3365,6 +3440,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             final_error = finish_exception['error_code'] if finish_exception else error
             if '_generation_finish' in claim:
                 final_error = claim['_generation_finish'][2][0]['error_code']
+            metrics.record_job(claim["kind"], "failed" if final_error else "succeeded")
+            if claim["kind"] == "generation" and isinstance(result, Mapping):
+                metrics.record_solver(result.get("solver_status", "UNKNOWN"), max(0.0, computed - started))
             log.log(logging.WARNING if final_error else logging.INFO, "job_finished",
                     extra={"job_id": claim["id"], "kind": claim["kind"], "status": "failed" if final_error else "succeeded",
                            "error_code": final_error, "lane": lane, "duration_ms": round((completed - started) * 1000, 2),
@@ -3384,6 +3462,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             # All closures now see only the probe identity after durable finish.
             claim = probe_claim
             _release_job_memory(probe_claim)
+            if trace_token is not None:
+                reset_trace(trace_token)
     if interactive:
         return bool(claim)
     if claim_first or check_first:
@@ -3581,6 +3661,7 @@ def main():
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--push-only", action="store_true", help="Run inbox fan-out and leased push delivery without solver work")
     args = parser.parse_args()
+    set_service("worker")
     configure_logging()
     from apps.api.services.score_check_isolation import protect_parent
     protect_parent()

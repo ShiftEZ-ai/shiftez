@@ -287,6 +287,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/swaps/options": GetSpec(frozenset({"staff"}), denied_codes={"admin": "STAFF_BINDING_REQUIRED"}),
     "/api/swaps/{swap_id}": GetSpec(SWAP_ROLES, object_scoped=True),
     "/api/system/auth-summary": GetSpec(OPERATOR, installation_scoped=True),
+    "/api/system/metrics": GetSpec(OPERATOR | AUDITOR),
     "/api/system/monitor-events": GetSpec(OPERATOR | AUDITOR),
     "/api/system/monitor-integration": GetSpec(OPERATOR),
     "/api/system/status-files": GetSpec(OPERATOR | AUDITOR, installation_scoped=True),

@@ -1604,6 +1604,7 @@ class Outbox(InsertionOrdered, Record, DepartmentRecord, Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_error: Mapped[str | None] = mapped_column(String(500))
+    trace_metadata: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     __table_args__ = (Index("ix_outbox_state_attempt", "state", "next_attempt_at"),)
 
 
@@ -2038,6 +2039,7 @@ class Job(InsertionOrdered, Record, DepartmentRecord, Base):
     progress: Mapped[dict | None] = mapped_column(JSON)
     # Generation runs record the older live runs they supersede; NULL means the worker has not backfilled the row yet.
     supersedes: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    trace_metadata: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     __table_args__ = (Index("ix_jobs_workspace_kind_status", "workspace_id", "kind", "status"),
                      Index("ix_jobs_status_created", "status", "created_at"),
                      Index("ix_jobs_worker_lease", "worker_id", "status"),
@@ -2498,3 +2500,23 @@ class MailboxOAuthFlow(Record, DepartmentRecord, Base):
     configuration_hash: Mapped[str] = mapped_column(String(64))
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     used: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+
+
+@event.listens_for(OrmSession, "before_flush")
+def attach_trace_metadata(db, _context, _instances):
+    """Persist safe originating trace metadata on newly queued jobs and outbox rows."""
+    bind = db.get_bind()
+    settings = bind.get_execution_options().get("rota_write_settings") if bind is not None else None
+    if settings is not None and not settings.tracing_enabled:
+        return
+    from .tracing import trace_metadata
+    metadata = trace_metadata()
+    if not metadata:
+        return
+    for row in db.new:
+        if isinstance(row, (Job, Outbox)):
+            current = dict(row.trace_metadata) if isinstance(row.trace_metadata, Mapping) else {}
+            for key in ("traceparent", "correlation_id"):
+                if key in metadata and key not in current:
+                    current[key] = metadata[key]
+            row.trace_metadata = current

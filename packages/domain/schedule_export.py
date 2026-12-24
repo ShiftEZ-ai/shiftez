@@ -20,12 +20,20 @@ from .validation import finding_observations
 
 CSV_MEDIA = "text/csv"
 XLSX_MEDIA = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+HTML_MEDIA = "text/html"
 SHEETS: dict[ScheduleExportGrouping, str] = {"day": "By day", "person": "By person", "service": "By service"}
 COLUMNS = ("Date", "Session ID", "Duty", "Location", "Services", "Status", "Session start", "Session end",
            "Person", "Role", "Reserved start", "Reserved end", "Presence start", "Presence end", "Presence interval",
            "Supervisor", "Supervisor count", "Trainee count", "Pairing credit", "Session units", "Coverage")
 FINDING_COLUMNS = ("Code", "Severity", "Rule ID", "Rule version", "Remediation type", "Session ID", "Person ID",
                    "Start", "End", "Message", "Finding key")
+DIAGNOSTICS_SUMMARY_COLUMNS = ("Metric", "Value")
+DIAGNOSTICS_COLUMNS = (
+    "Cause ID", "Level", "Safety", "New", "Cause", "Finding key", "Code", "Severity",
+    "Rule ID", "Rule", "Rule version", "Remediation type", "Action", "Person ID", "Person",
+    "Session IDs", "Effective start", "Effective end", "Scope", "Explanation",
+)
+_UNAVAILABLE_SAFE_MESSAGE = "Known unavailability overlaps the scheduled participation; no private reason is disclosed"
 
 _HEADCOUNT_GAPS = frozenset({"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"})
 _QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_GAP", "SUPERVISION_LEVEL"})
@@ -315,7 +323,7 @@ def finding_summary_rows(findings):
         version = finding.get("rule_version")
         version_cell = version if isinstance(version, int) and version >= 1 else ""
         remediation = str(finding.get("remediation_type") or remediation_type_for(code, detail=finding.get("detail")))
-        message = ("Known unavailability overlaps the scheduled participation; no private reason is disclosed"
+        message = (_UNAVAILABLE_SAFE_MESSAGE
                    if code == "UNAVAILABLE" else str(finding.get("message") or ""))
         rows.append((
             code,
@@ -357,12 +365,11 @@ def _cell(column, index, value):
     return f'<c r="{address}" t="inlineStr"><is><t xml:space="preserve">{value}</t></is></c>'
 
 
-def schedule_xlsx(rows, *, findings=None):
+def _xlsx_workbook(sheets):
+    """Build one strict OPC SpreadsheetML workbook with inline strings only (no formulas or hyperlinks)."""
     output = BytesIO()
     with ZipFile(output, "w", compression=ZIP_DEFLATED) as workbook:
-        parts = [(i, key, name, f"worksheets/sheet{i}.xml") for i, (key, name) in enumerate(SHEETS.items(), 1)]
-        if findings is not None:
-            parts.append((len(parts) + 1, None, "Findings", f"worksheets/sheet{len(parts) + 1}.xml"))
+        parts = [(i, name, row_iter, f"worksheets/sheet{i}.xml") for i, (name, row_iter) in enumerate(sheets, 1)]
         types = ''.join(f'<Override PartName="/xl/{path}" ContentType="{_PART_TYPE}worksheet+xml"/>'
                         for _, _, _, path in parts)
         workbook.writestr("[Content_Types].xml", f'<Types xmlns="{_OPC}content-types">'
@@ -371,19 +378,253 @@ def schedule_xlsx(rows, *, findings=None):
             f'<Override PartName="/xl/workbook.xml" ContentType="{_PART_TYPE}sheet.main+xml"/>{types}</Types>')
         workbook.writestr("_rels/.rels", f'<Relationships xmlns="{_OPC}relationships">'
             f'<Relationship Id="rId1" Type="{_OFFICE_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
-        names = ''.join(f'<sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>' for i, _, name, _ in parts)
+        names = ''.join(f'<sheet name="{escape(name)}" sheetId="{i}" r:id="rId{i}"/>' for i, name, _, _ in parts)
         workbook.writestr("xl/workbook.xml",
             f'<workbook xmlns="{_SHEET_NS}" xmlns:r="{_OFFICE_REL}"><sheets>{names}</sheets></workbook>')
         links = ''.join(f'<Relationship Id="rId{i}" Type="{_OFFICE_REL}/worksheet" Target="{path}"/>'
                         for i, _, _, path in parts)
         workbook.writestr("xl/_rels/workbook.xml.rels", f'<Relationships xmlns="{_OPC}relationships">{links}</Relationships>')
-        for _, grouping, _, path in parts:
+        for _, _, row_iter, path in parts:
             with workbook.open(f"xl/{path}", "w") as sheet:
                 sheet.write(f'<worksheet xmlns="{_SHEET_NS}"><sheetData>'.encode())
-                sheet_rows = (chain((FINDING_COLUMNS,), finding_summary_rows(findings))
-                              if grouping is None else grouped_rows(rows, grouping))
-                for index, values in enumerate(sheet_rows, 1):
+                for index, values in enumerate(row_iter, 1):
                     cells = ''.join(_cell(col, index, value) for col, value in zip(ascii_uppercase, values))
                     sheet.write(f'<row r="{index}">{cells}</row>'.encode())
                 sheet.write(b"</sheetData></worksheet>")
     return output.getvalue()
+
+
+def schedule_xlsx(rows, *, findings=None):
+    sheets = [(name, grouped_rows(rows, key)) for key, name in SHEETS.items()]
+    if findings is not None:
+        sheets.append(("Findings", chain((FINDING_COLUMNS,), finding_summary_rows(findings))))
+    return _xlsx_workbook(sheets)
+
+
+def _diagnostic_scope(cause, ev):
+    parts = []
+    seen = set()
+    for session in ev.get("sessions") or ():
+        if not isinstance(session, dict):
+            continue
+        services = [str(name) for name in (session.get("service_names") or ()) if name]
+        label = ", ".join(services) or str(session.get("assignment_type_name") or session.get("location_name") or "")
+        if label and label not in seen:
+            seen.add(label)
+            parts.append(label)
+    if not parts:
+        where = cause.get("where")
+        where_label = where.get("label") if isinstance(where, dict) else ""
+        if where_label:
+            parts.append(str(where_label))
+    if ev.get("outside_rota"):
+        parts.append("Outside rota")
+    return " · ".join(parts)
+
+
+def staff_diagnostics_causes(staff_findings, *, person_name=""):
+    """Wrap staff-allowlisted findings into canonical cause records without introducing any colleague data."""
+    from .finding_identity import public_finding_key
+    from .validation import remediation_type_for
+
+    causes = []
+    for finding in staff_findings or ():
+        if not isinstance(finding, dict):
+            continue
+        code = str(finding.get("code") or "")
+        severity = str(finding.get("severity") or "warning")
+        key = str(finding.get("finding_key") or public_finding_key(finding))
+        remediation = str(finding.get("remediation_type") or remediation_type_for(code, detail=finding.get("detail")))
+        message = _UNAVAILABLE_SAFE_MESSAGE if code == "UNAVAILABLE" else str(finding.get("message") or "")
+        shift_id = finding.get("shift_id")
+        rule_version = finding.get("rule_version")
+        causes.append({
+            "id": f"staff:{key[:24]}",
+            "level": "must" if severity == "error" else "could",
+            "safety": False,
+            "new": False,
+            "checks": 1,
+            "sentence": message,
+            "remediation_type": remediation,
+            "rule_version": rule_version,
+            "action": {"kind": "", "scope": {}},
+            "evidence": [{
+                "finding_key": key,
+                "code": code,
+                "severity": severity,
+                "rule_id": finding.get("rule_id"),
+                "rule_name": "",
+                "rule_version": rule_version,
+                "remediation_type": remediation,
+                "person_id": finding.get("person_id"),
+                "person_name": person_name,
+                "shift_id": shift_id,
+                "shift_ids": [shift_id] if shift_id else [],
+                "start": finding.get("start"),
+                "end": finding.get("end"),
+                "outside_rota": False,
+                "message": message,
+                "reason": message,
+                "explanation": None,
+                "detail": finding.get("detail"),
+            }],
+        })
+    return causes
+
+
+def reconciled_diagnostics(causes, *, level=None, remediation_type=None, sort="priority", metadata=None):
+    """Full, untruncated diagnostic rows reconciled with the canonical cause filter/sort/reconciliation helpers."""
+    from packages.contracts.schemas import FIX_ACTION_LABELS
+    from .finding_identity import public_finding_key
+    from .rota_summary import cause_reconciliation, matching_causes
+    from .validation import remediation_type_for
+
+    matched = matching_causes(causes or (), level=level, remediation_type=remediation_type, sort=sort)
+    reconciliation = cause_reconciliation(matched)
+    summary = {"total_causes": len(matched), **reconciliation}
+    summary_rows: list[tuple[str, str | int | float]] = [
+        ("total_causes", summary["total_causes"]),
+        ("raw_finding_count", summary["raw_finding_count"]),
+        ("unique_finding_key_count", summary["unique_finding_key_count"]),
+        ("merged_finding_count", summary["merged_finding_count"]),
+        ("deduplicated", "true" if summary["deduplicated"] else "false"),
+        ("level", level or ""),
+        ("remediation_type", remediation_type or ""),
+        ("sort", sort),
+    ]
+    for key, value in (metadata or {}).items():
+        if value is None:
+            continue
+        cell = value if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
+        summary_rows.append((str(key), cell))
+
+    rows = []
+    for cause in matched:
+        cause_id = str(cause.get("id") or "")
+        cause_level = str(cause.get("level") or "")
+        safety = "true" if cause.get("safety") else "false"
+        is_new = "true" if cause.get("new") else "false"
+        sentence = str(cause.get("sentence") or "")
+        action_obj = cause.get("action") if isinstance(cause.get("action"), dict) else {}
+        action_kind = str(action_obj.get("kind") or "")
+        action_label = str(FIX_ACTION_LABELS.get(action_kind, action_kind))
+        scope_obj = action_obj.get("scope") if isinstance(action_obj.get("scope"), dict) else {}
+        cause_remediation = str(cause.get("remediation_type") or "")
+        cause_version = cause.get("rule_version")
+
+        for ev in cause.get("evidence") or ():
+            if not isinstance(ev, dict):
+                continue
+            code = str(ev.get("code") or "")
+            severity = str(ev.get("severity") or "")
+            rule_id = str(ev.get("rule_id") or "")
+            # UNAVAILABLE rows never echo any raw message as a rule label or explanation.
+            rule_name = "" if code == "UNAVAILABLE" else str(ev.get("rule_name") or "")
+            version = ev.get("rule_version") if ev.get("rule_version") is not None else cause_version
+            version_cell = version if isinstance(version, int) and version >= 1 else ""
+            remediation = str(ev.get("remediation_type") or cause_remediation
+                              or remediation_type_for(code, detail=ev.get("detail")))
+            person_id = str(ev.get("person_id") or "")
+            person_name = str(ev.get("person_name") or "")
+            shift_ids = [str(sid) for sid in (ev.get("shift_ids") or ()) if sid]
+            if not shift_ids and ev.get("shift_id"):
+                shift_ids = [str(ev["shift_id"])]
+            start = str(ev.get("start") or scope_obj.get("starts_on") or "")
+            end = str(ev.get("end") or scope_obj.get("ends_on") or "")
+            scope_text = _diagnostic_scope(cause, ev)
+            if code == "UNAVAILABLE":
+                explanation = _UNAVAILABLE_SAFE_MESSAGE
+            else:
+                text_parts = []
+                for candidate in (ev.get("reason") or ev.get("message"), ev.get("explanation")):
+                    text = str(candidate or "").strip()
+                    if text and text not in text_parts:
+                        text_parts.append(text)
+                explanation = " · ".join(text_parts)
+            finding_key = str(ev.get("finding_key") or public_finding_key(ev))
+            rows.append((
+                cause_id,
+                cause_level,
+                safety,
+                is_new,
+                sentence,
+                finding_key,
+                code,
+                severity,
+                rule_id,
+                rule_name,
+                version_cell,
+                remediation,
+                action_label,
+                person_id,
+                person_name,
+                " | ".join(shift_ids),
+                start,
+                end,
+                scope_text,
+                explanation,
+            ))
+    return {"summary": summary, "summary_rows": summary_rows, "rows": rows}
+
+
+def diagnostics_csv(causes, *, level=None, remediation_type=None, sort="priority", metadata=None, projected=None):
+    """Full reconciled diagnostics CSV reusing the canonical formula-safe CSV writer."""
+    data = projected if projected is not None else reconciled_diagnostics(
+        causes, level=level, remediation_type=remediation_type, sort=sort, metadata=metadata)
+    all_rows = chain(
+        (("Reconciliation summary",), DIAGNOSTICS_SUMMARY_COLUMNS),
+        data["summary_rows"],
+        (("",), ("Diagnostics",), DIAGNOSTICS_COLUMNS),
+        data["rows"],
+    )
+    return csv_text(all_rows).encode("utf-8")
+
+
+def diagnostics_xlsx(causes, *, level=None, remediation_type=None, sort="priority", metadata=None, projected=None):
+    """Full reconciled diagnostics XLSX workbook with Summary and Diagnostics sheets (inline strings only)."""
+    data = projected if projected is not None else reconciled_diagnostics(
+        causes, level=level, remediation_type=remediation_type, sort=sort, metadata=metadata)
+    return _xlsx_workbook([
+        ("Summary", chain((DIAGNOSTICS_SUMMARY_COLUMNS,), data["summary_rows"])),
+        ("Diagnostics", chain((DIAGNOSTICS_COLUMNS,), data["rows"])),
+    ])
+
+
+def diagnostics_html(causes, *, title, stylesheet_url, level=None, remediation_type=None, sort="priority",
+                     metadata=None, projected=None):
+    """Strict-CSP, escaped printable HTML report of full reconciled diagnostics (zero inline styles or scripts)."""
+    from html import escape as html_escape
+
+    data = projected if projected is not None else reconciled_diagnostics(
+        causes, level=level, remediation_type=remediation_type, sort=sort, metadata=metadata)
+    summary_body = "".join(
+        "<tr><th scope=\"row\">" + html_escape(str(metric)) + "</th><td>" + html_escape(str(value)) + "</td></tr>"
+        for metric, value in data["summary_rows"]
+    )
+    finding_key_idx = DIAGNOSTICS_COLUMNS.index("Finding key")
+    head_cells = "".join("<th scope=\"col\">" + html_escape(col) + "</th>" for col in DIAGNOSTICS_COLUMNS)
+    row_html = "".join(
+        "<tr data-finding-key=\"" + html_escape(str(row[finding_key_idx])) + "\">"
+        + "".join("<td>" + html_escape(str(cell)) + "</td>" for cell in row)
+        + "</tr>"
+        for row in data["rows"]
+    ) or f'<tr><td colspan="{len(DIAGNOSTICS_COLUMNS)}">No matching diagnostics.</td></tr>'
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="color-scheme" content="light">'
+        '<title>' + html_escape(str(title)) + '</title>'
+        '<link rel="stylesheet" href="' + html_escape(str(stylesheet_url), quote=True) + '">'
+        '</head><body>'
+        '<h1>' + html_escape(str(title)) + '</h1>'
+        '<section class="print-reconciliation" aria-label="Reconciliation summary">'
+        '<h2>Reconciliation summary</h2>'
+        '<div class="print-table" role="region" aria-label="Reconciliation summary" tabindex="0">'
+        '<table><thead><tr><th scope="col">Metric</th><th scope="col">Value</th></tr></thead>'
+        '<tbody>' + summary_body + '</tbody></table></div></section>'
+        '<section class="print-findings" aria-label="Reconciled diagnostics">'
+        '<h2>Diagnostics</h2>'
+        '<div class="print-table" role="region" aria-label="Reconciled diagnostics" tabindex="0">'
+        '<table><thead><tr>' + head_cells + '</tr></thead><tbody>' + row_html + '</tbody></table></div></section>'
+        '</body></html>'
+    )

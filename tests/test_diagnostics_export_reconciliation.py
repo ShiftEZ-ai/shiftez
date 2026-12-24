@@ -1,0 +1,573 @@
+"""Full reconciled diagnostics export: untruncated >50/120/500 rows, 1:1 key reconciliation with the full Fix list,
+filter/sort preservation (with safety causes always first), strict multi-tenant/cross-department/private-draft/role
+privacy, rate-limit enforcement, CSV/XLSX/HTML injection safety, and strict-CSP web export wiring."""
+import csv
+from io import BytesIO, StringIO
+import json
+import re
+import subprocess
+from zipfile import ZipFile
+
+import pytest
+
+from apps.api import main as api_main
+from apps.api import models as m
+from apps.api.auth import PASSWORDS
+from apps.api.db import transaction
+from apps.api.errors import Problem
+from apps.api.services import rota_summary as summary_service
+from packages.contracts import schemas as s
+from packages.domain import schedule_export as files
+from packages.domain.rota_summary import cause_reconciliation, matching_causes, rota_summary
+from .api_reviewed_roles import TEAM
+from .conftest import TEST_PASSWORD
+from .governance_support import identity, second_department
+from .test_client_empty_state_actions import EMPTY_STATE_DOM
+from .test_organisation_isolation import second_organisation
+from .test_schedule_export import workbook_rows
+
+
+def _synthetic_finding(n: int, **extra):
+    """Its own rule, so its own cause; every third is mandatory."""
+    return {
+        "code": "MAX_DUTIES",
+        "severity": "warning" if n % 3 else "error",
+        "message": "Too many duties",
+        "shift_id": None,
+        "person_id": f"synthetic-{n % 7}",
+        "rule_id": f"rule-{n:03}",
+        "remediation_type": "configuration" if n % 4 == 0 else "schedule",
+        "start": "2026-10-04T08:00:00+02:00",
+        "end": "2026-10-04T12:00:00+02:00",
+        "detail": None,
+        **extra,
+    }
+
+
+def _synthetic_check(size: int):
+    """`size` causes. Every 10th also covers a colleague (another key); every 25th repeats its own key once."""
+    findings = [_synthetic_finding(n) for n in range(size)]
+    findings += [_synthetic_finding(n, person_id="synthetic-colleague") for n in range(0, size, 10)]
+    findings += [_synthetic_finding(n, end="2026-10-04T13:00:00+02:00") for n in range(0, size, 25)]
+    errors = sum(f["severity"] == "error" for f in findings)
+    return {
+        "findings": findings,
+        "coverage": [],
+        "valid": False,
+        "error_count": errors,
+        "warning_count": len(findings) - errors,
+        "evaluated_at": "2026-10-01T08:00:00+00:00",
+    }
+
+
+def _parse_diagnostics_csv(content: bytes) -> tuple[dict[str, str], list[dict[str, str]]]:
+    assert content.startswith(b"\xef\xbb\xbf") and content.endswith(b"\r\n")
+    raw_rows = list(csv.reader(StringIO(content.decode("utf-8-sig"), newline="")))
+    assert raw_rows[0] == ["Reconciliation summary"]
+    assert tuple(raw_rows[1]) == files.DIAGNOSTICS_SUMMARY_COLUMNS
+    diag_marker = raw_rows.index(["Diagnostics"])
+    summary = {row[0]: row[1] for row in raw_rows[2:diag_marker] if len(row) >= 2 and row[0]}
+    assert tuple(raw_rows[diag_marker + 1]) == files.DIAGNOSTICS_COLUMNS
+    headers = raw_rows[diag_marker + 1]
+    rows = [dict(zip(headers, row)) for row in raw_rows[diag_marker + 2:] if row]
+    return summary, rows
+
+
+def _parse_diagnostics_xlsx(content: bytes) -> tuple[dict[str, str], list[dict[str, str]]]:
+    wb = workbook_rows(content)
+    assert list(wb) == ["Summary", "Diagnostics"]
+    summary = {row["Metric"]: row["Value"] for row in wb["Summary"]}
+    return summary, wb["Diagnostics"]
+
+
+def _html_finding_keys(html_text: str) -> list[str]:
+    return re.findall(r'data-finding-key="([0-9a-f]+)"', html_text)
+
+
+@pytest.fixture
+def large_rota(h, monkeypatch):
+    def make(size: int, name: str = "Synthetic large diagnostics rota"):
+        workspace = h.workspace(name)
+        base_check = _synthetic_check(size)
+        # Mark every 5th cause as `new` via fix_list_state so sort=new has a deterministic non-trivial order.
+        base_causes = rota_summary(base_check)["fix_list"]["causes"]
+        previous_ids = [c["id"] for i, c in enumerate(base_causes) if i % 5 != 0]
+        check = {**base_check, "fix_list_state": {"previous_ids": previous_ids}, **summary_service.NO_CHECK_JOB}
+        monkeypatch.setattr(summary_service, "summary_check", lambda db, w, **_: (
+            "synthetic-diagnostics-fp", check, [], "2026-10-01T08:00:00+00:00"))
+        return workspace["id"]
+    return make
+
+
+@pytest.mark.parametrize("size", (60, 120, 500))
+def test_full_diagnostics_export_never_truncates_and_reconciles_1_to_1_with_fix_list(h, large_rota, size):
+    wid = large_rota(size)
+    fix_path = f"/api/workspaces/{wid}/fix-list"
+    export_path = f"/api/workspaces/{wid}/fix-list/export"
+
+    # Read the full Fix list as on main and compute canonical reconciliation counts.
+    full_list = h.get("coordinator", fix_path)
+    expected_causes = matching_causes(full_list["causes"])
+    expected_rec = cause_reconciliation(expected_causes)
+    expected_cause_ids = [c["id"] for c in expected_causes]
+    expected_unique_keys = {ev["finding_key"] for c in expected_causes for ev in c["evidence"]}
+    assert len(expected_cause_ids) == size
+    assert len(expected_unique_keys) == expected_rec["unique_finding_key_count"]
+    assert expected_rec["raw_finding_count"] > size
+
+    # 1. CSV export
+    csv_resp = h.client("coordinator").get(f"{export_path}?format=csv")
+    assert csv_resp.status_code == 200, csv_resp.text
+    assert csv_resp.headers["content-type"] == "text/csv; charset=utf-8"
+    assert csv_resp.headers["cache-control"] == "private, no-store"
+    assert int(csv_resp.headers["x-diagnostics-total-causes"]) == len(expected_causes)
+    assert int(csv_resp.headers["x-diagnostics-raw-findings"]) == expected_rec["raw_finding_count"]
+    assert int(csv_resp.headers["x-diagnostics-unique-keys"]) == expected_rec["unique_finding_key_count"]
+    assert int(csv_resp.headers["x-diagnostics-merged-findings"]) == expected_rec["merged_finding_count"]
+    assert csv_resp.headers["x-diagnostics-deduplicated"] == ("true" if expected_rec["deduplicated"] else "false")
+
+    csv_summary, csv_rows = _parse_diagnostics_csv(csv_resp.content)
+    assert int(csv_summary["total_causes"]) == len(expected_causes) == size
+    assert int(csv_summary["raw_finding_count"]) == expected_rec["raw_finding_count"] == len(csv_rows)
+    assert int(csv_summary["unique_finding_key_count"]) == expected_rec["unique_finding_key_count"]
+    assert int(csv_summary["merged_finding_count"]) == expected_rec["merged_finding_count"]
+    assert csv_summary["deduplicated"] == ("true" if expected_rec["deduplicated"] else "false")
+    assert len(csv_rows) > 50
+    csv_unique_keys = {row["Finding key"] for row in csv_rows}
+    assert csv_unique_keys == expected_unique_keys
+    assert list(dict.fromkeys(row["Cause ID"] for row in csv_rows)) == expected_cause_ids
+
+    # 2. XLSX export
+    xlsx_resp = h.client("coordinator").get(f"{export_path}?format=xlsx")
+    assert xlsx_resp.status_code == 200, xlsx_resp.text
+    assert xlsx_resp.headers["content-type"] == files.XLSX_MEDIA
+    xlsx_summary, xlsx_rows = _parse_diagnostics_xlsx(xlsx_resp.content)
+    assert xlsx_summary == csv_summary
+    assert xlsx_rows == csv_rows
+
+    # 3. HTML export (strict CSP: zero inline styles or scripts)
+    html_resp = h.client("coordinator").get(f"{export_path}?format=html")
+    assert html_resp.status_code == 200, html_resp.text
+    assert html_resp.headers["content-type"].startswith("text/html")
+    assert "style=" not in html_resp.text.lower()
+    assert "<style" not in html_resp.text.lower()
+    assert "<script" not in html_resp.text.lower()
+    html_keys = _html_finding_keys(html_resp.text)
+    assert len(html_keys) == expected_rec["raw_finding_count"]
+    assert set(html_keys) == expected_unique_keys
+
+
+@pytest.mark.parametrize("level,remediation_type,sort", [
+    ("must", None, "priority"),
+    ("could", None, "new"),
+    (None, "configuration", "priority"),
+    ("must", "configuration", "new"),
+    (None, None, "new"),
+])
+def test_active_filters_and_sort_are_preserved_across_export_formats(h, large_rota, level, remediation_type, sort):
+    wid = large_rota(120)
+    params = []
+    if level is not None:
+        params.append(f"level={level}")
+    if remediation_type is not None:
+        params.append(f"remediation_type={remediation_type}")
+    if sort != "priority":
+        params.append(f"sort={sort}")
+    qs = "&".join(params)
+
+    full_list = h.get("coordinator", f"/api/workspaces/{wid}/fix-list")
+    expected_causes = matching_causes(full_list["causes"], level=level, remediation_type=remediation_type, sort=sort)
+    expected_rec = cause_reconciliation(expected_causes)
+    expected_cause_ids = [c["id"] for c in expected_causes]
+    expected_unique_keys = {ev["finding_key"] for c in expected_causes for ev in c["evidence"]}
+
+    export_url = f"/api/workspaces/{wid}/fix-list/export"
+    for fmt in ("csv", "xlsx", "html"):
+        resp = h.client("coordinator").get(f"{export_url}?format={fmt}" + (f"&{qs}" if qs else ""))
+        assert resp.status_code == 200, (fmt, resp.text)
+        if fmt == "csv":
+            summary, rows = _parse_diagnostics_csv(resp.content)
+        elif fmt == "xlsx":
+            summary, rows = _parse_diagnostics_xlsx(resp.content)
+        else:
+            keys = _html_finding_keys(resp.text)
+            assert len(keys) == expected_rec["raw_finding_count"]
+            assert set(keys) == expected_unique_keys
+            continue
+
+        assert int(summary["total_causes"]) == len(expected_causes)
+        assert int(summary["raw_finding_count"]) == expected_rec["raw_finding_count"] == len(rows)
+        assert int(summary["unique_finding_key_count"]) == expected_rec["unique_finding_key_count"]
+        assert int(summary["merged_finding_count"]) == expected_rec["merged_finding_count"]
+        assert summary["level"] == (level or "")
+        assert summary["remediation_type"] == (remediation_type or "")
+        assert summary["sort"] == sort
+        assert {row["Finding key"] for row in rows} == expected_unique_keys
+        assert list(dict.fromkeys(row["Cause ID"] for row in rows)) == expected_cause_ids
+        if level is not None:
+            assert all(row["Level"] == level for row in rows)
+        if remediation_type is not None:
+            assert all(row["Remediation type"] == remediation_type for row in rows)
+
+
+def test_matching_causes_keeps_safety_causes_ahead_of_new_causes():
+    causes = [
+        {"id": "non-safety-new", "level": "must", "safety": False, "new": True, "checks": 5, "remediation_type": "schedule", "evidence": []},
+        {"id": "safety-existing", "level": "must", "safety": True, "new": False, "checks": 1, "remediation_type": "schedule", "evidence": []},
+        {"id": "safety-new", "level": "must", "safety": True, "new": True, "checks": 1, "remediation_type": "schedule", "evidence": []},
+        {"id": "non-safety-old", "level": "must", "safety": False, "new": False, "checks": 9, "remediation_type": "schedule", "evidence": []},
+    ]
+    assert [c["id"] for c in matching_causes(causes, sort="new")] == [
+        "safety-new", "safety-existing", "non-safety-new", "non-safety-old",
+    ]
+
+
+def test_fix_list_export_validates_query_params_staleness_and_rate_limit(h, large_rota, monkeypatch):
+    wid = large_rota(60)
+    export_url = f"/api/workspaces/{wid}/fix-list/export"
+    for bad in ("format=pdf", "level=urgent", "remediation_type=bogus", "sort=random"):
+        assert h.client("coordinator").get(f"{export_url}?{bad}").status_code == 422, bad
+    stale_rev = h.client("coordinator").get(f"{export_url}?revision=999")
+    assert stale_rev.status_code == 409 and stale_rev.json()["error"]["code"] == "STALE_REVISION"
+    stale_fp = h.client("coordinator").get(f"{export_url}?fingerprint=wrong-fp")
+    assert stale_fp.status_code == 409 and stale_fp.json()["error"]["code"] == "STALE_INPUTS"
+
+    seen_buckets = []
+    def reject_exports(engine, bucket, keys, limit, window, message):
+        seen_buckets.append(bucket)
+        raise Problem(429, "RATE_LIMITED", message)
+
+    monkeypatch.setattr(api_main, "enforce", reject_exports)
+    limited = h.client("coordinator").get(f"{export_url}?format=csv")
+    assert limited.status_code == 429
+    assert seen_buckets == ["exports"]
+
+
+def test_fix_list_export_enforces_roles_cross_org_cross_department_private_draft_and_leave_privacy(h):
+    other_dept = second_department(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        h.seed["identities"].update(second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))["identities"])
+        db.get(m.Department, h.seed["department_id"]).leave_reason_display = "none"
+
+    p0 = h.seed["people"][0]
+    ws = h.workspace("Synthetic privacy draft")
+    ws = h.shift(ws, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[p0])["workspace"]
+    h.command("coordinator", "availability.record", {
+        "person_id": p0, "kind": "recorded_leave",
+        "start": "2026-10-05T08:00:00+03:00", "end": "2026-10-05T12:00:00+03:00",
+        "private_reason": "SECRET-CLINICAL-LEAVE-NOTE",
+    })
+    ws = h.lifecycle(ws, "validate")["workspace"]
+    export_url = f"/api/workspaces/{ws['id']}/fix-list/export"
+
+    # Sweep every role in ROLE_NAMES: only TEAM roles may export draft Fix-list diagnostics.
+    for role in s.ROLE_NAMES:
+        actor_key = role if role in h.seed["identities"] else f"diag_role_{role}"
+        if actor_key not in h.seed["identities"]:
+            identity(h, actor_key, [role])
+        expected = 200 if role in TEAM else 403
+        for fmt in ("csv", "xlsx", "html"):
+            resp = h.client(actor_key).get(f"{export_url}?format={fmt}")
+            assert resp.status_code == expected, (role, fmt, resp.status_code)
+            if expected == 403:
+                assert "SECRET-CLINICAL-LEAVE-NOTE" not in resp.text
+
+    # Cross-organisation callers cannot access this workspace's diagnostics export.
+    for role in ("b_coordinator", "b_admin", "b_auditor"):
+        for fmt in ("csv", "xlsx", "html"):
+            resp = h.client(role).get(f"{export_url}?format={fmt}")
+            assert resp.status_code in (403, 404), (role, fmt)
+            assert "SECRET-CLINICAL-LEAVE-NOTE" not in resp.text
+            assert ws["id"] not in resp.text
+
+    # Cross-department callers in the SAME organisation cannot access this workspace's diagnostics export.
+    identity(h, "other_dept_coordinator", ["coordinator"], department=other_dept)
+    identity(h, "other_dept_admin", ["admin"], department=other_dept)
+    identity(h, "other_dept_auditor", ["auditor"], department=other_dept)
+    for role in ("other_dept_coordinator", "other_dept_admin", "other_dept_auditor"):
+        for fmt in ("csv", "xlsx", "html"):
+            resp = h.client(role).get(f"{export_url}?format={fmt}")
+            assert resp.status_code in (403, 404), (role, fmt)
+            assert "SECRET-CLINICAL-LEAVE-NOTE" not in resp.text
+            assert ws["id"] not in resp.text
+
+    # Auditor can export shared workspace diagnostics, with general leave wording and ZERO private leave reason.
+    for fmt in ("csv", "xlsx", "html"):
+        auditor_resp = h.client("auditor").get(f"{export_url}?format={fmt}")
+        assert auditor_resp.status_code == 200, (fmt, auditor_resp.text)
+        if fmt == "xlsx":
+            _, rows = _parse_diagnostics_xlsx(auditor_resp.content)
+            body_text = repr(rows)
+        elif fmt == "csv":
+            _, rows = _parse_diagnostics_csv(auditor_resp.content)
+            body_text = auditor_resp.text
+        else:
+            body_text = auditor_resp.text
+        assert "SECRET-CLINICAL-LEAVE-NOTE" not in body_text
+        assert "Duties while on leave or away" in body_text
+        assert "Duties during approved leave" not in body_text
+
+    # Private draft of coordinator is invisible (404) to auditor, approver, and another coordinator.
+    private_ws = h.command("coordinator", "workspace.create", {
+        "name": "Synthetic Private Sandbox", "starts_on": "2026-10-12", "ends_on": "2026-10-19",
+        "visibility": "private", "purpose": "sandbox",
+    })["workspace"]
+    identity(h, "peer_coordinator", ["coordinator"])
+    for role in ("auditor", "peer_coordinator", "approver"):
+        assert h.client(role).get(f"/api/workspaces/{private_ws['id']}/fix-list/export").status_code == 404
+    assert h.client("coordinator").get(f"/api/workspaces/{private_ws['id']}/fix-list/export").status_code == 200
+
+
+def test_published_diagnostics_export_strictly_redacts_colleagues_and_blocks_cross_tenant(h):
+    other_dept = second_department(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        h.seed["identities"].update(second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))["identities"])
+        p0, p1 = h.seed["people"][:2]
+        db.get(m.Person, p0).display_name = "Synthetic Staff Viewer"
+        db.get(m.Person, p1).display_name = "Synthetic Colleague Private"
+
+    # Advisory rule breached by BOTH viewer (p0) and colleague (p1) so publication succeeds with findings for both.
+    h.policy({"kind": "max_duties", "maximum": 0, "window": "week"}, {"person_id": p0}, severity="advisory")
+    h.policy({"kind": "max_duties", "maximum": 0, "window": "week"}, {"person_id": p1}, severity="advisory")
+    ws = h.workspace("Synthetic published diagnostics")
+    ws = h.shift(ws, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[p0])["workspace"]
+    ws = h.shift(ws, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00", people=[p1])["workspace"]
+    pub_id = h.publish(ws)["publication_id"]
+
+    # Coordinator gets both people's findings with full reconciliation counts.
+    coord_csv = h.client("coordinator").get(f"/api/reports/{pub_id}?format=diagnostics_csv")
+    assert coord_csv.status_code == 200, coord_csv.text
+    coord_summary, coord_rows = _parse_diagnostics_csv(coord_csv.content)
+    assert {r["Person ID"] for r in coord_rows} >= {p0, p1}
+    colleague_keys = {r["Finding key"] for r in coord_rows if r["Person ID"] == p1}
+    own_keys = {r["Finding key"] for r in coord_rows if r["Person ID"] == p0}
+    assert own_keys and colleague_keys and own_keys.isdisjoint(colleague_keys)
+    assert int(coord_summary["unique_finding_key_count"]) == len({r["Finding key"] for r in coord_rows})
+
+    # Staff gets ONLY their own allowlisted findings across CSV, XLSX, and HTML — zero colleague PII or keys!
+    forbidden_tokens = (p1, "Synthetic Colleague Private", *colleague_keys)
+    for fmt in ("diagnostics_csv", "diagnostics_xlsx", "diagnostics_html"):
+        staff_resp = h.client("staff").get(f"/api/reports/{pub_id}?format={fmt}")
+        assert staff_resp.status_code == 200, (fmt, staff_resp.text)
+        if fmt == "diagnostics_csv":
+            summary, rows = _parse_diagnostics_csv(staff_resp.content)
+            raw_text = staff_resp.text
+            assert {r["Person ID"] for r in rows} == {p0}
+            assert {r["Finding key"] for r in rows} == own_keys
+            assert int(summary["unique_finding_key_count"]) == len(own_keys)
+        elif fmt == "diagnostics_xlsx":
+            summary, rows = _parse_diagnostics_xlsx(staff_resp.content)
+            raw_text = repr(rows) + repr(summary)
+            assert {r["Person ID"] for r in rows} == {p0}
+            assert {r["Finding key"] for r in rows} == own_keys
+            assert int(summary["unique_finding_key_count"]) == len(own_keys)
+        else:
+            raw_text = staff_resp.text
+            assert set(_html_finding_keys(raw_text)) == own_keys
+            assert "style=" not in raw_text.lower() and "<script" not in raw_text.lower()
+        for token in forbidden_tokens:
+            assert token not in raw_text, (fmt, token)
+
+    # Staff probing colleague person_id -> 403; unlinked staff -> 404; cross-org and cross-department -> 404.
+    assert h.client("staff").get(f"/api/reports/{pub_id}?format=diagnostics_csv&person_id={p1}").status_code == 403
+    identity(h, "unlinked_diag_staff", ["staff"])
+    assert h.client("unlinked_diag_staff").get(f"/api/reports/{pub_id}?format=diagnostics_csv").status_code == 404
+    identity(h, "pub_other_dept_coordinator", ["coordinator"], department=other_dept)
+    for role in ("b_coordinator", "pub_other_dept_coordinator"):
+        for fmt in ("diagnostics_csv", "diagnostics_xlsx", "diagnostics_html"):
+            resp = h.client(role).get(f"/api/reports/{pub_id}?format={fmt}")
+            assert resp.status_code in (403, 404), (role, fmt)
+            assert "Synthetic Colleague Private" not in resp.text
+            assert "Synthetic Staff Viewer" not in resp.text
+
+
+def test_diagnostics_export_sanitizes_csv_formula_injection_xlsx_inline_str_and_html_escaping():
+    hostile_inputs = [
+        "=CMD|'/C calc'!A0",
+        "+1+1",
+        "-2+3",
+        "@SUM(A1:A2)",
+        "\t=1+1",
+        "\r=1+1",
+        "\rplain",
+        "  ＝1+1",
+        "<script>alert(1)</script>",
+    ]
+    causes = []
+    for idx, payload in enumerate(hostile_inputs):
+        f = _synthetic_finding(idx, person_id=f"p-{idx}", message=payload)
+        causes.append({
+            "id": f"cause-{idx}",
+            "level": "must",
+            "safety": False,
+            "new": False,
+            "checks": 1,
+            "sentence": payload,
+            "remediation_type": "schedule",
+            "rule_version": 1,
+            "action": {"kind": "open_line", "scope": {"starts_on": "2026-10-04", "ends_on": "2026-10-11"}},
+            "evidence": [{
+                **f,
+                "finding_key": f"{idx:064x}",
+                "rule_name": payload,
+                "person_name": payload,
+                "reason": payload,
+                "explanation": None,
+                "shift_ids": [],
+                "sessions": [],
+            }],
+        })
+
+    # 1. CSV formula-injection guard: every cell starting with =, +, -, @, tab, CR, or fullwidth = gets a leading '.
+    csv_bytes = files.diagnostics_csv(causes)
+    _, csv_rows = _parse_diagnostics_csv(csv_bytes)
+    assert len(csv_rows) == len(hostile_inputs)
+    for payload, row in zip(hostile_inputs, csv_rows):
+        if payload.startswith("<"):
+            assert row["Cause"] == payload
+        else:
+            assert row["Cause"] == "'" + payload
+            assert row["Rule"] == "'" + payload
+            assert row["Person"] == "'" + payload
+            stripped = payload.strip()
+            expected_expl = ("'" + stripped) if stripped and stripped[0] in ("=", "+", "-", "@", "＝") else stripped
+            assert row["Explanation"] == expected_expl
+
+    # 2. XLSX inlineStr guard: workbook_rows asserts zero <f> formula nodes, zero <hyperlink> nodes,
+    #    every hostile string is typed as inlineStr, and CR is XML-escaped (&#13;).
+    xlsx_bytes = files.diagnostics_xlsx(causes)
+    _, xlsx_rows = _parse_diagnostics_xlsx(xlsx_bytes)
+    assert len(xlsx_rows) == len(hostile_inputs)
+    assert [r["Cause"] for r in xlsx_rows] == hostile_inputs
+    with ZipFile(BytesIO(xlsx_bytes)) as zf:
+        sheet_xml = zf.read("xl/worksheets/sheet2.xml").decode("utf-8")
+        assert "<f" not in sheet_xml and "<hyperlink" not in sheet_xml
+        assert "&#13;=1+1" in sheet_xml
+
+    # 3. HTML escaping & strict CSP: zero unescaped <script>, zero inline style attributes.
+    html_text = files.diagnostics_html(causes, title="<script>bad</script>", stylesheet_url="/assets/print.css")
+    assert "<script>" not in html_text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_text
+    assert "&lt;script&gt;bad&lt;/script&gt;" in html_text
+    assert "style=" not in html_text.lower()
+
+
+def test_unavailable_diagnostics_row_blanks_rule_name_even_with_rule_id():
+    cause = {
+        "id": "cause-unavail",
+        "level": "must",
+        "safety": True,
+        "new": False,
+        "checks": 1,
+        "sentence": "Duties while on leave or away",
+        "remediation_type": "schedule",
+        "action": {"kind": "open_line", "scope": {"starts_on": "2026-10-04", "ends_on": "2026-10-11"}},
+        "evidence": [{
+            "finding_key": f"{0:064x}",
+            "code": "UNAVAILABLE",
+            "severity": "error",
+            "rule_id": "rule-unavail-1",
+            "rule_name": "SECRET-PRIVATE-LEAVE-LABEL",
+            "person_id": "p-1",
+            "person_name": "Synthetic Staff",
+            "reason": "SECRET-PRIVATE-LEAVE-REASON",
+            "explanation": "SECRET-PRIVATE-LEAVE-EXPLANATION",
+            "shift_ids": ["s-1"],
+        }],
+    }
+    _, csv_rows = _parse_diagnostics_csv(files.diagnostics_csv([cause]))
+    assert len(csv_rows) == 1
+    assert csv_rows[0]["Rule ID"] == "rule-unavail-1"
+    assert csv_rows[0]["Rule"] == ""
+    assert csv_rows[0]["Explanation"] == files._UNAVAILABLE_SAFE_MESSAGE
+    _, xlsx_rows = _parse_diagnostics_xlsx(files.diagnostics_xlsx([cause]))
+    assert xlsx_rows[0]["Rule ID"] == "rule-unavail-1"
+    assert xlsx_rows[0]["Rule"] == ""
+    assert xlsx_rows[0]["Explanation"] == files._UNAVAILABLE_SAFE_MESSAGE
+    html_text = files.diagnostics_html([cause], title="Diagnostics", stylesheet_url="/assets/print.css")
+    assert "SECRET-PRIVATE-LEAVE" not in html_text
+
+
+def test_web_fix_list_export_trigger_wires_filters_and_strict_csp(client_modules):
+    script = (
+        EMPTY_STATE_DOM
+        + f"const f = await import({json.dumps((client_modules / 'fix_list.js').as_uri())});"
+        + r"""
+globalThis.MutationObserver = class { observe() {} disconnect() {} };
+const out = {};
+out.defaultPath = f.fixListExportPath('rota-1');
+out.filteredPath = f.fixListExportPath('rota-1', {
+  format: 'xlsx', groupVersionId: 'gv-9', level: 'must', remediationType: 'configuration',
+  sort: 'new', revision: 7, fingerprint: 'fp-abc',
+});
+
+const downloaded = [];
+const sampleList = {
+  workspace_id: 'rota-42', revision: 3, fingerprint: 'fp-42',
+  summary: {
+    must: 1, could: 0, score: 75, uncapped_score: 75,
+    places_filled: 2, places_total: 3, places_open: 1,
+    checks_must: 1, checks_could: 0, fairness_checks: 0, acknowledged: 0,
+    submit_blocked: true, checked_at: '2026-10-04T09:00:00Z',
+  },
+  causes: [],
+};
+globalThis.fetch = async (url) => {
+  const s = String(url);
+  const body = s.includes('/fix-list') ? sampleList : {views: [], defaults: {}};
+  return {
+    ok: true, status: 200,
+    headers: new Headers({'content-type': 'application/json'}),
+    text: async () => JSON.stringify(body),
+    json: async () => body,
+  };
+};
+globalThis.URL.createObjectURL = () => 'blob:synthetic';
+globalThis.URL.revokeObjectURL = () => {};
+
+const host = document.createElement('div');
+document.body.appendChild(host);
+await f.fixListPage(host, 'rota-42', {
+  step: 'submit',
+  checks: () => {},
+  planning: {group_id: 'g1', group_version_id: 'gv-7', groups: []},
+  read: async () => sampleList,
+  downloadExport: async (path) => {
+    downloaded.push(path);
+    return {blob: new Blob(['csv']), filename: 'rota-diagnostics.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'};
+  },
+});
+
+const exportBtn = host.querySelector('[data-export-diagnostics]');
+out.hasExportBtn = !!exportBtn;
+out.exportBtnHasInlineStyle = !!(exportBtn && exportBtn.attrs.style);
+out.exportBtnClass = exportBtn ? exportBtn.attrs.class : null;
+
+// Open export menu popover and click Excel (.xlsx).
+exportBtn.click();
+const menuItems = document.body.all().filter(n => n.attrs['data-export-format']);
+out.formats = menuItems.map(n => n.attrs['data-export-format']);
+out.menuHasInlineStyle = menuItems.some(n => !!n.attrs.style);
+const xlsxItem = menuItems.find(n => n.attrs['data-export-format'] === 'xlsx');
+xlsxItem.click();
+await new Promise(resolve => setTimeout(resolve, 10));
+out.downloaded = downloaded;
+
+console.log(JSON.stringify(out));
+process.exit(0);
+"""
+    )
+    done = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout.strip().splitlines()[-1])
+    assert out["defaultPath"] == "/api/workspaces/rota-1/fix-list/export?format=csv"
+    assert out["filteredPath"] == (
+        "/api/workspaces/rota-1/fix-list/export?format=xlsx&group_version_id=gv-9"
+        "&level=must&remediation_type=configuration&sort=new&revision=7&fingerprint=fp-abc"
+    )
+    assert out["hasExportBtn"] is True
+    assert out["exportBtnHasInlineStyle"] is False
+    assert out["exportBtnClass"] == "secondary small"
+    assert out["formats"] == list(s.DIAGNOSTICS_EXPORT_FORMATS)
+    assert out["menuHasInlineStyle"] is False
+    assert out["downloaded"] == ["/api/workspaces/rota-42/fix-list/export?format=xlsx&group_version_id=gv-7"]

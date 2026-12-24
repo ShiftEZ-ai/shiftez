@@ -271,3 +271,109 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         reason="Private draft operation" if private else "Schedule download", detail=detail,
         correlation_id=correlation_id))
     return response
+
+
+def _diagnostics_response(causes, *, title, file_label, kind, first, last, export_format, level=None,
+                          remediation_type=None, sort="priority", metadata=None, stylesheet_url=None):
+    projected = files.reconciled_diagnostics(
+        causes, level=level, remediation_type=remediation_type, sort=sort, metadata=metadata)
+    summary = projected["summary"]
+    if export_format == "xlsx":
+        body = files.diagnostics_xlsx(causes, projected=projected)
+        media_type = files.XLSX_MEDIA
+    elif export_format == "html":
+        body = files.diagnostics_html(causes, title=title, stylesheet_url=stylesheet_url or "", projected=projected)
+        media_type = files.HTML_MEDIA
+    else:
+        body = files.diagnostics_csv(causes, projected=projected)
+        media_type = files.CSV_MEDIA
+    headers = {
+        "Content-Disposition": _attachment(file_label, kind, first, last, export_format),
+        "Cache-Control": "private, no-store",
+        "X-Diagnostics-Total-Causes": str(summary["total_causes"]),
+        "X-Diagnostics-Raw-Findings": str(summary["raw_finding_count"]),
+        "X-Diagnostics-Unique-Keys": str(summary["unique_finding_key_count"]),
+        "X-Diagnostics-Merged-Findings": str(summary["merged_finding_count"]),
+        "X-Diagnostics-Deduplicated": "true" if summary["deduplicated"] else "false",
+    }
+    return Response(body, media_type=media_type, headers=headers)
+
+
+def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_version_id=None, level=None,
+                    remediation_type=None, sort="priority", revision=None, fingerprint=None, stylesheet_url=None):
+    """Export the complete reconciled Fix-list diagnostics under the exact Fix-list read authority."""
+    from .rota_summary import workspace_summary
+
+    require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
+    workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+    db.refresh(workspace, attribute_names=("validation", "review_snapshot"))
+    result = workspace_summary(db, actor, workspace, group_version_id=group_version_id)["fix_list"]
+    require(revision is None or revision == result["revision"], "STALE_REVISION",
+            "The Fix list changed; refresh it before exporting", 409)
+    require(fingerprint is None or fingerprint == result["fingerprint"], "STALE_INPUTS",
+            "The Fix list inputs changed; refresh it before exporting", 409)
+    safe_name = neutral_rota_name(workspace.name)
+    metadata = {
+        "group_version_id": group_version_id or "",
+        "workspace_id": result.get("workspace_id"),
+        "revision": result.get("revision"),
+        "fingerprint": result.get("fingerprint"),
+    }
+    return _diagnostics_response(
+        result["causes"],
+        title=f"{safe_name} — Reconciled diagnostics",
+        file_label=safe_name,
+        kind="diagnostics",
+        first=workspace.starts_on,
+        last=workspace.ends_on,
+        export_format=export_format,
+        level=level,
+        remediation_type=remediation_type,
+        sort=sort,
+        metadata=metadata,
+        stylesheet_url=stylesheet_url,
+    )
+
+
+def publication_diagnostics_export(db, actor, pub, projection, *, export_format="csv", person_id=None, own_only=False,
+                                   level=None, remediation_type=None, sort="priority", stylesheet_url=None):
+    """Export reconciled diagnostics for a publication, enforcing staff-allowlist redaction for personal reads."""
+    from packages.domain.rota_summary import normalized_check, rota_summary
+    from .leave_disclosure import with_leave_wording
+
+    check = former_staff.checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get("people"))
+    if own_only or person_id:
+        target_pid = person_id or actor.person_id
+        own_shift_ids = {
+            row["id"] for row in projection.get("shifts", ())
+            if any(p.get("person_id") == target_pid for p in row.get("participants", ()))
+        }
+        staff_findings = schedule_view.staff_safe_findings(
+            db, actor, check.get("findings", []), own_shift_ids=own_shift_ids, person_id=target_pid)
+        own_name = (projection.get("people") or {}).get(target_pid, {}).get("display_name", "")
+        causes = files.staff_diagnostics_causes(staff_findings, person_name=own_name)
+        file_label = f"publication-{pub.sequence}"
+        title = f"{own_name} — Reconciled diagnostics" if own_name else "Personal reconciled diagnostics"
+        metadata = {"publication_id": pub.id, "sequence": pub.sequence, "person_id": target_pid}
+    else:
+        projected_list = with_leave_wording(db, actor, rota_summary(check, projection.get("shifts", []))["fix_list"])
+        causes = projected_list["causes"]
+        safe_name = neutral_rota_name(projection["workspace"]["name"])
+        file_label = f"{safe_name}-v{pub.sequence}"
+        title = f"{safe_name} (v{pub.sequence}) — Reconciled diagnostics"
+        metadata = {"publication_id": pub.id, "sequence": pub.sequence}
+    return _diagnostics_response(
+        causes,
+        title=title,
+        file_label=file_label,
+        kind="diagnostics",
+        first=pub.starts_on,
+        last=pub.effective_until or pub.ends_on,
+        export_format=export_format,
+        level=level,
+        remediation_type=remediation_type,
+        sort=sort,
+        metadata=metadata,
+        stylesheet_url=stylesheet_url,
+    )

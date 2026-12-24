@@ -2721,6 +2721,26 @@ def create_app(settings: Settings | None = None, engine=None):
                         'fingerprint': result.get('fingerprint'), 'cause': causes[0]}
             return {**result, 'causes': causes if include_evidence else [{**cause, 'evidence': []} for cause in causes]}
 
+    @app.get('/api/workspaces/{workspace_id}/fix-list/export', response_class=Response)
+    def export_workspace_fix_list(workspace_id: str, request: Request,
+                                  format: s.DiagnosticsExportFormat = 'csv',
+                                  group_version_id: s.ID | None = None,
+                                  level: s.FixListLevel | None = None,
+                                  remediation_type: s.RemediationType | None = None,
+                                  sort: s.FixListSort = 'priority',
+                                  revision: int | None = Query(None, ge=0),
+                                  fingerprint: str | None = Query(None, max_length=128)):
+        from .services.schedule_export import fix_list_export
+        limit_exports(request)
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return fix_list_export(
+                db, actor, workspace_id, export_format=format, group_version_id=group_version_id,
+                level=level, remediation_type=remediation_type, sort=sort,
+                revision=revision, fingerprint=fingerprint,
+                stylesheet_url=asset_url('print.css', WEB) if format == 'html' else None,
+            )
+
     @app.get("/api/workspaces/{workspace_id}/summary", response_model=s.RotaSummary | s.RotaCauseSummary | s.WorkerSummary)
     def get_workspace_summary(workspace_id: str, request: Request, response: Response, group_version_id: s.ID | None = None,
                               view: Literal["full", "causes", "worker"] = "full"):
@@ -3675,7 +3695,10 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
                layout: str = 'week', on: s.date | None = None, service_id: str | None = None,
-               service_ids: list[str] | None = Query(None, max_length=32)):
+               service_ids: list[str] | None = Query(None, max_length=32),
+               level: s.FixListLevel | None = None,
+               remediation_type: s.RemediationType | None = None,
+               sort: s.FixListSort = 'priority'):
         limit_exports(request)
         with transaction(engine) as db:
             actor = actor_for(request, db)
@@ -3690,6 +3713,14 @@ def create_app(settings: Settings | None = None, engine=None):
                 person_id = actor.person_id
             if person_id:
                 require(person_id in projection["people"], "NOT_FOUND", "Person not found in this publication", 404)
+            if format in {"diagnostics_csv", "diagnostics_xlsx", "diagnostics_html"}:
+                from .services.schedule_export import publication_diagnostics_export
+                export_format = format.removeprefix("diagnostics_")
+                return publication_diagnostics_export(
+                    db, actor, pub, projection, export_format=export_format, person_id=person_id,
+                    own_only=own_only, level=level, remediation_type=remediation_type, sort=sort,
+                    stylesheet_url=asset_url('print.css', WEB) if export_format == 'html' else None,
+                )
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 require(layout in {'day', 'week', 'month'}, 'PRINT_LAYOUT', 'Choose day, week or month')

@@ -1014,6 +1014,9 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
       restoreFocus();}});
   return b;
 }
+/** The button opens a form or another dialog, which a screen reader then says. (A menu or popover: opens, below.) */
+export const opensForm=<T extends HTMLElement>(b:T):T=>{b.setAttribute('aria-haspopup','dialog');return b;};
+export const formButton=(...made:Parameters<typeof button>)=>opensForm(button(...made));
 /** Icon-only button: accessible name and hover/focus tooltip come from `label`. */
 /** A text button with a leading icon (the one way buttons get icons). */
 export const withIcon=(node:HTMLButtonElement,name:IconName)=>{node.prepend(icon(name));return node;};
@@ -1622,7 +1625,7 @@ export function roleMenuAction(item:MenuItem,may:boolean,stake:boolean,why:strin
 }
 /** One menu item as data (menu() builds it with menuItem); `armed`: the same-button confirm. An element built by
  *  menuItem() may stand in for one when the caller updates it after opening (a count arriving later). */
-export type MenuItem={label:string;icon:IconName;run:()=>unknown;hint?:string;danger?:boolean;armed?:boolean;disabled?:boolean};
+export type MenuItem={label:string;icon:IconName;run:()=>unknown;hint?:string;danger?:boolean;armed?:boolean;disabled?:boolean;/** It opens a form or another dialog. */form?:boolean};
 export type MenuEntry=MenuItem|HTMLElement|'separator'|{group:string;items:(MenuItem|HTMLElement)[]};
 let childMenu:{node:HTMLElement;anchor:HTMLElement;close:(back:boolean)=>void}|null=null,openAtEnd=false;
 const menuSources=new WeakMap<Element,(anchor:HTMLElement,close:()=>void)=>MenuEntry[]>();
@@ -1688,7 +1691,7 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   }:undefined;
   const item=(x:MenuItem,close:()=>void,group='')=>{
     const m:HTMLElement=menuItem(x.label,x.icon,()=>{
-      close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{})},x.hint||'');
+      close();return x.run();},{...(x.danger?{class:'danger'}:{}),...(x.disabled?{disabled:true}:{}),...(x.form?{'aria-haspopup':'dialog'}:{})},x.hint||'');
     return x.armed?armed(m,'Confirm?',undefined,armPrefix?`${armPrefix}${group}\0${x.label}`:undefined):m;};
   // A group is named in words above its items (role=group; the visible name is its accessible name).
   const list=(close:()=>void)=>(typeof items==='function'?items(close):items).map(x=>
@@ -1870,6 +1873,9 @@ let pointer:{x:number;y:number}|null=null;
 /** After a click or opening a side panel shifts layout under a resting mouse, require real pointer movement before
  *  opening a new hover card (a different duty sliding under the stationary pointer must not pop a card over it). */
 let suppressHoverAt:{x:number;y:number}|null=null;
+/** The mouse rests on this element, or it holds the focus: also when it was drawn anew under them a moment ago, before
+ *  the browser says :hover of it. */
+export const underHand=(n:Element|null)=>!!n&&(n.contains(document.activeElement)||!!pointer&&n.contains(document.elementFromPoint(pointer.x,pointer.y)));
 const samePoint=(a:{x:number;y:number},x:number,y:number)=>Math.abs(a.x-x)<=1&&Math.abs(a.y-y)<=1;
 export const restingHover=(e:PointerEvent)=>!!suppressHoverAt&&samePoint(suppressHoverAt,e.clientX,e.clientY);
 export function suppressRestingHover(){if(pointer)suppressHoverAt={...pointer};dropHoverCard();}
@@ -2786,7 +2792,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
     bar = made.bar; root.append(bar); made.keep.focus();
   }
   root.dataset.guarded='';guarded.set(root,dirty);
-  return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose};
+  return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose, touch:()=>{touched.add(root);}};
 }
 /** The one unsaved-changes choice, for a dialog or panel (guard) and for leaving a page (leaveGuard): "Not saved." and
  *  what happens, Keep editing (first, focused) and Discard changes — or Leave, when what is unsaved is kept anyway. */
@@ -3439,8 +3445,8 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
 }
 /** Focusable controls remembered across an in-place toolbar or collection redraw (keepFocus). */
 export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
-/** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue). */
-const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue'];
+/** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue, a cause). */
+const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue','data-cause'];
 export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n.tagName==='INPUT'?':'+(n as HTMLInputElement).type:''),
   name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(','))),
@@ -3448,13 +3454,24 @@ export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role'
 const textInput=(n:HTMLElement|null):n is HTMLInputElement|HTMLTextAreaElement=>!!n&&(n.tagName==='INPUT'||n.tagName==='TEXTAREA');
 /** Swap part of the page that may hold keyboard focus (a toolbar, collection or planner area redrawn in place):
  *  a focused control hands focus to its live replacement by stable key, kind and name (focus_key.ts sameControl)
- *  instead of dropping it to the page. A text field keeps its caret. */
+ *  instead of dropping it to the page. A text field keeps its caret; a cause row without controls keeps its cause. */
 export function keepFocus(old:Element,swap:()=>void){
-  const a=document.activeElement as HTMLElement|null,had=a&&a.matches?.(FOCUS_CONTROLS)&&old.contains(a)?a:null;
+  const a=document.activeElement as HTMLElement|null,inside=!!a&&old.contains(a),had=inside&&a.matches?.(FOCUS_CONTROLS)?a:null;
+  const causeId=inside?a.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null:null;
   const key=had&&controlKey(had),caret=textInput(had)?(()=>{try{return had.selectionStart;}catch{return null;}})():null;
   swap();
-  if(!had||had.isConnected||document.activeElement&&document.activeElement!==document.body)return;
-  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)],next=found[sameControl(key!,found.map(controlKey))];
+  const cur=document.activeElement;
+  if((!had&&!causeId)||a?.isConnected||(cur&&cur!==document.body&&cur!==a))return;
+  const found=[...document.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)];
+  let next=had?found[sameControl(key!,found.map(controlKey))]:undefined;
+  if(!next&&causeId){
+    const row=[...old.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId)
+      ||[...document.querySelectorAll<HTMLElement>('[data-cause]')].find(n=>n.getAttribute('data-cause')===causeId);
+    if(row){
+      next=[...row.querySelectorAll<HTMLElement>(FOCUS_CONTROLS)].find(c=>!c.closest('[hidden]')&&!(c as HTMLButtonElement).disabled);
+      if(!next){if(!row.hasAttribute('tabindex'))row.setAttribute('tabindex','-1');next=row;}
+    }
+  }
   if(!next)return;dismissedHover=next;returningFocus=true;try{next.focus({preventScroll:true});}finally{returningFocus=false;}
   if(caret!==null&&textInput(next))try{next.setSelectionRange(caret,caret);}catch{/* a type without a caret */}
 }

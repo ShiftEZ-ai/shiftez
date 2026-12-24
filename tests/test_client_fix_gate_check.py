@@ -1587,7 +1587,7 @@ let me={id:'u1'},autoCheckKey='',autoChecking=false,checkExplicit=false,checkSta
 const manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},scheduleCache={drafts:new Map()},
   serverChecking=v=>v?.scope==='command_changes',workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
-  ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,forgetWholeRead=()=>{},
+  ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,inputsMoved=()=>false,forgetWholeRead=()=>{},
   checkViewDraft=()=>'b',readAfresh=()=>{},adoptCheckActivity=()=>{},checkBusy=()=>false,sayChecked=()=>Promise.resolve(),
   loadNavBadges=()=>Promise.resolve(),say=()=>{},reportError=()=>{},sessionChanged=()=>false,transientRead=()=>false,
   stoppedWords=()=>({lead:'',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',CheckJobStopped=class extends Error {},
@@ -2647,3 +2647,26 @@ console.log(JSON.stringify(out));
 """)
     assert got == {'claimed': True, 'released': True, 'again': False, 'otherDraft': False, 'droppedRelease': False,
                    'session': True, 'epoch': True, 'visit': True}, got
+
+
+def test_worker_evidence_falls_back_to_full_summary_on_rolling_deploy_422(client_modules):
+    """An older rolling-deploy server rejects view=worker, so retry the same evidence from the full summary without
+    surfacing a read error to the planner."""
+    from tests.test_client_app_fragments import cut, node
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    worker_evidence = cut(source, r'\n(function workerEvidence\(w\) \{.*?\n\})\n')
+    got = node(r"""
+class ApiError extends Error {constructor(code, message, status) {super(message);this.code=code;this.status=status;}}
+const calls = [], summary = {workspace_id:'w', revision:3, worker_liveness:'running', worker_heartbeat_max_age_seconds:30};
+const responses = [new ApiError('SCHEMA_INVALID', 'Review the form values.', 422), summary];
+const freshBackground = async path => {calls.push(path);const answer = responses.shift();if (answer instanceof Error) throw answer;return answer;};
+""" + worker_evidence + r"""
+const value = await workerEvidence({id:'w'});
+console.log(JSON.stringify({calls, value}));
+""")
+    assert got == {
+        'calls': ['/api/workspaces/w/summary?view=worker', '/api/workspaces/w/summary'],
+        'value': {'workspace_id': 'w', 'revision': 3, 'worker_liveness': 'running',
+                  'worker_heartbeat_max_age_seconds': 30},
+    }

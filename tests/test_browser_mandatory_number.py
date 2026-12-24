@@ -234,3 +234,71 @@ def test_the_words_speak_of_the_line_and_promise_nothing(browser, live_server, h
         shot(page, 'approval-hours', full_page=False)
     finally:
         context.close()
+
+
+def test_a_rule_that_only_recommends_is_said_at_every_step(browser, live_server, h):
+    """The editor, the approver and, once in force, the Rules pages: one short line each, and nothing is blocked."""
+    flag(h, legacy=False)
+    everyone, one = line(numbers=NUMBER), line(numbers={'max': {'value': 3, 'level': 'medium'}}, who=person(h.seed['people'][0]))
+    row = approve(h, offer(h, [everyone, one]))
+    words = 'This rule has no mandatory number, so it only recommends'
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        navigate(page, f'rules/{RULE}/{everyone["id"]}')
+        panel = page.locator('.rc-line-panel')
+        panel.get_by_role('button', name='No limit', exact=True).click()
+        panel.get_by_role('button', name='Keep change').click()
+        expect(page.locator('#main .rc-checkbar')).to_contain_text(words)
+        expect(page.locator('#main .rc-checkbar')).not_to_contain_text('limits nothing')
+        shot(page, 'advice-editor', full_page=False)
+    finally:
+        context.close()
+    offer(h, [{**everyone, 'numbers': NONE}, one], row)
+    context, page = sign_in(browser, live_server, 'approver', WIDE)
+    try:
+        navigate(page, f'rules/{RULE}')
+        page.get_by_role('button', name='Review and approve').click()
+        expect(page.locator('.rc-line-panel').get_by_text(words + '.')).to_be_visible()
+        shot(page, 'advice-approval', full_page=False)
+        page.get_by_role('button', name='Approve and activate').click()
+        expect(page.get_by_text('the change is active')).to_be_visible()
+        said = page.locator('#main .rule-problem-details')
+        expect(said).to_have_text(re.compile(re.escape(words + '.') + ' ?Make a number mandatory if it must hold.'))
+        shot(page, 'advice-rule-page', full_page=False)
+        navigate(page, 'rules')
+        expect(page.locator(f'#main .rt-item[data-rule="{RULE}"]')).to_contain_text('Only recommends')
+        shot(page, 'advice-rules', full_page=False)
+        page.locator('#main button.dt-saved').click()
+        page.get_by_role('menuitemradio', name=re.compile(r'^Needs attention.*[1-9]')).click()
+        expect(page.locator('#main .notice.rule-problem')).to_contain_text('1 rule only recommends')
+    finally:
+        context.close()
+
+
+def test_the_day_from_which_no_mandatory_number_is_left_is_said_before_it(browser, live_server, h):
+    """To the approver, and to everyone who opens the rule; until then nothing is said of it elsewhere, for its number still holds."""
+    flag(h, legacy=False)
+    everyone, one = line(numbers=NUMBER, ends_on='2027-01-01'), line(numbers={'max': {'value': 3, 'level': 'medium'}}, who=person(h.seed['people'][0]))
+    offer(h, [everyone, one, line(numbers=NONE, starts_on='2027-01-01')])
+    words = 'From 1 Jan 2027 this rule has no mandatory number, so it only recommends'
+    context, page = sign_in(browser, live_server, 'approver', WIDE)
+    try:
+        navigate(page, f'rules/{RULE}')
+        page.get_by_role('button', name='Review and approve').click()
+        expect(page.locator('.rc-line-panel').get_by_text(words + '.')).to_be_visible()
+        shot(page, 'ceases-approval', full_page=False)
+        page.get_by_role('button', name='Approve and activate').click()
+        expect(page.get_by_text('the change is active')).to_be_visible()
+    finally:
+        context.close()
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        navigate(page, f'rules/{RULE}')
+        expect(page.locator('#main .rc-checkbar')).to_contain_text(words)
+        expect(page.locator('#main .rule-problem-details')).to_have_count(0)
+        shot(page, 'ceases-rule-page', full_page=False)
+        navigate(page, 'rules')
+        expect(page.locator(f'#main .rt-item[data-rule="{RULE}"]')).to_be_visible()
+        expect(page.locator(f'#main .rt-item[data-rule="{RULE}"]')).not_to_contain_text('Only recommends')
+    finally:
+        context.close()

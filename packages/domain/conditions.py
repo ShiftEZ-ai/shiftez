@@ -12,6 +12,7 @@ import json
 import re
 from functools import lru_cache
 from itertools import combinations, product
+from weakref import ref
 from packages.contracts.condition_limits import check_count_bucket_budget
 from packages.contracts.rule_catalogue import PRIMITIVE_CONDITION_FIELDS
 from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, CONDITION_FIELD_DEFINITIONS, GENERATION_SCOPE_FIELDS,
@@ -33,6 +34,7 @@ _SNAPSHOT_FACT_KEYS = (
     '_duty_categories', '_duty_capabilities', '_current_safety_scope_inputs',
     'generation_role_bindings', '_safety_person_tags', '_project_clinic_skills',
 )
+_FACT_KEY_SET = frozenset(_SNAPSHOT_FACT_KEYS)
 
 
 def _fact_token(data):
@@ -43,11 +45,35 @@ def _fact_token(data):
     )
 
 
+class EvaluationSnapshot(dict):
+    """The working copy one validation.evaluate() call owns. Its facts are fixed for that call, so their token and
+    the session answers below are worked out once and end with it. A copy ({**data}) is a plain dict without them."""
+    __slots__ = ('fact_token', 'session_selectors', 'scope_answers', 'session_kinds', 'safety_view')
+
+    def __init__(self, facts):
+        super().__init__(facts)
+        self.fact_token = _fact_token(self)
+        self.session_selectors, self.scope_answers, self.session_kinds = {}, {}, {}
+        self.safety_view = None
+
+    def __reduce_ex__(self, protocol):
+        return dict, (dict(self),)  # copy, deepcopy and pickle also give a plain dict
+
+    def view(self, **private):
+        """The same facts beside other private keys, so the answers stay shared."""
+        if not _FACT_KEY_SET.isdisjoint(private):
+            raise ValueError('A view keeps the facts of its evaluation')
+        view = EvaluationSnapshot({**self, **private})
+        view.session_selectors, view.scope_answers, view.session_kinds = (
+            self.session_selectors, self.scope_answers, self.session_kinds)
+        return view
+
+
 def bound_fact_cache(cache, data):
     """Return *cache* only when bound to *data*'s immutable facts; never reuse across modified copies."""
     if cache is None:
         return None
-    tok = _fact_token(data)
+    tok = data.fact_token if type(data) is EvaluationSnapshot else _fact_token(data)
     owner = cache.get('__fact_owner__')
     if owner is None:
         if not cache:
@@ -328,6 +354,8 @@ def parse_date_short_form(text, context):
 
 PERSON_FIELDS = GENERATION_SCOPE_FIELDS
 SESSION_FIELDS = SESSION_SCOPE_FIELDS
+# Session lines answered by the duty's setup alone, never by its date or its people.
+SESSION_SETUP_FIELDS = frozenset({'service_ids', 'location_ids', 'assignment_type_ids'})
 # Legacy flat scope fields that name people; everything else in a scope describes sessions or times.
 PERSON_SCOPE_KEYS = frozenset({'person_id', 'person_ids', 'category_id', 'category_ids', 'programme_id',
                                'rotation_type_id', 'tags', 'capability_ids'})
@@ -414,7 +442,10 @@ def safety_scope_inputs(data, selector):
     current = data.get('_current_safety_scope_inputs')
     if not current or not selector.get('_current_safety_scope'):
         return data
-    cache = data.get('_person_dates_cache')
+    owned = type(data) is EvaluationSnapshot
+    if owned and data.safety_view is not None:
+        return data.safety_view
+    cache = data.get('_person_dates_cache') if not owned else None
     if cache is not None:
         held = cache.get('_current_safety_scope_view')
         if held is not None and held[0] is data:
@@ -422,7 +453,9 @@ def safety_scope_inputs(data, selector):
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
                                    '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
-    if cache is not None:
+    if owned:
+        view = data.safety_view = EvaluationSnapshot(view)  # Its own facts, so its own answers.
+    elif cache is not None:
         cache['_current_safety_scope_view'] = data, view
     return view
 
@@ -1018,7 +1051,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
 
     def holds(field, values=()):
         if field == COUNT_BUCKET:
-            return {value for value in values if (lambda pair: pair[1] in bucket_keys(pair[0], holds))(_bucket_descriptor(value))}
+            return {value for value in values if (lambda pair: pair[1] in bucket_keys(pair[0], itself()))(_bucket_descriptor(value))}
         if field in SESSION_FIELDS:
             if shift is None:
                 return None
@@ -1082,6 +1115,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
             return {r['cohort_id'] for r in person_rows(data, 'rotations', person_id)
                     if current_rotation(r)}
         return set()
+    itself = ref(holds)  # Weak: a reader that held itself would keep the whole snapshot until a cycle collection.
     holds.locations = data.get('locations', {})
     holds.date_sets = date_sets
     holds.bucket_cache = data.get('_bucket_keys_cache')
@@ -1604,6 +1638,48 @@ def _scope_meta(scope, rotation_mode, cache):
 
 
 _SCOPE_CACHE_LIMIT = 65_536
+_CLOCK_KEYS = ('weekdays', 'start_time', 'end_time')
+
+
+def _reads_only_setup(tree):
+    """Without a person, whether the tree can only look at the duty's clinics, place and type (person lines count as met)."""
+    return not tree or all(_reads_only_setup(c) if 'conditions' in c else
+                           c['field'] != COUNT_BUCKET and not _has_relative(c.get('value'))
+                           and (c['field'] not in SESSION_FIELDS or c['field'] in SESSION_SETUP_FIELDS)
+                           for c in tree.get('conditions') or ())
+
+
+def _session_answer(data, scope, shift, a, b):
+    """What a scope says about part of a session and no person: True, False, or None when only the full check knows.
+
+    Dates, date sets and usual people come from the session itself, so only a clock makes the answer differ between
+    parts of one session. The rest of a clock scope is still asked once: when that fails, no part can match.
+    Scopes that read setup alone share one answer between sessions with the same setup.
+    """
+    entry = data.scope_answers.get(id(scope))
+    if entry is None:
+        if len(data.scope_answers) >= _SCOPE_CACHE_LIMIT:
+            return None
+        every_day_all_day = _val().every_day_all_day
+        any_time = {k: v for k, v in scope.items() if k not in _CLOCK_KEYS}
+        clock = {k: scope[k] for k in _CLOCK_KEYS if k in scope}
+        timed = clock.get('weekdays', _ALL_WEEKDAYS) is None or not every_day_all_day(clock)
+        entry = data.scope_answers[id(scope)] = (  # Holds the scope, so its id cannot be reused meanwhile.
+            scope, any_time, timed, every_day_all_day(any_time), _reads_only_setup(scope_tree(scope)), {})
+    _, any_time, timed, enrolment_free, setup_only, answers = entry
+    if not enrolment_free:
+        return None
+    kind = data.session_kinds.get(id(shift))
+    if kind is None:
+        if not shift.get('start') or shift.get('_date_projection') or len(data.session_kinds) >= _SCOPE_CACHE_LIMIT:
+            return None
+        kind = data.session_kinds[id(shift)] = (
+            shift, (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id')))
+    key = kind[1] if setup_only else id(shift)
+    answer = answers.get(key)
+    if answer is None:
+        answer = answers[key] = all(matched for _, _, matched in scope_segments(data, any_time, None, shift, a, b))
+    return None if answer and timed else answer
 
 
 def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at=None):
@@ -1627,6 +1703,11 @@ def scope_matches_throughout(data, scope, person_id, shift, a, b, *, rotation_at
             u = uentry[1]
         if u:
             return a < b
+    if (person_id is None and shift is not None and rotation_at is None and type(data) is EvaluationSnapshot
+            and a is not None and b is not None and a < b):
+        answer = _session_answer(data, scope, shift, a, b)
+        if answer is not None:
+            return answer
     cache = bound_fact_cache(data.get('_scope_matches_cache'), data)
     if (cache is not None and rotation_at is not None and person_id is not None
             and a is not None and b is not None and a < b and rotation_at == a):

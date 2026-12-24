@@ -30,7 +30,7 @@ from packages.domain.input_manifest import digest
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
-_HOME_PROJECTION_VERSION = 23
+_HOME_PROJECTION_VERSION = 25
 
 
 def _pending_acknowledgements(actor, today):
@@ -304,7 +304,8 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         # Everyone who may open the rules, so no such Home says "All clear" while a rule in force protects nobody.
         from .duty_relative import department_notices
         problems = department_notices(db, dept, today, waiting=False)
-        add(20, 'rule_problems', len({n['rule_id'] for n in problems}), sample=problems)
+        # A rule is named once, but a limit that runs out by itself: two of them can stand in one rule.
+        add(20, 'rule_problems', len({(n['rule_id'], n['effect'] in ('runs_out', 'ran_out') and n['line_id']) for n in problems}), sample=problems)
 
     from .published_changes import absence_attention
     absence = absence_attention(db, actor)

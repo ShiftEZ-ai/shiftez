@@ -2,6 +2,7 @@
 
 from .recurrence import inactive
 from datetime import date, timedelta
+from zoneinfo import ZoneInfo
 import hashlib
 import json
 from .quotas import QUOTA_DEVIATION_CODES, rounding_words
@@ -414,6 +415,12 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     if prefill.get('ends_on'):
                         ends.append(prefill['ends_on'])
                     evidence_ids.update(prefill.get('shift_ids') or [])
+                if observation['code'] == 'ALLOCATION_ORDER' and starts and observation.get('start') and observation.get('end'):
+                    # The hint names the open earlier place. The dates shown reach the place used before it as well.
+                    zone = ZoneInfo(context.get('timezone', DEFAULT_TIME_ZONE))
+                    starts.append(aware(observation['start']).astimezone(zone).date().isoformat())
+                    ends.append(((aware(observation['end']) - timedelta(microseconds=1)).astimezone(zone).date()
+                                 + timedelta(days=1)).isoformat())
                 if family == 'fairness':
                     evidence_ids.update(context.get('person_shift_ids', {}).get(observation.get('person_id'), []))
                 sids.update(evidence_ids)
@@ -719,7 +726,6 @@ def fix_list_effect_projection(before_data, before_validation, after_data, after
 
 def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(), summary_cache=None):
     """Persist only derived ID receipts in the existing check JSON; edits retain their normal Undo."""
-    from zoneinfo import ZoneInfo
     from .draft_assignment_rules import settled_assignment_limits
     before = rota_summary(previous, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list'] if previous else None
     at = current['evaluated_at']

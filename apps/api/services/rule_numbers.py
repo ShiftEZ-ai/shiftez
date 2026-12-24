@@ -4,11 +4,11 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
-from packages.contracts.schemas import NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_RETURN
+from packages.contracts.schemas import ADVICE_ONLY, ADVICE_ONLY_FROM, NO_NUMBER, NO_NUMBER_FIX, NO_NUMBER_FROM, NO_NUMBER_RETURN
 from packages.domain.duty_relative_dates import within
 from packages.domain.rule_lines import fact_policy
-from packages.domain.rule_numbers import (allows_exception, has_number, judgeable, lacks_number, lines_limit_nothing, missing_from, notice, over,
-                                          rule_in_force, same_idea, source_ids, takes_limit_away)
+from packages.domain.rule_numbers import (advice_notice, allows_exception, has_number, judgeable, lacks_number, lines_limit_nothing, missing_from, notice,
+                                          number_ceases, only_recommends, over, rule_in_force, same_idea, source_ids, takes_limit_away)
 
 from .independence import today
 from .scoring_defaults import seeded_rows
@@ -42,11 +42,20 @@ def require_number(db, actor, policy, replaced=()):
         _refuse(changed_periods(db, actor, [policy]))
 
 
-def check_warnings(db, actor, rule, day, replaced, *, stored):
+def check_warnings(db, actor, rule, day, replaced, *, stored, ends_on=None):
     """What the rule check says. The approver reads it of any version without a number, also of a new one without a line
-    (`stored`); the editor when the change would be refused."""
+    (`stored`); the editor when the change would be refused. While a number still holds: the day from which none is left.
+    `ends_on`: the end of the rule itself."""
     said = lacks_number(rule, day) if stored else lines_limit_nothing(rule, day) or _takes_away(db, actor, rule, day, replaced)
-    return [{'kind': 'no_number', 'message': NO_NUMBER}] if said else []
+    if said:
+        return [{'kind': 'no_number', 'message': NO_NUMBER}]
+    days = only_recommends(rule)
+    if days and days[2] <= str(day) and not (days[1] and str(days[1]) <= str(day)):
+        return [{'kind': 'advice_only', 'message': ADVICE_ONLY}]
+    if (ceases := number_ceases(rule, day)) is None or ends_on and str(ends_on) <= ceases[0]:
+        return []
+    from .rule_catalogue import day_words
+    return [{'kind': 'number_ceases', 'message': (ADVICE_ONLY_FROM if ceases[1] else NO_NUMBER_FROM).format(day=day_words(ceases[0]))}]
 
 
 def without_number(db, actor, policies, replaced=()):
@@ -83,9 +92,11 @@ def require_personal_number(db, department_id, rule):
 
 
 def described(policies, facts, seeded=list):
-    """(notice, the rules it can be an exception to) of each rule and personal limit without a number, from the department's
-    stored rows: a department rule, or the other people's parts of one converted rule. `seeded` adds a rule's seeded lines, asked for only when one may lack its number."""
-    found = [(said, []) for row in seeded([row for row in policies if judgeable(row) and notice(row)]) if (said := notice(row))]
+    """(notice, the rules it can be an exception to: a department rule, or the other people's parts of one converted rule) of each
+    rule and personal limit without a number, and of each rule whose numbers are all advice, from the department's stored rows.
+    `seeded` adds a rule's seeded lines, asked for only when one may lack its number."""
+    found = [(said, []) for row in seeded([row for row in policies if judgeable(row) and (notice(row) or advice_notice(row))])
+             for said in (notice(row), advice_notice(row)) if said]
     limits = [(row, fact_policy(row)) for row in facts if judgeable(row)]
     if personal := [(said, limit) for row, limit in limits if (said := notice(row))]:
         rules = _broader(seeded([row for row in policies if judgeable(row)]))
@@ -101,3 +112,17 @@ def true_on(found, first, last=None, *, ended=False):
     return [{key: value for key, value in said.items() if key != 'missing_from'} for said, exception_to in found
             if (ended or within(said, first, last)) and said['missing_from'] <= str(first)
             and not any(allows_exception(rule, first) for rule in exception_to)]
+
+
+# What another notice of the same rule already explains: the cause is said, not what follows from it.
+_FOLLOWS = {'damaged': {'ran_out', 'no_number', 'advice_only'}, 'ran_out': {'no_number', 'advice_only'},
+            'runs_out': {'no_number', 'advice_only'}, 'no_number': {'advice_only'}}
+
+
+def one_each(found):
+    """These notices with one for each fault of a rule: damaged before run out before no number before only recommends. Of a rule
+    this version cannot read nothing else is sure to be true, so nothing else is said."""
+    unreadable = {notice['rule_id'] for notice in found if notice['effect'] == 'unreadable'}
+    explained = {(notice['rule_id'], effect) for notice in found for effect in _FOLLOWS.get(notice['effect'], ())}
+    return [notice for notice in found if (notice['rule_id'], notice['effect']) not in explained
+            and (notice['effect'] == 'unreadable' or notice['rule_id'] not in unreadable)]

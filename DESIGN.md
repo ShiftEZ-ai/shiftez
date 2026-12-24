@@ -336,6 +336,10 @@ and a desktop window narrowed below it gets the same rule at once.
   acknowledged gaps: only causes that are not safety kinds, one reason each, press twice; the approver accepts or
   rejects each item (a reject with its reason) and may add an optional note, never a fixed one (a self-approval still
   gives its reason). On these surfaces its words replace blocking, warning, issue, task and finding.
+  A long list opens on `FIX_LIST_PAGE_SIZE` rows, then says "50 of N" (and "M safety rules not shown" when any safety
+  causes sit beyond the page) with **Show 50 more** and **Show all N**; safety causes always come first and it never
+  cuts rows in silence. Keyboard presses on **Show 50 more** or **Show all N** move focus into the first newly revealed
+  row while mouse clicks never jump scroll, and live redraws keep focus, scroll position, Filter, Group, Sort and open rows.
 - **Fix list beside the Planner** (the approved Fix list mockup): on a desktop the Fix list is the Planner's docked side
   panel (`dockPanel` key `fix-list`), opened by the footer's health, Rota tools, Home, the run card and a must-fix marker's
   **Fix** (the same item). Must fix is open, Could improve collapsed (Show), grouped by what to do when the server
@@ -512,8 +516,8 @@ and a desktop window narrowed below it gets the same rule at once.
   reason is gone or until the person leaves the rota; a message stays while focus or the pointer is in it, and Esc, Undo or Dismiss hand focus back to the control it came
   from, as does an Undo that turns its message into a saving note. Not F6 (the browser's move to its address bar).
 - A failed refresh (server error or offline) never presents saved data as current: a page showing data keeps its header,
-  toolbar and data under one banner, "Couldn’t refresh · showing data from HH:MM" (a server error adds the server's message when it is a sentence for people, its problem detail, never a bare status phrase such as "Service unavailable") with Retry inside it (app.ts
-  `showStale`); on a rota or its Fix list the footer says "May be out of date" too, "Ready" becomes "Was ready", and Submit, Approve and Publish wait for a read; a page that showed nothing shows `readFailed()` (above): "Couldn’t load <page>." with the same server-message rule and Retry inside it, plus Report this problem on a 5xx or lost connection. In a tab still
+  toolbar and data under one banner, "Couldn’t refresh · showing data from HH:MM" (with the day when it is not today; a server error adds the server's message when it is a sentence for people, its problem detail, never a bare status phrase such as "Service unavailable") with Retry inside it (app.ts
+  `showStale`); on a rota, its Fix list, a person's own schedule or a published rota the footer and an open session's panel say "May be out of date" too, "Ready" becomes "Was ready" and "All clear" "Was clear", a refusal (403, 404) takes everything of it away at once, another week, view or version that fails is an error and never the old days, and Submit, Approve and Publish wait for a read; a page that showed nothing shows `readFailed()` (above): "Couldn’t load <page>." with the same server-message rule and Retry inside it, plus Report this problem on a 5xx or lost connection. In a tab still
   running an older bundle than the pulse's `build`, that failure reloads once onto the new one ("Updated to the latest
   version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. A
   reload waits for a save of the person's own; one that was refused or not confirmed keeps the page and its reason. An
@@ -599,6 +603,8 @@ and a desktop window narrowed below it gets the same rule at once.
   accent bar under the top bar (`topProgress`) only for a wait over 300 ms that the person started — opening a page or
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;
+  a page read again at its own address (after a save made on it, Refresh, Retry) stays on screen, inert, until the new one is
+  ready, with the **Still loading line** below past 15 s (`app.ts` `sameShown`, `loading.ts` `stillLoading`);
   a background redraw keeps the page on screen and usable and swaps it quietly: never a placeholder over content already
   shown, and the row being read stays where it is (Home: `home.ts` `patchHome`, `holdPlace`; the Schedule's grid and
   Auto-schedule panel: `app.ts` `plannerScroll`, `autoPanelScroll`). A skeleton in the page's own layout
@@ -1226,6 +1232,8 @@ and a desktop window narrowed below it gets the same rule at once.
   new mandatory conflicts and incomplete or failed checks stay visible beside the affected action.
 - Displayed dates stay whole. Ranges may wrap between dates, never between a date's day, month and year; narrow tables
   scroll within their own viewport, and pinned names must not cover other columns or their controls.
+- A table heading keeps whole words. Free text columns give way first, then the table scrolls inside its box; a column
+  narrowed by hand ends its heading in an ellipsis. The layout crawl reports a heading that breaks inside a word.
 
 ## Changes to a published rota (approved mockups)
 

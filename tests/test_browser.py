@@ -300,6 +300,7 @@ class Clocked:
         context.add_init_script('window.importBundle = ' + IMPORT_BUNDLE)
         context.clock.install(time=clock_now())
         _track_requests(context)
+        _await_first_route(context)
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
@@ -332,6 +333,27 @@ def _track_requests(context):
         page.on("framenavigated",navigated)
         page.on("close",lambda _:open_requests.difference_update(set(sent)))
     context.on("page",follow)
+
+
+def _await_first_route(context):
+    """The first route of a page or context returns before an open page knows of it: a request sent in those
+    milliseconds passes the route unseen (no "request" event either). One answer from the page closes that gap. A later
+    route, or a page opened after a context's route, has none."""
+    def asking(owner,pages):
+        route=owner.route
+        def ask_first(*args,**options):
+            first=not any(x._impl_obj._routes for x in {owner,context})
+            result=route(*args,**options)
+            if first:
+                for page in pages():
+                    try:
+                        page.evaluate("1")
+                    except PlaywrightError:
+                        pass  # The page has gone, or is on its way to a new document, which starts with the route.
+            return result
+        owner.route=ask_first
+    asking(context,lambda:context.pages)
+    context.on("page",lambda page:asking(page,lambda:[page]))
 
 
 def bundle_file(name):
@@ -980,6 +1002,15 @@ def reads_settled(page, held=(), seconds=30):
             return
 
 
+def run_checks(page, count=7, held=()):
+    """Moves the page's clock on by `count` of its 10-second checks (7: past the check it makes once a minute), each one
+    answered before the next. One jump of over a minute runs past the page's own 60-second limit for a check that is
+    still on its way: the page then takes the connection for lost and rightly reads everything once more."""
+    for _ in range(count):
+        page.clock.run_for(10_000)
+        reads_settled(page, held)
+
+
 def wait_held(page, held, seconds=30, count=1):
     """Until a route callback has put `count` intercepted requests in `held`."""
     wait_until(page, lambda: len(held) >= count, "the request was never intercepted", seconds)
@@ -1241,8 +1272,11 @@ def auto_result(panel):
 
 
 def open_scheduling(page):
-    """The auto-schedule panel opens from the planner header and stays open while the page re-renders."""
+    """The auto-schedule panel opens from the planner header and stays open while the page re-renders. It also opens by
+    itself when the page finds a run going: with the pointer there before the state is read, as a person's is, the press
+    still opens it (app.ts pressAuto, issue 4451)."""
     button=page.get_by_role("button",name=re.compile(r"^Auto-schedule(?: · proposal ready)?$"))
+    button.hover()
     if button.get_attribute("aria-expanded")!="true":
         button.click()
     expect(page.locator("#auto-panel")).to_be_visible()

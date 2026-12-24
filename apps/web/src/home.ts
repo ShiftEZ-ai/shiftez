@@ -28,10 +28,10 @@ import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
 import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
-import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,opens,opensForm,formButton} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
-import {about,ruleProblemWords,rulesOf,type RuleNotice} from './rule_notices.js';
+import {about,ruleProblemWords,rulesOf,type RuleNotice,runsOut,whatToDo} from './rule_notices.js';
 
 /** What Home needs from the app shell (state that lives in app.ts). */
 export interface HomeHooks {
@@ -173,11 +173,11 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   const showToday=glance||phone&&can(CAPABILITY.COORDINATOR);
 
   // One primary action: a coordinator starts a rota; anyone who asks for time off starts a request.
-  const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(button('New rota',()=>workspaceForm(ctx),'primary'),'plus')
+  const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(formButton('New rota',()=>workspaceForm(ctx),'primary'),'plus')
     :canCreateRequest(ctx)&&hooks.allowed('requests')?(phone||phoneQuery.matches
       // A phone: one icon in the title row, in reading order before the bell, instead of a row of its own.
-      ?iconButton('New request','plus',()=>ctx.navigate('requests?new=1'),{class:'primary phone-primary'})
-      :withIcon(button('New request',()=>ctx.navigate('requests?new=1'),'primary'),'plus')):null;
+      ?opensForm(iconButton('New request','plus',()=>ctx.navigate('requests?new=1'),{class:'primary phone-primary'}))
+      :withIcon(formButton('New request',()=>ctx.navigate('requests?new=1'),'primary'),'plus')):null;
   const head=sectionHead('Home','',...(primary?[primary]:[]));target.append(head);
   // A rota cannot be planned before duty types and places exist: say what is missing instead of offering New rota (H-20).
   // Duty types and locations are boot lists: no deferred list is read for this (S7).
@@ -267,7 +267,7 @@ export function setupCard(ctx:Context,counts:Record<string,number>,rotas:number|
   const asked=next.id==='hours'&&needs.has('no_hours');
   if(asked&&next.count>0&&done===steps.length-1)return null;
   // The first rota opens its form here too (on a phone the top bar has no New rota).
-  const action=next.id==='rota'?button('New rota',()=>void workspaceForm(ctx),'secondary')
+  const action=next.id==='rota'?formButton('New rota',()=>void workspaceForm(ctx),'secondary')
     :asked?button('Continue setup',()=>ctx.navigate('configuration/setup'),'secondary')
     :button(next.goLabel,next.go,'secondary');
   (bar.firstChild as HTMLElement).style.setProperty('width',Math.round(done/steps.length*100)+'%');
@@ -475,8 +475,8 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
           renderContext:e?()=>joinNodes([e.person_id?personRef(e.person_id,label('people',e.person_id),ctx.navigate):null,label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:'']):undefined};break;}
       // Beside "Ready to submit", and in place of "All clear": a rule in force that does not do what it says.
       case 'rule_problems':{const all=(i.sample||[]) as unknown as RuleNotice[],list=rulesOf(all);
-        row={tone:'warn',title:ruleProblemWords(list),action:'Open rule',go:()=>hooks.openNotice?.(list[0],about(all,list[0])),context:list.length>1?'':list[0]?.name||''};
-        if(list.length>1)row.items=list.map(x=>({action:'Open rule',context:x.name||'Personal limit',go:()=>hooks.openNotice?.(x,about(all,x))}));break;}
+        row={tone:'warn',title:ruleProblemWords(all),action:list[0]?.opens===false?'':list[0]&&runsOut(list[0])?'Review':'Open rule',go:()=>hooks.openNotice?.(list[0],about(all,list[0])),context:list.length>1?'':list[0]?[list[0].name,whatToDo(list[0])].filter(Boolean).join(' · '):''};
+        if(list.length>1)row.items=list.map(x=>({action:x.opens===false?'':runsOut(x)?'Review':'Open rule',context:[x.name||'Personal limit',whatToDo(x)].filter(Boolean).join(' · '),go:()=>hooks.openNotice?.(x,about(all,x))}));break;}
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;
@@ -510,7 +510,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
       return needRow((b=>{b.dataset.lgSelf='';return b;})(needCount(n.count,n.tone)),
         needText(n.title,n.renderContext?n.renderContext():n.context,{id,cls:'truncate',tip:n.context}),
         n.items?el('ul',{class:'home-need-items'},...n.items.map((x,j)=>el('li',{},el('small',{class:'truncate',id:`${id}-${j}`,title:x.context},...(x.renderContext?x.renderContext():[x.context])),
-          button(x.action,x.go,'secondary small',{'aria-describedby':`${id} ${id}-${j}`})))):button(n.action,n.go,'secondary small',n.action==='Review'
+          x.action?button(x.action,x.go,'secondary small',{'aria-describedby':`${id} ${id}-${j}`}):''))):!n.action?'':button(n.action,n.go,'secondary small',n.action==='Review'
           ? {'aria-label':[n.action,n.title,n.context].filter(Boolean).join(', ')} : {'aria-describedby':id}),
         {tag:'li',cls:'',attrs:{'data-need':n.key||''}});})):elsewhere?document.createTextNode(''):el('p',{class:'home-clear'},'All clear ',el('span',{'aria-hidden':'true'},'✓')),...(elsewhere?[elsewhere]:[])]);};
   // A delegation boundary can change Needs you without a write or a live notification.

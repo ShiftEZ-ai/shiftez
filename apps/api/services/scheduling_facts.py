@@ -227,9 +227,10 @@ def propose(db, actor, command):
     kinds, _ = _family(command)
     value = s.SchedulingFactInput.model_validate(command.payload)
     require(not s.duty_relative_dates(value.line), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
-    from .rule_catalogue import keep_overtime_pins, with_blocks
-    [line] = with_blocks(value.catalogue_id, {}, [value.line.model_dump(mode='json', exclude_unset=True)],
-                         independence.today(db, actor.department_id), value.catalogue_version)
+    from .rule_catalogue import _block_start, already_ended, keep_overtime_pins, with_blocks
+    given, today = value.line.model_dump(mode='json', exclude_unset=True), independence.today(db, actor.department_id)
+    first, _ = _block_start(None, {'id': value.catalogue_id, 'settings': {}, 'catalogue_version': value.catalogue_version}, given, today)
+    [line] = with_blocks(value.catalogue_id, {}, [given], today, value.catalogue_version, first)
     value.line = s.RuleLine.model_validate(line)
     require(value.kind in kinds, "FACT_KIND", "This command does not author that fact kind")
     require(db.scalar(select(m.CatalogueConversion.id).where(m.CatalogueConversion.department_id == actor.department_id,
@@ -270,6 +271,8 @@ def propose(db, actor, command):
     if inherited_default:
         require(value.on, "FACT_SOURCE_DEFAULT", "This fact retains an inherited rule default; change its reviewed source rule before disabling it")
         value.line.source_default = s.RuleLine.model_validate(inherited_default)
+    ended = already_ended(given, line, today)
+    require(ended is None, 'LIMIT_ALREADY_ENDED', ended or '', 422)
     require_available_proposal(db, actor, value, previous)
     _references(db, actor, value, exception_allowed=bool(previous and previous.data.get('exception_allowed')))
     data = {**(previous.data if previous else {}), **value.model_dump(mode="json", exclude={
@@ -681,10 +684,12 @@ def read_person_facts(db, actor, person_id, on=None):
             "proposed": [r for r in rows if r["status"] == "proposed"],
             "history": [r for r in rows if r["status"] in ("retired", "declined")], "effective": effective}
     if actor.permits(*READERS):
+        from packages.domain import rule_damage
         from packages.domain.duty_relative_dates import notices
         # One that has ended too: an older rota names it, and Open rule leads here.
-        return {**result, 'rule_notices': [notice for row in rows if row['status'] in ('active', 'proposed') for notice in notices(row)]
-                + _numberless(db, actor, rows, day)}
+        return {**result, 'rule_notices': rule_numbers.one_each([notice for row in rows if row['status'] in ('active', 'proposed')
+                                                                 for notice in [*notices(row), *rule_damage.notices(row)]]
+                                                                + _numberless(db, actor, rows, day))}
     return {**result, **{key: [own_fact(row, person_id) for row in result[key]] for key in ("active", "proposed", "history")},
             "effective": [own_rule(row, person_id) for row in effective if _concerns(row, person_id)]}
 

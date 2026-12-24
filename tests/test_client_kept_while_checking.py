@@ -2,11 +2,13 @@
 replies and timers): a people list that loads without changing the session keeps the draft impact on screen or on its
 way, while a change or a retried list checks it again; a rota's takeover choice stays editable while the overlap check
 for new dates runs, then is redrawn from what it holds."""
+import json
+
 import pytest
 
 from tests.test_client_draft_move import OPEN_REVISION, REVISION_SETUP
 from tests.test_client_read_recovery import run
-from tests.test_client_supervisor_options import ACCOUNT, MOVE
+from tests.test_client_supervisor_options import ACCOUNT, MOVE, ROTA_READING
 
 
 @pytest.mark.parametrize(('kind', 'mode'), [
@@ -125,6 +127,74 @@ people=['p2'];await listed();await tick(900);assert.equal(asks.length,4);
 people=['p3'];await listed();asks[3].send(json(preview()));await settle();
 assert.match(said(),/Values changed during calculation/);
 await tick(900);assert.equal(asks.length,5);asks[4].send(json(preview()));await settle();assert.match(said(),/Not saved yet/);
+""")
+
+
+CHECKED_LATER = r"""
+const {draftImpact}=await mod('draft_impact.js');
+const form=document.createElement('form');main.append(form);form.checkValidity=form.reportValidity=()=>true;
+// Reading the form waits for the server when it looks up a clock time (`slow`).
+let people=['p1'],slow=null;
+const sent=[],answers=[];
+const read=async()=>{const value={kind:'shift.create',payload:{people}},wait=slow;if(wait)await wait.promise;return value;};
+globalThis.fetch=async(path,opts)=>{assert.ok(path.includes('/api/planner/preview'),path);sent.push(JSON.parse(opts.body).payload.people);
+  const h=hold();answers.push(h);return h.promise;};
+const seen={source_fingerprint:'f',impact:{counts:{added:1,removed:0,changed:0},changes:[]},validation:{valid:true,error_count:0,findings:[]}};
+const edit=(...ids)=>{people=ids;form.dispatchEvent(new Event('change'));};
+"""
+
+
+def test_values_changed_during_a_slow_lookup_are_checked_once_it_ends(client_modules):
+    run(client_modules, CHECKED_LATER + r"""
+draftImpact(form,ctx,read,true);
+const calcBtn=form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact');
+slow=hold();const lookup=slow;
+edit('p1');await tick(900);assert.ok(calcBtn.disabled);assert.deepEqual(sent,[]);
+// Changed twice while the lookup waits: each pause ends at a busy button.
+slow=null;edit('p2');await tick(900);edit('p3');await tick(900);assert.deepEqual(sent,[]);
+lookup.send();await settle();
+assert.deepEqual(sent,[['p3']],'one check, of the values now in the form');
+answers[0].send(json(seen));await settle();
+assert.match(form.textContent,/Not saved yet/);assert.ok(!calcBtn.disabled);
+await tick(900);assert.equal(sent.length,1);
+""")
+
+
+def test_a_field_emptied_during_a_slow_lookup_is_not_pointed_out_by_the_check(client_modules):
+    """Nobody asked for that check: it waits until the form can be sent again, and never moves the focus to the field."""
+    run(client_modules, CHECKED_LATER + r"""
+let whole=true,pointed=0;form.checkValidity=()=>whole;form.reportValidity=()=>{if(!whole)pointed++;return whole;};
+draftImpact(form,ctx,read,true);
+slow=hold();const lookup=slow;
+edit('p1');await tick(900);slow=null;edit('p2');await tick(900);
+whole=false;edit();lookup.send();await settle();await tick(900);
+assert.equal(pointed,0);assert.deepEqual(sent,[]);
+whole=true;edit('p3');await tick(900);await settle();assert.deepEqual(sent,[['p3']]);
+""")
+
+
+def test_a_pause_that_ends_during_the_check_of_the_same_values_asks_nothing_more(client_modules):
+    run(client_modules, CHECKED_LATER + r"""
+draftImpact(form,ctx,read,true);
+edit('p2');form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact').click();await settle();
+assert.deepEqual(sent,[['p2']]);
+await tick(900);answers[0].send(json(seen));await settle();
+assert.equal(sent.length,1);assert.match(form.textContent,/Not saved yet/);
+""")
+
+
+def test_a_form_that_must_be_reopened_during_a_slow_lookup_is_not_checked_again(client_modules):
+    run(client_modules, CHECKED_LATER + r"""
+let problem='';
+const session={mode:'edit',sessionTarget:'the session',valid:()=>!problem,problem:()=>problem,pin:()=>{},conflict:()=>undefined,
+  canCheckReceipt:()=>false,
+  hold:()=>{},asked:()=>{},moved:()=>{},behind:()=>false,twin:()=>'',waiting:()=>'',asking:()=>false,sessions:()=>[]};
+draftImpact(form,ctx,read,true,undefined,undefined,undefined,session);
+slow=hold();const lookup=slow;
+edit('p1');await tick(900);slow=null;edit('p2');await tick(900);
+problem='The rota changed. Reopen the session.';form.dispatchEvent(new Event('supervisors-stale'));
+lookup.send();await settle();await tick(900);
+assert.deepEqual(sent,[]);assert.match(form.textContent,/Reopen the session/);
 """)
 
 
@@ -282,8 +352,9 @@ else{
 """)
 
 
-def test_removal_alone_guards_close_and_navigation_after_refusal(client_modules):
-    run(client_modules, "const kind='shift.update',mode='stale';" + REVISION_SETUP + r"""
+@pytest.mark.parametrize('changed', [False, True])
+def test_removal_alone_guards_close_and_navigation_after_refusal(client_modules, changed):
+    run(client_modules, f"const kind='shift.update',mode='stale',changed={json.dumps(changed)};" + REVISION_SETUP + r"""
 const {dockLeave,dockDirty}=await mod('side_panel.js'),listing=hold(),respond=globalThis.fetch;
 globalThis.fetch=async(path,opts)=>{
   if(path.startsWith('/api/people-picker?'))await listing.promise;
@@ -302,8 +373,14 @@ const click=label=>{
   event.composedPath=()=>path;
   for(const node of path)EventTarget.prototype.dispatchEvent.call(node,event);
 };
-click('Remove participant');await settle();submit(form);await issued.promise;await settle();
-assert.match(form.textContent,/rota changed.*reopen/i);
+click('Remove participant');await settle();submit(form);await issued.promise;
+if(!changed){
+  await until(()=>!form.isConnected);
+  assert.deepEqual(writes.map(w=>[w.expected_revision,w.payload.participants.map(p=>p.person_id)]),[[4,['s2']],[5,['s2']]]);
+  process.exit(0);
+}
+await until(()=>changedWords.test(form.textContent));
+assert.match(form.textContent,changedWords);
 assert.deepEqual(writes[0].payload.participants.map(p=>p.person_id),['s2']);
 assert.equal(dockDirty(),true);click('Cancel');assert.ok(form.isConnected);
 click('Keep editing');assert.equal(dockDirty(),true);
@@ -313,16 +390,19 @@ click('Discard changes');assert.equal(left,true);assert.ok(!form.isConnected);
 
 
 @pytest.mark.parametrize('mode', ['allowed', 'denied', 'chosen', 'late'])
-def test_add_does_not_reuse_team_lead_eligibility_or_selection_after_undo(client_modules, mode):
-    run(client_modules, f"const kind='shift.create',mode='{mode}';" + REVISION_SETUP + r"""
-const respond=globalThis.fetch,pending=hold(),asked=hold();
+@pytest.mark.parametrize('changed', [False, True])
+def test_add_does_not_reuse_team_lead_eligibility_or_selection_after_undo(client_modules, mode, changed):
+    run(client_modules, f"const kind='shift.create',mode='{mode}',changed={json.dumps(changed)};" + REVISION_SETUP + r"""
+const respond=globalThis.fetch,pending=hold(),asked=hold(),leads=[];
 ctx.catalogues.assignment_types[0].definition.lead={maximum:1};
 globalThis.fetch=async(path,opts)=>{
   if(!path.endsWith('/lead-context'))return respond(path,opts);
   const {person_ids}=JSON.parse(opts.body);
-  if(person_ids.length){asked.send();if(mode==='late')await pending.promise;}
-  return json({workspace_revision:4,segments:[{enabled:true,minimum:1,maximum:1}],
-    people:person_ids.map(person_id=>({person_id,can_lead:mode!=='denied',failures:[{message:'Not eligible before Undo'}]}))});
+  const revision=api.knownRevision('w1')||4,after=revision>4;
+  if(person_ids.length){leads.push(revision);asked.send();if(mode==='late'&&!after)await pending.promise;}
+  // After Undo the answer is the opposite one.
+  return json({workspace_revision:revision,segments:[{enabled:true,minimum:1,maximum:1}],
+    people:person_ids.map(person_id=>({person_id,can_lead:(mode!=='denied')!==after,failures:[{message:'Not eligible '+(after?'after':'before')+' Undo'}]}))});
 };
 """ + OPEN_REVISION + r"""
 form.querySelectorAll('button').find(b=>b.textContent==='Add participant').click();
@@ -333,7 +413,22 @@ assert.equal(lead.disabled,mode==='denied');
 if(mode==='denied')assert.match(form.textContent,/Not eligible before Undo/);
 if(mode==='chosen'){lead.checked=true;lead.dispatchEvent(new Event('change',{bubbles:true}));await settle();}
 await (await undo()).finish();pending.send();await settle();
-assert.match(form.textContent,/rota changed.*reopen Add session/i);
+if(!changed){
+  // Nothing said before Undo is left; the new answer comes with the check of the new version.
+  assert.doesNotMatch(form.textContent,/before Undo/);calculate(form);await settle();
+  await until(()=>leads.includes(5)&&!/Checking who may lead/.test(form.textContent));
+  assert.doesNotMatch(form.textContent,/before Undo|reopen/i);
+  // The new answer counts. A choice made before is kept and can be taken back, never passed on as checked: the server decides.
+  if(mode==='denied')assert.ok(!lead.disabled);else assert.match(form.textContent,/Not eligible after Undo/);
+  assert.equal(Boolean(lead.checked),mode==='chosen');assert.equal(lead.disabled,mode!=='denied'&&mode!=='chosen');
+  assert.equal(typed(),before);assert.equal(named(form,'Participant').value,'p1');assert.deepEqual(writes,[]);
+  submit(form);await issued.promise;
+  assert.equal(previews.at(-1).expected_revision,5,'checked before it is saved');assert.deepEqual(writes.map(w=>w.expected_revision),[5]);
+  assert.equal(writes[0].payload.participants[0].team_lead,mode==='chosen');
+  process.exit(0);
+}
+await until(()=>changedWords.test(form.textContent));
+assert.match(form.textContent,changedWords);
 assert.doesNotMatch(form.textContent,/Not eligible before Undo|Checking who may lead/);
 assert.ok(lead.disabled);assert.equal(Boolean(lead.checked),mode==='chosen');
 submit(form);await settle();calculate(form);await settle();await tick(900);
@@ -343,9 +438,9 @@ assert.deepEqual([writes,previews],[[],[]]);
 
 
 @pytest.mark.parametrize('kind', ['shift.update', 'shift.create', 'draft.move'])
-@pytest.mark.parametrize('mode', ['stale-inputs', 'busy'])
-def test_session_only_offers_retry_for_transient_refusal(client_modules, kind, mode):
-    run(client_modules, f"const kind='{kind}',mode='{mode}';" + REVISION_SETUP + r"""
+@pytest.mark.parametrize('mode,changed', [('stale-inputs', False), ('stale-inputs', True), ('busy', False)])
+def test_session_only_offers_retry_for_transient_refusal(client_modules, kind, mode, changed):
+    run(client_modules, f"const kind='{kind}',mode='{mode}',changed={json.dumps(changed)};" + REVISION_SETUP + r"""
 const respond=globalThis.fetch,resent=hold();
 globalThis.fetch=async(path,opts)=>{
   if(path!=='/api/commands')return respond(path,opts);
@@ -357,7 +452,15 @@ globalThis.fetch=async(path,opts)=>{
 };
 """ + OPEN_REVISION + r"""
 form.requestSubmit=()=>submit(form);
-submit(form);await issued.promise;await settle();
+submit(form);await issued.promise;
+if(mode==='stale-inputs'&&!changed){
+  await until(()=>!form.isConnected);
+  assert.deepEqual(writes.map(w=>[w.expected_revision,w.expected_fingerprint]),[[4,undefined],[5,'seen']]);
+  assert.deepEqual(writes[1].payload,writes[0].payload);assert.deepEqual(previews.map(q=>q.expected_revision),[5]);
+  process.exit(0);
+}
+if(changed)await until(()=>changedWords.test(form.textContent));
+await settle();
 const retryButton=form.querySelectorAll('button').find(b=>b.textContent==='Retry');
 assert.equal(typed(),before);assert.equal(writes.length,1);assert.equal(writes[0].expected_fingerprint,undefined);
 if(mode==='busy'){
@@ -365,7 +468,7 @@ if(mode==='busy'){
   assert.deepEqual(writes,[writes[0],writes[0]]);assert.ok(!form.isConnected);
 }else{
   assert.ok(!retryButton,form.textContent);
-  assert.match(form.textContent,/inputs changed.*reopen/i);
+  assert.match(form.textContent,changedWords);
   submit(form);await settle();calculate(form);await settle();
   assert.equal(writes.length,1);assert.deepEqual(previews,[]);assert.ok(form.isConnected);
 }
@@ -386,13 +489,15 @@ assert.equal(writes[2].payload.undo_of,'change-6');
 """)
 
 
-@pytest.mark.parametrize('mode', ['missing', 'string', 'inconsistent', 'wrong-person', 'wrong-workspace', 'wrong-revision',
-                                  'denied', 'conflict', 'stale-inputs'])
-def test_session_requires_a_matching_explicit_supervision_answer(client_modules, mode):
-    run(client_modules, f"const mode='{mode}';" + MOVE + ACCOUNT + r"""
+@pytest.mark.parametrize('mode,changed', [*((mode, False) for mode in ('missing', 'string', 'inconsistent', 'wrong-person', 'wrong-workspace',
+                                                                       'wrong-revision', 'denied', 'conflict', 'stale-inputs')),
+                                          ('stale-inputs', True)])
+def test_session_requires_a_matching_explicit_supervision_answer(client_modules, mode, changed):
+    run(client_modules, f"const mode='{mode}',changed={json.dumps(changed)};" + MOVE + ACCOUNT + ROTA_READING + r"""
 const {shiftForm}=await mod('forms.js'),serve=globalThis.fetch;
 const shift=shifts[0];shift.participants=[seat('p1','trainee'),seat('s1')];
 globalThis.fetch=async(path,opts)=>{
+  if(reading(path))return rotaAs(path,{revision:4,shifts:[changed?{...shift,locked:true}:shift]});
   if(!path.endsWith('supervisor-options'))return serve(path,opts);
   const q=JSON.parse(opts.body);options.push(q);
   if(mode==='denied')return fail(403);
@@ -406,11 +511,17 @@ globalThis.fetch=async(path,opts)=>{
 };
 shiftForm(ctx,{workspace,shifts},shift);await settle();
 const form=document.querySelector('form'),link=named(form,'Named supervisor');
-assert.equal(options.length,1);assert.ok(link.disabled);assert.equal(link.value,'');
+// Refused every time for changed inputs, with the session as it was: asked again three times at most, then the person decides.
+const followed=mode==='stale-inputs'&&!changed;
+if(followed)for(let i=0;i<400&&!/keeps changing/.test(form.textContent);i++)await settle();
+if(changed)for(let i=0;i<400&&!/changed: its lock/.test(form.textContent);i++)await settle();
+const asked=options.length;assert.equal(asked,followed?4:1);assert.ok(link.disabled);assert.equal(link.value,'');
 assert.ok(!link.options.some(o=>o.value==='s1'));
-assert.ok(form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit').disabled);
-if(mode==='stale-inputs'){assert.match(form.textContent,/inputs changed.*reopen/i);assert.doesNotMatch(form.textContent,/Retry/);}
-calculate(form);submit(form);await settle();await tick(900);assert.equal(options.length,1);
+// Where the form waits for the person, Save is one way to ask again. It sends nothing before the answer is there (below).
+assert.equal(form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit').disabled,!followed);
+if(changed){assert.match(form.textContent,/This session changed: its lock/);assert.doesNotMatch(form.textContent,/Retry/);}
+if(followed){assert.match(form.textContent,/keeps changing.*Check again/);await tick(900);await settle();assert.equal(options.length,asked,'nothing more by itself');}
+calculate(form);submit(form);await settle();await tick(900);if(!followed)assert.equal(options.length,1);
 assert.deepEqual([writes,previews],[[],[]]);
 """)
 
@@ -470,7 +581,7 @@ assert.deepEqual({...saved,participants:saved.participants.map((p,i)=>i?p:{...p,
 
 
 def test_blank_add_row_keeps_no_answers_and_can_follow_undo(client_modules):
-    run(client_modules, "const kind='shift.create',mode='blank';" + REVISION_SETUP + r"""
+    run(client_modules, "const kind='shift.create',mode='blank',changed=false;" + REVISION_SETUP + r"""
 const respond=globalThis.fetch,leads=[];
 ctx.catalogues.assignment_types[0].definition.lead={maximum:1};
 globalThis.fetch=async(path,opts)=>{

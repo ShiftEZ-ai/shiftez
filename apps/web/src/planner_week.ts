@@ -6,7 +6,8 @@ import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
 import {select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
-import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
+import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
+import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
@@ -1767,27 +1768,11 @@ function leadPicker(data:WorkspaceData,shift:Row,hooks:WeekHooks,people:Map<stri
  *  they join without the role, as fill options checked them; Make team lead names one. No lead rule is guessed here. */
 export const joinsAsLead=(w:Row,shiftId:string,candidate:Row)=>!!candidate.can_lead&&((w.validation?.findings||[]) as Row[])
   .some(f=>f.code==='LEAD_GAP'&&f.shift_id===shiftId&&(f.detail?.required??0)>(f.detail?.available??0));
-const STALE_DRAFT_CODES=new Set(['STALE_REVISION','STALE_PREVIEW','STALE_INPUTS']);
-export const isStaleDraftError=(error:unknown):error is ApiError=>
-  error instanceof ApiError&&STALE_DRAFT_CODES.has(error.code)&&(error.status===409||error.status===0);
 export class ReconcileRefusal extends Error {
   readonly reconciled=true;
   readonly code:string;
   constructor(message:string,code='STALE_RECONCILED'){super(message);this.code=code;}
 }
-function stableValue(value:unknown):unknown{
-  if(Array.isArray(value))return value.map(stableValue);
-  if(value&&typeof value==='object'){
-    const out:Record<string,unknown>={};
-    for(const key of Object.keys(value as Record<string,unknown>).sort()){
-      const v=(value as Record<string,unknown>)[key];
-      if(v!==undefined)out[key]=stableValue(v);
-    }
-    return out;
-  }
-  return value===undefined?null:value;
-}
-const canonicalJson=(value:unknown)=>JSON.stringify(stableValue(value));
 const findingSignature=(f:Row)=>{
   const {technical:_t,...rest}=f;
   return canonicalJson({
@@ -1807,17 +1792,6 @@ const findingSignature=(f:Row)=>{
 const sortedFindingSignatures=(findings:unknown)=>
   (Array.isArray(findings)?(findings as Row[]):[]).map(findingSignature).sort();
 const sameStringList=(a:string[],b:string[])=>a.length===b.length&&a.every((v,i)=>v===b[i]);
-const sessionIdentity=(s:Row)=>canonicalJson({
-  start:s.start??null,
-  end:s.end??null,
-  assignment_type_id:s.assignment_type_id??null,
-  location_id:s.location_id??null,
-  service_ids:[...((s.service_ids||[]) as string[])].map(String).sort(),
-  cancelled:Boolean(s.cancelled),
-  closed:Boolean(s.closed),
-  locked:Boolean(s.locked),
-  attributes:s.attributes??{},
-});
 /** Compares a freshly checked candidate against the original candidate that the coordinator acted on.
  *  Allows automatic retry only when admissibility, supervision proposal, and all findings are unchanged. */
 export function checkCandidateStillAdmissible(original:Row,fresh:Row|undefined,overrideReason=''):{ok:true}|{ok:false;message:string}{
@@ -1884,32 +1858,6 @@ async function fetchFreshValidationFindings(workspaceId:string,workspace:Row,shi
   if(latestW.revision!==undefined&&latestW.revision!==workspace.revision)return null;
   return Array.isArray(latestW.validation?.findings)?(latestW.validation.findings as Row[]):null;
 }
-async function fetchLatestDraftAndShift(workspaceId:string,shift:Row):Promise<{workspace:Row;shift:Row|null}>{
-  const meta=await rotaMeta(workspaceId,path=>get<Row>(path,{fresh:true}) as never);
-  const workspace=(meta as unknown as Row).workspace as Row;
-  if(!workspace||workspace.status!=='draft')return {workspace,shift:null};
-  const startIso=typeof shift.start==='string'&&/^\d{4}-\d{2}-\d{2}/.test(shift.start)?shift.start.slice(0,10):'';
-  const endIso=typeof shift.end==='string'&&/^\d{4}-\d{2}-\d{2}/.test(shift.end)?shift.end.slice(0,10):startIso;
-  if(startIso&&endIso){
-    const from=addDays(startIso,-1),to=addDays(endIso,2);
-    try{
-      for(let offset=0;;){
-        const page=await get<Row>(`/api/workspaces/${encodeURIComponent(workspaceId)}/parts?part=shifts&start=${from}&end=${to}&offset=${offset}`,{fresh:true});
-        const items=(page.items||[]) as Row[];
-        const found=items.find(s=>String(s.id)===String(shift.id));
-        if(found)return {workspace,shift:found};
-        if(!page.has_more||!page.limit)return {workspace,shift:null};
-        offset+=Number(page.limit);
-      }
-    }catch(e){
-      if(!(e instanceof ApiError&&[404,422].includes(e.status)))throw e;
-    }
-  }
-  const detail=await rotaWhole(workspaceId,path=>get(path,{fresh:true}));
-  const latestW=(detail.workspace||workspace) as Row;
-  const found=((detail.shifts||[]) as Row[]).find(s=>String(s.id)===String(shift.id))||null;
-  return {workspace:latestW,shift:found};
-}
 /** Saves one checked fill-options candidate into a draft session (an ordinary undoable, fingerprint-bound edit) and
  *  returns what the save says (Saved). On 409 STALE_REVISION / STALE_PREVIEW / STALE_INPUTS, reconciles once against
  *  the latest draft revision and fresh fill-options, retrying automatically only if the session, assignment details,
@@ -1936,14 +1884,14 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
     }catch(error){
       if(!isStaleDraftError(error))throw error;
       try{
-        const latest=await fetchLatestDraftAndShift(String(w.id),shift);
+        const latest=await readDuties(String(w.id),[shift]);
         let freshW=latest.workspace;
-        const freshShift=latest.shift;
+        const freshShift=latest.duties[0];
         if(!freshW||freshW.status!=='draft')throw new ReconcileRefusal('This rota is no longer a draft, so nothing was assigned.');
         if(!freshShift)throw new ReconcileRefusal('This session was removed while you were working, so nothing was assigned.');
         if(isClosed(freshShift))throw new ReconcileRefusal('This session was closed while you were working, so nothing was assigned.');
         if(freshShift.locked)throw new ReconcileRefusal('This session was locked while you were working, so nothing was assigned.');
-        if(sessionIdentity(shift)!==sessionIdentity(freshShift))
+        if(changedFields(shift,freshShift).some(field=>field!=='participants'))
           throw new ReconcileRefusal('This session changed while you were working. Review the updated session before assigning.');
         const freshParticipants=(freshShift.participants||[]) as Row[];
         if(freshParticipants.some(p=>p.person_id===candidate.person_id))
@@ -2001,7 +1949,9 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
 /** Takes one person off a draft session (an ordinary undoable edit); returns what the save says (Saved). */
 export function removeAssignment(w:Row,shift:Row,assignment:string){
   const finish=onGrid(shift,[shift.participants.find((p:Row)=>p.id===assignment)?.person_id]);
-  return finish(saveParticipants(w,shift,shift.participants.filter((p:Row)=>p.id!==assignment).map(keep)));
+  const person=shift.participants.find((p:Row)=>p.id===assignment)?.person_id;
+  return finish(sendOnceMore(w,[shift],'Nobody was taken off',(rota,[now])=>saveParticipants(rota,now,now.participants.filter((p:Row)=>p.person_id!==person).map(keep)),
+    ([{now,fields}])=>fields.join()==='participants'&&!now?.participants.some((p:Row)=>p.person_id===person)?'Already taken off by somebody else.':''));
 }
 /** Optimistic grid: at once, the people leaving a session read as saving (spinner, dotted underline) and the person
  *  joining shows on it, saving; the redraw after the save replaces both. A refusal puts the session back as it was. */
@@ -2045,7 +1995,6 @@ export function workFacts(mine:Duty[],s:Row,dayOf:(s:Row)=>string,weekFrom:numbe
   const ends=parts.map(p=>p[1]).filter(t=>t<=start);
   return {week:hours(mine.filter(x=>{const d=dayOf(x.s);return d>=from&&d<to;})),rota:hours(mine),rest:ends.length?(start-Math.max(...ends))/36e5:null};
 }
-const keep=(p:Row)=>({person_id:p.person_id,start:p.start,end:p.end,fixed:!!p.fixed,participation:p.participation||'staff',overtime:!!p.overtime,supervisor_person_id:p.supervisor_person_id||null,team_lead:!!p.team_lead,segments:p.segments||[]});
 /** A saved revision and the mandatory issue count, when known. A receipt without current rows
  *  needs a fresh read before drawing the panel or reporting any check result. */
 type Saved={issues:number|null;revision:number;reread?:boolean};

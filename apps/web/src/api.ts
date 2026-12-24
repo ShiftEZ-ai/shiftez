@@ -206,6 +206,8 @@ function nextSession(){
   notifySession(sessionChanges,null);
 }
 function requireSession(generation:number,said=SESSION_CHANGED_MESSAGE){if(generation!==sessionGeneration)throw new ApiError('SESSION_CHANGED',said,0);}
+/** An answer nobody will read: the browser is told so, or its request never ends. Not a failure if it has none left to give. */
+const unread=(response:Response)=>{void response.body?.cancel().catch(()=>{});};
 /** How a save ended whose reply came after the session it was sent in: the reply is dropped, its outcome can be said. */
 export const SAVE_OUTCOME={saved:'The change you were saving was saved.',refused:'The change you were saving was not saved.',
   unknown:'It is not known whether the change you were saving was saved. Check the page.',
@@ -351,7 +353,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
   }}
   // Only a save's outcome is kept past its session, never its reply.
-  requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
+  try{requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();}
+  catch(e){unread(response);throw e;}
+  recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
     try{const p=JSON.parse(text);if(p?.state==='updating')busy=p;}catch{/* not the envelope: read below as any 202 */}
@@ -361,8 +365,8 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       requireSession(generation);left();answered(null,false);return sent<T>(path,options,answered,catalogueAttempt+1,replayed,onSession);}
     response=new Response(text,{status:202,headers:response.headers});}
   // A page read that came back (fresh or revalidated): the page then shows current data (app.ts clears its stale banner).
-  const read=(!options.method||options.method==='GET')&&response.ok||response.status===304;if(read&&path!=='/api/pulse')readsOk++;
-  if(response.status===304&&cached){cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
+  const came=()=>{if(((!options.method||options.method==='GET')&&response.ok||response.status===304)&&path!=='/api/pulse')readsOk++;};
+  if(response.status===304&&cached){came();cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();
@@ -370,7 +374,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const busyRead=response.status===503&&readBusy(payload?.error?.code);
   answered(busyRead?null:[502,503,504].includes(response.status));
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
-  const unreadable=!parsed&&response.ok&&path==='/api/commands';
+  // So with a read: a network's own sign-in page, or a reply cut off on its way, is never the page's data (#4397).
+  const unreadable=!parsed&&response.ok&&(path==='/api/commands'||reading&&response.status!==204);
+  if(!unreadable&&response.status!==304)came();
   if(!response.ok||unreadable) {
     // A 4xx without a body is a form problem; a 5xx is the server's, not the person's.
     const error=payload.error || (response.status>=500?{code:'SERVER_ERROR',message:'The service had a problem. Try again in a moment.'}:{code:'SCHEMA_INVALID',message:'Review the form values.'});
@@ -412,7 +418,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
   const result=plainFindings(payload);
   if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:Date.now(),epoch});
-  noteRevision(result);
+  noteRevision(result);noteAnswer(path,options.body,result);
   return result as T;
 }
 /* Replies kept for this tab (FE-PERF). Every read's last reply, in memory only (never the disk cache), cleared on
@@ -460,12 +466,20 @@ function keptReply<T>(path:string):Promise<T>|null{
  *  elsewhere meanwhile is refused, not overwritten. */
 const revisions=new Map<string,number>(),contents=new Map<string,number>();
 /** With each rota's revision, its content revision: what its sessions are. A check moves the revision, never the content. */
-function noteRevision(r:unknown){const w=(r as {workspace?:{id?:unknown;revision?:unknown;content_revision?:unknown}}|null)?.workspace;
+function noteRevision(r:unknown){const w=(r as {workspace?:{id?:unknown;revision?:unknown;content_revision?:unknown;status?:unknown}}|null)?.workspace;
   if(typeof w?.id==='string'&&typeof w.revision==='number'&&w.revision>=(revisions.get(w.id)??0)){
     const changed=w.revision!==revisions.get(w.id);
     revisions.set(w.id,w.revision);
     if(typeof w.content_revision==='number')contents.set(w.id,w.content_revision);
-    if(changed&&typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('rota-revision',{detail:{id:w.id,revision:w.revision}}));}}
+    if(changed&&typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('rota-revision',{detail:{id:w.id,revision:w.revision,status:w.status}}));}}
+/** Whatever was asked about one rota: the version its answer was given at counts as news of it, as a rota's own reading does. */
+function noteAnswer(path:string,body:unknown,answer:unknown){
+  const a=answer as {workspace_revision?:unknown;workspace_id?:unknown;revision?:unknown;part?:unknown}|null;
+  const revision=a?.workspace_revision??(a?.part?a.revision:undefined);if(typeof revision!=='number')return;
+  let id=a!.workspace_id??/^\/api\/workspaces\/([^/?]+)/.exec(path)?.[1];
+  if(!id&&typeof body==='string'){try{const q=JSON.parse(body);id=q.workspace_id??q.payload?.workspace_id;}catch{/* no question of ours */}}
+  if(typeof id==='string')noteRevision({workspace:{id:decodeURIComponent(id),revision}});
+}
 /** A revision another read named (a Fix list), for a page whose own copy of the rota is behind it. */
 export const knowRevision=(id:string,revision:number)=>noteRevision({workspace:{id,revision}});
 export const knownRevision=(workspaceId:unknown)=>typeof workspaceId==='string'?revisions.get(workspaceId):undefined;
@@ -980,8 +994,10 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       if(own)saveOutlived(caught);
     }
     let e=sessionRefusal(caught,kind,payload,false,!!current);
-    // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
-    if(e instanceof ApiError && e.status>0 && e.status<500)release();
+    // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again. So a
+    // key still kept, in the tab's storage too, always means doubt: a definite "not saved" keeps none, whatever its status,
+    // unless an earlier sending of the command is in doubt.
+    if(e instanceof ApiError&&e.status>0&&(e.status<500||!checking&&!unsettled&&definiteRefusal(e.code)))release();
     else if(e&&typeof e==='object')unconfirmedErrors.set(e,{key,kind,confirm:reply=>{
       const saved=kind==='bulk.apply'?bulkSessionOutcomes(reply as T,payload,false):reply;
       release();rememberUndo(kind,payload,saved);announceSave(kind,payload,saved,true,target_id,key);
@@ -1520,6 +1536,9 @@ export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking
 /** A read failure caused by a dropped connection, timeout or transient gateway error (safe to retry). */
 export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_UNAVAILABLE'||e.code==='READ_TIMEOUT'
   ||(e.code==='UNEXPECTED_RESPONSE'&&!(e.status>=400&&e.status<500))||[502,503,504].includes(e.status));
+/** A read the server gave no usable answer to: none at all, a fault, or one that arrived unreadable (cut off, or a
+ *  network's own sign-in page; as for a save, unknownOutcome). It says nothing about what is already on screen. */
+export const notAnswered=(e:unknown)=>!sessionChanged(e)&&e instanceof ApiError&&(e.status===0||e.status>=500||transientRead(e));
 /** #3846: a 503 the contract classes definite (UNAVAILABLE_OUTCOME: a migration pending, the database not ready, a busy
  *  catalogue): the server answered and refused before doing anything, never a lost connection. Its read timeout stays
  *  transient: asked again, the read can answer. */
@@ -1696,6 +1715,7 @@ async function refreshSession(expected:string|null,signal:AbortSignal){
   const headers=clientHeaders({'X-CSRF-Token':token,Accept:'application/json'});
   if(expected)headers.set(SESSION_HEADER,expected);
   const response=await fetch('/auth/refresh',{method:'POST',signal,headers,credentials:'same-origin',cache:'no-store'});
+  unread(response);  // its headers say everything
   const id=response.headers.get(SESSION_HEADER),current=csrf();
   if(response.ok&&id&&(!expected||id===expected)&&current&&current!==token)rotatedNow();
 }
@@ -1816,7 +1836,8 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
     recordError(`${method} ${path.split('?')[0]} · no response`,'network');
     throw new ApiError('READ_UNAVAILABLE','Connection lost. The server could not be reached.',0);
   }
-  requireSession(generation);left();recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
+  try{requireSession(generation);left();}catch(e){unread(response);throw e;}
+  recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
   if(!response.ok){
     const text=await response.text().catch(()=>'');
     requireSession(generation);left();

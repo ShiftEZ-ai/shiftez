@@ -1121,11 +1121,22 @@ def create_app(settings: Settings | None = None, engine=None):
             else:
                 require_role(actor, 'coordinator', *(['approver'] if row.kind in {'feasibility', 'catalogue_proof'} else []))
 
-    def pulse_state(request, workspace_id=None, changes=None, job_ids=()):
+    def pulse_state(request, workspace_id=None, changes=None, job_ids=(), *, kept=False):
+        """`kept`: read again for an open stream. A finished job does not end it after a change of access: the pulse then
+        tells the roles of now and names nothing."""
         from .services import pwa
         with transaction(engine) as db:
             actor = actor_for(request, db)
-            authorize_live_scope(db, actor, workspace_id, job_ids)
+            # A finished generation can be continued under its own ID (requeue_conflicted_generation): it never ends here.
+            ended = set(db.scalars(select(m.Job.id).where(
+                m.Job.department_id == actor.department_id, m.Job.id.in_(job_ids), m.Job.kind != 'generation',
+                m.Job.status.not_in(['queued', 'running'])))) if job_ids else set()
+            authorize_live_scope(db, actor, workspace_id, [job for job in job_ids if not (kept and job in ended)])
+            if kept and ended:
+                try:
+                    authorize_live_scope(db, actor, None, ended)
+                except Problem:
+                    changes = None
             org = db.get(m.Organisation, actor.organisation_id)
             # Changes when a new frontend is deployed, so open tabs can offer a reload.
             build = available_bundle_version(WEB)
@@ -1148,7 +1159,8 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"input_revision": org.input_revision, "availability_revision": org.availability_revision, "activity": int(activity),
                     "roles": sorted(actor.roles), "unread": int(unread), "as_of": m.now().isoformat(), "build": build,
                     "push_enabled": pwa.system(db)[0].enabled and pwa.policy(db, actor.department_id)[0]['push_enabled'],
-                    "department_id": actor.department_id, "changes": changes, **progress}
+                    "department_id": actor.department_id, "changes": changes,
+                    **({"_ended_job_ids": ended} if job_ids else {}), **progress}
 
     @app.get("/api/pulse", response_model=s.LivePulse, response_model_exclude_unset=True)
     def pulse(request: Request, workspace_id: s.ID | None = None):
@@ -1190,7 +1202,9 @@ def create_app(settings: Settings | None = None, engine=None):
             # browser receive a first byte even when a cold pulse read is slow.
             yield ": connected" + NL + NL
             state = await run_in_threadpool(pulse_state, request, workspace_id, None, job_ids)
-            topics = live_updates.subscription_topics(state, workspace_id, job_ids)
+            # Finished jobs, which are read no more: their rota may be deleted since.
+            ended = set(state.pop('_ended_job_ids', ()))
+            topics = live_updates.subscription_topics(state, workspace_id, job_ids, ended)
             seen = tuple(min(value, initial_version) for value in live_updates.version(topics))
             last, sent, started = None, 0.0, time.monotonic()
             advanced = False
@@ -1225,12 +1239,23 @@ def create_app(settings: Settings | None = None, engine=None):
                 changes = live_updates.changes_since(topics, seen, current_seen) if advanced else None
                 seen = current_seen  # Capture before reading so concurrent commits wake the next wait.
                 try:
-                    state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
-                    eligible = live_updates.subscription_topics(state, workspace_id, job_ids)
+                    state = await run_in_threadpool(pulse_state, request, workspace_id, changes,
+                                                    tuple(job for job in job_ids if job not in ended), kept=True)
+                    ended.update(state.pop('_ended_job_ids', ()))
+                    eligible = live_updates.subscription_topics(state, workspace_id, job_ids, ended)
                     if eligible != topics:
                         previous = dict(zip(topics, seen))
+                        left = {live_updates.job_topic(state['department_id'], job): job for job in job_ids if job in ended}
+                        if state['changes'] is not None and eligible == tuple(topic for topic in topics if topic not in left):
+                            # Only finished jobs left. One that ended after the changes were captured is named here: its
+                            # own event is no longer waited for.
+                            named = {change['id'] for change in state['changes'] if change['scope'] == 'jobs'}
+                            state['changes'] = [*state['changes'], *({'scope': 'jobs', 'id': job} for topic, job in left.items()
+                                                                     if topic in previous and job not in named)]
+                        else:
+                            state['changes'] = None
                         topics, seen = eligible, tuple(previous.get(topic, -1) for topic in eligible)
-                        state['changes'] = None
+                        advanced = True  # also when the periodic check found it: nothing else would say that the job ended
                 except Problem as exc:
                     if exc.status == 401:
                         yield "event: expired" + NL + "data: {}" + NL + NL
@@ -2664,7 +2689,7 @@ def create_app(settings: Settings | None = None, engine=None):
                           include_evidence, cause_id, evidence_hash)
             if view != 'full':
                 tag_values += (view, revision, fingerprint)
-            tag = revision_etag("workspace-fix-list-4", *tag_values)
+            tag = revision_etag("workspace-fix-list-6", *tag_values)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -2696,26 +2721,34 @@ def create_app(settings: Settings | None = None, engine=None):
                         'fingerprint': result.get('fingerprint'), 'cause': causes[0]}
             return {**result, 'causes': causes if include_evidence else [{**cause, 'evidence': []} for cause in causes]}
 
-    @app.get("/api/workspaces/{workspace_id}/summary", response_model=s.RotaSummary | s.RotaCauseSummary)
+    @app.get("/api/workspaces/{workspace_id}/summary", response_model=s.RotaSummary | s.RotaCauseSummary | s.WorkerSummary)
     def get_workspace_summary(workspace_id: str, request: Request, response: Response, group_version_id: s.ID | None = None,
-                              view: Literal["full", "causes"] = "full"):
+                              view: Literal["full", "causes", "worker"] = "full"):
         from .services.rota_summary import workspace_cause_summary, workspace_summary
         from .services.conditional_reads import conditional_response
-        from .services.workspace_reads import summary_etag
+        from .services.workspace_reads import summary_etag, worker_summary_etag
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = summary_etag(db, actor, workspace, view, group_version_id)
+            if view == 'worker':
+                tag = worker_summary_etag(db, actor, workspace)
+            else:
+                full_view = 'causes' if view == 'causes' else 'full'
+                tag = summary_etag(db, actor, workspace, full_view, group_version_id)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
+            if view == 'worker':
+                from .services.rota_summary import workspace_worker_summary
+                return workspace_worker_summary(db, workspace)
             db.refresh(workspace, attribute_names=("validation",))
-            result = (workspace_cause_summary if view == 'causes' else workspace_summary)(
+            full_view = 'causes' if view == 'causes' else 'full'
+            result = (workspace_cause_summary if full_view == 'causes' else workspace_summary)(
                 db, actor, workspace, group_version_id=group_version_id)
-            return {key: result[key] for key in s.RotaCauseSummary.model_fields} if view == "causes" else result
+            return {key: result[key] for key in s.RotaCauseSummary.model_fields} if full_view == "causes" else result
 
     @app.post('/api/workspaces/{workspace_id}/readiness', response_model=s.PeriodReadiness)
     def workspace_readiness(workspace_id: s.ID, value: s.PlanningContextInput, request: Request):
@@ -2824,7 +2857,10 @@ def create_app(settings: Settings | None = None, engine=None):
             require(shift is not None, "NOT_FOUND", "Session not found in this rota", 404)
             validation = workspace.validation or {}
             from .services.rota_summary import saved_check_fresh
-            if validation:
+            if validation.get("scope") == "command_changes":
+                # Scoped edit evidence is never whole-rota fresh, so do not rebuild its fingerprint here.
+                fresh = False
+            elif validation:
                 checks = {workspace.id: validation}
                 current = cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
                 if current is None:
@@ -4446,10 +4482,15 @@ def create_app(settings: Settings | None = None, engine=None):
                                'planning_group_version_id', 'planning_group_id', 'lookahead', 'planning_context',
                                'proof_scope', 'completion', 'continuation', 'sequence_bound'}
             from .workspace_baselines import workspace_generation_defaults
-            from .baseline_manifest import visible_manifest_summary_for_snapshot
-            manifest_summaries = {
-                row.id: visible_manifest_summary_for_snapshot(db, actor, projections[row.id]['input_snapshot'])
-                for row in rows[:limit] if row.kind == 'generation'
+            from .baseline_manifest import visible_run_manifest
+            by_baseline = {}
+            run_manifests = {
+                row.id: visible_run_manifest(
+                    db, actor, projections[row.id]['input_snapshot'], result=projections[row.id]['result'],
+                    read=by_baseline)
+                for row in rows[:limit]
+                if row.kind == 'generation'
+                and isinstance((projections[row.id]['result'] or {}).get('generation_manifest'), dict)
             }
             return {**toolbar, **({"generation_defaults": workspace_generation_defaults(db, workspace, department)}
                        if workspace else {}),
@@ -4457,7 +4498,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                              input_snapshot={key: value for key, value in projection['input_snapshot'].items()
                                                              if key in list_input_keys},
                                        result_metadata=projection['result'], input_fingerprint=effective,
-                                       generation_manifest_summary=manifest_summaries.get(row.id)),
+                                       visible_manifest=run_manifests.get(row.id)),
                                       **({'result_stale': stale,
                                            'currency': generation_currency(row, projection, stale=stale,
                                                                             can_recheck=can_recheck,
@@ -4541,12 +4582,9 @@ def create_app(settings: Settings | None = None, engine=None):
             if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
-            from .baseline_manifest import visible_manifest_summary_for_snapshot
             value = job_record(job, expired=found[2], include_result=(job.kind == 'fill_options'), input_snapshot=snapshot,
                                result_metadata=projection['result'], include_events=include_events,
-                               input_fingerprint=input_fingerprint, include_error_detail=True,
-                               generation_manifest_summary=(visible_manifest_summary_for_snapshot(db, actor, snapshot)
-                                                            if job.kind == 'generation' else None))
+                               input_fingerprint=input_fingerprint, include_error_detail=True)
             if job.kind == 'generation':
                 from .services.jobs import application_recheckable, superseded_flag
                 deferred = (job.status in {'queued', 'running'}
@@ -4570,7 +4608,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     # either changes and never compares them with a clock (web run_watch.ts).
                     from .services.generation_resume import attempts_left
                     value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job))
-            value['delta'] = complete_validation_delta(db, job, workspace)
+            value['delta'] = complete_validation_delta(db, job, workspace, actor=actor)
             value = disclose_leave(db, actor, json_value(value))
             # Asked often while a job runs, and until its first result it names nobody.
             if value['result'] or value['delta'] or (value['progress'] or {}).get('result'):
@@ -4630,6 +4668,12 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.id not in legacy and retained.get(JOB_RESULT_VISIBILITY) is not False:
                 result = job_result_with_reconciliation(job, result)
             result = public_generation_result(checkpoint_result(result, found[3]))
+            if (job.kind == 'generation' and job.id not in legacy and found[3] not in ('private', 'absent')
+                    and isinstance(result, dict) and 'generation_manifest' not in result):
+                launch = ((retained.get('result') or {}).get('generation_manifest')
+                          or (snapshot.get('generation_manifest') if isinstance(snapshot, dict) else None))
+                if isinstance(launch, dict):
+                    result = {**result, 'generation_manifest': launch}
             if job.kind != 'generation' and isinstance(result, dict):
                 result = without_round_evidence(result)
             include_events = job.kind == 'generation' and job.status == 'running'
@@ -4637,11 +4681,13 @@ def create_app(settings: Settings | None = None, engine=None):
             if progress and any(progress.get(key) for key in ('events', 'solution', 'precheck_issues')):
                 from .services.job_reads import job_event_focus
                 snapshot = {**snapshot, 'focus_ids': job_event_focus(db, job)}
-            from .baseline_manifest import visible_manifest_summary_for_snapshot
+            from .baseline_manifest import visible_run_manifest
             value = job_record(job, expired=found[2], input_snapshot=snapshot, result_summary=result, include_events=include_events,
                                input_fingerprint=effective_input_fingerprint(job, projection=retained),
-                               generation_manifest_summary=(visible_manifest_summary_for_snapshot(db, actor, snapshot)
-                                                            if job.kind == 'generation' else None),
+                               visible_manifest=(
+                                   visible_run_manifest(db, actor, snapshot, result=result)
+                                   if job.kind == 'generation' and isinstance(result, dict)
+                                   and isinstance(result.get('generation_manifest'), dict) else None),
                                include_error_detail=True)
             if job.kind == 'generation':
                 from packages.domain.solver_rules import COMPILER_VERSION

@@ -139,6 +139,16 @@ assert.ok(closed);assert.equal(sent.length,3);assert.notEqual(sent[2].key,sent[0
 """)
 
 
+@KINDS
+def test_a_save_refused_for_certain_leaves_no_question(client_modules, kind):
+    """Busy, said twice: nothing was saved either time, so neither press asks for a receipt, nor does one with other values."""
+    form(client_modules, kind, r"""
+answer=()=>failed(503,'CATALOGUE_BUSY');change(reason,'First');await press();const busy=words();await press();
+assert.ok(busy);assert.equal(words(),busy);assert.equal(sent.length,2);assert.deepEqual(asked,[]);
+answer=saved;change(reason,'Second');await press();assert.ok(closed);assert.equal(sent.length,3);assert.deepEqual(asked,[]);
+""")
+
+
 def test_a_repeat_refused_for_the_sign_in_leaves_the_first_save_open(client_modules):
     """Signed out, the receipt cannot be read either: that settles nothing, so it is asked for once the person is back."""
     form(client_modules, 'availability.record', r"""

@@ -470,7 +470,9 @@ def overlap_projection_inputs(db, workspace, rows, *, window=None):
         if publication is not None:
             rows = in_force_shifts(SimpleNamespace(effective_until=publication.effective_until), rows, org.timezone)
             rows = frozen_series_states(rows, SimpleNamespace(snapshot={'shifts': publication[1] or []}))
-    data = {'organisation': {'timezone': org.timezone}, 'shifts': rows, 'focus_ids': [row['id'] for row in rows]}
+    data = {'organisation': {'timezone': org.timezone, 'input_revision': org.input_revision,
+                             'availability_revision': org.availability_revision},
+            'shifts': rows, 'focus_ids': [row['id'] for row in rows]}
     if not rows:
         return data
     # Wishes reuse this official-work context even on rota days without an own session.
@@ -563,13 +565,13 @@ def inactive_series_shift_ids(db, selected_ids):
     return inactive_ids
 
 
-def workspace_content(db, workspace) -> dict:
+def workspace_content(db, workspace, *, shifts=None) -> dict:
     # Batch commands disable autoflush. The ORM read must see pending session changes.
     read_shifts = full_shifts if db.autoflush else workspace_shifts
     # Undo, Redo and the edit-authority guard compare the draft's configuration entries; the public record omits them.
     return {"workspace": {**record(workspace, exclude=("validation", "submitted_fingerprint")),
                           "input_entries": json_value(workspace.input_entries)},
-            "shifts": read_shifts(db, workspace.id)}
+            "shifts": read_shifts(db, workspace.id) if shifts is None else shifts}
 
 
 def precondition_snapshot(db, workspace, *, for_series_expansion=False):
@@ -644,8 +646,7 @@ def _seed_baseline_hints(db, workspaces):
 
 def _verified_baseline(db, workspace):
     """Load and integrity-check one draft baseline once in this request/session."""
-    from .workspace_baselines import (CAPTURED_GENERATION_STATES, baseline_rows, frozen_department_settings,
-                                      latest_for_verified, verify_in_transaction)
+    from .workspace_baselines import baseline_rows, latest_for_verified, verify_in_transaction
 
     rows = baseline_rows(db)
     # Session edits only update their own sessions and workspace metadata. Their snapshots
@@ -658,6 +659,14 @@ def _verified_baseline(db, workspace):
         org_id = dept.organisation_id if dept is not None else None
         baseline = rows[row_key] = latest_for_verified(db, workspace.id, org_id)
     payload = verify_in_transaction(db, baseline)
+    remember_verified_baseline(db, workspace, baseline, payload)
+    return baseline, payload
+
+
+def remember_verified_baseline(db, workspace, baseline, payload):
+    """Answer this transaction's later baseline questions from the one already verified for this rota revision."""
+    from .workspace_baselines import CAPTURED_GENERATION_STATES, frozen_department_settings
+
     remember_baseline_hint(db, workspace, baseline.id if baseline else None, baseline.payload_hash if baseline else None)
     if baseline is not None and payload is not None and workspace.status in CAPTURED_GENERATION_STATES:
         memo = db.info.setdefault('read_projection_inputs', {})
@@ -666,7 +675,6 @@ def _verified_baseline(db, workspace):
             frozen = frozen_department_settings(payload, workspace.department_id, baseline.included_sources or ())
             memo[gen_key] = ({'generation_defaults': frozen['generation_defaults']}
                              if 'generation_defaults' in frozen else {})
-    return baseline, payload
 
 
 def _baseline_inputs_view(payload):
@@ -2307,7 +2315,7 @@ def _own_snapshot_shifts(db, workspace, *, window=None):
     return edited[1] if edited is not None and edited[0] == workspace.id else workspace_shifts(db, workspace.id)
 
 
-def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
+def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
                     lead_balance: str | None = None, fact_overrides: list[dict] | None = None,
                     current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
                     current_openings: bool = False,
@@ -2554,6 +2562,87 @@ def _domain_snapshot(db, workspace, operational: bool = False, policy_overrides:
             include_review=include_objectives and (current_mandatory or workspace.status in ('submitted', 'approved')))
         result['fingerprint'] = result['input_manifest']['token']
     return result
+
+
+@dataclass
+class PreparedEdit:
+    """What a session edit read before its save asked for the writer (planning.prepare_assignment_edit)."""
+    data: dict  # the admission snapshot of the rota as the save would leave it
+    own_shifts: list
+    events: list
+    unmoved: bool = True  # no input revision moved since; the save finds out under the writer
+    holds: bool = False  # the save's own snapshot turned out to be ``data``
+
+
+ADMISSION_SNAPSHOT = {'include_fairness': False, 'include_objectives': False}
+
+
+def _domain_snapshot(db, workspace, *args, **kwargs):
+    """The snapshot a request decides on. A prepared session edit's save takes the prepared one if it still is the rota's:
+    unread while no input moved, or read again and equal."""
+    prepared = (kwargs.get('_edit_sources') or {}).get('prepared')
+    options = {key: value for key, value in kwargs.items() if key != '_edit_sources' and value is not None}
+    if prepared is None or args or options != ADMISSION_SNAPSHOT:
+        return _gather_snapshot(db, workspace, *args, **kwargs)
+    data = _prepared_with_saved(db, workspace, prepared) if prepared.unmoved else None
+    if data is None:
+        data = _gather_snapshot(db, workspace, **kwargs, include_manifest=False)
+        prepared.holds = _same_inputs(prepared.data, data)
+        if prepared.holds:
+            # A manifest follows from its snapshot, except for the two revisions it was read at.
+            moved = {key: data['organisation'][key] for key in ('input_revision', 'availability_revision')}
+            known = prepared.data['input_manifest']
+            data['input_manifest'] = {**known, 'dirty_hint': {**known['dirty_hint'], **moved}}
+        else:
+            from packages.domain.input_manifest import manifest
+            data['input_manifest'] = manifest(data)
+        data['fingerprint'] = data['input_manifest']['token']
+        return data
+    prepared.holds = True
+    return data
+
+
+def prepared_edit_snapshot(db, workspace, own_shifts, sources):
+    """The admission snapshot of a session edit before its save, from ``own_shifts`` as the save would leave them.
+
+    It fills ``sources``, the memo every snapshot of one edit shares."""
+    events = []
+    data = _gather_snapshot(db, workspace, own_shifts=own_shifts, complete_own_shifts=True, _edit_sources=sources,
+                            _event_currency=events, **ADMISSION_SNAPSHOT)
+    return PreparedEdit(data, own_shifts, events)
+
+
+def _without_write_times(row):
+    """A session without the moments its bookings were written, which no rule reads."""
+    return {**row, 'participants': [{key: value for key, value in p.items() if key not in ('created_at', 'source_at')}
+                                    for p in row['participants']]}
+
+
+def _prepared_with_saved(db, workspace, prepared):
+    """The prepared snapshot with the saved bookings, or None if the rota, a session or the clock is not as prepared."""
+    data, saved = prepared.data, _own_snapshot_shifts(db, workspace)
+    pairs = list(zip(prepared.own_shifts, saved))
+    if (len(saved) != len(prepared.own_shifts) or data['workspace'] != record(workspace, exclude=('validation',))
+            or any(new is not old and _without_write_times(new) != _without_write_times(old) for old, new in pairs)
+            or not prepared_event_currency_matches(db, prepared.events)):
+        return None
+    written = {new['id']: new['participants'] for old, new in pairs if new is not old}
+    return DomainSnapshot({**data, 'shifts': [{**row, 'participants': written[row['id']]} if row['id'] in written else row
+                                              for row in data['shifts']]}, read_quality=getattr(data, 'read_quality', None))
+
+
+def _same_inputs(prepared, current):
+    """Whether two snapshots of one edit are equal, value for value: only the organisation's revision counters, and the
+    moment a booking was written, may differ. A check reads nothing else, so its verdict on one is its verdict on the
+    other."""
+    def comparable(data):
+        organisation = {key: value for key, value in data['organisation'].items()
+                        if key not in ('revision', 'input_revision', 'availability_revision')}
+        return {**{key: value for key, value in data.items() if key not in ('input_manifest', 'fingerprint')},
+                'organisation': organisation,
+                'shifts': [_without_write_times(row) if row['id'] in focus else row for row in data['shifts']]}
+    focus = set(current['focus_ids'])
+    return comparable(prepared) == comparable(current)
 
 
 def preparation_stamp(db, workspace):

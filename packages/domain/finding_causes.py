@@ -12,6 +12,7 @@ import math
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
+from .conditions import EvaluationSnapshot
 from .time import LocalTimeUnresolved, aware, duration_hours, local_midnight, overlaps, union_hours
 from .participation import presence_intervals
 from .date_sets import DateSetRangeError
@@ -371,7 +372,8 @@ class FindingCauses:
         if coverage_availability is None:
             coverage_availability = {}
         self.coverage_availability = coverage_availability
-        self.data = {**data, '_coverage_availability_cache': self.coverage_availability}
+        private = {'_coverage_availability_cache': self.coverage_availability}
+        self.data = data.view(**private) if isinstance(data, EvaluationSnapshot) else {**data, **private}
         self.candidates = {}
         self.sessions = {}
         self.series, self.selectors = {}, {}
@@ -584,7 +586,7 @@ class FindingCauses:
 
     def capacity(self, shift, a, b):
         """Configured upper headcount, never a minimum masquerading as a maximum."""
-        from .validation import _effective_type_definition_view, session_scope, scope_matches_throughout, within_dates
+        from .validation import _effective_type_definition_view, policy_session_scope, scope_matches_throughout, within_dates
         key = shift['id'], a, b
         if key in self.capacities:
             return self.capacities[key]
@@ -600,7 +602,7 @@ class FindingCauses:
                     and policy['department_id'] == self.data['types'][shift['assignment_type_id']]['department_id']
                     and within_dates(policy, a, b, self.data['organisation']['timezone'])
                     and rule.get('aggregation', 'assignment') == 'assignment'
-                    and scope_matches_throughout(self.data, session_scope(policy['definition']['scope']), None, shift, a, b)):
+                    and scope_matches_throughout(self.data, policy_session_scope(self.data, policy), None, shift, a, b)):
                 # A person-specific ceiling cannot bound everybody's capacity.
                 from .validation import person_free
                 if person_free(policy['definition']['scope']):
@@ -831,26 +833,9 @@ class FindingCauses:
                                eligible_people_basis='potential_cover_known_records')
         return result
 
-    def allocation_order(self, sid, a, b, detail, policy, place, filled):
-        """Explain an ALLOCATION_ORDER breach by diagnosing why the higher-priority shift was skipped."""
-        from .fill_priority import explain_priority_shift_skip
-        from .generation import allocation_policy_matches
-        from .validation import effective_type_definition, person_active_for_interval
-
-        earlier_sid = detail.get('earlier_shift_id') or sid
-        earlier_shift = self.shifts.get(earlier_sid)
-        if not earlier_shift or not policy:
-            return None
-        start, end = aware(earlier_shift['start']), aware(earlier_shift['end'])
-        definition = effective_type_definition(self.data, earlier_shift)
-        desired = max((max(r.get('minimum', 0), r.get('target') or 0) for r in definition.get('requirements', ())), default=1)
-        members = {pid for pid in self.data.get('people', ())
-                   if person_active_for_interval(self.data, pid, start, end)
-                   and allocation_policy_matches(self.data, policy, earlier_shift, pid)}
-        skip = explain_priority_shift_skip(
-            self.data, earlier_shift, policy, members=members, desired=desired,
-            lower_filled_sids=[detail['later_shift_id']] if detail.get('later_shift_id') else ())
-        prefill = self.prefill(policy, a, b, shifts=[earlier_shift])
+    def allocation_order(self, detail, place, filled):
+        """Explain an ALLOCATION_ORDER breach by its open earlier place, so every later place used before it shares one card."""
+        prefill = self.prefill(place.policy, place.start, place.end, shifts=[self.shifts[place.shift_id]])
         return {
             'cause': {
                 'code': 'allocation_order_skipped',
@@ -860,15 +845,11 @@ class FindingCauses:
                 'days_in_window': (date.fromisoformat(prefill['ends_on']) - date.fromisoformat(prefill['starts_on'])).days,
                 'required': place.required,
                 'actual': filled,
-                'earlier_shift_id': earlier_sid,
-                'later_shift_id': detail.get('later_shift_id'),
-                'earlier_priority_tier': detail.get('earlier_priority_tier'),
-                'priority_tier': detail.get('priority_tier'),
-                'order_scope': detail.get('order_scope', 'location'),
-                'rule_id': skip['rule_id'],
-                'rule_version': skip['rule_version'],
-                'skip_reasons': skip['reasons'],
-                'candidates': skip['candidates'],
+                'earlier_shift_id': place.shift_id,
+                'later_shift_id': detail['later_shift_id'],
+                'earlier_priority_tier': detail['earlier_priority_tier'],
+                'priority_tier': detail['priority_tier'],
+                'order_scope': detail['order_scope'],
                 'basis': 'known_records_not_solver_proof',
             },
             'fix_hints': [{'action': 'review_assignments', 'prefill': prefill, 'matching_series': []}],

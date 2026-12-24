@@ -419,7 +419,7 @@ def test_a_rule_of_many_lines_compares_each_two_conditions_once(monkeypatch):
     assert len(asked['meet']) == 25 and len(asked['day_together']) == 5
     # The check, Needs attention and the explained view read one rule: asked again, nothing is compared again.
     before = {name: len(seen) for name, seen in asked.items()}
-    assert cannot_be_met(deepcopy(rule(*lines)), deepcopy(DATA), TODAY) == said
+    assert cannot_be_met({**rule(*lines), 'starts_on': str(TODAY)}, deepcopy(DATA), TODAY) == said  # as the check of a proposal reads it
     said[0]['choices'].clear()  # one reader's copy is its own
     assert cannot_be_met(rule(*lines), DATA, TODAY)[0]['choices'] and {name: len(seen) for name, seen in asked.items()} == before
 
@@ -432,3 +432,5 @@ def test_the_shared_answer_follows_everything_it_depends_on():
     ended = rule(line('least', least=3), line('most', most=2, ends_on='2026-10-02'))
     assert cannot_be_met(ended, DATA, TODAY) and not cannot_be_met(ended, DATA, date(2026, 10, 2))
     assert not cannot_be_met({**ended, 'ends_on': '2026-10-01'}, DATA, TODAY)
+    [later] = cannot_be_met({**rule(line('least', least=3), line('most', most=2)), 'starts_on': '2026-11-01'}, DATA, TODAY)
+    assert later['first_day'] == '2026-11-01'

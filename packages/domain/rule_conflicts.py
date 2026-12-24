@@ -275,7 +275,9 @@ def cannot_be_met(policy, data, today):
     text = json.dumps(rule, sort_keys=True, default=str)
     known = {'organisation': data.get('organisation') or {}, 'locations': {ident: {'parent_id': place.get('parent_id')} for ident, place in places.items()},
              'date_sets': data.get('date_sets') if 'date_set_ids' in text else None}
-    return json.loads(_answer(text, json.dumps([policy.get('starts_on'), policy.get('ends_on'), today, known], sort_keys=True, default=str)))
+    starts = _day(policy.get('starts_on'))  # one that is past is the same as none
+    return json.loads(_answer(text, json.dumps([starts if starts and starts > today else None, policy.get('ends_on'), today, known],
+                                               sort_keys=True, default=str)))
 
 
 @lru_cache(maxsize=64)

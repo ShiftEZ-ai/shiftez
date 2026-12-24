@@ -443,7 +443,7 @@ def running_continuation(h):
     workspace, job, frozen = frozen_checkpoint(h)
     continued = h.command('coordinator', 'job.continue',
         {'minutes': 10, 'reason': 'Continue before the release'}, job['id'])['job']
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     assert claim['id'] == continued['id']
     return workspace, continued, claim, frozen
 
@@ -798,7 +798,7 @@ def test_terminal_recovery_isolates_current_build_damage(request, backend, path,
     before = rota_state(engine, workspace['id'])
     if path != 'expiry':
         finish_attempt(engine, claim, path)
-    healthy = retry_write(engine, lambda db: worker.claim_job(db, kinds={'generation'}))
+    healthy = worker.claim_pending(engine, kinds={'generation'})
     assert healthy and healthy['id'] == other['id']
     with transaction(engine) as db:
         assert_refusal(db.get(m.Job, ident), snapshot, 'ACCESS_REVOKED' if damage == 'revoked' else 'STALE_SCHEDULER')
@@ -876,10 +876,8 @@ def test_invalid_search_settings_refuse_only_the_damaged_candidate(continuation_
     monkeypatch.setattr(worker, 'recover_saved_checkpoint', forbidden)
     if path != 'expiry':
         finish_attempt(engine, claim, path)
-    with transaction(engine, write=True) as db:
-        healthy = worker.claim_job(db, kinds={'generation'})
-        db.flush()
-        assert healthy and healthy['id'] == other['id']
+    healthy = worker.claim_pending(engine, kinds={'generation'})
+    assert healthy and healthy['id'] == other['id']
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert_refusal(row, snapshot, 'ACCESS_REVOKED' if revoked else 'STALE_SCHEDULER')
@@ -909,10 +907,8 @@ def test_current_expiry_isolated_from_non_mapping_metadata(continuation_h, damag
             values['result'] = staged_terminal(claim['input'])
         with transaction(engine, write=True) as db:
             db.execute(update(m.Job.__table__).where(m.Job.id == job_id).values(**values))
-    with transaction(engine, write=True) as db:
-        healthy = worker.claim_job(db, kinds={'generation'})
-        db.flush()
-        assert healthy and healthy['id'] == other['id']
+    healthy = worker.claim_pending(engine, kinds={'generation'})
+    assert healthy and healthy['id'] == other['id']
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         if damage == 'candidate':
@@ -1413,11 +1409,10 @@ def test_expiry_counts_only_attempts_since_a_valid_requeue(expiry_pair):
         row.attempts = 4
         row.search_control = {**row.search_control, 'attempts_before_requeue': 3, 'requeued_at': m.now().isoformat()}
     expire_lease(engine, job_id)
-    with transaction(engine, write=True) as db:
-        claimed = worker.claim_job(db, kinds={'generation'})
-        db.flush()
-        assert claimed['id'] == job_id and claimed['attempt'] == 5
-        assert claimed['resume_state'] and claimed['resume_checkpoint']
+    claimed = worker.claim_pending(engine, kinds={'generation'})
+    assert claimed['id'] == job_id and claimed['attempt'] == 5
+    assert claimed['resume_state'] and claimed['resume_checkpoint']
+    with transaction(engine) as db:
         assert db.get(m.Job, other['id']).status == 'queued'
         attempt = db.get(m.Job, job_id).read_metadata['attempt_history'][-1]
         assert attempt['attempt'] == 4 and attempt['status'] == 'lease_expired'
@@ -1444,8 +1439,7 @@ def test_a_malformed_expired_run_fails_alone_and_the_claim_serves_other_jobs(exp
     engine, _, continued, other = expiry_pair
     if shape is None:
         expire_lease(engine, continued['id'])
-        with transaction(engine, write=True) as db:
-            claimed = worker.claim_job(db, kinds={'generation'})
+        claimed = worker.claim_pending(engine, kinds={'generation'})
         with transaction(engine) as db:
             row = db.get(m.Job, continued['id'])
             assert claimed['id'] == continued['id'] and row.status == 'running' and row.error_code != 'STALE_SCHEDULER'
@@ -1766,7 +1760,7 @@ def test_worker_lease_recovery_promotes_checkpoint_candidate_for_review_and_resu
     for native in (False, True):
         _, job = start(h, {'search_minutes': 5})
         job_id = job['id']
-        claim = retry_write(engine, worker.claim_job)
+        claim = worker.claim_pending(engine)
         assert claim['id'] == job_id
         state = native_checkpoint(claim['input'])
         state.update(state.pop('confirmed', None) or {})

@@ -7,10 +7,11 @@ from time import monotonic, sleep
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from apps.api import db as database, models as m
-from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, make_engine, transaction
+from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, make_engine, retry_write, transaction
 from apps.api.main import create_app
 from apps.worker import main as worker
 from packages.domain.time import aware
@@ -115,6 +116,92 @@ def test_a_run_that_cannot_be_recovered_holds_up_nobody(lost, breaks, caplog, er
     lost.offset[0] += 900
     assert worker.claim_pending(lost.engine) is None
     assert lost.state(lost.broken) == ('succeeded', True) and worker._RECOVERY_RETRIES == {}
+
+
+def test_many_broken_runs_never_keep_new_work_waiting_for_all_of_them(lost, breaks, monkeypatch):
+    """A failed try can take a whole write budget. The rest is tried in the next pass, and before those that failed."""
+    monkeypatch.setattr(worker, 'RECOVERY_FAILED_SECONDS', 100)
+    tries, recover, order = breaks('out of time'), worker.recover_job, []
+
+    def recovered(db, job):
+        order.append(job.id)
+        return recover(db, job)
+
+    monkeypatch.setattr(worker, 'recover_job', recovered)
+    assert worker.claim_pending(lost.engine)['id'] == lost.waiting
+    assert order == [lost.broken] and len(tries) == 1 and lost.state(lost.other) == ('running', True)
+    lost.offset[0] += 60  # by now both are due
+    assert worker.claim_pending(lost.engine) is None
+    assert order == [lost.broken, lost.other, lost.broken] and lost.state(lost.other) == ('succeeded', True)
+
+
+@pytest.mark.parametrize('starting', [False, True], ids=['in the queue', 'at the start of a worker'])
+def test_a_run_on_its_pause_keeps_no_place_of_the_running_ones(lost, breaks, starting):
+    """With a single place for long runs, the waiting one takes it in the same pass."""
+    lost.leave(fresh=starting)
+    breaks('unexpected')
+    single = lost.engine.execution_options(rota_write_settings=replace(lost.h.settings, worker_long_solve_slots=1))
+    claim = worker.claim_pending(single, recovering_worker=worker.WORKER_ID if starting else None)
+    assert claim['id'] == lost.waiting and lost.state(lost.broken) == ('running', True)
+
+
+@pytest.mark.parametrize('between', ['taken by another worker', 'cancelled', 'this worker stops'])
+def test_what_happens_between_recovery_and_the_next_claim(lost, monkeypatch, between):
+    """A recovered run without a result waits like any other: whatever comes in between finds it there, once."""
+    with transaction(lost.owner, write=True) as db:
+        db.get(m.Job, lost.other).result = None
+    claim, others = worker.claim_job, []
+
+    def later(db, **kwargs):
+        monkeypatch.setattr(worker, 'claim_job', claim)
+        raise SystemExit('Stopped here')
+
+    monkeypatch.setattr(worker, 'claim_job', later)
+    with pytest.raises(SystemExit):  # exactly between the two transactions
+        worker.claim_pending(lost.engine)
+    assert lost.state(lost.broken) == ('succeeded', True) and lost.state(lost.other) == ('queued', False)
+    if between == 'cancelled':
+        lost.h.command(OTHER + 'coordinator', 'job.cancel', {'reason': 'Synthetic cancel'}, lost.other)
+    elif between == 'taken by another worker':
+        with monkeypatch.context() as another:
+            another.setattr(worker, 'WORKER_ID', 'another-test-worker')
+            others.append(worker.claim_pending(lost.engine))
+        assert others[0]['id'] == lost.other and others[0]['attempt'] == 2
+    following = worker.claim_pending(lost.engine)
+    assert following['id'] == (lost.other if between == 'this worker stops' else lost.waiting)
+    assert lost.state(lost.other)[0] == ('cancelled' if between == 'cancelled' else 'running')
+
+
+@pytest.mark.parametrize('tenants', [pytest.param('postgres', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('path', ['preparation', 'prepared finish', 'direct finish'])
+def test_the_database_knows_the_organisation_before_a_run_is_prepared_or_finished(lost, monkeypatch, path):
+    """Row security reads it. Without the name these transactions belong to nobody and see nothing that is protected."""
+    seen = []
+
+    def watch(name):
+        original = getattr(worker, name)
+
+        def watched(db, *args, **kwargs):
+            seen.append(db.scalar(text('SELECT current_setting(:name, true)'), {'name': database.ORGANISATION_SETTING}))
+            return original(db, *args, **kwargs)
+
+        monkeypatch.setattr(worker, name, watched)
+
+    claim = worker.claim_pending(lost.engine)
+    if path == 'preparation':
+        watch('current_roles')
+    worker.prepare_deferred_generation(lost.engine, claim, lost.h.settings)
+    if path != 'preparation':
+        watch('prepare_generation_result')
+        with transaction(lost.owner) as db:
+            result = {**worker.needs_more_time(db.get(m.Job, claim['id'])), 'stop_reason': 'operator_stop'}
+        if path == 'prepared finish':
+            assert worker.prepare_generation_finish(lost.engine, claim, result, None, progress=None, error_detail=None)
+        else:
+            assert retry_write(lost.engine, lambda db: worker.finish_job(db, claim, result, None))
+    with transaction(lost.owner) as db:
+        own = db.get(m.Department, db.get(m.Job, claim['id']).department_id).organisation_id
+    assert seen[:1] == [own]
 
 
 def test_a_worker_starts_beside_a_run_it_cannot_recover(lost, breaks):

@@ -1102,6 +1102,8 @@ RECOVERY_PAUSES = 60, 300, 900  # seconds after each failed try to recover a los
 # Job id -> its failed tries and the time.monotonic() of the next one. Only this process knows it: after a restart, and in
 # another worker, the job is tried at once and has its own pauses.
 _RECOVERY_RETRIES: dict[str, tuple[int, float]] = {}
+# A try that fails can take a whole write budget. After this much time lost to failed ones a pass goes on to new work.
+RECOVERY_FAILED_SECONDS = 150
 
 
 def wanted_jobs(kinds):
@@ -1117,11 +1119,14 @@ def lost_job(recovering_worker=None):
 
 
 def lost_jobs(db, *, recovering_worker=None, kinds=None):
-    """The lost jobs to recover now, oldest first, each with its organisation. One on its pause is left out."""
-    paused = [job_id for job_id, (_, due) in list(_RECOVERY_RETRIES.items()) if due > time.monotonic()]
-    return db.execute(select(m.Job.id, m.Department.organisation_id).join(m.Department, m.Department.id == m.Job.department_id)
+    """The lost jobs to recover now, each with its organisation: those that failed least first, then the oldest. One on
+    its pause is left out."""
+    retries = dict(_RECOVERY_RETRIES)
+    paused = [job_id for job_id, (_, due) in retries.items() if due > time.monotonic()]
+    lost = db.execute(select(m.Job.id, m.Department.organisation_id).join(m.Department, m.Department.id == m.Job.department_id)
                       .where(wanted_jobs(kinds), lost_job(recovering_worker), m.Job.id.not_in(paused))
                       .order_by(m.Job.created_at, m.Job.id)).all()
+    return sorted(lost, key=lambda row: retries.get(row.id, (0, 0))[0])
 
 
 def queued_job_available(db, *, kinds=None):
@@ -1155,9 +1160,11 @@ def recover_lost_jobs(engine, lost, *, recovering_worker=None):
     A transaction belongs to one organisation, named before anything of the job is read. The list is fixed, so this ends.
     A job that cannot be recovered keeps what it has saved and costs only its own try: it is logged and left alone for a
     while, and holds up neither the other lost jobs nor the queue nor the start of a worker."""
-    recovered = []
+    recovered, failed_seconds = [], 0
     for job_id, organisation_id in lost:
-        reached = False
+        if failed_seconds > RECOVERY_FAILED_SECONDS:
+            break  # the others are tried in the next pass, before those that failed
+        reached, started = False, time.monotonic()
 
         def recover(db):
             nonlocal reached
@@ -1180,6 +1187,7 @@ def recover_lost_jobs(engine, lost, *, recovering_worker=None):
             if not reached:
                 raise  # the writer is busy or the database is away: the whole pass waits, as for any claim
             pause_recovery(engine, job_id, exc, recovering_worker=recovering_worker)
+            failed_seconds += time.monotonic() - started
     return recovered
 
 
@@ -2698,7 +2706,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
 
             A checkpoint, search close, staged candidate or receipt whose COMMIT reply was lost may be saved, so it is
             never written again, and nothing written after it can replace it: the attempt stops and what is stored
-            decides, read by lease recovery (claim_job), as after a write timeout that outlasts the lease. While the
+            decides, read by lease recovery (recover_job), as after a write timeout that outlasts the lease. While the
             lease monitor runs, callers hold checkpoint_write_lock, so no write starts after an unconfirmed one.
 
             A write may hold the lock every save needs, so no garbage collection may start and stop it halfway."""
@@ -3426,7 +3434,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 except DatabaseCommitUnconfirmed:
                     # The staged or final result may be saved, so it is never written again here and never reported
                     # as finished. What is stored decides: a saved finish ended the lease; otherwise lease recovery
-                    # (claim_job) takes the job up again, as after a write timeout that outlasts the lease.
+                    # (recover_job) takes the job up again, as after a write timeout that outlasts the lease.
                     log.warning("job_result_commit_unconfirmed", extra={"job_id": claim["id"], "kind": claim["kind"],
                                                                         "lane": lane, "staged": staged_result})
                     return True
@@ -3445,7 +3453,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                                   **job_exception_fields(exc)})
             else:
                 log.warning("job_result_write_timeout", extra={"job_id": claim["id"], "kind": claim["kind"], "lane": lane})
-                return True  # Leave lease recovery to claim_job; do not overwrite another attempt.
+                return True  # Leave lease recovery to recover_job; do not overwrite another attempt.
             completed = time.monotonic()
             settle_timing = ({'settle_ms': round(max(0, (m.now() - aware(claim['queued_at'])).total_seconds()) * 1000)}
                              if claim['kind'] == 'validation' and claim.get('queued_at') else {})

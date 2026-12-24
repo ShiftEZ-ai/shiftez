@@ -352,9 +352,8 @@ def test_failed_job_attempt_history_preserves_distinct_builds_across_retries(h, 
     freeze_clock(monkeypatch, lambda: t2)
     worker._beat.clear()
     worker.heartbeat(h.app.state.engine)
-    with transaction(h.app.state.engine, write=True) as db:
-        claim_2 = worker.claim_job(db, kinds=("validation",))
-        assert claim_2 is not None and claim_2["id"] == job_id
+    claim_2 = worker.claim_pending(h.app.state.engine, kinds=("validation",))
+    assert claim_2 is not None and claim_2["id"] == job_id
     with transaction(h.app.state.engine, write=True) as db:
         assert worker.finish_job(
             db, claim_2,

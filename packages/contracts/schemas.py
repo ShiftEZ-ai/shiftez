@@ -586,6 +586,7 @@ class Me(Schema):
     supervision_writes: bool = False
     candidate_tier_writes: bool = False
     overtime_line_limit_writes: bool = False
+    client_telemetry_enabled: bool = False
 
     identity_id: ID
     display_name: str

@@ -382,6 +382,8 @@ class Settings:
     bulk_staged_days: int = 14
     rate_bulk_preview_per_minute: int = 30
     rate_exports_per_minute: int = 30
+    # Client diagnostics and breadcrumbs are opt-in per installation.
+    client_telemetry_enabled: bool = False
     rate_client_telemetry_per_minute: int = CLIENT_TELEMETRY_LIMITS["batches_per_minute"]
     rate_client_telemetry_organisation_per_minute: int = CLIENT_TELEMETRY_LIMITS["organisation_batches_per_minute"]
     rate_client_telemetry_reads_per_minute: int = CLIENT_TELEMETRY_LIMITS["reads_per_minute"]
@@ -438,6 +440,7 @@ class Settings:
             oidc_redirect_uri=os.getenv("OIDC_REDIRECT_URI", ""),
             oidc_allowed_hosts=os.getenv("OIDC_ALLOWED_HOSTS", ""),
             agent_access_enabled=os.getenv("ROTA_AGENT_ACCESS_ENABLED", "false") == "true",
+            client_telemetry_enabled=bool_env_alias("CLIENT_TELEMETRY_ENABLED", default=False),
             agent_clients_file=os.getenv("ROTA_AGENT_CLIENTS_FILE", ""),
             agent_client_hosts=os.getenv("ROTA_AGENT_CLIENT_HOSTS", ""),
             forwarded_allow_ips=os.getenv("FORWARDED_ALLOW_IPS", ""),

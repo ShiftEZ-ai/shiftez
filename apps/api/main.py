@@ -1041,6 +1041,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "supervision_writes": s.SUPERVISION_WRITES,
+                    "client_telemetry_enabled": settings.client_telemetry_enabled,
                     "candidate_tier_writes": s.CANDIDATE_TIER_WRITES,
                     "overtime_line_limit_writes": s.OVERTIME_LINE_LIMIT_WRITES,
                     "roles": sorted(actor.roles), "person_id": actor.person_id,

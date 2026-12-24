@@ -297,7 +297,7 @@ const checkSeen = job => calls.push(job.status);
 let noticeAction = null;
 const knowRevision = () => {};
 const notify = (text, kind, action) => {calls.push(text);noticeAction = action ?? null;}, reportError = e => calls.push('error:' + (e?.message || e));
-const alive = n => !!n && n.isConnected !== false;
+const alive = n => !!n && n.isConnected !== false, redrawAfterPress = (_, run) => run();
 const button = (cls = 'button fix-check-again', text = 'Check again') => {
   const attrs = {};
   return {isConnected:true, disabled:false, classList:{contains:c => cls.split(' ').includes(c)},
@@ -704,7 +704,7 @@ const fixListFor = async () => {during();if (failRead) throw new Error('down');r
 const reportError = e => errors.push(e.message), couldntLoad = s => s, redraw = () => {};
 const focusIn = () => () => {}, stopAsking = () => {}, ringCause = () => {};
 const rotaFixGateCheck = () => gate, watchGateCheck = () => {}, fixHooks = () => ({}), fixFocusHooks = () => ({});
-const fixPanelNodes = () => [], readyStep = () => null, focusedCause = () => null, alive = () => true;
+const fixPanelNodes = () => [], readyStep = () => null, focusedCause = () => null, alive = () => true, redrawAfterPress = (_, run) => run();
 const checkStalled = () => false, checkSaid = () => '', checkStarted = 0, startTick = () => {}, el = () => ({}), button = () => ({});
 let body = null;
 const dockPanel = ({build}) => {body = {replaceChildren() {}, setAttribute() {}, removeAttribute() {}};build({body});};
@@ -774,7 +774,7 @@ const fixListFor = async () => {during();if (failRead) throw new Error('down');r
 const reportError = e => errors.push(e.message), couldntLoad = s => s, redraw = () => {};
 const focusIn = () => () => {}, stopAsking = what => asked.push(what), ringCause = () => {};
 const rotaFixGateCheck = () => ({kind:'idle'}), watchGateCheck = () => {}, fixHooks = () => ({}), fixFocusHooks = () => ({});
-const fixPanelNodes = () => [], readyStep = () => null, focusedCause = () => null, alive = () => true;
+const fixPanelNodes = () => [], readyStep = () => null, focusedCause = () => null, alive = () => true, redrawAfterPress = (_, run) => run();
 const checkStalled = () => false, checkSaid = () => '', checkStarted = 0, startTick = () => {}, el = () => ({}), button = () => ({});
 // The docked panel (side_panel.ts dockPanel): `mid` runs inside its synchronous redraw with the close handler of the
 // panel it replaces; `docked` is whether a Fix list is docked (what drawFixPanel asks the page).
@@ -843,7 +843,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     from pathlib import Path
 
     app = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
-    assert 'function renderPage(live=false,readsBefore?:number){retireManualPress();' in app
+    assert 'function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();' in app
     assert "press.surface.startsWith('planner:')&&manualAccess(press,w))" in app
     assert "press.footer=rotaHealth&&(kind==='counts'||kind==='checked')&&fresh&&w.validation_current===true" in app
     assert "press.mounted=data&&!closureReadError&&pageGate.kind==='idle'?{serial:mySerial,root:column," in app
@@ -875,7 +875,7 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     fix_list = (Path(__file__).resolve().parents[1] / 'apps/web/src/fix_list.ts').read_text(encoding='utf-8')
     assert "},'secondary small warn fix-check-again'):null;" in fix_list
     # Every address read and every draw notes the visit: a draft chosen in place (no address read) is another visit.
-    assert 'function renderPage(live=false,readsBefore?:number){retireManualPress();noteVisit();' in app
+    assert 'function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();' in app
     assert "retireManualPress();  // a press made on another page never speaks here, even when no draw comes in between\n  noteVisit();" in app
     # Every check request of a draft goes through one arbitration (v5 findings 2 and 3): the two automatic requests,
     # the press, Submit, the direct check (readiness, a duty's evidence) and a clash's recheck; no other caller.
@@ -897,8 +897,8 @@ def test_every_surface_records_the_press_only_from_its_own_current_draw():
     assert "kind==='validation'&&!checkObserved(String(w.id),Number(w.revision))?claimCheckRequest(w):null;" in app
     assert 'if(submit){const manual=manualRequests.get(w.id);if(manual)holdCheckButton(manual,submit);}' in app
     # Both gate watches pass what their gate is drawn in, so an abandoned watch is dropped (watchGateCheck `root`).
-    assert app.count('watchGateCheck(id,d,now.summary,gateCheck,()=>{if(alive(body))paint();},body);') == 1
-    assert app.count('watchGateCheck(id,d,s,state,()=>{if(alive(column))pageHooks.redraw?.();},column);') == 1
+    assert app.count('watchGateCheck(id,d,now.summary,gateCheck,()=>redrawAfterPress(body,()=>{if(alive(body))paint();}),body);') == 1
+    assert app.count('watchGateCheck(id,d,s,state,()=>redrawAfterPress(column,()=>{if(alive(column))pageHooks.redraw?.();}),column);') == 1
 
 
 GATE_SUMMARY = r"""
@@ -1091,12 +1091,22 @@ def test_a_withdrawal_read_by_any_refresh_expires_the_press_before_a_regrant_is_
     """refreshOnce adopts the account before it reads the lists and before its early returns. A withdrawal read by a
     refresh that draws nothing (a reader is busy) or that a regrant's refresh overtakes during its list reads expires
     the press and drops its request then: the regrant's draw never revives it. Access kept keeps the press."""
-    from tests.test_client_app_fragments import cut, live_state, node
+    from tests.test_client_app_fragments import NO_PRESS, cut, live_state, node
+    from tests.test_client_rota_visit import access_rule
 
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     refresh_once = live_state(source) + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n')
     render_page = cut(source, r'\n(function renderPage\(.*?)\nasync function drawPage\(')
-    got = node(manual_check_harness(client_modules) + r"""
+    harness = re.sub(r"const CAPABILITY = \{.*?\}, TERMS = \{.*?\};", '', manual_check_harness(client_modules), count=1)
+    harness = harness.replace('(me.roles ?? roles).includes(k)', 'hasAccess(me.roles ?? roles, k)')
+    # The real access rule and restart (followAccess, startAgain), so an account read here is withdrawn and given back as
+    # in the app. Start-up itself is short: it reads the account and draws.
+    start_again = cut(source, r'\n(function startAgain\(said\) \{.*?\n\})\n')
+    got = node(access_rule(client_modules) + harness + start_again + r"""
+let sourcePublication = '', showsDraft = true, bootAttempt = 0, outlived = null;
+const drawForRoles = () => {}, answers = [], stillSaid = () => true, unsentSaves = () => 0, totalOf = () => 0, FROM_BEST = [], SAVE_OUTCOME = {}, sayEnded = () => {}, clearOfflineDuties = () => {}, typedWords = () => [], dropHoverCard = () => {}, closePopover = () => {}, closeDialogs = () => {}, closeDock = () => {};
+const forgetSession = () => {me = null;}, clearSessionState = () => {session++;}, el = () => null, note = () => null, root = {replaceChildren() {}};
+const allowed = () => true, boot = async () => {me = coordinator;await renderPage();};
 let inPlace = false, refreshScopes, refreshSteady = '', refreshChanges = [], accessRead = null, refreshForeground = null, drops = 0;
 let refreshSkipped = false, plannerMemo = null, redrawOwed = false, foregroundRender = false;
 const savedKinds = new Set(), ME_SCOPES = ['settings', 'access', 'catalogue', 'people'], LIST_SCOPES = ['catalogue', 'people', 'rules', 'access'];
@@ -1109,11 +1119,11 @@ const loadCatalogues = () => catalogues ? catalogues.promise : Promise.resolve()
 const readerBusy = () => busy;
 const draws = [];
 const drawPage = async () => {draws.push(manualPress ? 'live' : 'retired');};
-""" + refresh_once + '\n' + render_page + r"""
+""" + NO_PRESS + refresh_once + '\n' + render_page + r"""
 const coordinator = {identity_id:'u1', roles:['coordinator']}, withdrawn = {identity_id:'u1', roles:[]};
 const out = {};
 for (const mode of ['regranted', 'overtaken', 'kept']) {
-  calls.length = 0;draws.length = 0;manualPress = null;manualRequests.clear();me = {identity_id:'u1'};roles = ['coordinator'];
+  calls.length = 0;draws.length = 0;manualPress = null;manualRequests.clear();me = {identity_id:'u1', roles:['coordinator']};roles = ['coordinator'];
   routeParts = ['week'];workspaceId = 'w';fixPanelRota = '';refreshFailed = false;pageFailed = false;busy = false;catalogues = null;
   const answer = deferred();
   command = async kind => {calls.push(kind);await answer.promise;return {workspace:{...receipt, validation}, validation};};
@@ -1142,7 +1152,9 @@ console.log(JSON.stringify(out));
 """)
     assert got['kept'] == {'calls': ['workspace.validate', CHECKED], 'draws': ['live'], 'busy': True, 'after': 0, 'failed': False}, got
     for mode in ('regranted', 'overtaken'):
-        assert got[mode] == {'calls': ['workspace.validate'], 'draws': ['retired'], 'busy': False, 'after': 0, 'failed': False}, (mode, got)
+        # The withdrawal is said once (startAgain); the press itself never speaks, and no later draw revives it.
+        assert got[mode] == {'calls': ['workspace.validate', 'You no longer have access to this rota.'], 'draws': ['retired', 'retired'],
+                             'busy': False, 'after': 0, 'failed': False}, (mode, got)
 
 
 def test_closing_the_docked_panel_never_leaves_the_footer_alone_to_confirm(client_modules):
@@ -1575,7 +1587,7 @@ let me={id:'u1'},autoCheckKey='',autoChecking=false,checkExplicit=false,checkSta
 const manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new Set(),checkOwed=new Map(),checkSettled=new Map(),
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},scheduleCache={drafts:new Map()},
   serverChecking=v=>v?.scope==='command_changes',workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
-  ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,forgetWholeRead=()=>{},
+  ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,inputsMoved=()=>false,forgetWholeRead=()=>{},
   checkViewDraft=()=>'b',readAfresh=()=>{},adoptCheckActivity=()=>{},checkBusy=()=>false,sayChecked=()=>Promise.resolve(),
   loadNavBadges=()=>Promise.resolve(),say=()=>{},reportError=()=>{},sessionChanged=()=>false,transientRead=()=>false,
   stoppedWords=()=>({lead:'',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',CheckJobStopped=class extends Error {},
@@ -2635,3 +2647,26 @@ console.log(JSON.stringify(out));
 """)
     assert got == {'claimed': True, 'released': True, 'again': False, 'otherDraft': False, 'droppedRelease': False,
                    'session': True, 'epoch': True, 'visit': True}, got
+
+
+def test_worker_evidence_falls_back_to_full_summary_on_rolling_deploy_422(client_modules):
+    """An older rolling-deploy server rejects view=worker, so retry the same evidence from the full summary without
+    surfacing a read error to the planner."""
+    from tests.test_client_app_fragments import cut, node
+
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    worker_evidence = cut(source, r'\n(function workerEvidence\(w\) \{.*?\n\})\n')
+    got = node(r"""
+class ApiError extends Error {constructor(code, message, status) {super(message);this.code=code;this.status=status;}}
+const calls = [], summary = {workspace_id:'w', revision:3, worker_liveness:'running', worker_heartbeat_max_age_seconds:30};
+const responses = [new ApiError('SCHEMA_INVALID', 'Review the form values.', 422), summary];
+const freshBackground = async path => {calls.push(path);const answer = responses.shift();if (answer instanceof Error) throw answer;return answer;};
+""" + worker_evidence + r"""
+const value = await workerEvidence({id:'w'});
+console.log(JSON.stringify({calls, value}));
+""")
+    assert got == {
+        'calls': ['/api/workspaces/w/summary?view=worker', '/api/workspaces/w/summary'],
+        'value': {'workspace_id': 'w', 'revision': 3, 'worker_liveness': 'running',
+                  'worker_heartbeat_max_age_seconds': 30},
+    }

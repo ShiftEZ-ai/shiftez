@@ -173,10 +173,10 @@ def test_catalogue_proof_shares_one_heavy_slot_and_recovers_its_lease(h, monkeyp
         row = db.get(m.Job, queued['id'])
         row.started_at = m.now() - timedelta(hours=1)
     assert retry_write(h.app.state.engine, lambda db: heartbeat_job(db, claim, {'stage': 'proving'}))
-    assert retry_write(h.app.state.engine, claim_job) is None
+    assert claim_pending(h.app.state.engine) is None
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Job, queued['id']).heartbeat_at = m.now() - timedelta(hours=1)
-    recovered = retry_write(h.app.state.engine, claim_job)
+    recovered = claim_pending(h.app.state.engine)
     assert recovered['id'] == claim['id'] and recovered['attempt'] == claim['attempt'] + 1
     retry_write(h.app.state.engine, lambda db: finish_job(db, claim, {'status': 'identical'}, None))
     with transaction(h.app.state.engine) as db:
@@ -276,7 +276,7 @@ def test_overtime_proof_rejects_previous_engines_even_with_unchanged_inputs(h):
         versions = {'compiler': ['cp-sat-57', 'cp-sat-58', 'cp-sat-59', 'cp-sat-60', 'cp-sat-61', 'cp-sat-62',
                                  'cp-sat-63', 'cp-sat-64', 'cp-sat-69'],
                     'validator': ['manual-core-66', 'manual-core-67', 'manual-core-68', 'manual-core-69',
-                                  'manual-core-70', 'manual-core-71', 'manual-core-72', 'manual-core-73'],
+                                  'manual-core-70', 'manual-core-71', 'manual-core-72', 'manual-core-73', 'manual-core-74'],
                     'greedy': ['bounded-greedy-47', 'bounded-greedy-48', 'bounded-greedy-49', 'bounded-greedy-50',
                                'bounded-greedy-51', 'bounded-greedy-52', 'bounded-greedy-53'],
                     'fairness': ['fairness-v12', 'fairness-v13', 'fairness-v14'], 'score': ['score-v13', 'score-v14']}

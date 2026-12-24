@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
-from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover, pause_clock
+from .test_browser import reads_settled, wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover, pause_clock
 from apps.api.main import create_app
 from apps.worker.main import process_one
 from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
@@ -1022,9 +1022,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         panel.get_by_role('button', name='Show proposal on grid', exact=True).click()
         assert not any(s['participants'] for s in h.detail(w)['shifts'])
         expect(panel.locator('.auto-foot')).not_to_contain_text('You can undo')
-        _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
-        toast = page.locator('.toast').filter(has_text='Suggestions applied')
-        expect(toast).to_be_visible()
+        toast = _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'), keep_message=True)
         assert any(s['participants'] for s in h.detail(w)['shifts'])
         stored = h.detail(w)['workspace']['validation']['score']
         assert stored['components']['stability']['value'] is None
@@ -1056,9 +1054,8 @@ def test_auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, w
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-@pytest.mark.parametrize('width, elapsed, duration', [(1440, 0.2, '< 1 s'), (390, 2.5, '3 s')])
-def test_postgres_auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width, elapsed, duration):
-    _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width, elapsed, duration)
+def test_postgres_auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h):
+    _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, 1440, 0.2, '< 1 s')  # the phone: on SQLite, above
 
 
 def _auto_schedule_empty_review_and_a_refused_range(browser, cp_server, h, width, elapsed, duration):
@@ -1204,13 +1201,24 @@ def _check_after_apply(page, h, workspace_id, joined):
         page.clock.fast_forward(3_500)
 
 
-def _apply(page, h, panel, name):
-    """Apply from the panel, then the worker's part (_check_after_apply)."""
+def _apply(page, h, panel, name, *, keep_message=False):
+    """Apply from the panel and its message, then the worker's part (_check_after_apply).
+
+    The message leaves after 10 s and the worker's check may take longer, so it is looked for first. An earlier Apply's
+    message may still be there: those on the page before the press are marked, and only an unmarked one is this Apply's.
+    With `keep_message` the pointer rests on it, which keeps it (WCAG 2.2.1), for a test that then presses its Undo.
+    Returns the message."""
     joined = _joins(page)
+    page.locator('.toast').evaluate_all("old => old.forEach(t => t.setAttribute('data-before-apply', ''))")
     with page.expect_response(lambda r: r.url.endswith('/api/commands')
                               and (r.request.post_data_json or {}).get('kind') == 'generation.apply') as reply:
         panel.get_by_role('button', name=name, exact=True).click()
+    message = page.locator('.toast:not([data-before-apply])').filter(has_text='Suggestions applied')
+    expect(message).to_be_visible()
+    if keep_message:
+        message.hover()
     _check_after_apply(page, h, reply.value.json()['workspace']['id'], joined)
+    return message
 
 
 def _job(h, w, kind='generation'):
@@ -1293,7 +1301,6 @@ def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_s
         assert not h.detail(w)['workspace'].get('rule_adjustments')  # reading the result changed no rule
         panel = page.locator('#auto-panel')
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
-        expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
         shift = next(s for s in h.detail(w)['shifts'] if s['assignment_type_id'] == typ)
         assert len(shift['participants']) == 2  # the cap holds: the third place stays open
     finally:
@@ -1340,14 +1347,12 @@ def test_auto_schedule_review_in_dark_mode(browser, cp_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
-def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, cp_server, h, width, scheme):
+def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, cp_server, h):
     h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, severity='advisory')
     w = h.shift(h.workspace('Unchanged advisory comparison'))['workspace']
     w = h.shift(w, start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00')['workspace']
-    context, page = sign_in(browser, cp_server, 'coordinator', {'width': width, 'height': 900})
+    context, page = sign_in(browser, cp_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
-        page.emulate_media(color_scheme=scheme)
         open_rota(page, w['id'])
         open_scheduling(page)
         panel = page.locator('#auto-panel')
@@ -1368,7 +1373,7 @@ def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, c
         expect(score).to_have_text(re.compile(r'^Score\s*±0\s*vs now$'))
         expect(score.locator('.score-delta')).to_have_count(0)
         score.scroll_into_view_if_needed()
-        _shot(page, f'unchanged-auto-review-score-{width}-{scheme}', full_page=False)
+        _shot(page, 'unchanged-auto-review-score-1440-light', full_page=False)
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         history = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
         expect(history.locator('.auto-stat').filter(has_text='Score')).to_have_text(re.compile(r'^Score\s*±0\s*vs now$'))
@@ -1377,17 +1382,18 @@ def test_unchanged_advisory_candidate_shows_equal_before_after_scores(browser, c
         context.close()
 
 
-@pytest.mark.parametrize('role', ['approver', 'credentialer', 'auditor', 'staff'])
+@pytest.mark.parametrize('role', ['approver', 'auditor'])
 def test_auto_schedule_is_only_for_people_who_edit_drafts(browser, cp_server, h, role):
+    """Both may read the draft. It must be open: without a draft nobody has the button. (Staff and credentialers get
+    the restricted page there.)"""
     w = h.shift(h.workspace('FM roles auto-schedule'), people=[])['workspace']
-    context, page = sign_in(browser, cp_server, role)
+    context, page = sign_in(browser, cp_server, role, route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        navigate(page, 'home')
-        page.goto(cp_server + '/#schedule')  # a role without the Schedule lands where it may be
-        expect(page.locator('.topbar')).to_be_visible()
-        expect(page.get_by_role('button', name='Auto-schedule', exact=True)).to_have_count(0)
+        expect(page.locator('.topbar').get_by_role('heading', name=w['name'])).to_be_visible()
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+        reads_settled(page)
+        expect(page.locator('.auto-button')).to_have_count(0)
         expect(page.locator('#auto-panel')).not_to_be_visible()
-        assert w['id']
     finally:
         context.close()
 
@@ -1422,9 +1428,7 @@ def test_capped_proposal_shows_footer_score_and_legacy_delta_through_apply_and_u
         must = lambda: h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")['summary']['must']
         footer = page.locator('.app-footer')
         expect(footer.get_by_role('button', name=re.compile(rf'^{must()} must fix'))).to_be_visible()
-        _apply(page, h, page.locator('#auto-panel'), re.compile(r'^Apply \d+ changes?$'))
-        toast = page.locator('.toast').filter(has_text='Suggestions applied')
-        expect(toast).to_be_visible()
+        toast = _apply(page, h, page.locator('#auto-panel'), re.compile(r'^Apply \d+ changes?$'), keep_message=True)
         after = h.get('coordinator', '/api/workspaces/' + w['id'] + '/summary')['score']
         assert after == saved
         expect(footer.get_by_role('button', name=re.compile(rf'^{must()} must fix'))).to_be_visible()

@@ -212,7 +212,7 @@ time,.ag-time{white-space:nowrap}
    breathes slowly while it waits.
    A failed start keeps the same centred column with the reason and its buttons. Reduced motion: all of it, standing still. */
 .boot{box-sizing:border-box;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--space-4);padding:var(--space-8) var(--space-4);text-align:center}
-:is(.starting .boot,.boot.starting):not(.boot-failed){opacity:0}
+@media screen{:is(.starting .boot,.boot.starting):not(.boot-failed){opacity:0}}
 .boot>h1{margin:0;font-size:var(--text-xl);font-weight:650;letter-spacing:-.2px;color:var(--ink)}
 .boot-emblem{display:block;width:72px;height:72px;object-fit:contain;border-radius:50%}
 .boot-emblem.brand-supplied{border-radius:0}
@@ -545,8 +545,9 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
   .loading.sk-table .sk-grid .sk-item .sk:nth-child(n){width:60%;margin:0}.loading.sk-table .sk-grid .sk-item .sk:nth-child(1){width:40%;height:14px}.loading.sk-table .sk-grid .sk-item .sk:nth-child(4){display:none}
   .sk-form .sk-form-fields{grid-template-columns:1fr}.sk-rules .sk-tool-chip{display:none}}
 /* The long wait reviewed: nothing is drawn over a skeleton; past 15 s one quiet line in flow at its top,
-   "Still loading · 0:18", its clock ticking. It takes its room from the skeleton's rows (clipped), never from below. */
-.loading>.sk-slow{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1-5);margin:0 0 var(--space-1-5);line-height:18px;color:var(--muted);font-size:var(--text-sm)}
+   "Still loading · 0:18", its clock ticking. It takes its room from the skeleton's rows (clipped), never from below.
+   Also above a page that stays while it is read again (:where: the start-up screen's own rule below stays the stronger). */
+.loading>.sk-slow,:where(#main>div)>.sk-slow{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1-5);margin:0 0 var(--space-1-5);line-height:18px;color:var(--muted);font-size:var(--text-sm)}
 .loading:not(.sk-boot):has(>.sk-slow){overflow:hidden}
 /* Boot loading lives in @layer components after .loading>.sk-slow so its padding and negative margin win without shifting the centred heading or bar. */
 .loading.sk-boot{width:160px;padding:var(--space-1) 0 0}
@@ -571,6 +572,9 @@ button[aria-busy=true]:disabled{cursor:progress}
 dialog #toast-tray{bottom:20px}
 /* On a phone what scrolls under the messages ends with room for them (dom.ts makeRoom). */
 [data-message-room]::after{content:"";display:block;flex:none;height:var(--message-room)}
+/* A form's buttons stay at the bottom edge: its room lies above them, not under them. */
+[data-message-room]:has(>form:last-child>.form-footer:last-child)::after{content:none}
+[data-message-room]>form:last-child>.form-footer:last-child{margin-top:var(--message-room)}
 /* An open action menu sits above messages (the person just opened it): its items stay clickable where a message overlaps. */
 .popover.menu-list{z-index:2700}
 .toast{background:var(--ink);color:var(--bg);border-radius:var(--r-lg);padding:var(--space-3) var(--space-4);font-size:calc((var(--text-sm) + var(--text-base)) / 2);line-height:1.5;box-shadow:var(--sh-lg);animation:pop .16s var(--ease)}
@@ -677,8 +681,8 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .date-box:has(>.date-text:disabled,>.date-text[readonly])>.date-open{display:none}
 .field .date-box.range{gap:var(--space-1-5);flex-wrap:wrap;min-height:38px;padding:0 var(--space-10) 0 var(--space-1);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface)}
 /* A date and time: the date field, a 24-hour time and optional time zone suffix (date_picker.ts dateTimeInput). */
-.datetime-box{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);min-width:0}.datetime-box>.date-box{flex:1 1 9.5em;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
-.datetime-box>.time-text{flex:0 0 5.2em;width:5.2em;font-family:var(--mono);text-align:center}
+.datetime-box{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);min-width:0}.datetime-box>.date-box{flex:1 1 12em;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}
+.datetime-box>.time-text{flex:none;width:calc(5ch + 2 * var(--space-2-5));padding-inline:var(--space-2);font-family:var(--mono);text-align:center}  /* no wider than its time: the date beside it is read whole, or has a row of its own */
 .datetime-box>.time-zone{flex:0 1 auto;min-width:0;font-size:var(--text-xs);color:var(--muted);white-space:nowrap}
 .field .date-box.range:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 .field .date-box.range:has([aria-invalid=true]){border-color:var(--err)}
@@ -802,6 +806,7 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .dialog-head p{font-size:var(--text-sm);max-width:620px;margin:var(--space-1) 0 0}
 .dialog-head p:empty{display:none}
 .dialog-body{--pad-top:20px;--pad-x:24px;padding:var(--pad-top) var(--pad-x) var(--space-6)}
+.dialog-body:focus-visible{outline-offset:-2px}  /* a long text has the focus itself (dom.ts focusFirst): its ring stays inside */
 .dialog .field{scroll-margin-top:12px}
 .dialog .table-scroll{margin-bottom:var(--space-4)}
 
@@ -1167,8 +1172,8 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 .login-resume{border:0;padding:0;margin:0;width:100vw;height:100vh;max-width:none;max-height:none;background:var(--bg);color:var(--ink)}
 .login-resume[open]{display:flex}
 .login-resume::backdrop{background:var(--bg)}
-.login-form-wrap{display:flex;align-items:center;justify-content:center;flex:1;padding:var(--space-12) var(--space-4)}
-.login-form{position:relative;width:100%;max-width:400px;padding:var(--space-8);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
+.login-form-wrap{min-width:0;display:flex;align-items:center;justify-content:center;flex:1;padding:var(--space-12) var(--space-4)}
+.login-form{position:relative;width:100%;min-width:0;max-width:400px;padding:var(--space-8);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
 .login-form>.env-badge{position:absolute;top:12px;right:12px}
 .login-form>h1{margin-bottom:var(--space-4)}
 .login-form>h1+p{margin-top:calc(-1 * var(--space-2-5))}
@@ -1178,7 +1183,7 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 .login-form #login-error>.notice{margin-bottom:0}
 .login-form .button{min-height:40px}
 .login-account{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2-5) var(--space-2) var(--space-2-5) var(--space-3);margin-bottom:var(--space-4);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface)}
-.login-account .who{display:flex;flex-direction:column;min-width:0;flex:1}
+.login-account .who{display:flex;flex-direction:column;min-width:0;flex:1;overflow-wrap:anywhere}  /* whose account it is, read whole */
 .login-account .who small{color:var(--muted);font-size:var(--text-xs)}
 .login-switch{margin-top:var(--space-3)}
 .login-who{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-3);min-width:0}
@@ -2576,6 +2581,7 @@ button.pg-more{min-width:var(--target-min)}
 @media (min-width:721px){.dt-toolbar .field.date-range .date-box.range{flex-wrap:nowrap;min-height:32px}}
 .dt-toolbar .field.date-range .date-box.range>.date-text{min-height:30px;padding:var(--space-1) var(--space-1-5)}
 .dt-toolbar .field select,.dt-toolbar .field input{height:32px;min-height:32px;padding:0 var(--space-2);font-size:var(--text-sm);width:auto}
+.dt-toolbar .field select{max-width:100%;padding-right:var(--space-7);text-overflow:ellipsis}  /* room for the arrow */
 .dt-count{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);white-space:nowrap}
 .dt-filtered,.dt-unresolved{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0 0 var(--space-2);padding:var(--space-1-5) var(--space-2-5);border:1px solid var(--line);border-radius:var(--r-sm);background:var(--subtle);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--ink-2)}
 .dt-filtered[hidden],.dt-unresolved[hidden]{display:none}
@@ -2612,7 +2618,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-table :is(th,td).dt-sized{width:var(--dt-w);min-width:var(--dt-w);max-width:var(--dt-w);overflow:hidden;text-overflow:ellipsis}
 .dt-table .dt-sized .dt-clip{max-width:none}
 .dt-table th.dt-sized .dt-sort{min-width:0}
-.dt-table th.dt-sized:not(.dt-wrap) .dt-column-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.dt-table th.dt-sized .dt-column-label{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.dt-table th.dt-sized:not(.dt-wrap) .dt-column-label{white-space:nowrap}
 /* Column order: a heading dragged onto another column takes its place (that heading is marked, as an open control). */
 .dt-table:is(.dt-reordering,.dt-resizing){-webkit-user-select:none;user-select:none}
 .dt-table.dt-reordering, .dt-table.dt-reordering *{cursor:grabbing}
@@ -2628,7 +2635,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-sort{min-height:34px;height:auto}
 .dt-column-label{min-width:0;white-space:nowrap}
 .dt-col-unit{font-weight:400;color:var(--muted)}
-.dt-wrap>.dt-sort .dt-column-label{white-space:normal;overflow-wrap:break-word}
+/* A heading wraps between words, never inside one: its longest word is the column's least width (then the table scrolls). */
+.dt-wrap>.dt-sort .dt-column-label{white-space:normal;overflow-wrap:normal}
 .dt-column-heading:has(>.dt-sort:not(.dt-column-options)){padding:0}
 .dt-column-options{display:inline-flex;width:28px;padding:0 var(--space-1-5);vertical-align:middle}
 .dt-column-options .dt-col-caret{opacity:1}
@@ -3154,6 +3162,14 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .cond-more[hidden]{display:none}
 .cond-choice{display:inline-flex;align-items:center;gap:var(--space-1-5);flex:none}
 .cond-choice-label{color:var(--muted);font-size:var(--text-xs)}
+/* A session somebody else changed while it was edited (duty_choice.ts): one line per change, yours beside the rota's. */
+.duty-choice{display:grid;gap:var(--space-2);padding:var(--space-3) var(--space-4);border:1px solid var(--warn-line);border-radius:var(--r);background:var(--warn-soft)}
+.duty-choice h3{margin:0;font-size:var(--text-base)}
+.duty-choice :is(.duty-choice-head,.duty-choice-row){display:grid;grid-template-columns:minmax(6rem,1fr) 3fr;align-items:center;gap:var(--space-3)}
+.duty-choice-head{color:var(--ink-2);font-size:var(--text-sm)}
+.duty-choice .duty-choice-head{grid-template-columns:minmax(6rem,1fr) repeat(2,1.5fr)}
+.duty-choice-pick button{min-width:0;height:auto;min-height:28px;padding-block:var(--space-1);white-space:normal;overflow-wrap:anywhere;text-align:center}
+.duty-choice p{margin:0}
 .cond-choice .segmented{padding:var(--space-0-5);gap:var(--space-0-5);border-radius:calc((var(--radius-sm) + var(--radius-md)) / 2)}
 .cond-choice .segmented button{flex:none;height:22px;padding:0 var(--space-2);border-radius:calc((var(--radius-xs) + var(--radius-sm)) / 2);font-size:var(--text-xs)}
 .cond-choice .segmented button[aria-pressed=true]{color:var(--accent-text)}
@@ -3178,6 +3194,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .cond-value{display:inline-flex;align-items:center;gap:var(--space-1-5);flex:0 1 auto;min-width:48px;max-width:100%;height:30px;padding:0 var(--space-2);border:1px solid var(--control-line);border-radius:calc((var(--radius-sm) + var(--radius-md)) / 2);background:var(--surface);color:var(--ink);font:inherit;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);cursor:pointer;overflow:hidden;white-space:nowrap}
 .cond-value:hover{border-color:var(--muted)}
 .cond-value .icon{width:14px;height:14px;flex:none;color:var(--muted)}
+.cond-value .spinner{width:12px;height:12px}
 .cond-value-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .cond-value-dates{flex:0 100 auto;min-width:0;overflow:hidden;text-overflow:clip;color:var(--muted)}
 .cond-between{display:flex;align-items:center;gap:var(--space-1-5);min-width:0}
@@ -4067,7 +4084,9 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* A slow background read (api.ts updatingNow): neutral, not a warning (LEAD-UIUX, supersedes D-1's "Server busy"). */
 .footer-updating:not([hidden]){flex:none;display:inline-flex;align-items:center;gap:var(--space-1-5);color:var(--muted)}
 .footer-updating>.spinner{width:12px;height:12px}
-.footer-status>:not(.health-pills){min-width:0;overflow:hidden;text-overflow:ellipsis}.app-footer .footer-status>.health-pills{flex:none}
+.page-behind :is(.fix-pills,.health-pills,.fix-gate){opacity:.6}
+/* Long words end in an ellipsis; the cut is sideways only, for a control's 44 px target stands above and below it. */
+.footer-status>:not(.health-pills,.footer-key){min-width:0;overflow-x:clip;overflow-y:visible;text-overflow:ellipsis}.app-footer .footer-status>.health-pills{flex:none}
 .footer-status>.dt-count+:is(.footer-total,.muted):not(:empty){margin-left:calc(-1 * var(--space-1-5))}.footer-status>.dt-count+:is(.footer-total,.muted):not(:empty)::before{content:"· "}
 .app-footer .health-pills{gap:var(--space-1);flex-wrap:nowrap;min-width:0}
 .app-footer .health-pill{height:26px;font-size:var(--text-xs);padding:0 calc(var(--space-2-5) - var(--space-px))}
@@ -4208,6 +4227,12 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 
 /* People & merged pages (People side panel, Insights › Exports) */
 .person-panel .page-tabs{position:sticky;z-index:3}
+/* The page passes behind a tab row that stays, and a mask makes the row itself see-through at its ends. Here the row's own
+   ground lies over the tabs at that end instead; it takes no room and no press. */
+.person-panel .page-tabs:is(.fade-start,.fade-end){--fade:56px;-webkit-mask-image:none;mask-image:none}
+.person-panel .page-tabs.fade-start::before,.person-panel .page-tabs.fade-end::after{content:"";position:sticky;z-index:1;flex:none;width:var(--fade);pointer-events:none}
+.person-panel .page-tabs.fade-start::before{left:calc(-1 * var(--space-0-5));margin-right:calc(-1 * (var(--fade) + var(--space-0-5)));background:linear-gradient(to right,var(--sub),transparent)}
+.person-panel .page-tabs.fade-end::after{right:calc(-1 * var(--space-0-5));margin-left:calc(-1 * (var(--fade) + var(--space-0-5)));background:linear-gradient(to left,var(--sub),transparent)}
 /* Eight short tabs fit one row at the 1024 panel width (557px): a little less padding than the shared tab row. */
 .person-panel .page-tabs [role=tab]{padding-inline:calc(var(--space-2) - var(--space-px))}
 .person-panel .rule-facts a{color:var(--accent-text)}
@@ -4695,6 +4720,9 @@ b.tl-more{color:var(--accent-text)}
 .rc-prop-table tr:first-child td{border-top:0}
 .rc-prop-table td>small{display:block}
 .rc-prop-was{margin-top:var(--space-0-5);color:var(--muted);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--muted) 60%,transparent)}
+.rc-prop-gone{color:var(--ink)}
+.rc-prop-gone s{color:var(--muted)}
+.rc-gone-list{margin:0;padding:0;list-style:none;display:grid;gap:var(--space-1);font-size:var(--text-sm)}
 .rc-prop-note{display:block;margin-top:var(--space-0-5);color:var(--muted);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2)}
 .rc-prop-same td{color:var(--muted)}
 .rc-prop-tools{display:flex;gap:var(--space-4);margin-top:var(--space-1)}
@@ -4758,9 +4786,11 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .connection .spinner{width:12px;height:12px}
 /* The one "showing saved data" banner (app.ts showStale): above the page's own header and toolbar, which stay. */
 .stale-banner{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);flex:none}
-@media(max-width:720px){.stale-banner>span{flex:1 1 calc(100% - 32px)}}  /* actions wrap under the line on a phone (N-11) */
+#main>.stale-banner{display:flex}  /* .page-planner lays its own boxes out as blocks on a phone */
 .stale-banner>span{flex:1;min-width:0}
+@media(max-width:720px){.stale-banner>span{flex:1 1 calc(100% - 32px)}}  /* actions wrap under the line on a phone (N-11) */
 .stale-banner>.icon{flex:none;width:16px;height:16px}
+.dock-panel [data-may-be-old]{margin:var(--space-2) var(--space-4);flex:none}
 .env-badge{background:var(--warn-soft);color:var(--warn-text);font-size:var(--text-xs)}
 .env-badge.production{background:var(--sub);color:var(--ink-2);box-shadow:inset 0 0 0 1px var(--line-2)}
 .footer-key{display:inline-flex;align-items:center;gap:var(--space-1);height:24px;padding:0 var(--space-1-5);border:0;border-radius:var(--r-sm);background:transparent;color:var(--muted);font:inherit;font-size:var(--text-xs);cursor:pointer;flex:none}
@@ -4847,7 +4877,8 @@ button.rc-overlap:focus-visible{outline:2px solid var(--accent);outline-offset:2
 .dock-panel .side-head{min-height:var(--top-h)}
 .dock-panel .side-head h2{white-space:normal}
 .dock-panel .side-head h2:focus{outline:none}
-.dock-panel .side-head h2:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-sm)}
+/* The lines of a head stand close: the ring goes round all of them, never through one. */
+.dock-panel .side-head-text:has(>h2:focus-visible){outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-sm)}
 .dock-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 /* WCAG 2.2 SC 2.4.11: keyboard focus revealed by scrolling clears sticky dock tabs, steppers and footers. */
 .dock-body:has(.sheet-tabs,.stepper-head,.step-rail-wrap),.person-panel .dock-body:has(.page-tabs){scroll-padding-top:68px}
@@ -5050,7 +5081,18 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 [data-table=rule-line-db] .dt-table th .dt-sort,[data-table=rule-line-db] .dt-table th[scope=col]:not(.dt-check):not(:has(>.dt-sort)){padding-inline:calc(var(--space-1-5) - var(--space-px))}
 [data-table=rule-line-db] .dt-table th .dt-sort{gap:var(--space-0-5);text-align:left}
 [data-table=rule-line-db] .dt-table th.num .dt-sort{text-align:right}
-[data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:break-word}
+/* Beside an open line the table scrolls sideways: Who (a narrow column) stays, so each line still says whose it is. A width
+   set by hand follows the shared rule for narrow tables. */
+@media screen and (min-width:721px){
+  [data-table=rule-line-db] .dt-table .dt-check+:is(td,th):not(.dt-sized){position:sticky;left:var(--dt-check-w,36px);z-index:1;box-shadow:inset -1px 0 0 var(--line-soft)}
+  [data-table=rule-line-db] .dt-table .dt-check+th:not(.dt-sized){z-index:2}
+  [data-table=rule-line-db] .dt-table :is(td,th):first-child:not(.dt-check,.dt-sized,[colspan]){position:sticky;left:0;z-index:1}
+  [data-table=rule-line-db] .dt-table th:first-child:not(.dt-check,.dt-sized){z-index:2}
+  /* Under 960px the table scrolls anyway: its words get room to stay whole instead of a row twelve lines tall. */
+  @container collection (max-width:960px){
+    [data-table=rule-line-db] .dt-table td:is([data-col=who],[data-col=where]):not(.dt-sized){min-width:104px}
+    [data-table=rule-line-db] .dt-table td[data-col=note]:not(.dt-sized){min-width:200px}}}
+[data-table=rule-line-db] .dt-table .dt-column-label{white-space:normal;overflow-wrap:normal}
 [data-table=rule-line-db] .dt-table .dt-group-toggle{max-width:100%;min-width:0;text-align:left}
 [data-table=rule-line-db] .dt-table .dt-group-toggle>strong{min-width:0;overflow-wrap:anywhere}
 .rt-always-word{grid-column:1/-1;padding:var(--space-1-5) 0 var(--space-0-5) calc(var(--space-12) + var(--space-0-5));font-size:var(--text-xs);font-weight:600;color:var(--muted)}
@@ -5315,7 +5357,10 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 .feedback-button:hover{color:var(--ink)}
 /* A phone keeps its footer to one row: Send feedback is in the account menu there. */
 @media(max-width:720px){.feedback-button{display:none}}
+.notice.error.rule-problem{color:var(--err-text)}
 .notice.rule-problem>.icon{flex:none}
+.notice.rule-problem:has(>.rule-problem-do){flex-wrap:wrap}
+.notice.rule-problem>.rule-problem-do{flex-basis:100%;font-weight:400}
 .notice.rule-problem-details>ul{list-style:none;margin:var(--space-2) 0;padding:0;display:grid;gap:var(--space-1-5)}
 .notice.rule-problem-details li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5) var(--space-3)}
 .notice .notice-report{color:inherit;text-decoration:underline;font-size:inherit;padding:0}
@@ -6217,20 +6262,15 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .pg-open-row>*{background:var(--subtle)}
 .pg-open-row .pg-name strong{color:var(--warn-text)}
 .pg-cell .pg-chip.pg-open{background:var(--warn-soft);color:var(--warn-text);border:1px dashed var(--warn);font-family:var(--mono)}
-.asl-rollbox{position:relative;overflow:hidden}
-.asl-roll-old{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;white-space:nowrap;overflow:hidden}
-.pchip>.asl-roll-old,.asl-stepbox>.asl-roll-old{justify-content:flex-start}
 .asl-flying{position:relative;z-index:6;box-shadow:var(--sh-md);will-change:transform}
-.pg-cell .pg-chip.asl-leaving{position:absolute;left:2px;right:2px;top:3px;width:auto;pointer-events:none}
-.pchip.asl-leaving{pointer-events:none}
-.asl-caret::after{content:"";display:inline-block;width:1.5px;height:1em;margin-left:var(--space-px);vertical-align:-2px;background:currentColor;opacity:.75}
+.asl-caret::after{content:"";display:inline-block;width:1.5px;height:1em;margin-left:var(--space-px);vertical-align:-2px;background:currentColor;opacity:0}
 .pg-cell.asl-changed,.wk-cell.asl-changed{box-shadow:inset 0 0 0 1.5px var(--accent)}
 .asl-strip{display:inline-flex;align-items:center;gap:var(--space-2-5);flex:none}
 .asl-stepbox{position:relative;display:inline-block;overflow:hidden;min-width:12ch;height:20px;line-height:20px;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
 .asl-step{display:inline-block}
 .asl-bar{display:block;flex:none;width:120px;height:4px;border-radius:var(--r-full);background:var(--line);overflow:hidden}
-.asl-bar>i{display:block;height:100%;background:var(--accent);transform:scaleX(var(--f,0));transform-origin:left;transition:transform .45s linear}
-.asl-bar.done>i{background:var(--ok);transition:transform .3s var(--ease)}
+.asl-bar>i{display:block;height:100%;background:var(--accent);transform:scaleX(var(--f,0));transform-origin:left}
+.asl-bar.done>i{background:var(--ok)}
 .asl-bar.stalled>i{background:var(--warn)}
 .asl-liveness{display:inline-flex;align-items:center;flex:none}
 .asl-liveness[hidden]{display:none}
@@ -7094,10 +7134,11 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 /* ---------- Disabled state (last, so a state beats every variant and hover) ----------
    Disabled is tokens, never opacity: text --muted (>= 4.5:1 on every surface, incl. its reason), bordered controls a
-   --subtle fill and --line border, cursor not-allowed. Busy buttons keep their look. */
-:is(button,.button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){color:var(--muted);cursor:not-allowed}
-:is(button,.button,.dt-tool):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true])>.icon{color:inherit}
-:is(.button,.icon-button,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true],.ghost,.bare){background:var(--subtle);border-color:var(--line)}
+   --subtle fill and --line border, cursor not-allowed. Busy buttons keep their look, and so does one closed only while a redraw waits for a press
+   (data-step-holds, dom.ts addStepHold) until that lasts longer than an ordinary click: no grey flash. */
+:is(button,.button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]:not(body:not(.page-behind) [data-step-holds=redraw])):not([aria-busy=true]){color:var(--muted);cursor:not-allowed}
+:is(button,.button,.dt-tool):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]:not(body:not(.page-behind) [data-step-holds=redraw])):not([aria-busy=true])>.icon{color:inherit}
+:is(.button,.icon-button,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]:not(body:not(.page-behind) [data-step-holds=redraw])):not([aria-busy=true],.ghost,.bare){background:var(--subtle);border-color:var(--line)}
 button[aria-busy=true]:disabled{cursor:progress}
  .selection-bar :is(button):is(:disabled,[aria-disabled=true]):not([aria-busy=true]){background:transparent;color:var(--muted-inverse)}  /* inverse bar; a disabled primary drops its fill */
 }
@@ -7111,6 +7152,8 @@ button[aria-busy=true]:disabled{cursor:progress}
 .fb-measuring .fb-unstick{position:relative;inset:auto}
 .tl-dragging,.tl-dragging *{cursor:grabbing;user-select:none}
 .export-page *{animation:none;transition:none}
+/* Paper shows a page as it is, never on its way in: every animation is over at once (none would start it anew afterwards). */
+@media print{*,*::before,*::after{animation-duration:0s;animation-delay:0s;transition:none}}
 
 /* ---------- Target size (WCAG 2.2 SC 2.5.8 AA, INN-040) ----------
    --target-min: every pointer target is at least 24 × 24 CSS px. A glyph that must stay small keeps its look and takes
@@ -7123,9 +7166,12 @@ button[aria-busy=true]:disabled{cursor:progress}
 /* Column width grip: the right 24 px of its own heading (COL_MIN 64 leaves the sort button >= 40 px); its 2 px line
    (::after, right:3px) stays at the column edge. Later than the 20 px coarse-pointer rule, so 24 px there too. */
 .dt-resize{width:var(--target-min)}
-/* Reserve the grip inside the allocated column. Block flex keeps even right-aligned numeric headings clear. */
-[data-table=rule-line-db] .dt-table th:has(>.dt-resize):has(>.dt-sort){min-width:var(--space-16)}
-[data-table=rule-line-db] .dt-table th:has(>.dt-resize)>.dt-sort{display:flex;width:calc(100% - var(--target-min))}
+/* Reserve the grip as the cell's own padding, so the column's least width counts it: longest heading word plus grip.
+   Block flex keeps even right-aligned numeric headings clear. */
+[data-table=rule-line-db] .dt-table th:has(>.dt-resize):has(>.dt-sort){min-width:var(--space-16);padding-inline-end:var(--target-min)}
+[data-table=rule-line-db] .dt-table th:has(>.dt-resize)>.dt-sort{display:flex;padding-inline-end:var(--space-0-5)}
+/* The menu's arrow (seen on hover and focus) stands in the grip's empty part, so no column is wider for it. */
+[data-table=rule-line-db] .dt-table th:has(>.dt-resize)>.dt-sort>.dt-col-caret{position:absolute;right:var(--space-2);top:calc(50% - var(--space-1-5));display:inline-flex;pointer-events:none}
 /* The first day can have both controls. Keep the action in the heading flow outside the resize target. */
 .wk-day:has(>.dt-resize):has(>.wk-more){padding-right:var(--target-min)}
 .wk-day:has(>.dt-resize)>.wk-more{position:static;align-self:flex-end;flex:none}

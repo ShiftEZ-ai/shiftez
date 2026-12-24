@@ -42,8 +42,11 @@ def test_resumable_outcomes_preserve_legacy_proposals_and_worker_failure(
         row.status, row.result = worker_status, result
     detail = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     history = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs']
-    assert detail['outcome'] == next(row for row in history if row['id'] == job['id'])['outcome'] == expected
-    assert detail['result'] == {**result, 'generation_outcome': generation_outcome(result)}
+    listed = next(row for row in history if row['id'] == job['id'])
+    assert detail['outcome'] == listed['outcome'] == expected
+    assert {k: v for k, v in detail['result'].items() if k != 'generation_manifest'} == {
+        **result, 'generation_outcome': generation_outcome(result)}
+    assert detail['result']['generation_manifest'] == listed['result']['generation_manifest']
 
 
 def test_unknown_without_validation_is_inconclusive_even_with_empty_legacy_check():
@@ -77,7 +80,7 @@ def assert_narrow_lease(statements):
 @pytest.mark.parametrize('legacy', [False, True])
 def test_heartbeat_does_not_reread_large_payloads_and_backfills_legacy_metadata_once(h, legacy):
     job_id, engine = large_job(h), h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     assert claim['id'] == job_id
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -140,7 +143,7 @@ def test_real_outer_lease_renewal_does_not_load_raw_payloads(budget_h, monkeypat
 @pytest.mark.parametrize('change', ['new_attempt', 'cancelled', 'disabled', 'revoked', 'stale'])
 def test_narrow_heartbeat_keeps_ownership_access_and_current_input_checks(h, change):
     job_id, engine = generation_job(h), h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     with transaction(engine, write=True) as db:
         row = db.get(m.Job, job_id)
         row.resume_state, row.resume_checkpoint = {'model': 'fictional'}, {'hint': [1]}
@@ -276,7 +279,7 @@ def test_checkpoint_pause_restores_the_callers_cycle_collection():
 
 
 def _paused_until(entered, leave):
-    with solver_resume._paused_cycle_collection():
+    with solver_resume.paused_cycle_collection():
         entered.set()
         assert leave.wait(5)
 
@@ -307,8 +310,8 @@ def test_overlapping_checkpoint_pauses_keep_collection_off_until_the_last_exits(
 
 
 def test_nested_and_failing_checkpoint_pauses_restore_the_callers_collection():
-    with solver_resume._paused_cycle_collection():
-        with pytest.raises(RuntimeError), solver_resume._paused_cycle_collection():
+    with solver_resume.paused_cycle_collection():
+        with pytest.raises(RuntimeError), solver_resume.paused_cycle_collection():
             assert solver_resume._pause_count == 2
             raise RuntimeError('pack failed')
         assert solver_resume._pause_count == 1
@@ -317,7 +320,7 @@ def test_nested_and_failing_checkpoint_pauses_restore_the_callers_collection():
     assert gc.isenabled()
     gc.disable()
     try:
-        with pytest.raises(RuntimeError), solver_resume._paused_cycle_collection():
+        with pytest.raises(RuntimeError), solver_resume.paused_cycle_collection():
             raise RuntimeError('pack failed')
         assert solver_resume._pause_count == 0
         assert not gc.isenabled()

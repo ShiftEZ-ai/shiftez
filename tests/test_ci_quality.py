@@ -509,7 +509,7 @@ def test_an_artifact_that_can_hold_pictures_or_traces_is_kept_for_a_week_at_most
 def test_the_lane_is_additive_and_cannot_fail_the_run():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
-    extra = {"quality-load", "quality-engines", "quality-screens", "quality-random"}
+    extra = {"quality-load", "quality-engines", "quality-screens", "quality-walk", "quality-random"}
     lane = {"quality-plan", "quality", "quality-report", *extra}
     assert jobs["quality-plan"]["if"] == ("github.event_name == 'schedule' || "
                                           "(github.event_name == 'workflow_dispatch' && inputs.quality != 'none')")
@@ -528,7 +528,8 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
     weekly = "${{ !cancelled() && needs.quality-plan.outputs.lane == 'weekly' }}"
     assert jobs["quality-report"]["if"] == asked
     assert {name: jobs[name]["if"] for name in extra} == {
-        "quality-load": weekly, "quality-random": weekly, "quality-engines": asked, "quality-screens": asked}
+        "quality-load": weekly, "quality-random": weekly, "quality-engines": asked, "quality-screens": asked,
+        "quality-walk": asked}
     assert jobs["quality-plan"]["outputs"] == {"lane": "${{ steps.plan.outputs.lane }}"}
     alerts, = [step for step in jobs["quality-report"]["steps"] if "ci_quality alert" in step.get("run", "")]
     assert alerts["if"] == "${{ !cancelled() && github.ref == 'refs/heads/main' }}"
@@ -552,4 +553,28 @@ def test_the_lane_is_additive_and_cannot_fail_the_run():
     assert jobs["quality-plan"]["permissions"] == {"contents": "read", "actions": "read"}
     assert jobs["quality-report"]["permissions"] == {"contents": "read", "issues": "write"}
     assert [step["name"] for name in lane for step in jobs[name]["steps"] if "|| true" in step.get("run", "")
-            ] == ["Install Chromium"] * 2  # Shared with the browser job: only its package cache may fail.
+            ] == ["Install Chromium"] * 3  # Shared with the browser job: only its package cache may fail.
+
+
+def test_the_screen_walk_runs_daily_and_keeps_its_records_and_coverage():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    job = jobs["quality-walk"]
+    assert job["name"] == "Screen walk" and JOBS["screen-walk"] == "daily"
+    assert job["needs"] == ["quality-plan", "quality"] and job["if"] == jobs["quality-screens"]["if"]
+    assert job["continue-on-error"] is True and job["timeout-minutes"] == 60
+    assert "services" not in job  # SQLite only.
+    assert "quality-walk" in jobs["quality-report"]["needs"]
+    run, = [step for step in job["steps"] if "QUALITY_JOB" in step.get("env", {})]
+    # The step stops before the job does, so a stuck walk still leaves its records.
+    assert run["timeout-minutes"] == 45
+    assert run["env"] == {"QUALITY_JOB": "screen-walk", "QUALITY_RECORDS": "${{ runner.temp }}/quality-records",
+                          "UI_COVERAGE_DIR": "${{ runner.temp }}/ui-coverage"}
+    assert run["run"] == "python -m pytest tests/ui_coverage_walk.py -p scripts.ci_quality -n auto --timeout 300"
+    assert (ROOT / "tests/ui_coverage_walk.py").is_file()  # No default run collects it, so a rename would go unseen.
+    uploads = [step for step in job["steps"] if "upload-artifact" in step.get("uses", "")]
+    assert {step["if"] for step in uploads} == {"${{ !cancelled() }}"}
+    assert [step["with"] for step in uploads] == [
+        {"name": "quality-records-screen-walk", "path": "${{ runner.temp }}/quality-records/*.jsonl",
+         "if-no-files-found": "error", "retention-days": 30, "overwrite": True},
+        {"name": "ui-coverage", "path": "${{ runner.temp }}/ui-coverage/*.json",
+         "if-no-files-found": "ignore", "retention-days": 7, "overwrite": True}]

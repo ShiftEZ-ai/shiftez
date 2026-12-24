@@ -10,6 +10,13 @@ import subprocess
 from tests.test_client_settings_sections import DEPT_DOM
 
 AGENT_DOM = DEPT_DOM + r"""
+// What a test waits for, never a fixed time: a busy machine answers late.
+const until = async (never, there) => {
+  for (const end = performance.now() + 20000; !there();) {
+    if (performance.now() > end) throw new Error(never);
+    await new Promise(r => setTimeout(r, 1));
+  }
+};
 if (typeof globalThis.Element === 'undefined') globalThis.Element = Node;
 if (!Object.getOwnPropertyDescriptor(Node.prototype, 'placeholder')) {
   Object.defineProperty(Node.prototype, 'placeholder', {
@@ -391,8 +398,7 @@ const cmdsAfterEscape = sentCommands.length;
 currentGrants = [currentGrants[1]];
 revokeBtn.click();
 revokeBtn.click();
-// Until the answer is said, however slow the machine is: a fixed wait read the command before it was sent.
-for (let i = 0; i < 500 && !document.body.querySelector('#toast-tray')?.textContent.includes('no longer has access'); i++) await new Promise(r => setTimeout(r, 10));
+await until('the revoke was never said', () => document.body.querySelector('#toast-tray')?.textContent);
 const revokeCmd = sentCommands.at(-1);
 const toastTray = document.body.querySelector('#toast-tray');
 const toastText = toastTray?.textContent || '';

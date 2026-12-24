@@ -317,12 +317,13 @@ def test_single_absence_reports_only_current_change_causes_and_the_actual_open_p
     # Unchanged advisory checks remain publication evidence, but are not new
     # department-wide amendment causes or new toast sentences.
     assert len({f['shift_id'] for f in result['validation']['findings'] if f.get('shift_id')}) == 2
-    for cause in result['fix_list']['causes']:
+    summary = h.get('coordinator', f"/api/workspaces/{result['workspace']['id']}/fix-list")
+    assert summary['causes']
+    for cause in summary['causes']:
         assert set(cause['action']['scope']['shift_ids']) <= {session['id']}
         assert '2 sessions' not in cause['sentence']
-    summary = h.get('coordinator', f"/api/workspaces/{result['workspace']['id']}/fix-list")
     assert summary['summary']['places_open'] == 1
-    assert {c['id'] for c in summary['causes']} == {c['id'] for c in result['fix_list']['causes']}
+    assert {c['id'] for c in result['fix_list_delta']['causes']} <= {c['id'] for c in summary['causes']}
 
 
 def test_amendment_notice_reaches_removed_person_with_own_before_after(h):

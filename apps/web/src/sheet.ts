@@ -613,7 +613,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:'people',names,where:{as_of:asOf||departmentToday()}})})).matches||[],
       create:async (records,retractions)=>{
         // A day is sent as the department's start of that day (Until: the start of the day after the last one).
-        const at=new Map<string,Promise<string>>(),when=(d:string)=>{if(!at.has(d))at.set(d,instant(`${d}T00:00`));return at.get(d)!;};
+        const at=new Map<string,Promise<string>>(),when=(d:string)=>{if(!at.has(d))at.set(d,instant(`${d}T00:00`,true));return at.get(d)!;};
         const items=await Promise.all(records.map(async r=>{const v={...r};if(!retractions)for(const k of a.dates)if(typeof v[k]==='string')v[k]=await when(v[k] as string);
           return {payload:a.catalogue?{value:v}:v};}));
         const body={item_kind:a.kind,...(a.catalogue?{common:{catalogue:key}}:{}),items,

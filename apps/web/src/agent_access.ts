@@ -2,7 +2,7 @@
  *  Connected agents collections for administrators (Configuration › Access & connections › Connected agents)
  *  and individuals (People › person › Access › Connected agents). */
 import {
-  armed, badge, button, dateUnits, el, emptyLine, footerStatus, formatDate, formatTime,
+  alive, armed, badge, button, dateUnits, el, emptyLine, footerStatus, formatDate, formatTime,
   iconButton, note, notify, plural, sectionHead, signedOutCard, table, unavailableNote, type Tone,
 } from './dom.js';
 import {documentTitle} from './brand.js';
@@ -398,6 +398,7 @@ export function recentAgentCallsSection(opts: {
     pager.replaceChildren();
     pager.remove();
     const outcome = await readOutcome(() => readFn(offset, AGENT_CALLS_PAGE_SIZE), r => r.calls.length === 0);
+    if (!alive(section)) return;  // replaced by a refresh while it read
     if (outcome.status === 'unavailable') {
       body.replaceChildren(unavailableNote('recent agent calls', outcome.error, {
         retry: () => void load(),

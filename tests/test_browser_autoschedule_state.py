@@ -307,7 +307,6 @@ def test_a_finished_undo_check_clears_the_footer_and_stops_polling(browser, cp_s
         panel = page.locator('#auto-panel')
         _proposal(page, h, panel)
         _apply(page, h, panel, 'Apply 1 change')
-        expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
 
         pause_clock(page)
         # Let the status poll deliver completion before a live update can refresh the kept job list.
@@ -317,6 +316,9 @@ def test_a_finished_undo_check_clears_the_footer_and_stops_polling(browser, cp_s
             joined = _joins(page)
             recent = panel.locator('.run-list')
             recent.get_by_role('button', name=re.compile('^Undo Auto-schedule ')).click()
+            # A press ends in the page's next timer (dom.ts wirePresses). With the clock stopped the button would count as
+            # still held, and the redraw that comes before "Undone." would wait for it for good.
+            page.clock.run_for(10)
             expect(page.locator('.toast').filter(has_text='Undone.')).to_be_visible()
             check = next(j for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs']
                          if j['kind'] == 'validation' and j['status'] == 'queued')
@@ -496,7 +498,10 @@ def test_auto_schedule_polls_only_while_a_run_is_going(browser, cp_server, h):
 
 def one_pulse(pulse):
     """A held event stream's whole body: one pulse, then a retry far beyond the test, so the browser's own reconnect after
-    the body ends (real time, not the page clock) brings no second pulse."""
+    the body ends (real time, not the page clock) brings no second pulse.
+
+    The route that held the stream stays (no `times`): Playwright turns interception off once its last route has expired
+    and answered, and never reports a request the page sends at that moment, such as the read this pulse asks for."""
     return f'retry: 3600000\nevent: pulse\ndata: {json.dumps(pulse)}\n\n'
 
 
@@ -508,7 +513,7 @@ def test_a_reconnect_pulse_does_not_read_jobs_for_a_closed_auto_schedule_panel(b
     pending, reads = [], []
     try:
         # Let the browser open the job's EventSource. Deliver its first pulse only after the panel closes.
-        page.route(stream, lambda route: pending.append(route), times=1)
+        page.route(stream, lambda route: pending.append(route))
         # The open panel asks for the run's worker; no worker serves it, so the panel reads the run once more to show
         # that (app.ts pollGenerationWorker). That read lands whenever the worker answer does, on a loaded runner after
         # the close below: it is waited for here, before any read is counted.
@@ -554,7 +559,7 @@ def test_a_pulse_naming_the_run_updates_the_footer_of_a_closed_auto_schedule_pan
     pending, reads = [], []
     try:
         # The job's EventSource is held: the only pulse it gives is the one delivered below.
-        page.route(stream, lambda route: pending.append(route), times=1)
+        page.route(stream, lambda route: pending.append(route))
         open_rota(page, w['id'])
         panel = page.locator('#auto-panel')
         expect(panel.locator('.auto-body')).to_have_attribute('data-state', 'run')
@@ -592,7 +597,7 @@ def test_a_live_stream_back_after_a_drop_updates_the_footer_of_a_closed_auto_sch
     try:
         # Both connections of the job's EventSource are held: the subscription's first one and the browser's own
         # reconnect after it drops. The page clock is installed first, so the closed panel's fallback runs on it.
-        page.route(stream, lambda route: pending.append(route), times=2)
+        page.route(stream, lambda route: pending.append(route))
         page.clock.install()
         # The panel's read after its worker answer is waited for, as in the test above.
         with page.expect_request(status_url):
@@ -688,7 +693,6 @@ def test_apply_patches_the_draft_without_reading_the_whole_app(browser, cp_serve
             page.on('request', lambda r: reads.append((r.method, r.url.split('/api/')[-1].split('?')[0])) if '/api/' in r.url else None)
             held.hold('**/api/pulse')
             _apply(page, h, panel, 'Apply 2 changes')
-            expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
             # Applied: the run reads Applied with its Undo, under the complete check that followed it (BE-18).
             expect(panel.locator('.run-list').get_by_role('button', name=re.compile('^Undo Auto-schedule '))).to_be_visible()
             expect(panel.locator('.run-list li').filter(has_text='Auto-schedule')).to_contain_text('Applied')

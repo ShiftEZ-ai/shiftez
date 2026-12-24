@@ -300,9 +300,9 @@ def test_an_inherited_number_shows_its_value_and_source_and_none_removes_it(brow
         expect(panel.get_by_role('heading', level=2)).to_have_text('Staff 01(test) at all clinics · 1↰ – 10 · Mandatory')
         expect(panel.get_by_label('Minimum', exact=True)).to_have_attribute('placeholder', '1↰')
         expect(panel.get_by_label('Minimum', exact=True)).to_have_attribute('title', '↰ 1 from Everyone · All clinics')
-        panel.get_by_role('button', name='None').first.click()
+        panel.get_by_role('button', name='No minimum').first.click()
         panel.get_by_role('button', name='Keep change').click()
-        expect(row.get_by_label(re.compile('^Min: '))).to_have_text('None')
+        expect(row.get_by_label(re.compile('^Min: '))).to_have_text('No minimum')
         page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
         dialog = page.get_by_role('dialog', name=re.compile('^Propose'))
         expect(dialog.get_by_label('I have read which lines give way and that is intended')).to_have_count(0)
@@ -441,7 +441,7 @@ def test_a_pill_opens_its_line_every_day_reads_pressed_and_none_shows_only_when_
         for n in range(7):
             expect(days.nth(n)).to_have_attribute('aria-pressed', 'true')
         # Staff 01's line sets a max and inherits the min: both have None; the everyone line has no target to drop.
-        expect(panel.get_by_label('Minimum', exact=True).locator('xpath=../..').get_by_role('button', name='None')).to_have_attribute('data-tip', "No minimum for this line: don't take 1")
+        expect(panel.get_by_label('Minimum', exact=True).locator('xpath=../..').get_by_role('button', name='No minimum')).to_have_attribute('data-tip', "No minimum for this line: don't take 1")
         expect(panel.locator('.rc-none')).to_have_count(2)
         panel.get_by_role('button', name='Previous line').click()
         expect(panel.get_by_role('heading', level=2)).to_contain_text('Everyone')

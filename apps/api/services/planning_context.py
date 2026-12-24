@@ -14,7 +14,7 @@ from packages.domain.generation_scope import has_population, population_allows, 
 from packages.domain.recurrence import inactive
 from packages.domain.rota_summary import normalized_check, requirement_references
 from packages.domain.time import aware, local_midnight
-from packages.domain.validation import failure_class_for, prepare_assignment_trials, record_completeness_issues
+from packages.domain.validation import failure_class_for, prepare_assignment_trials, qualification_evidence_state, record_completeness_issues
 from .common import scoped
 from .planner_tools import PLANNER_ROLES
 from .rota_summary import reusable_check
@@ -92,21 +92,26 @@ def _remediation_meta(code):
 
 def readiness(db, actor, workspace_id, value):
     _, source, shifts, result = context(db, actor, workspace_id, value)
-    groups = {}
+    groups, states = {}, {}
     for shift in shifts:
         for pid in {p['person_id'] for p in shift['participants']}:
             for reason in candidate(source, shift, pid)['exclusions']:
                 key = (reason['code'], reason.get('service_id'), reason.get('rule_id'),
                        shift['assignment_type_id'], shift['start'], shift['end'])
                 groups.setdefault(key, set()).add(pid)
+                # As for the candidate pool: one person with nothing recorded is enough to ask for the record.
+                if states.get(key) != 'unknown':
+                    states[key] = qualification_evidence_state(source, pid, shift, reason)
     result['groups'] = []
-    for (code, service, rule, typ, start, end), ids in groups.items():
+    for key, ids in groups.items():
+        code, service, rule, typ, start, end = key
         owner_roles, remediation_path = _remediation_meta(code)
         result['groups'].append({
             'code': code, 'service_id': service, 'rule_id': rule, 'assignment_type_id': typ,
             'start': start, 'end': end, 'people': len(ids),
             'sample_person_ids': sorted(ids)[:s.AUTOSCHEDULE_PRECHECK_LIMITS['samples']],
             'failure_class': failure_class_for(code),
+            **({'evidence_state': states[key]} if states[key] else {}),
             'owner_roles': owner_roles,
             'remediation_path': remediation_path,
         })
@@ -128,7 +133,7 @@ def readiness(db, actor, workspace_id, value):
 
 def exclusion(source, actor, shift, person_id, reason):
     """Related same-department dated records only; private absences supply no identity or reason."""
-    code = reason['code']
+    code, state = reason['code'], qualification_evidence_state(source, person_id, shift, reason)
     collection = {'MEMBERSHIP_MISSING': 'memberships', 'RANK_NOT_ALLOWED': 'memberships',
         'ELIGIBILITY_MISSING': 'eligibilities', 'CAPABILITY_NOT_GRANTED': 'grants',
         'EXTERNAL_ROTATION': 'rotations', 'PROGRAMME_MISSING': 'programme_memberships'}.get(code)
@@ -159,7 +164,7 @@ def exclusion(source, actor, shift, person_id, reason):
             'person_id': person_id, 'shift_ids': [shift['id']], 'rule_id': reason.get('rule_id'),
             'service_ids': [reason['service_id']] if reason.get('service_id') else shift['service_ids'],
             'assignment_type_ids': [shift['assignment_type_id']]}}]
-    return {'code': code, 'failure_class': failure_class_for(code),
+    return {'code': code, 'failure_class': failure_class_for(code), **({'evidence_state': state} if state else {}),
             **{key: reason[key] for key in ('service_id', 'rule_id', 'capability_id', 'allowed_category_ids', 'programme_ids') if key in reason},
             'related_records': refs, 'owner_roles': list(roles), 'remediation_path': remediation_path, 'fix_hints': hints}
 

@@ -8,6 +8,7 @@ from packages.domain.cp_sat import generate
 from packages.domain.rule_lines import scope_of
 from packages.domain.time import aware, overlaps
 from packages.domain.validation import PERSON_ROWS, _focal_workload_windows, evaluate, workload_windows
+from .engine_runs import COMPLETE, LEFT_OPEN, finished_run
 
 
 PROGRAMME = '00000000-0000-4000-8000-000000000091'
@@ -87,9 +88,7 @@ def test_workload_counts_only_duties_inside_dated_scope(h, kind, rule, shifts, b
         assert findings == [], (nested, membership, findings)
         for shift in candidate['shifts']:
             shift['participants'] = []
-        solved = generate(candidate, 3, workers=1, feasibility_only=True)
-        assert solved['status'] == 'candidate_feasible', (nested, membership, solved)
-        assert len(solved['additions']) == 2
+        solved = finished_run(generate, candidate, 2, case=(nested, membership), feasibility_only=True)
         assert not [f for f in solved['validation']['findings'] if f.get('rule_id') == POLICY]
 
 
@@ -120,8 +119,7 @@ def test_external_workload_counts_known_dated_membership(h, membership, external
             assert findings[0]['detail']['actual'] == 8
             assert findings[0]['detail']['maximum'] == 4
         candidate['shifts'][0]['participants'] = []
-        solved = generate(candidate, 3, workers=1, feasibility_only=True)
-        assert solved['status'] == ('requirements_conflict' if external_matches else 'candidate_feasible'), solved
+        finished_run(generate, candidate, ends=LEFT_OPEN if external_matches else COMPLETE, feasibility_only=True)
 
 
 @pytest.mark.parametrize('exception', ['expired', 'declined', 'revision_stale', 'applicable', 'partially_applicable'])

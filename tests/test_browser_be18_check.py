@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
+from packages.contracts.schemas import JOB_STOPS
 from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until, pause_clock
 from .test_be18_command_latency import edit, worker_up
 from .browser_acceptance_support import shot
@@ -91,7 +92,7 @@ def test_a_queued_check_nobody_starts_is_taken_over_by_the_page_once(h, browser,
         page.clock.install()
         sent = watch_takeover(page, held.append)  # the page's own check is held: its words can be read while it runs
         with holding(page) as reads:
-            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary'
+            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary?view=worker'
             reads.hold(summary_url)
             navigate(page, 'schedule/week/2026-10-04?edit=' + w['id'])
             footer = page.locator('.app-footer')
@@ -147,7 +148,7 @@ def test_a_check_refused_for_the_persons_own_access_only_says_so(h, browser, liv
         page.on('request', lambda r: checks.append(r.post_data_json['kind']) if r.method == 'POST' and COMMANDS.match(r.url)
                 and (r.post_data_json or {}).get('kind') in ('job.create', 'workspace.validate') else None)
         with holding(page) as held:
-            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary'
+            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary?view=worker'
             status_url = live_server + '/api/jobs/' + job['id'] + '/status'
             held.hold(summary_url)
             held.hold(status_url)
@@ -170,13 +171,15 @@ def test_a_check_refused_for_the_persons_own_access_only_says_so(h, browser, liv
             with page.expect_response(lambda response: response.url == status_url) as status:
                 held.release(status_url)
             assert status.value.ok
-            expect(line).to_have_text('The check stopped · your role cannot run it')  # one verb; the reason from the one map
+            stop = JOB_STOPS['validation']['ACCESS_REVOKED']
+            said = r'^The check stopped( after \d+:\d\d)?\. ' + re.escape(f"{stop['what']} {stop['next']}") + '$'
+            expect(line).to_have_text(re.compile(said))  # what happened, whether anything changed and what to do
             expect(line.get_by_role('button')).to_have_count(0)  # the line offers no check
             pill = footer.get_by_role('button', name='Check stopped', exact=True)
             expect(pill).to_be_disabled()
             assert pill.evaluate('b => b.tagName') == 'BUTTON'
             expect(pill).to_have_attribute('aria-describedby', line.get_attribute('id'))  # DL-007: disabled, and says why
-            expect(pill).to_have_accessible_description('The check stopped · your role cannot run it')
+            expect(pill).to_have_accessible_description(re.compile(said))
             expect(page.get_by_role('button', name=re.compile('Check again'))).to_have_count(0)
             expect(progress).to_have_count(0)
             asked = list(checks)
@@ -201,7 +204,7 @@ def test_a_take_over_that_fails_too_says_the_check_has_not_started(h, browser, l
         sent = watch_takeover(page, lambda route: route.fulfill(status=500, content_type='application/json',
             body='{"error":{"code":"INTERNAL","message":"Check unavailable."}}'))
         with holding(page) as held:
-            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary'
+            summary_url = live_server + '/api/workspaces/' + w['id'] + '/summary?view=worker'
             status_url = live_server + '/api/jobs/' + job['id'] + '/status'
             held.hold(summary_url)
             held.hold(status_url)

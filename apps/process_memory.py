@@ -48,3 +48,22 @@ def release_memory():
                 pass
     finally:
         _reclaiming.release()
+
+
+# A full collection stops every thread of its process, in the middle of a request, and reads every long-lived object.
+# Measured in an API process with a synthetic department, 11 minutes of an ordinary day, one run each: 43 of them, 0.77 s
+# each, about 5% of the time. Most of what they read are the roughly 395,000 objects of the loaded program, which never go
+# away. Frozen once after the start, and with this many collections of the middle generation between two full ones
+# (Python's default is 10), 9 of 0.46 s were left, 0.6% of the time, and the memory grew no more than before (issue 4248).
+MIDDLE_COLLECTIONS_BETWEEN_FULL = 100
+
+
+def settle_collections():
+    """Leave the loaded program out of every later collection of this process, and make full collections rarer.
+
+    Both hold for the whole process, so only a process that serves the API and nothing else calls this: once, after it
+    has loaded and before its first request. Objects of a request under way would stay for good if they form a cycle."""
+    gc.collect()
+    gc.freeze()
+    young, middle, _ = gc.get_threshold()
+    gc.set_threshold(young, middle, MIDDLE_COLLECTIONS_BETWEEN_FULL)

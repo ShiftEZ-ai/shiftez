@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 pytestmark = pytest.mark.usefixtures('score_check_enabled')
-from sqlalchemy import event, func, select
+from sqlalchemy import delete, event, func, select
 
 from apps.api import models as m, snapshots
 from apps.api.auth import Actor, _effective
@@ -546,6 +546,43 @@ def test_score_check_cp_sat_worker_completes_and_apply_accepts(h, cp_sat_engine)
     applied = h.command('coordinator', 'generation.apply', {'workspace_id': auto['id'], 'job_id': job_id,
         'reason': 'Reviewed score-check solver candidate'}, revision=auto['revision'])
     assert applied['workspace']['status'] == 'draft' and applied['validation']['valid']
+
+
+@pytest.mark.parametrize('check', ['waiting', 'not started in time', 'not needed'])
+def test_submit_after_apply_stores_a_whole_check_of_that_rota(h, cp_sat_engine, check):
+    """Apply leaves the rota's whole check to a worker that was heard from lately, else it makes the check itself.
+    Submit never relies on the waiting one."""
+    from apps.worker.main import process_one
+
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        department.generation_defaults = {**(department.generation_defaults or {}),
+            'search_minutes': 1, 'stop_without_improvement_seconds': 1}
+    source = imported(h)
+    queued = h.command('coordinator', 'score_check.auto', {'workspace_id': source['id']}, revision=source['revision'])
+    auto = queued['workspace']
+    assert process_one(h.app.state.engine, solver_workers=1, settings=h.settings)
+    if check == 'not needed':
+        with transaction(h.app.state.engine, write=True) as db:
+            assert db.execute(delete(m.WorkerHeartbeat)).rowcount == 1
+    applied = h.command('coordinator', 'generation.apply', {'workspace_id': auto['id'], 'job_id': queued['job']['id'],
+        'reason': 'Reviewed score-check solver candidate'}, revision=auto['revision'])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        jobs = list(db.scalars(select(m.Job).where(m.Job.kind == 'validation')))
+        assert [(job.workspace_id, job.status) for job in jobs] == ([] if check == 'not needed' else [(auto['id'], 'queued')])
+        # Without a waiting check the stored one is whole; else it covers only what Apply changed.
+        assert db.get(m.Workspace, auto['id']).validation.get('scope') == (None if check == 'not needed' else 'command_changes')
+        if check == 'not started in time':
+            jobs[0].created_at = m.now() - timedelta(seconds=h.settings.worker_heartbeat_max_age_seconds + 1)
+    waiting = h.get('coordinator', '/api/jobs?status=queued')['jobs']
+    assert [job['workspace_id'] for job in waiting] == ([auto['id']] if check == 'waiting' else [])
+    h.lifecycle(applied, 'submit')
+    with transaction(h.app.state.engine) as db:
+        rota = db.get(m.Workspace, auto['id'])
+        assert (rota.status, db.get(m.Workspace, source['id']).status) == ('submitted', 'draft')
+        assert 'scope' not in rota.validation and rota.content_revision == applied['content_revision']
+        current = snapshots.domain_snapshot(db, rota)['fingerprint']
+        assert rota.validation['fingerprint'] == rota.submitted_fingerprint == current
 
 
 def test_real_cp_sat_worker_apply_and_persisted_benchmark_journey(h, cp_sat_engine):

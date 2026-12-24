@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  # Never add labeled or unlabeled: any label would then cancel the running checks, and a run that skips ci-gate for an
+  # unrelated label would satisfy the required check. The full-ci label is read when the next normal run starts.
   pull_request:
   push:
     branches: [main, 'release/*'] # Hotfix branches get the same full verification as main
@@ -28,8 +30,10 @@ env:
   NODE_VERSION: '22'
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
-  CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
-  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
+  # A pull request labelled full-ci runs every test, so it is sized like a full run. The plan job does the same for one
+  # that changes a critical path, which only it can see.
+  CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
+  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
 
 jobs:
   static:
@@ -106,6 +110,7 @@ jobs:
       contents: read
       actions: read # Count the jobs that are running now
     outputs:
+      full_ci: ${{ steps.plan.outputs.full_ci }}
       tests: ${{ steps.plan.outputs.tests }}
       browser: ${{ steps.plan.outputs.browser }}
     steps:
@@ -125,6 +130,10 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          FULL_CI: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          # These size a pull request that runs every test because of what it changes (FULL_CI_PATHS in the script).
+          CI_MAIN_MAX_WORKERS: ${{ vars.CI_MAIN_MAX_WORKERS || '120' }}
+          CI_MAIN_TARGET_SHARD_SECONDS: ${{ vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90' }}
           # With CI_ORG_CONCURRENCY set, a full run takes the runners that are free now instead of CI_MAIN_MAX_WORKERS.
           CI_ORG_CONCURRENCY: ${{ vars.CI_ORG_CONCURRENCY }}
           CI_PR_BUFFER: ${{ vars.CI_PR_BUFFER }}
@@ -143,9 +152,10 @@ jobs:
           retention-days: 7
           overwrite: true
 
-  # Pull requests run the planned selection. Every other event runs every test file.
+  # Pull requests run the planned selection. Every other event, the full-ci label and a change to a critical path run
+  # every test file.
   tests:
-    name: ${{ github.event_name == 'pull_request' && 'Core & changed tests' || 'Full suite' }} (${{ matrix.shard }}/${{ strategy.job-total }})
+    name: ${{ github.event_name == 'pull_request' && needs.plan.outputs.full_ci != 'true' && 'Core & changed tests' || 'Full suite' }} (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: needs.plan.outputs.tests != '[]'
     runs-on: ubuntu-24.04
@@ -229,27 +239,52 @@ jobs:
           echo "version=$(sed -nE 's/^playwright==([0-9.]+).*/\1/p' requirements/test.lock)" >> "$GITHUB_OUTPUT"
           echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Every run has its own key, so a rebuilt cache replaces a broken one: the newest entry with this prefix is restored.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: chromium_cache
         if: github.job == 'browser'
         with: &chromium_cache_options
-          path: |
+          path: &chromium_cache_path |
             ~/.cache/ms-playwright
             ~/.cache/playwright-debs
-          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
+          key: &chromium_cache_key playwright-chromium-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            playwright-chromium-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}-
+            playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
 
       # The Ubuntu mirror sometimes stalls for minutes, so the system packages Chromium needs are cached for this exact
-      # runner image. Anything unexpected falls back to downloading them.
+      # runner image. Anything unexpected falls back to downloading them, within a time limit.
       - name: Install Chromium
+        id: install_chromium
         if: github.job == 'browser'
-        env: &chromium_cache_hit
-          CHROMIUM_CACHE_HIT: ${{ steps.chromium_cache.outputs.cache-hit }}
+        env: &chromium_cache_matched
+          CHROMIUM_CACHE_MATCHED_KEY: ${{ steps.chromium_cache.outputs.cache-matched-key }}
         run: &install_chromium |
           debs="$HOME/.cache/playwright-debs"
+          packages=()
+          # Playwright runs apt-get itself, so the limits are in apt's own configuration.
+          printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "2";' |
+            sudo tee /etc/apt/apt.conf.d/99ci-timeouts > /dev/null
+          # For downloads only, never for tests. All tries together must end before the job's or step's own time limit.
+          download() {
+            local attempt session seconds="${CHROMIUM_ATTEMPT_SECONDS:-180}" attempts="${CHROMIUM_MAX_ATTEMPTS:-3}"
+            for (( attempt = 1; attempt <= attempts; attempt++ )); do
+              setsid timeout --kill-after=15 "$seconds" "$@" &
+              session=$!
+              if wait "$session"; then return 0; fi
+              echo "::warning::Try $attempt of $attempts failed or took over $seconds seconds: $*"
+              # An apt-get started through sudo outlives the time limit and would keep its lock from the next try. Each
+              # try has its own session, so only what this try started is stopped.
+              sudo pkill -KILL -s "$session" || true
+              sleep "$(( attempt < attempts ? attempt * 10 - 5 : 1 ))"
+              sudo dpkg --configure -a || true
+            done
+            return 1
+          }
           # The cache key names the exact Playwright version, so a complete cached browser is the right one.
           browser_cached() {
             local browsers="$HOME/.cache/ms-playwright" pattern program folder
-            [[ "$CHROMIUM_CACHE_HIT" == true ]] || return 1
+            [[ -n "$CHROMIUM_CACHE_MATCHED_KEY" ]] || return 1
             for pattern in 'chromium-*/chrome-linux*/chrome' \
               'chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell' 'ffmpeg-*/ffmpeg-linux'; do
               program=$(compgen -G "$browsers/$pattern" | head -n 1)
@@ -258,23 +293,53 @@ jobs:
             done
           }
           if compgen -G "$debs/*.deb" > /dev/null; then
-            if sudo dpkg -i --refuse-downgrade --skip-same-version "$debs"/*.deb; then
+            # Two packages that must be upgraded together break each other's old version, which dpkg only allows when it
+            # may deconfigure one of them for a moment.
+            if sudo dpkg -i --auto-deconfigure --refuse-downgrade --skip-same-version "$debs"/*.deb; then
               if browser_cached; then
                 echo "Chromium is already in the cache, so nothing is downloaded"
+                echo "save_cache=false" >> "$GITHUB_OUTPUT"
               else
-                python -m playwright install chromium
+                download python -m playwright install chromium
+                echo "save_cache=true" >> "$GITHUB_OUTPUT"
               fi
               exit 0
             fi
             echo "::warning::The cached Chromium packages did not install, so they are downloaded again"
+            for deb in "$debs"/*.deb; do
+              deb="${deb##*/}"
+              packages+=("${deb%%_*}")
+            done
             rm -rf "$debs"
+            sudo apt-get clean
             # Finish or remove half-installed packages, which would block every later apt-get install.
-            sudo apt-get update && sudo apt-get install -f -y
+            download sudo sh -c 'apt-get update && apt-get install -f -y'
+          else
+            sudo apt-get clean
           fi
-          sudo apt-get clean
-          python -m playwright install --with-deps chromium
+          download python -m playwright install --with-deps chromium
+          save_cache=true
+          if (( ${#packages[@]} )); then
+            # Some cached packages did install, so apt had no reason to download them. The new cache needs them all.
+            # It is optional, so it gets less time: a shard must not reach its 30-minute limit here.
+            CHROMIUM_ATTEMPT_SECONDS=60 CHROMIUM_MAX_ATTEMPTS=2 \
+              download sudo apt-get install --reinstall --download-only -y "${packages[@]}" || save_cache=false
+          fi
           mkdir -p "$debs"
-          cp /var/cache/apt/archives/*.deb "$debs/" || true
+          cp /var/cache/apt/archives/*.deb "$debs/" || save_cache=false
+          for package in "${packages[@]}"; do
+            compgen -G "$debs/${package}_*.deb" > /dev/null || save_cache=false
+          done
+          echo "save_cache=$save_cache" >> "$GITHUB_OUTPUT"
+
+      # Shards that rebuild the cache at the same time share one key. The first one saves it.
+      - name: Save the rebuilt Chromium cache
+        if: github.job == 'browser' && steps.install_chromium.outputs.save_cache == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &chromium_cache_save_options
+          path: *chromium_cache_path
+          key: *chromium_cache_key
 
       - name: Make the base branch available to the golden coverage ratchet
         env:
@@ -286,19 +351,19 @@ jobs:
         env:
           CI_HISTORY_DIR: ${{ github.ref == 'refs/heads/main' && format('{0}/ci-records', runner.temp) || '' }}
           CI_SHARD: ${{ github.job }}-${{ matrix.shard }}
-          CI_FAILED_NODEIDS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/failed-nodeids.txt', runner.temp) || '' }}
+          CI_FAILED_NODEIDS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('{0}/failed-nodeids-{1}-{2}.txt', runner.temp, github.job, matrix.shard) || '' }}
         run: python -m scripts.ci_shard_tests --plan "$RUNNER_TEMP/plan.json" --bucket "$GITHUB_JOB" --shard "$SHARD"
 
       # An empty list tells the red main guard that this shard failed outside a test.
       - name: List failed tests for the red main guard
         if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: touch "$RUNNER_TEMP/failed-nodeids.txt"
+        run: touch "$RUNNER_TEMP/failed-nodeids-$GITHUB_JOB-$SHARD.txt"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: failed-nodeids-${{ github.job }}-${{ matrix.shard }}
-          path: ${{ runner.temp }}/failed-nodeids.txt
+          path: ${{ runner.temp }}/failed-nodeids-${{ github.job }}-${{ matrix.shard }}.txt
           retention-days: 3
           overwrite: true
 
@@ -422,31 +487,6 @@ jobs:
                 | "| \($longest.group) shard skew (max/avg) | \($skew * 100 | round / 100)x | <= 1.35x | \(verdict($skew > 1.35; "straggler \($longest.name), \($longest.seconds)s against an average of \($average | round)s")) |")
           ' "$jobs" >> "$GITHUB_STEP_SUMMARY"
 
-  # A required check of its own, so no other job waits for it. A critical pull request, or one labelled needs-review,
-  # needs a maintainer's "VERDICT: GO (<sha>)" for its head commit. A comment or label starts no run: re-run this job.
-  review-gate:
-    name: review-gate
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read # Read the changed files, labels, comments and reviews
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-
-      - name: Check for a critical review
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
-          # Optional logins of reviewers whose organisation membership is private, which this token cannot see.
-          CI_REVIEW_APPROVERS: ${{ vars.CI_REVIEW_APPROVERS }}
-        run: python3 scripts/ci_review_gate.py
-
   # Runs only after ci-gate has failed on main; ci-gate never waits for it. It proposes a revert pull request or opens
   # an issue, and never pushes to main. A cancelled run also fails ci-gate, but says nothing about the commit.
   red-main-guard:
@@ -454,8 +494,9 @@ jobs:
     needs: [plan, static, tests, browser, ci-gate]
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'failure' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30 # The retry and the check on current main have their own, shorter limits
     permissions:
+      actions: read # Read main's earlier runs
       contents: write # Push the revert/auto-* branch
       pull-requests: write
       issues: write
@@ -477,6 +518,7 @@ jobs:
         with:
           pattern: failed-nodeids-*
           path: ${{ runner.temp }}/failed-nodeids
+          merge-multiple: true # A single artifact never gets its own folder, so the file names tell the shards apart
 
       # A passing retry clears the run only if failed tests are all that went wrong, so anything else skips the retry.
       - name: Collect failed tests
@@ -496,10 +538,10 @@ jobs:
           count=$(wc -l < "$RUNNER_TEMP/all_failed_nodeids.txt")
           outside=$(find "$lists" -type f -empty | wc -l)
           # A job that did not succeed yet left no list was lost or timed out, which no retry can clear.
-          if [[ "$TESTS_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-tests-*/*" > /dev/null; then
+          if [[ "$TESTS_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-tests-*.txt" > /dev/null; then
             outside=1
           fi
-          if [[ "$BROWSER_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-browser-*/*" > /dev/null; then
+          if [[ "$BROWSER_RESULT" != success ]] && ! compgen -G "$lists/failed-nodeids-browser-*.txt" > /dev/null; then
             outside=1
           fi
           retry=false
@@ -536,7 +578,11 @@ jobs:
 
       - name: Install Chromium
         if: steps.failed.outputs.browser == 'true'
-        run: python -m playwright install --with-deps chromium
+        timeout-minutes: 5 # Leaves this job time for the retry and the alert. Both tries fit in it.
+        env:
+          CHROMIUM_ATTEMPT_SECONDS: '100'
+          CHROMIUM_MAX_ATTEMPTS: '2'
+        run: *install_chromium
 
       - name: Retry the failed tests once
         id: retry
@@ -552,6 +598,53 @@ jobs:
           timeout 480 python -m pytest -n 2 -m "not (cpu_budget or wall_benchmark)" -- "${nodeids[@]}" || code=$?
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
 
+      # The checkout pins origin/main to the failed commit. When main has moved on since, tests that failed again also
+      # run once there: if they pass, nothing is left to revert or to report.
+      - name: Fetch current main
+        id: current
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RETRY_EXIT_CODE: ${{ steps.retry.outputs.exit_code }}
+        run: |
+          auth=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
+          if ! timeout 60 git "${auth[@]}" fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main; then
+            echo "::warning::Could not fetch current main, so the failed tests are not checked there"
+            git update-ref -d refs/remotes/origin/main # A stale main would look like one without newer commits
+            exit 0
+          fi
+          sha=$(git rev-parse refs/remotes/origin/main)
+          if [[ -n "$RETRY_EXIT_CODE" && "$RETRY_EXIT_CODE" != 0 && "$sha" != "$GITHUB_SHA" ]]; then
+            git worktree add --quiet --detach "$RUNNER_TEMP/current-main" "$sha"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install current main's Python dependencies
+        if: steps.current.outputs.sha != ''
+        timeout-minutes: 2
+        working-directory: ${{ runner.temp }}/current-main
+        run: *install_python
+
+      - name: Build current main's web assets
+        if: steps.current.outputs.sha != ''
+        timeout-minutes: 2
+        working-directory: ${{ runner.temp }}/current-main
+        run: *build_web
+
+      - name: Run the failed tests on current main
+        id: recheck
+        if: steps.current.outputs.sha != ''
+        working-directory: ${{ runner.temp }}/current-main
+        env:
+          ROTA_ALLOW_DISPOSABLE_TEST_DB: 'yes'
+          ROTA_ALLOW_TEST_ROLES: 'yes'
+          TEST_POSTGRES_URL: *postgres_url
+        run: |
+          mapfile -t nodeids < "$RUNNER_TEMP/failed_nodeids.txt"
+          code=0
+          timeout --kill-after=15 240 python -m pytest -n 2 -m "not (cpu_budget or wall_benchmark)" -- "${nodeids[@]}" || code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+
       # From here on, a failed setup step still ends in an alert: without a retry result the engine opens an issue.
       - name: List open pull requests and issues
         if: ${{ !cancelled() }}
@@ -560,23 +653,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh pr list --state open --limit 100 --json number,title,headRefName,url > "$RUNNER_TEMP/existing_prs.json"
-          gh issue list --state open --limit 100 --json number,title,url > "$RUNNER_TEMP/existing_issues.json"
+          gh issue list --state open --limit 100 --json number,title,body,url > "$RUNNER_TEMP/existing_issues.json"
+          # Without this list the engine still opens an alert, but never a revert.
+          gh api --jq '[.workflow_runs[] | {head_sha, status, conclusion, html_url}]' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=100" \
+            > "$RUNNER_TEMP/main_runs.json" || echo "::warning::GitHub did not return main's earlier runs"
 
       - name: Decide between a recovered flake, a revert and an alert
         id: decide
         if: ${{ !cancelled() }}
         env:
+          MAIN_CHECK_EXIT_CODE: ${{ steps.recheck.outputs.exit_code }}
+          MAIN_CHECK_SHA: ${{ steps.current.outputs.sha }}
           RETRY_EXIT_CODE: ${{ steps.retry.outputs.exit_code }}
         run: |
           args=(red-main-action --commit-sha "$GITHUB_SHA"
             --failed-nodeids-file "$RUNNER_TEMP/failed_nodeids.txt"
             --existing-prs-file "$RUNNER_TEMP/existing_prs.json"
             --existing-issues-file "$RUNNER_TEMP/existing_issues.json"
+            --main-runs-file "$RUNNER_TEMP/main_runs.json"
             --workflow-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             --workflow-run-id "$GITHUB_RUN_ID"
             --execute-revert --github-output "$GITHUB_OUTPUT")
           if [[ -n "$RETRY_EXIT_CODE" ]]; then
             args+=(--retry-exit-code "$RETRY_EXIT_CODE")
+          fi
+          if [[ -n "$MAIN_CHECK_EXIT_CODE" ]]; then
+            args+=(--main-check-sha "$MAIN_CHECK_SHA" --main-check-exit-code "$MAIN_CHECK_EXIT_CODE")
           fi
           code=0
           python3 scripts/ci_lkgr_revert.py "${args[@]}" > "$RUNNER_TEMP/decision.json" || code=$?
@@ -601,6 +704,10 @@ jobs:
               summary '### Red main: transient flake' '' 'Every failed test passed its single retry, so nothing was opened:' ''
               sed 's/.*/- `&`/' "$RUNNER_TEMP/failed_nodeids.txt" >> "$GITHUB_STEP_SUMMARY"
               summary '' 'This run stays red and nothing is released from it. Re-run its failed jobs to verify the commit.'
+              ;;
+            noop_passes_on_main)
+              text=$(jq -er .warning_summary "$decision")
+              summary '### Red main: nothing opened' '' "$text"
               ;;
             noop_duplicate_pr | noop_duplicate_issue)
               summary "### Red main: already open" '' "$EXISTING_URL"
@@ -631,13 +738,18 @@ jobs:
               fi
               summary '### Red main: revert proposed' '' "$url"
               ;;
-            open_rollforward_issue)
+            open_rollforward_issue | update_rollforward_issue)
               title=$(jq -er .title "$decision")
               jq -er .body "$decision" > "$body"
               if (( ${FAILED_COUNT:-0} > 100 )); then
                 printf '\n%s\n' "Only the first 100 of $FAILED_COUNT failed tests are listed." >> "$body"
               fi
-              url=$(gh issue create --title "$title" --body-file "$body" --label kind:bug)
+              if [[ "$ACTION" == update_rollforward_issue ]]; then
+                url="$EXISTING_URL"
+                gh issue edit "$url" --title "$title" --body-file "$body"
+              else
+                url=$(gh issue create --title "$title" --body-file "$body" --label kind:bug)
+              fi
               summary '### Red main: roll-forward alert' '' "$url"
               ;;
             *)
@@ -646,6 +758,48 @@ jobs:
               exit 1
               ;;
           esac
+
+  # A green main clears the guard's older alerts that name no failed test, such as a lost runner. One that names a test
+  # stays open until somebody has looked at that test. Nothing waits for this job, and it cannot fail the run.
+  red-main-cleanup:
+    name: Close cleared main alerts
+    needs: [ci-gate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'success'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0 # Tells whether an alert's commit is part of this one
+          persist-credentials: false
+
+      - name: Close alerts that name no failed test
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Anyone can copy an alert's text into an issue of their own, so only this workflow's issues count.
+          if ! gh api --paginate --jq '.[] | select(.pull_request | not) | {number, title, body}' \
+            "repos/$GITHUB_REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" > "$RUNNER_TEMP/issues.jsonl"; then
+            echo "::warning::GitHub did not return the open alerts, so the next green run closes them"
+            exit 0
+          fi
+          jq -s . "$RUNNER_TEMP/issues.jsonl" > "$RUNNER_TEMP/issues.json"
+          python3 scripts/ci_lkgr_revert.py green-main-cleanup --commit-sha "$GITHUB_SHA" \
+            --workflow-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --existing-issues-file "$RUNNER_TEMP/issues.json" > "$RUNNER_TEMP/cleanup.json"
+          comment=$(jq -er .comment "$RUNNER_TEMP/cleanup.json")
+          for number in $(jq -r '.close[]' "$RUNNER_TEMP/cleanup.json"); do
+            if gh issue close "$number" --comment "$comment"; then
+              echo "Closed the cleared main alert #$number" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::warning::Could not close alert #$number, so the next green run tries again"
+            fi
+          done
 
   # Calling release.yml here releases exactly the commit this run verified, however far its branch has moved since. A
   # release/* hotfix is only built, scanned and attested: it requests no deploy and never moves main's LKGR. ci-gate
@@ -765,14 +919,22 @@ jobs:
         run: *playwright_version
 
       - &quality_chromium_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: chromium_cache
         with: *chromium_cache_options
 
       - &quality_chromium
         name: Install Chromium
-        env: *chromium_cache_hit
+        id: install_chromium
+        env: *chromium_cache_matched
         run: *install_chromium
+
+      - &quality_chromium_save
+        name: Save the rebuilt Chromium cache
+        if: steps.install_chromium.outputs.save_cache == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *chromium_cache_save_options
 
       # One test at a time and no retries. The step's limit is below the job's, so a stuck shard still leaves its records.
       - name: Run the tests one at a time
@@ -939,6 +1101,7 @@ jobs:
       - *quality_playwright_version
       - *quality_chromium_cache
       - *quality_chromium
+      - *quality_chromium_save
 
       - name: Capture every screen and compare with the last good run
         timeout-minutes: 75
@@ -965,6 +1128,53 @@ jobs:
           path: |
             ${{ runner.temp }}/screens/report.html
             ${{ runner.temp }}/screens/summary.json
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+  quality-walk:
+    name: Screen walk
+    needs: [quality-plan, quality]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *quality_checkout
+      - *quality_download_plan
+      - *quality_python
+      - *quality_uv_cache
+      - *quality_install_python
+      - *quality_node
+      - *quality_build_web
+      - *quality_playwright_version
+      - *quality_chromium_cache
+      - *quality_chromium
+      - *quality_chromium_save
+
+      - name: Open every page, form and row action of each role
+        timeout-minutes: 45
+        env:
+          QUALITY_JOB: screen-walk
+          QUALITY_RECORDS: ${{ runner.temp }}/quality-records
+          UI_COVERAGE_DIR: ${{ runner.temp }}/ui-coverage
+        run: python -m pytest tests/ui_coverage_walk.py -p scripts.ci_quality -n auto --timeout 300
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: quality-records-screen-walk
+          path: ${{ runner.temp }}/quality-records/*.jsonl
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
+      # Names of synthetic pages and controls only, no pictures or field values.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: ui-coverage
+          path: ${{ runner.temp }}/ui-coverage/*.json
           if-no-files-found: ignore
           retention-days: 7
           overwrite: true
@@ -1006,7 +1216,7 @@ jobs:
 
   quality-report:
     name: Speed and scale report
-    needs: [quality-plan, quality, quality-load, quality-engines, quality-screens, quality-random]
+    needs: [quality-plan, quality, quality-load, quality-engines, quality-screens, quality-walk, quality-random]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04

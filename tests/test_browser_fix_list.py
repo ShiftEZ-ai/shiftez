@@ -15,6 +15,7 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in, navigate, open_rota, route_fetch, toolbar, condition, fix_list_reply  # noqa: F401
 from .test_browser import fix_pill
+from .test_browser_session_address import escape_from_nowhere
 
 pytestmark = pytest.mark.browser
 SHOTS = os.getenv('FIX_LIST_SHOTS')
@@ -164,7 +165,7 @@ def test_fix_list_page_two_levels_one_action_each_and_evidence_behind_details(br
         expect(could.locator('.fix-row').nth(1)).not_to_contain_text('score')
         # Could improve: the top five, then the rest folded (Must fix always in full).
         expect(could.locator('.fix-row')).to_have_count(5)
-        expect(could.locator('.fix-tail')).to_contain_text('2 more')
+        expect(could.locator('.fix-tail')).to_contain_text('5 of 7')
         expect(could.locator('.fix-tail')).not_to_contain_text('checks')
         could.get_by_role('button', name='Show all 7').click()
         expect(could.locator('.fix-row')).to_have_count(7)
@@ -456,8 +457,16 @@ def test_focus_mode_rings_a_causes_sessions_and_steps_with_j_and_k(browser, live
         expect(bar).to_contain_text('Weekend Urgent Care needs more seniors than the caps allow')
         expect(page.locator(f'#main [data-session~="{shift}"].cause-ring').first).to_be_visible()
         shot(page, 'r3-focus', {'width': 1440})
-        page.keyboard.press('Escape')
+        # Beside an open session panel, with the focus on nothing: Esc leaves the cause first, then closes the panel.
+        page.locator('#schedule-view button.pchip').first.click()
+        session = page.locator('.wk-panel')
+        expect(session).to_be_visible()
+        expect(bar).to_be_visible()
+        escape_from_nowhere(page)
         expect(bar).to_have_count(0)
+        expect(session).to_be_visible()
+        escape_from_nowhere(page)
+        expect(session).to_have_count(0)
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

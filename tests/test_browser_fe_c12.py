@@ -576,7 +576,7 @@ def test_operations_opens_failed_jobs_names_events_and_counts_the_whole_outbox(b
     w = h.workspace('Failed run rota')
     with transaction(h.app.state.engine, write=True) as db:
         db.execute(insert(m.Job), [{'id': 'ops-failed-run', 'department_id': h.seed['department_id'], 'workspace_id': w['id'],
-            'requested_by': h.seed['identities']['coordinator'], 'kind': 'generation', 'status': 'failed', 'error_code': 'WORKER_LOST',
+            'requested_by': h.seed['identities']['coordinator'], 'kind': 'generation', 'status': 'failed', 'error_code': 'WORKER_LEASE_EXPIRED',
             'input_fingerprint': 'ops', 'created_at': datetime(2026, 10, 2, 8, tzinfo=timezone.utc), 'input_snapshot': {'generation_engine': 'cp_sat'}}])
 
     def more(route):
@@ -593,7 +593,7 @@ def test_operations_opens_failed_jobs_names_events_and_counts_the_whole_outbox(b
         page.locator('.ops-queues').get_by_role('button', name=re.compile('failed')).click()
         pop = page.locator('.popover')
         expect(pop).to_contain_text('Interrupted before it finished — run again')
-        expect(pop).not_to_contain_text('WORKER_LOST')
+        expect(pop).not_to_contain_text('WORKER_LEASE_EXPIRED')
         expect(pop.get_by_role('button', name='Run details')).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.locator('#main').get_by_text('Absence approved', exact=True).first).to_be_visible()

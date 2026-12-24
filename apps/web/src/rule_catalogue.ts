@@ -569,6 +569,7 @@ export function readRulesAhead(ctx:Context):Promise<Catalogue>{
 }
 /** Who may read a rule's combined detail (GET /api/rules/catalogue/{id}/detail); others read the whole catalogue. */
 export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options){
+  if(o.opening)focusAtOpening=document.activeElement&&new WeakRef(document.activeElement);
   const account=`${ctx.me.identity_id}.${ctx.me.department.id}`;
   if(draftSession!==sessionKey()||draftAccount!==account){drafts.clear();pageDrafts.clear();draftEntries.clear();draftSession=sessionKey();draftAccount=account;}
   const version=catalogueVersion(ctx);
@@ -991,7 +992,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const has=(id:string)=>draft.lines.some(line=>line.id===id)||pendingLines.get(e.id)?.id===id;
   const built=draftEdits;
   whenPageMounts(target,()=>{if(built!==draftEdits)changed(false);  // edited while this draw was still being built
-    const docked=lineShown,line=o.parts[1]||docked;if(line&&has(line))panel.open(line,undefined,line===docked);});
+    const docked=lineShown,line=o.parts[1]||docked;if(line&&has(line))panel.open(line,undefined,line===docked||focusMovedOn());});
   if(o.parts[1]){  // An exact source link never substitutes another current line.
     // SW3-B-15: a new line picked from the Rules list (+ New line in <rule>) arrives unsaved (pendingLines), not in the draft.
     if(!has(o.parts[1])){const box=note('','warning');
@@ -1397,7 +1398,8 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
   const canCheck=ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
   /** A line in the draft, or the new line being written (only in the panel until it has a number). */
   const lineOf=(lineId:string)=>draft.lines.find(l=>l.id===lineId)||(pendingLines.get(e.id)?.id===lineId?pendingLines.get(e.id):undefined);
-  /** `again`: the panel shows this line already, from an earlier draw of the page: its place and the focus stay. */
+  /** `again`: the panel shows this line already, from an earlier draw of the page: its place and the focus stay. The focus
+   *  stays too when the person has gone elsewhere since the page was opened. */
   function open(next:string,at?:PanelPosition,again=false){
     const line=lineOf(next);if(!line){closeDock();return;}
     const fresh=!draft.lines.includes(line);
@@ -3271,6 +3273,10 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
 const pendingLines=new Map<string,RuleLine>();
 /** The line the rule line panel shows now, across redraws of the page (a redraw replaces the panel with itself). */
 let lineShown:string|null=null;
+/** Where the focus was when the page now shown was opened, and whether the person has taken it elsewhere since: into the
+ *  frame around the page (the menu, the top bar) or a dialog. In the page itself nothing can have been reached before it is shown. */
+let focusAtOpening:WeakRef<Element>|null=null;
+const focusMovedOn=()=>{const at=document.activeElement;return !!at&&at!==document.body&&!at.closest('#main')&&at!==focusAtOpening?.deref();};
 /** Choices for "+ New line": Everyone first (no who-filter), then each rule condition field's active records with
  *  same-named choices told apart by their own facts (a person's code or rank via `distinct`), and labels shared
  *  across different kinds labelled by their kind so two kinds never collide under bare numbers. */

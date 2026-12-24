@@ -3000,6 +3000,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     _scope_matches = bound_fact_cache(data.get("_scope_matches_cache"), data) if "_active_policies" in data else None
     _categories = bound_fact_cache(data.get("_categories_cache"), data) if "_active_policies" in data else None
     _capabilities = bound_fact_cache(data.get("_capabilities_cache"), data) if "_active_policies" in data else None
+    _session_answers = bound_fact_cache(data.get("_session_answers_cache"), data) if "_active_policies" in data else None
     data = EvaluationSnapshot({**data, "policies": policies,
             "_person_rows": data["_person_rows"] if "_series_state_cache" in data or "_active_policies" in data else index_person_rows(data),
             "_policy_applies_cache": data.get("_policy_applies_cache", {}),
@@ -3029,6 +3030,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_capabilities_cache": {} if _capabilities is None else _capabilities,
             "_eval_location_authorities": {},
             "_supervision_commitments": sup_commitments})
+    if _session_answers is not None:
+        # The checks before and after one edit differ in bookings alone, which these answers never read.
+        data.share_session_answers(_session_answers)
     from .date_sets import prepare_date_sets
     data['_date_set_cache'] = prepare_date_sets(data)
     leadership.prepare(data)

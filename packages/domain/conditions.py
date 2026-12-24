@@ -59,6 +59,11 @@ class EvaluationSnapshot(dict):
     def __reduce_ex__(self, protocol):
         return dict, (dict(self),)  # copy, deepcopy and pickle also give a plain dict
 
+    def share_session_answers(self, cache):
+        """Keep what scopes say about sessions in ``cache``, bound to the same facts (bound_fact_cache), for the next check."""
+        self.session_selectors, self.scope_answers, self.session_kinds = (
+            cache.setdefault(name, {}) for name in ('selectors', 'answers', 'kinds'))
+
     def view(self, **private):
         """The same facts beside other private keys, so the answers stay shared."""
         if not _FACT_KEY_SET.isdisjoint(private):

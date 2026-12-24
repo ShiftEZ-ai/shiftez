@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from operator import itemgetter
 from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from sqlalchemy import Date, DateTime, and_, false, func, or_, select, true, tuple_
+from sqlalchemy import Date, DateTime, Text, and_, cast, false, func, or_, select, true, tuple_
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
@@ -325,7 +325,10 @@ def publication_score_baseline(db, workspace, rows=None, own_publication=None):
         for (sid, pid), (lead, overtime) in sorted(baseline.items())]}
 
 
-_SHIFT_COLUMNS = tuple(getattr(m.Shift, key) for key in m.Shift.__mapper__.column_attrs.keys())
+# A rota has a few duty types and series behind hundreds of sessions: their stored text is read, and decoded once each.
+SHARED_SESSION_JSON = ('type_snapshot', 'series_snapshot')
+_SHIFT_COLUMNS = tuple(cast(getattr(m.Shift, key), Text).label(key) if key in SHARED_SESSION_JSON else getattr(m.Shift, key)
+                       for key in m.Shift.__mapper__.column_attrs.keys())
 _SHIFT_DATE_KEYS = tuple(attr.key for attr in m.Shift.__mapper__.column_attrs
                          if isinstance(attr.columns[0].type, (Date, DateTime)))
 
@@ -358,7 +361,9 @@ def full_shifts(db, workspace_id):
 
 
 def shift_records(db, rows, *, include_participants=True) -> list[dict]:
-    """Attach clinics and optionally people in batches to ORM sessions or selected session fields."""
+    """Attach clinics and optionally people in batches to ORM sessions or selected session fields.
+
+    Selected sessions whose stored duty type or series is the same text share one decoded object, which nobody writes to."""
     rows = list(rows)
     ids = [row['id'] if isinstance(row, Mapping) else row.id for row in rows]
     workspaces = {row.get('workspace_id') if isinstance(row, Mapping) else row.workspace_id for row in rows}
@@ -375,11 +380,16 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     by_person = itemgetter('person_id')
     for assignments in people.values():
         assignments.sort(key=by_person)
-    result = []
+    result, decoded = [], {}
     for row, sid in zip(rows, ids):
         if isinstance(row, (Row, RowMapping)):
             # Selected columns already own their decoded JSON. Format only the typed dates.
             shift = dict(row._mapping if isinstance(row, Row) else row)
+            for key in SHARED_SESSION_JSON:
+                if isinstance(stored := shift.get(key), str):
+                    if stored not in decoded:
+                        decoded[stored] = json.loads(stored)
+                    shift[key] = decoded[stored]
             for key in _SHIFT_DATE_KEYS:
                 if (value := shift.get(key)) is not None and isinstance(value, date):
                     shift[key] = json_default(value)

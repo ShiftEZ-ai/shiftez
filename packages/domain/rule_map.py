@@ -4,6 +4,7 @@ Work is shared: sessions are grouped by what a scope can see of them, and each p
 
 import copy
 import json
+from array import array
 from uuid import NAMESPACE_URL, uuid5
 from bisect import bisect_left
 from collections import defaultdict
@@ -558,10 +559,12 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     adjustments, by id (for the department's number and for rules switched off here).
     Assignment closure can use the same reach without building the display projection.
     `masks`: the caller's store of per-person rule masks, `masks(mask_token(data))` -> a dict this call reads and
-    fills, so a later call on the same inputs (an assignment edit or its Undo) computes none of them again."""
+    fills, so a later call on the same inputs (an assignment edit or its Undo) computes none of them again. The sessions
+    each rule selects never read who is assigned either: they are kept the same way under the token with `:sessions`."""
     from .rule_lines import bound_policies, catalogue_display_policies, safety_display_key
     token = mask_token(data) if masks is not None else None
     person_cache = masks(token) if token is not None else {}
+    selected = masks(token + ':sessions') if token is not None else {}
     if not data.get('_catalogue_v2_materialized') and (data.get('source_bindings') or data.get('scheduling_facts')):
         data = {**data, 'policies': bound_policies(data['policies'], data), '_catalogue_v2_materialized': True}
     data = {**data, 'policies': catalogue_display_policies(data['policies'], data)}
@@ -707,7 +710,8 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             out[pid] = person_cache[(skey, pid)]
         return out, view
 
-    match_cache, clock_cache, hit_cache = {}, {}, {}
+    match_cache, clock_cache = {}, {}
+    departments = []
 
     def session_key(node):
         from .conditions import COUNT_BUCKET, SESSION_FIELDS
@@ -730,14 +734,17 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         pkey, ckey = json.dumps(projected, sort_keys=True), json.dumps(clocks, sort_keys=True)
         date_scoped = has_session_lines(scope_tree(plain), {'date_set_ids', 'date'})
         rule = definition['rule']
-        key = (copy['department_id'], copy.get('starts_on'), copy.get('ends_on'), pkey, ckey,
+        key = (copy['department_id'], copy.get('active', True), copy.get('starts_on'), copy.get('ends_on'), pkey, ckey,
                json.dumps(rule, sort_keys=True) if rule['kind'] == 'restriction' else None,
                json.dumps(copy.get('_protected_interval'), sort_keys=True))
-        if key in hit_cache:
-            return hit_cache[key]
-        hits = []
+        if key in selected:  # The token holds these sessions, in this order, and every rule.
+            return selected[key]
+        hits = array('H')
+        if not departments:
+            departments.extend(data['types'][s['assignment_type_id']]['department_id'] for s in shifts)
+        undated = copy.get('active', True) and not copy.get('starts_on') and not copy.get('ends_on')
         for i, s in enumerate(shifts):
-            if data['types'][s['assignment_type_id']]['department_id'] != copy['department_id'] or not within_dates(copy, starts[i], ends[i], zone):
+            if departments[i] != copy['department_id'] or not undated and not within_dates(copy, starts[i], ends[i], zone):
                 continue
             # Date-set scopes also read the duty's local start day; other scopes retain their shared signatures.
             sig = (pkey, session_signatures[i],
@@ -755,7 +762,7 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
             if rule['kind'] == 'restriction' and not rule.get('leave_buffer_days') and not restricted_intervals(data, copy, starts[i], ends[i]):
                 continue
             hits.append(i)
-        hit_cache[key] = hits
+        selected[key] = hits
         return hits
 
     duties, crew = {}, {}  # person -> session index -> (session index, person, start, end, rota days touched), per place

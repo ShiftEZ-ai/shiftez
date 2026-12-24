@@ -258,9 +258,9 @@ function moreTail(total:number,first:number,draw:(from:number,to:number)=>{shown
   root.append(left,next,allBtn);
   grow(first);return {root,all:()=>grow(total)};
 }
-/** How many rows the reader asked for, per list: a redraw (an edit, a check landing) keeps them. */
-const rowsAsked=new Map<string,number>();
-onSessionReset(()=>rowsAsked.clear());
+/** How many rows the reader asked for, per list and per cause's evidence: a redraw (an edit, a check landing) keeps them. */
+const rowsAsked=new Map<string,number>(),evidenceRowsAsked=new Map<string,number>();
+onSessionReset(()=>{rowsAsked.clear();evidenceRowsAsked.clear();});
 /** The rows of `sections` in their order, a page at a time (moreTail). The cause in focus and those whose evidence is
  *  open keep their row wherever they rank. A section shows once it has a row; its heading is drawn with it. */
 export function causeRows(id:string,sections:{head?:HTMLElement;causes:FixCause[]}[],h:FixHooks,row:(c:FixCause,i:number)=>HTMLElement,o:{first?:number;cls?:string}={}):HTMLElement[]{
@@ -302,9 +302,10 @@ function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
   for(const r of rows){const cells=cols.map(([,f])=>f(r)||'—'),k=cells.join('\u0000'),m=merged.get(k);if(m)m.n++;else merged.set(k,{cells,n:1});}
   const distinct=[...merged.values()],counted=distinct.some(m=>m.n>1);
   if(cols.length){
-    const body=el('tbody',{}),tail=moreTail(distinct.length,FIX_LIST_PAGE_SIZE,(from,to)=>{
+    const evKey=h.rows?`${h.rows.key}|${c.id}`:'';
+    const body=el('tbody',{}),tail=moreTail(distinct.length,Math.max(FIX_LIST_PAGE_SIZE,evKey?evidenceRowsAsked.get(evKey)||0:0),(from,to)=>{
       const added=distinct.slice(from,to).map(m=>el('tr',{},...m.cells.map(t=>el('td',{},t)),counted?el('td',{},m.n>1?`×${m.n}`:''):''));
-      body.append(...added);return {shown:body.children.length,firstNew:added[0]||null};});
+      body.append(...added);return {shown:body.children.length,firstNew:added[0]||null};},evKey?count=>evidenceRowsAsked.set(evKey,count):undefined);
     parts.push(el('table',{},el('thead',{},el('tr',{},...cols.map(([label])=>el('th',{},label)),counted?el('th',{},'Times'):'')),body),tail.root);
   }
   if(h.show&&h.shows?.(c))parts.push(el('p',{},button('Show on schedule',()=>h.show!(c,h.all||[c]),'link-button')));

@@ -8,6 +8,7 @@ from apps.api.services.availability import REQUEST_STAGE
 from apps.worker import main as worker
 from apps.api.errors import Problem
 from apps.api.services import swaps
+from apps.api.services.notification_names import SWAP_STEP
 
 
 class FakeDb:
@@ -33,7 +34,7 @@ def test_every_swap_message_is_right_for_you_and_for_a_name():
     """"You confirms the exact pair" (issue 4276): the reader's name becomes "you", so no verb may follow it that only fits a name."""
     row = NS(kind='exchange', proposer_person_id='a', recipient_person_id='b')
     db = FakeDb(row, {'a': NS(display_name='Dr A'), 'b': NS(display_name='Dr B')})
-    for row.kind, steps in worker.SWAP_STEP.items():
+    for row.kind, steps in SWAP_STEP.items():
         for step in steps:
             for reader in 'ab':
                 said = worker.describe(db, NS(kind='swap', payload={'swap_id': 's'}, event_key=f'swap:s:{step}'), None, NS(person_id=reader))[1]

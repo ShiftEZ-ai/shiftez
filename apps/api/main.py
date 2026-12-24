@@ -4502,10 +4502,11 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'coordinator')
-            scoped(db, m.Job, job_id, actor, options=[load_only(m.Job.id)])
+            job = scoped(db, m.Job, job_id, actor, options=[load_only(m.Job.id)])
+            from .services.former_staff import of_run
             from .services.job_reads import reconciliation_page
             receipt_id, total, rows = reconciliation_page(db, job_id, section, offset, limit)
-            return {'receipt_id': receipt_id, section: rows, 'total': total or 0, 'offset': offset, 'limit': limit,
+            return {'receipt_id': receipt_id, section: of_run(db, actor, job.id, rows), 'total': total or 0, 'offset': offset, 'limit': limit,
                     'has_more': offset + limit < (total or 0)}
 
     @app.get('/api/jobs/{job_id}/status')
@@ -4570,7 +4571,12 @@ def create_app(settings: Settings | None = None, engine=None):
                     from .services.generation_resume import attempts_left
                     value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job))
             value['delta'] = complete_validation_delta(db, job, workspace)
-            return {'job': disclose_leave(db, actor, json_value(value))}
+            value = disclose_leave(db, actor, json_value(value))
+            # Asked often while a job runs, and until its first result it names nobody.
+            if value['result'] or value['delta'] or (value['progress'] or {}).get('result'):
+                from .services.former_staff import of_run
+                value = of_run(db, actor, job.id, value)
+            return {'job': value}
 
     @app.get("/api/jobs/{job_id}")
     def job_detail(job_id: str, request: Request, full: bool = False):
@@ -4702,7 +4708,8 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.kind == 'catalogue_proof':
                 from .services.jobs import catalogue_proof_stale
                 value['check_stale'] = catalogue_proof_stale(db, actor, job.input_snapshot)
-            return {"job": disclose_leave(db, actor, json_value(value))}
+            from .services.former_staff import of_run
+            return {"job": of_run(db, actor, job.id, disclose_leave(db, actor, json_value(value)))}
 
     @app.get("/api/jobs/{job_id}/evidence")
     def job_evidence(job_id: str, request: Request, offset: int = Query(0, ge=0),
@@ -4726,8 +4733,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     'This run changed since its evidence was opened. Reopen it to review the current result.', 409)
             page.pop('diagnostic_count', None)
             from .serialization import effective_input_fingerprint
+            from .services.former_staff import of_run
             from .services.job_reads import metadata
-            return {**page, 'candidates': disclose_leave(db, actor, page['candidates']),
+            return {**page, 'candidates': of_run(db, actor, job.id, disclose_leave(db, actor, page['candidates'])),
                     'offset': offset, 'limit': limit, 'has_more': offset + limit < page['total'],
                     'input_fingerprint': effective_input_fingerprint(
                         job, projection=metadata(job, load_legacy=False)), 'job_id': job.id}

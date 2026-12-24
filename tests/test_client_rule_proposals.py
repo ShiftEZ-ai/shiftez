@@ -30,7 +30,11 @@ const fill=(root,label,value)=>{const field=root.querySelectorAll('input,textare
 const dialog=()=>document.querySelectorAll('dialog').at(-1);
 const submit=async words=>{const d=dialog(),b=d.querySelectorAll('button').find(b=>b.textContent===words);
   assert.ok(b&&!b.disabled,words+': '+d.textContent);d.querySelector('form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();};
-const commands=()=>sent.filter(s=>s.path==='/api/commands').map(s=>s.body);
+// A command leaves once its body is hashed (api.ts bodyId), which another thread does in its own time: wait for it.
+const commands=async()=>{
+  const found=()=>sent.filter(s=>s.path==='/api/commands').map(s=>s.body),end=performance.now()+15000;
+  while(!found().length){assert.ok(performance.now()<end,'No command was sent: '+document.body.textContent);await new Promise(r=>setImmediate(r));}
+  await settle();return found();};
 """
 
 
@@ -63,7 +67,7 @@ const form=dialog();
 assert.match(form.textContent,/Scope, period and strength come from the approved Fair-share goal\./);
 assert.equal(form.querySelectorAll('.cond-root').length,0);assert.ok(!form.querySelectorAll('label').some(l=>l.textContent==='Measure'));
 fill(form,'Target','7');fill(form,'Reason','Personal share this term');await submit('Propose');
-done(commands());
+done(await commands());
 """, 'coordinator', person={'id': person}, reads={'/scheduling-facts': h.get('coordinator', read)})
     [command] = command
     decide(h, h.command('coordinator', command['kind'], command['payload'])['fact'])
@@ -84,8 +88,8 @@ const approve=main.querySelectorAll('button').find(b=>/^Approve /.test(b.getAttr
 assert.ok(approve,main.textContent);approve.click();await settle();
 refuse={code:'SELF_APPROVAL',message:'Another person must approve this.'};
 fill(dialog(),'Reason','Another login of the same person');await press(dialog(),'Approve');
-const shown=document.querySelectorAll('.toast.error').map(t=>t.textContent);
-done({commands:commands(),shown,open:!!document.querySelector('dialog')});
+const said=await commands(),shown=document.querySelectorAll('.toast.error').map(t=>t.textContent);
+done({commands:said,shown,open:!!document.querySelector('dialog')});
 """, 'approver', person={'id': person}, reads={'/scheduling-facts': h.get('approver', read)})
     [command] = said['commands']
     assert (command['kind'], command['target_id'], command['expected_revision']) == (
@@ -121,7 +125,7 @@ def test_a_lead_priority_for_preferred_people_is_proposed(screen, h):
     [command] = screen(LINE + r"""
 await page(['preferences',given.line]);
 fill(panel(),'Lead priority','8');await proposeOne('Prefer a qualified lead');
-done(commands());
+done(await commands());
 """, 'coordinator', line=first['id'], reads=rule_reads(h, 'preferences', first['id']))
     h.command('coordinator', command['kind'], command['payload'])
     [saved] = entry(h, 'preferences')['proposed']['definition']['rule']['lines']
@@ -141,7 +145,7 @@ await page(['allocation_order',given.line]);
 await press(panel(),'Edit…');await press(own(given.label),'Own value');
 fill(settings(),given.label,'2');await press(settings(),'Keep');assert.ok(!settings());
 await proposeOne('Share first places across the week');
-done(commands());
+done(await commands());
 """, 'coordinator', line=first['id'], label=label, reads=rule_reads(h, 'allocation_order', first['id']))
     approve(h, h.command('coordinator', command['kind'], command['payload'])['record'])
     assert entry(h, 'allocation_order')['rule']['definition']['rule']['lines'][0]['settings'] == {
@@ -203,7 +207,8 @@ def test_declining_the_simplification_keeps_the_rules_and_a_history_record(scree
 const {simplifyPanel}=await mod('rule_simplify.js');let drawn=0;
 simplifyPanel(ctx,async()=>{drawn++;});await settle();
 await press(document.querySelector('.rs-panel'),'Decline');fill(dialog(),'Reason','Keep the current representation');await submit('Decline');
-done({commands:commands(),said:toasts().map(t=>t.textContent).join(),drawn});
+const sends=await commands();
+done({commands:sends,said:toasts().map(t=>t.textContent).join(),drawn});
 """, 'approver', reads={many + '/': h.get('approver', f"{many}/{record['id']}"), many: h.get('approver', many + '?include_history=true')})
     [command] = got['commands']
     assert 'Declined' in got['said'] and got['drawn'] == 1

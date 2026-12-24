@@ -580,3 +580,20 @@ def test_a_malformed_manifest_reference_is_refused(h, reference, key):
         with pytest.raises(Problem) as refused:
             verify_generation_snapshot(db, draft, {"baseline": {**baseline_reference(baseline), key: reference}})
         assert refused.value.code == "BASELINE_INVALID"
+
+
+def test_the_list_of_runs_checks_a_shared_baseline_once(h, monkeypatch):
+    """Each check reads and hashes every row of the manifest; the runs of a draft usually share one baseline."""
+    workspace = h.shift(h.workspace("Runs of one baseline"), people=[])["workspace"]
+    runs = []
+    for _ in range(3):
+        runs.append(h.command("coordinator", "job.create", {
+            "workspace_id": workspace["id"], "kind": "generation"}, revision=workspace["revision"])["job"]["id"])
+        assert worker.process_one(h.app.state.engine)
+    checked, check = [], baseline_manifest.manifest_is_intact
+    monkeypatch.setattr(baseline_manifest, "manifest_is_intact",
+                        lambda db, manifest: checked.append(manifest.baseline_id) or check(db, manifest))
+    listed = {row["id"]: row["result"]["generation_manifest"]["baseline"]
+              for row in h.get("coordinator", f"/api/jobs?workspace_id={workspace['id']}")["jobs"]}
+    assert set(listed) == set(runs) and all(baseline["manifest"]["manifest_hash"] for baseline in listed.values())
+    assert checked == [next(iter(listed.values()))["id"]]

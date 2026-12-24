@@ -4447,9 +4447,11 @@ def create_app(settings: Settings | None = None, engine=None):
                                'proof_scope', 'completion', 'continuation', 'sequence_bound'}
             from .workspace_baselines import workspace_generation_defaults
             from .baseline_manifest import visible_manifest_summary_for_snapshot
+            by_baseline = {}
             manifest_summaries = {
                 row.id: visible_manifest_summary_for_snapshot(
-                    db, actor, projections[row.id]['input_snapshot'], result=projections[row.id]['result'])
+                    db, actor, projections[row.id]['input_snapshot'], result=projections[row.id]['result'],
+                    summaries=by_baseline)
                 for row in rows[:limit]
                 if row.kind == 'generation'
                 and isinstance((projections[row.id]['result'] or {}).get('generation_manifest'), dict)

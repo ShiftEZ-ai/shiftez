@@ -280,8 +280,10 @@ def visible_manifest_summary(db, actor, baseline):
     return manifest_projection(manifest, counts, sum(counts.values()))
 
 
-def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None):
-    """Resolve a frozen job baseline and return its caller-visible manifest totals if intact."""
+def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None, summaries=None):
+    """Resolve a frozen job baseline and return its caller-visible manifest totals if intact.
+
+    `summaries` keeps them by baseline for one read of many runs: each check reads and hashes every row."""
     reference = snapshot.get('baseline') if isinstance(snapshot, dict) else None
     if not isinstance(reference, dict):
         launch = snapshot.get('generation_manifest') if isinstance(snapshot, dict) else None
@@ -295,7 +297,10 @@ def visible_manifest_summary_for_snapshot(db, actor, snapshot, *, result=None):
     baseline = db.get(m.WorkspaceBaseline, baseline_id)
     if baseline is None or baseline.department_id != actor.department_id:
         return None
-    summary = visible_manifest_summary(db, actor, baseline)
+    summaries = {} if summaries is None else summaries
+    if baseline_id not in summaries:
+        summaries[baseline_id] = visible_manifest_summary(db, actor, baseline)
+    summary = summaries[baseline_id]
     if summary is None:
         return None
     ref_manifest = saved_manifest_reference(reference)

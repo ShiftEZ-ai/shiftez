@@ -5262,6 +5262,49 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rt-ack-detail{display:grid;gap:var(--space-1)}
 .rt-acked small{display:block}
 .rt-acked .link-button{justify-self:start}
+/* A rule's lines as a picture: week grids and lanes of number blocks (rule_picture.ts). In a grid the tint says nothing;
+   in lanes darker is tighter. Red is only for what cannot be met. */
+.pic{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3)}
+.pic-card{min-width:0;padding:var(--space-3) var(--space-4) var(--space-4);border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface)}
+.pic-card.is-miss{border-color:var(--err);box-shadow:0 0 0 1px var(--err)}
+.pic-card:has(.pic-grid,.is-week),.pic-card:only-child{grid-column:1/-1}
+.pic-card>h3{margin:0 0 var(--space-2);font-size:var(--text-base);font-weight:650;color:var(--ink)}
+.pic-card>h3 small{font-size:var(--text-sm);font-weight:500}
+.pic-lanes ul{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-1-5)}
+.pic-lane,.pic-days{display:grid;grid-template-columns:minmax(90px,180px) minmax(0,1fr);align-items:center;gap:var(--space-3)}
+.pic-lanes.is-week .pic-days{grid-template-columns:repeat(7,minmax(0,1fr));gap:0;margin:0 0 var(--space-1) calc(180px + var(--space-3));font-size:var(--text-xs);color:var(--muted)}
+.pic-lanes.is-week .pic-lane{grid-template-columns:180px minmax(0,1fr)}
+.pic-days>span{padding-left:var(--space-2-5)}
+.pic-who{min-width:0;font-size:var(--text-sm);font-weight:600;overflow-wrap:anywhere}
+.pic-track{display:flex;flex-wrap:wrap;gap:var(--space-1);min-width:0}
+.is-week .pic-track{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:var(--space-px) 0}
+.is-week .pic-track>.pic-block{grid-column:var(--at) / span var(--len);max-width:none}
+.pic-block{border:0;font:inherit;font-size:var(--text-xs);text-align:left;cursor:pointer;max-width:100%}
+.pic-block .icon{flex:none;width:12px;height:12px}
+.pic-block:hover{filter:brightness(.96)}
+.pic-block.is-pointed{outline:2px solid var(--accent);outline-offset:1px}
+.pic-block.is-idle{background:var(--sub);color:var(--muted)}
+.pic-block.is-lock{box-shadow:inset 0 0 0 1.5px currentColor}
+.pic-block.is-miss{border:1px solid var(--err);background:repeating-linear-gradient(135deg,var(--err-soft) 0 6px,var(--err-line) 6px 12px);color:var(--err-text)}
+.pic-block.is-miss>b{padding:0 var(--space-1);border-radius:var(--radius-sm);background:var(--surface)}
+.pic-grid{width:100%;border-collapse:separate;border-spacing:var(--space-1) 3px;table-layout:fixed;font-size:var(--text-sm)}
+.pic-grid :is(th,td){padding:0;font-weight:500;text-align:center}
+.pic-grid thead th{padding-bottom:var(--space-0-5);font-size:var(--text-xs);color:var(--muted)}
+.pic-grid th[scope=row]{overflow-wrap:anywhere;text-align:left;font-weight:600;color:var(--ink)}
+.pic-grid td>.pic-block{width:100%;height:27px;justify-content:center;font-size:var(--text-sm)}
+.pic-grid td>.pic-block+.pic-block{margin-top:var(--space-px)}
+.pic-grid td>.pic-block b{font-size:var(--text-sm)}
+.pic-grid+.pic-lanes{margin-top:var(--space-3)}
+.pic-which{display:grid;justify-items:start;gap:var(--space-1)}
+.pic-from{margin:0 0 var(--space-2);font-weight:650}
+.pic-others{margin:var(--space-3) 0 0;font-size:var(--text-sm)}
+@container work (max-width:760px){
+  .pic{grid-template-columns:minmax(0,1fr)}
+  .pic-lane,.pic-lanes.is-week .pic-lane{grid-template-columns:minmax(0,1fr);gap:var(--space-1)}
+  .pic-lanes.is-week .pic-days{margin-left:0}
+  .pic-card{padding:var(--space-3)}
+  .pic-grid{border-spacing:var(--space-px) 2px}
+}
 /* To fix: one row per question. What is wrong, its picture, what to do about all of it; its single issues behind a button.
    Red is only for what must be fixed. */
 .tf-section{border-bottom:1px solid var(--line)}

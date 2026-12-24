@@ -1,0 +1,81 @@
+"""A rule's lines as a picture (rule_picture.ts), run in the real client: no line is left out or drawn as another, places
+are only drawn together when all they say is the same, and nothing is called tighter where nothing compares."""
+import json
+
+from .test_client_rule_line_note import _run_node
+
+
+def run(client_modules, body, payload):
+    return _run_node(client_modules, f"const P=await import({json.dumps((client_modules / 'rule_picture.js').as_uri())});" + body, payload)
+
+
+def ask(lo=None, hi=None, unit='', pref=False):
+    return [{'text': f'≤ {hi}' if lo is None else f'≥ {lo}' if hi is None else f'{lo}–{hi}', 'unit': unit, 'lo': lo, 'hi': hi, 'pref': pref}]
+
+
+def line(ident, asks, **more):
+    return {'id': ident, 'asks': asks, 'says': ident, 'who': '', 'person': False, 'where': '', 'at': None, 'days': None, 'hours': '', 'reach': None,
+            'lock': False, 'more': False, 'idle': False, 'miss': '', **more}
+
+
+def session(ident, place, duty, days, asks, **more):
+    return line(ident, asks, where=f'{place} · {duty}', at={'place': place, 'duty': duty}, days=days, **more)
+
+
+PARTS = """const got=P.pictureOf(payload,[6,0,1,2,3,4,5]),lane=l=>[l.who,l.lines.map(x=>x.id)];
+console.log(JSON.stringify({grids:got.grids.map(g=>({places:g.places,days:g.days,rows:g.rows.map(r=>[r.duty,r.cells.map(c=>c.map(l=>l.id))]),twins:[...g.twins],also:g.also.map(lane),alsoTwins:g.alsoTwins.map(l=>l.id)})),
+  sections:got.sections.map(s=>({places:s.places,lanes:s.lanes.map(lane),twins:[...s.twins].map(([k,v])=>[k,v.map(l=>l.id)])})),own:got.own.map(lane)}));"""
+
+
+def drawn(got):
+    """Every line id the picture holds, from any of its parts."""
+    ids = set()
+
+    def walk(x):
+        if isinstance(x, str):
+            ids.add(x)
+        elif isinstance(x, dict):
+            ids.update([x['id']] if 'id' in x else [])
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    walk(got)
+    return ids
+
+
+def test_a_week_of_sessions_is_a_grid_and_equal_clinics_are_one(client_modules):
+    lines = [session(f'{c}{duty}{d}', f'Clinic {c}', duty, [d], ask(1, 2 if d else 3)) for c in 'ABC' for duty in ('early', 'late') for d in range(3)]
+    lines[-1]['asks'] = ask(1, 5)  # clinic C differs in one session
+    lines += [line('A-max', ask(hi=2), where='Clinic A'), line('B-max', ask(hi=2), where='Clinic B'), line('all', ask(1)),
+              session('A-senior', 'Clinic A', 'early', None, ask(1), who='Senior'), session('B-senior', 'Clinic B', 'early', None, ask(1), who='Senior'),
+              line('one', ask(hi=1), where='Clinic A', who='Person 1', person=True), line('site', ask(hi=4), where='North site')]
+    got = run(client_modules, PARTS, lines)
+    assert [g['places'] for g in got['grids']] == [['Clinic A', 'Clinic B'], ['Clinic C']]
+    first = got['grids'][0]
+    assert first['days'] == [0, 1, 2] and first['rows'][0] == ['early', [['Aearly0'], ['Aearly1'], ['Aearly2']]]
+    assert first['also'] == [['', ['A-max']], ['Senior', ['A-senior']]] and first['alsoTwins'] == ['B-max', 'B-senior']
+    assert got['sections'][0] == {'places': [''], 'lanes': [['', ['all']]], 'twins': []} and got['own'] == [['Person 1', ['one']]]
+    assert {x['id'] for x in lines} <= drawn(got)
+
+
+def test_places_are_together_only_when_every_word_is_the_same(client_modules):
+    base = [line(f'{c}-{who}', ask(hi=n), where=c, who=who) for c in ('A', 'B', 'C', 'D', 'E') for who, n in (('Resident', 4), ('', 6))]
+    for ident, change in (('C-Resident', {'asks': ask(hi=4, pref=True)}), ('D-', {'idle': True}), ('E-', {'more': True})):
+        next(x for x in base if x['id'] == ident).update(change)
+    got = run(client_modules, PARTS, base)
+    assert got['grids'] == [] and [s['places'] for s in got['sections']] == [['A', 'B'], ['C'], ['D'], ['E']]
+    assert got['sections'][0]['twins'] == [['B', ['B-Resident', 'B-']]] and {x['id'] for x in base} <= drawn(got)
+
+
+def test_darker_is_tighter_only_among_numbers_that_compare(client_modules):
+    lines = [line('4', ask(hi=4, unit='/ week')), line('2', ask(hi=2, unit='/ week')), line('6', ask(hi=6, unit='/ week')), line('month', ask(hi=1, unit='/ month')),
+             line('rest', ask(lo=20)), line('less', ask(lo=8)), line('range', ask(1, 3)), line('wish', ask(hi=1, unit='/ week', pref=True)), line('idle', ask(hi=1, unit='/ week'), idle=True)]
+    got = run(client_modules, "const ls=payload;console.log(JSON.stringify([...P.shade(ls)].map(([l,n])=>[l.id,n])));", lines)
+    assert dict(got) == {'2': 1, '4': 4, '6': 6, 'rest': 1, 'less': 6}
+
+
+def test_days_side_by_side_depend_on_the_first_day_of_the_week(client_modules):
+    runs = "console.log(JSON.stringify([[[0,1,2,3,4],[6,0,1,2,3,4,5]],[[5,6],[0,1,2,3,4,5,6]],[[5,6],[6,0,1,2,3,4,5]],[null,[0,1,2,3,4,5,6]],[[0,2],[0,1,2,3,4,5,6]]].map(x=>P.dayRun(...x))));"
+    assert run(client_modules, runs, {}) == [{'at': 1, 'len': 5}, {'at': 5, 'len': 2}, None, {'at': 0, 'len': 7}, None]

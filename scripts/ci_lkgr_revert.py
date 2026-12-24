@@ -815,8 +815,8 @@ def _read_test_sources(commit_sha: str, cwd: Path | str) -> dict[str, bytes]:
                 content = archive.extractfile(member)
                 sources[member.name] = content.read() if content is not None else b""
         return sources
-    except (tarfile.TarError, OSError, subprocess.SubprocessError, UnicodeError, ValueError) as exc:
-        raise GitInspectionError(f"The test files could not be read: {exc}") from exc
+    except (tarfile.TarError, OSError, EOFError, SyntaxError, subprocess.SubprocessError, ValueError) as exc:
+        raise GitInspectionError(f"The test files could not be read: {type(exc).__name__}: {exc}") from exc
 
 
 def modules_behind_tests(commit_sha: str, test_files: Iterable[str], *, cwd: Path | str) -> set[str]:

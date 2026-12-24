@@ -1495,6 +1495,32 @@ def test_unreadable_or_oversized_test_files_end_in_an_alert(tmp_path: Path, monk
     assert decision.branch is None and message in str(decision.body)
 
 
+@pytest.mark.parametrize("error", [EOFError, SyntaxError])
+@pytest.mark.parametrize("fails", ["open", "extractfile"])
+def test_any_error_while_unpacking_test_files_ends_in_an_alert(tmp_path: Path, monkeypatch, error, fails):
+    repo, _ = _init_synthetic_repo(tmp_path)
+    (repo / "tests").mkdir()
+    (repo / "tests/test_a.py").write_text("import tests.test_shared\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "test files")
+    green = _git(repo, "rev-parse", "HEAD")
+    (repo / "tests/test_shared.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "the failed one")
+    sha = _git(repo, "rev-parse", "HEAD")
+
+    def broken(*_args, **_options):
+        raise error("synthetic")
+
+    monkeypatch.setattr(*((ci_lkgr_revert.tarfile, fails) if fails == "open" else (ci_lkgr_revert.tarfile.TarFile, fails)), broken)
+    decision = ci_lkgr_revert.decide_red_main_action(
+        commit_sha=sha, failed_nodeids=["tests/test_a.py::test_x"], retry_exit_code=1, cwd=repo,
+        history=ci_lkgr_revert.read_main_history(sha, _runs(**{green: "success"}), cwd=repo, main_ref="main"))
+    assert (decision.action, decision.reason, decision.branch) == (
+        "open_rollforward_issue", "culprit_not_isolated:test_imports_unavailable", None)
+    assert f"{error.__name__}: synthetic" in str(decision.body)
+
+
 def test_a_commit_that_changes_the_failed_test_can_be_reverted(tmp_path: Path):
     guard = GuardRun(tmp_path, "tests/test_a.py")
     guard.shard("tests-1", "tests/test_a.py::test_x")

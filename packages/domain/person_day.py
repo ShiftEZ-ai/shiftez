@@ -3,11 +3,13 @@
 Quotas ask a different question (conditions.scope_has_duty_witness): whether a person belongs to a line at all. That
 answer leaves a line's days and hours out on purpose, so it cannot say what holds on a Monday.
 """
+from datetime import datetime, time, timedelta
 from itertools import combinations, islice
 
 from .conditions import ScopeContextLimit, _requirements, absolute_values, scope_applies, selector_scopes
-from .time import LocalTimeUnresolved, zone_info
-from .validation import ancestor_ids, person_rows, scope_intervals, within_dates
+from .time import LocalTimeUnresolved, aware, zone_info
+from .validation import (ancestor_ids, applicable_restriction_intervals, person_rows, policy_applies, scope_intervals,
+                         within_dates)
 
 CLOCK_FIELDS = ('weekdays', 'start_time', 'end_time')
 SETUP_FIELDS = ('service_ids', 'location_ids', 'assignment_type_ids')
@@ -25,8 +27,9 @@ def _condition_lines(scopes):
             yield node
 
 
-def _possible_sessions(data, scope, person_id, department_id, a, b):
-    """One session for every combination of duty type, place and clinics this scope can tell apart, fewest clinics first."""
+def _possible_sessions(data, scope, person_id, department_id, a, b, kind=None):
+    """One session for every combination of duty type (or only `kind`), place and clinics this scope can tell apart,
+    fewest clinics first."""
     named, reads_skills = {field: [] for field in SETUP_FIELDS}, False
     for line in _condition_lines(selector_scopes(data.get('policies', []), [scope], data.get('_line_index_cache'))):
         if line['field'] in named:
@@ -51,7 +54,7 @@ def _possible_sessions(data, scope, person_id, department_id, a, b):
         definition = row.get('definition') or {}
         return (definition.get('purpose', 'staffed'), bool(definition.get('allow_shared_services')),
                 tuple(sorted(definition.get('allowed_location_type_ids') or ())))
-    types = [(tid, *setup(data['types'][tid])) for tid in distinct('types', 'assignment_type_ids', lambda _, row: setup(row))]
+    types = [(tid, *setup(data['types'][tid])) for tid in [kind] * bool(kind) or distinct('types', 'assignment_type_ids', lambda _, row: setup(row))]
     places = distinct('locations', 'location_ids', lambda _, row: row.get('location_type_id'), lambda lid: set(ancestor_ids(data, lid)))
     clinics = distinct('services', 'service_ids', lambda sid, _: frozenset(skills.get(sid, ())))
     for size in range(min(MAX_CLINICS, len(clinics)) + 1):
@@ -67,16 +70,24 @@ def _possible_sessions(data, scope, person_id, department_id, a, b):
                            'location_id': lid, 'service_ids': service_ids, 'start': a, 'end': b}
 
 
+def _in_period(rule, a, b, zone):
+    return rule['kind'] not in ('block_quota', 'balance_goal') or within_dates(
+        {field: rule.get(field) for field in ('starts_on', 'ends_on')}, a, b, zone)
+
+
+def _without_leave(copy):
+    definition = copy['definition']
+    return {**copy, 'definition': {**definition, 'rule': {**definition['rule'], 'leave_buffer_days': None}}}
+
+
 def holds_on_day(data, copy, person_id, a, b):
-    """Whether a rule copy (conditions.active_rules) applies to this person in some session of the local day [a, b).
+    """Whether a rule copy (conditions.active_rules) applies to this person in some session within the local day [a, b).
+    A session that runs past midnight is asked about on its own (`night_duty`).
 
     A line that depends on the person's leave is included without reading their leave, which not every reader may see.
     When too many kinds of session would have to be tried, the line is included rather than left out."""
     zone, rule, scope = data['organisation']['timezone'], copy['definition']['rule'], copy['definition']['scope']
-    if not within_dates(copy, a, b, zone):
-        return False
-    if rule['kind'] in ('block_quota', 'balance_goal') and not within_dates(
-            {field: rule.get(field) for field in ('starts_on', 'ends_on')}, a, b, zone):
+    if not within_dates(copy, a, b, zone) or not _in_period(rule, a, b, zone):
         return False
     # What depends on the session counts as met here, so "no" is final whatever the session is.
     if not scope_applies({**data, '_project_clinic_skills': {person_id}}, scope, person_id, None, a, b):
@@ -101,3 +112,41 @@ def holds_on_day(data, copy, person_id, a, b):
     except LocalTimeUnresolved:  # its hours begin or end at a time that the clocks skip or repeat
         day = a.astimezone(zone_info(zone)).weekday()
         return all(day in clock.get('weekdays', range(7)) for clock in clocks)
+
+
+def night_duties(data, sessions, day, a, b):
+    """The duties the department really has that begin on this local day [a, b) and run past its end, the earliest end
+    first: these sessions, and duty types whose usual times cross midnight.
+
+    A duty belongs to the day it begins on, as in the check. One that began the evening before is therefore part of the
+    day before, also for the lines that it only meets after midnight."""
+    zone = zone_info(data['organisation']['timezone'])
+    found = [{**row, 'start': aware(row['start']), 'end': aware(row['end'])} for row in sessions]
+    for tid, row in sorted(data['types'].items()):
+        timing = (row.get('definition') or {}).get('default_timing') if row.get('active', True) else None
+        if timing and timing['end_time'] <= timing['start_time']:
+            start, end = (aware(datetime.combine(at, time.fromisoformat(timing[field]), zone)) for at, field in (
+                (day, 'start_time'), (day + timedelta(days=1), 'end_time')))
+            found.append({'assignment_type_id': tid, 'start': start, 'end': end})
+    return sorted((duty for duty in found if a <= duty['start'] < b < duty['end']),
+                  key=lambda duty: (duty['end'], duty['start'], duty['assignment_type_id']))
+
+
+def night_duty(data, copy, person_id, duties):
+    """The first of these `night_duties` that the rota check applies this copy to, else None."""
+    zone = data['organisation']['timezone']
+    restriction = _without_leave(copy) if copy['definition']['rule']['kind'] == 'restriction' else None
+    for duty in duties:
+        start, end = duty['start'], duty['end']
+        if not _in_period(copy['definition']['rule'], start, end, zone):
+            continue
+        sessions = [duty] if 'service_ids' in duty else islice(_possible_sessions(
+            data, copy['definition']['scope'], person_id, copy['department_id'], start, end, duty['assignment_type_id']), MAX_SESSIONS)
+        try:
+            for session in sessions:
+                if policy_applies(data, copy, person_id, session, start, end) and (
+                        restriction is None or next(applicable_restriction_intervals(data, restriction, person_id, session, start, end), None)):
+                    return duty
+        except (ScopeContextLimit, LocalTimeUnresolved):
+            return duty  # rather one line too many than one left out
+    return None

@@ -5057,24 +5057,25 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rt-issues [data-col=issue-recommendation]{min-width:180px}
 .rt-issues td{vertical-align:top;overflow-wrap:normal}
 .rt-issues td:not(.dt-wrap){white-space:nowrap}
-.rt-issues td:is([data-col=issue-rule],[data-col=issue-what],[data-col=issue-recommendation]){white-space:normal}
+/* As strong as the shared rule that keeps a cell on one line, or a sentence takes the room of the lines and the actions. */
+.rt-table.rt-issues td:is([data-col=issue-rule],[data-col=issue-what],[data-col=issue-recommendation]){white-space:normal}
 .rt-issues .rt-rule-link{white-space:normal;text-align:left;overflow-wrap:break-word}
 .rt-issues td.dt-wrap[data-col=issue-rule]{width:180px;max-width:240px}
 .rt-issues td.dt-wrap[data-col=issue-what]{width:280px;max-width:340px}
 .rt-issues td.dt-wrap[data-col=issue-recommendation]{width:300px;max-width:360px}
-.rt-issues td[data-col=issue-lines],.rt-issues td.dt-wrap[data-col=issue-lines]{width:auto;max-width:none}
+.rt-issues td[data-col=issue-lines],.rt-issues td.dt-wrap[data-col=issue-lines]{width:auto;min-width:440px;max-width:none}
 .rt-ilines{display:grid;gap:var(--space-2);min-width:0}
 .rt-ilines-side{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
-/* Scan a line left to right: number, who, where, limits. Both issue views share the same columns. */
-.rt-iline{display:grid;grid-template-columns:4ch minmax(0,1fr) minmax(0,1fr) max-content;align-items:start;gap:var(--space-2);min-width:0}
+/* Scan a line left to right: number, who, where, limits. Both issue views share the same columns. Who and where have a
+   least width, and so has their column (above), or it shrinks beside a long sentence and they are drawn over each other. */
+.rt-iline{display:grid;grid-template-columns:4ch minmax(104px,1fr) minmax(104px,1fr) minmax(min-content,max-content);align-items:start;gap:var(--space-2);min-width:0}
 .rt-iline-card{grid-template-columns:4ch minmax(0,1fr);row-gap:var(--space-1);padding:var(--space-2);border:1px solid var(--line-soft);border-radius:var(--radius-md);background:var(--sub)}
 .rt-iline-card>:not(.rt-n){grid-column:2}
-.rt-iline-card>.rule-num{white-space:normal}
-.dt-wrap .rt-iline{grid-template-columns:4ch minmax(0,220px) minmax(0,220px) max-content}
+.dt-wrap .rt-iline:not(.rt-iline-card){grid-template-columns:4ch minmax(104px,220px) minmax(104px,220px) minmax(min-content,max-content)}
 .rt-iline>.rt-n{padding-top:calc(var(--space-1-5) - var(--space-px))}
 .rt-iline>:not(.rt-n){min-width:0;max-width:100%}
 .rt-iline .pill-list{align-items:flex-start}
-.rt-iline>.rule-num{white-space:nowrap}
+.rt-iline>.rule-num{white-space:normal}  /* long numbers wrap between their parts, never past the cell */
 .rt-rec{display:grid;gap:var(--space-1-5)}
 .rt-best{display:grid;justify-items:start;gap:var(--space-1)}
 .rt-recommended-action{height:auto;min-height:30px;max-width:100%;text-align:left;white-space:normal}
@@ -5123,11 +5124,13 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rc-lp-numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,100%),1fr));gap:var(--space-2-5);align-items:start}
 .rc-lp-num.field{margin:0;gap:var(--space-1);min-width:0}
 .rc-lp-num-box{display:flex;align-items:center;gap:var(--space-1-5);min-width:0}
-.rc-lp-num-box>input{flex:1;min-width:0}
+.rc-lp-num-box>input{min-width:0}
 .rc-lp-num-apply .checkbox{margin:0}
 /* Beside a labelled number, Applies lines up with the input row (it has no label above it). */
 .rc-lp-num.field~.rc-lp-num-apply{padding-top:var(--space-6)}.rc-lp-num.field~.rc-lp-num-apply .checkbox{min-height:38px}
-.rc-lp-num-box:has(.rc-strength){flex-direction:column;align-items:stretch}
+/* Beside its strength, chosen or fixed, the number would have no room: they stand under each other. */
+.rc-lp-num-box:has(>:is(input,.rc-strength,.rc-level)){flex-direction:column;align-items:stretch}
+.rc-lp-num-box>.rc-level{align-self:flex-start}
 .rc-strength{flex:none;align-self:flex-start;display:inline-flex;align-items:center;max-width:100%;height:24px;padding:0 var(--space-2);border-radius:var(--r-full);font:600 var(--text-xs)/1 var(--font,inherit);white-space:nowrap;cursor:pointer;
   border:1px solid var(--line-2);background:transparent;color:var(--muted)}
 .rc-strength[data-level=mandatory]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}

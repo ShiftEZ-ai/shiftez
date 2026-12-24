@@ -414,12 +414,21 @@ refreshFailed = true; streamBack = false;
 opened.at(-1).emit('error');
 hear('sixth', []);
 const back = streamBack;
-// A followed check may have started unsaid: every wait reads its status at a stream's first pulse, later only the one named.
-listen(); dispatched.length = 0;
-hear('seventh', []); hear('eighth', []); hear('ninth', [{ scope: 'jobs', id: 'job-5' }]);
-const waits = dispatched.filter(d => d.type === 'jobs-changed').map(d => d.detail);
+// A followed check may have started unsaid: every wait reads its status at a stream's first pulse, beside the job that
+// one names (a closed panel hears only its own run's name); later only the one named.
+const told = changes => {
+  dispatched.length = 0;hear('next', changes);
+  return dispatched.filter(d => d.type === 'jobs-changed').map(d => d.detail);
+};
+const end = id => [{ scope: 'jobs', id }];
+listen();
+const waits = [told([]), told([]), told(end('job-5'))];
+listen(); waits.push(told(end('job-5')));
+listen(); waits.push(told(watchedJobs().map(id => end(id)[0])));
+listen(); waits.push(told(null));
 console.log(JSON.stringify({ since, waits, back, resumed: pulses.at(-1).streamResumed, last: streamLost }));
 """)
     assert got['since'] == [None, None, 'first', 'first', 'second', None, None, None, None]
     assert got['back'] is True and got['last'] is False
-    assert got['waits'] == [None, ['job-5']]
+    assert got['waits'][:4] == [[None], [], [['job-5']], [['job-5'], None]]
+    assert [len(detail) for detail in got['waits'][4]] == [6] and got['waits'][5] == [None]

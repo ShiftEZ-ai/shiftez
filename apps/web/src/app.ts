@@ -14360,9 +14360,11 @@ function listen(){
     const jobs=(pulse.changes as LiveChange[]|null)?.filter(c=>c.scope==='jobs');
     const resumed=streamLost;
     streamResumed=resumed;streamLost=false;
+    const ids=!jobs||jobs.some(c=>!c.id)?null:jobs.map(c=>c.id);
+    if(!ids||ids.length)window.dispatchEvent(new CustomEvent('jobs-changed',{detail:ids}));
     // The first pulse of a stream says nothing of a followed job that only started meanwhile: every wait reads now.
-    const any=opening||pulse.changes===null;opening=false;
-    if(any||jobs?.length)window.dispatchEvent(new CustomEvent('jobs-changed',{detail:any||jobs?.some(c=>!c.id)?null:jobs?.map(c=>c.id)}));
+    if(opening&&ids&&[...streamJobs].some(id=>!ids.includes(id)))window.dispatchEvent(new CustomEvent('jobs-changed',{detail:null}));
+    opening=false;
     streamResumed=false;
     if(resumed)streamBack=true;
     // The rule catalogue changed (its projection may be ready): a read waiting on it (api.ts projectionReady) reads again.

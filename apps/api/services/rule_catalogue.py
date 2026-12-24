@@ -1886,6 +1886,12 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
                          'on': body.get('on', True), 'settings': body.get('settings') or {}, 'lines': result['lines']}})
         result['affected_drafts'] = [{'workspace_id': w.id, 'name': w.name, 'revision': w.revision,
             'starts_on': str(w.starts_on), 'ends_on': str(w.ends_on)} for w in affected_workspaces(db, actor, [candidate])]
+    from apps.api.errors import incompatible_supervision
+    result['issues'] = [*result['issues'], *(
+        {'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY',
+         'message': f'Line {n + 1}: weekly rounds and individual spread settings are read-only in this version, '
+                    'so this rule cannot be changed here. Keep the existing rule as it is'}
+        for n, line in enumerate(body.get('lines') or []) if incompatible_supervision(line))]
     return result
 
 
@@ -2364,9 +2370,9 @@ def propose(db, actor, command):
         if line['id'] not in previous:
             line['numbers'] = checked_line['numbers']
             line['settings'] = checked_line['settings']
-    require(not found["issues"], "SOLVER_RULE_INCOMPATIBLE", "Adjust the highlighted lines before proposing", 422, found["issues"])
     from apps.api.errors import require_compatible_overtime_lines, require_compatible_supervision
     require_compatible_supervision((current_definition, command.payload, body))
+    require(not found["issues"], "SOLVER_RULE_INCOMPATIBLE", "Adjust the highlighted lines before proposing", 422, found["issues"])
     require_compatible_overtime_lines((current_definition, command.payload, body))
     validated = s.PolicyDefinition.model_validate({"legacy_lead_conversion": conversion, "rule": {"kind": "catalogue", "id": value.catalogue_id, **body},
                                                     'balance_between_people': balance,

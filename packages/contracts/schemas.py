@@ -3598,6 +3598,14 @@ def _prefix_setting_error(error, prefix):
     _setting_errors([(e['loc'], e['type'], e['msg']) for e in error.errors(include_input=False)], prefix)
 
 
+def _line_number_error(error, line, key):
+    """A number outside its limits, as an error on that line's number: which one, and what it may be."""
+    name = {'min': 'minimum', 'max': 'maximum'}.get(key, key.replace('_', ' '))
+    _setting_errors([(('numbers', key), e['type'], f"Line {line}: change the {name}. " + (
+        'It must be a whole number' if e['type'] == 'int_from_float' else e['msg'].replace('Input should be', 'It must be', 1)))
+        for e in error.errors(include_input=False)], ('lines', line - 1))
+
+
 def _credit_pair_errors(conditions, others):
     if (conditions is not None) != bool(others):
         field = 'credit_conditions' if conditions is None else 'credit_minimum_others'
@@ -4496,7 +4504,10 @@ class CatalogueRule(Schema):
                     raise ValueError(f"Line {n}: the {key.replace('_', ' ')} here is a preference, not mandatory")
                 if self.catalogue_version == 2 and chosen['field'] and number.value is not None:
                     value = int(number.value) if float(number.value).is_integer() else number.value
-                    _validate_primitive_value(chosen['kind'], chosen['field'], value)
+                    try:
+                        _validate_primitive_value(chosen['kind'], chosen['field'], value)
+                    except ValidationError as error:
+                        _line_number_error(error, n, key)
                 if chosen['kind'] == 'block_quota' and chosen['fixed'].get('comparison') == 'target' and number.value is not None:
                     settings = {**entry['default_settings'].get('block_quota', {}), **self.settings.get('block_quota', {}),
                                 **line.settings.get('block_quota', {}), **chosen['fixed']}

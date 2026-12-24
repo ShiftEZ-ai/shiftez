@@ -35,6 +35,7 @@ console.log(JSON.stringify({
         'insights': ['fairness', 'workload', 'exports'],
         'access': ['people', 'routes', 'history'],
         'system': ['imports', 'bulk', 'operations', 'delivery', 'audit', 'feedback'],
+        'console': ['overview', 'organisations', 'jobs', 'incidents'],
     }
 
 
@@ -124,6 +125,21 @@ console.log(JSON.stringify({
     assert got['desktopOnlyKinds'] == []
     assert got['desktopPages'] == {'rules': False, 'programmes': False, 'system': False}
     assert got['phonePages'] == {'home': True, 'requests': True}
+
+
+def test_console_belongs_to_the_operator_alone_and_has_no_phone_tab(client_modules):
+    from packages.contracts.schemas import ROLE_NAMES
+    got = node(f"const r=await import({json.dumps((client_modules / 'routes.js').as_uri())});"
+               f"const {{CAPABILITIES}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});const roles={json.dumps(ROLE_NAMES)};" + r"""
+const tabs=r.PAGE_TABS.console,shown=held=>tabs.filter(t=>t.roles.some(key=>CAPABILITIES[key].some(role=>held.includes(role)))).map(t=>t.key);
+const refusal=(held,part)=>r.routeRefusal({page:'console',part,pageAllowed:shown(held).length>0,planningBlocked:false,allowedTabs:shown(held)});
+console.log(JSON.stringify({phone:tabs.some(t=>t.phone),roles:[...new Set(tabs.flatMap(t=>t.roles))],
+  open:roles.filter(role=>shown([role]).length),others:shown(roles.filter(role=>role!=='operator')),
+  composite:shown(['staff','operator']).length,
+  refused:['',...tabs.map(t=>t.key)].map(part=>refusal(roles.filter(role=>role!=='operator'),part)),
+  admitted:['',...tabs.map(t=>t.key)].map(part=>refusal(['operator'],part))}));""")
+    assert got == {'phone': False, 'roles': ['ui.operator'], 'open': ['operator'], 'others': [], 'composite': 4,
+                   'refused': [{'kind': 'restricted'}] * 5, 'admitted': [None] * 5}
 
 
 def test_system_delivery_tab_belongs_to_the_installation_operator_alone(client_modules):

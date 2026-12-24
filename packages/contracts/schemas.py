@@ -239,9 +239,9 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 }
 # Known pages, tabs, legacy page aliases and literal subroutes; never record IDs or query values.
 APP_ROUTE_PARTS: tuple[str, ...] = (
-    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports",
-    "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
-    "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
+    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
+    "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "incidents", "insights", "issues", "jobs",
+    "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
@@ -722,6 +722,167 @@ class WorkerSlotUsage(Schema):
     interactive_limit: int
     long_solve_limit: int
     cpu_cap: int
+
+
+# ShiftEZ Console (GET /api/console/*, the operator role alone). Every model is an allowlist of operational metadata
+# across organisations: no names, emails, rota or rule content, reasons, payloads or credential material. Adding a
+# field here is a privacy decision (tests/test_operator_console.py pins the exact keys).
+CONSOLE_LIMITS = {"page_size": 50, "max_page_size": 100, "max_offset": 10_000, "organisations": 200, "recent_hours": 24,
+                  "sign_in_days": 7, "workers": 50, "trace_hours": 24, "trace_revisions": 50,
+                  "revision_days": 30, "max_revision_days": 90}
+# The audit families that change how a rota is computed; the first part of the action ("policy.activate" -> "policy").
+ConsoleRevisionKind = Literal["catalogue", "department", "policy", "rule", "planning", "score", "feature_flag"]
+CONSOLE_REVISION_KINDS: tuple[str, ...] = get_args(ConsoleRevisionKind)
+
+
+class ConsoleBuild(Schema):
+    version: str
+    commit: str | None
+    build_date: str | None
+    image_digest: str | None
+    release: str
+
+
+class ConsoleWorker(Schema):
+    worker_id: str
+    release: str
+    started_at: AwareDatetime
+    last_seen_at: AwareDatetime
+    passes: int
+    fresh: bool
+
+
+class ConsoleWorkerState(Schema):
+    worker_liveness: WorkerLiveness
+    worker_health: Literal["healthy", "unknown"]
+    worker_health_reason: Literal["never_seen", "stale", "unreported_version"] | None
+    worker_last_seen_age_seconds: int | None
+    workers_running: int
+
+
+class ConsoleSlotLimits(Schema):
+    interactive_limit: int
+    long_solve_limit: int
+    cpu_cap: int
+
+
+class ConsoleOrganisation(Schema):
+    id: ID
+    timezone: str
+    department_count: int
+    active_jobs: int
+    failed_jobs_24h: int
+    outbox_due: int
+    outbox_failed: int
+    # Deployment-wide limits: every organisation shares these worker slots.
+    worker_slot_limits: ConsoleSlotLimits
+
+
+class ConsoleIncidentCounts(Schema):
+    up: int
+    down: int
+
+
+class ConsoleOverview(Schema):
+    observed_at: AwareDatetime
+    build: ConsoleBuild
+    environment: str
+    database_backend: str
+    operational_faults: dict[str, int]
+    worker_state: ConsoleWorkerState
+    workers: list[ConsoleWorker]
+    organisations: list[ConsoleOrganisation]
+    # More organisations exist than one read covers; the totals below count the listed ones.
+    organisations_truncated: bool
+    job_states: dict[str, int]
+    outbox_states: dict[str, int]
+    incidents_24h: ConsoleIncidentCounts
+
+
+class ConsoleJobAttempt(Schema):
+    attempt: int
+    worker_id: str
+    release: str
+    started_at: AwareDatetime | None
+    completed_at: AwareDatetime | None
+    status: str
+    error_code: str | None
+
+
+class ConsoleJob(Schema):
+    id: ID
+    organisation_id: ID
+    department_id: ID
+    kind: str
+    status: str
+    error_code: str | None
+    attempts: int
+    worker_id: str
+    release: str
+    created_at: AwareDatetime
+    started_at: AwareDatetime | None
+    completed_at: AwareDatetime | None
+    # The latest attempt's start: after a retry, the delay includes the earlier attempts (see attempt_history).
+    queue_delay_ms: int | None
+    run_duration_ms: int | None
+    attempt_history: list[ConsoleJobAttempt]
+
+
+class ConsolePage(Schema):
+    offset: int
+    limit: int
+    has_more: bool
+    organisations_truncated: bool
+
+
+class ConsoleJobPage(ConsolePage):
+    jobs: list[ConsoleJob]
+
+
+class ConsoleTraceRevision(Schema):
+    id: ID
+    action: str
+    kind: ConsoleRevisionKind
+    created_at: AwareDatetime
+    correlation_id: str
+
+
+class ConsoleRevision(ConsoleTraceRevision):
+    organisation_id: ID
+    department_id: ID
+
+
+class ConsoleRevisionPage(ConsolePage):
+    revisions: list[ConsoleRevision]
+    window_days: int
+
+
+class ConsoleJobTrace(Schema):
+    job: ConsoleJob
+    # Newest first: what changed in the job's department in the trace window before it was created.
+    preceding_revisions: list[ConsoleTraceRevision]
+    revisions_truncated: bool
+    window_hours: int
+
+
+class ConsoleIncident(Schema):
+    id: ID
+    organisation_id: ID
+    department_id: ID
+    source: str
+    state: Literal["up", "down"]
+    received_at: AwareDatetime
+
+
+class ConsoleSignInOutcomes(Schema):
+    """Retained sign-in events by outcome only; repeated failures are recorded once per throttling window."""
+    last_24h: dict[str, int]
+    last_7d: dict[str, int]
+
+
+class ConsoleIncidentPage(ConsolePage):
+    incidents: list[ConsoleIncident]
+    sign_in_outcomes: ConsoleSignInOutcomes
 
 
 FeedbackKind = Literal["problem", "suggestion", "confusing", "question"]

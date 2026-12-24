@@ -2320,6 +2320,10 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .ops-tile.ok .ops-dot{background:var(--ok)}.ops-tile.warn .ops-dot{background:var(--warn)}.ops-tile.err .ops-dot{background:var(--err)}
 .ops-tile.err{border-color:var(--err-line)}.ops-tile.warn{border-color:var(--warn-line)}
 .ops-tile strong.text{font-size:calc((var(--text-lg) + var(--text-xl)) / 2);line-height:1.35;padding-top:var(--space-1)}
+/* Console (console.ts): an id beside its Copy, and the sections of a job's trace. */
+.console-id{display:inline-flex;align-items:center;gap:var(--space-1);white-space:nowrap}
+.console-trace+.console-trace{margin-top:var(--space-5)}
+.console-trace h3{margin:0 0 var(--space-2);font-size:var(--text-sm)}
 .ops-queues{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:var(--space-3)}
 .ops-queue{border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--space-3) var(--space-3-5)}
 .ops-queue h3{font-size:var(--text-sm);margin:0 0 var(--space-2-5)}

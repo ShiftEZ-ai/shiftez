@@ -78,6 +78,13 @@ export const PAGE_TABS:Record<string,{key:string;label:string;roles:string[];pho
     {key:'audit',label:'Audit log',roles:[CAPABILITY.AUDIT_READ]},
     {key:'feedback',label:'Feedback',roles:[CAPABILITY.FEEDBACK_READ_ALL]},
   ],
+  // Operational metadata of every organisation: the platform operator alone, on a desktop (the server admits no other role).
+  console:[
+    {key:'overview',label:'Releases & Health',roles:[CAPABILITY.OPERATOR]},
+    {key:'organisations',label:'Organisations',roles:[CAPABILITY.OPERATOR]},
+    {key:'jobs',label:'Jobs & Trace',roles:[CAPABILITY.OPERATOR]},
+    {key:'incidents',label:'Incidents & Revisions',roles:[CAPABILITY.OPERATOR]},
+  ],
 });
 
 export interface Route {page:string;parts:string[];query:URLSearchParams}

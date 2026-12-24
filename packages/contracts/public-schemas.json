@@ -116774,6 +116774,1064 @@
     "title": "FeatureFlagList",
     "type": "object"
   },
+  "ConsoleOverview": {
+    "$defs": {
+      "ConsoleBuild": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "title": "Version",
+            "type": "string"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "build_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Date"
+          },
+          "image_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Digest"
+          },
+          "release": {
+            "title": "Release",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "commit",
+          "build_date",
+          "image_digest",
+          "release"
+        ],
+        "title": "ConsoleBuild",
+        "type": "object"
+      },
+      "ConsoleIncidentCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "up": {
+            "title": "Up",
+            "type": "integer"
+          },
+          "down": {
+            "title": "Down",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "up",
+          "down"
+        ],
+        "title": "ConsoleIncidentCounts",
+        "type": "object"
+      },
+      "ConsoleOrganisation": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
+          },
+          "department_count": {
+            "title": "Department Count",
+            "type": "integer"
+          },
+          "active_jobs": {
+            "title": "Active Jobs",
+            "type": "integer"
+          },
+          "failed_jobs_24h": {
+            "title": "Failed Jobs 24H",
+            "type": "integer"
+          },
+          "outbox_due": {
+            "title": "Outbox Due",
+            "type": "integer"
+          },
+          "outbox_failed": {
+            "title": "Outbox Failed",
+            "type": "integer"
+          },
+          "worker_slot_limits": {
+            "$ref": "#/$defs/ConsoleSlotLimits"
+          }
+        },
+        "required": [
+          "id",
+          "timezone",
+          "department_count",
+          "active_jobs",
+          "failed_jobs_24h",
+          "outbox_due",
+          "outbox_failed",
+          "worker_slot_limits"
+        ],
+        "title": "ConsoleOrganisation",
+        "type": "object"
+      },
+      "ConsoleSlotLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "interactive_limit": {
+            "title": "Interactive Limit",
+            "type": "integer"
+          },
+          "long_solve_limit": {
+            "title": "Long Solve Limit",
+            "type": "integer"
+          },
+          "cpu_cap": {
+            "title": "Cpu Cap",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "interactive_limit",
+          "long_solve_limit",
+          "cpu_cap"
+        ],
+        "title": "ConsoleSlotLimits",
+        "type": "object"
+      },
+      "ConsoleWorker": {
+        "additionalProperties": false,
+        "properties": {
+          "worker_id": {
+            "title": "Worker Id",
+            "type": "string"
+          },
+          "release": {
+            "title": "Release",
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "title": "Last Seen At",
+            "type": "string"
+          },
+          "passes": {
+            "title": "Passes",
+            "type": "integer"
+          },
+          "fresh": {
+            "title": "Fresh",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "worker_id",
+          "release",
+          "started_at",
+          "last_seen_at",
+          "passes",
+          "fresh"
+        ],
+        "title": "ConsoleWorker",
+        "type": "object"
+      },
+      "ConsoleWorkerState": {
+        "additionalProperties": false,
+        "properties": {
+          "worker_liveness": {
+            "enum": [
+              "running",
+              "not_responding",
+              "never_seen"
+            ],
+            "title": "Worker Liveness",
+            "type": "string"
+          },
+          "worker_health": {
+            "enum": [
+              "healthy",
+              "unknown"
+            ],
+            "title": "Worker Health",
+            "type": "string"
+          },
+          "worker_health_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "never_seen",
+                  "stale",
+                  "unreported_version"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Health Reason"
+          },
+          "worker_last_seen_age_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Last Seen Age Seconds"
+          },
+          "workers_running": {
+            "title": "Workers Running",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "worker_liveness",
+          "worker_health",
+          "worker_health_reason",
+          "worker_last_seen_age_seconds",
+          "workers_running"
+        ],
+        "title": "ConsoleWorkerState",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "observed_at": {
+        "format": "date-time",
+        "title": "Observed At",
+        "type": "string"
+      },
+      "build": {
+        "$ref": "#/$defs/ConsoleBuild"
+      },
+      "environment": {
+        "title": "Environment",
+        "type": "string"
+      },
+      "database_backend": {
+        "title": "Database Backend",
+        "type": "string"
+      },
+      "operational_faults": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Operational Faults",
+        "type": "object"
+      },
+      "worker_state": {
+        "$ref": "#/$defs/ConsoleWorkerState"
+      },
+      "workers": {
+        "items": {
+          "$ref": "#/$defs/ConsoleWorker"
+        },
+        "title": "Workers",
+        "type": "array"
+      },
+      "organisations": {
+        "items": {
+          "$ref": "#/$defs/ConsoleOrganisation"
+        },
+        "title": "Organisations",
+        "type": "array"
+      },
+      "organisations_truncated": {
+        "title": "Organisations Truncated",
+        "type": "boolean"
+      },
+      "job_states": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Job States",
+        "type": "object"
+      },
+      "outbox_states": {
+        "additionalProperties": {
+          "type": "integer"
+        },
+        "title": "Outbox States",
+        "type": "object"
+      },
+      "incidents_24h": {
+        "$ref": "#/$defs/ConsoleIncidentCounts"
+      }
+    },
+    "required": [
+      "observed_at",
+      "build",
+      "environment",
+      "database_backend",
+      "operational_faults",
+      "worker_state",
+      "workers",
+      "organisations",
+      "organisations_truncated",
+      "job_states",
+      "outbox_states",
+      "incidents_24h"
+    ],
+    "title": "ConsoleOverview",
+    "type": "object"
+  },
+  "ConsoleJobPage": {
+    "$defs": {
+      "ConsoleJob": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "organisation_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Organisation Id",
+            "type": "string"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "worker_id": {
+            "title": "Worker Id",
+            "type": "string"
+          },
+          "release": {
+            "title": "Release",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "queue_delay_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Delay Ms"
+          },
+          "run_duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Duration Ms"
+          },
+          "attempt_history": {
+            "items": {
+              "$ref": "#/$defs/ConsoleJobAttempt"
+            },
+            "title": "Attempt History",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "organisation_id",
+          "department_id",
+          "kind",
+          "status",
+          "error_code",
+          "attempts",
+          "worker_id",
+          "release",
+          "created_at",
+          "started_at",
+          "completed_at",
+          "queue_delay_ms",
+          "run_duration_ms",
+          "attempt_history"
+        ],
+        "title": "ConsoleJob",
+        "type": "object"
+      },
+      "ConsoleJobAttempt": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "worker_id": {
+            "title": "Worker Id",
+            "type": "string"
+          },
+          "release": {
+            "title": "Release",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          }
+        },
+        "required": [
+          "attempt",
+          "worker_id",
+          "release",
+          "started_at",
+          "completed_at",
+          "status",
+          "error_code"
+        ],
+        "title": "ConsoleJobAttempt",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "offset": {
+        "title": "Offset",
+        "type": "integer"
+      },
+      "limit": {
+        "title": "Limit",
+        "type": "integer"
+      },
+      "has_more": {
+        "title": "Has More",
+        "type": "boolean"
+      },
+      "organisations_truncated": {
+        "title": "Organisations Truncated",
+        "type": "boolean"
+      },
+      "jobs": {
+        "items": {
+          "$ref": "#/$defs/ConsoleJob"
+        },
+        "title": "Jobs",
+        "type": "array"
+      }
+    },
+    "required": [
+      "offset",
+      "limit",
+      "has_more",
+      "organisations_truncated",
+      "jobs"
+    ],
+    "title": "ConsoleJobPage",
+    "type": "object"
+  },
+  "ConsoleJobTrace": {
+    "$defs": {
+      "ConsoleJob": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "organisation_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Organisation Id",
+            "type": "string"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "worker_id": {
+            "title": "Worker Id",
+            "type": "string"
+          },
+          "release": {
+            "title": "Release",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "queue_delay_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Delay Ms"
+          },
+          "run_duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Duration Ms"
+          },
+          "attempt_history": {
+            "items": {
+              "$ref": "#/$defs/ConsoleJobAttempt"
+            },
+            "title": "Attempt History",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "organisation_id",
+          "department_id",
+          "kind",
+          "status",
+          "error_code",
+          "attempts",
+          "worker_id",
+          "release",
+          "created_at",
+          "started_at",
+          "completed_at",
+          "queue_delay_ms",
+          "run_duration_ms",
+          "attempt_history"
+        ],
+        "title": "ConsoleJob",
+        "type": "object"
+      },
+      "ConsoleJobAttempt": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "worker_id": {
+            "title": "Worker Id",
+            "type": "string"
+          },
+          "release": {
+            "title": "Release",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          }
+        },
+        "required": [
+          "attempt",
+          "worker_id",
+          "release",
+          "started_at",
+          "completed_at",
+          "status",
+          "error_code"
+        ],
+        "title": "ConsoleJobAttempt",
+        "type": "object"
+      },
+      "ConsoleTraceRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "catalogue",
+              "department",
+              "policy",
+              "rule",
+              "planning",
+              "score",
+              "feature_flag"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "correlation_id": {
+            "title": "Correlation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "kind",
+          "created_at",
+          "correlation_id"
+        ],
+        "title": "ConsoleTraceRevision",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "job": {
+        "$ref": "#/$defs/ConsoleJob"
+      },
+      "preceding_revisions": {
+        "items": {
+          "$ref": "#/$defs/ConsoleTraceRevision"
+        },
+        "title": "Preceding Revisions",
+        "type": "array"
+      },
+      "revisions_truncated": {
+        "title": "Revisions Truncated",
+        "type": "boolean"
+      },
+      "window_hours": {
+        "title": "Window Hours",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "job",
+      "preceding_revisions",
+      "revisions_truncated",
+      "window_hours"
+    ],
+    "title": "ConsoleJobTrace",
+    "type": "object"
+  },
+  "ConsoleRevisionPage": {
+    "$defs": {
+      "ConsoleRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "catalogue",
+              "department",
+              "policy",
+              "rule",
+              "planning",
+              "score",
+              "feature_flag"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "correlation_id": {
+            "title": "Correlation Id",
+            "type": "string"
+          },
+          "organisation_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Organisation Id",
+            "type": "string"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "action",
+          "kind",
+          "created_at",
+          "correlation_id",
+          "organisation_id",
+          "department_id"
+        ],
+        "title": "ConsoleRevision",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "offset": {
+        "title": "Offset",
+        "type": "integer"
+      },
+      "limit": {
+        "title": "Limit",
+        "type": "integer"
+      },
+      "has_more": {
+        "title": "Has More",
+        "type": "boolean"
+      },
+      "organisations_truncated": {
+        "title": "Organisations Truncated",
+        "type": "boolean"
+      },
+      "revisions": {
+        "items": {
+          "$ref": "#/$defs/ConsoleRevision"
+        },
+        "title": "Revisions",
+        "type": "array"
+      },
+      "window_days": {
+        "title": "Window Days",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "offset",
+      "limit",
+      "has_more",
+      "organisations_truncated",
+      "revisions",
+      "window_days"
+    ],
+    "title": "ConsoleRevisionPage",
+    "type": "object"
+  },
+  "ConsoleIncidentPage": {
+    "$defs": {
+      "ConsoleIncident": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "organisation_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Organisation Id",
+            "type": "string"
+          },
+          "department_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Department Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "up",
+              "down"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "received_at": {
+            "format": "date-time",
+            "title": "Received At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "organisation_id",
+          "department_id",
+          "source",
+          "state",
+          "received_at"
+        ],
+        "title": "ConsoleIncident",
+        "type": "object"
+      },
+      "ConsoleSignInOutcomes": {
+        "additionalProperties": false,
+        "description": "Retained sign-in events by outcome only; repeated failures are recorded once per throttling window.",
+        "properties": {
+          "last_24h": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Last 24H",
+            "type": "object"
+          },
+          "last_7d": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Last 7D",
+            "type": "object"
+          }
+        },
+        "required": [
+          "last_24h",
+          "last_7d"
+        ],
+        "title": "ConsoleSignInOutcomes",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "offset": {
+        "title": "Offset",
+        "type": "integer"
+      },
+      "limit": {
+        "title": "Limit",
+        "type": "integer"
+      },
+      "has_more": {
+        "title": "Has More",
+        "type": "boolean"
+      },
+      "organisations_truncated": {
+        "title": "Organisations Truncated",
+        "type": "boolean"
+      },
+      "incidents": {
+        "items": {
+          "$ref": "#/$defs/ConsoleIncident"
+        },
+        "title": "Incidents",
+        "type": "array"
+      },
+      "sign_in_outcomes": {
+        "$ref": "#/$defs/ConsoleSignInOutcomes"
+      }
+    },
+    "required": [
+      "offset",
+      "limit",
+      "has_more",
+      "organisations_truncated",
+      "incidents",
+      "sign_in_outcomes"
+    ],
+    "title": "ConsoleIncidentPage",
+    "type": "object"
+  },
   "NamedInput": {
     "additionalProperties": false,
     "properties": {

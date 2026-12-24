@@ -82,6 +82,7 @@ CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.Depar
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.FeatureFlagList]
+CLASSES += [s.ConsoleOverview, s.ConsoleJobPage, s.ConsoleJobTrace, s.ConsoleRevisionPage, s.ConsoleIncidentPage]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
@@ -262,6 +263,11 @@ def render():
     content += "export const FEATURE_FLAG_KEY_PATTERN = " + json.dumps(s.FEATURE_FLAG_KEY_PATTERN) + " as const;\n"
     content += "export const FEATURE_FLAG_LIMITS = " + json.dumps(s.FEATURE_FLAG_LIMITS) + " as const;\n"
     content += "export const MONITOR_LIMITS = " + json.dumps(s.MONITOR_LIMITS) + " as const;\n"
+    from packages.contracts.tenancy import JOB_PAYLOADS
+    from packages.domain.worker_contract import JOB_STATES
+    content += "export const CONSOLE_LIMITS = " + json.dumps(s.CONSOLE_LIMITS) + " as const;\n"
+    content += "export const JOB_STATES = " + json.dumps(list(JOB_STATES)) + " as const;\n"
+    content += "export const JOB_KINDS = " + json.dumps(sorted(JOB_PAYLOADS)) + " as const;\n"
     content += "export const MAX_COUNT_BUCKETS = " + str(s.MAX_COUNT_BUCKETS) + ";\n"
     content += "export const CONTENT_PAGE_SIZE = " + str(s.CONTENT_PAGE_SIZE) + ";\n"
     content += "export const CONDITION_FIELDS = " + json.dumps(list(s.CONDITION_FIELDS)) + " as const;\n"

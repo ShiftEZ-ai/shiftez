@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, reads_settled, reconnect, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, reads_settled, reconnect, sign_in, wait_held  # noqa: F401
 from .test_browser_fe_c4 import DESKTOP, PHONE, my_duties
 from .test_browser_live_5x import sign_out_and_in
 from .test_browser_published_changes import local_today
@@ -99,6 +99,25 @@ def test_published_duties_stay_as_possibly_old_and_come_back_by_themselves(brows
         expect(footer.locator('[data-may-be-old]')).to_have_count(1)
         expect(old).to_have_count(1)
         assert seen(page) == before
+        # Retry: it stays while it is read, says so past 15 s, and a read that fails too ends that line, never the notice.
+        held, line = [], page.locator('#main .sk-slow')
+        page.route(DAYS, lambda route: held.append(route))
+        if size is PHONE:  # its sheet covers the notice
+            page.locator('.dock-panel').get_by_role('button', name='Close panel', exact=True).click()
+        banner.get_by_role('button', name='Retry', exact=True).click()
+        wait_held(page, held)
+        page.clock.run_for(16_000)
+        expect(line).to_have_text(re.compile(r'^Still loading · 0:1\d$'))
+        assert seen(page) == before
+        shot(page, f'{name}-5-waiting')
+        page.route(DAYS, FAILURES[failure])
+        for route in held:
+            FAILURES[failure](route)
+        settle(page)
+        page.clock.run_for(1000)
+        expect(line).to_have_count(0)
+        expect(banner).to_have_count(1)
+        expect(footer).to_contain_text('May be out of date')
         page.unroute(DAYS)
         page.clock.run_for(61_000)
         settle(page)

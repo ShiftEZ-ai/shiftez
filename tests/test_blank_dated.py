@@ -230,3 +230,30 @@ def test_a_rolling_limit_has_no_fixed_week_and_takes_the_stricter_answer(days, h
         chosen = {row['shift_id'] for row in result['additions']}
         placed = [d for d, shift in zip(days, world(list(days))['shifts']) if shift['id'] in chosen]
         assert not errors(world(placed), policy)
+
+
+@pytest.mark.parametrize('hours', [False, True], ids=['max_duties', 'max_hours'])
+def test_a_rolling_limit_is_never_looser_than_a_calendar_week(hours):
+    """Whatever the hand-made judge forbids in some calendar week, the same limit over rolling seven days forbids too."""
+    rng, forbidden = random.Random(f'rolling{hours}'), 0
+    for _ in range(150):
+        lines, days, rank_from = drawn(rng, 'a limit a week')
+        if not judged('a limit a week', lines, days, rank_from):
+            continue
+        forbidden += 1
+        policy = rule('a limit a week', lines, hours)
+        for line in policy['definition']['rule']['lines']:
+            line['settings'] = {name: {**setting, 'window': 'rolling', 'window_days': 7} for name, setting in line['settings'].items() if setting}
+        assert errors(world(days, rank_from=rank_from), policy), (lines, days, rank_from)
+    assert forbidden > 40
+
+
+@pytest.mark.parametrize('kind', ['a quota each calendar week', 'a quota each seven days', 'a limit a week'])
+def test_a_must_of_one_week_counts_no_work_of_another(kind):
+    """The person's 3 is a must in the first week and advice from the second on, where everyone's 5 holds: three duties, then four."""
+    lines, days = [(1, 5, MUST, None, None), (2, 9, ADVICE, 7, None), (3, 3, BLANK, None, None)], [0, 1, 2, 7, 8, 9, 10]
+    policy = rule(kind, lines)
+    assert errors(world(days), policy) == set()
+    assert errors(world([0, 1, 2, 3]), policy) == {2} and errors(world([7, 8, 9, 10, 11, 12]), policy) == {0}
+    for engine in (cp_sat, greedy):
+        assert len(engine({**world(days, placed=False), 'policies': [policy]}, 5, deterministic=True)['additions']) == len(days)

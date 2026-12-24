@@ -1,13 +1,27 @@
 """The searched model is gone before the final check, and no way a run can end after that notices."""
 from copy import deepcopy
 import gc
+import resource
 import weakref
 
 import pytest
 
-from packages.domain import cp_sat, solver_summary
+from apps.process_memory import release_memory
+from packages.domain import cp_sat, solver_resume, solver_summary
 from tests.test_generation_stop_grace import stop_clock  # noqa: F401
+from tests.test_ranked_turns_solver import ranked_rule, supervision, three_duties  # noqa: F401
+from tests.test_solver_diagnostic_continuation import shortfall
 from tests.test_solver_search_budget import snapshot, store_checkpoints
+from tests.test_weekly_rounds import weekly
+
+BALLAST = 64 << 20
+
+
+def resident_bytes():
+    """What the process really holds: memory freed inside the heap stays resident until the worker's own release."""
+    release_memory()
+    with open('/proc/self/statm') as statm:
+        return int(statm.read().split()[1]) * resource.getpagesize()
 
 
 def plain(value):
@@ -38,6 +52,19 @@ def held(monkeypatch):
 
 def test_the_final_check_and_summary_run_without_the_searched_model(h, monkeypatch):
     references, seen, released = held(monkeypatch), {}, []
+    discard, weighed = cp_sat._discard_model, []
+
+    def weigh(prepared):
+        # The Python model can be gone while one variable still keeps the native model: only its memory tells.
+        prepared['model'].proto.name = 'x' * BALLAST
+        weighed.append(resident_bytes())
+        discard(prepared)
+
+    def release():
+        released.append(True)
+        weighed.append(resident_bytes())
+
+    monkeypatch.setattr(cp_sat, '_discard_model', weigh)
     originals = {'validating': (cp_sat, 'evaluate'), 'summarizing': (solver_summary, 'summarise')}
     stages = []
     for stage, (owner, name) in originals.items():
@@ -50,10 +77,66 @@ def test_the_final_check_and_summary_run_without_the_searched_model(h, monkeypat
 
         monkeypatch.setattr(owner, name, look)
     result = cp_sat.generate(snapshot(h), 5, deterministic=True, progress=lambda row: stages.append(row['stage']),
-                             checkpoint=store_checkpoints([]),
-                             release_memory=lambda: released.append(gc.collect()))
+                             checkpoint=store_checkpoints([]), release_memory=release)
     assert result['status'] == 'candidate_feasible' and result['score_completed']
     assert len(references) > 5 and seen == {'validating': (1, 0), 'summarizing': (1, 0)}
+    before, after = weighed
+    assert before - after > BALLAST / 2, 'The native model is still in memory'
+
+
+def ranked_duties(supervision):  # noqa: F811
+    data, supervisor, trainees = three_duties(supervision)
+    data['policies'] = [ranked_rule(data, supervisor, [trainees])]
+    return data
+
+
+@pytest.mark.parametrize('path', ['diagnostic', 'diagnostic, resumed', 'resumed', 'resumed by repair', 'ranked turns', 'weekly rounds'])
+def test_every_way_through_the_search_gives_back_every_model(h, supervision, monkeypatch, path):  # noqa: F811
+    """Beside a plain first run: again after a proof of infeasibility, from a checkpoint, and with an order of turns."""
+    diagnostic, saved = 'diagnostic' in path, []
+    data = (shortfall(h, quota=True) if diagnostic else ranked_duties(supervision) if path == 'ranked turns'
+            else weekly(supervision, 3, 1)[0] if path == 'weekly rounds' else snapshot(h))
+    options = {'deterministic': True, '_diagnostic_continuation': diagnostic}
+    if 'resumed' in path:
+        cp_sat.generate(deepcopy(data), 5, checkpoint=store_checkpoints(saved), **options)
+        if path == 'resumed by repair':  # only the places are left of the saved schedule
+            for name in ('has_solution', 'provisional', 'result', 'confirmed'):
+                saved[0].pop(name, None)
+            saved[0]['hint'] = []
+        options['resume_state'] = solver_resume.compress_state(saved[0])
+        saved = []
+    solve, discard, mode = cp_sat.SolverControl.solve, cp_sat._discard_model, cp_sat.set_diagnostic_mode
+    searches, copies, weighed = [], [], []
+
+    def search(prepared, on):
+        searches.append((on, id(prepared['model'])))
+        mode(prepared, on)
+
+    def weigh_copy(control, solver, model, tier):
+        if id(model) != searches[-1][1]:
+            copies.append(tier)
+            model.proto.name = 'x' * BALLAST
+        return solve(control, solver, model, tier)
+
+    def weigh(prepared):
+        prepared['model'].proto.name = 'x' * BALLAST
+        weighed.append(resident_bytes())
+        discard(prepared)
+
+    def release():
+        weighed.append(resident_bytes())
+
+    monkeypatch.setattr(cp_sat, 'set_diagnostic_mode', search)
+    monkeypatch.setattr(cp_sat.SolverControl, 'solve', weigh_copy)
+    monkeypatch.setattr(cp_sat, '_discard_model', weigh)
+    start = resident_bytes()
+    result = cp_sat.generate(deepcopy(data), 5, checkpoint=store_checkpoints(saved), release_memory=release, **options)
+    assert result['status'] == ('candidate_with_gaps' if diagnostic else 'candidate_feasible')
+    assert [on for on, _ in searches] == {'diagnostic': [False, True], 'diagnostic, resumed': [True]}.get(path, [False])
+    assert bool(result.get('preparation_reused')) is (diagnostic or 'resumed' in path)
+    assert copies and ('repair' in copies) is (path == 'resumed by repair')
+    held_before, held_after = (value - start for value in weighed)
+    assert held_before > BALLAST / 2 > held_after, 'A native model, or a copy of it, is still in memory'
 
 
 @pytest.mark.parametrize('ending', ['finished', 'stop_in_summary', 'grace_over_in_check', 'grace_over_in_summary',

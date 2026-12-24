@@ -10,8 +10,8 @@ import pytest
 
 from scripts import ci_test_history
 from scripts.ci_shard_tests import (
-    MATRIX_LIMIT, NO_TESTS_COLLECTED, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser, item_names, matrix, pack,
-    plan_shards, run_order, run_shard, shard_bucket, split_file,
+    MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser,
+    item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -241,6 +241,27 @@ def test_a_hung_test_fails_alone_and_a_marker_extends_its_own_limit(tmp_path, mo
 
     assert run_shard({"tests": [shard]}, "tests", 1, call=call) == 1
     assert sorted(output) == ["FAILED test_hang.py::test_hangs", "PASSED test_hang.py::test_after", "PASSED test_hang.py::test_long"]
+
+
+@pytest.mark.parametrize("parallel", [[], ["-n", "2"]])
+def test_a_stalled_test_shows_its_stack_and_still_passes(tmp_path, monkeypatch, parallel):
+    (tmp_path / "test_stall.py").write_text(
+        "import threading\ndef test_stalls(): threading.Event().wait(2.5)\ndef test_quick(): pass\n", encoding="utf-8")
+    monkeypatch.setattr("scripts.ci_shard_tests.STACK_DUMP_SECONDS", 1)
+    shard = {"full": ["test_stall.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
+    (arguments, _, _), = commands(shard, "tests")
+    result = subprocess.run([sys.executable, *arguments, *parallel, "--rootdir", str(tmp_path), "-p", "no:cacheprovider"],
+                            cwd=tmp_path, capture_output=True, text=True, env={"PYTHONPATH": str(ROOT)}, timeout=100)
+    assert result.returncode == 0 and "2 passed" in result.stdout, result.stdout + result.stderr
+    assert result.stderr.count("Timeout (") == 1 and "in test_stalls" in result.stderr
+
+
+@pytest.mark.parametrize("bucket", ["tests", "browser"])
+def test_every_shard_run_dumps_stacks_before_its_test_timeout(bucket):
+    shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 60, "unit_seconds": 3, "postgres": False}
+    for arguments, _, _ in commands(shard, bucket):
+        assert arguments[arguments.index("-o") + 1] == f"faulthandler_timeout={STACK_DUMP_SECONDS}"
+    assert 0 < STACK_DUMP_SECONDS < TEST_TIMEOUT_SECONDS[bucket]
 
 
 def test_a_failing_run_fails_the_shard_and_an_empty_shard_passes():

@@ -30,6 +30,9 @@ NO_TESTS_COLLECTED = 5
 # and a browser test 195s, in nine main runs (December 2026); the same test can take twice its usual time on a slow
 # runner. pytest-timeout lets a test's own @pytest.mark.timeout replace this.
 TEST_TIMEOUT_SECONDS = {"tests": 600, "browser": 400}
+# A test that runs this long prints every thread's stack once and goes on: pytest never stops, fails or repeats it for
+# this. It names a test stuck in native code, which no test timeout can end, before the job limit cuts the log.
+STACK_DUMP_SECONDS = 180
 # Starlette marks its TestClient __test__ = False, so importing it adds nothing to what a file collects.
 NOT_COLLECTED = {(module, "TestClient") for module in ("fastapi.testclient", "starlette.testclient")}
 MARKER_AUDIT_TEST = "tests/test_postgres_markers.py"
@@ -287,7 +290,8 @@ def commands(shard, bucket, record=False, list_failures=False):
             names, slices = parse_slices(shard[depth])
             plugins = [*(["-p", "scripts.ci_shard_tests"] if slices or list_failures else []),
                        *(["-p", "scripts.ci_test_history"] if record else [])]
-            runs.append((["-m", "pytest", *parallel, *plugins, "-m", marks, *names], slices,
+            runs.append((["-m", "pytest", "-o", f"faulthandler_timeout={STACK_DUMP_SECONDS}", *parallel, *plugins,
+                          "-m", marks, *names], slices,
                          depth == "full" and shard["postgres"]))
     return runs
 

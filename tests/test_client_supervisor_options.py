@@ -1,4 +1,6 @@
 """Synthetic supervisor decisions for the real Move dialog and session editor."""
+import json
+
 import pytest
 
 from tests.test_client_read_recovery import run
@@ -415,6 +417,18 @@ assert.equal(choice.value,'s1');assert.equal(reason.value,'Keep this reason');
 calculate(form);await settle();
 assert.equal(previews.length,2);assert.deepEqual(writes,[]);
 """)
+
+
+# What the server answers when a form reads its sessions as they are now (duty_now.ts readDuties): the rota's version and
+# stage, and the sessions of those days.
+ROTA_READING = r"""
+const reading=path=>String(path).startsWith('/api/workspaces/w1')&&!String(path).endsWith('/lead-context');
+const rotaAs=(path,{revision,shifts:now,status='draft'})=>{
+  const head={...workspace,revision,status};
+  return json(String(path).includes('/parts?')?{workspace_id:'w1',revision,part:'shifts',items:now,total:now.length,offset:0,limit:100,has_more:false}
+    :String(path).includes('view=compact')?{workspace:head}:{workspace:head,shifts:now});
+};
+"""
 
 
 ACCOUNT = r"""
@@ -1325,12 +1339,14 @@ assert.equal(link.value,'s1');assert.ok(!link.disabled);
 """)
 
 
-@pytest.mark.parametrize('case', ['steady', 'answered', 'unproven', 'another-rota', 'named'])
-def test_an_unnamed_live_change_repeats_the_opening_check_only_when_its_inputs_may_have_moved(client_modules, case):
+@pytest.mark.parametrize('case,changed', [*((case, changed) for case in ('steady', 'answered') for changed in (False, True)),
+                                          ('unproven', False), ('another-rota', False), ('named', False)])
+def test_an_unnamed_live_change_repeats_the_opening_check_only_when_its_inputs_may_have_moved(client_modules, case, changed):
     """#3816: the pulse of the save just made named nothing and restarted the next session's check."""
-    run(client_modules, f"const phase='{case}';" + CHANGE_LINK + r"""
+    run(client_modules, f"const phase='{case}',changed={json.dumps(changed)};" + CHANGE_LINK + ROTA_READING + r"""
 const serve=globalThis.fetch,late=hold();
 globalThis.fetch=async(path,opts)=>{
+  if(reading(path))return rotaAs(path,{revision:5,shifts:[changed?{...shift,locked:true}:shift]});
   if(!path.endsWith('supervisor-options'))return serve(path,opts);
   const q=JSON.parse(opts.body);options.push(q);if(phase!=='answered')await late.promise;return json(optionsAnswer(q));
 };
@@ -1342,11 +1358,20 @@ const kept=steady==='w1'&&phase!=='named';
 assert.equal(options.length,kept?1:2);
 late.send();await settle();assert.ok(!link.disabled);assert.equal(options.length,kept?1:2);
 if(!kept)process.exit(0);
-// The rota read behind that pulse says it moved: the form stops, whatever its kept answer said.
-window.dispatchEvent(new CustomEvent('rota-revision',{detail:{id:'w1',revision:5}}));await settle();
-submit(form);await settle();
-assert.deepEqual(writes,[]);assert.match(form.textContent,/rota changed.*reopen/i);
-assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]/);
+// The rota read behind that pulse says it moved: the kept answer ends at once, before anything else is known.
+await api.request('/api/workspaces/w1?view=compact');
+assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]/);assert.ok(link.disabled);
+if(changed){
+  for(let i=0;i<400&&!/Nothing of yours is saved yet/.test(form.textContent);i++)await settle();
+  submit(form);await settle();
+  assert.deepEqual(writes,[]);assert.match(form.textContent,/This session changed: its lock\. Nothing of yours is saved yet/);
+  assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[123]/);
+}else{
+  // Its own session is as it was: asked once more, at the new version, and saved there.
+  for(let i=0;i<400&&link.disabled;i++)await settle();
+  assert.deepEqual(options.map(q=>q.expected_revision),[4,5]);assert.equal(link.value,'s1');
+  submit(form);await issued.promise;assert.deepEqual(writes.map(q=>q.expected_revision),[5]);assert.equal(options.length,2);
+}
 """)
 
 

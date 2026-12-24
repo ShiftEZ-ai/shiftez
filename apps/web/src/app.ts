@@ -13,6 +13,7 @@ import {endRotaVisit} from './rota_visit.js';
 import {quotaPanel, quotaUnits, type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
+import {sendOnceMore} from './duty_now.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
 import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,focusRedrawnMain,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
@@ -7989,7 +7990,9 @@ async function setLocked(data:WorkspaceData,shifts:Row[],on:boolean){
   if(!shifts.length)return;
   // Every Lock and Unlock comes here: held (sessionsHeld), it says why instead of sending what the server refuses.
   if(sessionsHeld(data)){notify(onlyRotaCoordinator('lock'),'info');return;}
-  await command('shift.action',{workspace_id:data.workspace.id,shift_ids:shifts.map(s=>s.id),action:on?'lock':'unlock',reason:on?'Locked on the schedule':'Unlocked on the schedule'},undefined,data.workspace.revision);
+  await sendOnceMore(data.workspace,shifts,`Nothing was ${on?'locked':'unlocked'}`,rota=>
+    command('shift.action',{workspace_id:rota.id,shift_ids:shifts.map(s=>s.id),action:on?'lock':'unlock',reason:on?'Locked on the schedule':'Unlocked on the schedule'},undefined,rota.revision),
+    changed=>changed.every(c=>c.fields.join()==='locked')?`Already ${on?'locked':'unlocked'} by somebody else.`:'');
   const what=shifts.length===1?'Session':plural(shifts.length,'session');
   notify(on?`${what} locked: auto-schedule keeps ${shifts.length===1?'it':'them'} as ${shifts.length===1?'it is':'they are'}.`:`${what} unlocked.`);
   await refresh();

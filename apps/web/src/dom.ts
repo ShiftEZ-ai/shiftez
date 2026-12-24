@@ -2792,7 +2792,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
     bar = made.bar; root.append(bar); made.keep.focus();
   }
   root.dataset.guarded='';guarded.set(root,dirty);
-  return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose};
+  return {tryClose:()=>tryCloseThen(close), tryCloseThen, dirty, reset, dispose, touch:()=>{touched.add(root);}};
 }
 /** The one unsaved-changes choice, for a dialog or panel (guard) and for leaving a page (leaveGuard): "Not saved." and
  *  what happens, Keep editing (first, focused) and Discard changes — or Leave, when what is unsaved is kept anyway. */

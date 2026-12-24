@@ -4,8 +4,9 @@ import type {Row} from './types.js';
 
 /** The Week and Month grid keeps the cells a redraw would draw again exactly as they are (#4496): a save changes one of a
  *  thousand cells, and building the others again took most of the redraw. A cell is kept only when everything it was
- *  drawn from is equal (CellInputs, and the view's own settings and lists); else it is drawn. Its nodes move to the new
- *  grid in the moment that grid enters the page, so a redraw that is given up leaves the grid on screen whole. */
+ *  drawn from is equal (CellInputs, and the facts of planner_week.ts CELL_FACTS, where a new one is entered); else it is
+ *  drawn. Its nodes move to the new grid in the moment that grid enters the page, so a redraw that is given up leaves the
+ *  grid on screen whole. */
 
 /** What the controls inside a cell do and say, by id, answered by the newest draw. */
 export interface CellActs {

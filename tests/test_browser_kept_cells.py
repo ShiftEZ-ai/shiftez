@@ -13,7 +13,7 @@ pytestmark = pytest.mark.browser
 
 # A grid in the page, redrawn after each random edit (`steps` of them) as a save redraws it, against one drawn from
 # nothing. `kinds` counts the edits, so a run that never tried one of them is no proof of it.
-GRID = """async ([unit, seed, steps, stay]) => {
+GRID = """async ([unit, seed, steps, stay, watch]) => {
   const m = await window.importBundle('planner_week.js');
   let state = seed; const random = n => {state = (state * 1103515245 + 12345) % 2147483648; return Math.floor(state / 65536) % n;};
   const count = unit === 'month' ? 28 : 7, first = Date.UTC(2026, 9, 4);
@@ -27,9 +27,9 @@ GRID = """async ([unit, seed, steps, stay]) => {
     s.participants = [seat(s), seat(s)]; return s;};
   let data = {workspace: {id: 'kept', revision: 1, status: 'draft', starts_on: days[0], ends_on: '2026-11-30', validation: {findings: [], coverage: [], stale_shift_ids: []}},
     shifts: Array.from({length: count * 6}, (_, i) => session(i)), wishes: []};
-  let fresh = true; const selected = new Set();
+  let fresh = true, editable = true, held = null; const selected = new Set(), before = [];
   const patch = (i, f) => {data = {...data, shifts: data.shifts.map((s, n) => n === i ? f(s) : s)};};
-  const check = f => {data = {...data, workspace: {...data.workspace, validation: f({...data.workspace.validation})}};};
+  const check = f => {if (!data.workspace.validation) return; data = {...data, workspace: {...data.workspace, validation: f({...data.workspace.validation})}};};
   const any = () => random(data.shifts.length), sid = () => data.shifts[any()].id;
   const EDITS = {
     person: () => patch(any(), s => ({...s, participants: [...s.participants.slice(1), seat(s)]})),
@@ -53,11 +53,20 @@ GRID = """async ([unit, seed, steps, stay]) => {
     renamed: () => {const i = random(40); ctx.catalogues = {...ctx.catalogues, people: ctx.catalogues.people.map((p, n) => n === i ? {...p, display_name: 'Renamed ' + serial++} : p)};},
     coloured: () => {m.weekView.colourBy = m.weekView.colourBy === 'service' ? 'type' : 'service';},
     dense: () => {m.weekView.compact = !m.weekView.compact;},
+    leave: () => patch(any(), s => {const p = s.participants[0]; return p ? {...s, double_booking_conflicts: s.double_booking_conflicts?.length ? [] :
+      [{code: 'UNAVAILABLE', person_id: p.person_id, shift_id: s.id}]} : s;}),
+    wish: () => patch(any(), s => ({...s, participants: s.participants.map((p, i) => i ? p : {...p, wish_effects: p.wish_effects?.length ? [] : [{effect: random(2) ? 'against' : 'grants'}]})})),
+    lost_role: () => {ctx.me = {...ctx.me, roles: ctx.me.roles?.length ? [] : ['approver']}; editable = !editable;},
+    submitted: () => {data = {...data, workspace: {...data.workspace, status: data.workspace.status === 'draft' ? 'submitted' : 'draft'}};},
+    unchecked: () => {const {validation, ...w} = data.workspace; if (validation) {held = validation; data = {...data, workspace: w};} else data = {...data, workspace: {...w, validation: held}};},
+    undo: () => {if (before.length) data = before.splice(-1 - random(Math.min(3, before.length)))[0];},
   };
   const period = {days, page: 0, has_previous: false, has_next: false, unit};
-  const draw = live => {const hooks = {name: p => (p && p.display_name) || '', code: () => 'X', details: () => {}, dnd: n => n, proposal: null, editable: true, fresh, selected,
-      onSelect: () => {}, refresh: async () => {}, lock: () => {}, ...(live ? {live: () => data} : {})};
-    return m.weekGrid(ctx, data, data.shifts, period, () => {}, hooks);};
+  const reads = new Set(), during = () => /cellContent/.test(new Error().stack); if (watch) Error.stackTraceLimit = 60;
+  const spy = (o, deep = {}) => !watch ? o : new Proxy(o, {get(target, key) {if (typeof key === 'string' && during()) reads.add(key); return deep[key] || target[key];}});
+  const draw = live => {const hooks = spy({name: p => (p && p.display_name) || '', code: () => 'X', details: () => {}, dnd: n => n, proposal: null, editable, fresh, selected,
+      onSelect: () => {}, refresh: async () => {}, ...(editable ? {lock: () => {}} : {}), ...(live ? {live: () => data} : {})});
+    return m.weekGrid(spy(ctx), spy(data, {workspace: spy(data.workspace)}), data.shifts, period, () => {}, hooks);};
   const words = root => {const copy = root.cloneNode(true); copy.querySelectorAll('.wk-nav').forEach(n => n.remove());
     for (const n of [copy, ...copy.querySelectorAll('*')]) {for (const c of ['is-changed', 'is-new', 'rk-pinnable']) n.classList.remove(c); if (!n.className) n.removeAttribute('class');
       n.removeAttribute('tabindex'); n.removeAttribute('data-lg-width'); n.removeAttribute('data-lg-key'); n.removeAttribute('hidden');
@@ -72,7 +81,7 @@ GRID = """async ([unit, seed, steps, stay]) => {
     let root = draw(true); host.append(root);
     for (let i = 0; i < steps && !wrong; i++) {
       for (const n of root.querySelectorAll('.wk-cell>*')) seen.add(n);
-      const names = Object.keys(EDITS), name = i < names.length ? names[i] : names[random(names.length)]; EDITS[name](); kinds[name] = (kinds[name] || 0) + 1;
+      const names = Object.keys(EDITS), name = i < names.length ? names[i] : names[random(names.length)]; if (name !== 'undo') before.push(data); EDITS[name](); kinds[name] = (kinds[name] || 0) + 1;
       if (i % 5 === 4) {draw(true); /* a redraw given up before it is shown takes nothing off the screen */}
       const next = draw(true); (window.__oldGrids ||= []).push(new WeakRef(root.querySelector('.wk-grid'))); root.replaceWith(next); root = next; await tick();
       const cells = [...root.querySelectorAll('.wk-cell>*')], old = cells.filter(n => seen.has(n)).length; kept += old; all += cells.length;
@@ -81,7 +90,8 @@ GRID = """async ([unit, seed, steps, stay]) => {
     }
     if (stay) window.__lastGrid = root;
   } finally {if (!stay) host.remove(); Object.assign(m.weekView, was);}
-  return {wrong, kinds, kept, all};
+  const facts = m.CELL_FACTS;
+  return {wrong, kinds, kept, all, reads: [...reads].sort(), known: [...Object.keys(facts.view), ...facts.whole, ...Object.keys(facts.apart)]};
 }"""
 
 
@@ -91,10 +101,26 @@ def test_a_redraw_that_keeps_cells_equals_one_from_scratch(browser, live_server,
     try:
         navigate(page, 'people')
         for seed in (1, 2):
-            seen = page.evaluate(GRID, [unit, seed, 45])
+            seen = page.evaluate(GRID, [unit, seed, 70])
             assert seen['wrong'] is None, seen
-            assert len(seen['kinds']) == 20, seen['kinds']
+            assert len(seen['kinds']) == 26, seen['kinds']
             assert seen['kept'] > seen['all'] / 2, seen  # it is the kept cells that are compared
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('unit', ['week', 'month'])
+def test_every_fact_a_cell_is_drawn_from_is_entered(browser, live_server, h, unit):
+    """A cell is kept while its facts are equal, so one that is read but not entered in planner_week.ts CELL_FACTS would
+    leave an old answer on screen. Every hook, account, list and rota field read while a cell is drawn is watched."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        seen = page.evaluate(GRID, [unit, 5, 60, False, True])
+        assert seen['wrong'] is None and len(seen['kinds']) == 26, seen
+        assert {'editable', 'me', 'catalogues', 'status'} <= set(seen['reads']), seen['reads']  # the watch sees the reads
+        missing = set(seen['reads']) - set(seen['known'])
+        assert not missing, f'{sorted(missing)}: a cell reads these. Enter them in CELL_FACTS (planner_week.ts), or in cellInputs when they belong to one session'
     finally:
         context.close()
 

@@ -946,6 +946,31 @@ export function colourRule(ctx:Context,days:readonly string[],key:Legend){
     chip.prepend(el('span',{class:'tod-code','aria-hidden':'true'},partOf(s).code));};
   return {hue,seen,seenChip,heldTags,codeMark};
 }
+type ViewFacts={hooks:WeekHooks;w:Row;data:WorkspaceData;checks:boolean;bands:boolean};
+/** Everything a Week or Month cell is drawn from, beside its own sessions' rows, findings, cover and names (cellInputs).
+ *  A redraw keeps a cell on screen when all of it is equal, so **a new fact that a cell shows must be entered here**, or
+ *  the old answer stays on screen. tests/test_browser_kept_cells.py watches what a cell reads and names one missing.
+ *  - `view`: facts of the whole grid. Any change draws every cell. By the name of the hook or field a cell reads.
+ *  - `whole`: compared as a whole (the view's settings, the account, the lists), so a new field in them is covered.
+ *  - `apart`: read by a cell but no reason to draw it: why, in words.
+ *  A fact of one session belongs to cellInputs instead; one that turns for every session at once to the keeper's `turn`. */
+export const CELL_FACTS={
+  view:{
+    editable:({hooks}:ViewFacts)=>hooks.editable,lock:({hooks}:ViewFacts)=>!!hooks.lock,sessionsHeld:({hooks}:ViewFacts)=>!!hooks.sessionsHeld,
+    fixedHeld:({hooks}:ViewFacts)=>!!hooks.fixedHeld,menu:({hooks}:ViewFacts)=>!!hooks.menu,kept:({hooks}:ViewFacts)=>!!hooks.kept,
+    hidePlanningBadges:({hooks}:ViewFacts)=>!!hooks.hidePlanningBadges,checks:({checks}:ViewFacts)=>checks,
+    id:({w}:ViewFacts)=>w.id,status:({w}:ViewFacts)=>w.status,validation:({w}:ViewFacts)=>!!w.validation,context:({data}:ViewFacts)=>data.context,
+    month:({bands}:ViewFacts)=>bands,today:()=>departmentToday(),phone:()=>phoneQuery.matches,advisory:()=>showAdvisory(),
+  },
+  whole:['me','catalogues','weekView'],
+  apart:{
+    open:'a grid with it keeps no cell',proposal:'a grid with one keeps no cell',live:'a grid without it keeps no cell',
+    fresh:'only the coverage word shows it: brought up to date in every kept cell (turn)',
+    selected:'the boxes are set in every kept cell (turn)',
+    name:'the names as drawn are in cellInputs',dnd:'a name can be dragged when the draft is editable',
+    workspace:'its fields are entered one by one',
+  },
+} as const;
 export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks){
   const zone=ctx.me.organisation.timezone,w=data.workspace,checked=!!w.validation,checks=hooks.checks!==false;
   const stale=hooks.checkEnded?.()?new Set<string>():new Set(w.validation?.stale_shift_ids||[]);
@@ -1164,8 +1189,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const keep=typeof customElements!=='undefined'&&!!hooks.live&&!hooks.open&&!hooks.proposal&&!weekView.forPrint;if(!keep)marked=null;
   const keeper=cellKeeper(grid,{keep,link,
     // Written out now: a setting changed in place later is another view.
-    view:[JSON.stringify([[w.id,w.status,!!w.validation,unit,bands,zone,departmentToday(),data.context,hooks.editable,checks,!!hooks.hidePlanningBadges,!!hooks.lock,!!hooks.sessionsHeld,
-      !!hooks.fixedHeld,!!hooks.menu,!!hooks.kept,phoneQuery.matches,showAdvisory()],weekView,ctx.me]),Object.entries(lists)],
+    view:[JSON.stringify([Object.values(CELL_FACTS.view).map(fact=>fact({hooks,w,data,checks,bands})),weekView,ctx.me]),Object.entries(lists)],
     record:build=>{const drawn:CellMark[]=[],was=sink;watchingMarks(mark=>{drawn.push(mark);was.mark(...mark);},build);return drawn;},
     slot:()=>{const slot:MarkSlot={marks:[],loose:false};marked?.push(slot);return slot;},
     shown:moved=>{const drawn=marked||[];marked=null;if(!moved)return;

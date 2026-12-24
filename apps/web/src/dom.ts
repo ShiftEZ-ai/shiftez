@@ -3700,6 +3700,13 @@ export function sessionBack(){
 }
 /** Forms that settle an unconfirmed save by themselves, against the rota's revision (draft_impact.ts). */
 export const settlesItself=new WeakSet<HTMLFormElement>();
+/** What every field of a form holds now. `without`: a field judged apart. */
+export const formValues=(form:HTMLElement,without?:Element)=>JSON.stringify([...form.querySelectorAll<HTMLInputElement&HTMLSelectElement>('input,select,textarea')]
+  .filter(c=>c!==without).map(c=>[c.value,c.checked,[...c.selectedOptions||[]].map(o=>o.value)]));
+/** A list the form needs did not load (needed_read.ts). `again` reads it once more, and never saves. */
+export class NotLoaded extends Error{constructor(message:string,readonly again:()=>Promise<unknown>){super(message);}}
+/** Tells a form that such a list is there now, whoever asked for it again. */
+export const nowLoaded=(form:Element|null|undefined)=>form?.dispatchEvent(new Event('needed-read'));
 /** The one form body (fields, error line, Cancel and Save, steps): in a modal dialog (formDialog) or a docked side panel. */
 export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build:(form:HTMLFormElement)=>()=>Promise<void>,submitLabel='Save',refusalAction?:RefusalAction){
     const form=el('form',{class:'form-grid',novalidate:true}),error=el('div',{class:'span-2','aria-live':'assertive'});
@@ -3718,6 +3725,10 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     });
     // An invalid field in a closed section: open it, so the browser can focus the field and say what is wrong.
     form.addEventListener('invalid',e=>{for(let d=(e.target as Element).closest('details');d;d=d.parentElement?.closest('details')??null)d.open=true;},true);
+    // The list a save waited for in vain is there after all: the refusal goes, and the save is the person's to press again.
+    form.addEventListener('needed-read',()=>{if(error.querySelector('[data-not-loaded]')){
+      error.replaceChildren(note(`Loaded. Press “${submit.textContent?.trim()}” to save.`,'info'));
+      if(document.activeElement===document.body)submit.focus({preventScroll:true});}});
     // An impact asked for (Calculate again, Save) answers the refusal afresh. An automatic one (the pause after typing, whose
     // input already cleared it) answers none: finishing just after Save, it wiped the refusal Save had just said.
     form.addEventListener('impact-calculated',e=>{if((e as CustomEvent<{asked?:boolean}|null>).detail?.asked!==false)error.replaceChildren();});
@@ -3725,8 +3736,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     // so the server answers them with that save. Other values would be a second record, and so would the same ones of a bulk
     // change, whose new preview makes it another command. So that press first asks for the first save's receipt.
     let unsure:{error:unknown;values:string}|undefined,touched=false;
-    const values=()=>JSON.stringify([...form.querySelectorAll<HTMLInputElement&HTMLSelectElement>('input,select,textarea')]
-      .map(c=>[c.value,c.checked,[...c.selectedOptions||[]].map(o=>o.value)]));
+    const values=()=>formValues(form);
     // A choice kept outside such a field (a picker's list) says so on its own element. A field that is only left is no edit.
     for(const type of ['input','change'])form.addEventListener(type,e=>{if(!(e.target as Element).matches?.('input,select,textarea'))touched=true;});
     /** True: the press ends here, and the form says why. */
@@ -3765,6 +3775,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           // D-4: a refusal the server marks recoverable (the rota moved during preparation) is one press away: Retry sends
           // this form again, with everything entered kept.
           if((e as {details?:{recoverable?:boolean}}).details?.recoverable)said.append(' ',button('Retry',()=>form.requestSubmit(),'secondary small'));
+          if(e instanceof NotLoaded){said.setAttribute('data-not-loaded','');said.append(' ',button('Try again',e.again,'secondary small'));}
           const action=refusalAction?.(e,close);
           if(action)said.append(' ',action);
           const field=document.activeElement as HTMLInputElement|null;

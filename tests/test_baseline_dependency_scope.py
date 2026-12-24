@@ -172,6 +172,8 @@ def test_a_queued_run_can_be_taken_up_by_a_v0_1_2_worker(world):
     """That worker checks `baseline.manifest` without binding the organisation. Row security hides the manifest from it,
     so a run that carried the key would fail with BASELINE_INVALID during an update."""
     h, owner, _people, _records, drafts = world
+    if owner.dialect.name != "postgresql":
+        pytest.skip("row security is PostgreSQL's")
     here = next(iter(drafts))
     queued = h.command("coordinator", "job.create", {
         "workspace_id": drafts[here]["id"], "kind": "generation"}, revision=drafts[here]["revision"])["job"]

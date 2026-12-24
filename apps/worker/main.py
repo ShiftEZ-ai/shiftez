@@ -936,10 +936,24 @@ def failed_generation_receipt(terminal):
     return None
 
 
+def _department_organisation_id(db, department_id):
+    return db.scalar(select(m.Department.organisation_id).where(m.Department.id == department_id))
+
+
+def _bind_department_organisation(db, department_id):
+    from apps.api.db import bind_organisation
+
+    organisation_id = _department_organisation_id(db, department_id)
+    if organisation_id is not None:
+        bind_organisation(db, organisation_id)
+    return organisation_id
+
+
 def retain_generation_completion(db, job, result):
     from apps.api.workspace_baselines import bind_generation_baseline_reference, verify_generation_snapshot
     from .generation_evidence import prepare_completed_candidate_evidence, persist_completed_candidate_evidence
 
+    _bind_department_organisation(db, job.department_id)
     workspace = db.get(m.Workspace, job.workspace_id)
     bound_snapshot, baseline = bind_generation_baseline_reference(db, workspace, job.input_snapshot)
     if baseline is None:
@@ -1210,7 +1224,6 @@ def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=No
 
 def claim_job(db, *, recovering_worker=None, kinds=None):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job."""
-    from apps.api.db import bind_organisation
     from apps.api.workspace_baselines import bind_generation_baseline_reference, retain_terminal_generation_manifest
 
     require_current_schema(db)
@@ -1236,13 +1249,10 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
     for old in expired:
         expired_release = expired_releases.get(old.worker_id)
         if old.kind == 'generation':
-            department = db.get(m.Department, old.department_id)
-            if department is not None:
-                if bound_org is None:
-                    bind_organisation(db, department.organisation_id)
-                    bound_org = department.organisation_id
-                elif department.organisation_id != bound_org:
-                    continue
+            if bound_org is None:
+                bound_org = _bind_department_organisation(db, old.department_id)
+            elif _department_organisation_id(db, old.department_id) != bound_org:
+                continue  # one organisation per pass; the next pass settles the others
         log.warning('job_worker_lost', extra={'job_id': old.id, 'kind': old.kind, 'stage': progress_stage(old.progress),
                                               'attempt': old.attempts, 'worker_id': old.worker_id})
         if old.kind == generation_sequence.KIND:
@@ -1733,7 +1743,6 @@ def generation_finish_reader(engine):
 
 
 def prepare_generation_finish(engine, claim, result, error, *, progress, error_detail):
-    from apps.api.db import bind_organisation
     with transaction(generation_finish_reader(engine)) as db, db.no_autoflush:
         if engine.dialect.name == 'sqlite':
             db.execute(text('BEGIN'))
@@ -1741,8 +1750,7 @@ def prepare_generation_finish(engine, claim, result, error, *, progress, error_d
         job, version = generation_finish_row(db, claim)
         if not owns_running_attempt(job, claim):
             return None
-        if (department := db.get(m.Department, job.department_id)) is not None:
-            bind_organisation(db, department.organisation_id)
+        _bind_department_organisation(db, job.department_id)
         snapshot, retained_metadata = job.input_snapshot, job.read_metadata
         check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
         context = generation_finish_context(db, job, claim, check_policies=check_policies)
@@ -1796,11 +1804,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
         generation_sequence.finish(db, job, outcome)
         return True
     if job.kind == 'generation':
-        from apps.api.db import bind_organisation
         from .generation_evidence import persist_completed_candidate_evidence
 
-        if (department := db.get(m.Department, job.department_id)) is not None:
-            bind_organisation(db, department.organisation_id)
         with db.no_autoflush:
             if prepared is not None:
                 expected_version, expected_context, completion, encoded, snapshot, completed_at_token, metadata = prepared
@@ -1812,6 +1817,8 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 if generation_finish_context(db, job, claim, snapshot=snapshot, check_policies=check_policies) != expected_context:
                     raise GenerationFinishChanged()
             else:
+                # Only this path reads the baseline manifest here; a prepared finish read it before the writer.
+                _bind_department_organisation(db, job.department_id)
                 check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
                 context = generation_finish_context(db, job, claim, check_policies=check_policies)
                 completion = prepare_generation_result(db, job, claim, result, error, context,
@@ -2373,8 +2380,7 @@ def prepare_deferred_generation(engine, claim, settings):
                 and workspace.archived_at is None, 'STALE_INPUTS',
                 'The rota changed before auto-scheduling started', 409)
         department = db.get(m.Department, workspace.department_id)
-        from apps.api.db import bind_organisation
-        bind_organisation(db, department.organisation_id)
+        _bind_department_organisation(db, workspace.department_id)
         identity = db.get(m.Identity, job.requested_by)
         require(identity is not None and not identity.disabled, 'ACCESS_REVOKED', 'The requester no longer has access', 403)
         actor = Actor(identity.id, workspace.department_id, department.organisation_id,

@@ -12,7 +12,7 @@ from apps.api.db import transaction
 from tests.test_client_form_answers import FORM_DOM
 from tests.test_client_read_recovery import run
 from tests.test_client_supervisor_options import ACCOUNT, MOVE
-from tests.test_client_toast_save import CLOCK
+from tests.client_clock import RUNNING_CLOCK
 
 SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
 CSS = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'public' / 'assets' / 'app.css'
@@ -244,7 +244,7 @@ console.log(JSON.stringify({
 
 
 def test_move_dialog_preview_findings_refusal_submit_and_single_undo(client_modules):
-    script = FORM_DOM + FAKE_EXT + CLOCK + f"""
+    script = FORM_DOM + FAKE_EXT + RUNNING_CLOCK + f"""
 globalThis.window=globalThis;const ev=new EventTarget();
 window.addEventListener=ev.addEventListener.bind(ev);window.removeEventListener=ev.removeEventListener.bind(ev);window.dispatchEvent=ev.dispatchEvent.bind(ev);
 const calls=[];
@@ -309,7 +309,7 @@ const dlg1=body.querySelector('dialog');
 const refusedText=dlg1.textContent;
 const callsBeforeResubmit=calls.length;
 dlg1.querySelector('form').dispatchEvent(new Event('submit',{{bubbles:true,cancelable:true}}));
-await new Promise(r=>realSetTimeout(r,40));
+await new Promise(r=>setTimeout(r,1000));  // a second passes on the virtual clock: nothing is sent
 const callsAfterResubmit=calls.length;
 dlg1.remove();
 
@@ -371,18 +371,29 @@ const stale=()=>new Response(JSON.stringify({error:{code:'STALE_REVISION',messag
   details:{recoverable:true}}}),{status:409,headers:{'content-type':'application/json'}});
 if(!moving&&mode!=='answer')ctx.catalogues.assignment_types[0].definition={};
 const snapshot=JSON.stringify(shifts);
+// The rota as the server has it once it moved on (`version`): the session of the form as it was, or changed by somebody.
+// A new session has none of its own: there the rota has left the draft stage.
+let version=5;
+const until=async met=>{for(let i=0;i<400&&!met();i++)await settle();};
+const changedWords=adding?/no longer a draft/:!moving?/This session changed\. Nothing of yours is saved yet\..*Location.*Continue/:/changed: the location\. Nothing of yours is saved yet\. Reopen/;
+const rotaNow=path=>{
+  const now=structuredClone(shifts);if(changed)now[0].location_id='elsewhere';
+  const head={...workspace,revision:version,status:changed&&adding?'submitted':'draft'};
+  return json(path.includes('/parts?')?{revision:version,items:now,has_more:false,limit:100}:path.includes('view=compact')?{workspace:head}:{workspace:head,shifts:now});
+};
 globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/workspaces/w1')&&!path.endsWith('/lead-context'))return rotaNow(path);
   if(mode==='clock'&&path.startsWith('/api/time/resolve?'))await clock.promise;
   if(path.endsWith('supervisor-options')){
     const q=JSON.parse(opts.body);options.push(q);
     return json(answer(q,{is_trainee:false,eligible_ids:[],decisions:[]}));
   }
-  if(path.endsWith('preview')&&mode==='preview-stale'){previews.push(JSON.parse(opts.body));return stale();}
+  if(path.endsWith('preview')&&mode==='preview-stale'&&!previews.length){previews.push(JSON.parse(opts.body));return stale();}
   if(path!=='/api/commands')return serve(path,opts);
   const q=JSON.parse(opts.body);
   if(q.kind==='workspace.undo'){undoSent.send(q);return undoReply.promise;}
   writes.push(q);issued.send();
-  if(mode==='stale')return stale();
+  if(mode==='stale'&&writes.length===1)return stale();
   return json({workspace:{...workspace,revision:q.expected_revision+1},shifts:[],removed_shift_ids:[]});
 };
 """
@@ -408,7 +419,9 @@ const undo=async()=>{
   assert.equal(request.payload.undo_of,'previous');
   return {finish:async()=>{
     undoReply.send(json({workspace:{...workspace,revision:5},shifts:[],removed_shift_ids:[]}));
-    await done;await settle();assert.equal(api.knownRevision('w1'),5);
+    await done;await settle();
+    // A queued save may have gone through by now, unless the form had to stop.
+    if(changed)assert.equal(api.knownRevision('w1'),5);else assert.ok(api.knownRevision('w1')>=5);
   }};
 };
 """
@@ -419,14 +432,15 @@ REVISION = REVISION_SETUP + OPEN_REVISION
 
 @pytest.mark.parametrize('kind', ['shift.update', 'draft.move', 'shift.create'])
 @pytest.mark.parametrize('mode', ['queued', 'stale', 'unchanged', 'preview-stale'])
-def test_open_form_pins_queued_edits_and_requires_reopening_on_conflict(client_modules, kind, mode):
-    run(client_modules, f"const kind='{kind}',mode='{mode}';" + REVISION + r"""
+@pytest.mark.parametrize('changed', [False, True])
+def test_open_form_pins_queued_edits_and_stops_only_when_its_session_changed(client_modules, kind, mode, changed):
+    run(client_modules, f"const kind='{kind}',mode='{mode}',changed={json.dumps(changed)};" + REVISION + r"""
 if(mode==='queued'){
   const pending=await undo(),reported=hold();
   // The queued command checks its body asynchronously after Undo. Wait for the form or a stray write.
-  N.prototype.scrollIntoView=function(){if(form.contains(this)&&/rota changed/i.test(this.textContent))reported.send();};
+  N.prototype.scrollIntoView=function(){if(form.contains(this)&&changedWords.test(this.textContent))reported.send();};
   submit(form);await settle();assert.deepEqual(writes,[]);
-  await pending.finish();await Promise.race([reported.promise,issued.promise]);
+  await pending.finish();await Promise.race([reported.promise,issued.promise,until(()=>changedWords.test(form.textContent))]);
 }else if(mode==='preview-stale'){calculate(form);await settle();}
 else{submit(form);await issued.promise;await settle();}
 if(mode==='unchanged'){
@@ -434,11 +448,21 @@ if(mode==='unchanged'){
   assert.deepEqual(writes.map(w=>[w.kind,w.expected_revision]),[[kind,4]]);
   assert.equal(writes[0].expected_fingerprint,undefined);
   if(moving)assert.equal(writes[0].payload.supervisor_person_id,undefined);
+}else if(!changed){
+  await settle();
+  if(mode==='preview-stale'){
+    assert.deepEqual(previews.map(q=>q.expected_revision),[4,5]);assert.match(form.textContent,/Not saved yet/);
+    assert.equal(typed(),before);assert.deepEqual(writes,[]);submit(form);
+  }
+  await until(()=>!form.isConnected);
+  assert.equal(form.isConnected,false);
+  assert.deepEqual(writes.map(w=>w.expected_revision),mode==='stale'?[4,5]:[5]);
+  assert.deepEqual(previews.at(-1),{kind,expected_revision:5,payload:writes.at(-1).payload},'checked at the version it is saved at');
+  assert.equal(JSON.stringify(shifts),snapshot);
 }else{
   const check=()=>{
     assert.equal(form.isConnected,true);assert.equal(typed(),before);
-    assert.match(form.textContent,/rota changed.*reopen/i);
-    if(adding)assert.match(form.textContent,/Reopen Add session/);
+    assert.match(form.textContent,changedWords);
     assert.doesNotMatch(form.textContent,/Retry|Not saved yet/);
     assert.deepEqual(writes.map(w=>[w.kind,w.expected_revision]),mode==='stale'?[[kind,4]]:[]);
     assert.equal(previews.length,mode==='preview-stale'?1:0);
@@ -450,9 +474,26 @@ if(mode==='unchanged'){
 
 
 @pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
-@pytest.mark.parametrize('late', [False, True])
-def test_fingerprint_refusal_requires_reopening_only_the_current_proposal(client_modules, kind, late):
-    run(client_modules, f"const kind='{kind}',late={json.dumps(late)};" + MOVE + ACCOUNT + r"""
+@pytest.mark.parametrize('changed', [False, True])
+def test_an_open_form_never_takes_the_revision_of_another_planners_change(client_modules, kind, changed):
+    """The page reads the rota as another planner left it while the form still shows the sessions from before. Sent with
+    that revision, the server would take the form for an answer to the change and replace it. Only when the change was to
+    another session is it taken."""
+    run(client_modules, f"const kind='{kind}',mode='read',changed={json.dumps(changed)};" + REVISION + r"""
+await api.get('/api/workspaces/w1',{fresh:true});assert.equal(api.knownRevision('w1'),5);
+submit(form);await until(()=>changed?changedWords.test(form.textContent):!form.isConnected);await settle();
+if(changed){
+  assert.deepEqual(writes,[]);
+  assert.equal(form.isConnected,true);assert.equal(typed(),before);
+  assert.match(form.textContent,changedWords);
+}else assert.deepEqual(writes.map(w=>w.expected_revision),[5]);
+""")
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
+@pytest.mark.parametrize('late,changed', [(False, False), (False, True), (True, False)])
+def test_fingerprint_refusal_checks_again_or_stops_only_the_current_proposal(client_modules, kind, late, changed):
+    run(client_modules, f"const kind='{kind}',late={json.dumps(late)},changed={json.dumps(changed)};" + MOVE + ACCOUNT + r"""
 const {shiftForm}=await mod('forms.js');
 const moving=kind==='draft.move',serve=globalThis.fetch,reply=hold(),saved=hold();
 ctx.me.roles.push('credentialer');
@@ -463,6 +504,10 @@ let opened,receiptReads=0;
 const footer=[];
 window.addEventListener('rota-save-failed',e=>footer.push(e.detail.message));
 globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/workspaces/w1')&&!path.endsWith('/lead-context')){
+    const now=structuredClone(shifts);if(changed)now[0].location_id='elsewhere';
+    return json(path.includes('/parts?')?{revision:6,items:now,has_more:false,limit:100}:{workspace:{...workspace,revision:6}});
+  }
   if(path.startsWith('/api/commands/')){receiptReads++;return fail(404);}
   if(path.endsWith('/lead-context'))return json({workspace_revision:opened,input_revision:1,context_hash:'current',segments:[],people:[]});
   if(path.endsWith('supervisor-options')){
@@ -514,7 +559,8 @@ const message=moving?'Inputs changed since the impact preview. Refresh the previ
 reply.send(new Response(JSON.stringify({error:{code:'STALE_PREVIEW',message,details:null}}),
   {status:409,headers:{'content-type':'application/json'}}));await settle();
 assert.equal(form.isConnected,true);assert.equal(link.value,'s1');
-assert.equal(api.knownRevision(workspace.id),undefined);
+// The answer to who may lead names the version it was given at; it is the one the form opened with.
+assert.equal(api.knownRevision(workspace.id),!late?6:moving?undefined:4);
 assert.deepEqual(footer,['Scheduling inputs changed.']);
 assert.equal(receiptReads,0);
 assert.equal(JSON.stringify(shifts),snapshot);
@@ -522,9 +568,18 @@ if(late){
   assert.ok(answerShown.isConnected);assert.equal(link.disabled,false);
   assert.doesNotMatch(form.textContent,/Reopen|Refresh the preview|Check who can work/i);
   await previewWith(first,'s1',4);assert.deepEqual(writes,[proposed]);
+}else if(!changed){
+  // The sessions are as they were, but the chosen supervisor is no longer eligible: said, and nothing is saved past it.
+  for(let i=0;i<400&&!/Choose an eligible named supervisor/.test(form.textContent);i++)await settle();
+  assert.deepEqual(writes,[proposed]);assert.equal(options.at(-1).expected_revision,6);assert.ok(options.length>reads);
+  assert.match(form.textContent,/Choose an eligible named supervisor/);assert.doesNotMatch(form.textContent,/reopen/i);
+  assert.equal(field.value,moving?'Keep this reason':'staff');
+  const current=await previewWith(first,'s2',6);
+  submit(form);await saved.promise;await settle();
+  assert.equal(form.isConnected,false);assert.deepEqual(writes,[proposed,current]);
 }else{
   const blocked=()=>{
-    assert.match(form.textContent,moving?/inputs changed.*reopen Move/i:/inputs changed.*reopen the session/i);
+    assert.match(form.textContent,moving?/changed: the location.*reopen Move/i:/This session changed\..*Location.*Continue/i);
     assert.doesNotMatch(form.textContent,/Not saved yet|Retry|Grant skill|Skill ends early|Refresh the preview|Check who can work/);
     assert.equal(link.disabled,true);assert.equal(link.value,'s1');
     assert.doesNotMatch(link.parentElement.textContent,/Synthetic s[12]/);
@@ -750,10 +805,14 @@ assert.doesNotMatch(body.textContent,/Private result|moved to the selected sessi
 """)
 
 
-@pytest.mark.parametrize('kind', ['shift.update', 'shift.create'])
-@pytest.mark.parametrize('mode', ['clock', 'previewed', 'live', 'before'])
-def test_undo_during_time_resolution_or_before_submit_only_advances_a_clean_add(client_modules, kind, mode):
-    run(client_modules, f"const kind='{kind}',mode='{mode}';" + REVISION + r"""
+# A clean add rests on nothing yet, so it has no stop to test before anything of it was checked.
+@pytest.mark.parametrize('kind,mode,changed', [
+    *((kind, mode, False) for kind in ('shift.update', 'shift.create') for mode in ('clock', 'previewed', 'live', 'before')),
+    *(('shift.update', mode, True) for mode in ('clock', 'previewed', 'live', 'before')),
+    ('shift.create', 'previewed', True), ('shift.create', 'live', True),
+])
+def test_undo_during_time_resolution_or_before_submit_advances_unless_the_session_changed(client_modules, kind, mode, changed):
+    run(client_modules, f"const kind='{kind}',mode='{mode}',changed={json.dumps(changed)};" + REVISION + r"""
 if(mode==='previewed'){calculate(form);await settle();assert.match(form.textContent,/Not saved yet/);}
 if(mode==='live'){await tick(50);await tick(900);assert.equal(previews.length,1);assert.match(form.textContent,/Not saved yet/);}
 if(mode==='clock'){submit(form);await settle();assert.deepEqual(writes,[]);}
@@ -764,9 +823,16 @@ if(adding&&mode!=='previewed'&&mode!=='live'){
   await issued.promise;await settle();
   assert.equal(form.isConnected,false);
   assert.deepEqual(writes.map(w=>[w.kind,w.expected_revision,w.expected_fingerprint]),[[kind,5,undefined]]);
+}else if(!changed){
+  await until(()=>!form.isConnected);
+  assert.equal(form.isConnected,false);
+  // What was checked before the Undo is checked again after it.
+  assert.deepEqual(writes.map(w=>[w.kind,w.expected_revision,w.expected_fingerprint]),[[kind,5,'seen']]);
+  assert.equal(previews.at(-1).expected_revision,5);
 }else{
+  await until(()=>changedWords.test(form.textContent));
   assert.equal(form.isConnected,true);assert.equal(typed(),before);
-  assert.match(form.textContent,/rota changed.*reopen/i);
+  assert.match(form.textContent,changedWords);
   assert.doesNotMatch(form.textContent,/Not saved yet/);
   assert.deepEqual(writes,[]);
 }
@@ -774,8 +840,9 @@ if(adding&&mode!=='previewed'&&mode!=='live'){
 
 
 @pytest.mark.parametrize('mode', ['choice', 'answer'])
-def test_add_session_cannot_carry_a_supervisor_choice_or_negative_answer_across_undo(client_modules, mode):
-    run(client_modules, f"const kind='shift.create',mode='{mode}';" + REVISION + r"""
+@pytest.mark.parametrize('changed', [False, True])
+def test_add_session_checks_a_supervisor_choice_or_negative_answer_again_after_undo(client_modules, mode, changed):
+    run(client_modules, f"const kind='shift.create',mode='{mode}',changed={json.dumps(changed)};" + REVISION + r"""
 form.querySelectorAll('button').find(b=>b.textContent==='Add participant').click();await settle();
 change(named(form,'Participant'),'p1');await settle();
 change(named(form,'Participation role'),'trainee');await settle();
@@ -786,11 +853,19 @@ if(mode==='choice'){
   assert.deepEqual(options.map(q=>[q.shift.participants[0].participation,q.expected_revision]),[['staff',4],['trainee',4]]);
   assert.ok(link.parentElement.hidden);
 }
+const asked=options.length;
 await (await undo()).finish();
-submit(form);await settle();calculate(form);await settle();
-assert.match(form.textContent,/rota changed.*reopen/i);
-assert.equal(typed(),before);assert.equal(link.value,mode==='choice'?'s1':'');
-assert.deepEqual([writes,previews],[[],[]]);
+if(changed){
+  submit(form);await until(()=>changedWords.test(form.textContent));calculate(form);await settle();
+  assert.match(form.textContent,changedWords);
+  assert.equal(typed(),before);assert.equal(link.value,mode==='choice'?'s1':'');
+  assert.deepEqual([writes,previews],[[],[]]);
+}else{
+  submit(form);await issued.promise;await settle();
+  if(mode==='answer'){assert.ok(options.length>asked);assert.ok(options.slice(asked).every(q=>q.expected_revision===5));}
+  assert.deepEqual([previews,writes].map(all=>all.map(q=>q.expected_revision)),[[5],[5]],'its check comes before the save');
+  assert.equal(writes[0].payload.participants[0].supervisor_person_id,mode==='choice'?'s1':null);
+}
 """)
 
 

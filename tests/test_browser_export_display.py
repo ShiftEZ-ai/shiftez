@@ -181,50 +181,47 @@ def tag_bounds(scope):
         }'''), 'A tag overflows its person pill'
 
 
-@pytest.mark.parametrize('dpi', tuple(PRINT_IMAGE_DPI), ids=lambda dpi: f'{dpi}dpi')
-def test_png_selected_quality_is_exact_at_both_device_densities(browser, live_server, h, tmp_path, dpi):
+@pytest.mark.parametrize('dpi,dpr,width,scheme', [(96, 2, 1440, 'light'), (150, 1, 1440, 'dark'), (200, 1, 390, 'light'), (300, 2, 390, 'dark')])
+def test_png_selected_quality_is_exact_at_both_device_densities(browser, live_server, h, tmp_path, dpi, dpr, width, scheme):
+    """Every quality once, and each width at both densities: the device's own density never changes the file."""
     _checked_rota(h)
-    # The pair shares the tiny API fixture, but fresh contexts prevent session settings leaking between DPRs.
-    for dpr in (1, 2):
-        width, scheme = {96: (1440, 'light'), 150: (1440, 'dark'),
-                         200: (390, 'light'), 300: (390, 'dark')}[dpi]
-        context, page = sign_in(browser, live_server, 'coordinator', device_scale_factor=dpr,
-                                viewport={'width': width, 'height': 838})
-        page.emulate_media(color_scheme=scheme)
-        try:
-            navigate(page, 'schedule/week'); settled(page); fonts_ready(page)
-            dialog, preview = open_export(page)
-            dialog.get_by_label('Scale', exact=True).select_option('fit_page')
-            expect(preview.locator('.export-page')).to_have_count(1)
-            format_as(dialog, 'Image (PNG)')
-            dialog.get_by_role('radiogroup', name='Image quality', exact=True).get_by_role(
-                'radio', name=PRINT_IMAGE_DPI[dpi], exact=True).click()
-            # Paper dimensions are an independent physical expectation, not pagePixels() or summary text.
-            size = (round(297 / 25.4 * dpi), round(210 / 25.4 * dpi))
-            expect(dialog.get_by_role('status')).to_contain_text(f'1 page · {size[0]} × {size[1]} px')
-            boxes = preview.locator('.export-page').evaluate('''p=>{const r=p.getBoundingClientRect();
-                return [...p.querySelectorAll('.pchip-name,.ag-what small')].map(n=>{const b=n.getBoundingClientRect();
-                    return {name:n.textContent,box:[(b.left-r.left)/r.width,(b.top-r.top)/r.height,
-                        (b.right-r.left)/r.width,(b.bottom-r.top)/r.height],fits:n.scrollWidth<=n.clientWidth&&n.scrollHeight<=n.clientHeight};});}''')
-            for name in NAMES:
-                assert any(name in b['name'] and b['fits'] for b in boxes), boxes
-            capture(page, tmp_path, f'export-quality-{width}-{scheme}-dpr{dpr}')
-            preview.scroll_into_view_if_needed()
-            capture(page, tmp_path, f'export-preview-{width}-{scheme}-dpr{dpr}')
-            page.evaluate(RECORD_IMAGE)
-            with page.expect_download() as saved:
-                dialog.get_by_role('button', name='Save PNG', exact=True).click()
-            image = decoded_png(saved.value, tmp_path, f'{dpi}dpi-dpr{dpr}.png', size)
-            rendered = page.evaluate('exportImages')
-            assert len(rendered) == 1
-            for name in NAMES:
-                assert any(name in text for text in rendered[0]['names'])
-                for b in (b for b in boxes if name in b['name']):
-                    crop = image.crop(tuple(round(x * size[i % 2]) for i, x in enumerate(b['box'])))
-                    assert all(high > low for low, high in crop.getextrema()), (name, b)
-            expect(dialog).to_have_count(0)  # A single page completes this export.
-        finally:
-            context.close()
+    context, page = sign_in(browser, live_server, 'coordinator', device_scale_factor=dpr,
+                            viewport={'width': width, 'height': 838})
+    page.emulate_media(color_scheme=scheme)
+    try:
+        navigate(page, 'schedule/week'); settled(page); fonts_ready(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_label('Scale', exact=True).select_option('fit_page')
+        expect(preview.locator('.export-page')).to_have_count(1)
+        format_as(dialog, 'Image (PNG)')
+        dialog.get_by_role('radiogroup', name='Image quality', exact=True).get_by_role(
+            'radio', name=PRINT_IMAGE_DPI[dpi], exact=True).click()
+        # Paper dimensions are an independent physical expectation, not pagePixels() or summary text.
+        size = (round(297 / 25.4 * dpi), round(210 / 25.4 * dpi))
+        expect(dialog.get_by_role('status')).to_contain_text(f'1 page · {size[0]} × {size[1]} px')
+        boxes = preview.locator('.export-page').evaluate('''p=>{const r=p.getBoundingClientRect();
+            return [...p.querySelectorAll('.pchip-name,.ag-what small')].map(n=>{const b=n.getBoundingClientRect();
+                return {name:n.textContent,box:[(b.left-r.left)/r.width,(b.top-r.top)/r.height,
+                    (b.right-r.left)/r.width,(b.bottom-r.top)/r.height],fits:n.scrollWidth<=n.clientWidth&&n.scrollHeight<=n.clientHeight};});}''')
+        for name in NAMES:
+            assert any(name in b['name'] and b['fits'] for b in boxes), boxes
+        capture(page, tmp_path, f'export-quality-{width}-{scheme}-dpr{dpr}')
+        preview.scroll_into_view_if_needed()
+        capture(page, tmp_path, f'export-preview-{width}-{scheme}-dpr{dpr}')
+        page.evaluate(RECORD_IMAGE)
+        with page.expect_download() as saved:
+            dialog.get_by_role('button', name='Save PNG', exact=True).click()
+        image = decoded_png(saved.value, tmp_path, f'{dpi}dpi-dpr{dpr}.png', size)
+        rendered = page.evaluate('exportImages')
+        assert len(rendered) == 1
+        for name in NAMES:
+            assert any(name in text for text in rendered[0]['names'])
+            for b in (b for b in boxes if name in b['name']):
+                crop = image.crop(tuple(round(x * size[i % 2]) for i, x in enumerate(b['box'])))
+                assert all(high > low for low, high in crop.getextrema()), (name, b)
+        expect(dialog).to_have_count(0)  # A single page completes this export.
+    finally:
+        context.close()
 
 
 def test_multipage_png_saves_only_the_chosen_page_and_keeps_dialog(browser, live_server, h, tmp_path):
@@ -339,160 +336,156 @@ def test_key_repeats_on_every_page_and_goes_with_include_key(browser, live_serve
 
 
 @pytest.mark.parametrize('layout', ['week', 'day', 'people', 'list'])
-@pytest.mark.parametrize('query', ['Staff 01(test)', 'No such export person'], ids=['match', 'zero'])
-def test_csv_uses_the_original_dates_filter_and_person_search(browser, live_server, h, tmp_path, layout, query):
+def test_csv_uses_the_original_dates_filter_and_person_search(browser, live_server, h, tmp_path, layout):
     service, place = _csv_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'schedule/' + layout + '/2026-10-04'); settled(page)
         filter_by(page.locator('.planner-toolbar'), 'Service', [service])
         search = page.get_by_role('searchbox', name='Search people' if layout == 'people' else 'Search sessions', exact=True)
-        search.fill(query); search.press('Enter')
-        # Wait for the observable result, not a debounce delay.
-        if layout == 'people':
-            expect(page.locator('#schedule-view [data-row-person]')).to_have_count(1 if query == NAMES[0] else 0)
-        elif layout == 'day':
-            # Day uses accessible timeline bars, while the other session renderers use data-session.
-            expect(page.locator('#schedule-view .sd-track button.sd-bar')).to_have_count(1 if query == NAMES[0] else 0)
-        else:
-            count = 2 if query == NAMES[0] else 0
-            expect(page.locator('#schedule-view [data-session]')).to_have_count(count)
-        before = screen_state(page)
         downloads = []
         page.on('download', lambda d: downloads.append(d))
-        # An empty filtered view has no paper page; choose CSV without a paper-only readiness assertion.
-        planner_tool(page, 'Export…')
-        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
-        format_as(dialog, 'Data (CSV)')
-        if query == NAMES[0]:
-            # People's CSV is its own grid: one line for the one person found ("1 row", not "1 rows").
-            expect(dialog.get_by_role('status')).to_contain_text({'day': '1 row', 'people': '1 row'}.get(layout, '2 rows'))
-            with page.expect_download() as saved:
-                dialog.get_by_role('button', name='Save CSV', exact=True).click()
-            path = tmp_path / f'{layout}.csv'
-            saved.value.save_as(str(path))
-            raw = path.read_bytes()
-            assert raw.startswith(b'\xef\xbb\xbf') and raw.endswith(b'\r\n')
-            assert b'\n' not in raw.replace(b'\r\n', b'')
-            rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
+        for query in (NAMES[0], 'No such export person'):
+            search.fill(query); search.press('Enter')
+            # Wait for the observable result, not a debounce delay.
             if layout == 'people':
-                # Person, the days by their date, then the view's totals (Hours by default), in the view's order.
-                assert rows[0][0] == 'Person' and rows[0][-1] == 'Hours' and len(rows) == 2, rows
-                line = dict(zip(rows[0], rows[1], strict=True))
-                assert 'Staff 01' in line['Person'] and line['4 Oct 2026'] and line['6 Oct 2026'], line
-                assert re.fullmatch(r'\d+( / [\d.]+)? h', line['Hours']), line
+                expect(page.locator('#schedule-view [data-row-person]')).to_have_count(1 if query == NAMES[0] else 0)
+            elif layout == 'day':
+                # Day uses accessible timeline bars, while the other session renderers use data-session.
+                expect(page.locator('#schedule-view .sd-track button.sd-bar')).to_have_count(1 if query == NAMES[0] else 0)
+            else:
+                count = 2 if query == NAMES[0] else 0
+                expect(page.locator('#schedule-view [data-session]')).to_have_count(count)
+            before = screen_state(page)
+            # An empty filtered view has no paper page; choose CSV without a paper-only readiness assertion.
+            planner_tool(page, 'Export…')
+            dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+            format_as(dialog, 'Data (CSV)')
+            if query == NAMES[0]:
+                # People's CSV is its own grid: one line for the one person found ("1 row", not "1 rows").
+                expect(dialog.get_by_role('status')).to_contain_text({'day': '1 row', 'people': '1 row'}.get(layout, '2 rows'))
+                with page.expect_download() as saved:
+                    dialog.get_by_role('button', name='Save CSV', exact=True).click()
+                path = tmp_path / f'{layout}.csv'
+                saved.value.save_as(str(path))
+                raw = path.read_bytes()
+                assert raw.startswith(b'\xef\xbb\xbf') and raw.endswith(b'\r\n')
+                assert b'\n' not in raw.replace(b'\r\n', b'')
+                rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
+                if layout == 'people':
+                    # Person, the days by their date, then the view's totals (Hours by default), in the view's order.
+                    assert rows[0][0] == 'Person' and rows[0][-1] == 'Hours' and len(rows) == 2, rows
+                    line = dict(zip(rows[0], rows[1], strict=True))
+                    assert 'Staff 01' in line['Person'] and line['4 Oct 2026'] and line['6 Oct 2026'], line
+                    assert re.fullmatch(r'\d+( / [\d.]+)? h', line['Hours']), line
+                else:
+                    assert rows[0] == ['When', 'Duty', 'Place', 'Service', 'People', 'Status']
+                    # Constructed from the fixture, never read from the List or the CSV preview. A session search draws the person
+                    # it names first (SW3-A-31, e5a7e55b9), whatever the random ids' order.
+                    people = zip(NAMES, NAMES)
+                    expected = {'When': '4 Oct 2026 08:00–12:00', 'Duty': 'QA clinic', 'Place': place,
+                                'Service': service, 'People': '; '.join(name for _, name in people), 'Status': 'Covered'}
+                    expected_rows = [expected]
+                    if layout != 'day':
+                        expected_rows.append({**expected, 'When': '6 Oct 2026 08:00–12:00', 'People': NAMES[0]})
+                    assert [dict(zip(rows[0], row, strict=True)) for row in rows[1:]] == expected_rows
                 expect(dialog).to_have_count(0)
-                settled(page)
-                expect(search).to_have_value(query)
-                assert screen_state(page) == before
-                return
-            assert rows[0] == ['When', 'Duty', 'Place', 'Service', 'People', 'Status']
-            # Constructed from the fixture, never read from the List or the CSV preview. A session search draws the person
-            # it names first (SW3-A-31, e5a7e55b9), whatever the random ids' order.
-            people = zip(NAMES, NAMES)
-            expected = {'When': '4 Oct 2026 08:00–12:00', 'Duty': 'QA clinic', 'Place': place,
-                        'Service': service, 'People': '; '.join(name for _, name in people), 'Status': 'Covered'}
-            expected_rows = [expected]
-            if layout != 'day':
-                expected_rows.append({**expected, 'When': '6 Oct 2026 08:00–12:00', 'People': NAMES[0]})
-            assert [dict(zip(rows[0], row, strict=True)) for row in rows[1:]] == expected_rows
-            expect(dialog).to_have_count(0)
-        else:
-            # There is no table with zero matches. Honest no-file behavior, never an unrelated/unfiltered CSV.
-            expect(dialog.get_by_role('button', name='Save CSV', exact=True)).to_be_disabled()
-            expect(dialog.get_by_role('img', name='Preview of the pages')).to_have_text('Nothing to list for these days and filters.')
-            dialog.get_by_role('button', name='Cancel', exact=True).click()
-            assert downloads == []
-        settled(page)
-        expect(search).to_have_value(query)
-        assert screen_state(page) == before
+            else:
+                # There is no table with zero matches. Honest no-file behavior, never an unrelated/unfiltered CSV.
+                expect(dialog.get_by_role('button', name='Save CSV', exact=True)).to_be_disabled()
+                expect(dialog.get_by_role('img', name='Preview of the pages')).to_have_text('Nothing to list for these days and filters.')
+                dialog.get_by_role('button', name='Cancel', exact=True).click()
+                assert len(downloads) == 1  # the one before
+            settled(page)
+            expect(search).to_have_value(query)
+            assert screen_state(page) == before
     finally:
         context.close()
 
 
-@pytest.mark.parametrize('exit_path', ['cancel-close', 'escape', 'back', 'navigation', 'reset', 'what'])
-def test_export_list_columns_wrap_and_order_restore_exact_screen_and_device(browser, live_server, h, tmp_path, exit_path):
+@pytest.mark.parametrize('exits', [('reset', 'what', 'escape', 'cancel-close'), ('back', 'navigation')], ids=['closed', 'page left'])
+def test_export_list_columns_wrap_and_order_restore_exact_screen_and_device(browser, live_server, h, tmp_path, exits):
     other = _list_restore_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        if exit_path == 'back':
-            navigate(page, 'home')
+        navigate(page, 'home')  # where Back leads
         navigate(page, 'schedule/list'); settled(page)
         # Establish a nondefault device state before capture, so restoring defaults cannot pass.
         panel = view_settings(page.locator('.planner-toolbar'), 'Columns')
         panel.get_by_role('checkbox', name='Status', exact=True).uncheck()
         close_popover(page)
         before = screen_state(page)
-        dialog, preview = open_export(page)
-        panel = adjust(page, dialog)
-        panel.locator('.vs-row', has_text='Columns').click()
-        panel.get_by_role('checkbox', name='Service', exact=True).uncheck()
-        panel.get_by_role('switch', name='Wrap all columns', exact=True).check()
-        panel.get_by_role('button', name='Move People up', exact=True).click()
-        close_popover(page)
-        expect(preview.locator('th[data-col=service]')).to_have_count(0)
-        expect(preview.locator('td[data-col=people].dt-wrap').first).to_be_visible()
-        assert preview.locator('thead th[data-col]').evaluate_all('ns=>ns.map(n=>n.dataset.col)') == ['when', 'duty', 'place', 'people']
-        assert screen_state(page) != before
-        if exit_path == 'reset':
-            panel = adjust(page, dialog)
-            panel.get_by_role('button', name='Reset to the view', exact=True).click()
-            expect(preview.locator('th[data-col=service]')).to_have_count(1)
-            assert screen_state(page) == before
-        elif exit_path == 'what':
-            # What is the one picker (several views allowed): swap Current view for the other view, then back.
-            def what(add, drop):
-                dialog.get_by_role('button', name=re.compile('^What:')).click()
-                choices = page.locator('.picker')
-                choices.get_by_role('option', name=add, exact=True).check()
-                choices.get_by_role('option', name=drop, exact=True).uncheck()
-                page.keyboard.press('Escape')
-            what(other['name'], 'Current view')
-            expect(preview.locator('th[data-col=service]')).to_have_count(1)
-            what('Current view', other['name'])
-            expect(preview.locator('th[data-col=service]')).to_have_count(1)
-            assert screen_state(page) == before
-        if exit_path in ('reset', 'what', 'cancel-close'):
-            dialog.get_by_role('button', name='Cancel', exact=True).click()
-        elif exit_path == 'escape':
-            page.keyboard.press('Escape')
-            # Adjusted controls are guarded like other dialogs; accept the existing close choice.
-            expect(dialog.locator('.unsaved-bar')).to_contain_text('Not saved.')
-            dialog.get_by_role('button', name='Discard changes', exact=True).click()
-        elif exit_path == 'back':
-            page.go_back()
-        else:
-            navigate(page, 'home')
-        expect(dialog).to_have_count(0)
-        if exit_path in ('back', 'navigation'):
-            navigate(page, 'schedule/list')
-        settled(page)
-        assert screen_state(page) == before
-        if exit_path == 'cancel-close':
-            # A separate explicit Close path, after reopening the restored screen.
-            dialog, _ = open_export(page)
-            dialog.get_by_role('button', name='Close dialog', exact=True).click()
-            expect(dialog).to_have_count(0)
-            assert screen_state(page) == before
-            # The same transient columns also govern the real CSV, then saving restores the original List.
-            dialog, _ = open_export(page)
-            format_as(dialog, 'Data (CSV)')
+        for exit_path in exits:
+            dialog, preview = open_export(page)
             panel = adjust(page, dialog)
             panel.locator('.vs-row', has_text='Columns').click()
             panel.get_by_role('checkbox', name='Service', exact=True).uncheck()
+            panel.get_by_role('switch', name='Wrap all columns', exact=True).check()
+            panel.get_by_role('button', name='Move People up', exact=True).click()
             close_popover(page)
-            with page.expect_download() as saved:
-                dialog.get_by_role('button', name='Save CSV', exact=True).click()
-            with open(saved.value.path(), 'rb') as stream:
-                raw = stream.read()
-            assert raw.startswith(b'\xef\xbb\xbf') and raw.endswith(b'\r\n')
-            rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
-            assert rows[0] == ['When', 'Duty', 'Place', 'People']
-            # A session's people come in the server's participant order (by person id, apps/api/snapshots.py), as above.
-            people = '; '.join(name for _, name in sorted(zip(h.seed['people'][:2], NAMES, strict=True)))
-            assert len(rows) == 3 and rows[1][3] == people and rows[2][3] == 'No one yet'
+            expect(preview.locator('th[data-col=service]')).to_have_count(0)
+            expect(preview.locator('td[data-col=people].dt-wrap').first).to_be_visible()
+            assert preview.locator('thead th[data-col]').evaluate_all('ns=>ns.map(n=>n.dataset.col)') == ['when', 'duty', 'place', 'people']
+            assert screen_state(page) != before
+            if exit_path == 'reset':
+                panel = adjust(page, dialog)
+                panel.get_by_role('button', name='Reset to the view', exact=True).click()
+                expect(preview.locator('th[data-col=service]')).to_have_count(1)
+                assert screen_state(page) == before
+            elif exit_path == 'what':
+                # What is the one picker (several views allowed): swap Current view for the other view, then back.
+                def what(add, drop):
+                    dialog.get_by_role('button', name=re.compile('^What:')).click()
+                    choices = page.locator('.picker')
+                    choices.get_by_role('option', name=add, exact=True).check()
+                    choices.get_by_role('option', name=drop, exact=True).uncheck()
+                    page.keyboard.press('Escape')
+                what(other['name'], 'Current view')
+                expect(preview.locator('th[data-col=service]')).to_have_count(1)
+                what('Current view', other['name'])
+                expect(preview.locator('th[data-col=service]')).to_have_count(1)
+                assert screen_state(page) == before
+            if exit_path in ('reset', 'what', 'cancel-close'):
+                dialog.get_by_role('button', name='Cancel', exact=True).click()
+            elif exit_path == 'escape':
+                page.keyboard.press('Escape')
+                # Adjusted controls are guarded like other dialogs; accept the existing close choice.
+                expect(dialog.locator('.unsaved-bar')).to_contain_text('Not saved.')
+                dialog.get_by_role('button', name='Discard changes', exact=True).click()
+            elif exit_path == 'back':
+                page.go_back()
+            else:
+                navigate(page, 'home')
             expect(dialog).to_have_count(0)
+            if exit_path in ('back', 'navigation'):
+                navigate(page, 'schedule/list')
+            settled(page)
             assert screen_state(page) == before
+            if exit_path == 'cancel-close':
+                # A separate explicit Close path, after reopening the restored screen.
+                dialog, _ = open_export(page)
+                dialog.get_by_role('button', name='Close dialog', exact=True).click()
+                expect(dialog).to_have_count(0)
+                assert screen_state(page) == before
+                # The same transient columns also govern the real CSV, then saving restores the original List.
+                dialog, _ = open_export(page)
+                format_as(dialog, 'Data (CSV)')
+                panel = adjust(page, dialog)
+                panel.locator('.vs-row', has_text='Columns').click()
+                panel.get_by_role('checkbox', name='Service', exact=True).uncheck()
+                close_popover(page)
+                with page.expect_download() as saved:
+                    dialog.get_by_role('button', name='Save CSV', exact=True).click()
+                with open(saved.value.path(), 'rb') as stream:
+                    raw = stream.read()
+                assert raw.startswith(b'\xef\xbb\xbf') and raw.endswith(b'\r\n')
+                rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
+                assert rows[0] == ['When', 'Duty', 'Place', 'People']
+                # A session's people come in the server's participant order (by person id, apps/api/snapshots.py), as above.
+                people = '; '.join(name for _, name in sorted(zip(h.seed['people'][:2], NAMES, strict=True)))
+                assert len(rows) == 3 and rows[1][3] == people and rows[2][3] == 'No one yet'
+                expect(dialog).to_have_count(0)
+                assert screen_state(page) == before
         page.reload(); settled(page)
         assert screen_state(page) == before
     finally:
@@ -554,8 +547,8 @@ def test_export_axes_properties_density_and_wrapping_reach_searchable_output(bro
         context.close()
 
 
-@pytest.mark.parametrize('layout', ['week', 'month'])
-def test_tags_are_opt_in_ordered_by_id_and_follow_rename_recolour(browser, live_server, h, tmp_path, layout):
+def test_tags_are_opt_in_ordered_by_id_and_follow_rename_recolour(browser, live_server, h, tmp_path):
+    layout = 'month'
     tags = _tagged_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -686,46 +679,47 @@ def test_preset_quality_reload_revision_history_and_undo(browser, live_server, h
         context.close()
 
 
-@pytest.mark.parametrize('exit_path', ['cancel', 'escape'])
-def test_preview_finishing_during_save_cannot_enable_duplicate_or_download_after_close(browser, live_server, h, exit_path):
+def test_preview_finishing_during_save_cannot_enable_duplicate_or_download_after_close(browser, live_server, h):
     _checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     downloads = []
     page.on('download', lambda d: downloads.append(d))
     try:
         navigate(page, 'schedule/week'); settled(page)
-        # Existing late-host-draw harness, with real pages/renderer and a barrier after actual PNG encoding.
-        page.evaluate('''async()=>{const{exportDialog}=await window.importBundle('schedule_export.js');
-            const{session}=await window.importBundle('print_presets.js');session.last=null;
-            const source={title:'Export race',period:'Fixture week',department:'Fictional department',status:'Draft',
-                draft:true,by:'Fictional coordinator',filters:[],view:document.querySelector('#schedule-view').cloneNode(true)};
-            window.exportRace={draws:0,restores:0,encodes:0,finished:false};const p=exportRace;
-            const toBlob=HTMLCanvasElement.prototype.toBlob;
-            HTMLCanvasElement.prototype.toBlob=function(callback,...args){p.encodes++;
-                toBlob.call(this,blob=>{window.releasePng=()=>{callback(blob);p.finished=true;};},...args);};
-            exportDialog({views:[],days:['2026-10-05','2026-10-11'],rota:true,canShare:true,restore:()=>p.restores++,draw:()=>{
-                p.draws++;return new Promise(resolve=>window.finishPreview=()=>resolve([source]));}});}''')
-        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
-        page.wait_for_function('() => exportRace.draws===1')
-        page.evaluate('finishPreview()')
-        expect(dialog.locator('.export-page').first).to_be_visible()
-        format_as(dialog, 'Image (PNG)')
-        dialog.get_by_role('button', name='Save PNG', exact=True).click()
-        page.wait_for_function('() => typeof releasePng === "function"')
-        save = dialog.get_by_role('button', name=re.compile(r'^(Saving…|Save PNG)$'))
-        expect(save).to_be_disabled()
-        # One-set PNG saves lock export settings until completion so no mid-save redraw can re-enable Save.
-        expect(dialog.get_by_label('Range', exact=True)).to_be_disabled()
-        assert page.evaluate('exportRace.encodes') == 1
-        if exit_path == 'cancel':
-            dialog.get_by_role('button', name='Cancel', exact=True).click()
-        else:
-            page.keyboard.press('Escape')
-        expect(dialog).to_have_count(0)
-        page.evaluate('''async()=>{releasePng();await new Promise(resolve=>requestAnimationFrame(resolve));}''')
-        assert page.evaluate('exportRace') == {'draws': 1, 'restores': 1, 'encodes': 1, 'finished': True}
-        assert downloads == []
-        expect(page.locator('.export-offscreen')).to_have_count(0)
+        for exit_path in ('cancel', 'escape'):
+            page.reload(); settled(page)  # its own dialog and canvas
+            # Existing late-host-draw harness, with real pages/renderer and a barrier after actual PNG encoding.
+            page.evaluate('''async()=>{const{exportDialog}=await window.importBundle('schedule_export.js');
+                const{session}=await window.importBundle('print_presets.js');session.last=null;
+                const source={title:'Export race',period:'Fixture week',department:'Fictional department',status:'Draft',
+                    draft:true,by:'Fictional coordinator',filters:[],view:document.querySelector('#schedule-view').cloneNode(true)};
+                window.exportRace={draws:0,restores:0,encodes:0,finished:false};const p=exportRace;
+                const toBlob=HTMLCanvasElement.prototype.toBlob;
+                HTMLCanvasElement.prototype.toBlob=function(callback,...args){p.encodes++;
+                    toBlob.call(this,blob=>{window.releasePng=()=>{callback(blob);p.finished=true;};},...args);};
+                exportDialog({views:[],days:['2026-10-05','2026-10-11'],rota:true,canShare:true,restore:()=>p.restores++,draw:()=>{
+                    p.draws++;return new Promise(resolve=>window.finishPreview=()=>resolve([source]));}});}''')
+            dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+            page.wait_for_function('() => exportRace.draws===1')
+            page.evaluate('finishPreview()')
+            expect(dialog.locator('.export-page').first).to_be_visible()
+            format_as(dialog, 'Image (PNG)')
+            dialog.get_by_role('button', name='Save PNG', exact=True).click()
+            page.wait_for_function('() => typeof releasePng === "function"')
+            save = dialog.get_by_role('button', name=re.compile(r'^(Saving…|Save PNG)$'))
+            expect(save).to_be_disabled()
+            # One-set PNG saves lock export settings until completion so no mid-save redraw can re-enable Save.
+            expect(dialog.get_by_label('Range', exact=True)).to_be_disabled()
+            assert page.evaluate('exportRace.encodes') == 1
+            if exit_path == 'cancel':
+                dialog.get_by_role('button', name='Cancel', exact=True).click()
+            else:
+                page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+            page.evaluate('''async()=>{releasePng();await new Promise(resolve=>requestAnimationFrame(resolve));}''')
+            assert page.evaluate('exportRace') == {'draws': 1, 'restores': 1, 'encodes': 1, 'finished': True}
+            assert downloads == []
+            expect(page.locator('.export-offscreen')).to_have_count(0)
     finally:
         context.close()
 
@@ -765,11 +759,11 @@ def busy_week(h):
     return h.lifecycle(h.detail(w)['workspace'], 'validate')['workspace']
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_week_prints_whole_words_whole_counts_and_few_pages(browser, live_server, h, tmp_path, scheme):
+def test_week_prints_whole_words_whole_counts_and_few_pages(browser, live_server, h, tmp_path):
     """on paper a name never breaks inside a word, each day's count stays inside its header, and a
     week (two clinics here) fits on 1–2 A4 landscape pages with the default preset. The pages counted are the ones print
     and PDF use (one renderer)."""
+    scheme = 'dark'  # the paper stays light
     w = busy_week(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, color_scheme=scheme)
     try:

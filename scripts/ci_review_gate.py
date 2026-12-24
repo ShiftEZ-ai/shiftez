@@ -2,7 +2,11 @@
 
 A pull request is critical when it changes a path below or carries the needs-review label. Any other one passes at once.
 Standard library only, so the job needs no installation. Whatever cannot be read fails the check.
+
+--rerun-from-comment runs for a new or edited comment instead. When the comment is such a verdict, it re-runs the pull
+request's latest unsuccessful review-gate run. It never approves anything itself: that run reads every verdict again.
 """
+import argparse
 from functools import cache
 import json
 import os
@@ -64,6 +68,8 @@ VERDICT = re.compile(r"(?m)^[^\S\n]*[*`]*VERDICT:[^\S\n]*GO[^\S\n]*\(?([0-9a-fA-
 FILES_LIMIT = 3000  # GitHub lists no more files than this, so a longer change cannot be checked by path.
 MAX_PAGES = 100
 TIMEOUT_SECONDS = 20
+INPUTS = {"PR_NUMBER": r"[0-9]+", "HEAD_SHA": r"[0-9a-fA-F]{40}", "REPO": r"[\w.-]+/[\w.-]+", "GH_TOKEN": r"\S+",
+          "WORKFLOW_FILE": r"[\w-]+\.yml"}
 NEXT_PAGE = re.compile(r'<([^<>]+)>\s*;[^,<]*\brel="next"')
 
 
@@ -71,13 +77,43 @@ class GateError(Exception):
     """The pull request could not be checked."""
 
 
+def inputs(environment, *names):
+    """The values of these environment variables, each present and well formed."""
+    missing = [name for name in names if not environment.get(name)]
+    if missing:
+        raise GateError(f"missing environment variables: {', '.join(missing)}")
+    for name in names:
+        if not re.fullmatch(INPUTS[name], environment[name]):
+            raise GateError(f"{name} is malformed")
+    return [environment[name] for name in names]
+
+
+def repository_url(environment, repo):
+    return f"{environment.get('GITHUB_API_URL') or 'https://api.github.com'}/repos/{repo}"
+
+
+def headers(token):
+    return {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28"}
+
+
 def request(url, token):
     """The JSON answer and the address of the next page, or None."""
-    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
-               "X-GitHub-Api-Version": "2022-11-28"}
-    with urlopen(Request(url, headers=headers), timeout=TIMEOUT_SECONDS) as response:
+    with urlopen(Request(url, headers=headers(token)), timeout=TIMEOUT_SECONDS) as response:
         following = NEXT_PAGE.search(response.headers.get("Link") or "")
         return json.load(response), following and following[1]
+
+
+def post(url, token):
+    """Send an empty POST. Any answer but a success from the same host is an error."""
+    if urlsplit(url).scheme != "https":
+        raise GateError("the GitHub API address is not https")
+    call = Request(url, data=b"{}", headers={**headers(token), "Content-Type": "application/json"}, method="POST")
+    with urlopen(call, timeout=TIMEOUT_SECONDS) as response:
+        if urlsplit(response.url)[:2] != urlsplit(url)[:2]:
+            raise GateError("another host answered the request")
+        if response.status not in (201, 202, 204):
+            raise GateError(f"GitHub answered HTTP {response.status}")
 
 
 def pages(url, token):
@@ -95,11 +131,16 @@ def pages(url, token):
     raise GateError(f"GitHub returned more than {MAX_PAGES} pages")
 
 
+def names_on(paths, names):
+    """The names that are one of these paths, or inside one that ends in "/"."""
+    return sorted(name for name in set(names)
+                  if any(name.startswith(path) if path.endswith("/") else name == path for path in paths))
+
+
 def critical_files(files):
     """The changed files on a critical path. A renamed file counts under its old name too."""
-    names = {name for file in files for name in (file["filename"], file.get("previous_filename")) if name}
-    return sorted(name for name in names
-                  if any(name.startswith(path) if path.endswith("/") else name == path for path in CRITICAL_PATHS))
+    return names_on(CRITICAL_PATHS, [name for file in files
+                                     for name in (file["filename"], file.get("previous_filename")) if name])
 
 
 def reviewer_check(root, token, approvers):
@@ -132,6 +173,10 @@ def reviewer_check(root, token, approvers):
     return refusal
 
 
+def is_head(sha, head_sha):
+    return head_sha.lower().startswith(sha.lower())
+
+
 def find_verdict(entries, head_sha, refusal):
     """The (author, SHA) of a verdict that counts, or None, and why each other verdict does not."""
     ignored = []
@@ -141,7 +186,7 @@ def find_verdict(entries, head_sha, refusal):
         for sha in VERDICT.findall(entry.get("body") or ""):
             if entry.get("state") == "DISMISSED":
                 ignored.append(f"{sha} by {author}: the review was dismissed")
-            elif not head_sha.lower().startswith(sha.lower()):
+            elif not is_head(sha, head_sha):
                 ignored.append(f"{sha} by {author}: the head commit is now {head_sha[:7]}")
             elif reason := refusal(login, entry.get("author_association")):
                 ignored.append(f"{sha} by {author}: {reason}")
@@ -152,14 +197,8 @@ def find_verdict(entries, head_sha, refusal):
 
 def check(environment):
     """Whether the pull request passes, and the lines that say why."""
-    missing = [name for name in ("PR_NUMBER", "HEAD_SHA", "REPO", "GH_TOKEN") if not environment.get(name)]
-    if missing:
-        raise GateError(f"missing environment variables: {', '.join(missing)}")
-    number, head_sha, repo, token = (environment[name] for name in ("PR_NUMBER", "HEAD_SHA", "REPO", "GH_TOKEN"))
-    for name, pattern in (("PR_NUMBER", r"[0-9]+"), ("HEAD_SHA", r"[0-9a-fA-F]{40}"), ("REPO", r"[\w.-]+/[\w.-]+")):
-        if not re.fullmatch(pattern, environment[name]):
-            raise GateError(f"{name} is malformed")
-    root = f"{environment.get('GITHUB_API_URL') or 'https://api.github.com'}/repos/{repo}"
+    number, head_sha, repo, token = inputs(environment, "PR_NUMBER", "HEAD_SHA", "REPO", "GH_TOKEN")
+    root = repository_url(environment, repo)
 
     files = pages(f"{root}/pulls/{number}/files?per_page=100", token)
     issue, _ = request(f"{root}/issues/{number}", token)
@@ -177,18 +216,59 @@ def check(environment):
     verdict, ignored = find_verdict(entries, head_sha, refusal)
     if verdict:
         return True, [f"Critical review passed: {verdict[0]} approved {verdict[1]}"]
-    lines = [f"Waiting for independent cross-provider review: post VERDICT: GO ({head_sha[:7]}) and re-run review-gate",
+    lines = [f"Waiting for independent cross-provider review: post VERDICT: GO ({head_sha[:7]}) on a line of its own",
              "", "Review is required for:", *(f"- {reason}" for reason in reasons)]
     if ignored:
         lines += ["", "Verdicts that do not count:", *(f"- {reason}" for reason in ignored)]
     return False, lines
 
 
-def main():
+def rerun_from_comment(environment):
+    """Re-run the pull request's latest review-gate run when the comment is a verdict that counts. Says what it did."""
+    number, repo, token, workflow = inputs(environment, "PR_NUMBER", "REPO", "GH_TOKEN", "WORKFLOW_FILE")
+    root = repository_url(environment, repo)
+
+    verdicts = VERDICT.findall(environment.get("COMMENT_BODY") or "")
+    if not verdicts:
+        return "No re-run: the comment has no VERDICT: GO (<sha>) on a line of its own"
+    author = environment.get("COMMENT_AUTHOR")
+    if not author:
+        return "No re-run: the comment has no author"
+    refusal = reviewer_check(root, token, environment.get("CI_REVIEW_APPROVERS") or "")
+    if reason := refusal(author, environment.get("COMMENT_ASSOCIATION")):
+        return f"No re-run: {author} may not approve: {reason}"
+
+    pull, _ = request(f"{root}/pulls/{number}", token)
+    if pull["state"] != "open":
+        return f"No re-run: the pull request is {pull['state']}"
+    head_sha = pull["head"]["sha"]
+    if not re.fullmatch(INPUTS["HEAD_SHA"], head_sha):
+        raise GateError("GitHub returned a malformed head commit")
+    if not any(is_head(sha, head_sha) for sha in verdicts):
+        return f"No re-run: the verdict is for {', '.join(verdicts)}, but the head commit is now {head_sha[:7]}"
+
+    answer, _ = request(f"{root}/actions/workflows/{workflow}/runs?event=pull_request&head_sha={head_sha}&per_page=10",
+                        token)
+    if not answer["workflow_runs"]:
+        return f"No re-run: {workflow} has no pull request run for {head_sha[:7]}"
+    run = max(answer["workflow_runs"], key=lambda run: (run["created_at"], run["id"]))
+    if run["status"] != "completed":
+        return f"No re-run: run {run['id']} is already {run['status']}"
+    if run["conclusion"] == "success":
+        return f"No re-run: run {run['id']} has already passed"
+    post(f"{root}/actions/runs/{int(run['id'])}/rerun", token)
+    return f"Re-running review-gate for {head_sha[:7]}: run {run['id']}, verdict by {author}"
+
+
+def main(arguments=()):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--rerun-from-comment", action="store_true", help="re-run the check for a verdict comment")
+    rerun = parser.parse_args(arguments).rerun_from_comment
     try:
-        passed, lines = check(os.environ)
+        passed, lines = (True, [rerun_from_comment(os.environ)]) if rerun else check(os.environ)
     except Exception as error:  # Fail closed: an answer that cannot be read is never an approval.
-        passed, lines = False, [f"review-gate could not check this pull request: {type(error).__name__}: {error}"]
+        failure = "review-gate could not be re-run" if rerun else "review-gate could not check this pull request"
+        passed, lines = False, [f"{failure}: {type(error).__name__}: {error}"]
     lines = [" ".join(line.split()) for line in lines]  # A file name may hold a line break, which could start a command.
     print("\n".join(lines))
     if not passed:
@@ -200,4 +280,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

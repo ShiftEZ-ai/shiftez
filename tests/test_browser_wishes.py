@@ -385,6 +385,37 @@ def test_a_late_answer_for_the_old_month_does_not_replace_the_new_month(browser,
         context.close()
 
 
+def test_a_wish_form_left_unsaved_does_not_change_the_calendars_points(browser, live_server, h):
+    """The form reads the points of the days chosen in it. Those are the form's own: they never replace the ones in the
+    calendar's kept reply, which this month shows again when the reader comes back to it."""
+    today = clock_now().date()
+    h.command('staff', 'wish.create', {'person_id': h.get('staff', '/api/me')['person_id'], 'kind': 'prefer_off', 'points': 3,
+                                       'first_day': today.isoformat(), 'last_day': today.isoformat()})
+    context, page = sign_in(browser, live_server, 'staff')
+    try:
+        navigate(page, 'requests')
+        page.get_by_role('button', name='Wish calendar', exact=True).click()
+        panel = page.get_by_role('region', name='Wishes')
+        this_month = month_of(page)
+        expect(panel.get_by_text('3 of 10 points used', exact=False)).to_be_visible()
+        panel.get_by_role('button', name='Add a wish', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Add a wish')
+        later = next_month().replace(day=20).isoformat()
+        for label in ('To (included)', 'From'):
+            with page.expect_response(lambda r: '/api/wishes?' in r.url):
+                dialog.get_by_label(label, exact=True).fill(later)
+        expect(dialog.get_by_text('0 of 10 points used', exact=False)).to_be_visible()  # next month's own points
+        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        page.get_by_role('button', name='Discard', exact=False).click()
+        panel.get_by_role('button', name='Next month').click()
+        expect(page.locator('.wish-month')).not_to_have_text(this_month)
+        panel.get_by_role('button', name='Previous month').click()
+        expect(page.locator('.wish-month')).to_have_text(this_month)
+        expect(panel.get_by_text('3 of 10 points used', exact=False)).to_be_visible()
+    finally:
+        context.close()
+
+
 def test_wish_calendar_opens_on_the_department_month_not_the_utc_month(browser, live_server, h):
     """Regression: just after midnight in the department it is still the previous month in UTC; the
     calendar must open on the department's month, and mark the department's today."""

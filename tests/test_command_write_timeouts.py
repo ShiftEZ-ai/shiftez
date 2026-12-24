@@ -242,7 +242,7 @@ def test_command_advisory_lock_times_out_without_receipt_and_reads_stay_usable(a
     assert workspaces==0
     database_logs=[row for row in json.loads(records) if row["name"]=="rota.db"]
     blockers=[holder for row in database_logs if row["msg"]=="write_lock_wait"
-              and row.get("command_kind")=="workspace.create" for holder in row["blockers"]]
+              and row.get("command_kind")=="workspace.create" for holder in row["blockers"] or ()]
     assert holder_pid in {holder["pid"] for holder in blockers}, [
         (row["msg"],row.get("phase"),row.get("error_code")) for row in database_logs]
     assert "Private synthetic lock fixture" not in records and TEST_PASSWORD not in records
@@ -508,7 +508,7 @@ def test_blocker_diagnostic_query_failure_preserves_outer_transaction(bounded,ca
     def reject_diagnostic(connection,cursor,statement,parameters,context,executemany):
         return ("SELECT 1/0",{}) if "FROM pg_locks" in statement else (statement,parameters)
     with db.transaction(engine) as session:
-        assert db._advisory_blockers(session)==[]
+        assert db._advisory_blockers(session) is None
         assert session.scalar(text("SELECT 1"))==1
     assert any(record.message=="write_lock_diagnostics_unavailable" for record in caplog.records)
 
@@ -672,10 +672,11 @@ def test_timeout_settings_are_positive_and_loaded_from_environment(name,monkeypa
         replace(Settings(environment="test"),**{name:ceiling+1}).check()
 
 
-def test_unavailable_database_message_uses_plain_words_without_promising_rollback(h):
+@pytest.mark.parametrize("words",["synthetic connection lost","connection timeout expired"])  # the second is psycopg's own
+def test_unavailable_database_message_uses_plain_words_without_promising_rollback(h,words):
     @h.app.get("/_test/unavailable")
     def unavailable():
-        raise OperationalError("SELECT 1",{},Exception("synthetic connection lost"))
+        raise OperationalError("SELECT 1",{},Exception(words))
     with TestClient(h.app,base_url=h.settings.public_origin) as client:
         response=client.get("/_test/unavailable")
     assert response.status_code==503

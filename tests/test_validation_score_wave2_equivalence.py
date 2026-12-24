@@ -799,9 +799,8 @@ def test_incremental_fallback_for_incomplete_quota_context():
     assert _public(inc) == _public(full)
 
 
-def test_all_rule_catalogue_categories_and_allocation_order_equivalence():
-    """All 30 RULE_CATALOGUE categories (incl. allocation_order, first_trainee_places, staffing_combinations,
-    duty_runs, rotations, external work, partial segments) stay bit-identical across incremental & full evaluation."""
+def every_catalogue_rule():
+    """A department whose rota is checked with a filled-in rule of each of the 30 RULE_CATALOGUE entries."""
     from packages.contracts.rule_catalogue import RULE_CATALOGUE
 
     dept_data = _rich_department(n_people=14, n_days=10, shifts_per_day=2)
@@ -918,6 +917,14 @@ def test_all_rule_catalogue_categories_and_allocation_order_equivalence():
         }
         for cid, lines, settings in cat_specs
     ]
+    return dept_data
+
+
+def test_all_rule_catalogue_categories_and_allocation_order_equivalence():
+    """All 30 RULE_CATALOGUE categories (incl. allocation_order, first_trainee_places, staffing_combinations,
+    duty_runs, rotations, external work, partial segments) stay bit-identical across incremental & full evaluation."""
+    dept_data = every_catalogue_rule()
+    people = sorted(dept_data['people'])
     dept_data['input_manifest'] = input_manifest.manifest(dept_data)
     dept_data['fingerprint'] = dept_data['input_manifest']['token']
 
@@ -1067,6 +1074,7 @@ def test_recorded_origin_main_baseline_parity(monkeypatch):
     """Prove exact bit-for-bit parity against unmodified origin/main (aed9ceb69f) recorded outputs (full & incremental)."""
     from collections import Counter
     import hashlib
+    from packages.domain.validation import finding_observations
 
     # The recorded aed9ceb69f digests include engine_version and the input_manifest fingerprints, so pinning the
     # versions they were recorded with checks exact domain-output parity without recording the digests again.
@@ -1107,7 +1115,14 @@ def test_recorded_origin_main_baseline_parity(monkeypatch):
 
     def check_against_baseline(data, ev, exp):
         pub = _public(ev)
-        pub_domain = {k: v for k, v in pub.items() if k != 'contracts'}
+        # The recorded digests predate finding_key and evidence_state: only those added keys are set aside.
+        assert all(f['finding_key'] for f in finding_observations(pub))
+
+        def recorded_fields(value):
+            if isinstance(value, dict):
+                return {k: recorded_fields(v) for k, v in value.items() if k not in {'finding_key', 'evidence_state'}}
+            return [recorded_fields(v) for v in value] if isinstance(value, list) else value
+        pub_domain = {k: recorded_fields(v) if k == 'findings' else v for k, v in pub.items() if k != 'contracts'}
         sc = score.schedule_score(data, ev)
         rules = conditions.active_rules(data['policies'], context=data)
         ai = allocation_score.allocation_score_items({**data, 'policies': rules})

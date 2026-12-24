@@ -23,6 +23,7 @@ from .time import aware, duration_hours, local_midnight, local_stamp, parse_date
 from .score_normalization import goal_cost, share_satisfaction
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from .weekends import participant_days, participant_weekends, weekend_of  # noqa: F401 weekend_of is read as f.weekend_of
+from packages.contracts.schemas import RANKED_TURNS
 
 # v9: bind Fair share adjustments, scoped targets and offered-overtime distributions.
 # v15: date shared and service-free duties separately for each day of an offer, and count a captured
@@ -567,6 +568,40 @@ def period_bounds(rule, first, last, block=None, history_start=None):
     return start, end
 
 
+def turn_periods(data, rule):
+    """Ranked fair turns: each turn period [start, end) meeting the rota, in department-local dates.
+
+    A week starts on the department's week start; a month on its first day; 'rota' is the rota itself.
+    """
+    first, last = rota_dates(data)
+    kind = rule.get('turn_period') or 'rota'
+    if kind == 'rota':
+        return [(first, last)]
+    if kind == 'week':
+        week_start = data['organisation'].get('week_start')
+        if week_start is None:
+            raise ValueError('Weekly turn periods require the configured department week start')
+        cursor, step = first - timedelta(days=(first.weekday() - week_start) % 7), lambda day: day + timedelta(days=7)
+    else:
+        cursor, step = first.replace(day=1), lambda day: _month_shift(day, 1)
+    periods = []
+    while cursor < last:
+        periods.append((cursor, step(cursor)))
+        cursor = periods[-1][1]
+    return periods
+
+
+def turn_history(rule, start):
+    """Ranked fair turns: the history [start - lookback, start) before a turn period, or None for no history."""
+    length = rule.get('history_length') or 0
+    if not length:
+        return None
+    unit = rule['history_unit']
+    if unit == 'months':
+        return _month_shift(start, -length), start
+    return start - timedelta(days=length * (7 if unit == 'weeks' else 1)), start
+
+
 def block_of(data, pid, first):
     """The rotation block (dates) a person is in when the rota starts."""
     from .validation import person_rows
@@ -677,7 +712,8 @@ def people_matching(data, tree, scope, a, b):
 def history_windows(data, policy, *, preload=False):
     """Per person, the dates [start, first) whose ledger history the goal adds (empty when it has none)."""
     rule, (first, last) = policy['definition']['rule'], rota_dates(data)
-    if rule['metric'] == 'workload' or rule.get('period', 'rota') == 'rota':
+    if rule['metric'] == 'workload' or rule.get('period', 'rota') == 'rota' and not (
+            ranked_turns(policy) and policy.get('_period_override')):
         return {}  # Both are confined to this rota, so neither reads historical ledger quantities.
     context = goal_people(data, policy, preload=True) if preload else goal_people(data, policy)
     windows = {}
@@ -1378,6 +1414,14 @@ def _report_context(data, policy):
     return context
 
 
+def _tree_label(node, label):
+    if 'field' in node:
+        name = label(node['field'], node.get('values', []))
+        return name if node.get('op', 'any') == 'any' else 'Configured group' if name else ''
+    names = [name for child in node.get('conditions', []) if (name := _tree_label(child, label))]
+    return (' / ' if node.get('match') == 'any' else ' · ').join(names)
+
+
 def _goal_audience_label(data, policy):
     """A stable, privacy-safe label for the people a goal compares."""
     if policy.get('_balance_sources'):
@@ -1397,15 +1441,8 @@ def _goal_audience_label(data, policy):
             return ''
         return ', '.join(data.get(catalogue, {}).get(value, {}).get('name') or 'Configured group' for value in values)
 
-    def tree_label(node):
-        if 'field' in node:
-            name = label(node['field'], node.get('values', []))
-            return name if node.get('op', 'any') == 'any' else 'Configured group' if name else ''
-        names = [name for child in node.get('conditions', []) if (name := tree_label(child))]
-        return (' / ' if node.get('match') == 'any' else ' · ').join(names)
-
     if scope.get('conditions'):
-        return tree_label(scope['conditions']) or 'Everyone'
+        return _tree_label(scope['conditions'], label) or 'Everyone'
     names = [label(field, scope.get(field) or [scope[field[:-1]]]) for field in (*catalogues, 'person_ids', 'tags')
              if scope.get(field) or scope.get(field[:-1])]
     return ' · '.join(filter(None, names)) or 'Everyone'
@@ -1734,14 +1771,24 @@ def _precedence_groups(policies):
     return result
 
 
-def goal_groups(data, policies=None):
-    """Source goals grouped for comparison; all readers share grouping and calendar windows."""
+def ranked_turns(policy):
+    """Ranked fair turns are a strict order with their own report, never a weighted Fair share score."""
+    return policy['definition']['rule'].get('aim') == RANKED_TURNS
+
+
+def goal_groups(data, policies=None, *, ranked=False):
+    """Source goals grouped for comparison; all readers share grouping and calendar windows.
+
+    Scores read the weighted goals only (ranked=False), the strict order only its own (True) and
+    the ledger history both (None), so one period expansion and history key serves every reader.
+    """
     pooled, scoped, separate = {}, [], []
     for policy in balance_goals(data) if policies is None else policies:
-        if policy['definition'].get('strength') == 'off' and policy['definition'].get('severity', 'advisory') != 'mandatory':
+        if (policy['definition'].get('strength') == 'off' and policy['definition'].get('severity', 'advisory') != 'mandatory'
+                or ranked is not None and ranked_turns(policy) != ranked):
             continue
         rule = policy['definition']['rule']
-        if rule['metric'] == 'pair_exposure' or rule.get('distribution', 'people') != 'people':
+        if rule['metric'] == 'pair_exposure' or rule.get('distribution', 'people') != 'people' or ranked_turns(policy):
             separate.append([policy])
         elif (policy['definition'].get('balance_between_people', True) if legacy_semantics(data)
               else rule.get('comparison', 'within_group') == 'pooled'):
@@ -1762,6 +1809,10 @@ def goal_groups(data, policies=None):
     first, last = rota_dates(data)
     for group in groups:
         rule = group[0]['definition']['rule']
+        if ranked_turns(group[0]) and not group[0].get('_period_override'):
+            # Every turn period is its own comparison, including the first; history comes from turn_history.
+            expanded.extend([{**p, '_period_override': period} for p in group] for period in turn_periods(data, rule))
+            continue
         if rule.get('period') not in {'month', 'quarter', 'year'} or group[0].get('_period_override'):
             expanded.append(group)
             continue

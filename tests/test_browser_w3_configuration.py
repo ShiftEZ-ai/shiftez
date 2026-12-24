@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from packages.contracts.schemas import FINDING_MESSAGES, INSTALLATION_ADMIN_ROLE
 from .governance_support import identity
-from .test_browser import config_section, auto_setup, browser, fill_catalogue, live_server, sign_in, navigate, open_config, open_scheduling, save_dialog, save_settings  # noqa: F401
+from .test_browser import config_section, auto_setup, browser, fill_catalogue, live_server, sign_in, navigate, open_config, open_scheduling, route_fetch, save_dialog, save_settings, wait_held  # noqa: F401
 from .test_browser_configuration_shell import expect_coordinator_sections
 from .test_browser_audit_date_units import stored_theme
 from .test_browser_cp_sat import cp_server  # noqa: F401 (one fixture: server and in-test worker both on CP-SAT)
@@ -117,6 +117,40 @@ def test_inherited_short_timeout_survives_unchanged_save_edits_and_undo(browser,
         assert saved['session_idle_minutes'] is None and saved['session_max_hours'] is None
         no_overflow(page)
     finally:
+        context.close()
+
+
+@pytest.mark.parametrize('idle', [2])
+def test_undo_after_a_dropped_redraw_shows_what_the_server_has(browser, legacy_session_server, idle):
+    """A background redraw that read before a save gives way to it. The Undo of that save is then drawn from the server,
+    whose answer is word for word the one kept from before the save: the page shows it, not the undone value."""
+    context, page = sign_in(browser, legacy_session_server, 'admin')
+    held = []
+
+    def someone_changed(route):
+        reply = route_fetch(route)
+        body = reply.json()
+        changes = [{'scope': scope, 'id': None} for scope in ('people', 'settings')]
+        route.fulfill(response=reply, json={**body, 'changes': changes, 'activity': body['activity'] + 1})
+    try:
+        open_config(page, 'Sign-in sessions')
+        field = page.locator('.config-pane').get_by_label(IDLE, exact=True)
+        expect(field).to_have_value('2')
+        page.route('**/api/access', lambda route: held.append((route, route_fetch(route))), times=1)
+        page.route('**/api/pulse', someone_changed, times=1)
+        page.evaluate("() => {dispatchEvent(new Event('online'));}")
+        wait_held(page, held)
+        field.fill('5')
+        save_settings(page, 'A clearer limit')
+        expect(field).to_have_value('5')
+        with page.expect_request('**/api/me'):  # the redraw gave way, and reads again
+            route, before = held.pop()
+            route.fulfill(response=before)
+        page.locator('.toast').filter(has_text='Session settings saved').first.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.locator('.toast').filter(has_text='Undone. The previous values are back.')).to_be_visible(timeout=20000)
+        expect(field).to_have_value('2')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()
 
 

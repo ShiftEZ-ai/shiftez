@@ -32,7 +32,14 @@ _KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 # Item order: plain rows first, then department settings, then tag memberships over their tags.
 _FAMILY_ORDER = {**dict.fromkeys(FAMILY_GROUPS, 0), "departments": 1, "tags": 1, "tag_members": 2}
 _INVALID = "Choose a captured configuration item"
-_SAFETY_MESSAGE = "A safety item cannot use a retired or looser department value here"
+# What a refused safety change says to do next. Only Use all defaults takes in a removal; where the department asks for
+# approval nothing does, and a new draft starts from the department's rules of its day.
+_SAFETY_MESSAGE = ("A safety rule was removed from the department after this draft was made. To take that in, open This rota’s "
+                   "configuration and choose Use all defaults. This also takes in every other department change and clears the "
+                   "values kept for this rota.")
+_SAFETY_APPROVAL_MESSAGE = ("A safety rule was removed or made less strict after this draft was made, and your department does not "
+                            "take that into an existing draft. This draft keeps the stricter rule. To plan without it, copy this rota "
+                            "into a new draft; its people are copied too.")
 
 
 def _field_label(field):
@@ -494,10 +501,11 @@ def safety_refusals(settings, before, after, department_id, included, *, live, a
 
 
 def require_safety_gate(db, workspace, before, after, included, *, live, adopt_retired=False, settings=None):
-    refused = safety_refusals(settings or draft_settings(db, workspace.department_id), before, after,
-                              workspace.department_id, included, live=live, adopt_retired=adopt_retired,
+    settings = settings or draft_settings(db, workspace.department_id)
+    refused = safety_refusals(settings, before, after, workspace.department_id, included, live=live, adopt_retired=adopt_retired,
                               workspace_id=workspace.id)
-    require(not refused, "SAFETY_RULE", _SAFETY_MESSAGE, 409, {"items": refused})
+    require(not refused, "SAFETY_RULE", _SAFETY_APPROVAL_MESSAGE if settings["safety_use_default"] == "needs_approval"
+            else _SAFETY_MESSAGE, 409, {"items": refused})
 
 
 def require_history_safety(db, workspace, current, target):

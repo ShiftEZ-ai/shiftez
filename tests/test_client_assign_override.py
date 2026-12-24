@@ -280,7 +280,7 @@ globalThis.fetch=async(path,opts={})=>{
   throw new Error('Unexpected fetch: '+url);
 };
 const {ownErrors}=await mod('api.js');
-const save=draftImpact(form,ctx,()=>({kind:'shift.copy',expected_revision:4,payload:{workspace_id:'w1',shift_ids:['s1'],offset_days:7,reason:'Copy'}}));
+const save=draftImpact(form,ctx,()=>({kind:'series.expand',expected_revision:4,payload:{workspace_id:'w1',series_ids:['r1']}}));
 const retried=await ownErrors(save);
 assert.equal(retried.workspace.revision,6);
 assert.deepEqual(commandCalls.map(c=>[c.expected_revision,c.expected_fingerprint]),[[4,undefined],[5,'fp-prev-5']]);
@@ -308,6 +308,8 @@ globalThis.fetch=async(path,opts={})=>{
 const sessionStub={
   mode:'edit',sessionTarget:'session',valid:()=>true,problem:()=>'',canCheckReceipt:()=>false,
   pin:()=>{},requireReopen:m=>m||'reopen',conflict:()=>undefined,
+  // The rota does not move here.
+  hold:()=>{},asked:()=>{},moved:()=>{},behind:()=>false,twin:()=>'',waiting:()=>'',asking:()=>false,sessions:()=>['s1'],
 };
 let saveWithoutDone=null;
 const saveEdit=draftImpact(editForm,ctx,async()=>{

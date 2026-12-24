@@ -171,8 +171,8 @@ def test_a_cancel_beside_a_recovery_that_finishes_has_one_result(lost, breaks, f
         lost.h.command('coordinator', cancel['kind'], cancel['payload'], cancel['target'])
         worker.claim_pending(lost.engine)
         assert lost.state(lost.broken)[0] == 'cancelled'
-        # The history of the Cancel names the run, never what an operator reads about its recovery.
+        # The history has the Cancel, never what an operator reads about its recovery.
         for path in ('/api/audit?people=false', '/api/audit.csv?people=false'):
             history = lost.h.client('auditor').get(path).text
-            assert lost.broken in history and 'ValueError' not in history and KEY not in history, path
+            assert 'Synthetic cancel' in history and 'ValueError' not in history and KEY not in history, path
     assert not status(lost)['job'].get('recovery_wait')

@@ -1143,13 +1143,17 @@ def check_admitted(engine):
 
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
-    """Recover every lost job, then claim one queued job. Takes the writer only when there is either."""
+    """Recover every lost job, then claim one queued job. Takes the writer only for a job it can recover or start."""
     with transaction(engine) as db:
-        # Recovery never waits on full slots; claim_job counts them after it.
         lost = lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds)
-        if not lost and not queued_job_available(db, kinds=kinds):
-            return None
-    recovered = recover_lost_jobs(engine, lost, recovering_worker=recovering_worker)
+        available = lost or queued_job_available(db, kinds=kinds)
+    recovered = ()
+    if lost:  # never waits on full slots; whether a job can start is only known after it
+        recovered = recover_lost_jobs(engine, lost, recovering_worker=recovering_worker)
+        with transaction(engine) as db:
+            available = queued_job_available(db, kinds=kinds)
+    if not available:
+        return None
     first = recovered if recovering_worker is not None else ()
     return retry_write(engine, lambda db: claim_job(db, kinds=kinds, first=first))
 

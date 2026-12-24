@@ -357,8 +357,13 @@ class SolverControl:
         if managed and extend_slice:
             self.last_search_budget = self.search_budget
         presolve = parameters.cp_model_presolve
+        # The core mode speeds up a search for places. Without presolve and with one worker it can miss even a conflict of
+        # 15 variables until its time is used up, which the ordinary mode proves at once.
+        subsolvers = list(getattr(parameters, 'subsolvers', ()))
         try:
             parameters.cp_model_presolve = False
+            if subsolvers:
+                parameters.subsolvers.clear()
             parameters.max_time_in_seconds = remaining
             parameters.max_deterministic_time = deterministic_remaining
             try:
@@ -370,6 +375,8 @@ class SolverControl:
             return confirmed
         finally:
             parameters.cp_model_presolve = presolve
+            if subsolvers:
+                parameters.subsolvers.extend(subsolvers)
             parameters.max_time_in_seconds = wall_limit
             parameters.max_deterministic_time = deterministic_limit
 

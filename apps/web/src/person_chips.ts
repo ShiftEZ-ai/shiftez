@@ -6,7 +6,7 @@ import type {Row,Catalogues} from './types.js';
 export type Named={id:string;name:string};
 export type MainFacts={ranks:Named[];programmes:Named[];rotations:Named[];cohorts:Named[];tags:string[]};
 
-export const named=(rows:unknown):Named[]=>((rows||[]) as Row[]).map(r=>({id:String(r.id),name:String(r.name||'')})).filter(r=>r.name);
+export const named=(rows:unknown):Named[]=>((rows||[]) as Row[]).map(r=>({id:String(r.id),name:String(r.name||'')})).filter(r=>r.name).sort((a,b)=>a.name.localeCompare(b.name));
 /** From the lists in the browser (rank, programme, rotation, cohort, tags as the server projected them for today); null
  *  for a reader without lists, or a person they do not hold. */
 export function listFacts(c:Catalogues,id:string,person?:Row):MainFacts|null{

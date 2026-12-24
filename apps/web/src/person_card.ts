@@ -14,6 +14,7 @@ import {activeOn,type Context} from './forms.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {lastIncludedDate} from './date_picker.js';
 import {tagChips,whoChips} from './person_chips.js';
+import {hoursNow,PERIOD_WORDS} from './person_hours.js';
 import {awayLines,cardFacts,dutyWords} from './person_summary.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
@@ -81,9 +82,9 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const link=(words:string,run:()=>void)=>button(words,run,'',{class:'link-button'});
   const schedule=card.actions.includes('schedule.open')?link('Open in Schedule',()=>ctx.navigate(`schedule/week/${next?toLocal(next.start,zone).slice(0,10):today}?person=${encodeURIComponent(p.id)}`)):null;
   const addLeave=card.actions.includes('availability.record')&&hooks.leave?link('Add leave',hooks.leave):null;
-  return [who,group('Today',...duties),group('Next',...coming,schedule),group('Leave',firstOf(leave,3,['absence','absences'],'pc-body'),addLeave),
+  return [who,group('Today',...duties),group('Next',...coming),group('Leave',firstOf(leave,3,['absence','absences'],'pc-body')),
     group('Contact',contacts.list,contacts.add),group('Hours',...hoursFacts(card,zone)),group('Can do',...canDo(ctx,card,today)),
-    card.rules?group('Rules',rulesCount(card.rules.length,hooks.tab)):null,key.root].filter((x):x is HTMLElement=>!!x);
+    card.rules?group('Rules',rulesCount(card.rules.length,hooks.tab)):null,schedule||addLeave?el('div',{class:'pc-links'},schedule,addLeave):null,key.root].filter((x):x is HTMLElement=>!!x);
 }
 /** How many rules apply; it opens the hub's Rules tab where there is one. */
 function rulesCount(n:number,tab?:(key:string)=>void):HTMLElement{
@@ -100,21 +101,6 @@ function activeSince(ctx:Context,id:string,today:string):string{
   return first?`since ${formatDate(first)}${until?` – ${formatDate(lastIncludedDate(until))}`:''}`:'';
 }
 
-export type HoursNow={hours:number;maximum:number|null;period:string;rule:string};
-const PERIOD_WORDS:Record<string,string>={this_week:'this week',this_month:'this month',this_rota:'this rota'};
-/** The hours to judge now: the limit in force today that is nearest to (or furthest over) its maximum, with the hours of
- *  that limit's own week or month, never another period's hours beside it. No limit today: the rota's hours (else the
- *  month's), and no maximum. */
-export function hoursNow(card:PersonCard,zone:string,now=Date.now()):HoursNow|null{
-  const periods=card.workload?.periods||[];
-  const limit=periods.flatMap(x=>x.limits).filter(l=>l.kind==='max_hours'&&Date.parse(l.start)<=now&&now<Date.parse(l.end)).sort((a,b)=>b.actual-b.maximum-(a.actual-a.maximum))[0];
-  if(limit){
-    const first=toLocal(limit.start,zone).slice(0,10),end=toLocal(limit.end,zone).slice(0,10),same=periods.find(x=>x.key in PERIOD_WORDS&&x.starts_on===first&&x.ends_on===end);
-    return {hours:limit.actual,maximum:limit.maximum,period:same?PERIOD_WORDS[same.key]:`${formatDate(first)} – ${formatDate(lastIncludedDate(end))}`,rule:limit.policy_name};
-  }
-  const period=periods.find(x=>x.key==='this_rota')||periods.find(x=>x.key==='this_month');
-  return period?{hours:period.totals.hours,maximum:null,period:PERIOD_WORDS[period.key],rule:''}:null;
-}
 /** Hours (and session units) as a number, against their limit or target where there is one. Over the limit is said by a
  *  mark and by how much, never by colour alone. */
 function hoursFacts(card:PersonCard,zone:string):HTMLElement[]{
@@ -128,7 +114,8 @@ function hoursFacts(card:PersonCard,zone:string):HTMLElement[]{
   const period=card.workload?.periods.find(x=>x.key==='this_rota')||card.workload?.periods.find(x=>x.key==='this_month');
   if(period&&typeof period.totals.session_units==='number'&&period.totals.session_units){
     const target=((period.quotas||[]) as Row[]).find(q=>q.metric==='session_units'&&!((q.assignment_type_ids as unknown[]|undefined)?.length));
-    out.push(el('div',{class:'pc-num small'},el('b',{},unitNum(period.totals.session_units)),el('span',{},`${target?.amount!=null?`/ ${unitNum(Number(target.amount))} `:''}session units`),el('small',{},PERIOD_WORDS[period.key])));
+    const units=unitNum(period.totals.session_units);
+    out.push(el('div',{class:'pc-num small'},el('b',{},units),el('span',{},`${target?.amount!=null?`/ ${unitNum(Number(target.amount))} `:''}session ${units==='1'&&target?.amount==null?'unit':'units'}`),el('small',{},PERIOD_WORDS[period.key])));
   }
   return out;
 }

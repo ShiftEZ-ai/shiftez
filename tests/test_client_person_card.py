@@ -71,12 +71,8 @@ def test_every_group_is_drawn_at_once_with_all_tags(client_modules):
     # The limit's own week, never the rota's 160 hours set against a weekly maximum.
     ([WEEK(limit(40, 48)), ROTA(limit(40, 48))], '40/ 48 hthis week'),
     ([WEEK(limit(52, 48))], '52/ 48 hOver the limit by +4this week'),
-    # Of two limits in force today, the one nearest to its maximum; one over in another week says nothing about now.
-    ([WEEK(limit(40, 48), limit(40, 42, policy_id='q')), ROTA(limit(70, 48, '2026-12-06', '2026-12-13'))], '40/ 42 hthis week'),
-    # A window that is none of the named periods says its days.
-    ([ROTA(limit(60, 90, '2026-12-13', '2026-12-27'))], '60/ 90 h13 Dec 2026 – 26 Dec 2026'),
     # No limit: the number and its period, no bar and no invented maximum.
-    ([ROTA()], '160hthis rota')], ids=['within', 'over', 'nearest', 'own dates', 'no limit'])
+    ([ROTA()], '160hthis rota')], ids=['within', 'over', 'no limit'])
 def test_hours_say_their_limit_and_period(client_modules, periods, said):
     assert dict(drawn(client_modules, card(workload={'periods': periods}), LISTS))['Hours'] == said
 

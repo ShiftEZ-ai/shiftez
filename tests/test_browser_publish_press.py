@@ -21,11 +21,11 @@ def approved(h, name='Press rota'):
     return h.lifecycle(w, 'approve', 'approver')['workspace']
 
 
-def live_change(page, h, w):
+def live_change(page, h, w, role='coordinator'):
     """The live update that names `w`, as the approval's own reaches a page opened a moment before it (on the page's own
-    stream, held until now)."""
+    stream, held until now). `role`: whose page it is; an update with other roles is a change of access."""
     from .test_browser_autoschedule_state import one_pulse
-    pulse = h.get('coordinator', '/api/pulse')
+    pulse = h.get(role, '/api/pulse')
     pulse.update(activity=pulse['activity'] + 1, changes=[{'scope': 'workspace', 'id': w['id']}])
     return one_pulse(pulse)
 

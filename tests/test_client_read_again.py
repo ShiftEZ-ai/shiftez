@@ -85,3 +85,18 @@ readAgain({},true);AGAIN_RUNS();const all=[asked.splice(0),redrawOwed];readAgain
 """ + ends + r""";console.log(JSON.stringify([own,page,all,before,again.paused(),againAll]));""")
     # The page's own read alone is asked again, not the lists and the account beside it; with those owed, everything is.
     assert got == [False, [[True, 0]], [['pulse'], True], True, False, False]
+
+
+def test_a_redraw_that_waited_for_a_press_keeps_to_the_pause(client_modules):
+    """What a press put off is paid as soon as nothing is open (payWhenFree); a page whose last read failed is not read
+    before its pause is over, nor when that pause's own try has paid."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node("let tick=null;globalThis.window={setInterval:f=>{tick=f;return 1;},clearInterval:()=>{tick=null;}};\n"
+               + AGAIN + "let payTimer=0,me={},redrawOwed=true,polling=false,booting=false,deferredPulse=null,reads=0;const behind=new Map([['main',1]]);"
+               "const readerBusy=()=>false,plannerEditingNow=()=>false,reportError=()=>{},refresh=async()=>{reads++;redrawOwed=false;};\n"
+               + cut(source, r'\n(function payWhenFree\(\) \{.*?\n\})\n') + r"""
+const run=n=>{for(let i=0;i<n;i++)tick?.();return reads;};
+again.failed();payWhenFree();const paused=run(20);again.anew();const over=[run(3),tick===null];
+redrawOwed=true;again.failed();payWhenFree();run(5);redrawOwed=false;again.anew();const paid=[run(3),tick===null];
+console.log(JSON.stringify([paused,over,paid]));process.exit(0);""")
+    assert got == [0, [1, True], [1, True]]

@@ -39,6 +39,13 @@ def node(script):
     return json.loads(out.stdout)
 
 
+# No button is held down: refreshOnce as compiled finds no press to wait for and nothing marked as out of date (dom.ts).
+NO_PRESS = r"""
+const frameKey=()=>JSON.stringify([me.identity_id,me.roles]),pressing=()=>false,behind=new Map(),setBehind=()=>{},endPresses=()=>{},
+  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{};
+"""
+
+
 def test_audit_feed_renders_rule_names_and_versions(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     words = cut(source, r'\n(const AUDIT_NOUN = .*?\nfunction auditWords\(.*?\n\})\n')
@@ -365,7 +372,7 @@ let readFails=null;
 const load=async()=>{events.push('load');heldAtLoad.push(held.has(w.id));if(readFails)throw readFails;
   lastSchedulingBody={id:w.id,serial:renderSerial,revisions:new Map([[job.id,job.revision]])};};
 const feedback={isConnected:false,setAttribute(){},replaceChildren(){},querySelector:()=>null,prepend(){}};
-const announceRun=()=>{},sessionChanged=()=>false,failed=()=>{},ApiError=class extends Error {};
+const announceRun=()=>{},sessionChanged=()=>false,failed=()=>{},orHeld=read=>read,ApiError=class extends Error {};
 """ + queue + r"""
 const out={};
 observed=true;await queue('validation');out.observed={events:events.splice(0),starting:settings.starting??null,after:held.size};
@@ -440,6 +447,7 @@ function swap({quiet, open=false, active=null, saved=false, dirty=false}){
   let quietRenderSerial=serial,heldRenderSerial=0,deferredPlannerBar={},redrawOwed=false,refreshSkipped=false,shown=true,refreshed=false;
   const refresh=q=>{refreshed=q;};
   const drawnGuard=(_,commit)=>{shown=commit;};
+  const heldBack=false,rotaGone=false,popoverWouldClose=()=>false,behind=new Map(),payWhenFree=()=>{};
 """ + editing + r"""
   function commit(){
 """ + guard + r"""
@@ -825,7 +833,7 @@ def test_save_refresh_does_not_rebuild_the_page_opened_during_its_reads(client_m
     refresh = live_state(source) + cut(source, r'\n(async function refreshOnce\(stale.*?\n\})\n')
     got = node(r"""
 let me={}, bootAttempt=0, drops=0, page='schedule/', release, refreshForeground=page, refreshScopes, refreshSteady='', refreshChanges=[],
-  accessRead, inPlace=true, refreshSkipped, refreshFailed, redrawOwed=false, foregroundRender=false;
+  accessRead, inPlace=true, refreshSkipped, refreshFailed, redrawOwed=false, foregroundRender=false, pageFailed=false;
 const savedKinds=new Set(['workspace.publish']), routeParts=[], draws=[];
 const pageStep=()=>page, sessionKey=()=>1, view='insights', manualAccessRead=()=>{};
 const forgetReads=()=>{}, readAfresh=()=>{}, applyDisplay=()=>{}, showConnection=()=>{}, loadNavBadges=()=>{};
@@ -834,7 +842,7 @@ const background=()=>new Promise(resolve=>{release=()=>resolve(me);});
 const renderPage=async()=>draws.push([page,foregroundRender]);
 const sessionChanged=()=>false, document={querySelector:()=>null}, followAccess=()=>false;
 const notify=message=>{throw new Error(message);};
-""" + refresh + r"""
+""" + NO_PRESS + refresh + r"""
 const pending=refreshOnce();
 page='insights/workload';
 release();
@@ -955,6 +963,7 @@ const bootFailure=(e,retry,signedIn)=>calls.push(['start-up screen',signedIn]);
 const el=(tag,attrs,...children)=>children[0];
 const readFailed=(name,e,retry)=>({name,message:e.message,retry:typeof retry});
 const failedPageName=()=>view==='people'?'People':'the schedule';
+const endPresses=()=>{};  // no button is held down
 const document={querySelector:()=>({replaceChildren:node=>{shown=node;}})};
 """ + start + r"""
 const e=new Error('Connection lost.'),runs=[];
@@ -2293,7 +2302,7 @@ console.log(JSON.stringify(out));""")
 def test_the_stale_notice_says_the_day_of_data_from_another_day(client_modules):
     """A page left open overnight never reads as this morning's."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    show = cut(source, r'\n(function showStale\(on, error\) \{.*?\n\})\n')
+    show = cut(source, r'\n(function showStale\(on, error\) \{.*?\nfunction paintStale\(main\) \{.*?\n\})\n')
     got = node(DOM_GLOBALS + f"""
 const {{errorWords,formatTime,formatDay,toLocal}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});
 const {{ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri())});
@@ -2301,7 +2310,8 @@ const {{ApiError}}=await import({json.dumps((client_modules / 'api.js').as_uri()
 let stale=false,staleError=null,freshAt=0,staleBanner=null,refreshFailed=true,view='schedule',held=0;
 const pageReadsFrom=-1,readsDone=()=>1,zone=()=>'UTC',departmentToday=()=>'2026-12-24',retryRefresh=()=>{},rotaMayBeOld=()=>{held++;};
 const icon=()=>null,button=()=>null,note=text=>({text,classList:{add(){}},setAttribute(){},prepend(){},append(){}});
-const main={dataset:{},hasAttribute:()=>true,querySelector:()=>null,prepend(n){this.banner=n;}};document.querySelector=s=>s==='#main'?main:null;
+const whenPressEnds=(_,run)=>run();  // no button is held down
+const main={isConnected:true,dataset:{},hasAttribute:()=>true,querySelector:()=>null,prepend(n){this.banner=n;}};document.querySelector=s=>s==='#main'?main:null;
 """ + show + r"""
 const said=at=>{stale=false;freshAt=Date.parse(at);showStale(true);return main.banner.text;};
 console.log(JSON.stringify([said('2026-12-24T07:05:00Z'),said('2026-12-23T22:10:00Z'),held]));""")

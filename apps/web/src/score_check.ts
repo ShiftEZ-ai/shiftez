@@ -389,7 +389,7 @@ async function comparePage(target:HTMLElement,h:ScoreCheckHooks){
   const primary=el('span',{class:'bm-primary'});
   const drawPrimary=()=>{const side=b.sides[chosen];if(!h.canEdit||!side){primary.replaceChildren();return;}
     primary.replaceChildren(side.blocking>0?withIcon(button(`Resolve ${mustWords(side.blocking)}`,()=>h.openIssues(side.workspace_id),'primary'),'alert')
-      :withIcon(button('Submit for review…',()=>h.submit(side.workspace_id),'primary'),'send'));};
+      :withIcon(button('Submit for review…',()=>h.submit(side.workspace_id),'primary',{'data-rota-step':''}),'send'));};
   if(!ours){
     target.prepend(head(h,'compare','',...(h.canEdit?[withIcon(button('Auto-schedule now',()=>h.autoSchedule(draftId),'primary'),'sparkle')]:[])));
     col.append(title('Your rota is ready to compare',`${period}. ${plural(b.sessions,'session')}.`),

@@ -1,4 +1,4 @@
-import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -289,7 +289,10 @@ export function markOpen(scope:ParentNode=document,scroll=false,locate?:(mark:st
  * away closed it.
  */
 export function dockPanel(o:DockOptions){
-  const cur=live(),from=o.trigger?o.trigger.deref():document.activeElement,slot=cur?.aside||pageShown();
+  const cur=live();
+  // Drawn again in place while one of its buttons is held down: once it is let go, unless another item took its place.
+  if(o.refresh&&cur?.key===o.key&&pressing(cur.aside)){redrawAfterPress(cur.aside,()=>{const now=live();if(now?.at===cur.at&&now.key===o.key)dockPanel(o);});return;}
+  const from=o.trigger?o.trigger.deref():document.activeElement,slot=cur?.aside||pageShown();
   // Opened from inside the panel in the slot (not ↑ ↓ or a redraw of the same one): it can go back there.
   const how=!o.refresh&&cur?.key!==o.key&&!!from&&!!slot?.contains(from)?'within':'replace';
   if(cur&&cur.g.dirty()){pending=()=>show(o,how);cur.g.tryClose();return;}

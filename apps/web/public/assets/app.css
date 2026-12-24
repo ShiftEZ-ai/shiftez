@@ -4007,6 +4007,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* A slow background read (api.ts updatingNow): neutral, not a warning (LEAD-UIUX, supersedes D-1's "Server busy"). */
 .footer-updating:not([hidden]){flex:none;display:inline-flex;align-items:center;gap:var(--space-1-5);color:var(--muted)}
 .footer-updating>.spinner{width:12px;height:12px}
+.page-behind :is(.fix-pills,.health-pills,.fix-gate){opacity:.6}
 /* Long words end in an ellipsis; the cut is sideways only, for a control's 44 px target stands above and below it. */
 .footer-status>:not(.health-pills,.footer-key){min-width:0;overflow-x:clip;overflow-y:visible;text-overflow:ellipsis}.app-footer .footer-status>.health-pills{flex:none}
 .footer-status>.dt-count+:is(.footer-total,.muted):not(:empty){margin-left:calc(-1 * var(--space-1-5))}.footer-status>.dt-count+:is(.footer-total,.muted):not(:empty)::before{content:"· "}
@@ -7055,10 +7056,11 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 /* ---------- Disabled state (last, so a state beats every variant and hover) ----------
    Disabled is tokens, never opacity: text --muted (>= 4.5:1 on every surface, incl. its reason), bordered controls a
-   --subtle fill and --line border, cursor not-allowed. Busy buttons keep their look. */
-:is(button,.button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true]){color:var(--muted);cursor:not-allowed}
-:is(button,.button,.dt-tool):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true])>.icon{color:inherit}
-:is(.button,.icon-button,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]):not([aria-busy=true],.ghost,.bare){background:var(--subtle);border-color:var(--line)}
+   --subtle fill and --line border, cursor not-allowed. Busy buttons keep their look, and so does one closed only while a redraw waits for a press
+   (data-step-holds, dom.ts addStepHold) until that lasts longer than an ordinary click: no grey flash. */
+:is(button,.button,[role=menuitem],[role=option],.picker-row,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]:not(body:not(.page-behind) [data-step-holds=redraw])):not([aria-busy=true]){color:var(--muted);cursor:not-allowed}
+:is(button,.button,.dt-tool):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]:not(body:not(.page-behind) [data-step-holds=redraw])):not([aria-busy=true])>.icon{color:inherit}
+:is(.button,.icon-button,.sd-option):is(:disabled,.is-disabled,.disabled,[aria-disabled=true]:not(body:not(.page-behind) [data-step-holds=redraw])):not([aria-busy=true],.ghost,.bare){background:var(--subtle);border-color:var(--line)}
 button[aria-busy=true]:disabled{cursor:progress}
  .selection-bar :is(button):is(:disabled,[aria-disabled=true]):not([aria-busy=true]){background:transparent;color:var(--muted-inverse)}  /* inverse bar; a disabled primary drops its fill */
 }

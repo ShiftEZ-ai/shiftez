@@ -13,14 +13,14 @@ def page(client_modules, body):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore, denied\) \{.*?\n\})\n')
     parts = [cut(source, r'\n(async function fixPage\(target, id, mySerial\) \{.*?\n\})\n'),
-             cut(source, r'\n(function showStale\(on, error\) \{.*?\n\})\n'),
+             cut(source, r'\n(function showStale\(on, error\) \{.*?\nfunction paintStale\(main\) \{.*?\n\})\n'),
              cut(source, r'\n(function rotaMayBeOld\(\) \{.*?\n\})\n'),
              cut(source, r'\n(function staleHealth\(pills, check\) \{.*?\n\})\n'),
              cut(source, r"\n(const STEP_BUTTONS = [^\n]*)\n")]
     parts += re.findall(r'\n(function sayFreshness\(.*?\n\})\n', source, re.S)
     ending = cut(draw_page, r"\n(\s*const refreshed = readsDone\(\).*?)\n\s*main\.setAttribute\('data-loaded-tab'")
     return run_node(client_modules, r"""
-const {el,icon,note,button,footerStatus,addStepHold}=await loadModule('dom.js');
+const {el,icon,note,button,footerStatus,addStepHold,whenPressEnds}=await loadModule('dom.js');
 const {ApiError,notReadable,transientRead}=await loadModule('api.js');
 const {fixPills,fixGate}=await loadModule('fix_list.js'),againAnew=()=>{};
 const {errorWords,toLocal,formatDay}=await loadModule('dom.js');

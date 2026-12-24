@@ -1035,6 +1035,37 @@ console.log(JSON.stringify({length:sent?.length,during,seen,after:api.savingNow(
     assert got == {'length': 36, 'during': [True, False], 'seen': [[True, 7, True, ['A'], False, True]], 'after': False}
 
 
+def test_a_reason_behind_the_one_said_leaves_its_button_alone_and_never_becomes_the_buttons_own_tip(client_modules):
+    """A redraw waiting for a press joins a merge's hold: the merge's words and its Cancel are not drawn again (a press or
+    the focus on Cancel would be lost). An edit's check that joins a waiting redraw never takes the redraw's words for the
+    button's own tip."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = node(PAGE + modules(client_modules,
+                              ('dom.js', 'el,addStepHold,removeStepHold,hasStepHold')) + r"""
+const workspaceId='w1',checkViewDraft=()=>workspaceId,saveCheckClock={start:()=>100},checkWait=()=>'Waits for the rota check';
+""" + cut(source, r'\n(const holdCheckSteps = .*?\n\};)\n') + r"""
+const REDRAW='The page is being updated. Try again in a moment.',b=el('button',{type:'button'},'Submit');
+Object.assign(b.dataset,{step:'',stepRota:'w1',tip:'Submit tip'});
+document.body.append(el('div',{class:'rota-decisions'},b));mirror(document.body);
+const cancel=el('button',{type:'button'},'Cancel merge');
+addStepHold(b,'saving',{why:'Drafts are being merged.',shown:true,more:[' ',cancel]});mirror(document.body);
+const words=b.parentElement.querySelector('.why-unavailable'),draw=words.replaceChildren;let drawn=0;
+words.replaceChildren=(...nodes)=>{drawn++;return draw.apply(words,nodes);};
+addStepHold(b,'redraw',REDRAW);const beside=[drawn,b.dataset.tip];
+removeStepHold(b,'redraw');beside.push(drawn,b.dataset.tip);
+removeStepHold(b,'saving');beside.push(b.getAttribute('aria-disabled'),b.dataset.tip);
+const tips=[];
+for(let round=0;round<2;round++){
+  addStepHold(b,'redraw',REDRAW);holdCheckSteps();removeStepHold(b,'redraw');tips.push(b.dataset.tip);
+  removeStepHold(b,'checking');tips.push(b.dataset.tip);
+}
+console.log(JSON.stringify({beside,tips}));
+""")
+    merging = 'Drafts are being merged.'
+    assert got['beside'] == [0, merging, 0, merging, None, 'Submit tip']
+    assert got['tips'] == ['Waits for the rota check', 'Submit tip'] * 2
+
+
 def test_an_undo_or_redo_under_way_holds_every_step(client_modules):
     """The top bar's Undo (undoLatestDraft), a message's Undo and a Redo hold Submit, Approve, Publish and Merge like any
     other save: from the press, while it waits behind another save, until its reply. A lost reply, or one that comes after
@@ -1061,3 +1092,22 @@ console.log(JSON.stringify(got));process.exit(0);
     row = {'pressed': 'saving', 'steps': ['SAVE_IN_PROGRESS'], 'done': [None, 'SENT'], 'queued': 'saving',
            'signedInAgain': ['saving', 'unconfirmed'], 'lost': 'unconfirmed'}
     assert got == {'bar': row, 'message': row, 'redo': row}
+
+
+def test_a_refusal_that_may_wait_for_a_redraw_leaves_no_listener_behind(client_modules):
+    """orHeld ends with the refresh, or at once when that refresh waits for a press (dom.ts). Either way, and when the
+    refresh fails, it listens no longer."""
+    got = node(PAGE + modules(client_modules, ('dom.js', 'el,orHeld,setBehind')) + r"""
+const listening=new Set(),add=window.addEventListener.bind(window),remove=window.removeEventListener.bind(window);
+window.addEventListener=(type,run,...o)=>{if(type==='page-behind')listening.add(run);return add(type,run,...o);};
+window.removeEventListener=(type,run,...o)=>{if(type==='page-behind')listening.delete(run);return remove(type,run,...o);};
+const got={};
+for(let i=0;i<3;i++)await orHeld(Promise.resolve());
+got.ended=listening.size;
+got.failed=await orHeld(Promise.reject(new Error('Refused'))).then(()=>'',e=>e.message);got.afterFailure=listening.size;
+const waits=orHeld(new Promise(()=>{}));got.meanwhile=listening.size;
+const part=el('div');setBehind(part,true);await waits;got.told=listening.size;
+await orHeld(new Promise(()=>{}));got.already=listening.size;
+setBehind(part,false);console.log(JSON.stringify(got));process.exit(0);
+""")
+    assert got == {'ended': 0, 'failed': 'Refused', 'afterFailure': 0, 'meanwhile': 1, 'told': 0, 'already': 0}

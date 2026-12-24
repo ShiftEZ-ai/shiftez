@@ -185,6 +185,7 @@ def render_home(
     person_id: str | None = None,
     has_setup_gap: bool = False,
     slow_ms: int = 0,
+    my_requests: list[dict] | None = None,
 ):
     """Run the real compiled homePage() in Node against mocked Home API responses and return a structured snapshot."""
     payload = {
@@ -200,6 +201,7 @@ def render_home(
         'person_id': person_id,
         'has_setup_gap': has_setup_gap,
         'slow_ms': slow_ms,
+        'my_requests': my_requests or [],
     }
     script = (
         HOME_DOM
@@ -225,7 +227,7 @@ answers(async url => {
     attention: cfg.attention,
     rotas: cfg.rotas.length,
     review_rotas: cfg.review_rotas,
-    my_requests: [],
+    my_requests: cfg.my_requests,
     recent_changes: [],
   });
   if (path.startsWith('/api/schedule/sessions')) return json({ shifts: [], coverage: [], findings: [], people: {}, services: {}, locations: {} });
@@ -363,6 +365,8 @@ console.log(JSON.stringify({
   hasRotaCard: !!rotaCard,
   footer: footerNode ? footerNode.textContent.trim() : '',
   needs: needsRows,
+  requests: main.querySelectorAll('.home-request-list li').map(li => ({
+    text: li.textContent.trim(), badge: li.querySelector('.badge')?.textContent.trim() || '' })),
   rota,
   navigated,
   selectedWorkspaces,

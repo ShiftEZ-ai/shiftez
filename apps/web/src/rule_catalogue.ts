@@ -26,7 +26,7 @@ import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSour
 import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
-import {ATTENTION_LINK,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
+import {ATTENTION_LINK,damagedRule,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
@@ -443,13 +443,16 @@ export function renewedLine(line:RuleLine,dates:{starts_on:string;ends_on:string
   const quota=again.settings?.block_quota as Record<string,unknown>|undefined;if(quota){delete quota.starts_on;delete quota.ends_on;}
   return {...again,id:crypto.randomUUID(),...dates} as RuleLine;
 }
-/** Mandatory limits the app has ended and nobody has settled (the server's `ran_out` notices): they stay in the list. */
-const ranOut=new Map<string,string>();
-onSessionReset(()=>ranOut.clear());
+/** Ended lines that stay in the list: mandatory limits the app has ended and nobody has settled (the server's `ran_out`
+ *  notices), and every line of a rule that is damaged or cannot be read, whose own notice hides that one. */
+const ranOut=new Map<string,string>(),ofDamaged=new Map<string,string>();
+onSessionReset(()=>{ranOut.clear();ofDamaged.clear();});
 export const hasRunOut=(l:RuleLine)=>ranOut.has(l.id);
-export function learnRunOut(notices:readonly RuleNotice[]|undefined,rules?:ReadonlySet<unknown>){
-  for(const [line,rule] of ranOut)if(!rules||rules.has(rule))ranOut.delete(line);
+export const staysListed=(l:RuleLine)=>hasRunOut(l)||ofDamaged.has(l.id);
+export function learnRunOut(notices:readonly RuleNotice[]|undefined,entries:readonly Entry[],rules?:ReadonlySet<unknown>){
+  for(const kept of [ranOut,ofDamaged])for(const [line,rule] of kept)if(!rules||rules.has(rule))kept.delete(line);
   for(const n of notices||[])if(n.effect==='ran_out'&&n.line_id)ranOut.set(n.line_id,n.rule_id);
+    else if(damagedRule(n))for(const e of entries)if(e.rule?.id===n.rule_id)for(const l of linesOf(e))ofDamaged.set(l.id,n.rule_id);
 }
 const stripOuterQuotes=(s:string):string=>{
   const trimmed=s.trim();
@@ -492,7 +495,7 @@ export function effectiveOf(l:RuleLine,day:string):RuleLineValidity['effective']
 /** The Valid filter's values a line has today. */
 export function validFacets(l:RuleLine,today:string,at=effectiveOf(l,today)):string[]{
   const out=[l.ends_on?'Has an end date':'No end date'];
-  if(at==='ended')out.push('Ended',...(hasRunOut(l)?[CURRENT]:[]));
+  if(at==='ended')out.push('Ended',...(staysListed(l)?[CURRENT]:[]));
   else{out.push(CURRENT);if(l.ends_on&&l.ends_on<=addDays(today,LINE_ENDING_DAYS+1))out.push(ENDS_SOON);}
   if(at==='future')out.push('Starts later');
   return out;
@@ -767,7 +770,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // Sent or failed, the page is drawn again then (editable again, or showing the new proposal).
     redrawWhenSettled(target,refresh);}
   const saved=linesOf(e),draft=pageDraft(e),own=new Set([e.rule,e.proposed,...e.also_in_force||[]].map(r=>r?.id)),dateNotices=(data.rule_notices||[]).filter(n=>n.source_kind!=='fact'&&own.has(n.rule_id));
-  learnRunOut(dateNotices,own);
+  learnRunOut(dateNotices,[e],own);
   const rows:LineRow[]=[];
   // The draft's changes are worked out once per change (draftEdits, which changed() moves), not per number cell: every cell
   // asked, each comparing every line (a 331-line rule took 3 s to open and 3 s per Keep change).
@@ -827,15 +830,18 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const count=(kind:string)=>warnings.filter(w=>w.kind===kind).length,weaker=count('weaker'),both=count('both'),inherits=count('inherits'),short=count('pool_shortfall'),over=count('already_ended');
     const split=new Set(warnings.filter(w=>w.kind==='split_order').map(w=>w.line_id)).size;
     const idle=new Set(warnings.filter(w=>String(w.kind).startsWith('companion_')).map(w=>w.line_id)).size;
-    const bare=count('no_number')>0&&!dateNotices.some(n=>n.effect==='no_number');  // about the rule, not a line; a stored one is said above
+    // About the rule, not a line. Of a stored one it is said above, or its cause is.
+    const above=(effect:string)=>dateNotices.some(n=>n.effect===effect||(n.effect==='ran_out'||damagedRule(n))&&!changes());
+    const bare=count('no_number')>0&&!above('no_number');
+    const advice=warnings.find(w=>w.kind==='advice_only'&&!above('advice_only')||w.kind==='number_ceases');
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
-      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',over?`${plural(over,'line')} already ended`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
+      weaker?`${weaker} weaker`:'',both?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',advice?words.warn(advice):'',over?`${plural(over,'line')} already ended`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
     if(!parts.length){issues.replaceChildren();if(onlyAffected){onlyAffected=false;table.refresh(true);}return;}
     const toggle=button(onlyAffected?'Show all lines':'Show these lines',()=>{onlyAffected=!onlyAffected;table.refresh(true);summary();},'',{class:'link-button'});
     const more:HTMLButtonElement|null=general.length?button('Details',()=>popover(more!,(panel)=>panel.append(el('ul',{class:'rc-diff rc-twin'},...general.map(x=>el('li',{},x.message)))),{label:'Other problems'}),'',{class:'link-button'}):null;
-    issues.replaceChildren(el('span',{},'⚠ '+parts.join(' · ')),bare&&parts.length===1?'':toggle,more||'');
+    issues.replaceChildren(el('span',{},'⚠ '+parts.join(' · ')),(bare||advice)&&parts.length===1?'':toggle,more||'');
   }
   const paint=()=>{const n=changes();
     headFacts.textContent=[family,isOn(e)?`reaches ${plural(reach,'person','people')}`:''].filter(Boolean).join(' · ');
@@ -1962,6 +1968,8 @@ export const noLimitWords=(l:Pick<RuleLine,'numbers'>)=>{const own=Object.entrie
 const onThisLine=(words:string)=>words.toLowerCase()+' on this line';
 /** Said beside "No limit", and above the lines, while the check finds no number in any line (the server's `no_number`). */
 const NO_NUMBER_LEFT='Without a number this rule limits nothing.';
+/** The check's warnings about the numbers of the whole rule, today or from a later day on (`number_ceases`). */
+const ABOUT_NUMBERS:ReadonlySet<string>=new Set(['no_number','advice_only','number_ceases']);
 const INHERIT='inherit';
 export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],inh:Inherited|undefined,from:(id:string)=>string,
   /** D8: a new number's strength from the broader line with the same where (else the rule's default). */broader?:(k:string)=>string|null,
@@ -2042,7 +2050,7 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
     over:(x:Row)=>`${said(x.line_id)} gives way to ${(x.winner_ids as string[]).map(said).join(' and ')}${(x.numbers as string[]|undefined)?.length?` on its ${(x.numbers as string[]).join(' and ')}`:''} for ${plural(x.people,'person','people')} today`,
     /** "Everyone ≤ 5 gives way to Senior grade ≤ 6 for 11 people": an overlap in one short line, as information. */
     gives:(x:Row)=>`${short(x.line_id)} gives way to ${(x.winner_ids as string[]).map(short).join(' and ')} for ${plural(x.people,'person','people')}`,
-    warn:(w:Row)=>w.kind==='no_number'?String(w.message).replace(/\.$/,''):w.kind==='pool_shortfall'||w.kind==='split_order'||w.kind==='already_ended'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
+    warn:(w:Row)=>ABOUT_NUMBERS.has(String(w.kind))?String(w.message).replace(/\.$/,''):w.kind==='pool_shortfall'||w.kind==='split_order'||w.kind==='already_ended'||String(w.kind).startsWith('companion_')?String(w.message):w.kind==='both'?`${said(w.other_id)} and ${said(w.line_id)} both apply to ${plural(w.people,'person','people')} today: neither is more specific, so each of their numbers holds`
       :w.kind==='inherits'?`${said(w.line_id)} inherits ${Object.entries(w.inherited as Record<string,number>).map(([k,v])=>`${k} ${v}`).join(' and ')} from ${said(w.other_id)}, which contradicts its own numbers: choose ${(w.numbers as string[]).map(k=>noNumberText(k)).join(' and ')}`
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
@@ -2821,7 +2829,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         const l=c.line,removed=c.kind==='removed',words:Gone=removed?[[numbersText(l,undefined,appliesWord(e),unitText(e,l,settingsOf(e))||unitWords(e,l)),'line removed'] as [string,string]].filter(x=>x[0]):numbersGone(e,c,now,proposal,settings,settingsOf(e));
         const whose=l.where?.conditions.length?lineScopeWords(l,names,4):treeText(l.who,names,'Everyone',4);
         return words.length?[el('li',{},el('b',{},whose+': '),goneNode(words))]:[];});
-      const bare=(p.check as Check|undefined)?.warnings.find(w=>w.kind==='no_number');
+      const bare=(p.check as Check|undefined)?.warnings.find(w=>ABOUT_NUMBERS.has(String(w.kind)));
       const list=el('ul',{class:'rc-lp-list rc-effect'});
       const approveWhy=el('small',{class:'why-unavailable'});
       const protection=note(TERMS.reducesSafetyProtection,'warning');

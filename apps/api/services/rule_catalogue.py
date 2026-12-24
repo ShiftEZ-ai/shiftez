@@ -1522,7 +1522,7 @@ def _catalogue_stamp(db, actor):
         func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v14', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v15', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 
@@ -1644,8 +1644,8 @@ def _rule_notices(db, actor, day, capture=None, ended=False):
         policies, facts = ([row for row in rows if row['status'] == 'active']
                            for rows in (capture.policies, capture.inputs['scheduling_facts']))
         numberless = rule_numbers.described(policies, facts)
-        return ([notice for row in [*policies, *facts] for notice in notices(row) if within(notice, day)]
-                + rule_numbers.true_on(numberless, day))
+        return rule_numbers.one_each([notice for row in [*policies, *facts] for notice in notices(row) if within(notice, day)]
+                                     + rule_numbers.true_on(numberless, day))
     from .duty_relative import department_notices
     return department_notices(db, actor.department_id, day, waiting=can_read_rules(actor), ended=ended)
 
@@ -2202,7 +2202,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                         for n, line in enumerate(lines) if line['id'] not in previous_ids and line.get('ends_on') and line['ends_on'] <= str(today)
                         and any((number['level'] or 'mandatory' in (strengths.get(line['id'], {}).get(key) or ['mandatory']) and 'mandatory') == 'mandatory'
                                 and (number['value'] is not None or key == 'apply') for key, number in line['numbers'].items()))
-        warnings.extend(rule_numbers.check_warnings(db, actor, definition['rule'], today, [current.id] if current else [], stored=stored))
+        warnings.extend(rule_numbers.check_warnings(db, actor, definition['rule'], today, [current.id] if current else [], stored=stored,
+                                                     ends_on=policy_ends_on if stored else current.ends_on if current else None))
         for k, n, count in both:
             warnings.append({"kind": "both", "line": n, "line_id": lines[n]["id"], "other": k, "other_id": lines[k]["id"], "people": count,
                              "message": f"Lines {k + 1} and {n + 1} both apply to {count} {'person' if count == 1 else 'people'} today: "

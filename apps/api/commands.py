@@ -946,7 +946,7 @@ def idempotency_hash_input(command):
 
 
 def _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id, *,
-             assignment_reply=False, invite_guard=None, generation_step=None, deadline=None):
+             assignment_reply=False, prepared_edit=None, invite_guard=None, generation_step=None, deadline=None):
     require(idempotency_key is not None and 16 <= len(idempotency_key) <= 128
             and idempotency_key.isascii() and idempotency_key.isprintable(),
             "IDEMPOTENCY_KEY_REQUIRED", "Every write requires a 16–128 character Idempotency-Key", 428)
@@ -1193,7 +1193,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
     changed_department = []
 
     def operation(db):
-        nonlocal fresh_activation
+        nonlocal fresh_activation, prepared_edit
         writer_started = time.monotonic() if activation_command else None
         require_current_schema(db)
         if command.kind == 'department.sessions' and db.get_bind().dialect.name == 'sqlite':
@@ -1210,6 +1210,9 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         if assignment_reply and command.kind == 'shift.update':
             # The edit writes draft assignments, leaving the shared catalogue inputs intact.
             db.info['_assignment_reply_inputs'] = {}
+            # Taken once: a retried transaction reads and evaluates everything itself.
+            db.info['_prepared_edit'] = prepared_edit
+            prepared_edit = None
         if planning_plan is not None:
             planning_preparation.bind(db, planning_plan, replay=True)
         if generation_queue:
@@ -1565,9 +1568,13 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
     actor = None
     if deadline is None and planning_preparation.may_stage(command):
         deadline = planning_preparation.write_deadline(engine)
+    # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
+    editing, prepared_edit = command.kind == 'shift.update', None
     try:
         # Refuse obvious forbidden roles before queuing for the department writer.
-        with transaction(engine, deadline=deadline) as db:
+        with transaction(engine, deadline=deadline, snapshot=editing) as db:
+            if editing:
+                db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)
             require_role(actor, *command_roles(command))
@@ -1584,6 +1591,11 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
             automatic_check = command.kind == 'workspace.validate' and command.payload.get('automatic') is True
             if automatic_check:
                 planning.validation_workspace(db, actor, command)
+            if assignment_reply and editing:
+                try:
+                    prepared_edit = planning.prepare_assignment_edit(db, actor, command)
+                except (Problem, OperationalError):
+                    db.rollback()  # the save decides, and reports, on its own
         if automatic_check and engine.dialect.name == 'postgresql':
             # The workerless fallback shares CPU work across API processes too. Hold only this rota's lock;
             # the next reader starts its fresh snapshot after the first result has committed.
@@ -1600,7 +1612,8 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
                     raise Problem(409, 'CHECK_IN_PROGRESS', 'This rota is already being checked; its result will refresh here') from error
                 raise
         return _execute(engine, settings, token, csrf, idempotency_key, command, correlation_id,
-                        assignment_reply=assignment_reply, invite_guard=invite_guard, deadline=deadline)
+                        assignment_reply=assignment_reply, prepared_edit=prepared_edit, invite_guard=invite_guard,
+                        deadline=deadline)
     except Problem as error:
         if error.code == 'STALE_REVISION' and command.kind.startswith(('shift.', 'workspace.', 'generation.')):
             submitted = command.model_dump(mode='json')

@@ -130,6 +130,7 @@ TABLES = {
     "catalogue_conversions": Table(DEPARTMENT, "manifest plan proof"),
     "categories": Table(DEPARTMENT),
     "change_sets": Table(WORKSPACE, "before_snapshot"),
+    "client_telemetry_events": Table(DIRECT, "frames correlation_ids breadcrumbs"),
     "cohorts": Table(DEPARTMENT),
     "command_receipts": Table(DEPARTMENT, "required_roles result"),
     "contact_types": Table(DEPARTMENT, "dial visibility validation_format"),

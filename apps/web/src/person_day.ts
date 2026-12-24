@@ -162,5 +162,7 @@ export function personDayView(view:DayView,o:DayOptions):HTMLElement{
   const topics=dayTopics(view.lines,o.person,o.name),sessions=sessionsEl(view.sessions,o);
   const linesOf=(t:Topic)=>t.words.length?view.lines.filter(l=>l.state==='holds'&&l.name===t.title&&!ruleLimits(l.rule)):[];
   const hits=markedLines(view.lines,o.marked);
-  return el('div',{class:'person-day'},...topics.map(t=>topicEl(t,linesOf(t),o,hits)),topics.length?'':emptyLine('No rule limits this person on this day.'),sessions);
+  // A rota is checked against the rules it began with, so its finding can be about one that has changed since.
+  const gone=o.marked&&!hits.length?el('p',{class:'pd-gone'},badge('This finding','warn'),' Its rule does not apply here as it stands now. ',button('Open rule',()=>o.open(o.marked!.ruleId,o.marked!.lineId??null),'link-button')):'';
+  return el('div',{class:'person-day'},gone,...topics.map(t=>topicEl(t,linesOf(t),o,hits)),topics.length?'':emptyLine('No rule limits this person on this day.'),sessions);
 }

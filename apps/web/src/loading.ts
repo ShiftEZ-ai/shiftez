@@ -239,9 +239,14 @@ function slowLine(born:number,waits:()=>boolean):HTMLElement{
   const line=node('p','sk-slow',WAIT_WORDS.slow+' · '),time=node('span','elapsed-time');time.setAttribute('aria-hidden','true');line.append(time);
   const tick=()=>{if(!waits()){clearInterval(timer);return;}time.textContent=clock(now()-born);};
   const timer=setInterval(tick,1000);tick();return line;}
-/** The same line over content that stays on screen while it is read again: it is not said to be current meanwhile. */
+let endLast=()=>{};
+/** The same line over content that stays on screen while it is read again: it is not said to be current meanwhile. The
+ *  content can outlast the wait (a newer read that failed gives it back), so the line goes with its own wait: at once when
+ *  the next one starts, else at its next tick. */
 export function stillLoading(host:HTMLElement,waits:()=>boolean){
-  const born=now();setTimeout(()=>{if(!waits())return;host.prepend(slowLine(born,waits));say(WAIT_WORDS.slow);},RETRY_AFTER);}
+  endLast();const born=now();let line:HTMLElement|undefined;
+  const end=()=>{clearTimeout(timer);line?.remove();line=undefined;};endLast=end;
+  const timer=setTimeout(()=>{if(!waits())return;line=slowLine(born,()=>waits()||(end(),false));host.prepend(line);say(WAIT_WORDS.slow);},RETRY_AFTER);}
 /** When the skeleton may give way: at once if it never showed (false), else once it has been shown 400 ms (true). */
 export function settle(sk:Element|null):Promise<boolean>{
   const age=sk instanceof HTMLElement&&sk.dataset.born?now()-Number(sk.dataset.born):0;

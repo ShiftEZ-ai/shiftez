@@ -146,7 +146,7 @@ export const SETTINGS={
     lock_screen_detail:{label:'On the lock screen',words:'privacy hide details preview phone'},
   },
   sign_in:{
-    institutional_enabled:{label:'Institutional sign-in',group:'How people sign in',line:'Off, only passwords work.',words:'sso single sign on oidc entra azure okta login'},
+    institutional_enabled:{label:'Institutional sign-in',group:'How people sign in',line:'When off, only passwords work.',words:'sso single sign on oidc entra azure okta login'},
     mode:{label:'Sign-in method',group:'How people sign in',words:'login password sso'},
     remember_me_days:{label:'Remember me for',unit:'days',group:'How people sign in',words:'stay signed in keep login'},
     issuer:{label:'Issuer',group:'Institutional provider',words:'oidc provider url'},

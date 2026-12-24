@@ -145,7 +145,7 @@ import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
 import {grantRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
-import type {WorkspaceBaselineDependenciesPage,BaselineRefreshPreview as GeneratedBaselineRefreshPreview} from './generated.js';
+import type {BaselineRefreshPreview,WorkspaceBaselineDependenciesPage} from './generated.js';
 import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
@@ -166,7 +166,7 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
 import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
-import {SAFETY_DECIDED,UNDECIDED,EVIDENCE_SOURCES,EVIDENCE_MODES,evidenceSourceLabel,evidenceModeLabel,evidenceRow,evidenceSummary,evidenceReader,type EvidenceFilter,type EvidenceNames,type EvidenceView,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
+import {SAFETY_DECIDED,UNDECIDED,EVIDENCE_SOURCES,EVIDENCE_MODES,evidenceSourceLabel,evidenceModeLabel,evidenceRow,evidenceSummary,evidenceReader,type EvidenceFilter,type EvidenceNames,type EvidenceView,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type ComparedValues} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -4392,9 +4392,6 @@ function openRotaPanel(rotaId:string,ruleId=''){
   workspaceId=rotaId;draftNone=false;void navigate(routeHash('schedule',[schedView,planDay],{edit:rotaId}).slice(1));
 }
 type RefreshPlan=ReturnType<typeof refreshPlan>;
-type BaselineRefreshPreview=Omit<GeneratedBaselineRefreshPreview,'changes'|'local_adjustments'|'target_overrides'> & {
-  changes:BaselineChange[];local_adjustments?:Row[];target_overrides?:Row[];
-};
 type BaselineDrift=RefreshPlan|{error:unknown};
 const baselineDriftCache=new Map<string,BaselineDrift|Promise<BaselineDrift>>();
 const EVIDENCE_PAGE=50;

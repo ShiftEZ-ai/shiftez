@@ -13,6 +13,7 @@ from sqlalchemy.orm import object_session
 
 from apps.api import models as m
 from apps.api.snapshots import SNAPSHOT_INPUT_BASELINE, snapshot_input_specs
+from packages.contracts import schemas as s
 
 
 def _rows(value):
@@ -226,7 +227,7 @@ def _counts(manifest, db):
     counts = manifest.source_counts if isinstance(manifest.source_counts, dict) else {}
     # Older writers may have stored only source totals.  The page remains useful
     # when exact mode counters are absent, so derive them from the child rows.
-    if not any(key in counts for key in ("captured", "live", "safety_overlay", "derived")):
+    if not any(key in counts for key in ("captured", "captured_safety", "live", "safety_overlay", "derived")):
         rows = db.execute(select(m.WorkspaceBaselineDependency.mode,
                                  func.count(m.WorkspaceBaselineDependency.id))
                           .where(m.WorkspaceBaselineDependency.manifest_id == manifest.id)
@@ -247,6 +248,23 @@ def manifest_projection(manifest, counts, total):
         "safety_overlay_count": counts.get("safety_overlay", 0),
         "derived_count": counts.get("derived", 0),
     }
+
+
+def generation_manifest_fields(manifest_summary):
+    """Canonical generation-section manifest fields shared by launch records and scoped reads."""
+    if not isinstance(manifest_summary, dict):
+        return {}
+    count = lambda key: 0 if manifest_summary.get(key) is None else manifest_summary[key]
+    return s.GenerationBaselineManifestSummary(
+        baseline_manifest_hash=manifest_summary.get("manifest_hash"),
+        baseline_dependency_count=count("dependency_count"),
+        baseline_dependency_counts=s.GenerationBaselineDependencyCounts(
+            captured=count("captured_count"),
+            live=count("live_count"),
+            safety_overlay=count("safety_overlay_count"),
+            derived=count("derived_count"),
+        ),
+    ).model_dump(mode="json")
 
 
 def _manifest_of(db, baseline_id):

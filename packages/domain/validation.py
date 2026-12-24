@@ -23,7 +23,7 @@ from .input_manifest import digest
 from .conditions import (EvaluationSnapshot, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
-                         scope_matches_throughout)
+                         scope_matches_throughout, without_level)
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
@@ -1710,7 +1710,10 @@ def workload_matches(data, policy, person_id, shift, a, b):
     """Known person scope selects institutional work without filtering out other departments."""
     # Greedy trials change participants, while these dated scope facts stay fixed for the run.
     cache = data.get('_workload_matches_cache')
+    # A must counts all work of its line in the window or run it is in force for, also where its strength has changed.
     scope = policy['definition']['scope']
+    if policy['definition'].get('severity') == 'mandatory':
+        scope = without_level(scope)
     if cache is not None:
         entry = cache.get(id(policy))
         if entry is None or entry[0] is not policy:

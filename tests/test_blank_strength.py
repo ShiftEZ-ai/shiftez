@@ -217,24 +217,26 @@ def test_every_chain_keeps_exactly_the_musts_nothing_stronger_replaces(name):
                 assert got == expected(policy, whos, strengths, person, name in SAFETY, fallback=name != 'a share cap'), (strengths, len(whos), person == uid('p0'))
 
 
-def test_a_blank_strength_follows_the_line_above_it_within_the_week():
-    """Until Wednesday everyone's line is a must, from then on advice. The rank's blank strength follows it day by day."""
-    name, person = 'duties a week', uid('p0')
-    data = rota(name)
+@pytest.mark.parametrize('name,whole_week', [('duties a week', True), ('travel', False)])
+def test_a_blank_strength_follows_the_line_above_it_and_is_one_strength_in_a_week(name, whole_week):
+    """Until Wednesday everyone's line is a must, from then on advice. A limit a week takes the stronger one for all of the
+    week; a rule that counts no period follows the line above day by day."""
+    person, data = uid('p0'), rota(name)
 
     def lines(strengths, whos):
-        policy = rule(name, strengths, whos=whos, values=(3, 4, 2, 1)[:len(whos)])
+        policy = rule(name, strengths, whos=whos, values=(ALL[name][4][0], ALL[name][4][0], *ALL[name][4][1:])[:len(whos)])
         first, second = policy['definition']['rule']['lines'][:2]
         first['ends_on'] = second['starts_on'] = '2027-06-16'
         return policy
     followed = lines((MUST, ADVICE, BLANK), (EVERYONE, EVERYONE, OF_RANK))
     assert in_force(followed, data, person, 0) == {(2, True)}
-    assert in_force(followed, data, person, 4) == {(2, False)}
+    assert in_force(followed, data, person, 4) == {(2, whole_week)}
     beside = lines((MUST, ADVICE, BLANK, ADVICE), (EVERYONE, EVERYONE, OF_RANK, ONE))
     assert in_force(beside, data, person, 0) == {(2, True), (3, False)}
-    assert in_force(beside, data, person, 4) == {(3, False)}
+    assert in_force(beside, data, person, 4) == ({(2, True), (3, False)} if whole_week else {(3, False)})
     # With nothing above it a blank is the rule's own strength, here a must. Advice does not replace that either.
-    assert in_force(rule(name, (BLANK, ADVICE), whos=(OF_RANK, ONE), values=(2, 1)), data, person) == {(0, True), (1, False)}
+    alone = rule(name, (BLANK, ADVICE), whos=(OF_RANK, ONE), values=ALL[name][4][1:])
+    assert in_force(alone, data, person) == {(0, True), (1, False)}
 
 
 @pytest.mark.parametrize('first', [MUST, ADVICE], ids=['a must until Wednesday', 'a must from Wednesday'])
@@ -299,3 +301,23 @@ def test_the_tables_name_every_family_that_can_hold_a_must():
            if 'mandatory' in entry['levels'] and any(not slot['advisory'] and slot['kind'] not in NEVER_OVERRIDDEN for slots in entry['numbers'].values() for slot in slots)}
     # Allocation order lets advice replace a place; absence closure names no people.
     assert can - tried == {(2, 'allocation_order'), (2, 'absence_closure')}
+
+
+def test_no_page_says_that_a_must_gives_way_where_it_holds():
+    """Everyone 4 (must), the rank 5, one person 6 (blank), and everybody the must reaches has such a line of their own."""
+    from datetime import date
+    from apps.api.services.rule_catalogue import _line_overlaps, _line_replaces
+    from packages.domain.rule_lines import attention
+    ids, day = [uid(f'line-{n}') for n in range(3)], date(2027, 6, 15)
+    for middle, reaches, gives_way, for_good in ((ADVICE, True, False, False), (MUST, True, True, True), (ADVICE, False, True, False)):
+        policy = rule('workload, duties', (MUST, middle, BLANK), values=(4, 5, 6))
+        would = {ids[0]: {'a'}, ids[1]: {'a'} if reaches else set(), ids[2]: {'a'}}  # the rank's line reaches nobody before it begins
+        shadowed = [x for x in attention([policy], would, day) if x['kind'] == 'shadowed' and 0 in x['lines']]
+        replaced = [x['replaced_line_id'] for x in _line_replaces(policy, would).get(ids[2], [])]
+        winners = [x['winner'] for x in _line_overlaps(policy, would).get(ids[0], [])]
+        assert (ids[0] in replaced, ids[2] in winners) == (gives_way,) * 2, (middle, reaches)
+        assert bool(shadowed) is for_good, (middle, reaches)  # the offer to remove it: never while it holds on another date
+    # Of two people the must still holds for one: only the other is counted.
+    policy = rule('workload, duties', (MUST, ADVICE, BLANK), values=(4, 5, 6))
+    [taken] = [x for x in _line_overlaps(policy, {ids[0]: {'a', 'b'}, ids[1]: {'a'}, ids[2]: {'a', 'b'}})[ids[0]] if x['winner'] == ids[2]]
+    assert taken['people'] == 1

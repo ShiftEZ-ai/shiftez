@@ -7496,7 +7496,6 @@ export type SupervisionSpreadBlocker = {
   "message": string;
   "person_id"?: string | null;
   "rule_id"?: string | null;
-  "leave"?: SupervisionSpreadLeave | null;
 };
 
 export type SupervisionSpreadDetail = {
@@ -7536,15 +7535,6 @@ export type SupervisionSpreadExplanation = {
   "blockers"?: Array<SupervisionSpreadBlocker>;
   "detail"?: SupervisionSpreadDetail;
   "message": string;
-};
-
-export type SupervisionSpreadLeave = {
-  "kind"?: "unavailable" | "approved" | "external_rotation" | null;
-  "starts_on"?: string | null;
-  "ends_on"?: string | null;
-  "starts_at"?: string | null;
-  "ends_at"?: string | null;
-  "partial"?: boolean | null;
 };
 
 export type SupervisorOptionDecision = {
@@ -8597,6 +8587,10 @@ export const GOAL_WINDOWS = {"duties": {"period": "rolling", "period_months": 12
 export const SPREAD_GAP_LIMITS = {"bounds": [0, 100], "levelled": 1} as const;
 export const MAX_SUPERVISION_SPREAD_EXPLANATIONS = 50;
 export const MAX_SUPERVISION_SPREAD_BLOCKERS = 100;
+export const MAX_SUPERVISION_SPREAD_PEOPLE = 100;
+export const MAX_SUPERVISION_SPREAD_AFFECTED_SHIFTS = 200;
+export const MAX_SUPERVISION_SPREAD_NAME_LENGTH = 200;
+export const MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH = 500;
 export const AUTOSCHEDULE_ANIMATION_DEFAULTS = {"mode": "hybrid", "big_move": {"min_row_distance": 4, "swaps": true, "fills_from_open": true, "cross_session": true}, "big_style": "fly", "small_style": "roll", "max_concurrent_flights": 16, "max_updates_per_second": 3, "step_change": "roll", "speed": 1.0} as const;
 export const AUTOSCHEDULE_ANIMATION_LIMITS = {"max_concurrent_flights": [4, 32], "max_updates_per_second": [1, 8], "speed": [0.5, 2.0], "min_row_distance": [1, 40]} as const;
 export const AUTOSCHEDULE_ANIMATION_CHOICES = {"mode": ["hybrid", "fly", "roll", "fade", "retype", "off"], "big_style": ["fly", "roll", "fade"], "small_style": ["roll", "fade", "retype"], "step_change": ["roll", "retype"]} as const;

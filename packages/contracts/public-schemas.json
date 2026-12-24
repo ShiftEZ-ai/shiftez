@@ -13918,6 +13918,7 @@
         "additionalProperties": false,
         "properties": {
           "code": {
+            "maxLength": 200,
             "title": "Code",
             "type": "string"
           },
@@ -13937,6 +13938,7 @@
             "type": "string"
           },
           "message": {
+            "maxLength": 500,
             "title": "Message",
             "type": "string"
           },
@@ -13965,17 +13967,6 @@
             ],
             "default": null,
             "title": "Rule Id"
-          },
-          "leave": {
-            "anyOf": [
-              {
-                "$ref": "#/$defs/SupervisionSpreadLeave"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
           }
         },
         "required": [
@@ -14078,8 +14069,10 @@
             "title": "Missing"
           },
           "actual": {
+            "maxProperties": 100,
             "patternProperties": {
               "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "minimum": 0,
                 "type": "integer"
               }
             },
@@ -14128,8 +14121,10 @@
           "expected": {
             "anyOf": [
               {
+                "maxProperties": 100,
                 "patternProperties": {
                   "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                    "minimum": 0,
                     "type": "integer"
                   }
                 },
@@ -14213,6 +14208,7 @@
           "assignment_type_name": {
             "anyOf": [
               {
+                "maxLength": 200,
                 "type": "string"
               },
               {
@@ -14225,6 +14221,7 @@
           "start": {
             "anyOf": [
               {
+                "maxLength": 200,
                 "type": "string"
               },
               {
@@ -14237,6 +14234,7 @@
           "end": {
             "anyOf": [
               {
+                "maxLength": 200,
                 "type": "string"
               },
               {
@@ -14249,6 +14247,7 @@
           "severity": {
             "anyOf": [
               {
+                "maxLength": 200,
                 "type": "string"
               },
               {
@@ -14331,8 +14330,10 @@
             "type": "boolean"
           },
           "actual": {
+            "maxProperties": 100,
             "patternProperties": {
               "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+                "minimum": 0,
                 "type": "integer"
               }
             },
@@ -14342,6 +14343,7 @@
           "maximum": {
             "anyOf": [
               {
+                "minimum": 0,
                 "type": "integer"
               },
               {
@@ -14354,6 +14356,7 @@
           "minimum": {
             "anyOf": [
               {
+                "minimum": 0,
                 "type": "integer"
               },
               {
@@ -14375,6 +14378,7 @@
             "$ref": "#/$defs/SupervisionSpreadDetail"
           },
           "message": {
+            "maxLength": 500,
             "title": "Message",
             "type": "string"
           }
@@ -14386,95 +14390,6 @@
           "message"
         ],
         "title": "SupervisionSpreadExplanation",
-        "type": "object"
-      },
-      "SupervisionSpreadLeave": {
-        "additionalProperties": false,
-        "description": "Allowlisted non-PII scheduling metadata for an unavailability blocker.",
-        "properties": {
-          "kind": {
-            "anyOf": [
-              {
-                "enum": [
-                  "unavailable",
-                  "approved",
-                  "external_rotation"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Kind"
-          },
-          "starts_on": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Starts On"
-          },
-          "ends_on": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Ends On"
-          },
-          "starts_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Starts At"
-          },
-          "ends_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Ends At"
-          },
-          "partial": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Partial"
-          }
-        },
-        "title": "SupervisionSpreadLeave",
         "type": "object"
       },
       "SupervisorShortfallItem": {

@@ -307,20 +307,23 @@ def test_uneven_supervision_diagnostic_distinguishes_structural_blockers_and_pre
     assert any(b['code'] == 'SINGLE_SUPERVISOR_SESSION' for b in weekly['blockers'])
 
 
-def test_uneven_supervision_diagnostic_never_leaks_private_notes_from_leave_or_finding_detail():
+def test_uneven_supervision_diagnostic_never_leaks_private_notes_from_leave_or_finding_detail(h):
     import json
     from packages.contracts.schemas import SupervisionSpreadExplanation
 
     shift_id = '00000000-0000-0000-0000-000000000030'
     sup_a = '00000000-0000-0000-0000-000000000031'
     sup_b = '00000000-0000-0000-0000-000000000032'
+    sup_c = '00000000-0000-0000-0000-000000000035'
     trn_1 = '00000000-0000-0000-0000-000000000033'
     trn_2 = '00000000-0000-0000-0000-000000000034'
     secret_leave = 'CONFIDENTIAL_ONCOLOGY_APPOINTMENT_42'
     secret_detail = 'CONFIDENTIAL_DETAIL_NOTE_99'
     secret_msg = 'CONFIDENTIAL_FINDING_MESSAGE_77'
 
+    # Distinct leave & rotation dates (2026-10-01..2026-10-09 and 2026-10-02..2026-10-08) must NEVER appear.
     data = {
+        'organisation': {'timezone': 'UTC'},
         'policies': [],
         'shifts': [{
             'id': shift_id,
@@ -331,6 +334,8 @@ def test_uneven_supervision_diagnostic_never_leaks_private_notes_from_leave_or_f
                  'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
                 {'person_id': sup_b, 'participation': 'supervisor',
                  'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T10:00:00+02:00'},
+                {'person_id': sup_c, 'participation': 'supervisor',
+                 'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
                 {'person_id': trn_1, 'participation': 'trainee', 'supervisor_person_id': sup_a,
                  'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00'},
                 {'person_id': trn_2, 'participation': 'trainee', 'supervisor_person_id': sup_a,
@@ -339,16 +344,21 @@ def test_uneven_supervision_diagnostic_never_leaks_private_notes_from_leave_or_f
         }],
         'availability': [{
             'person_id': sup_b, 'kind': 'unavailable', 'status': 'approved',
-            'start': '2026-10-04T10:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+            'start': '2026-10-01T00:00:00+02:00', 'end': '2026-10-09T23:59:00+02:00',
             'reason': secret_leave, 'note': secret_leave, 'notes': secret_leave,
             'comment': secret_leave, 'description': secret_leave,
+        }],
+        'rotations': [{
+            'person_id': sup_c, 'kind': 'external_rotation', 'blocks_duties': True,
+            'starts_on': '2026-10-02', 'ends_on': '2026-10-08',
+            'note': secret_leave,
         }],
     }
     validation = {'findings': [
         {
             'code': 'SUPERVISION_LEVEL', 'shift_id': shift_id, 'severity': 'warning',
             'detail': {
-                'actual': {sup_a: 2, sup_b: 0},
+                'actual': {sup_a: 2, sup_b: 0, sup_c: 0},
                 'note': secret_detail, 'notes': secret_detail,
                 'leave': {'note': secret_detail, 'reason': secret_detail},
                 'reason': secret_detail,  # non-allowlisted free-text reason must be dropped
@@ -359,20 +369,32 @@ def test_uneven_supervision_diagnostic_never_leaks_private_notes_from_leave_or_f
             'code': 'UNAVAILABLE', 'shift_id': shift_id, 'person_id': sup_b,
             'message': secret_msg, 'detail': {'note': secret_detail},
         },
+        {
+            'code': 'EXTERNAL_ROTATION', 'shift_id': shift_id, 'person_id': sup_c,
+            'message': 'Away on external rotation 2026-10-02 to 2026-10-08',
+        },
     ]}
     [row], _ = explain_supervision_spread(data, validation, [
         {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
         {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
     ])
     validated = SupervisionSpreadExplanation.model_validate(row)
-    serialized = json.dumps(validated.model_dump(mode='json'))
-    for secret in (secret_leave, secret_detail, secret_msg):
-        assert secret not in serialized
-        assert secret not in json.dumps(row)
-    unavail_blocker = next(b for b in validated.blockers if b.code == 'UNAVAILABLE')
-    assert unavail_blocker.leave is not None
-    assert unavail_blocker.leave.kind == 'unavailable'
-    assert unavail_blocker.leave.partial is True
+    dumped = validated.model_dump(mode='json')
+    serialized = json.dumps(dumped)
+    for forbidden in (
+        secret_leave, secret_detail, secret_msg,
+        '"leave"', 'approved', 'external_rotation', 'EXTERNAL_ROTATION',
+        '2026-10-01', '2026-10-09', '2026-10-02', '2026-10-08',
+        'starts_on', 'ends_on', 'starts_at', 'ends_at', 'partial',
+    ):
+        assert forbidden not in serialized, f'unexpected {forbidden!r} in {serialized}'
+        assert forbidden not in json.dumps(row), f'unexpected {forbidden!r} in raw row'
+    unavail_blockers = [b for b in validated.blockers if b.code == 'UNAVAILABLE']
+    assert {b.person_id for b in unavail_blockers} == {sup_b, sup_c}
+    for b in unavail_blockers:
+        assert b.category == 'unavailable'
+        assert b.message == 'Unavailable during this session'
+        assert not hasattr(b, 'leave')
 
 
 def test_uneven_supervision_diagnostic_never_mutates_caller_snapshot_or_nested_caches(h):
@@ -778,3 +800,142 @@ def test_every_supervision_spread_reason_code_true_and_nearly_true_contrast(h):
         proven,
     )
     assert r_tb_on['reason_code'] != 'tiebreak_not_configured'
+
+
+def test_explain_supervision_spread_respects_local_deadline_and_counts_omitted(monkeypatch):
+    import packages.domain.solver_diagnostics as solver_diagnostics
+
+    sup_a = '00000000-0000-0000-0020-000000000001'
+    sup_b = '00000000-0000-0000-0020-000000000002'
+    proven = [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    ]
+    findings = [
+        {
+            'code': 'SUPERVISION_LEVEL',
+            'shift_id': f'00000000-0000-0000-0021-{i:012d}',
+            'severity': 'warning',
+            'detail': {'actual': {sup_a: 2 + i, sup_b: 0}},
+        }
+        for i in range(10)
+    ]
+    # Monotonic clock: 100.0 at start (deadline=101.5), then 100.2, 100.7, 101.2 (3 sessions processed),
+    # then 101.6 (expired before 4th session -> stop gracefully, omit remaining 7).
+    ticks = iter([100.0, 100.2, 100.7, 101.2, 101.6, 102.0])
+    monkeypatch.setattr(solver_diagnostics.time, 'monotonic', lambda: next(ticks))
+
+    rows, omitted = explain_supervision_spread({'policies': []}, {'findings': findings}, proven, deadline_seconds=1.5)
+    assert len(rows) == 3
+    assert omitted == 7
+    # Kept the 3 most-uneven sessions (gaps 11, 10, 9).
+    assert [max(r['actual'].values()) - min(r['actual'].values()) for r in rows] == [11, 10, 9]
+
+
+def test_explain_supervision_spread_enforces_every_schema_bound_and_job_result_resilient_read():
+    from packages.contracts.schemas import (
+        JobResult,
+        MAX_SUPERVISION_SPREAD_AFFECTED_SHIFTS,
+        MAX_SUPERVISION_SPREAD_BLOCKERS,
+        MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH,
+        MAX_SUPERVISION_SPREAD_NAME_LENGTH,
+        MAX_SUPERVISION_SPREAD_PEOPLE,
+    )
+
+    shift_id = '00000000-0000-0000-0030-000000000001'
+    proven = [
+        {'name': 'coverage', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+        {'name': 'supervision_spread_tiebreak', 'proven_optimal': True, 'search_status': 'OPTIMAL'},
+    ]
+    actual_150 = {f'00000000-0000-0000-0031-{i:012d}': (150 - i) for i in range(150)}
+    expected_150 = {f'00000000-0000-0000-0032-{i:012d}': (i % 5) for i in range(150)}
+    affected_250 = [f'00000000-0000-0000-0033-{i:012d}' for i in range(250)]
+    top_sup = '00000000-0000-0000-0031-000000000000'
+    long_name = 'Clinic ' + ('X' * 350)
+    long_severity = 'warning-' + ('Y' * 300)
+    long_msg = 'Capacity full: ' + ('Z' * 900)
+
+    data = {
+        'policies': [],
+        'shifts': [{
+            'id': shift_id,
+            'start': '2026-10-04T08:00:00+02:00',
+            'end': '2026-10-04T12:00:00+02:00',
+            'type_snapshot': {'name': long_name, 'definition': {}},
+            'participants': [
+                {'person_id': top_sup, 'participation': 'supervisor'},
+                *[
+                    {'person_id': f'00000000-0000-0000-0034-{i:012d}', 'participation': 'trainee',
+                     'supervisor_person_id': top_sup, 'fixed': True}
+                    for i in range(120)
+                ],
+            ],
+        }],
+    }
+    validation = {'findings': [
+        {
+            'code': 'SUPERVISION_LEVEL', 'shift_id': shift_id, 'severity': long_severity,
+            'detail': {
+                'within': 'session',
+                'actual': actual_150,
+                'expected': expected_150,
+                'affected_shift_ids': affected_250,
+            },
+        },
+        {
+            'code': 'SUPERVISOR_CAPACITY', 'shift_id': shift_id, 'person_id': top_sup,
+            'message': long_msg,
+        },
+    ]}
+    [row], omitted = explain_supervision_spread(data, validation, proven)
+    assert omitted == 0
+    assert len(row['assignment_type_name']) <= MAX_SUPERVISION_SPREAD_NAME_LENGTH
+    assert len(row['severity']) <= MAX_SUPERVISION_SPREAD_NAME_LENGTH
+    assert len(row['message']) <= MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH
+    assert len(row['actual']) == MAX_SUPERVISION_SPREAD_PEOPLE
+    assert len(row['detail']['actual']) == MAX_SUPERVISION_SPREAD_PEOPLE
+    assert len(row['detail']['expected']) == MAX_SUPERVISION_SPREAD_PEOPLE
+    assert len(row['detail']['affected_shift_ids']) == MAX_SUPERVISION_SPREAD_AFFECTED_SHIFTS
+    assert len(row['blockers']) == MAX_SUPERVISION_SPREAD_BLOCKERS
+    assert all(len(b['code']) <= MAX_SUPERVISION_SPREAD_NAME_LENGTH for b in row['blockers'])
+    assert all(len(b['message']) <= MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH for b in row['blockers'])
+    # Deterministic highest-load truncation preserved the top 100 supervisors (loads 150 down to 51)
+    # while maximum/minimum reflect the true full distribution (150 and 1).
+    assert row['actual'][top_sup] == 150
+    assert min(row['actual'].values()) == 51
+    assert row['maximum'] == 150 and row['minimum'] == 1
+
+    # Validates cleanly against JobResult.
+    valid_res = JobResult.model_validate({
+        'status': 'candidate_feasible',
+        'supervision_spread_explanations': [row],
+    })
+    assert len(valid_res.supervision_spread_explanations) == 1
+
+    # Resilient read: 1 valid + 2 malformed/unknown-field items -> keeps valid, adds 2 to omitted.
+    legacy_with_leave = {
+        **row,
+        'blockers': [{'code': 'UNAVAILABLE', 'category': 'unavailable', 'message': 'Unavailable',
+                      'leave': {'kind': 'approved'}}],
+    }
+    resilient = JobResult.model_validate({
+        'status': 'candidate_feasible',
+        'supervision_spread_explanations': [
+            row,
+            {'status': 'unavailable', 'unknown_future_field': 'boom'},
+            legacy_with_leave,
+        ],
+        'supervision_spread_explanations_omitted': 3,
+    })
+    assert len(resilient.supervision_spread_explanations) == 1
+    assert resilient.supervision_spread_explanations_omitted == 5
+    assert resilient.supervision_spread_explanations_unavailable is False
+
+    # Resilient read: non-list supervision_spread_explanations -> resets to [] and marks unavailable=True.
+    for bad_payload in ('corrupt', {'not': 'a-list'}, 42, None):
+        recovered = JobResult.model_validate({
+            'status': 'candidate_feasible',
+            'supervision_spread_explanations': bad_payload,
+        })
+        assert recovered.supervision_spread_explanations == []
+        assert recovered.supervision_spread_explanations_unavailable is True

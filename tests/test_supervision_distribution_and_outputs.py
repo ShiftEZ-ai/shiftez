@@ -397,6 +397,21 @@ def test_uneven_supervision_diagnostics_report_truthful_reasons_across_constrain
     assert result['supervision_spread_explanations_unavailable'] is False
     assert JobResult.model_validate(result).supervision_spread_explanations
 
+    # 1b. Supervisor capacity limit (supervisor B capped at 0 trainees -> capacity_limit, not eligibility_mismatch).
+    cap_data, (ca, cb), _, cap_cat = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=2, sessions=1, trainees_per_supervisor=4,
+    )
+    _add_policy(cap_data, 'Supervisor B cap zero', {
+        'kind': 'supervision_limit', 'mode': 'capacity', 'trainee_category_ids': [cap_cat], 'maximum': 0,
+    }, scope={'person_id': cb})
+    cap_res = cp_sat_generate(cap_data, 15, workers=1, deterministic=True)
+    assert cap_res['status'] == 'candidate_feasible', cap_res
+    [cap_exp] = cap_res['supervision_spread_explanations']
+    assert cap_exp['status'] == 'unavailable' and cap_exp['proven'] is True
+    assert cap_exp['reason_code'] == 'capacity_limit'
+    assert cap_exp['actual'] == {ca: 2, cb: 0}
+    assert any(b['code'] == 'SUPERVISOR_SCOPED_CAPACITY_LIMIT' and b['person_id'] == cb for b in cap_exp['blockers'])
+
     # 2. Fixed assignments keep trainees paired to supervisor A.
     fixed_data, (fa, fb), f_trainees, _ = _multi_session_supervision_data(
         h, n_supervisors=2, n_trainees=2, sessions=1, trainees_per_supervisor=4,
@@ -503,27 +518,32 @@ def test_minimum_repair_drops_supervision_explanations_of_the_earlier_rota(h):
     } & set(repaired)
 
 
-def test_supervision_spread_blocker_allows_safe_leave_fields_and_rejects_private_extras():
+def test_supervision_spread_blocker_rejects_leave_and_enforces_schema_bounds():
     from pydantic import ValidationError
-    from packages.contracts.schemas import SupervisionSpreadDetail
+    from packages.contracts import schemas
+    from packages.contracts.schemas import (
+        MAX_SUPERVISION_SPREAD_AFFECTED_SHIFTS,
+        MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH,
+        MAX_SUPERVISION_SPREAD_NAME_LENGTH,
+        MAX_SUPERVISION_SPREAD_PEOPLE,
+        SupervisionSpreadDetail,
+        SupervisionSpreadExplanation,
+    )
 
-    safe_leave = {'kind': 'approved', 'starts_on': '2026-10-04', 'ends_on': '2026-10-05', 'partial': True}
-    blocker = SupervisionSpreadBlocker.model_validate({
+    assert not hasattr(schemas, 'SupervisionSpreadLeave')
+    valid_blocker = SupervisionSpreadBlocker.model_validate({
         'code': 'UNAVAILABLE', 'category': 'unavailable',
-        'message': 'Supervisor was unavailable during this session.', 'leave': safe_leave,
+        'message': 'Unavailable during this session',
     })
-    assert blocker.leave is not None
-    assert blocker.leave.kind == 'approved' and blocker.leave.partial is True
+    assert valid_blocker.code == 'UNAVAILABLE'
+    assert not hasattr(valid_blocker, 'leave')
 
-    for forbidden in (
-        {'kind': 'approved', 'note': 'PRIVATE MEDICAL NOTE'},
-        {'kind': 'approved', 'reason': 'PRIVATE REASON'},
-        {'kind': 'approved', 'extra': {'half_day': True}},
-    ):
-        with pytest.raises(ValidationError):
-            SupervisionSpreadBlocker.model_validate({
-                'code': 'UNAVAILABLE', 'message': 'Unavailable', 'leave': forbidden,
-            })
+    with pytest.raises(ValidationError):
+        SupervisionSpreadBlocker.model_validate({
+            'code': 'UNAVAILABLE', 'category': 'unavailable',
+            'message': 'Unavailable during this session',
+            'leave': {'kind': 'approved', 'starts_on': '2026-10-04', 'ends_on': '2026-10-05'},
+        })
 
     with pytest.raises(ValidationError):
         SupervisionSpreadBlocker.model_validate({
@@ -531,7 +551,36 @@ def test_supervision_spread_blocker_allows_safe_leave_fields_and_rejects_private
         })
 
     with pytest.raises(ValidationError):
+        SupervisionSpreadBlocker.model_validate({
+            'code': 'X' * (MAX_SUPERVISION_SPREAD_NAME_LENGTH + 1), 'message': 'ok',
+        })
+
+    with pytest.raises(ValidationError):
+        SupervisionSpreadBlocker.model_validate({
+            'code': 'UNAVAILABLE', 'message': 'M' * (MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH + 1),
+        })
+
+    with pytest.raises(ValidationError):
         SupervisionSpreadDetail.model_validate({'note': 'PRIVATE NOTE'})
+
+    with pytest.raises(ValidationError):
+        SupervisionSpreadDetail.model_validate({
+            'actual': {f'00000000-0000-0000-0001-{i:012d}': 1 for i in range(MAX_SUPERVISION_SPREAD_PEOPLE + 1)},
+        })
+
+    with pytest.raises(ValidationError):
+        SupervisionSpreadDetail.model_validate({
+            'affected_shift_ids': [
+                f'00000000-0000-0000-0002-{i:012d}' for i in range(MAX_SUPERVISION_SPREAD_AFFECTED_SHIFTS + 1)
+            ],
+        })
+
+    with pytest.raises(ValidationError):
+        SupervisionSpreadExplanation.model_validate({
+            'status': 'unavailable', 'proven': True,
+            'actual': {f'00000000-0000-0000-0003-{i:012d}': 1 for i in range(MAX_SUPERVISION_SPREAD_PEOPLE + 1)},
+            'message': 'ok',
+        })
 
 
 def test_supervision_diagnostics_preserve_solver_version_and_exact_8th_tier_schedule(h):
@@ -600,3 +649,123 @@ def test_supervision_spread_explanation_failure_is_isolated_and_logs_only_except
     log_text = records[0].getMessage()
     assert 'RuntimeError' in log_text
     assert 'secret patient name' not in log_text
+
+
+@pytest.mark.parametrize('exc_cls,expected_status', [
+    ('Cancelled', 'cancelled'),
+    ('TimeLimit', 'needs_more_time'),
+    ('StopGraceExpired', 'candidate_feasible'),
+])
+def test_supervision_spread_explanation_propagates_control_exceptions(h, monkeypatch, caplog, exc_cls, expected_status):
+    import logging
+    import packages.domain.cp_sat as cp_sat_mod
+    import packages.domain.solver_control as solver_control
+    import packages.domain.solver_diagnostics as solver_diagnostics
+
+    exc_type = getattr(solver_control, exc_cls)
+    data, (_, sup_b), _, trn_cat = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=2, sessions=1, trainees_per_supervisor=4,
+    )
+    other_rank = _uid('other-rank-ctrl', exc_cls)
+    data['categories'][other_rank] = {**data['categories'][trn_cat], 'id': other_rank, 'name': 'Other ctrl rank'}
+    _add_policy(data, 'Supervisor B allowed ranks', {
+        'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [other_rank],
+    }, scope={'person_id': sup_b})
+
+    def raise_control(*_args, **_kwargs):
+        raise exc_type()
+
+    propagated = []
+    real_inner_generate = cp_sat_mod._generate
+
+    def spy_generate(*args, **kwargs):
+        try:
+            return real_inner_generate(*args, **kwargs)
+        except exc_type as err:
+            propagated.append(type(err))
+            raise
+
+    monkeypatch.setattr(solver_diagnostics, 'explain_supervision_spread', raise_control)
+    monkeypatch.setattr(cp_sat_mod, '_generate', spy_generate)
+
+    with caplog.at_level(logging.WARNING, logger='packages.domain.cp_sat'):
+        result = cp_sat_generate(copy.deepcopy(data), 15, workers=1, deterministic=True)
+
+    # Control exception MUST propagate out of _search/_generate (never swallowed by except Exception).
+    assert propagated == [exc_type]
+    assert result['status'] == expected_status
+    assert result.get('supervision_spread_explanations_unavailable') is not True
+    assert not [r for r in caplog.records if r.name == 'packages.domain.cp_sat']
+    if exc_cls == 'StopGraceExpired':
+        assert result['score_completed'] is False
+        assert 'Stopped; final score not completed.' in (result.get('message') or '')
+
+
+@pytest.mark.parametrize('exc_cls,expected_status', [
+    ('Cancelled', 'cancelled'),
+    ('StopGraceExpired', 'candidate_feasible'),
+])
+def test_supervision_spread_explanation_control_check_interrupts_between_sessions(
+    h, monkeypatch, caplog, exc_cls, expected_status,
+):
+    import logging
+    import packages.domain.cp_sat as cp_sat_mod
+    import packages.domain.solver_control as solver_control
+    import packages.domain.solver_diagnostics as solver_diagnostics
+
+    exc_type = getattr(solver_control, exc_cls)
+    data, (_, sup_b), _, trn_cat = _multi_session_supervision_data(
+        h, n_supervisors=2, n_trainees=2, sessions=3, trainees_per_supervisor=4,
+    )
+    other_rank = _uid('other-rank-between', exc_cls)
+    data['categories'][other_rank] = {**data['categories'][trn_cat], 'id': other_rank, 'name': 'Other between rank'}
+    _add_policy(data, 'Supervisor B allowed ranks', {
+        'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [other_rank],
+    }, scope={'person_id': sup_b})
+
+    real_explain_one = solver_diagnostics._supervision_spread_explanation
+    processed_sessions = []
+
+    def counting_explain_one(*args, **kwargs):
+        processed_sessions.append(kwargs.get('shift_id'))
+        return real_explain_one(*args, **kwargs)
+
+    # Let the solver finish normally and process 1 session in explain_supervision_spread,
+    # then raise Cancelled / StopGraceExpired from control.check() before the 2nd session!
+    real_explain = solver_diagnostics.explain_supervision_spread
+
+    def wrapped_explain(d, val, objs, *, deadline_seconds=1.5, check_stop=None):
+        assert check_stop is not None, 'cp_sat.py must wire check_stop=control.check'
+        calls = [0]
+
+        def check_between():
+            check_stop()
+            calls[0] += 1
+            if calls[0] == 2:
+                raise exc_type()
+
+        return real_explain(d, val, objs, deadline_seconds=deadline_seconds, check_stop=check_between)
+
+    propagated = []
+    real_inner_generate = cp_sat_mod._generate
+
+    def spy_generate(*args, **kwargs):
+        try:
+            return real_inner_generate(*args, **kwargs)
+        except exc_type as err:
+            propagated.append(type(err))
+            raise
+
+    monkeypatch.setattr(solver_diagnostics, '_supervision_spread_explanation', counting_explain_one)
+    monkeypatch.setattr(solver_diagnostics, 'explain_supervision_spread', wrapped_explain)
+    monkeypatch.setattr(cp_sat_mod, '_generate', spy_generate)
+
+    with caplog.at_level(logging.WARNING, logger='packages.domain.cp_sat'):
+        result = cp_sat_generate(copy.deepcopy(data), 15, workers=1, deterministic=True)
+
+    # Stopped cleanly right after session 1 (never ran session 2 or 3).
+    assert len(processed_sessions) == 1
+    assert propagated == [exc_type]
+    assert result['status'] == expected_status
+    assert result.get('supervision_spread_explanations_unavailable') is not True
+    assert not [r for r in caplog.records if r.name == 'packages.domain.cp_sat']

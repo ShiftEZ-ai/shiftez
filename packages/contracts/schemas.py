@@ -9833,14 +9833,12 @@ class GenerationOutcome(Schema):
     optimality_proven: bool = False
 
 
-class SupervisionSpreadLeave(Schema):
-    """Allowlisted non-PII scheduling metadata for an unavailability blocker."""
-    kind: Literal['unavailable', 'approved', 'external_rotation'] | None = None
-    starts_on: date | None = None
-    ends_on: date | None = None
-    starts_at: datetime | None = None
-    ends_at: datetime | None = None
-    partial: bool | None = None
+MAX_SUPERVISION_SPREAD_EXPLANATIONS = 50
+MAX_SUPERVISION_SPREAD_BLOCKERS = 100
+MAX_SUPERVISION_SPREAD_PEOPLE = 100
+MAX_SUPERVISION_SPREAD_AFFECTED_SHIFTS = 200
+MAX_SUPERVISION_SPREAD_NAME_LENGTH = 200
+MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH = 500
 
 
 class SupervisionSpreadDetail(Schema):
@@ -9852,37 +9850,38 @@ class SupervisionSpreadDetail(Schema):
     supervisors: int | None = Field(default=None, ge=0)
     assigned: int | None = Field(default=None, ge=0)
     missing: int | None = Field(default=None, ge=0)
-    actual: dict[ID, int] = Field(default_factory=dict)
+    actual: dict[ID, Annotated[int, Field(ge=0)]] = Field(
+        default_factory=dict, max_length=MAX_SUPERVISION_SPREAD_PEOPLE,
+    )
     maximum: int | None = Field(default=None, ge=0)
     minimum: int | None = Field(default=None, ge=0)
     maximum_gap: int | None = Field(default=None, ge=0)
-    expected: dict[ID, int] | None = None
+    expected: dict[ID, Annotated[int, Field(ge=0)]] | None = Field(
+        default=None, max_length=MAX_SUPERVISION_SPREAD_PEOPLE,
+    )
     expected_maximum: int | None = Field(default=None, ge=0)
     expected_minimum: int | None = Field(default=None, ge=0)
-    affected_shift_ids: list[ID] = Field(default_factory=list, max_length=200)
+    affected_shift_ids: list[ID] = Field(
+        default_factory=list, max_length=MAX_SUPERVISION_SPREAD_AFFECTED_SHIFTS,
+    )
 
 
 class SupervisionSpreadBlocker(Schema):
-    code: str
+    code: str = Field(max_length=MAX_SUPERVISION_SPREAD_NAME_LENGTH)
     category: Literal['eligibility', 'capacity', 'fixed_assignment', 'unavailable',
                       'single_supervisor', 'rest_or_overlap', 'supervision_rule', 'other'] = 'other'
-    message: str
+    message: str = Field(max_length=MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH)
     person_id: ID | None = None
     rule_id: ID | None = None
-    leave: SupervisionSpreadLeave | None = None
-
-
-MAX_SUPERVISION_SPREAD_EXPLANATIONS = 50
-MAX_SUPERVISION_SPREAD_BLOCKERS = 100
 
 
 class SupervisionSpreadExplanation(Schema):
     rule_id: ID | None = None
     shift_id: ID | None = None
-    assignment_type_name: str | None = None
-    start: str | None = None
-    end: str | None = None
-    severity: str | None = None
+    assignment_type_name: str | None = Field(default=None, max_length=MAX_SUPERVISION_SPREAD_NAME_LENGTH)
+    start: str | None = Field(default=None, max_length=MAX_SUPERVISION_SPREAD_NAME_LENGTH)
+    end: str | None = Field(default=None, max_length=MAX_SUPERVISION_SPREAD_NAME_LENGTH)
+    severity: str | None = Field(default=None, max_length=MAX_SUPERVISION_SPREAD_NAME_LENGTH)
     code: Literal['SUPERVISION_SPREAD_EXPLANATION'] = 'SUPERVISION_SPREAD_EXPLANATION'
     finding_code: Literal['SUPERVISION_LEVEL', 'UNEVEN_SUPERVISION_PAIRING'] = 'SUPERVISION_LEVEL'
     scope: Literal['session', 'calendar_week'] = 'session'
@@ -9902,12 +9901,12 @@ class SupervisionSpreadExplanation(Schema):
         'tiebreak_not_configured',
     ] = 'higher_priority_constraints'
     proven: bool
-    actual: dict[ID, int]
-    maximum: int | None = None
-    minimum: int | None = None
+    actual: dict[ID, Annotated[int, Field(ge=0)]] = Field(max_length=MAX_SUPERVISION_SPREAD_PEOPLE)
+    maximum: int | None = Field(default=None, ge=0)
+    minimum: int | None = Field(default=None, ge=0)
     blockers: list[SupervisionSpreadBlocker] = Field(default_factory=list, max_length=MAX_SUPERVISION_SPREAD_BLOCKERS)
     detail: SupervisionSpreadDetail = Field(default_factory=SupervisionSpreadDetail)
-    message: str
+    message: str = Field(max_length=MAX_SUPERVISION_SPREAD_MESSAGE_LENGTH)
 
 
 class GenerationContinuation(Schema):
@@ -10117,6 +10116,37 @@ class JobResult(BaseModel):
     open_places_after: int | None = Field(default=None, ge=0)
     score_delta: float | None = None
     changes_by_cause: list[dict[str, Any]] = Field(default_factory=list)
+
+    @model_validator(mode='before')
+    @classmethod
+    def _normalize_supervision_spread_explanations(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or 'supervision_spread_explanations' not in value:
+            return value
+        raw = value.get('supervision_spread_explanations')
+        if not isinstance(raw, list):
+            return {
+                **value,
+                'supervision_spread_explanations': [],
+                'supervision_spread_explanations_unavailable': True,
+            }
+        if not raw:
+            return value
+        valid: list[SupervisionSpreadExplanation] = []
+        dropped = 0
+        for item in raw:
+            try:
+                valid.append(SupervisionSpreadExplanation.model_validate(item))
+            except ValidationError:
+                dropped += 1
+        if len(valid) > MAX_SUPERVISION_SPREAD_EXPLANATIONS:
+            dropped += len(valid) - MAX_SUPERVISION_SPREAD_EXPLANATIONS
+            valid = valid[:MAX_SUPERVISION_SPREAD_EXPLANATIONS]
+        updated = {**value, 'supervision_spread_explanations': valid}
+        if dropped > 0:
+            omitted = value.get('supervision_spread_explanations_omitted', 0)
+            omitted = omitted if isinstance(omitted, int) and not isinstance(omitted, bool) and omitted >= 0 else 0
+            updated['supervision_spread_explanations_omitted'] = omitted + dropped
+        return updated
 
 
 class AutoscheduleLivePair(Schema):

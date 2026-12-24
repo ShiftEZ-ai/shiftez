@@ -4366,7 +4366,11 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             result.setdefault('warnings', []).extend(dict.fromkeys(row['message'] for row in result['allocation_diagnostics']))
             control.validated_result['warnings'] = result['warnings'].copy()
         try:
-            spread_explanations, spread_omitted = explain_supervision_spread(data, validation, tiers)
+            spread_explanations, spread_omitted = explain_supervision_spread(
+                data, validation, tiers, check_stop=control.check,
+            )
+        except (Cancelled, TimeLimit, StopGraceExpired):
+            raise
         except Exception as exc:
             logger.warning('Supervision spread explanations unavailable: %s', type(exc).__name__)
             spread_explanations, spread_omitted, spread_unavailable = [], 0, True

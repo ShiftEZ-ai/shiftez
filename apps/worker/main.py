@@ -2767,9 +2767,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             nonlocal sign_again_at
             now = time.monotonic()
             if claim['kind'] == 'generation' and now - computed >= 10 and now >= sign_again_at:
-                heartbeat(engine, deadline=min(lease_deadline, now + within), ping=ping)
+                heartbeat(engine, deadline=min(lease_deadline, now + within), ping=False)
                 if _beat.get(engine, -60.0) < now - 10:  # it keeps the time of the last one written
                     sign_again_at = time.monotonic() + 30
+                elif ping:  # also if the wait for the lock wrote the last sign and told nobody; at most once a minute
+                    ping_app_heartbeat(engine)
         def wait_for_saves():
             """While a finish try waits for the lock every save needs: nobody asks for that lock during this call.
 

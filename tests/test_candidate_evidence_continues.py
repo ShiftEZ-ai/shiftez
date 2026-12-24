@@ -329,6 +329,31 @@ def test_one_long_wait_for_the_lock_of_all_saves_shows_a_living_worker(run, wait
 
 
 @pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_the_outside_monitor_hears_of_the_worker_between_two_tries_and_never_during_one(run, waiting_finish, monkeypatch):
+    """Telling it can take seconds in which nobody asks for the lock. The fresh sign from the wait must not silence it."""
+    told, retry_write, tries = [], worker.retry_write, []
+
+    def tried(engine, operation, **kwargs):
+        if (kwargs.get('context') or {}).get('job_phase') != 'finish':
+            return retry_write(engine, operation, **kwargs)
+        begun = run.clock.monotonic()
+        try:
+            return retry_write(engine, operation, **kwargs)
+        finally:
+            tries.append((begun, run.clock.monotonic()))
+
+    monkeypatch.setattr(worker, 'retry_write', tried)
+    monkeypatch.setattr(worker, 'ping_app_heartbeat', lambda engine: told.append(run.clock.monotonic()))
+    budget = run.h.settings.command_write_budget_ms / 1000
+    waiting_finish.until(budget * 2.5)
+    assert worker.process_one(waiting_finish.engine)
+    start, free = waiting_finish.looks[0][0], waiting_finish.looks[-1][0]
+    assert len(tries) == 3 and not [time for time in told for begun, ended in tries if begun < time < ended]
+    assert longest_silence(told, start, free) < budget + 10
+    assert_delivered(run.h, run.job_id, run.rows())
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_a_sign_that_cannot_be_written_does_not_keep_the_finish_from_a_free_lock(run, waiting_finish, monkeypatch, caplog):
     """Nobody asks for the lock while the sign is tried, so that is short: here its row is really locked."""
     finish, begun, prepare = worker.finish_job, [], worker.prepare_generation_finish

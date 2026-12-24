@@ -346,6 +346,12 @@ def test_saved_views_group_by_and_density(browser, live_server, h):
         page.get_by_role('button', name=re.compile('^Saved views')).click()
         page.get_by_role('menuitemradio', name='Default view').click()
         expect(page.get_by_label('Measure', exact=True)).to_have_value('duties')
+        # With every section hidden the page says so, instead of standing empty.
+        page.get_by_role('button', name=re.compile('^View settings')).click()
+        for box in page.locator('.dt-pop-list').filter(has_text='Balance goals').get_by_role('checkbox').all():
+            box.uncheck()
+        page.keyboard.press('Escape')
+        expect(page.get_by_role('heading', name='Every section is hidden')).to_be_visible()
         page.get_by_role('button', name=re.compile('^Saved views')).click()
         page.get_by_role('menuitemradio', name='Overtime by rank').click()
         expect(page.get_by_label('Measure', exact=True)).to_have_value('overtime_duties')
@@ -1000,6 +1006,7 @@ def test_the_departments_goal_answers_first_with_its_limit(browser, live_server,
         assert page.locator('.fx-section').evaluate_all('s => s.map(x => x.dataset.section)')[:3] == ['goals', 'score', 'distribution']
         lead = goals.locator('.fx-goal').first
         expect(lead).to_have_class(re.compile(r'\blead\b'))
+        expect(lead.locator('h3')).to_have_attribute('data-ctip', re.compile(' · (Advisory|Mandatory)'))  # what it counts for
         said = lead.locator('.fx-verdict')
         expect(said.locator('strong')).to_have_text(re.compile(rf'^{len(over)} of {len(rows)} over the limit$|outside the goal'))
         # One dot per person, over what the goal allows; the share and the limit stand where they fall, not in a sentence.

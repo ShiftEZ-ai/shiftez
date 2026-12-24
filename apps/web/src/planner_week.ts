@@ -1283,7 +1283,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         // by the keyboard through them; an empty one joins the grid's arrows itself. Its marks stay on its sessions.
         if(!hooks.open&&!outside(day))tag(cell,{kind:'row',type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:`${r.type} · ${dayTitle(day)}`,
           sub:`${r.time} · ${r.place}`,day,days:[day],shifts:here.map(x=>x.id)},{own:true,quiet:true,pin:here.length?'mouse':true});
-        for(const s of here){cell.append(...cellContent(s));if(changed.has(s.id))cell.classList.add('is-changed');}
+        for(const s of here){cell.append(...cellContent(s));if(changed.has(s.id))cell.classList.add('is-changed');if(s.locked&&!s.context)cell.classList.add('has-lock');}
         // Only the cell's first line clears its selection box and session marker (D78); the lines below take the full width.
         cell.querySelector(':scope>:is(.pchip,.team-box,.wk-open-row)')?.classList.add('wk-first');
         const chips=[...cell.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box):not(.gap)')];

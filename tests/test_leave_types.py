@@ -13,6 +13,7 @@ from packages.contracts.schemas import PERMISSIONS, ROLE_NAMES
 from packages.domain.leave_types import matching_type
 from packages.domain.validation import evaluate
 from scripts.manage import alembic_config, migrate
+from .engine_runs import finished_run
 from .governance_support import identity
 from .test_leave_disclosure import setting, leave_of
 
@@ -235,9 +236,8 @@ def test_captured_defaults_reach_both_schedulers_and_fairness(h):
     h.policy({'kind': 'minimum_cover', 'minimum': 1})
     data = h.snapshot(w)
     data['people'] = {person: data['people'][person]}
-    for generate in (lambda d: solve(d, 3), greedy):
-        result = generate(data)
-        assert result['status'] == 'candidate_feasible', result
+    for generate in (solve, greedy):
+        result = finished_run(generate, data)
         assert any(a['participant']['person_id'] == person for a in result['additions'])
     assert member_days(data, person, date(2026, 10, 4), date(2026, 10, 5)) == [date(2026, 10, 4)]
     absence(h, end='2026-10-04T13:00:00+02:00')

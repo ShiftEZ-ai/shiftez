@@ -2562,49 +2562,85 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
     return result
 
 
-def _domain_snapshot(db, workspace, *args, **kwargs):
-    """The snapshot a request decides on: the one prepared for exactly these saved sessions, or a new one."""
-    prepared = (kwargs.get('_edit_sources') or {}).get('prepared')
-    options = {key: value for key, value in kwargs.items() if key != '_edit_sources' and value is not None}
-    if prepared is not None and not args and options == ADMISSION_SNAPSHOT:
-        data = _prepared_with_saved(db, workspace, *prepared)
-        if data is not None:
-            return data
-    return _gather_snapshot(db, workspace, *args, **kwargs)
+@dataclass
+class PreparedEdit:
+    """What a session edit read before its save asked for the writer (planning.prepare_assignment_edit)."""
+    data: dict  # the admission snapshot of the rota as the save would leave it
+    own_shifts: list
+    events: list
+    unmoved: bool = True  # no input revision moved since; the save finds out under the writer
+    holds: bool = False  # the save's own snapshot turned out to be ``data``
 
 
 ADMISSION_SNAPSHOT = {'include_fairness': False, 'include_objectives': False}
 
 
-def prepared_edit_snapshot(db, workspace, own_shifts, sources):
-    """The admission snapshot of a session edit before its save, from ``own_shifts`` as the save would leave them.
-
-    It fills ``sources``, the memo every snapshot of one edit shares, and is part of it: a save whose stamp shows that
-    no input moved takes it for its own."""
-    events = []
-    data = _gather_snapshot(db, workspace, own_shifts=own_shifts, complete_own_shifts=True, _edit_sources=sources,
-                            _event_currency=events, **ADMISSION_SNAPSHOT)
-    sources['prepared'] = data, own_shifts, events
+def _domain_snapshot(db, workspace, *args, **kwargs):
+    """The snapshot a request decides on. A prepared session edit's save takes the prepared one if it still is the rota's:
+    unread while no input moved, or read again and equal."""
+    prepared = (kwargs.get('_edit_sources') or {}).get('prepared')
+    options = {key: value for key, value in kwargs.items() if key != '_edit_sources' and value is not None}
+    if prepared is None or args or options != ADMISSION_SNAPSHOT:
+        return _gather_snapshot(db, workspace, *args, **kwargs)
+    data = _prepared_with_saved(db, workspace, prepared) if prepared.unmoved else None
+    if data is None:
+        data = _gather_snapshot(db, workspace, **kwargs, include_manifest=False)
+        prepared.holds = _same_inputs(prepared.data, data)
+        if prepared.holds:
+            # A manifest follows from its snapshot, except for the two revisions it was read at.
+            moved = {key: data['organisation'][key] for key in ('input_revision', 'availability_revision')}
+            known = prepared.data['input_manifest']
+            data['input_manifest'] = {**known, 'dirty_hint': {**known['dirty_hint'], **moved}}
+        else:
+            from packages.domain.input_manifest import manifest
+            data['input_manifest'] = manifest(data)
+        data['fingerprint'] = data['input_manifest']['token']
+        return data
+    prepared.holds = True
     return data
 
 
-def without_write_times(row):
+def prepared_edit_snapshot(db, workspace, own_shifts, sources):
+    """The admission snapshot of a session edit before its save, from ``own_shifts`` as the save would leave them.
+
+    It fills ``sources``, the memo every snapshot of one edit shares."""
+    events = []
+    data = _gather_snapshot(db, workspace, own_shifts=own_shifts, complete_own_shifts=True, _edit_sources=sources,
+                            _event_currency=events, **ADMISSION_SNAPSHOT)
+    return PreparedEdit(data, own_shifts, events)
+
+
+def _without_write_times(row):
     """A session without the moments its bookings were written, which no rule reads."""
     return {**row, 'participants': [{key: value for key, value in p.items() if key not in ('created_at', 'source_at')}
                                     for p in row['participants']]}
 
 
-def _prepared_with_saved(db, workspace, data, own_shifts, events):
+def _prepared_with_saved(db, workspace, prepared):
     """The prepared snapshot with the saved bookings, or None if the rota, a session or the clock is not as prepared."""
-    saved = _own_snapshot_shifts(db, workspace)
-    written = {new['id']: new['participants'] for old, new in zip(own_shifts, saved) if new is not old}
-    if (len(saved) != len(own_shifts) or data['workspace'] != record(workspace, exclude=('validation',))
-            or any(new is not old and without_write_times(new) != without_write_times(old)
-                   for old, new in zip(own_shifts, saved))
-            or not prepared_event_currency_matches(db, events)):
+    data, saved = prepared.data, _own_snapshot_shifts(db, workspace)
+    pairs = list(zip(prepared.own_shifts, saved))
+    if (len(saved) != len(prepared.own_shifts) or data['workspace'] != record(workspace, exclude=('validation',))
+            or any(new is not old and _without_write_times(new) != _without_write_times(old) for old, new in pairs)
+            or not prepared_event_currency_matches(db, prepared.events)):
         return None
+    written = {new['id']: new['participants'] for old, new in pairs if new is not old}
     return DomainSnapshot({**data, 'shifts': [{**row, 'participants': written[row['id']]} if row['id'] in written else row
                                               for row in data['shifts']]}, read_quality=getattr(data, 'read_quality', None))
+
+
+def _same_inputs(prepared, current):
+    """Whether two snapshots of one edit are equal, value for value: only the organisation's revision counters, and the
+    moment a booking was written, may differ. A check reads nothing else, so its verdict on one is its verdict on the
+    other."""
+    def comparable(data):
+        organisation = {key: value for key, value in data['organisation'].items()
+                        if key not in ('revision', 'input_revision', 'availability_revision')}
+        return {**{key: value for key, value in data.items() if key not in ('input_manifest', 'fingerprint')},
+                'organisation': organisation,
+                'shifts': [_without_write_times(row) if row['id'] in focus else row for row in data['shifts']]}
+    focus = set(current['focus_ids'])
+    return comparable(prepared) == comparable(current)
 
 
 def preparation_stamp(db, workspace):

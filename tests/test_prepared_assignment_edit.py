@@ -90,9 +90,11 @@ def test_an_unchanged_rota_is_never_read_or_evaluated_under_the_writer(h, world,
 
 
 @BOTH
+@pytest.mark.parametrize('moved', [False, True], ids=['unmoved', 'moved'])
 @pytest.mark.parametrize('change', ['remove', 'add', 'fix', 'supervised'])
-def test_the_save_takes_the_prepared_snapshot_only_as_if_it_had_assembled_it(h, world, monkeypatch, change):
-    """The snapshot, its manifest and its order equal one gathered under the writer from the saved rows."""
+def test_the_save_takes_the_prepared_snapshot_only_as_if_it_had_assembled_it(h, world, monkeypatch, change, moved):
+    """The snapshot, its manifest and its order equal one gathered under the writer from the saved rows, also when an
+    unrelated change raised the organisation's revision after the preparation."""
     w, shift, _, first, second, _ = world
     assembled, compared = [], []
     decided, gather = snapshots._domain_snapshot, snapshots._gather_snapshot
@@ -121,10 +123,21 @@ def test_the_save_takes_the_prepared_snapshot_only_as_if_it_had_assembled_it(h, 
                   'fix': [booked(shift, first, fixed=True)]}[change]
     monkeypatch.setattr(snapshots, '_gather_snapshot', gathered)
     monkeypatch.setattr(snapshots, '_domain_snapshot', compare)
+    if moved:
+        def unrelated():
+            with transaction(h.app.state.engine, write=True) as db:
+                db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+        between(monkeypatch, unrelated)
+    evaluated = []
+    monkeypatch.setattr(validation_scope, 'evaluate_assignments', lambda *args, _real=validation_scope.evaluate_assignments, **kwargs: (
+        evaluated.append(True), _real(*args, **kwargs))[1])
     edit(h, w, shift, wanted)
     assert len(compared) == 1
-    # Under the writer only the placement gate still assembles: the inputs without any session of the rota.
-    assert [own for own, writer in assembled if writer] == ([[]] if change in ('add', 'supervised') else [])
+    # Without a move only the placement gate still assembles under the writer: the inputs without any session of the rota.
+    # After one the save reads once more, and evaluates nothing again: the comparison is one evaluation before and one after.
+    assert [own for own, writer in assembled if writer] == [
+        *([[]] if change in ('add', 'supervised') else []), *([None] if moved else [])]
+    assert len(evaluated) == 2
 
 
 @BOTH

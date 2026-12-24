@@ -11,6 +11,7 @@ from apps.api.db import transaction
 from apps.api.services import planning
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+from tests.engine_runs import LEFT_OPEN, finished_run
 from tests.test_event_calendar import event_row
 from tests.test_rotation_leave_policy import resident
 from tests.test_rule_catalogue_api import approve, line, person, propose
@@ -362,14 +363,13 @@ def test_automatic_scheduling_never_uses_manual_override(h, kind, engine):
         data['people'] = {pid: data['people'][pid]}
         return data
 
-    control = generate(only_person_0(h.snapshot(workspace)), time_budget_seconds=2)
+    control = finished_run(generate, only_person_0(h.snapshot(workspace)), case='without the absence')
     assert [item['participant']['person_id'] for item in control['additions']] == [pid], control
     absence(h, kind)
     if not kind.startswith('zero_'):
         workspace = h.refresh_draft_baseline(workspace)
-    alone = generate(only_person_0(h.snapshot(workspace)), time_budget_seconds=2)
-    assert all(item['participant']['person_id'] != pid for item in alone['additions']), alone
-    result = generate(h.snapshot(workspace), time_budget_seconds=2)
+    finished_run(generate, only_person_0(h.snapshot(workspace)), 0, LEFT_OPEN, 'nobody else to choose')
+    result = finished_run(generate, h.snapshot(workspace), case='others to choose')
     assert result['additions'], result
     assert all(item['participant']['person_id'] != pid for item in result['additions'])
 

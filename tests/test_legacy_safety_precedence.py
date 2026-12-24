@@ -12,6 +12,7 @@ from packages.domain.generation import generate as greedy_generate
 from packages.domain.rule_catalogue_migration import after_snapshot, plan_v2
 from packages.domain.rule_migration_proof import strict_expanded
 from packages.domain.validation import evaluate
+from tests.engine_runs import LEFT_OPEN, finished_run
 from tests.test_autoscheduler_audit_safety import _apply, _assignment
 from tests.test_rule_templates import activate, propose
 
@@ -91,10 +92,9 @@ def test_legacy_person_rest_line_preserves_global_and_stricter_obligations(h, co
     assert any(f['rule_id'] == saved['id'] and f['severity'] == 'error'
                and f['detail']['required_hours'] == max(12, hours) for f in findings), findings
     for generate in (cp_generate, greedy_generate):
-        result = generate(data, time_budget_seconds=3)
+        result = finished_run(generate, data, ends=LEFT_OPEN)
         candidate = _apply(data, result)
         assert sum(len(s['participants']) for s in candidate['shifts']) < 2, result
-        assert result['status'] != 'candidate_feasible', result
 
 
 def test_historical_override_cannot_remove_a_protected_rest_rule(h):
@@ -121,8 +121,7 @@ def test_historical_override_cannot_remove_a_protected_rest_rule(h):
     data['people'] = {person: data['people'][person]}
     data['generation_options'] = {'mode': 'rebalance', 'shortlist_width': 0}
     for generate in (cp_generate, greedy_generate):
-        result = generate(data, time_budget_seconds=3)
+        result = finished_run(generate, data, ends=LEFT_OPEN)
         candidate = _apply(data, result)
-        assert result['status'] != 'candidate_feasible', result
         if result['additions'] or result['removals']:
             assert sum(len(s['participants']) for s in candidate['shifts']) < 2, result

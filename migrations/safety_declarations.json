@@ -812,12 +812,12 @@
   },
   "0179_feedback_breadcrumbs": {
     "class": "additive",
-    "sha256": "95edd18e4e2337375ebc5014597c9feacdfec0ce1942e8fc69b4c0c9297f11d4",
+    "sha256": "3cf52c939ac422f32ff779ea44cde429ab6a7829ac729c34dd250dfb6e49a8cd",
     "review": "Adds one JSON column to feedback reports with a constant empty-list default and preserves every existing report without a backfill."
   },
   "0180_client_telemetry_events": {
     "class": "destructive",
-    "sha256": "e107cbe99d7a3280d4452defd7a9e685d32e1ef3ac4dde12eccbb9cc964a1add",
+    "sha256": "16c4c33d8dccf5ffe1c27c25a089088fc03098f0632b1237055bd023dc5d9b04",
     "review": "Creates the empty organisation-owned client_telemetry_events relation with its indexes and, on PostgreSQL, enables and forces row-level security on that new table only, with an organisation_owner policy keyed on rota.organisation_id. No existing table, column or row changes; the class reflects the row-security statements, which the source classifier does not prove additive."
   }
 }

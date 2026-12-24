@@ -913,7 +913,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       el('h3',{id:'tf-'+sec.key},sec.label,' ',el('span',{},String(sec.groups.reduce((n,g)=>n+g.issues.length,0)))),
       el('ul',{class:'tf-groups'},...sec.groups.map(g=>{const id=String(at++),n=g.issues.length,open=isOpen(g),acts=n===1&&open?[]:groupActions(g);  // one opened issue: its own actions stand below
         
-        const row=fixRow({title:kindOf(g.kind).label,tone:g.section,id,count:n,open,about:g.rule?byId.get(g.rule)?.name||'':plural(n,g.kind==='blocks'?'rule':'line'),
+        const row=fixRow({title:kindOf(g.kind).label,tone:g.section,id,count:n,open,about:g.rule?byId.get(g.rule)?.name||'':g.kind==='blocks'?plural(new Set(g.issues.map(x=>x.catalogue_id)).size,'rule'):plural(n,'line'),
           picture:fixPicture(g,{ruleName:id=>byId.get(id)?.name||id,says:what,place:placeOf,who:x=>{const e=byId.get(x.catalogue_id),l=e&&linesOf(e).find(y=>y.id===x.line_ids[0]);return l?scopeWords(l.who,'who',names,true,1):e?.name||'';}}),
           actions:acts,toggle:()=>{openGroups.set(g.key,!open);draw();},items:()=>g.issues.map(x=>issueItem(x,!g.rule||n===1))});
         const cell=row.querySelector<HTMLElement>('.tf-acts')!;if(acts.length)for(const x of g.issues)issueActs.set(x.id,[...(issueActs.get(x.id)||[]),cell]);

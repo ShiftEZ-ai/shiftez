@@ -108,3 +108,13 @@ console.log(JSON.stringify({asked,said:may.querySelectorAll('.pic-add').map(b=>b
   stops:may.querySelectorAll('tbody button').filter(b=>b.tabIndex===0).map(b=>b.getAttribute('data-line'))}));""", lines)
     assert got['asked'] == [[['Clinic A'], 'late', 2]] and got['none'] == 0
     assert got['said'] == ['Clinic A, late, Wednesday: nothing said. Add a line'] and got['stops'] == ['early0']
+
+
+def test_a_week_grid_and_what_stands_under_it_are_one_flat_green(client_modules):
+    """Only a fault speaks there: a limit for all duties of the clinic is no darker than its sessions."""
+    lines = [session(f'early{d}', 'Clinic A', 'early', [d], ask(hi=1 + d)) for d in range(6)] + [line('clinic', ask(hi=2), where='Clinic A'), line('all', ask(hi=4)), line('few', ask(hi=1), where='Clinic B')]
+    got = run(client_modules, """const el=P.rulePicture(P.pictureOf(payload,[0,1,2,3,4,5,6]),{open(){},pointed:null,all:true,showAll(){}});
+console.log(JSON.stringify([...el.querySelectorAll('.pic-block')].map(b=>[b.getAttribute('data-line'),b.getAttribute('data-tint')])));""", lines)
+    tint = dict(got)
+    assert [tint[f'early{d}'] for d in range(6)] == [None] * 6 and tint['clinic'] is None
+    assert tint['few'] == '1' and tint['all'] == '6'

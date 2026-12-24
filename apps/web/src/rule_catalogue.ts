@@ -1037,7 +1037,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   }
   /** The lines in force as week grids and lanes (rule_picture.ts). Those of other dates are counted below, never drawn as
    *  if they held; a rule that only begins later shows what it will say, under the day it begins. */
-  const whichPlace=(xs:{place:string;run:()=>void}[])=>el('div',{class:'pic-which'},el('strong',{},'Which one?'),...xs.map(x=>button(x.place,x.run,'ghost small')));
+  const whichPlace=(xs:{place:string;run:()=>void}[],asks='Which one?')=>el('div',{class:'pic-which'},el('strong',{},asks),...xs.map(x=>button(x.place,x.run,'ghost small')));
   function drawPicture(){
     const say=(l:RuleLine)=>lineStatement(ctx,e,l,names,draft.settings,inhOf(l.id),appliedOf(l.id)),at=(l:RuleLine)=>effectiveOf(l,data.day);
     const now=draft.lines.filter(l=>at(l)==='active'),ahead=draft.lines.filter(l=>at(l)==='future'),later=!now.length&&ahead.length>0,base=later?ahead:now;
@@ -1045,13 +1045,13 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const whole=askMatcher(wordQuery),asked=whole&&base.some(l=>whole.all(textOf(l)))?whole:askMatcher(wordQuery,true),shown=base.filter(l=>(!asked||asked.all(textOf(l)))&&(!onlyAffected||issuesOf(l.id).length));
     const from=later?ahead.map(l=>l.starts_on||'').sort()[0]:data.day,warned=(id:string,kinds:string[])=>found?.warnings.find(w=>w.line_id===id&&kinds.includes(String(w.kind)));
     const wordsOf=()=>({ruleMark,statementText,scopeWords,daysText,validText,slotOf,measureWords,choiceWords});
-    const lines=shown.map((l):PicLine=>{const st=said.get(l.id)!,g=glanceLine(wordsOf(),e,l,st,lineStatement(ctx,e,plainLine(l),names),names,draft.settings,from),miss=warned(l.id,['impossible']) as Row|undefined;
+    const lines=shown.map((l):PicLine=>{const st=said.get(l.id)!,g=glanceLine(wordsOf(),e,l,st,lineStatement(ctx,e,plainLine(l),names),names,draft.settings,from),miss=warned(l.id,['impossible']) as Row|undefined,few=warned(l.id,['pool_shortfall']) as Row|undefined;
       const fields=valuesOf(l.where).filter(x=>!negativeOp(x.op)),service=fields.filter(x=>x.field==='service_ids'),duty=fields.filter(x=>x.field==='assignment_type_ids'),people=valuesOf(l.who);
       const hours=(!l.start_time||l.start_time==='00:00')&&(!l.end_time||l.end_time==='24:00')?'':`${l.start_time||'00:00'}–${l.end_time||'24:00'}`,dated=l.ends_on||later&&l.starts_on!==from;
       return {id:l.id,asks:g.asks,says:g.says,who:l.who?.conditions?.length?scopeWords(l.who,'who',names,false,2):'',person:people.length>0&&people.every(x=>x.field==='person_ids'&&!negativeOp(x.op)),
         where:l.where?.conditions?.length?scopeWords(l.where,'where',names,false,2):'',at:l.where?.conditions?.length===2&&fields.length===2&&service.length===1&&duty.length===1?{place:names.label('service_ids',service[0].value),duty:names.label('assignment_type_ids',duty[0].value)}:null,
         days:(l.weekdays?.length||7)===7?null:[...l.weekdays!],hours,reach:reachOf(l),lock:lockedLine(e,l,inhOf(l.id)),more:st.facts.length>0||!!st.subject||!!displayLineNote(l.note,e.name)||!!dated,
-        idle:!!warned(l.id,['no_effect','weaker']),miss:miss?`${miss.need}, at most ${Math.min(...(miss.others||[]).map((x:Row)=>Number(x.limit)))}`:''};});
+        idle:!!warned(l.id,['no_effect','weaker']),miss:miss?`${miss.need}, at most ${Math.min(...(miss.others||[]).map((x:Row)=>Number(x.limit)))}`:few?`${few.required}, only ${few.eligible_people} can`:''};});
     // An empty cell of the week grid: a line for that clinic, duty and day, its numbers still to be said. It is kept only
     // once someone keeps it (as Add a line does).
     const cellOf=(place:string,duty:string)=>shown.find((l,i)=>lines[i].at?.place===place&&lines[i].at?.duty===duty);
@@ -1059,7 +1059,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
       const start=(place:string)=>{const like=cellOf(place,duty);if(!like)return;
         const line:RuleLine={...newLine(e),numbers:{},where:structuredClone(like.where),weekdays:[day]};pendingLines.set(e.id,line);panel.open(line.id);};
       if(places.length===1){start(places[0]);return;}
-      popover(from,(pop,close)=>pop.append(whichPlace(places.map(place=>({place,run:()=>{close();start(place);}})))),{label:'Which place'});};
+      popover(from,(pop,close)=>pop.append(whichPlace(places.map(place=>({place,run:()=>{close();start(place);}})),'Add a line for')),{label:'Add a line for'});};
     const picture=pictureOf(lines,weekOrder());wordOrder=shown.map(l=>l.id);
     const others=[...(later?[]:[[ahead.length,ahead.length===1?'line begins later':'lines begin later'] as const]),[draft.lines.filter(l=>at(l)==='ended').length,'ended'] as const].filter(([n])=>n>0).map(([n,w])=>`${n} ${w}`),waitingLines=proposedRows.length;
     pictureHost.replaceChildren(later?el('p',{class:'pic-from'},`From ${formatDate(from)}`):'',

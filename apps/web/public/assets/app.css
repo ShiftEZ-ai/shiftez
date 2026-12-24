@@ -5002,7 +5002,8 @@ button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-step{display:inline-flex;align-items:center;gap:var(--space-1-5);flex:0 1 auto;min-width:0;overflow:hidden;height:30px;padding:0 var(--space-2-5);border-radius:var(--radius-sm);background:var(--step-flat);color:var(--step-ink);font-size:var(--text-xs);white-space:nowrap}
 .rg-step>*{flex:none}
 /* Where the room is short, the long names give way first: three letters of a short one say nothing. */
-.rg-step.is-short{flex-shrink:.1}
+.rg-steps:has(>.rg-step:not(.is-short))>.rg-step{min-width:72px}
+.rg-steps:has(>.rg-step:not(.is-short))>.rg-step.is-short{flex-shrink:0;min-width:0}
 .rg-step b{font-size:var(--text-md);font-weight:700;font-variant-numeric:tabular-nums}
 .rg-step small{font-size:var(--text-2xs)}
 .rg-step .rg-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -5332,7 +5333,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .tf-what{display:grid;justify-items:start;gap:var(--space-0-5);min-width:0;font-size:var(--text-sm)}
 .tf-what>strong{font-size:var(--text-base);font-weight:650;color:var(--ink)}
 .tf-acts{display:grid;gap:var(--space-1-5)}
-.tf-acts>.button{height:auto;min-height:30px;white-space:normal}
+.tf-acts>.button{height:auto;min-height:30px;padding-block:var(--space-1);white-space:normal}
 .tf-pair{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1)}
 .tf-block{height:36px;flex:none;max-width:100%}
 .tf-block.is-idle{background:var(--sub);color:var(--muted)}
@@ -5361,7 +5362,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .tf-items{border-top:1px solid var(--line-soft);background:var(--sub)}
 .rt-issue{display:grid;grid-template-columns:minmax(0,1fr) 200px;gap:var(--space-4);padding:var(--space-3) var(--space-4);border-bottom:1px solid var(--line-soft)}
 .rt-issue:last-child{border-bottom:0}
-.rt-issue-say{display:grid;gap:var(--space-2);justify-items:start;min-width:0;font-size:var(--text-sm)}
+.rt-issue-say{display:grid;align-content:start;gap:var(--space-2);justify-items:start;min-width:0;font-size:var(--text-sm)}
 .rt-issue-say>.rt-ilines{width:100%}
 .tf-items .rt-iline-card{background:var(--surface)}
 @container work (max-width:900px){

@@ -93,8 +93,9 @@ export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
     if(!week)return el('div',{class:'pic-track'},...x.lines.map(l=>draw(l,true)));
     return el('div',{class:'pic-track'},...x.lines.map(l=>{const run=dayRun(l.days,order),b=draw(l,!run);b.style.setProperty('--at',String((run?.at??0)+1));b.style.setProperty('--len',String(run?.len??7));return b;}));
   }
-  // One scale for the whole rule: the same number is the same green at every clinic.
-  const tint=shade([...p.grids.flatMap(g=>g.also),...p.sections.flatMap(x=>x.lanes),...p.own].flatMap(x=>x.lines));
+  // One scale for the whole rule: the same number is the same green at every clinic. A week grid and what stands under it are
+  // one flat tint: there only a fault speaks.
+  const tint=shade([...p.sections.flatMap(x=>x.lanes),...p.own].flatMap(x=>x.lines)),flat=new Map<PicLine,number>();
   /** A day nothing is said about: an empty cell, and the place to say it. */
   const empty=(g:Grid,duty:string,day:number):Child=>{if(!o.add)return '';
     const b=el('button',{type:'button',class:'pic-add',tabindex:'-1','aria-label':`${placesWords(g.places)}, ${duty}, ${WEEKDAYS[day]}: nothing said. Add a line`},icon('plus'));
@@ -108,7 +109,7 @@ export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
       el('tbody',{},...g.rows.map((r,ri)=>el('tr',{},el('th',{scope:'row'},r.duty),...r.cells.map((c,ci)=>el('td',{},...c.map((l,i)=>{const b=block(l,0,'',twinCell(ri,ci,i),g.places[0]);b.tabIndex=-1;return b;}),c.length?'':empty(g,r.duty,g.days[ci])))))));
     oneTabStop(table);
     parts.push(el('section',{class:'pic-card'+(bad?' is-miss':'')},el('h3',{},placesWords(g.places),g.places.length>1?el('small',{class:'muted'},' the same'):''),table,
-      g.also.length?laneList(g.also,tint,l=>g.alsoTwins.filter(t=>JSON.stringify([sayKey(t),t.at?.duty||''])===JSON.stringify([sayKey(l),l.where])).map(t=>({id:t.id,place:t.at?.place??t.where})),g.places[0],`${placesWords(g.places)}, for every day or a group`):''));
+      g.also.length?laneList(g.also,flat,l=>g.alsoTwins.filter(t=>JSON.stringify([sayKey(t),t.at?.duty||''])===JSON.stringify([sayKey(l),l.where])).map(t=>({id:t.id,place:t.at?.place??t.where})),g.places[0],`${placesWords(g.places)}, for every day or a group`):''));
   }
   // A place's lines in the order its lanes hold them, so the same position is the same line at each of the places.
   const inLanes=(ls:readonly PicLine[])=>lanesOf(ls).flatMap(l=>l.lines);

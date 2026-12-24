@@ -75,9 +75,12 @@ def project(db, actor, publications, shifts, zone, start, end, *, flagged=False)
                     continue
                 for a, b in presence_intervals(participant):
                     lo, hi = max(a, aware(row['start'])), min(b, aware(row['end']))
-                    if lo < hi and hi > now:
+                    if lo < hi:
                         spans.append((lo, hi))
+            # Merged before the ended ones go: a warning keeps its start for as long as schedule_view keeps the answer.
             for a, b in merged_windows(spans):
+                if b <= now:
+                    continue
                 action = {'key': 'amend_publication', 'publication_id': pub.id, 'workspace_id': pub.workspace_id,
                           'amendment_workspace_id': amendments.get(pub.id), 'shift_id': shift['id'],
                           'amendment_shift_id': None,

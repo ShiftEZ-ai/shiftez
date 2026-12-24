@@ -12,6 +12,7 @@ from packages.domain.validation import evaluate
 from packages.domain.score import schedule_score
 from packages.contracts.schemas import ScheduleScore, ROLE_NAMES
 from packages.domain.time import aware
+from . import once_a_minute
 from .clock_support import freeze_clock
 
 
@@ -453,26 +454,25 @@ def test_summary_observation_contract_keeps_existing_role_and_privacy_scope(h, r
     summary = h.get('summary-reader', f"/api/workspaces/{w['id']}/summary", status=200 if allowed else 403)
     if allowed:
         assert summary['observations'] and summary['repair_tasks']
-        assert all(set(o) == {'id','finding_key','code','severity','shift_id','person_id','rule_id','rule_version','remediation_type','start','end','line','slot'} for o in summary['observations'])
+        assert all(set(o) == {'id','finding_key','issue_key','code','severity','shift_id','person_id','rule_id','rule_version','remediation_type','start','end','line','slot'} for o in summary['observations'])
         assert 'private_reason' not in str(summary)
 
 
 def test_list_fingerprints_hold_shared_rows_across_workspaces(h):
-    from sqlalchemy import event
     for n in range(3):
         h.shift(h.workspace('List ' + str(n)), people=[])
     queries = []
     def counted(connection, cursor, statement, *args):
         if 'FROM departments ' in statement or 'FROM organisations ' in statement:
             queries.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', counted)
+    once_a_minute.listen(h.app.state.engine, counted)
     try:
         h.get('coordinator', '/api/workspaces?limit=1')
         one = list(queries)
         queries.clear()
         rows = h.get('coordinator', '/api/workspaces?limit=3')['workspaces']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', counted)
+        once_a_minute.remove(h.app.state.engine, counted)
     assert len(rows) == 3 and all(row['health']['fresh'] for row in rows)
     assert len(queries) == len(one)  # Shared fingerprint reads do not grow once per workspace.
 

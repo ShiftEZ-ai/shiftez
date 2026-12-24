@@ -2280,7 +2280,6 @@ ALLOWED_BULK = {'Assignment', 'ShiftService', 'Shift', 'PublicationChangeList', 
                 'AgentCall',  # bounded expiry of agent call metadata under the deployment retention setting
                 'AuthLoginEvent'}  # explicit owner-approved security review: bounded authentication-only retention, at least one day; other audit evidence never expires
 ALLOWED_ROW = {'apps/api/services/catalogue.py': 2,      # Audited unchanged creations/rotation attachments, and their provenance links; definition history is retained
-               'apps/api/services/jobs.py': 1,           # applying a draft replacement suggestion
                'apps/api/services/github_integrations.py': 1,  # owner-requested credential revocation; receipts/audit remain
                'apps/api/services/planner_tools.py': 1,  # owner deletes a saved planner view
                'apps/api/services/planning.py': 1,       # series reconcile in a draft; selected draft removal uses the reviewed bulk Shift/Assignment/ShiftService path above

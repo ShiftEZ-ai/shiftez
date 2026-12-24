@@ -68,3 +68,22 @@ def test_names_stored_before_the_fix_are_redacted_per_reader(h):
     assert any(t == legacy + ' published' for t in [n['title'] for n in h.get('staff', '/api/notifications')['notifications']])
     rows = {p['id']: p['name'] for p in h.get('staff_three', '/api/publications')['publications']}
     assert first not in rows.get(publication_id, '') and second not in rows.get(publication_id, '')
+
+
+def test_wishes_and_fairness_use_each_readers_rota_name(h):
+    swap, publication_id = published_swap(h)
+    first, second = names(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Workspace).where(m.Workspace.id == swap['workspace_id'])
+                   .values(name=f'Rota{SUFFIX}{first} ↔ {second}'))
+    window = '2026-10-04', '2026-10-11'
+    for role, person, full in (('staff_three', 2, False), ('staff', 0, True), ('staff_two', 1, True),
+                               ('coordinator', 0, True), ('approver', 0, True), ('auditor', 0, False)):
+        settled = h.get(role, '/api/wishes?start={}&end={}'.format(*window))['settled']
+        drill = h.get(role, '/api/fairness/sessions?person_id={}&starts_on={}&ends_on={}'.format(
+            h.seed['people'][person], *window))['publications']
+        listed = f'Rota{SUFFIX}{first} ↔ {second}' if full else 'Rota'
+        assert listed in [row['name'] for row in settled], role
+        assert [row['name'] for row in drill if row['publication_id'] == publication_id] == [listed], role
+        if not full:
+            assert not [row['name'] for row in (*settled, *drill) if SUFFIX in row['name']], role

@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import uuid
 
 from fastapi.testclient import TestClient
+import psycopg
 import pytest
 from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
@@ -192,18 +193,8 @@ def test_command_preflight_timeout_keeps_the_existing_receipt_outcome(h, committ
 
 
 @pytest.fixture
-def advisory_lock_timeout(bounded,pg,caplog,request):
+def advisory_lock_timeout(bounded,pg,caplog,monkeypatch,request):
     settings,engine=bounded
-    if not request.node.get_closest_marker("wall_benchmark"):
-        # The short limit starts when the command waits for the lock, which the holder keeps until it has answered: a
-        # slow runner must not spend it on the reads before the lock, nor cut the look at who holds it.
-        settings=replace(settings,command_write_budget_ms=60_000,command_statement_timeout_ms=60_000,
-            command_lock_diagnostic_timeout_ms=5000)
-        engine.update_execution_options(rota_write_settings=settings)
-        @event.listens_for(engine,"before_cursor_execute")
-        def wait_briefly(connection,cursor,statement,*_args):
-            if connection.info.get("rota_write") and statement.startswith("SELECT pg_advisory_xact_lock"):
-                cursor.execute("SET LOCAL statement_timeout = '80ms'")
     client=TestClient(create_app(settings,engine),base_url=settings.public_origin)
     try:
         client.headers["origin"]=settings.public_origin
@@ -219,7 +210,12 @@ def advisory_lock_timeout(bounded,pg,caplog,request):
             holder_pid=holder.scalar(text("SELECT pg_backend_pid()"))
             before=client.get("/api/me")
             started=time.monotonic()
-            with caplog.at_level(logging.INFO):
+            with caplog.at_level(logging.INFO), monkeypatch.context() as patch:
+                if not request.node.get_closest_marker("wall_benchmark"):
+                    # Keep the write budget available for the diagnostic; PostgreSQL still times out the real lock.
+                    patch.setattr(db,"time",SimpleNamespace(monotonic=lambda:started,sleep=time.sleep))
+                    # Waits for a reply are real time: a pause of this process would end one as lost before the lock.
+                    patch.setattr(db._deadline_connection(),"wait",psycopg.Connection.wait)
                 response=client.post("/api/commands",headers={"idempotency-key":key},json={"kind":"workspace.create",
                     "payload":{"name":"Private synthetic lock fixture","starts_on":"2026-10-04","ends_on":"2026-10-11"}})
             elapsed=time.monotonic()-started
@@ -676,10 +672,11 @@ def test_timeout_settings_are_positive_and_loaded_from_environment(name,monkeypa
         replace(Settings(environment="test"),**{name:ceiling+1}).check()
 
 
-def test_unavailable_database_message_uses_plain_words_without_promising_rollback(h):
+@pytest.mark.parametrize("words",["synthetic connection lost","connection timeout expired"])  # the second is psycopg's own
+def test_unavailable_database_message_uses_plain_words_without_promising_rollback(h,words):
     @h.app.get("/_test/unavailable")
     def unavailable():
-        raise OperationalError("SELECT 1",{},Exception("synthetic connection lost"))
+        raise OperationalError("SELECT 1",{},Exception(words))
     with TestClient(h.app,base_url=h.settings.public_origin) as client:
         response=client.get("/_test/unavailable")
     assert response.status_code==503

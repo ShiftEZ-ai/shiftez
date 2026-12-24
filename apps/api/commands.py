@@ -11,14 +11,14 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
-from .db import DatabaseWriteTimeout, retry_write, transaction
+from .db import DatabaseWriteTimeout, inputs_moved, retry_write, transaction
 from . import live
 from .schema import require_current_schema
 from .errors import Problem, require
 from .serialization import bulk_result_rows, compact_reply, json_value, without_round_evidence
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
-from .services import duty_staffing, staff_import
+from .services import duty_staffing, former_staff, staff_import
 from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
 
@@ -886,6 +886,8 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
     from .services import bulk_staged
     result = (bulk_staged.receipt_reply(db, actor, result, receipt=receipt) if db is not None else
               bulk_staged.receipt_result(result))
+    if kind.startswith("staff_import."):
+        result = staff_import.receipt_result(result, db=db, actor=actor)
     if kind == "policy.restore":
         if db is not None:
             result = policies.restore_receipt_reply(db, actor, result)
@@ -907,6 +909,7 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
+        result = former_staff.of_job_reply(db, actor, result)
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind == 'timeline.rotation':
@@ -1267,7 +1270,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             require(db.info['_planning_preparation']['next_check'] == len(planning_plan['checks']), 'STALE_INPUTS',
                     'The prepared edit changed; refresh before applying it again', 409, {'recoverable': True})
         # The reply is no longer mutated below its root; retain ready branches instead of copying them again.
-        result = {**json_value(compact_reply(reply), copy_containers=False)}
+        result = {**former_staff.of_job_reply(db, actor, json_value(compact_reply(reply), copy_containers=False))}
         edited_ids = planning.seat_workspaces(result) if planning.has_seats(result) else None
         if edited_ids:
             loaded = {row.id: row for row in db.identity_map.values()
@@ -1319,6 +1322,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                 command.kind == "bulk.apply" and authorizations and all(
                     is_department_content_write(**value) for value in authorizations)):
             result["activity"] = live.activity(db, actor.department_id)
+        # The sender's page need not read again for revisions its own save raised, and only then (app.ts, onPulse).
+        result["inputs_moved"] = inputs_moved(db, actor.organisation_id)
         if activation_command:
             timings = dict(policies.activation_phase_timings(db))
             timings['serialized_writer'] = time.monotonic() - writer_started
@@ -1441,6 +1446,8 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                            if (enterers := db.info.pop("entered_on_behalf_by", None)) else {}),
                                                        **({'assignment_override_blockers': override_blockers}
                                                           if override_blockers else {}),
+                                                       **({'rule_changes': result['rule_changes']}
+                                                          if result.get('rule_changes') else {}),
                                                        **({'closure_provenance': result['closure_provenance']}
                                                           if result.get('closure_provenance') else {}),
                                                        **({'closed_shift_ids': result['closed_shift_ids'],

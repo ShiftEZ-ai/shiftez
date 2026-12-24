@@ -45,10 +45,12 @@ const dropped=new WeakSet<Node>();
 const letGo=(el:Element)=>{const s=sized.get(el);if(s)observed.delete(s.ref);sized.delete(el);sizes?.unobserve(el);};
 function sweep(){sweepDue=false;for(const ref of observed){const el=ref.deref(),s=el&&sized.get(el);if(!el||!s){observed.delete(ref);continue;}
   if(el.isConnected)s.attached=true;else if(s.attached||dropped.has(el.getRootNode()))letGo(el);}}
-/** A box built off-page can mount and leave between frames, even without a size report while hidden. */
-export function sizeMounted(el:Element){
-  const s=sized.get(el);if(!s||s.attached||!el.isConnected)return;
-  s.attached=true;sweepDue=true;sizesLater();
+/** Content built off-page is on screen now. A box in it can leave again before the next frame, even without a size report
+ *  while hidden: whoever puts content on screen says so here (a page, a card's late answer), and the sweep lets it go. */
+export function sizeMounted(){
+  let mounted=false;
+  for(const ref of observed){const el=ref.deref(),s=el&&sized.get(el);if(s&&!s.attached&&el.isConnected)s.attached=mounted=true;}
+  if(mounted){sweepDue=true;sizesLater();}  // a sweep left over from an abandoned page still asks for no frame
 }
 /** `page`, built off-page, will never be shown: the boxes observed in it leave the observer at its next frame (the next
  *  page's own observing, or any size report, brings one; abandoning a page never asks for a frame). */
@@ -245,13 +247,13 @@ export function settle(sk:Element|null):Promise<boolean>{
 }
 /** Content that replaced a shown skeleton fades in as one block (P-07: staggered rows left the table half blank). */
 export function reveal(content:Element){
-  for(const p of content.children){p.classList.add('fade-in');(p as HTMLElement).style.setProperty('--i','0');}
+  for(const p of content.children)p.classList.add('fade-in');
 }
 /** Put `content` where a skeleton is, once settle() allows, fading in if the skeleton showed. A host that changed
  *  meanwhile (its skeleton gone) is left alone. */
 export async function swap(host:Element,...content:Node[]){
   const sk=host.querySelector(':scope>.loading');const shown=await settle(sk);
-  if(sk&&!sk.isConnected)return;host.replaceChildren(...content);if(shown)reveal(host);
+  if(sk&&!sk.isConnected)return;host.replaceChildren(...content);sizeMounted();if(shown)reveal(host);
 }
 
 /** A spinner line for work being done (not data being read): "Checking 40 people against every active rule…". */

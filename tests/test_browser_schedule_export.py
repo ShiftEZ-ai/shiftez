@@ -43,6 +43,14 @@ def open_export(page):
     return dialog, preview
 
 
+def press_print(page, button):
+    """Press Print… and wait until the pages have reached the print window, for which the test has put its own
+    `window.print`. The app builds them first, a step at a time; the paper size is set only right before that call."""
+    page.evaluate('() => { const print = window.print; window.prints = 0; window.print = () => { print(); window.prints++; }; }')
+    button.click()
+    page.wait_for_function('() => window.prints > 0')
+
+
 def dates(dialog, label, first, last):
     group = dialog.get_by_role('group', name=label, exact=True)
     for field, day in (('First day', first), ('Last day', last)):
@@ -667,7 +675,7 @@ def test_people_export_waits_for_selected_leave_and_keeps_the_result(browser, li
                 action.click()
             assert Path(download.value.path()).read_bytes().startswith(b'\x89PNG\r\n\x1a\n')
         else:
-            action.click()
+            press_print(page, action)
         assert page.evaluate('window.savedLeave') == {
             'groups': [None] if cells == 'cards' else groups, 'days': [first.isoformat(), last.isoformat()],
             'incomplete': partial, 'disclosed': False,
@@ -809,7 +817,7 @@ def test_print_revalidates_warm_leave_from_the_published_duties(browser, live_se
           window.printedDays = [...doc.querySelectorAll(cell)].map(c => c.dataset.day);
           window.printedPrivate = doc.outerHTML.includes('Private absence note');
         }; }''', cell)
-        dialog.get_by_role('button', name='Print…', exact=True).click()
+        press_print(page, dialog.get_by_role('button', name='Print…', exact=True))
         assert page.evaluate('window.printedDays') == [new] and not page.evaluate('window.printedPrivate')
         assert moved['id'] == record['id']
     finally:

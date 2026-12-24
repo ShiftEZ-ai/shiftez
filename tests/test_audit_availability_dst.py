@@ -9,7 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.availability_patterns import expand, occurrences
 from apps.api.services.overtime_availability import _clock
-from packages.domain.time import aware, local_stamp
+from packages.domain.time import aware, local_midnight, local_stamp
 
 
 ZONE = "America/New_York"
@@ -45,6 +45,24 @@ def test_recurring_and_overtime_midnight_bounds_have_positive_elapsed_duration(d
     assert (aware(end) - aware(start)).total_seconds() == hours * 3600
     assert aware(start) == _clock(day, "00:00", ZONE) == local_stamp(day, "00:00", ZONE)
     assert aware(end) == _clock(day, "24:00", ZONE) == local_stamp(day + timedelta(days=1), "00:00", ZONE)
+
+
+@pytest.mark.parametrize("zone,day,hours", [
+    ("Africa/Cairo", date(2027, 4, 30), 23),     # midnight is skipped
+    ("Africa/Cairo", date(2027, 10, 28), 25),    # 24:00 goes back to 23:00
+    ("America/Havana", date(2025, 3, 9), 23),    # midnight is skipped
+    ("America/Havana", date(2025, 11, 2), 25),   # midnight happens twice
+    ("Atlantic/Azores", date(2025, 10, 26), 25), # midnight happens twice
+    (ZONE, date(2027, 3, 14), 23), (ZONE, date(2027, 11, 7), 25),
+    ("Etc/GMT-2", date(2027, 4, 30), 24),
+])
+def test_a_whole_day_is_every_moment_of_its_local_day(zone, day, hours):
+    local = ZoneInfo(zone)
+    start, end = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
+    instant = timedelta(microseconds=1)
+    assert [(at.astimezone(local)).date() for at in (start - instant, start, end - instant, end)] == [
+        day - timedelta(days=1), day, day, day + timedelta(days=1)]
+    assert (end - start).total_seconds() == hours * 3600
 
 
 def test_invalid_weekly_occurrence_returns_actionable_validation_response(h):

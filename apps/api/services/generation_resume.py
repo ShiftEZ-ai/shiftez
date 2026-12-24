@@ -10,12 +10,16 @@ from apps.api.auth import current_roles
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, valid_diagnostic, valid_result_shape
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS
+from packages.domain.input_manifest import digest
 from packages.domain.time import aware
+from packages.domain.worker_contract import JOB_MAX_ATTEMPTS
 
 
 RESUMABLE_GENERATION_RESULTS = frozenset({'needs_more_time', 'unknown_time_limit'})
 RESUMABLE_GENERATION_STOP_REASONS = frozenset({'time_limit', 'plateau', 'target_gap', 'target_score', 'stop_by', 'slice_limit', 'operator_stop'})
-RECOVERABLE_RUN_FAILURES = frozenset({'WORKER_LEASE_EXPIRED', 'STALE_INPUTS', 'ACCESS_REVOKED'})
+# The worker was lost: once, or on every attempt the job has.
+WORKER_LOST_CODES = ('WORKER_LEASE_EXPIRED', 'WORKER_ATTEMPTS_USED')
+RECOVERABLE_RUN_FAILURES = frozenset({*WORKER_LOST_CODES, 'STALE_INPUTS', 'ACCESS_REVOKED'})
 
 
 def generation_resume_days(db):
@@ -127,6 +131,12 @@ def search_seconds(value):
     return value if valid_search_seconds(value) else 0
 
 
+def attempts_left(job):
+    """Attempts this job still has after the current one: a manual continuation (job.continue) starts them anew."""
+    prior = (job.search_control or {}).get('attempts_before_requeue', 0) if job.kind == 'generation' else 0
+    return max(0, JOB_MAX_ATTEMPTS - (job.attempts - prior))
+
+
 def prior_clash_attempt(job):
     """A completed phase on the same row survives loss of either search-control marker."""
     metadata = job.read_metadata
@@ -222,6 +232,15 @@ def may_run(db, identity, job):
     return "coordinator" in roles or (job.kind in {"feasibility", "catalogue_proof"} and "approver" in roles)
 
 
+def proposal_digest(result):
+    """Names the schedule a checkpoint belongs to."""
+    return digest([result.get('additions') or [], result.get('removals') or []])
+
+
+def checkpoint_belongs(checkpoint, result):
+    return bool(checkpoint) and checkpoint.get('proposal') == proposal_digest(result)
+
+
 def generation_resume_available(db, job, *, days, error=None, expired=None, completed_before_cancel=False):
     """Whether private preparation can survive worker recovery or an explicit Continue."""
     if job.kind != 'generation' or not (job.resume_state and job.resume_checkpoint) or damaged_generation_resume(job):
@@ -245,7 +264,10 @@ def generation_resume_available(db, job, *, days, error=None, expired=None, comp
         return False
     completed_proposal = (not result.get('checkpointed')
                           and result.get('status') in {'candidate_feasible', 'candidate_with_gaps'}
-                          and result.get('input_fingerprint') == job.input_fingerprint)
+                          and result.get('input_fingerprint') == job.input_fingerprint
+                          # Without a finished score its search can go on, from its own checkpoint only.
+                          and (result.get('score_completed') is not False
+                               or not checkpoint_belongs(job.resume_checkpoint, result)))
     return not completed_proposal and not completed_before_cancel
 
 
@@ -283,19 +305,26 @@ def requeue_conflicted_generation(job, snapshot, search_control, *, prepared, ch
     job.revision += 1
 
 
-def clear_clash_candidate_evidence(db, job, *, replacing=False):
-    """Clear the previous phase's evidence under the lock on its owning run."""
-    control = job.search_control if isinstance(job.search_control, dict) else {}
-    if not ('attempts_before_requeue' in control or 'requeued_at' in control
-            or prior_clash_attempt(job) is not None or same_row_continuation(job)):
-        return
+EVIDENCE_DELETE = 10_000  # rows of one statement: a run may have many times more, and each statement has a time limit
+
+
+def delete_candidate_evidence(connection, job_id, start=0):
+    """Remove a run's candidate rows from `start` on."""
+    evidence = m.JobCandidateEvidence.__table__
+    last = connection.scalar(select(func.max(evidence.c.ordinal)).where(evidence.c.job_id == job_id))
+    for first in range(start, -1 if last is None else last + 1, EVIDENCE_DELETE):
+        connection.execute(delete(evidence).where(
+            evidence.c.job_id == job_id, evidence.c.ordinal >= first, evidence.c.ordinal < first + EVIDENCE_DELETE))
+
+
+def clear_candidate_evidence(db, job, *, replacing=False):
+    """Clear rows no result refers to, under the lock on their run: an earlier phase's, or an attempt's that ended early."""
     if not replacing and (job.status not in {'failed', 'cancelled'}
                           or CANDIDATE_EVIDENCE_REF in (job.result or {})):
         return
-    evidence = m.JobCandidateEvidence.__table__
     owner = select(m.Job.id).where(m.Job.id == job.id, m.Job.department_id == job.department_id,
                                    m.Job.kind == 'generation')
-    db.connection().execute(delete(evidence).where(evidence.c.job_id == owner.scalar_subquery()))
+    delete_candidate_evidence(db.connection(), owner.scalar_subquery())
 
 
 def resume_expired(job, days):
@@ -348,7 +377,7 @@ def prune_generation_resume(db, *, days, limit=None):
         generation_flag(db, m.Job.result, 'checkpointed'),
         func.coalesce(m.Job.result['status'].as_string(), '').in_(('candidate_feasible', 'candidate_with_gaps'))))
     checkpoint_candidate = or_(checkpoint_candidate,
-        and_(or_(m.Job.status == 'cancelled', m.Job.error_code == 'WORKER_LEASE_EXPIRED'),
+        and_(or_(m.Job.status == 'cancelled', m.Job.error_code.in_(WORKER_LOST_CODES)),
              m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None),
              or_(generation_flag(db, m.Job.resume_checkpoint, 'has_solution'),
                  m.Job.resume_checkpoint['hint'].is_not(None))),

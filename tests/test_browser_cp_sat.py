@@ -2,10 +2,10 @@ import json
 import re
 import time
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import pytest
 from playwright.sync_api import expect
-from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover
+from .test_browser import wait_run_created, route_fetch, browser, live_server, sign_in, navigate, open_scheduling, pick_view, open_rota, wait_held, wait_until, auto_setup, auto_result, holding, view_settings, choose_layout, close_popover, pause_clock
 from apps.api.main import create_app
 from apps.worker.main import process_one
 from packages.contracts.schemas import FIX_ACTION_LABELS, GENERATION_WEIGHT_PRESETS
@@ -228,8 +228,7 @@ def _apply_and_hold_check(page, cp_server, h, workspace, held, delivery):
         if delivery == 'live':
             # Pause the page clock only while processing and delivering the live SSE event so poll timers cannot
             # race ahead of the event, while keeping navigation/skeleton timers unpaused before and after.
-            clock = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, timezone.utc)
-            page.clock.pause_at(clock + timedelta(milliseconds=100))
+            pause_clock(page, 100)
             wait_until(page, lambda: in_flight_status == 0, 'in-flight status poll did not settle before worker run')
         try:
             assert process_one(h.app.state.engine, settings=h.settings)
@@ -1023,9 +1022,7 @@ def test_auto_schedule_steps_review_issues_show_apply_and_undo(browser, cp_serve
         panel.get_by_role('button', name='Show proposal on grid', exact=True).click()
         assert not any(s['participants'] for s in h.detail(w)['shifts'])
         expect(panel.locator('.auto-foot')).not_to_contain_text('You can undo')
-        _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
-        toast = page.locator('.toast').filter(has_text='Suggestions applied')
-        expect(toast).to_be_visible()
+        toast = _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'), keep_message=True)
         assert any(s['participants'] for s in h.detail(w)['shifts'])
         stored = h.detail(w)['workspace']['validation']['score']
         assert stored['components']['stability']['value'] is None
@@ -1205,13 +1202,24 @@ def _check_after_apply(page, h, workspace_id, joined):
         page.clock.fast_forward(3_500)
 
 
-def _apply(page, h, panel, name):
-    """Apply from the panel, then the worker's part (_check_after_apply)."""
+def _apply(page, h, panel, name, *, keep_message=False):
+    """Apply from the panel and its message, then the worker's part (_check_after_apply).
+
+    The message leaves after 10 s and the worker's check may take longer, so it is looked for first. An earlier Apply's
+    message may still be there: those on the page before the press are marked, and only an unmarked one is this Apply's.
+    With `keep_message` the pointer rests on it, which keeps it (WCAG 2.2.1), for a test that then presses its Undo.
+    Returns the message."""
     joined = _joins(page)
+    page.locator('.toast').evaluate_all("old => old.forEach(t => t.setAttribute('data-before-apply', ''))")
     with page.expect_response(lambda r: r.url.endswith('/api/commands')
                               and (r.request.post_data_json or {}).get('kind') == 'generation.apply') as reply:
         panel.get_by_role('button', name=name, exact=True).click()
+    message = page.locator('.toast:not([data-before-apply])').filter(has_text='Suggestions applied')
+    expect(message).to_be_visible()
+    if keep_message:
+        message.hover()
     _check_after_apply(page, h, reply.value.json()['workspace']['id'], joined)
+    return message
 
 
 def _job(h, w, kind='generation'):
@@ -1294,7 +1302,6 @@ def test_auto_schedule_use_suggested_person_and_allow_an_exception(browser, cp_s
         assert not h.detail(w)['workspace'].get('rule_adjustments')  # reading the result changed no rule
         panel = page.locator('#auto-panel')
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
-        expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
         shift = next(s for s in h.detail(w)['shifts'] if s['assignment_type_id'] == typ)
         assert len(shift['participants']) == 2  # the cap holds: the third place stays open
     finally:
@@ -1423,9 +1430,7 @@ def test_capped_proposal_shows_footer_score_and_legacy_delta_through_apply_and_u
         must = lambda: h.get('coordinator', f"/api/workspaces/{w['id']}/fix-list")['summary']['must']
         footer = page.locator('.app-footer')
         expect(footer.get_by_role('button', name=re.compile(rf'^{must()} must fix'))).to_be_visible()
-        _apply(page, h, page.locator('#auto-panel'), re.compile(r'^Apply \d+ changes?$'))
-        toast = page.locator('.toast').filter(has_text='Suggestions applied')
-        expect(toast).to_be_visible()
+        toast = _apply(page, h, page.locator('#auto-panel'), re.compile(r'^Apply \d+ changes?$'), keep_message=True)
         after = h.get('coordinator', '/api/workspaces/' + w['id'] + '/summary')['score']
         assert after == saved
         expect(footer.get_by_role('button', name=re.compile(rf'^{must()} must fix'))).to_be_visible()

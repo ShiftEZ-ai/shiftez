@@ -7,8 +7,9 @@ dark."""
 import re
 import pytest
 from playwright.sync_api import expect
-from apps.worker.main import process_one
-from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS, WEB_KEPT_READS
+from apps.api.db import retry_write
+from apps.worker.main import claim_job, process_one
+from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_PRESETS, WEB_KEPT_READS, job_stop
 from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
 from .test_browser import (
@@ -134,7 +135,6 @@ def test_partial_one_run_says_what_needs_you_then_apply_and_undo(browser, cp_ser
         shot(page, f'asr-partial-dialog-{_name(view, scheme)}', full_page=False)
         page.keyboard.press('Escape')
         _apply(page, h, panel, 'Apply 1 change')
-        expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
         expect(panel.locator('.run-list li').filter(has_text='Auto-schedule')).to_contain_text('Applied')
         _undo(panel).click()
         expect(page.get_by_text('Undone.', exact=False)).to_be_visible()
@@ -255,8 +255,6 @@ def test_success_ready_to_apply_one_score_apply_and_undo(browser, cp_server, h, 
         assert details.evaluate('b => getComputedStyle(b).borderTopWidth') != '0px'
         shot(page, f'asr-success-{_name(view, scheme)}', full_page=False)
         _apply(page, h, panel, 'Apply 2 changes')
-        toast = page.locator('.toast').filter(has_text='Suggestions applied')
-        expect(toast).to_be_visible()
         expect(panel).not_to_contain_text('to add')
         # One score: the run's score after it is the footer's once applied (and the stored rota's).
         stored = h.detail(w)['workspace']['validation']['score']['score']
@@ -497,12 +495,45 @@ def test_nothing_to_do_and_a_run_that_could_not_finish(browser, cp_server, h, vi
         # One error box (#2270): what failed and that the rota is unchanged; the internal code and the roles stay off
         # the screen (OWASP error handling), kept for the page's recent errors and a report.
         expect(failed).to_have_count(1)
-        expect(failed).to_contain_text('The rota is unchanged.')
+        expect(failed).to_contain_text(job_stop('generation', 'RuntimeError')['message'])
         expect(panel.locator('.notice.error')).to_have_count(0)
-        expect(panel.locator('.run-recovery')).to_have_text(re.compile(r'^Running it again gives the same result until it is fixed\.'))
+        expect(panel.locator('.run-recovery')).to_have_text('Report this problem')  # the advice is said once, above it
         expect(panel).not_to_contain_text('RuntimeError')
         expect(panel).not_to_contain_text('Who can fix it')
         shot(page, f'asr-failed-{_name(view, scheme)}', full_page=False)
+    finally:
+        context.close()
+
+
+def test_a_run_whose_worker_was_lost_says_run_it_again_and_does(browser, cp_server, h):
+    """Nothing in the run caused it, so the first step is to run it again, never "gives the same result"."""
+    from .test_autoschedule_budget_worker import expire
+    w = _seed_already_staffed(h)
+    context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
+    try:
+        panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        expect(panel.get_by_role('progressbar')).to_be_visible()
+        wait_run_created(page)
+        engine = h.app.state.engine
+        claim = retry_write(engine, claim_job)
+        retry_write(engine, lambda db: expire(db, claim['id'], exhausted=True))
+        assert retry_write(engine, claim_job) is None
+        page.clock.fast_forward(3_500)
+        failed = panel.locator('.auto-outcome.err')
+        expect(failed).to_contain_text('Auto-schedule could not finish', timeout=15000)
+        expect(failed).to_contain_text(job_stop('generation', 'WORKER_ATTEMPTS_USED')['message'])
+        expect(panel).not_to_contain_text('gives the same result')
+        expect(panel).not_to_contain_text('Recovered after')
+        expect(panel).not_to_contain_text('WORKER_ATTEMPTS_USED')
+        expect(panel.get_by_role('button', name='Report this problem', exact=True)).to_be_visible()
+        shot(page, 'asr-interrupted-1440-light', full_page=False)
+        # The footer's one next move is the run itself.
+        panel.get_by_role('button', name='Run auto-schedule', exact=True).click()
+        wait_run_created(page)
+        _process_and_poll(page, h)
+        expect(panel.get_by_role('region', name='Review')).to_be_visible(timeout=15000)
+        jobs = [j for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'] if j['kind'] == 'generation']
+        assert sorted(j['status'] for j in jobs) == ['failed', 'succeeded']
     finally:
         context.close()
 

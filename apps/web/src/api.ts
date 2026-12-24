@@ -502,6 +502,9 @@ const unknownOutcome=(e:unknown)=>e instanceof ApiError&&(e.code==='NETWORK_UNCE
  *  answer discarded with the session it belonged to says nothing. A definite refusal, whatever its status, does rule it out. */
 const mayBeSaved=(e:unknown)=>e instanceof UnconfirmedSave||unknownOutcome(e)
   ||e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.status>=500&&!definiteRefusal(e.code));
+/** The server turned the request away before it looked at the command (busy, not ready, too many requests): that says
+ *  nothing about an earlier sending of the same one. */
+const turnedAway=(e:unknown)=>e instanceof ApiError&&[429,503].includes(e.status);
 const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 // The first try with no answer by COMMAND_TIMEOUT_MS is abandoned and its outcome is unknown (confirmed as above), so
 // "Saving…" never hangs. A replay of a committed command answers at once with its receipt, so each replay gets only
@@ -860,7 +863,8 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   const body=JSON.stringify(value),id=await bodyId(body);
   requireSession(generation);
   if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
-  const key=pending.get(id)||crypto.randomUUID();
+  // A key still kept: an earlier press of this very change has no answer yet, or none that settled it.
+  const unsettled=pending.has(id),key=pending.get(id)||crypto.randomUUID();
   pending.set(id,key);storePending();const release=()=>{if(pending.get(id)===key){pending.delete(id);storePending();}};
   const own=!automatic(kind,payload),blocks=isStepBlockingSave(kind,payload),rotas=commandRotas(kind,payload,target_id);
   const unconfirmed=()=>new UnconfirmedSave(kind,async current=>{
@@ -888,13 +892,17 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       const sent=request<T>('/api/commands',{method:'POST',body,headers:{'Idempotency-Key':key},signal:stop.signal});
       try{result=await (own?track(sent):sent);break;}
       // Abandoned at the timeout (sent() says PAGE_LEFT for an aborted request): as unknown as no answer at all.
-      catch(e){if(!stop.signal.aborted&&!unknownOutcome(e)){
+      // Once one answer for this key was unknown, being turned away cannot say "not saved" either: asked again.
+      catch(e){const unsure=checking||unsettled;if(!stop.signal.aborted&&!unknownOutcome(e)&&!(unsure&&turnedAway(e))){
           // D-139: a replay refused (STALE_REVISION: the rota moved on) may be refused BECAUSE the first try committed
           // after this replay was admitted. The receipt (GET /api/commands/{key}) is the answer: committed is saved.
-          const done=checking&&e instanceof ApiError&&e.status>=400&&e.status<500?await committedReceipt<T>(key):null;
+          // Without a receipt a conflict is final: the rota's version has moved on, so an earlier sending with the same old
+          // version can no longer be stored; had that sending moved it, its receipt would exist.
+          const done=unsure&&e instanceof ApiError&&e.status>=400?await committedReceipt<T>(key):null;
           if(done){result=done.result;break;}
-          // A replay refused after an unknown first try proves nothing unless the receipt was read: still unknown.
-          if(done===undefined)throw unconfirmed();
+          // A replay refused after an unknown first try proves nothing unless the receipt was read, and one that failed
+          // on the server proves nothing without a receipt: still unknown.
+          if(done===undefined||unsure&&(e as ApiError).status>=500)throw unconfirmed();
           throw e;}
         if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own&&generation===sessionGeneration)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail:{kind,payload,target_id,rotas}}));}
         const wait=CONFIRM_DELAYS[Math.min(attempt,CONFIRM_DELAYS.length-1)];

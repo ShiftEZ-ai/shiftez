@@ -213,6 +213,8 @@ export function coverageProjection(rows:readonly Row[],findings:readonly Row[],c
   if(!labels.length)labels.push('Covered');
   return {labels,headcount,qualification,advisory,known:true};
 }
+/** The short words for a gap, the same in a Week cell and a Coverage cell. */
+export const GAP_WORDS:Partial<Record<CoverageLabel,string>>={'Mandatory headcount gap':'Short of people','Mandatory qualification gap':'Role gap','Advisory gap':'Advisory gap'};
 export const coverageText=(projection:CoverageProjection)=>projection.labels.join(' | ');
 /** What someone who may not read the team's checks sees of a duty of theirs: only the cover the server sends them (its
  *  rows, never its rule findings, which it withholds). It speaks of places only. A gap with every place filled comes from a

@@ -102,6 +102,7 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
                                  capability=unheld_skill)
     advisory_duty, ser_adv = _clinic_series(h, 'Clinic advisory wish', [staying, replacement], minimum=2, day=3,
                                             close=False)
+    _, ser_empty = _clinic_series(h, 'Clinic nobody is on', [absent], minimum=1, day=4, close=False, capability=unheld_skill)
     h.cover_target(3, {'assignment_type_id': advisory_duty['id']})
     leave(h, person=absent, start='2026-10-04T00:00:00+02:00', end='2026-10-11T00:00:00+02:00')
 
@@ -118,6 +119,8 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
     ws = assign(h, ws, s_qual, [staying, replacement])
     # 4. Advisory companion gap with mandatory places satisfied (Thu = weekday 3).
     ws, s_adv = _expand(h, ws, ser_adv)
+    # 5. Nobody on it, and its skill missing (Fri = weekday 4).
+    ws, s_empty = _expand(h, ws, ser_empty)
 
     ws = h.lifecycle(h.detail(ws)['workspace'], 'validate')['workspace']
 
@@ -149,6 +152,15 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
 
         both_cell = page.locator(f'[data-session="{s_both["id"]}"]')
         expect(both_cell).to_contain_text('Mandatory headcount gap | Mandatory qualification gap')
+        # Its open place says the headcount gap already: only the other gap is seen in words, with the full state in its tip.
+        seen = both_cell.locator('.wk-coverage-state')
+        expect(seen.locator('[aria-hidden]')).to_have_text('Role gap')
+        expect(seen).to_have_attribute('data-tip', 'Mandatory headcount gap | Mandatory qualification gap')
+        # Nobody is on this one: all its issues are its open place's, so one marker holds both.
+        empty_cell = page.locator(f'[data-session="{s_empty["id"]}"]')
+        expect(empty_cell.locator('.wk-coverage-state [aria-hidden]')).to_have_text('Role gap')
+        expect(empty_cell.locator('.iss-mark')).to_have_count(1)
+        expect(empty_cell.locator('.wk-open-row > .iss-mark .iss-n')).to_have_text(re.compile(r'^[2-9]$'))
 
         qual_cell = page.locator(f'[data-session="{s_qual["id"]}"]')
         expect(qual_cell).to_contain_text('Mandatory qualification gap')

@@ -492,7 +492,7 @@ def test_a_week_says_how_to_read_it_and_selects_with_a_24px_target(browser, live
         expect(page.locator('#selection-bar')).to_be_hidden()
 
         page.get_by_role('button', name='How to read this schedule').click()
-        expect(page.locator('.wk-help')).to_contain_text('Press Y, M, W, D, T, P, C or L')
+        expect(page.locator('.wk-help li').filter(has_text='Views').locator('kbd')).to_have_text(list('YMWDTPCL'))
         page.get_by_role('button', name='Close help', exact=True).click()
 
         day = page.locator('.wk-day').nth(0)

@@ -231,3 +231,31 @@ def test_recovery_probe_rebinds_only_after_adoption(client_modules, case):
             'account': None, 'preAdoptKeyChanged': False, 'preAdoptStamped': None,
             'keyChanged': False, 'stamped': False, 'pendingResult': 'SESSION_EXPIRED',
         }
+
+
+@pytest.mark.parametrize('path,method', [('/api/workspaces/r1', 'GET'), ('/api/workspaces/r1/reconcile-closures', 'POST')])
+def test_a_finished_request_leaves_no_listener_on_the_pages_signal(client_modules, path, method):
+    """The page's signal lives as long as the page: each request that ended, however it ended, lets go of it. One still on
+    its way ends with the page."""
+    script = f"const api=await import({json.dumps((client_modules/'api.js').as_uri())});" + """
+      const {getEventListeners}=await import('node:events'), [path,method]=process.argv.slice(1);
+      globalThis.document={cookie:'rota_csrf=synthetic'}; globalThis.window=new EventTarget();
+      const page=new AbortController(), listening=()=>getEventListeners(page.signal,'abort').length, seen={};
+      const replies={answered:()=>new Response('{"ok":true}'), refused:()=>new Response('{"error":{"code":"NO","message":"No"}}',{status:422}),
+        broken:()=>{throw new TypeError('offline');}};
+      for(const [name,reply] of Object.entries(replies)){
+        let during; globalThis.fetch=async()=>{during=listening();return reply();};
+        const ended=await api.request(path,{method,signal:page.signal}).then(()=>'answered',e=>e.code);
+        seen[name]=[during,listening(),ended];
+      }
+      globalThis.fetch=(_,o)=>new Promise((_,no)=>o.signal.addEventListener('abort',()=>no(new DOMException('left','AbortError'))));
+      const left=api.request(path,{method,signal:page.signal}).then(()=>'answered',e=>e.code);
+      await 0; page.abort(); seen.left=[!!await left,listening()];
+      console.log(JSON.stringify(seen));
+    """
+    out = subprocess.run(['node', '--input-type=module', '-e', script, path, method], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert {name: got[name][:2] for name in ('answered', 'refused', 'broken')} == dict.fromkeys(('answered', 'refused', 'broken'), [1, 0]), got
+    assert got['answered'][2] == 'answered' and got['refused'][2] == 'NO', got
+    assert got['left'] == [True, 0], got

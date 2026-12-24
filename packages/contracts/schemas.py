@@ -9698,6 +9698,24 @@ def job_stop(kind: str, code: str) -> dict:
     return {**stop, 'message': f"{lead}{stop['what']} {stop['next']}"}
 
 
+# Why a lost job could not be recovered yet, in an operator's words. The exact code stands beside it.
+RECOVERY_CAUSES = {
+    'no_answer': 'The database did not answer in time',
+    'refused': 'The database refused a step',
+    'fault': 'A fault in the program',
+}
+
+
+class RecoveryWait(Schema):
+    """A lost job that could not be recovered yet and is tried again (jobs.read_metadata)."""
+    attempt: int = Field(ge=1, strict=True)
+    tries: int = Field(ge=1, strict=True)
+    cause: Literal['no_answer', 'refused', 'fault']
+    code: str = Field(max_length=120)
+    since: AwareDatetime
+    next_try_at: AwareDatetime
+
+
 class JobRecovery(Schema):
     """Ephemeral next action projected using the viewer's current permissions."""
     cause_code: str

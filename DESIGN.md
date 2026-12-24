@@ -794,8 +794,16 @@ and a desktop window narrowed below it gets the same rule at once.
   ("Where Rank is any of [R1] [R2] · each rank counted separately"), never disabled pickers. With no tags yet, the Tag
   field says "No tags yet · Create tags". At desktop every row, group rows included, is one line; on phones rows wrap
   as [field][part][operator] then [value], never clipped. "Not …" pills in tables are muted, never struck through
-  (strikethrough means an old value in the approval diff). The lines table marks a who or where counted per value with one small Each icon
+  (strikethrough means an old value in the approval diff, or in Which rule applies? a number that does not decide). The lines table marks a who or where counted per value with one small Each icon
   (`eachMark`); nothing marks the default.
+- Which rule applies? (approved drawing; `person_day.ts`, one person and one day): one row for each thing that is limited
+  (This week, Rest, Days in a row; a rule without a number is one line of words), its Mandatory or Advisory badge at the end.
+  The numbers that hold are large (26px), each with where or when it holds over who set it ("Own line", the rank in its tint,
+  "Everyone"). Under them, small and struck out: "Replaced" and "No effect". Lines that say the same of the same people are
+  one ("Clinic 2 +6, each"). A press opens the line, or asks which. People in each session is folded: clinics by duty type,
+  equal clinics in one row, a rank's need inside the cell, red stripes and words for what cannot be met. The server decides
+  every state; the client only groups. The person's Rules tab shows the same, and a finding about one person opens it for
+  that day with its line outlined ("This finding").
 - The rule line panel (approved mockup; 560px by default, resizable): title "who at where · numbers" with a lone green ✓ ("No duplicate or overlap" on hover)
   once checked clean; the family pill with an (i) (the rule's description); "This line says" in a tinted box; Who and
   Where headings carry the reach as links ("WHO · 15 people", "WHERE · 9 clinics": accent, dotted underline), also in

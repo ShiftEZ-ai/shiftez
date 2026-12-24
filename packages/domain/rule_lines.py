@@ -1938,33 +1938,15 @@ def outranking(policy, *, by_number=None):
     return {n: sorted(w) for n, w in sorted(out.items())}
 
 
-# Limits each person has on their own. Every line binds, so a broader one still holds somebody whose own line has no number.
-OWN_SAFETY = frozenset({'min_rest', 'max_consecutive_duty_days', 'rest_after_duty_run'})
-
-
-def _still_binds(rule, line, other, span, broader, day):
-    """The number without a value on `line` that the broader line certainly still sets, for everybody the line reaches and as
-    long as it lasts. None: not certain, so nothing may be promised."""
-    if (not rule.get('on', True) or tier(other) != 1 or span[1] <= day or broader[0] > day or broader[1] < span[1]
-            or line.get('source_bindings') or other.get('source_bindings')):
-        return None
-    entry = _entry(rule)
-    return next((key for key, number in line['numbers'].items()
-                 if number.get('value') is None and (other['numbers'].get(key) or {}).get('value')
-                 and _slot(entry, key, rule, line, list(line['numbers']))['kind'] in OWN_SAFETY
-                 and _group(rule, line, key, list(line['numbers'])) == _group(rule, other, key, list(other['numbers']))), None)
-
-
-def line_relations(policy, would=None, day=None):
-    """Editor provenance from the same groups, date spans and expansion used by active_rules. `day`: today, to say also which
-    number still binds beside a line that has none (`still_binds`)."""
+def line_relations(policy, would=None):
+    """Editor provenance from the same groups, date spans and expansion used by active_rules."""
     rule = policy['definition']['rule']
     lines = rule.get('lines') or []
     tiers = [tier(line) for line in lines]
     if len(set(tiers)) < 2:
         return {}
-    broader, spans = [[] for _ in lines], _spans(rule, lines, policy)
-    for left, right in _pairs(range(len(lines)), spans):
+    broader = [[] for _ in lines]
+    for left, right in _pairs(range(len(lines)), _spans(rule, lines, policy)):
         if tiers[left] < tiers[right]:
             broader[right].append(left)
         elif tiers[right] < tiers[left]:
@@ -2015,8 +1997,7 @@ def line_relations(policy, would=None, day=None):
                 {'line_id': other['id'], 'line_no': k + 1, 'overrides': reason is None, 'reason': reason,
                  'fix': 'match_strength' if reason == 'strength_differs' else 'match_settings' if reason == 'settings_differ' and same_where else None,
                  'default_settings': deepcopy(_settings(rule, other)), 'default_severity': strength,
-                 'effective_numbers': effective, 'both_apply': reason is not None,
-                 'still_binds': day and _still_binds(rule, line, other, spans[n], spans[k], str(day))}))
+                 'effective_numbers': effective, 'both_apply': reason is not None}))
         if candidates:
             relation = max(candidates, key=lambda x: x[:-1])[-1]
             if relation['reason'] is not None:

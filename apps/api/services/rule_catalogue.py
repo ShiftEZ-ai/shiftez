@@ -2181,7 +2181,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                                          "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
                                                     f"safety lines all apply, so line {k + 1} still binds"})
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
-            'relations': line_relations(row, would, today) if not issues and not duplicates else {},
+            'relations': line_relations(row, would) if not issues and not duplicates else {},
             'lines': lines,
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),
             **({'applied_strengths': strengths} if strength_day is not None else {}),

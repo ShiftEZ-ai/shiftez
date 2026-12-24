@@ -12,8 +12,6 @@ export type Relation={line_id:string;line_no:number;overrides:boolean;both_apply
   fix:null|'match_strength'|'match_settings';default_severity?:Record<string,string>;
   /** The stricter value that applies to this line when both lines remain active. */
   effective_numbers?:Record<string,number|null>;
-  /** The number this line has no value for and the broader line certainly still sets for all its people; null: not certain. */
-  still_binds?:string|null;
   /** maintenance: with `fix: match_settings`, the broader line's effective settings this line may take (copied as they are). */default_settings?:Record<string,unknown>};
 /** One draft whose dates overlap the line: what problems the change adds or clears. `status` and `started_at` come from the
  *  check job (elapsed time only, never an estimate). */

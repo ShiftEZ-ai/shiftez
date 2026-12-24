@@ -1578,8 +1578,7 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
           const other=r&&draft.lines.find(l=>l.id===r.line_id);
           relation.hidden=!r||!other;saysBox.classList.toggle('is-warn',!!r&&!!other&&!r.overrides);s.point?.(other?other.id:null);
           if(!r||!other)return;
-          // A rule that is off protects nobody, whatever its lines say.
-          relation.replaceChildren(...(relationParts(e,names,isOn(e)?r:{...r,still_binds:null},w,other,()=>s.openLine?s.openLine(other.id):o.navigate(`rules/${e.id}/${other.id}`),
+          relation.replaceChildren(...(relationParts(e,names,r,w,other,()=>s.openLine?s.openLine(other.id):o.navigate(`rules/${e.id}/${other.id}`),
             // The one fix: this line's numbers take the broader line's strengths (D8's default, chosen now).
             s.editable?()=>{for(const x of numberRead)x();
               // F-R6 (maintenance): only the settings differ, so this line takes the broader line's settings as they are, then is checked again.
@@ -1736,13 +1735,6 @@ function withInactive(f:ConditionField):ConditionField{
 }
 /** The relation row's parts (B3–B5): ✓ "Overrides line 4 for Jules Foster · Internship ≥ 1 at the same clinics", or ⚠
  *  "Does not override line 4: its minimum is Mandatory, this one Advisory. Both apply, so …" with its one fix. */
-/** "No minimum" on one line is no exemption where the server is certain that everyone's own number holds as well (`still_binds`):
- *  ["The 8 hours for ","everyone"," still apply."]. null: it is not certain, so nothing is promised. */
-function stillBinds(e:RuleCatalogueEntry,names:Namer,r:Relation|undefined,w:RuleLine,other:RuleLine|undefined):[string,string,string]|null{
-  const k=r?.still_binds,n=k?other?.numbers[k]?.value:null;if(!k||n==null||w.numbers[k]?.value!=null)return null;
-  const unit=n===1?ONE[columnUnit(e,k)]||columnUnit(e,k):columnUnit(e,k);
-  return [`The ${n} ${unit}`.trim()+' for ',other!.where?.conditions.length?lineScopeWords(other!,names,4):'everyone',`${when(other!)} still ${n===1?'applies':'apply'}.`];
-}
 function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,other:RuleLine,open:()=>void,fix?:()=>void):Child[]{
   const subject=countWords(w.who,names,'everyone'),keys=Object.keys(w.numbers||{}).filter(k=>other.numbers?.[k]);
   const lv=(l:RuleLine,k:string)=>(l.numbers[k]?.level??'mandatory')==='mandatory'?'Mandatory':'Advisory';
@@ -1755,7 +1747,6 @@ function relationParts(e:RuleCatalogueEntry,names:Namer,r:Relation,w:RuleLine,ot
     :stricter('max')?(v('max')===0?(unit(0)?`${subject} still has no ${unit(0)}`:`${subject} is still not allowed`):`${subject} still has at most ${v('max')} ${unit(v('max')!)}`):'';
   const t=relationText(r,{subject,broader:`${treeText(other.who,names,'Everyone')} ${numbersText(other,undefined,appliesWord(e))}`.trim(),still,
     strength:k?{label:(LONG_LABELS[k]||numberLabel(e,k)).toLowerCase(),theirs:lv(other,k),mine:lv(w,k)}:null});
-  const kept=stillBinds(e,names,r,w,other);if(kept)[t.lead,t.link,t.tail]=kept;
   const link=el('button',{type:'button',class:'rc-reach-link'},t.link);link.addEventListener('click',open);
   return [icon(t.warn?'alert':'check'),el('span',{},t.lead,link,t.tail),t.fix&&fix?button(t.fix,fix,'secondary small'):''];
 }
@@ -1812,7 +1803,7 @@ export function amountWords(e:RuleCatalogueEntry,l:RuleLine,inh?:Inherited,rule:
   const min=n('min'),max=n('max'),target=n('target'),main=max??min??target,key=max!=null?'max':min!=null?'min':'target';
   const level=strengthOf(e,key,l,inh,applied);
   // "No limit" is a decision; a number not given yet is not.
-  const noNumber=noLimitWords(l).toLowerCase()||'no number yet';
+  const none=noLimitWords(l),noNumber=none?onThisLine(none):'no number yet';
   if(allowedRanksApply(e)){
     const only=!!l.numbers?.apply,ranks=MODE_LABELS.allowed_ranks;
     if(isZeroMax(min,max,target))return {main:0,level,text:only?`No trainees; ${ranks.toLowerCase()}`:'No trainees'};
@@ -1936,6 +1927,8 @@ export const noNumberText=(k:string,label=LONG_LABELS[k]||NUMBER_LABELS[k]||k)=>
 /** A line that sets only that: "No limit", or '' when it has a number or none was given yet. */
 export const noLimitWords=(l:Pick<RuleLine,'numbers'>)=>{const own=Object.entries(l.numbers||{});
   return own.some(([k,n])=>k==='apply'||n.value!=null)?'':own.map(([k])=>noNumberText(k)).join(', ');};
+/** Other lines can still set a number for the same people, so this speaks of the one line only: "no minimum on this line". */
+const onThisLine=(words:string)=>words.toLowerCase()+' on this line';
 /** Said beside "No limit", and above the lines, while the check finds no number in any line (the server's `no_number`). */
 const NO_NUMBER_LEFT='Without a number this rule limits nothing.';
 const INHERIT='inherit';
@@ -2628,21 +2621,21 @@ function capped(items:HTMLElement[],noun:[string,string],limit=20):HTMLElement[]
   return [...items.slice(0,limit),more];
 }
 const lineScopeChanged=(c:Change)=>!!c.was&&(lineJSON(c.was.who)!==lineJSON(c.line.who)||lineJSON(c.was.where)!==lineJSON(c.line.where));
-/** What a number was and what it is now: ["≥ 11 hours","no minimum"]. */
+/** What a number was and what it is now: ["≥ 11 hours","no minimum on this line"]. */
 type Gone=[string,string][];
 /** The numbers a change leaves without a value: the line's own, or the broader line's that it removes (the server's
  *  line_replaces). A number left out is the broader line's while one sets it (`inherited`). */
 export function numbersGone(e:RuleCatalogueEntry,c:Change,lines:readonly RuleLine[],p:{line_replaces?:Record<string,RuleLineReplacement[]>;inherited?:Record<string,Inherited>}|null|undefined,rule:Settings={},beforeRule:Settings=rule):Gone{
   if(c.kind==='removed')return [];
   const now=c.line.numbers||{},value=(l:RuleLine|undefined,k:string)=>l?.numbers?.[k]?.value??null;
-  const said=(l:RuleLine,k:string,settings:Settings):[string,string]=>[numbersText({numbers:{[k]:{value:value(l,k)}}} as unknown as RuleLine,undefined,appliesWord(e),unitText(e,l,settings)||unitWords(e,l)),noNumberText(k).toLowerCase()];
+  const said=(l:RuleLine,k:string,settings:Settings):[string,string]=>[numbersText({numbers:{[k]:{value:value(l,k)}}} as unknown as RuleLine,undefined,appliesWord(e),unitText(e,l,settings)||unitWords(e,l)),onThisLine(noNumberText(k))];
   const own=Object.keys(c.was?.numbers||{}).filter(k=>value(c.was,k)!=null&&value(c.line,k)==null&&(k in now||p?.inherited?.[c.line.id]?.[k]?.value==null));
   const fresh=Object.keys(now).filter(k=>k!=='apply'&&value(c.line,k)==null&&!own.includes(k)&&!(c.was?.numbers&&k in c.was.numbers));
   const taken=(p?.line_replaces?.[c.line.id]||[]).flatMap(r=>{const l=lines.find(x=>x.id===r.replaced_line_id);
     return l?r.numbers.filter(k=>fresh.includes(k)&&value(l,k)!=null).map(k=>said(l,k,rule)):[];});
   return [...own.map(k=>said(c.was!,k,beforeRule)),...taken];
 }
-/** "≤ 2 weekends → no limit", as the change table and the approver's review draw it. */
+/** "≤ 2 weekends → no limit on this line", as the change table and the approver's review draw it. */
 const goneNode=(gone:Gone)=>el('span',{class:'rc-prop-gone'},...gone.flatMap(([was,now],n)=>[n?', ':'',el('s',{},was),' → '+now]));
 const applyLimitWords=(line:RuleLine)=>line.apply_max_deficit==null?'No Apply deficit limit':`Apply deficit limit ${line.apply_max_deficit}`;
 /** A change in words, [was, now]. A changed who or where reads in full on both sides, so a change past the shortened
@@ -2780,13 +2773,12 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
     build:d=>{
       const section=(head:Child,...body:Child[])=>el('section',{class:'rc-lp-section'},el('h3',{class:'rc-lp-title'},head),...body);
       // What each line says now; how it stands against the broader line once the review has answered.
-      // `told`: the lines whose remaining limit "Taken away" already says.
-      const says=el('div',{class:'rc-says-list'}),told=new Set<string>();
+      const says=el('div',{class:'rc-says-list'});
       const drawSays=(relations:Record<string,Relation>)=>says.replaceChildren(...focus.slice(0,3).map(c=>{const r=relations[c.line.id],other=r&&now.find(l=>l.id===r.line_id);
         const box=el('div',{class:'rc-says'+(r&&other&&!r.overrides?' is-warn':'')},el('span',{class:'rc-says-label'},'This line says'),
           el('p',{class:'rc-says-text'},...lineSays(e,c.line,names,{who:null,where:null},undefined,(p.definition.rule.settings||{}) as Settings,applied?.[c.line.id])));
         if(c.line.apply_max_deficit!=null||c.was?.apply_max_deficit!=null)box.append(el('p',{class:'rc-says-text'},applyLimitWords(c.line)));
-        if(r&&other&&!told.has(c.line.id))box.append(el('p',{class:'rc-relation'},...(relationParts(e,names,r,c.line,other,()=>{d.close();o2(other.id);}) as (Node|string)[])));
+        if(r&&other)box.append(el('p',{class:'rc-relation'},...(relationParts(e,names,r,c.line,other,()=>{d.close();o2(other.id);}) as (Node|string)[])));
         return box;}));
       drawSays({});
       // What the change takes away, and for whom: each number that becomes none, and each line that goes.
@@ -2794,9 +2786,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       const gone=[...focus,...lineChanges(before,now).filter(c=>c.kind==='removed')].flatMap(c=>{
         const l=c.line,removed=c.kind==='removed',words:Gone=removed?[[numbersText(l,undefined,appliesWord(e),unitText(e,l,settingsOf(e))||unitWords(e,l)),'line removed'] as [string,string]].filter(x=>x[0]):numbersGone(e,c,now,proposal,settings,settingsOf(e));
         const whose=l.where?.conditions.length?lineScopeWords(l,names,4):treeText(l.who,names,'Everyone',4);
-        const r=(p.relations as Record<string,Relation>|undefined)?.[l.id],still=!removed&&words.length?stillBinds(e,names,r,l,now.find(x=>x.id===r?.line_id)):null;
-        if(still)told.add(l.id);
-        return words.length?[el('li',{},el('b',{},whose+': '),goneNode(words),still?'. '+still.join(''):'')]:[];});
+        return words.length?[el('li',{},el('b',{},whose+': '),goneNode(words))]:[];});
       const bare=(p.check as Check|undefined)?.warnings.find(w=>w.kind==='no_number');
       const list=el('ul',{class:'rc-lp-list rc-effect'});
       const approveWhy=el('small',{class:'why-unavailable'});
@@ -3091,14 +3081,12 @@ export function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleL
   const unitCell=(l:RuleLine,s:Settings=rule)=>{const u=unitFor(l,s);return u?el('small',{class:'muted'},' '+u):'';};
   const KIND={added:['Added','ok'],changed:['Changed','warn'],removed:['Removed','err']} as const;
   const wasText=(now:string,then:string|undefined)=>then!==undefined&&then!==now?el('small',{class:'rc-prop-was'},'was '+then):'';
-  const relations=e.proposed?.relations as Record<string,Relation>|undefined;
   const row=(l:RuleLine,kind:Change['kind']|'same',was?:RuleLine)=>{
     const t=(f:(x:RuleLine)=>string)=>wasText(f(l),was&&f(was));
     const rowSettings=kind==='removed'?beforeSettings:rule;
     const applied=(kind==='removed'?e.applied_strengths:proposed)?.[l.id];
     const numberWords=(x:RuleLine,levels?:AppliedLine,s:Settings=rowSettings)=>numbersText(x,undefined,appliesWord(e),unitFor(x,s),levels);
     const gone=kind==='same'?[]:numbersGone(e,{kind,line:l,was},lines,e.proposed as Parameters<typeof numbersGone>[3],rule,beforeSettings),bare=!numberWords(l,applied);
-    const kept=kind==='same'||kind==='removed'?null:stillBinds(e,names,relations?.[l.id],l,lines.find(x=>x.id===relations?.[l.id]?.line_id));
     const same=was&&['who','where','numbers','apply_max_deficit','weekdays','start_time','end_time','starts_on','ends_on'].every(k=>JSON.stringify((l as Record<string,unknown>)[k]??null)===JSON.stringify((was as Record<string,unknown>)[k]??null));
     return el('tr',{class:'rc-prop-'+kind},
       el('td',{},kind==='same'?el('span',{class:'muted'},'Unchanged'):badge(KIND[kind][0],KIND[kind][1]),same&&!combinationSlot(e)?el('small',{class:'rc-prop-note'},'note or settings'):''),
@@ -3107,7 +3095,6 @@ export function changeTable(ctx:Context,e:Entry,changes:Change[],unchanged:RuleL
       el('td',{},...(bare?[]:[numbersNode(l,undefined,()=>'a broader line',appliesWord(e),key,applied),unitCell(l,rowSettings)]),
         // A space: a number that stays can stand before one that goes.
         gone.length?[' ',goneNode(gone)]:bare?el('span',{class:'muted'},noLimitWords(l)||'—'):'',
-        kept?el('small',{class:'muted'},kept.join('')):'',
         gone.length&&bare?'':wasText(numberWords(l,applied,rowSettings),was&&numberWords(was,e.applied_strengths?.[was.id],beforeSettings)),
         l.apply_max_deficit!=null||was?.apply_max_deficit!=null?el('div',{},applyLimitWords(l),t(applyLimitWords)):'',
         kind==='same'?'':combinationChangeList({kind,line:l,was},names)),

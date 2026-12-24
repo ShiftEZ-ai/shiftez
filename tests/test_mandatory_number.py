@@ -619,46 +619,6 @@ def test_an_ended_number_beside_no_limit_does_not_stop_the_combining(h):
     assert found['resolution']['supported'], found['resolution']
 
 
-# What still holds beside a line without a number ------
-
-def beside_none(h, case):
-    """(rule, everyone's line, the line without a number): `hours` is the one case of which it is certain that the other
-    number still holds this person."""
-    one, key = h.seed['people'][0], 'max' if case in ('workload', 'spread') else 'min'
-    rule = {'workload': 'workload_limit', 'run': 'rest_after_duty_run', 'people': 'people_per_session', 'spread': 'spread_evenly'}.get(case, 'duty_spacing')
-    level = 'medium' if case == 'spread' else 'mandatory'
-
-    def run(days):
-        return {'settings': {'rest_after_duty_run': {'run_days': days, 'assignment_type_ids': [h.seed['type']]}}}
-    broad, own = ({'numbers': {key: {'value': value, 'level': level}}} for value in (1 if case == 'spread' else 8, None))
-    if case == 'workload':  # "No duties" always binds, a maximum of duties does not
-        for given in (broad, own):
-            given['numbers']['apply'] = {'value': None, 'level': 'mandatory'}
-    more = {'ended': {'starts_on': '2026-09-01', 'ends_on': '2026-10-01'}, 'ends_first': {'ends_on': '2026-12-01'},
-            'not_yet': {'starts_on': '2026-11-01'}, 'other_days': {'weekdays': [6]}, 'workload': {'settings': WEEK},
-            'other_place': {'where': {'conditions': [{'field': 'service_ids', 'values': [h.seed['services'][0]]}]}},
-            'run': run(5)}
-    mine = {'workload': {'settings': WEEK}, 'other_days': {'weekdays': [0, 1, 2, 3, 4]}, 'run': run(2)}
-    who = {'rank': {'conditions': [{'field': 'category_ids', 'values': [h.seed['category']]}]}}
-    return rule, line(**{**broad, **more.get(case, {})}, **({'who': who[case]} if case in who else {})), line(**{**own, **mine.get(case, {})}, who=person(one))
-
-
-UNCERTAIN = ['workload', 'run', 'ended', 'ends_first', 'not_yet', 'other_days', 'other_place', 'rank', 'people', 'spread']
-
-
-@pytest.mark.parametrize('case', ['hours', *UNCERTAIN, 'off'])
-def test_a_number_is_said_to_still_hold_only_where_that_is_certain(h, case):
-    """A promise of protection that does not hold is worse than none."""
-    rule, everyone, own = beside_none(h, case)
-    reply = h.client('coordinator').post(f'/api/rules/catalogue/{rule}/check', json={
-        'catalogue_version': 2, 'lines': [everyone, own], 'on': case != 'off'}).json()
-    assert reply['issues'] == []
-    found = reply['relations'].get(own['id'], {'still_binds': None})
-    assert found['still_binds'] == ('min' if case == 'hours' else None)
-    if case == 'hours':
-        assert found['line_id'] == everyone['id']
-
-
 # One person's part of a converted rule ------
 
 def part(h, source, who, numbers, on=True):

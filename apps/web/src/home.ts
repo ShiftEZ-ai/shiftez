@@ -1,5 +1,5 @@
 import {brand} from './brand.js';
-import {skeleton,swap,SLOW_AFTER} from './loading.js';
+import {skeleton,swap,sizeMounted,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
@@ -18,7 +18,7 @@ import {personPill} from './person_pill.js';
 import {personLink,personRef,nameText,personName} from './person_label.js';
 import {isClosed,addDays} from './planner_logic.js';
 import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
-import {canCreateRequest,factWords,requestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
+import {canCreateRequest,factWords,requestTitle,ownRequestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
 import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
@@ -31,6 +31,7 @@ import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './of
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
+import {about,ruleProblemWords,rulesOf,type RuleNotice,runsOut,whatToDo} from './rule_notices.js';
 
 /** What Home needs from the app shell (state that lives in app.ts). */
 export interface HomeHooks {
@@ -48,6 +49,8 @@ export interface HomeHooks {
   /** Drawn for a phone: the employee Home, whatever else the account does; Needs you keeps
    *  what is answered or decided in Requests, a person's own duty and a draft's health (its Fix list opens on a phone too, D10). */
   phone:boolean;
+  /** Opens a rule that does not do what it says (rule_notices.ts). */
+  openNotice?:(n:RuleNotice,all?:RuleNotice[])=>void;
   /** A draft's Fix list: the Planner's panel on a desktop, the page on a phone (FIXLIST-UX). */
   fixList?:(rota:string)=>void;
   reviewCount:(count:number)=>void;
@@ -78,7 +81,7 @@ const put=(host:HTMLElement,content:Node[],now=false)=>!host.isConnected?host.re
   :host.querySelector(':scope>.loading')?swap(host,...content):now?redraw(host,content):menuClosed(host).then(()=>redraw(host,content));
 const menuClosed=async(host:HTMLElement)=>{while(host.isConnected&&host.querySelector('.is-open'))await new Promise(done=>setTimeout(done,250));};
 /** New content for a card on screen: the reader's place and focus stay. */
-const redraw=(host:HTMLElement,content:Node[])=>{holdPlace(()=>keepFocus(host,()=>host.replaceChildren(...content)));closeOrphanPopover();};
+const redraw=(host:HTMLElement,content:Node[])=>{holdPlace(()=>keepFocus(host,()=>host.replaceChildren(...content)));sizeMounted();closeOrphanPopover();};
 
 // ---- A background redraw (a live update): Home stays on screen and only what differs changes ----
 
@@ -212,7 +215,8 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   if(!phone&&can(CAPABILITY.APPROVER)&&!can(CAPABILITY.COORDINATOR)&&hooks.allowed('requests'))main.append(decidedCard(ctx));
   if(!phone)main.append(slot('ov-recent',reading.then(data=>data instanceof Error||!data.recent_changes.length?null:recentChanges(data.recent_changes,hooks,zone,ctx))));
   const mine=slot('home-requests',reading.then(data=>{if(data instanceof Error)return null;
-    const open=data.my_requests.filter(r=>r.stage==='waiting'||r.stage==='reply');
+    // Not finished until it is decided: a swap both confirmed waits for approval too.
+    const open=data.my_requests.filter(r=>['waiting','reply','accepted'].includes(r.stage));
     return open.length?myRequests(ctx,open,data.my_requests.length):null;}));
 
   if(duties)side.append(duties.list);else if(me.person_id)side.append(calendarCard(hooks));
@@ -469,6 +473,10 @@ export function needsOf(ctx:Context,hooks:HomeHooks,home:HomeData):Need[]{
         row={tone:'duty-violet',title:s(n,'Rule exception','Rule exceptions'),action:'Review',go:linked(i,'rules'),
           context:e?[label('people',e.person_id),label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:''].filter(Boolean).join(' · '):'Waiting for approval',
           renderContext:e?()=>joinNodes([e.person_id?personRef(e.person_id,label('people',e.person_id),ctx.navigate):null,label('policies',e.policy_id),leaveDates({type:'',starts_on:e.starts_on,ends_on:lastIncludedDate(e.ends_on)}),n>1?`${n-1} more`:'']):undefined};break;}
+      // Beside "Ready to submit", and in place of "All clear": a rule in force that does not do what it says.
+      case 'rule_problems':{const all=(i.sample||[]) as unknown as RuleNotice[],list=rulesOf(all);
+        row={tone:'warn',title:ruleProblemWords(all),action:list[0]?.opens===false?'':list[0]&&runsOut(list[0])?'Review':'Open rule',go:()=>hooks.openNotice?.(list[0],about(all,list[0])),context:list.length>1?'':list[0]?[list[0].name,whatToDo(list[0])].filter(Boolean).join(' · '):''};
+        if(list.length>1)row.items=list.map(x=>({action:x.opens===false?'':runsOut(x)?'Review':'Open rule',context:[x.name||'Personal limit',whatToDo(x)].filter(Boolean).join(' · '),go:()=>hooks.openNotice?.(x,about(all,x))}));break;}
       case 'ready_to_submit':row={tone:'draft',title:'Ready to submit',...open('Open')};break;
       case 'in_review':row={tone:'info',title:'In review',...open('Open')};break;
       case 'rotations_soon':row={tone:'info',title:s(n,'Rotation changing','Rotations changing'),action:'Open',go:()=>ctx.navigate('programmes'),context:'Starts or ends in the next 2 weeks'};break;
@@ -502,7 +510,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
       return needRow((b=>{b.dataset.lgSelf='';return b;})(needCount(n.count,n.tone)),
         needText(n.title,n.renderContext?n.renderContext():n.context,{id,cls:'truncate',tip:n.context}),
         n.items?el('ul',{class:'home-need-items'},...n.items.map((x,j)=>el('li',{},el('small',{class:'truncate',id:`${id}-${j}`,title:x.context},...(x.renderContext?x.renderContext():[x.context])),
-          button(x.action,x.go,'secondary small',{'aria-describedby':`${id} ${id}-${j}`})))):button(n.action,n.go,'secondary small',n.action==='Review'
+          x.action?button(x.action,x.go,'secondary small',{'aria-describedby':`${id} ${id}-${j}`}):''))):!n.action?'':button(n.action,n.go,'secondary small',n.action==='Review'
           ? {'aria-label':[n.action,n.title,n.context].filter(Boolean).join(', ')} : {'aria-describedby':id}),
         {tag:'li',cls:'',attrs:{'data-need':n.key||''}});})):elsewhere?document.createTextNode(''):el('p',{class:'home-clear'},'All clear ',el('span',{'aria-hidden':'true'},'✓')),...(elsewhere?[elsewhere]:[])]);};
   // A delegation boundary can change Needs you without a write or a live notification.
@@ -549,7 +557,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
   const node=card('rota','Rota',async()=>{
     rotas=(await get<{workspaces:Row[]}>('/api/home/rotas?'+new URLSearchParams({start:first,end:after,limit:'100'}))).workspaces;
     return draw(rotas);
-  },'',body=>{if(rotas&&drawnKey!==reviewKey)body.replaceChildren(...draw(rotas));});
+  },'',body=>{if(rotas&&drawnKey!==reviewKey){body.replaceChildren(...draw(rotas));sizeMounted();}});
   const openMonth=(id:string,month:string,proposal='')=>()=>{ctx.setWorkspace(id);
     ctx.navigate(`schedule/month/${month}?edit=${encodeURIComponent(id)}${proposal}`);};
   function draw(rotas:Row[]){
@@ -674,7 +682,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
     if(key===reviewKey)return;
     reviewKey=key;reviewIds=new Set(ids);reviewRows=rows;
     const body=node.querySelector('.home-body');
-    if(rotas&&body?.querySelector('.home-months,.home-none'))body.replaceChildren(...draw(rotas));
+    if(rotas&&body?.querySelector('.home-months,.home-none')){body.replaceChildren(...draw(rotas));sizeMounted();}
   }};
 }
 
@@ -1115,7 +1123,7 @@ function myRequests(ctx:Context,waiting:Row[],shown:number){
   return el('section',{class:'panel home-card home-requests','aria-labelledby':'home-requests-title'},
     el('div',{class:'home-head'},el('h2',{id:'home-requests-title'},'My requests'),
       el('span',{class:'home-aside home-links'},el('span',{class:'home-waiting'},waiting.length===shown&&shown>=5?'5+ waiting':`${waiting.length} waiting`),link('All',()=>ctx.navigate('requests'),{'aria-label':'All my requests'}))),
-    el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(requestTitle(r),requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)),
+    el('ul',{class:'home-request-list'},...waiting.slice(0,3).map(r=>el('li',{},needText(ownRequestTitle(r,ctx),requestWhen(r,zone),{cls:'muted'}),r.stage==='accepted'?statusBadge('waiting',requestStageWord({...r,stage:'waiting'})):statusBadge(r.stage,requestStageWord(r,ctx)),
       // A "Can't make it" waiting for cover is withdrawn here too (B6).
       isAbsenceReport(r)?withdrawReport(r,()=>void ctx.refresh(),zone):null))));
 }

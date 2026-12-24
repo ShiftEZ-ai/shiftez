@@ -82,7 +82,10 @@ def scenario_coverage(spec, receipt):
 
 
 def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, checkpoint=None, resume_state=None):
-    """Vary both input order and the actual CP-SAT seed, with one worker."""
+    """Vary both input order and the actual CP-SAT seed, with one worker.
+
+    The budget is solver work, not real time: each search stage gets a small part of it, and a pause of the test
+    process within one stage would otherwise end that stage early and return an unfinished rota."""
     data = copy.deepcopy(data)
     rng = Random(seed)
     for key in ('shifts', 'policies', 'memberships', 'eligibilities', 'grants', 'availability'):
@@ -90,17 +93,22 @@ def solve(data, seed, *, feasibility_only=False, diagnostic_proposal=False, chec
     items = list(data['people'].items())
     rng.shuffle(items)
     data['people'] = dict(items)
-    constructor = cp_model.CpSolver
 
-    def seeded_solver():
-        solver = constructor()
-        solver.parameters.random_seed = seed
-        return solver
+    class SeededSolver(cp_model.CpSolver):
+        def solve(self, *args, **kwargs):
+            self.parameters.random_seed = seed  # a work budget otherwise fixes its own seed
+            return super().solve(*args, **kwargs)
 
     # Test-only injection: the production API does not expose a random-seed setting.
-    with patch('packages.domain.cp_sat.cp_model.CpSolver', seeded_solver):
-        return generate(data, 5, workers=1, feasibility_only=feasibility_only, diagnostic_proposal=diagnostic_proposal,
-                        checkpoint=checkpoint, resume_state=resume_state)
+    with patch('packages.domain.cp_sat.cp_model.CpSolver', SeededSolver):
+        result = generate(data, 5, workers=1, deterministic=True, feasibility_only=feasibility_only,
+                          diagnostic_proposal=diagnostic_proposal, checkpoint=checkpoint, resume_state=resume_state)
+    # An unfinished search proves nothing about the best rota: say so here, not as a wrong count in a check.
+    # Finished: the best rota or a conflict is proven, or the inputs were refused before any search ("failed").
+    stop = result['search_stop']['reason']
+    assert stop in {'optimal', 'model_proven', 'conflict', 'failed'}, (
+        'the search did not finish', result['status'], result.get('solver_status'), stop)
+    return result
 
 
 def shift(data, id_):

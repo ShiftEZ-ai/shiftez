@@ -9,7 +9,7 @@ from apps.api.services import person_fairness
 from packages.domain import fairness
 from packages.domain.rule_map import rule_map
 from tests.test_backend_scale import measure, scale_department
-from tests.test_performance_budget import python_budget
+from tests.test_performance_budget import check_budgets, python_budget
 from tests.test_rule_map import U, rule
 
 
@@ -212,10 +212,10 @@ def test_department_person_fairness(person_fairness_measurement):
 
 
 @pytest.mark.cpu_budget
-def test_department_person_fairness_time(person_fairness_measurement):
+def test_department_person_fairness_time(person_fairness_measurement, record_property):
     _, _, samples = person_fairness_measurement
     _, metrics = min(samples, key=lambda sample: sample[1]['cpu_seconds'])
-    assert metrics['cpu_seconds'] < python_budget(1.25), metrics
+    check_budgets(record_property, {'fairness': (metrics['cpu_seconds'], 1.25)})
 
 
 @pytest.mark.wall_benchmark

@@ -35,6 +35,32 @@ def test_rule_detail_uses_the_rules_read_audience(h):
     assert refused.status_code == 403, (non_reader, refused.text)
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_rules_kept_from_before_a_draft_captured_its_settings_are_read_again(h):
+    """The capture gives the draft no new revision, but the list of rules to look at then has the draft too."""
+    author = h.seed['identities']['coordinator']
+    with transaction(h.app.state.engine, write=True) as db:  # a draft from before settings were captured
+        draft = m.Workspace(department_id=h.seed['department_id'], created_by=author, last_edited_by=author,
+                            name='Synthetic older draft', starts_on=date(2026, 10, 4), ends_on=date(2026, 10, 11), status='draft')
+        db.add(draft)
+        db.flush()
+        ident, revision = draft.id, draft.revision
+    client = h.client('coordinator')
+
+    def drafts(response):
+        assert response.status_code == 200, 'the browser keeps an old answer'
+        return [option['workspace_id'] for option in response.json()['source_options']]
+
+    before = client.get(PATH)
+    assert ident not in drafts(before)
+    h.command('coordinator', 'workspace.baseline.capture', {'reason': 'Synthetic capture'}, ident, revision)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Workspace, ident).revision == revision
+    after = client.get(PATH, headers={'If-None-Match': before.headers['etag']})
+    assert ident in drafts(after)
+    assert client.get(PATH, headers={'If-None-Match': after.headers['etag']}).status_code == 304
+
+
 def readers(h, count=3):
     for i in range(count):
         identity(h, f'catalogue_reader_{i}', ['coordinator', 'approver'], person=h.seed['people'][i % 3])
@@ -263,7 +289,7 @@ def test_private_draft_findings_from_first_builder_never_reach_second_reader(h, 
     shared = h.workspace('Shared draft with findings')
     first, second = readers(h, 2)
     private = h.command('catalogue_reader_0', 'workspace.create', {
-        'name': 'Private first-builder draft', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+        'name': 'Private first-builder draft', 'starts_on': '2026-10-04', 'ends_on': '2026-12-20',  # longer than every shared one
         'visibility': 'private', 'purpose': 'sandbox'})['workspace']
     with transaction(h.app.state.engine, write=True) as db:
         for workspace in (shared, private):
@@ -272,7 +298,7 @@ def test_private_draft_findings_from_first_builder_never_reach_second_reader(h, 
                 'message': workspace['name'], 'person_id': h.seed['people'][0], 'detail': {'line': 0}}]}
     assert private['name'] in first.get('/api/workspaces/' + private['id']).text
     assert second.get('/api/workspaces/' + private['id']).status_code == 404
-    builds, findings = [], []
+    builds, findings, last_days = [], [], []
     original_build = rule_catalogue._catalogue_uncached
     original_findings = rule_catalogue.draft_findings
 
@@ -282,9 +308,10 @@ def test_private_draft_findings_from_first_builder_never_reach_second_reader(h, 
         return original_build(db, actor, *args, **kwargs)
 
     def observed_findings(db, actor):
-        found = original_findings(db, actor)
+        found, planned = original_findings(db, actor)
         findings.extend(found)
-        return found
+        last_days.append(planned)
+        return found, planned
 
     monkeypatch.setattr(rule_catalogue, '_catalogue_uncached', counted)
     monkeypatch.setattr(rule_catalogue, 'draft_findings', observed_findings)
@@ -295,6 +322,7 @@ def test_private_draft_findings_from_first_builder_never_reach_second_reader(h, 
     second_body = second_response.json()
     assert builds == [h.seed['identities']['catalogue_reader_0']]
     assert {finding['workspace_id'] for finding in findings} == {shared['id']}
+    assert last_days == [date(2026, 10, 11)], 'the day after the last shared rota; the private one says nothing of its dates'
     for body in (first_body, second_body):
         assert shared['id'] in str(body['attention'])
         assert private['id'] not in str(body['attention'])
@@ -303,3 +331,28 @@ def test_private_draft_findings_from_first_builder_never_reach_second_reader(h, 
     assert private['id'] not in {row['workspace_id'] for row in second_body['source_options']}
     assert second.get(PATH).json() == second_body
     assert builds == [h.seed['identities']['catalogue_reader_0']]
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_private_draft_that_outlasts_a_limit_makes_it_appear_for_nobody(h):
+    """A limit is listed when a rota being planned outlasts it. A private draft is no such rota: neither its days nor that it exists may show."""
+    from .test_block_limit_dates import limit
+    from .test_rule_catalogue_api import approve, propose
+
+    approve(h, propose(h, 'workload_limit', [limit()], catalogue_version=2)['record'])  # 3 Oct 2026 to 2 Oct 2027
+    first, second = readers(h, 2)
+    before = [reader.get(PATH).json() for reader in (first, second)]
+    private = h.command('catalogue_reader_0', 'workspace.create', {
+        'name': 'Private long draft', 'starts_on': '2027-09-19', 'ends_on': '2027-12-19', 'visibility': 'private', 'purpose': 'sandbox'})['workspace']
+
+    def ending(reader):
+        return [issue['facts']['last_day'] for issue in reader.get(PATH).json()['attention'] if issue['kind'] == 'ending']
+    for reader, was in zip((first, second), before, strict=True):
+        rule_catalogue._catalogue_cache.clear()
+        assert ending(reader) == [] and reader.get(PATH).json()['attention'] == was['attention']
+        assert not [item for item in reader.get('/api/home').json()['attention'] if item['key'] == 'rule_problems']
+    assert first.get(f"/api/workspaces/{private['id']}/fix-list").json()['rule_notices'] == []
+    assert private['id'] not in second.get('/api/workspaces').text and private['name'] not in second.get(PATH).text
+    # The same days in a shared rota: now the department plans past the end, and both read it.
+    h.workspace('Shared long draft', start='2027-09-19', end='2027-12-19')
+    assert [ending(reader) for reader in (first, second)] == [['2027-10-02'], ['2027-10-02']]

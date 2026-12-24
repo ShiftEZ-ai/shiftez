@@ -180,6 +180,13 @@ def bump_snapshot_input_revisions(session, organisation_ids=(), *, availability=
             state['availability'].add(organisation_id)
 
 
+def inputs_moved(session, organisation_id):
+    """Whether this transaction itself has raised the organisation's input or availability revision."""
+    session.flush()
+    state = session.info.get('_snapshot_input_revisions')
+    return bool(state) and organisation_id in state['general'] | state['availability']
+
+
 def _snapshot_input_parent_paths(cls):
     from . import models as m
     if issubclass(cls, m.RotationAttachment):
@@ -517,7 +524,7 @@ def _role_input_organisations(session, organisation_ids):
 def guard_supervision_formats(session, _flush_context, _instances):
     # Inspect changed JSON only. A retained future record remains readable,
     # but a lifecycle transition must not silently strip its approved settings.
-    if s.SUPERVISION_WRITES and s.OVERTIME_LINE_LIMIT_WRITES:
+    if s.SUPERVISION_WRITES and s.CANDIDATE_TIER_WRITES and s.OVERTIME_LINE_LIMIT_WRITES:
         return
     from . import models as m
     from .errors import require_compatible_overtime_lines, require_compatible_supervision
@@ -529,7 +536,10 @@ def guard_supervision_formats(session, _flush_context, _instances):
 
     for row in (*session.new, *session.dirty):
         if isinstance(row, m.Policy):
-            require_compatible((row.definition, tuple(inspect(row).attrs.definition.history.deleted)))
+            changed = tuple(inspect(row).attrs.definition.history.deleted)
+            # A stored rule retired with its definition unchanged leaves a format this version only reads.
+            retained = row in session.dirty and not changed
+            require_compatible(({'status': row.status if retained else None, 'definition': row.definition}, changed))
         if not isinstance(row, (m.WorkspaceBaseline, m.Workspace, m.WorkspaceForkBase, m.WorkspaceMergeProposal,
                                 m.Publication, m.Job, m.JobFeasibilityResult, m.CatalogueConversion,
                                 m.CommandReceipt, m.AuditEvent, m.DefinitionHistory, m.BulkStaged, m.ChangeSet, m.PolicySeedLine)):
@@ -1433,10 +1443,12 @@ def _allow_lock_diagnostic(settings):
 
 
 def _describe_blockers(db, settings, source, parameters, diagnostic):
-    """Describe lock holders without retaining query text or row values in logs."""
+    """Describe lock holders without retaining query text or row values in logs. An empty list: it looked, and whoever
+    held the lock had let go. None: it does not know, because it did not look (at most one look an interval) or could
+    not (write_lock_diagnostics_unavailable says so)."""
     allowed, suppressed = _allow_lock_diagnostic(settings)
     if not allowed:
-        return []
+        return None
     if suppressed:
         log.warning("write_lock_diagnostic_suppressed", extra={"diagnostic": diagnostic, "count": suppressed})
     with db.begin_nested() as savepoint:
@@ -1459,10 +1471,10 @@ def _describe_blockers(db, settings, source, parameters, diagnostic):
                 """.format(source=source)), parameters).mappings()]
             return blockers
         except SQLAlchemyError as exc:
+            log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(exc).__name__})
             if getattr(getattr(exc, "orig", None), "sqlstate", None) == "57014":
                 raise
-            log.warning("write_lock_diagnostics_unavailable", extra={"error_code": type(exc).__name__})
-            return []
+            return None
         finally:
             savepoint.rollback()  # Restore the caller's timeout before its remaining writes.
 
@@ -1499,7 +1511,7 @@ def log_row_lock_diagnostic(db, settings, context, *, savepoint=None):
     except Exception as diagnostic_error:
         log.warning("write_lock_diagnostics_unavailable",
                     extra={"error_code": type(diagnostic_error).__name__})
-        blockers = []
+        blockers = None
     log.warning("password_login_row_lock_diagnostic", extra={**context, "blockers": blockers})
 
 

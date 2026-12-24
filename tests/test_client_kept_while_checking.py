@@ -128,6 +128,73 @@ await tick(900);assert.equal(asks.length,5);asks[4].send(json(preview()));await 
 """)
 
 
+CHECKED_LATER = r"""
+const {draftImpact}=await mod('draft_impact.js');
+const form=document.createElement('form');main.append(form);form.checkValidity=form.reportValidity=()=>true;
+// Reading the form waits for the server when it looks up a clock time (`slow`).
+let people=['p1'],slow=null;
+const sent=[],answers=[];
+const read=async()=>{const value={kind:'shift.create',payload:{people}},wait=slow;if(wait)await wait.promise;return value;};
+globalThis.fetch=async(path,opts)=>{assert.ok(path.includes('/api/planner/preview'),path);sent.push(JSON.parse(opts.body).payload.people);
+  const h=hold();answers.push(h);return h.promise;};
+const seen={source_fingerprint:'f',impact:{counts:{added:1,removed:0,changed:0},changes:[]},validation:{valid:true,error_count:0,findings:[]}};
+const edit=(...ids)=>{people=ids;form.dispatchEvent(new Event('change'));};
+"""
+
+
+def test_values_changed_during_a_slow_lookup_are_checked_once_it_ends(client_modules):
+    run(client_modules, CHECKED_LATER + r"""
+draftImpact(form,ctx,read,true);
+const calcBtn=form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact');
+slow=hold();const lookup=slow;
+edit('p1');await tick(900);assert.ok(calcBtn.disabled);assert.deepEqual(sent,[]);
+// Changed twice while the lookup waits: each pause ends at a busy button.
+slow=null;edit('p2');await tick(900);edit('p3');await tick(900);assert.deepEqual(sent,[]);
+lookup.send();await settle();
+assert.deepEqual(sent,[['p3']],'one check, of the values now in the form');
+answers[0].send(json(seen));await settle();
+assert.match(form.textContent,/Not saved yet/);assert.ok(!calcBtn.disabled);
+await tick(900);assert.equal(sent.length,1);
+""")
+
+
+def test_a_field_emptied_during_a_slow_lookup_is_not_pointed_out_by_the_check(client_modules):
+    """Nobody asked for that check: it waits until the form can be sent again, and never moves the focus to the field."""
+    run(client_modules, CHECKED_LATER + r"""
+let whole=true,pointed=0;form.checkValidity=()=>whole;form.reportValidity=()=>{if(!whole)pointed++;return whole;};
+draftImpact(form,ctx,read,true);
+slow=hold();const lookup=slow;
+edit('p1');await tick(900);slow=null;edit('p2');await tick(900);
+whole=false;edit();lookup.send();await settle();await tick(900);
+assert.equal(pointed,0);assert.deepEqual(sent,[]);
+whole=true;edit('p3');await tick(900);await settle();assert.deepEqual(sent,[['p3']]);
+""")
+
+
+def test_a_pause_that_ends_during_the_check_of_the_same_values_asks_nothing_more(client_modules):
+    run(client_modules, CHECKED_LATER + r"""
+draftImpact(form,ctx,read,true);
+edit('p2');form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact').click();await settle();
+assert.deepEqual(sent,[['p2']]);
+await tick(900);answers[0].send(json(seen));await settle();
+assert.equal(sent.length,1);assert.match(form.textContent,/Not saved yet/);
+""")
+
+
+def test_a_form_that_must_be_reopened_during_a_slow_lookup_is_not_checked_again(client_modules):
+    run(client_modules, CHECKED_LATER + r"""
+let problem='';
+const session={mode:'edit',sessionTarget:'the session',valid:()=>!problem,problem:()=>problem,pin:()=>{},conflict:()=>undefined,
+  canCheckReceipt:()=>false};
+draftImpact(form,ctx,read,true,undefined,undefined,undefined,session);
+slow=hold();const lookup=slow;
+edit('p1');await tick(900);slow=null;edit('p2');await tick(900);
+problem='The rota changed. Reopen the session.';form.dispatchEvent(new Event('supervisors-stale'));
+lookup.send();await settle();await tick(900);
+assert.deepEqual(sent,[]);assert.match(form.textContent,/Reopen the session/);
+""")
+
+
 def test_a_background_people_list_load_keeps_validation_and_refusal_alerts_visible(client_modules):
     run(client_modules, r"""
 const {draftImpact}=await mod('draft_impact.js');

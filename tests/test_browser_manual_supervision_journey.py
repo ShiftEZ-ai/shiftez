@@ -267,6 +267,8 @@ def test_late_supervisor_reply_cannot_replace_newer_selection(browser, live_serv
         wait_held(page, held)
         page.mouse.move(0, 0)
         expect(page.get_by_role('tooltip')).to_have_count(0)
+        page.keyboard.press('Escape')  # the name typed in the search goes first, then the panel
+        expect(panel.get_by_role('searchbox', name='Find a person', exact=True)).to_have_value('')
         page.keyboard.press('Escape')
         expect(panel).to_have_count(0)
         enter_manual_fill(page, case['shift'])

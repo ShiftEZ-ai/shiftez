@@ -21,10 +21,11 @@ from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
 def fingerprint_environment(db, actor, workspace=None):
     """Inputs that can change without moving a workspace or organisation revision."""
     from apps.api.snapshots import _baseline_hint
+    from apps.api.publication_rules import SUPPORTED
     from .events import projection_expiry
 
     baseline = _baseline_hint(db, workspace) if workspace is not None else None
-    return digest([current_toolchain_digest(), projection_expiry(db, actor.organisation_id), baseline,
+    return digest([current_toolchain_digest(), SUPPORTED, projection_expiry(db, actor.organisation_id), baseline,
                    *advice_cache_hint(workspace.status if workspace is not None else 'draft').values()])
 
 
@@ -40,10 +41,12 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
     department, organisation = m.Department, m.Organisation
     parent_inputs = db.execute(select(
         stored_check_stamp(workspace.id), department.revision, department.catalogue_revision, department.leave_reason_display,
-        organisation.revision, organisation.input_revision, organisation.availability_revision,
+        organisation.revision, organisation.input_revision, organisation.availability_revision, organisation.timezone,
     ).select_from(department).join(organisation, organisation.id == department.organisation_id)
         .where(department.id == workspace.department_id)).one()
-    validation_stamp, *parent_revisions = parent_inputs
+    # What is said of a rule can change with the department's day (duty_relative.rota_notices).
+    validation_stamp, *parent_revisions, timezone = parent_inputs
+    parent_revisions.append(str(m.now().astimezone(ZoneInfo(timezone)).date()))
     if validation_stamp is None:
         # Legacy rows may lack the projection; use the writer's full validation stamp.
         validation_stamp = check_stamp(db, workspace)
@@ -94,7 +97,7 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         m.WorkspaceForkBase, m.Workspace.id == m.WorkspaceForkBase.source_workspace_id).where(
             m.WorkspaceForkBase.workspace_id == workspace.id)).first() if has_fork else None)
     stamp.append(tuple(parent) if parent is not None else None)
-    return revision_etag("workspace-detail", workspace.id, actor.organisation_id, actor.department_id,
+    return revision_etag("workspace-detail-v2", workspace.id, actor.organisation_id, actor.department_id,
                         actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test, stamp)
 
 
@@ -149,7 +152,7 @@ def workspace_list_etag(db, actor, representation):
     # invalidates this ETag; scanning the full access history here was a
     # repeated 3M-row read on large departments.
     today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
-    tag = revision_etag("workspace-list", actor.department_id, actor.identity_id, actor.person_id,
+    tag = revision_etag("workspace-list-4", actor.department_id, actor.identity_id, actor.person_id,
                         sorted(actor.roles), representation,
                         (department.revision, department.catalogue_revision, organisation.revision,
                          organisation.input_revision, organisation.availability_revision,
@@ -192,7 +195,7 @@ def summary_etag(db, actor, workspace, view, group_version_id):
     if workspace.base_publication_id:
         base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
         versions += (display_contract(), workspace.base_publication_id, base_until)
-    return revision_etag("workspace-summary-v2", workspace.id, actor.organisation_id, actor.department_id,
+    return revision_etag("workspace-summary-v6", workspace.id, actor.organisation_id, actor.department_id,
                          actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test,
                          view, group_version_id, tuple(row), tuple(periods), day, *versions,
                          fingerprint_environment(db, actor, workspace), validation_job_stamp(db, workspace_id=workspace.id),
@@ -200,6 +203,16 @@ def summary_etag(db, actor, workspace, view, group_version_id):
                          workspace.rule_adjustments or [], workspace.target_overrides or [],
                          workspace.accepted_issues or [], *draft_policy_hint(workspace).values(),
                          *context_draft_hint(db, workspace).values())
+
+
+def worker_summary_etag(db, actor, workspace):
+    """Validator for the bounded worker evidence projection."""
+    from .operations import worker_heartbeat_max_age_seconds, worker_state
+    now = m.now()
+    return revision_etag("workspace-summary-worker-v1", workspace.id, workspace.revision,
+                         actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
+                         sorted(actor.roles), worker_state(db, now)['worker_liveness'],
+                         worker_heartbeat_max_age_seconds(db))
 
 
 def rule_map_etag(db, actor, workspace):
@@ -222,7 +235,7 @@ def rule_map_etag(db, actor, workspace):
         .where(m.Workspace.id == workspace.id)
     ).one()
     saved, *inputs = row
-    return revision_etag("workspace-rule-map-v4", workspace.id, actor.identity_id, actor.person_id,
+    return revision_etag("workspace-rule-map-v5", workspace.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), saved or check_stamp(db, workspace), inputs,
                          fingerprint_environment(db, actor, workspace), display_contract(),
                          workspace.rule_adjustments or [], *draft_policy_hint(workspace).values(),
@@ -260,7 +273,8 @@ def rule_map_content_stamp(db, actor, workspace):
 
 def publication_coverage_etag(db, actor, publication, workspace, organisation, department):
     """Revision validator for publication coverage before loading its snapshot."""
-    return revision_etag("publication-coverage-v4", publication.id, actor.identity_id, actor.person_id,
+    from apps.api.publication_rules import SUPPORTED
+    return revision_etag("publication-coverage-v6", SUPPORTED, publication.id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), publication.revision, publication.effective_until,
                          workspace.revision, workspace.content_revision, department.revision,
                          department.catalogue_revision, organisation.revision,
@@ -338,6 +352,7 @@ def _validation_stamp_summary(val):
         val.get('published_check_version'),
         val.get('diagnostic_version'),
         val.get('_rounds_pending'),
+        val.get('_ranked_pending'),
         val.get('display_pending'),
         val.get('checking'),
         val.get('stale'),

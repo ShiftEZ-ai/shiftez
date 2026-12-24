@@ -6,7 +6,7 @@ import pytest
 from apps.api.services import issues as issues_service, planning
 from apps.api.services.issues import issue_key
 from tests.test_backend_scale import measure
-from tests.test_performance_budget import python_budget
+from tests.test_performance_budget import check_budgets, python_budget
 from tests.test_resolve_issues import preview
 from packages.domain.validation import INTERNAL_CHECK_KEYS
 
@@ -178,10 +178,10 @@ def test_a_50_issue_batch_and_its_undo_cost_what_they_touch(draft_edit_scale_mea
 
 
 @pytest.mark.cpu_budget
-def test_a_50_issue_batch_and_its_undo_time(draft_edit_scale_measurement):
+def test_a_50_issue_batch_and_its_undo_time(draft_edit_scale_measurement, record_property):
     *_, metrics = draft_edit_scale_measurement
-    for name, budget in (('preview', 1.5), ('batch', 3.0), ('undo', 2.0)):
-        assert metrics[name]['cpu_seconds'] < python_budget(budget), (name, metrics)
+    check_budgets(record_property, {name: (metrics[name]['cpu_seconds'], budget)
+                                    for name, budget in (('preview', 1.5), ('batch', 3.0), ('undo', 2.0))})
 
 
 @pytest.mark.wall_benchmark

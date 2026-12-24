@@ -5,12 +5,16 @@ from copy import deepcopy
 from functools import lru_cache
 from itertools import chain
 import json
+import sys
+from threading import Lock
 from typing import Annotated, Any, get_args, get_origin
 import uuid
+from weakref import ref
 
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import func, select, true
+from sqlalchemy import and_, case, func, null, select, true
 from sqlalchemy.orm import defer, object_session
+from sqlalchemy.orm.attributes import set_committed_value
 
 from . import models as m
 from .errors import require
@@ -1568,11 +1572,7 @@ def capture(db, workspace, actor_id, scope=None, *, payload=None, workspace_revi
     # payload row for explainability and paged dependency review.
     from .baseline_manifest import capture_manifest
     capture_manifest(db, row, payload, included)
-    for name in ('_baseline_rows', '_baseline_hints'):
-        rows = db.info.get(name, {})
-        for key in list(rows):
-            if key[0] == workspace.id:
-                del rows[key]
+    clear_baseline_rows(db, workspace.id)
     return row
 
 
@@ -1601,11 +1601,189 @@ def latest_baseline_id():
     return select(B.id).where(B.workspace_id == W.id).order_by(*_latest_ordering()).limit(1).correlate(W).scalar_subquery()
 
 
+_VERIFIED_BASELINES_LIMIT = 8
+_VERIFIED_BASELINES_MAX_BYTES = 128 * 1024 * 1024  # 128 MiB Python object heap cap across cached baselines (< 4.2% of 3 GiB)
+_VERIFIED_BASELINES: OrderedDict[tuple, tuple[dict, int]] = OrderedDict()
+_VERIFIED_BASELINES_LOCK = Lock()
+
+
+def _estimated_bytes(value) -> int:
+    """Iterative Python heap estimate for one verified baseline payload (computed once on cache-miss store)."""
+    total = 0
+    seen = set()
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        ident = id(item)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        total += sys.getsizeof(item)
+        if isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple, set, frozenset)):
+            stack.extend(item)
+    return total
+
+
+def _entry_bytes(entry) -> int:
+    return entry[1] if isinstance(entry, tuple) else _estimated_bytes(entry)
+
+
+def _baseline_cache_meta(row):
+    return (row.department_id, row.workspace_id, row.id, row.payload_hash, row.workspace_revision,
+            row.schema_version, row.scope_mode,
+            tuple(row.requested_sources or ()), tuple(row.included_sources or ()), tuple(row.omitted_sources or ()))
+
+
+def _cached_baseline_entry(engine_ref, organisation_id, workspace_id):
+    with _VERIFIED_BASELINES_LOCK:
+        dead = [k for k in _VERIFIED_BASELINES if k[0]() is None]
+        for k in dead:
+            _VERIFIED_BASELINES.pop(k, None)
+        for key in reversed(_VERIFIED_BASELINES):
+            if key[0] == engine_ref and key[1] == organisation_id and key[3] == workspace_id:
+                entry = _VERIFIED_BASELINES[key]
+                _VERIFIED_BASELINES.move_to_end(key)
+                return key, entry[0] if isinstance(entry, tuple) else entry
+    return None, None
+
+
+def _lookup_verified_baseline(key):
+    with _VERIFIED_BASELINES_LOCK:
+        entry = _VERIFIED_BASELINES.get(key)
+        if entry is not None:
+            _VERIFIED_BASELINES.move_to_end(key)
+            return entry[0] if isinstance(entry, tuple) else entry
+        return None
+
+
+def _prune_dead_baseline_state(state):
+    dead = [row_id for row_id, item in state.items() if item[0]() is None]
+    for row_id in dead:
+        state.pop(row_id, None)
+
+
+def _set_baseline_state(db, row, workspace_id, entry):
+    baseline_rows(db)
+    state = db.info.setdefault('_verified_baseline_state', {})
+    _prune_dead_baseline_state(state)
+    state[id(row)] = (ref(row), workspace_id, row.id, row.payload_hash, entry)
+
+
+def _pop_baseline_state(db, row):
+    state = db.info.get('_verified_baseline_state')
+    if not state:
+        return None
+    _prune_dead_baseline_state(state)
+    item = state.get(id(row))
+    # The address is only an index.  Both the weak-reference identity and the
+    # immutable row key must match before any payload can leave this cache.
+    if (item is None or item[0]() is not row
+            or (item[2], item[3]) != (row.id, row.payload_hash)):
+        return None
+    state.pop(id(row), None)
+    return item[4]
+
+
+def clear_baseline_rows(db, workspace_id=None, *, evicted_key=None):
+    """Clear per-transaction baseline row/hint caches together with any matching `id(row)` state."""
+    state = db.info.get('_verified_baseline_state')
+    if workspace_id is None and evicted_key is None:
+        db.info.pop('_baseline_rows', None)
+        db.info.pop('_verified_baselines', None)
+        db.info.pop('_verified_baseline_keys', None)
+        db.info.pop('_verified_baseline_state', None)
+        return
+    dropped_row_ids = set()
+    if workspace_id is not None:
+        for name in ('_baseline_rows', '_baseline_hints'):
+            rows = db.info.get(name, {})
+            for key in [k for k in rows if k[0] == workspace_id]:
+                value = rows.pop(key, None)
+                if name == '_baseline_rows' and value is not None:
+                    dropped_row_ids.add(id(value))
+    if state:
+        for row_id in [rid for rid, item in state.items()
+                       if item[0]() is None or rid in dropped_row_ids
+                       or (workspace_id is not None and item[1] == workspace_id)
+                       or (evicted_key is not None and (item[2], item[3]) == evicted_key)]:
+            state.pop(row_id, None)
+
+
+def _store_verified_baseline(db, row, payload, organisation_id):
+    if (row is None or organisation_id is None or object_session(row) is not db
+            or not db.in_transaction() or row in db.new or row in db.dirty
+            or db.info.get('_planner_preview')):
+        return
+    prep = db.info.get('_planning_preparation')
+    if prep is not None and not prep.get('replay'):
+        return
+    size = _estimated_bytes(payload)
+    if size > _VERIFIED_BASELINES_MAX_BYTES:
+        return
+    if state := db.info.get('_verified_baseline_state'):
+        _prune_dead_baseline_state(state)
+    engine_ref = ref(db.get_bind().engine)
+    key = (engine_ref, organisation_id, *_baseline_cache_meta(row))
+    with _VERIFIED_BASELINES_LOCK:
+        for existing in [k for k in _VERIFIED_BASELINES
+                         if k[0]() is None or (k[0] == engine_ref and k[1] == organisation_id
+                                               and k[3] == row.workspace_id and k != key)]:
+            _VERIFIED_BASELINES.pop(existing, None)
+        _VERIFIED_BASELINES[key] = (payload, size)
+        _VERIFIED_BASELINES.move_to_end(key)
+        total_bytes = sum(_entry_bytes(v) for v in _VERIFIED_BASELINES.values())
+        while (len(_VERIFIED_BASELINES) > _VERIFIED_BASELINES_LIMIT
+               or total_bytes > _VERIFIED_BASELINES_MAX_BYTES and len(_VERIFIED_BASELINES) > 1):
+            _, evicted = _VERIFIED_BASELINES.popitem(last=False)
+            total_bytes -= _entry_bytes(evicted)
+
+
 def latest(db, workspace_id, *, include_payload=True):
     query = select(m.WorkspaceBaseline).where(m.WorkspaceBaseline.workspace_id == workspace_id)
     if not include_payload:
         query = query.options(defer(m.WorkspaceBaseline.canonical_payload, raiseload=True))
     return db.scalar(query.order_by(*_latest_ordering()).limit(1))
+
+
+def latest_for_verified(db, workspace_id, organisation_id):
+    """Read the latest baseline in one query, skipping TOAST payload transfer on a process-cache hit."""
+    engine_ref = ref(db.get_bind().engine)
+    cached_key, cached_payload = (_cached_baseline_entry(engine_ref, organisation_id, workspace_id)
+                                  if organisation_id else (None, None))
+    if cached_key is None:
+        row = latest(db, workspace_id)
+        if row is not None and organisation_id:
+            _set_baseline_state(db, row, workspace_id, ('org', organisation_id))
+        return row
+    cached_id, cached_hash, cached_workspace_revision = cached_key[4], cached_key[5], cached_key[6]
+    B = m.WorkspaceBaseline
+    raw_payload = case(
+        (and_(B.id == cached_id, B.payload_hash == cached_hash, B.workspace_revision == cached_workspace_revision), null()),
+        else_=B.canonical_payload,
+    ).label('raw_payload')
+    found = db.execute(
+        select(B, raw_payload)
+        .options(defer(B.canonical_payload))
+        .where(B.workspace_id == workspace_id)
+        .order_by(*_latest_ordering())
+        .limit(1)
+    ).first()
+    if found is None:
+        return None
+    row, payload = found
+    if (payload is None and row.id == cached_id and row.payload_hash == cached_hash
+            and row.workspace_revision == cached_workspace_revision and cached_payload is not None):
+        set_committed_value(row, 'canonical_payload', cached_payload)
+        _set_baseline_state(db, row, workspace_id, ('hit', organisation_id, cached_key, cached_payload))
+    elif payload is not None:
+        set_committed_value(row, 'canonical_payload', payload)
+        _set_baseline_state(db, row, workspace_id, ('raw', organisation_id, payload))
+    elif organisation_id:
+        _set_baseline_state(db, row, workspace_id, ('org', organisation_id))
+    return row
 
 
 def ranked_baseline_keys(query):
@@ -1712,7 +1890,36 @@ def workspace_generation_context(db, workspace, *, current_goals=False):
 def verify(row):
     if row is None:
         return None
-    payload = json_value(row.canonical_payload)
+    db = object_session(row) if isinstance(row, m.WorkspaceBaseline) else None
+    read_only = bool(db is not None and db.info.get('_verify_read_only'))
+    state_entry = None
+    organisation_id = None
+    raw_payload = None
+    if db is not None and db.in_transaction() and row not in db.dirty and row not in db.new:
+        state_entry = _pop_baseline_state(db, row)
+        if state_entry is not None:
+            kind = state_entry[0]
+            organisation_id = state_entry[1]
+            if kind == 'hit':
+                cached_key = state_entry[2]
+                if cached_key[2:] == _baseline_cache_meta(row):
+                    cached = state_entry[3] if len(state_entry) > 3 else _lookup_verified_baseline(cached_key)
+                    if cached is not None:
+                        return cached if read_only else json_value(cached)
+            elif kind == 'raw':
+                raw_payload = state_entry[2]
+        elif read_only:
+            # A caller that loaded the row via latest() (e.g. capture_draft_baseline or direct query)
+            # can still skip re-hashing if this exact immutable baseline is already verified.
+            dept = db.get(m.Department, row.department_id)
+            if dept is not None:
+                organisation_id = dept.organisation_id
+                key = (ref(db.get_bind().engine), organisation_id, *_baseline_cache_meta(row))
+                cached = _lookup_verified_baseline(key)
+                if cached is not None:
+                    return cached
+    source = raw_payload if raw_payload is not None else row.canonical_payload
+    payload = json_value(source, copy_containers=not read_only)
     require(type(row.schema_version) is int and row.schema_version in BASELINE_READ_SCHEMA_VERSIONS
             and isinstance(payload, dict), "BASELINE_INVALID",
             "The saved draft baseline is incomplete; recreate the draft", 409)
@@ -1732,6 +1939,11 @@ def verify(row):
                 and row.department_id in (payload.get("department_ids") or ())
                 and isinstance((payload.get("organisation") or {}).get("id"), str),
                 "BASELINE_INVALID", "The saved draft baseline is incomplete; recreate the draft", 409)
+    if read_only and db is not None:
+        if organisation_id is None and row.department_id:
+            dept = db.get(m.Department, row.department_id)
+            organisation_id = dept.organisation_id if dept is not None else None
+        _store_verified_baseline(db, row, payload, organisation_id)
     return payload
 
 
@@ -1739,9 +1951,7 @@ def baseline_rows(db):
     transaction = db.get_transaction()
     if db.info.get('_verified_baseline_transaction') is not transaction:
         db.info['_verified_baseline_transaction'] = transaction
-        db.info.pop('_baseline_rows', None)
-        db.info.pop('_verified_baselines', None)
-        db.info.pop('_verified_baseline_keys', None)
+        clear_baseline_rows(db)
     return db.info.setdefault('_baseline_rows', {})
 
 
@@ -1759,13 +1969,35 @@ def verify_in_transaction(db, row):
     keys = verified_baseline_keys(db)
     cache = db.info.setdefault('_verified_baselines', OrderedDict())
     key = row.id, row.payload_hash
-    if key not in cache:
-        cache[key] = json_value(row.canonical_payload) if key in keys else verify(row)
+    if key in cache:
+        _pop_baseline_state(db, row)
+    else:
+        if key in keys:
+            # Previously verified in this transaction (evicted by the small transaction LRU).
+            state_entry = _pop_baseline_state(db, row)
+            if state_entry is not None and state_entry[0] == 'hit':
+                cached = state_entry[3] if len(state_entry) > 3 else _lookup_verified_baseline(state_entry[2])
+                cache[key] = cached if cached is not None else json_value(row.canonical_payload, copy_containers=False)
+            elif state_entry is not None and state_entry[0] == 'raw':
+                cache[key] = json_value(state_entry[2], copy_containers=False)
+            else:
+                cache[key] = json_value(row.canonical_payload, copy_containers=False)
+        else:
+            previous = db.info.get('_verify_read_only')
+            db.info['_verify_read_only'] = True
+            try:
+                cache[key] = verify(row)
+            finally:
+                if previous is None:
+                    db.info.pop('_verify_read_only', None)
+                else:
+                    db.info['_verify_read_only'] = previous
         keys.add(key)
     cache.move_to_end(key)
     settings = db.get_bind().get_execution_options().get('rota_write_settings') or Settings()
     while len(cache) > settings.verified_baseline_cache_entries:
-        cache.popitem(last=False)
+        evicted_key, _ = cache.popitem(last=False)
+        clear_baseline_rows(db, evicted_key=evicted_key)
     return cache[key]
 
 
@@ -1822,7 +2054,7 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
     require("continuation" not in snapshot or valid_continuation(continuation),
             "STALE_SCHEDULER", "The previous run cannot be verified. Start a fresh run", 409)
     predecessor = continuation["from_job_id"] if continuation else None
-    from .baseline_manifest import baseline_manifest_summary
+    from .baseline_manifest import baseline_manifest_summary, generation_manifest_fields
     row_manifest = baseline_manifest_summary(row)
     return {
         "format": GENERATION_MANIFEST_VERSION,
@@ -1842,14 +2074,7 @@ def generation_manifest(row, snapshot, *, job_id=None, requester_id=None, job=No
                        "toolchain": input_manifest.get("components", {}).get("toolchain"),
                        "source_digest": snapshot.get("generation_scope_source"),
                        "build_digest": input_manifest.get("token"),
-                       **({"baseline_manifest_hash": row_manifest.get("manifest_hash"),
-                           "baseline_dependency_count": row_manifest.get("dependency_count"),
-                           "baseline_dependency_counts": {
-                               "captured": row_manifest.get("captured_count", 0),
-                               "live": row_manifest.get("live_count", 0),
-                               "safety_overlay": row_manifest.get("safety_overlay_count", 0),
-                               "derived": row_manifest.get("derived_count", 0),
-                           }} if row_manifest else {})},
+                       **(generation_manifest_fields(row_manifest) if row_manifest else {})},
         "scope": {"session_ids": selected_session_ids(snapshot),
                   "population": snapshot.get("planning_population"), "generation_scope": snapshot.get("generation_scope"),
                   "source_identity": snapshot.get("generation_scope_source")},

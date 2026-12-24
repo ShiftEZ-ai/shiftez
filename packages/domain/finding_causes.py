@@ -16,7 +16,7 @@ from .time import LocalTimeUnresolved, aware, duration_hours, local_midnight, ov
 from .participation import presence_intervals
 from .date_sets import DateSetRangeError
 from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants,
-                         stored_series_definition, template_bookings, usable_occurrences)
+                         stored_series_definition, template_bookings, usable_occurrences, usual_assignee_ids)
 from . import leadership
 
 
@@ -228,8 +228,7 @@ def quota_shortfalls(data):
                         return False
                     return bool(metric_credit(rule['metric'], got))
 
-                ended = causes.matching_series({**prefill, 'starts_on': first, 'ends_on': last}, earns_credit,
-                                               (id(policy), pid, a, b), extension=True)
+                ended = causes.ended_series(policy, pid, a, b, {**prefill, 'starts_on': first, 'ends_on': last}, earns_credit)
                 result['series_ids'] = sorted(s['id'] for s in ended)
                 result['assignment_type_ids'] = sorted(set(result['assignment_type_ids']) | {
                     s['assignment_type_id'] for s in data.get('recurring_series', ()) if s['id'] in result['series_ids']})
@@ -313,6 +312,7 @@ EDIT_NON_REFUSING_CODES = (COVERAGE_CODES - DRAFT_STAFFING_GAP_CODES) | MINIMUM_
 # Home and the draft Fix list use the same value; the user-facing wording belongs
 # to the projections, while this value identifies the underlying clinical fact.
 DUTIES_DURING_APPROVED_LEAVE = 'duties_during_approved_leave'
+APPROVED_LEAVE_SENTENCE = 'Duties during approved leave'
 
 
 def approved_leave_duty_ids(data, person_id):
@@ -374,11 +374,12 @@ class FindingCauses:
         self.data = {**data, '_coverage_availability_cache': self.coverage_availability}
         self.candidates = {}
         self.sessions = {}
-        self.series = {}
+        self.series, self.selectors = {}, {}
         self.patterns = {}
         self.capacities = {}
         self.coverage_pools = {}
         self.coverage_roles = {}
+        self._coverage_roles_by_pool = {}
         self.qualified_pools = {}
         self.quota_facts = {}
         self.shifts = {s['id']: s for s in data['shifts']}
@@ -527,6 +528,11 @@ class FindingCauses:
                    'type_snapshot': typ, 'type_revision': typ['revision'], 'participants': participants,
                    'start': row['start'].isoformat(), 'end': row['end'].isoformat(), 'locked': False,
                    'attributes': definition.attributes}
+
+    def ended_series(self, policy, pid, a, b, prefill, matches):
+        """Ended recurring sessions that would count for one person's minimum in one window."""
+        self.selectors[id(policy)] = policy  # kept, so another rule cannot get this address and its answer
+        return self.matching_series(prefill, matches, (id(policy), pid, a, b), extension=True)
 
     def matching_series(self, prefill, matches, selector_key, *, extension=False):
         # Identical form defaults can represent different credit selectors, including overtime.
@@ -719,7 +725,8 @@ class FindingCauses:
 
     def coverage(self, code, sid, a, b, detail, policy=None):
         from .conditions import cover_trigger_ids
-        from .validation import (_effective_type_definition_view, capabilities_for, is_trainee, staffing_credit, staffing_peers, matching_size, qualified,
+        from .validation import (_effective_type_definition_view, _prepared_draft_type, capabilities_for, is_trainee,
+                                 staffing_credit, staffing_peers, matching_size, qualified,
                                  qualified_supervisor, lead_qualified, participation_for, rule_coverage_people,
                                  available_for_coverage, scope_matches_throughout, trainee_cap)
         data, shift = self.data, self.shifts[sid]
@@ -731,9 +738,16 @@ class FindingCauses:
         definition = _effective_type_definition_view(data, shift)
         for peer in peers:
             # The coverage evaluator checks each authority/absence segment, not whole-duty eligibility.
-            key = peer['id'], a, b
+            # Shifts sharing type, services, location, window, programme requirements and usual assignees
+            # share the same hypothetical pool; keep coverage_roles keyed by canonical (shift_id, a, b).
+            prepared = _prepared_draft_type(data, peer)
+            role_key = peer['id'], a, b
+            key = (peer['assignment_type_id'], peer.get('type_revision'), tuple(peer['service_ids']),
+                   peer.get('location_id'), peer.get('workspace_id'), peer.get('start'), peer.get('end'),
+                   bool(peer.get('programme_required')), tuple(peer.get('required_programme_ids') or ()),
+                   peer.get('series_id'), usual_assignee_ids(peer),
+                   peer['id'] if prepared is not None else None, a, b)
             if key not in self.coverage_pools:
-                interval = a, b
                 keys = [(pid, a, b) for pid in data['people']]
                 if any(cache_key not in self.coverage_availability for cache_key in keys):
                     for pid in data['people']:
@@ -745,11 +759,15 @@ class FindingCauses:
                     start, end = a.isoformat(), b.isoformat()
                     possible_peer = {**peer, 'participants': [{'person_id': pid, 'start': start, 'end': end,
                         'participation': participation_for(data, pid, peer, a, b), 'overtime': False} for pid in data['people']]}
-                    self.coverage_roles[key] = {p['person_id']: p['participation']
-                                                for p in possible_peer['participants']}
+                    roles = {p['person_id']: p['participation'] for p in possible_peer['participants']}
+                    self._coverage_roles_by_pool[key] = roles
+                    self.coverage_roles[role_key] = roles
                     presence = {(peer['id'], pid): [(a, b)] for pid in data['people']}
+                    peer_definition = _effective_type_definition_view(data, peer)
                     self.coverage_pools[key] = {p['person_id']: 1 for p in rule_coverage_people(
-                        data, possible_peer, a, b, presence=presence)}
+                        data, possible_peer, a, b, presence=presence, definition=peer_definition)}
+            elif key in self._coverage_roles_by_pool and role_key not in self.coverage_roles:
+                self.coverage_roles[role_key] = self._coverage_roles_by_pool[key]
             candidates = self.coverage_pools[key]
             if detail.get('capability_id'):
                 candidates = {pid: 1 for pid in candidates if detail['capability_id'] in capabilities_for(data, pid, peer, a, b)}
@@ -757,13 +775,13 @@ class FindingCauses:
                 if detail.get('supervisor_shortfalls'):
                     supervision = definition.get('supervision')
                     candidates = {pid: 1 for pid in candidates if is_trainee(data, supervision,
-                        {'person_id': pid, 'participation': self.coverage_roles[key][pid]}, a, b)} if supervision else {}
+                        {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)} if supervision else {}
                 candidates = staffing_credit(data, policy, peer, a, b, candidates)
             if code == 'LEAD_GAP':
                 candidates = {pid: 1 for pid in candidates if leadership.coverage_qualified(data, pid, peer, a, b)}
             if code == 'SUPERVISION_GAP':
                 candidates = {pid: 1 for pid in candidates if qualified_supervisor(data, peer,
-                    {'person_id': pid, 'participation': self.coverage_roles[key][pid]}, a, b)}
+                    {'person_id': pid, 'participation': self.coverage_roles[role_key][pid]}, a, b)}
             eligible.update(candidates)
             if not candidates:
                 # Separate dated population, clinical authority and absence. These are necessary bounds only.
@@ -813,38 +831,23 @@ class FindingCauses:
                                eligible_people_basis='potential_cover_known_records')
         return result
 
-    def allocation_order(self, sid, a, b, detail, policy=None):
-        """Explain an ALLOCATION_ORDER breach by diagnosing why the higher-priority shift was skipped."""
-        from .fill_priority import explain_priority_shift_skip
-        from .generation import allocation_policy_matches
-        from .validation import effective_type_definition, person_active_for_interval
-
-        earlier_sid = detail.get('earlier_shift_id') or sid
-        earlier_shift = self.shifts.get(earlier_sid)
-        if not earlier_shift or not policy:
-            return None
-        start, end = aware(earlier_shift['start']), aware(earlier_shift['end'])
-        definition = effective_type_definition(self.data, earlier_shift)
-        desired = max((max(r.get('minimum', 0), r.get('target') or 0) for r in definition.get('requirements', ())), default=1)
-        members = {pid for pid in self.data.get('people', ())
-                   if person_active_for_interval(self.data, pid, start, end)
-                   and allocation_policy_matches(self.data, policy, earlier_shift, pid)}
-        skip = explain_priority_shift_skip(
-            self.data, earlier_shift, policy, members=members, desired=desired,
-            lower_filled_sids=[detail['later_shift_id']] if detail.get('later_shift_id') else ())
-        prefill = self.prefill(policy, a, b, shifts=[earlier_shift])
+    def allocation_order(self, detail, place, filled):
+        """Explain an ALLOCATION_ORDER breach by its open earlier place, so every later place used before it shares one card."""
+        prefill = self.prefill(place.policy, place.start, place.end, shifts=[self.shifts[place.shift_id]])
         return {
             'cause': {
                 'code': 'allocation_order_skipped',
-                'earlier_shift_id': earlier_sid,
-                'later_shift_id': detail.get('later_shift_id'),
-                'earlier_priority_tier': detail.get('earlier_priority_tier'),
-                'priority_tier': detail.get('priority_tier'),
-                'order_scope': detail.get('order_scope', 'location'),
-                'rule_id': skip['rule_id'],
-                'rule_version': skip['rule_version'],
-                'skip_reasons': skip['reasons'],
-                'candidates': skip['candidates'],
+                'sessions_found': 1,
+                'eligible_people': len(place.eligible),
+                'places_available': place.required - filled,
+                'days_in_window': (date.fromisoformat(prefill['ends_on']) - date.fromisoformat(prefill['starts_on'])).days,
+                'required': place.required,
+                'actual': filled,
+                'earlier_shift_id': place.shift_id,
+                'later_shift_id': detail['later_shift_id'],
+                'earlier_priority_tier': detail['earlier_priority_tier'],
+                'priority_tier': detail['priority_tier'],
+                'order_scope': detail['order_scope'],
                 'basis': 'known_records_not_solver_proof',
             },
             'fix_hints': [{'action': 'review_assignments', 'prefill': prefill, 'matching_series': []}],

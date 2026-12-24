@@ -1485,7 +1485,8 @@ class Publication(Record, DepartmentRecord, Base):
     # through ends_on). The only field besides `current` that may change; it only ever moves earlier (database guard).
     effective_until: Mapped[date | None] = mapped_column(Date)
     __table_args__ = (UniqueConstraint("department_id", "sequence"),
-                     Index("ix_publication_current_period", "department_id", "current", "starts_on", "ends_on"))
+                     Index("ix_publication_current_period", "department_id", "current", "starts_on", "ends_on"),
+                     Index("uq_publications_department_id_id", "department_id", "id", unique=True))
 
 
 class Availability(InsertionOrdered, Record, Base):
@@ -2351,6 +2352,19 @@ class PublicationPerson(Base):
     __tablename__ = "publication_people"
     publication_id: Mapped[str] = mapped_column(ForeignKey("publications.id"), primary_key=True)
     person_id: Mapped[str] = mapped_column(String(36), primary_key=True, index=True)
+
+
+class PublicationRules(DepartmentRecord, Base):
+    """The rules and exceptions a publication was checked with, written with it and never changed.
+    Ids, numbers and dates only: names and reasons stay on their own rows, where a person's details can be removed."""
+    __tablename__ = "publication_rules"
+    publication_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    format: Mapped[int] = mapped_column(Integer)
+    rules: Mapped[dict] = mapped_column(JSON)
+    __table_args__ = (ForeignKeyConstraint(["department_id", "publication_id"], ["publications.department_id", "publications.id"],
+                                           name="fk_publication_rules_publication"),
+                      CheckConstraint("format >= 1", name="ck_publication_rules_format"))
 
 
 class MonitorIntegration(Base):

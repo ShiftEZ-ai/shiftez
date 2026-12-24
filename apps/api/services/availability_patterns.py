@@ -4,11 +4,11 @@ Staff propose their own pattern; a coordinator approves it (or records one direc
 they are expanded into ordinary unavailability for the dates a rota check looks at, so every check, fill
 suggestion and auto-schedule respects them without a second code path.
 """
-from datetime import datetime, time, timedelta
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, or_, select
 from packages.contracts import schemas as s
-from packages.domain.time import aware, local_stamp
+from packages.domain.time import aware, local_clock
 from apps.api import models as m
 from apps.api.auth import require_role, person_access
 from apps.api.errors import require
@@ -187,17 +187,9 @@ def occurrences(p, first, last, tz, *, bounds=None):
     stop_day = min(last, p.ends_on - timedelta(days=1)) if p.ends_on else last
     while day <= stop_day:
         if day.weekday() in p.weekdays:
-            may_overlap = True
-            if bounds is not None:
-                candidates = []
-                for clock in (p.start_time, p.end_time):
-                    stamp = datetime.combine(day + timedelta(days=clock == "24:00"),
-                        time.fromisoformat("00:00" if clock == "24:00" else clock), tz)
-                    candidates.append([aware(stamp.replace(fold=fold)) for fold in (0, 1)])
-                # Exclude only when neither offset can overlap; local_stamp still rejects an in-range gap or fold.
-                may_overlap = min(candidates[0]) < hi and max(candidates[1]) > lo
-            if may_overlap:
-                yield (local_stamp(day, p.start_time, tz.key), local_stamp(day, p.end_time, tz.key), day)
+            start, end = local_clock(day, p.start_time, tz.key), local_clock(day, p.end_time, tz.key)
+            if start < end:  # a day can skip all of these hours
+                yield start, end, day
         day += timedelta(days=1)
 
 

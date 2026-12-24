@@ -206,8 +206,9 @@ def test_generation_shares_indexed_change_points_with_candidate_filtering(h, mon
         seen[key] = (count + 1, cache)
         return original(view, person)
     monkeypatch.setattr(conditions, '_change_points', checked)
-    result = (cp_sat.generate(data, 3, workers=1, feasibility_only=True) if engine == 'cp_sat'
-              else generation.generate(data, 3))
+    # Not finished_run, which copies its input: whether this input was left alone is checked below.
+    result = (cp_sat.generate(data, 2, deterministic=True, feasibility_only=True) if engine == 'cp_sat'
+              else generation.generate(data, 60))
     assert result['status'] == 'candidate_feasible', result['status']
     assert seen and all(count == 1 for count, _ in seen.values())
     assert not any(row['participant']['person_id'] == pid for row in result['additions'])

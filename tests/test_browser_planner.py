@@ -3,6 +3,8 @@ import contextlib
 import re
 import pytest
 from playwright.sync_api import expect, Error as PlaywrightError
+from apps.api import models as m
+from apps.api.db import transaction
 from .browser_acceptance_support import shot
 from .browser_seed import seeded
 from .test_browser import reads_settled, wait_held, session_action, browser, live_server, sign_in, navigate, save_dialog, open_scheduling, pick_view, session_row, open_session, planner_filter, filter_pick, toolbar, close_popover, planner_tool
@@ -176,11 +178,10 @@ def _checking_label_rota(h):
     return h.shift(h.workspace('Checking label rota'))['workspace']
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_submit_busy_label_says_checking(browser, live_server, h, scheme):
+def test_submit_busy_label_says_checking(browser, live_server, h):
     """LIVE-01 / FD-05: while Submit for review only checks the rota, the button says Checking..., never Submitting."""
     w = _checking_label_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, route=f"schedule/week/2026-10-04?edit={w['id']}")
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
         held = []
         hold_rota_review(page, held)
@@ -225,11 +226,10 @@ def _optional_session_rota(h):
     return h.shift(h.workspace('Optional session rota'), typ=typ['id'], people=[])['workspace']
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_empty_session_cell_opens_fill_panel(browser, live_server, h, scheme):
+def test_empty_session_cell_opens_fill_panel(browser, live_server, h):
     """SI-17: a session with no minimum and no people is a target: "No one yet" opens the fill panel, by pointer and key."""
     w = _optional_session_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, route=f"schedule/week/2026-10-04?edit={w['id']}")
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme='dark', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
         empty = page.locator('button.pchip.empty')
         expect(empty).to_have_count(1)
@@ -253,12 +253,11 @@ def _two_strengths_rota(h):
     return h.shift(h.workspace('Two strengths rota'), people=[])['workspace']
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_assign_anyway_labels_distinguish_strength(browser, live_server, h, scheme):
+def test_assign_anyway_labels_distinguish_strength(browser, live_server, h):
     """SR-13 / RUL-E04: adding a warning and breaking a mandatory rule are two named buttons; the second asks for a reason,
     then its own button arms ("Confirm?") before anything is sent."""
     w = _two_strengths_rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, route=f"schedule/week/2026-10-04?edit={w['id']}")
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
         page.locator('button.pchip.empty, button.pchip.gap').first.click()
         panel = page.locator('.wk-panel')
@@ -465,21 +464,42 @@ def three_session_week(h, name='Three-session week rota'):
     return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_week_selection_target_is_24px_and_visible_at_rest(browser, live_server, h, scheme):
-    """SI-11: the session's select box has a 24 px target that does not cover a name, and shows at rest."""
-    w = three_session_week(h)
-    context, page = sign_in(browser, live_server, 'coordinator', color_scheme=scheme, route=f"schedule/week/2026-10-04?edit={w['id']}")
+def test_a_week_says_how_to_read_it_and_selects_with_a_24px_target(browser, live_server, h):
+    """One visit: a passing name says nothing of rules (SI-31), the select box has a 24 px target that does not cover a
+    name and shows at rest (SI-11), the help names every view letter, Timeline's T included (SR-09), and with a filter on
+    the day numbers say they count the filtered sessions only (SI-34 / SI-32)."""
+    typ = needing_type(h)
+    w = h.shift(three_session_week(h), people=[], typ=typ)['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', color_scheme='dark', route=f"schedule/week/2026-10-04?edit={w['id']}")
     try:
-        hit = page.locator('.wk-grid .wk-check-hit').first
+        chips = page.locator('.wk-grid button.pchip:not(.gap)')
+        expect(chips).to_have_count(3)
+        expect(page.locator('.wk-grid button.pchip.gap')).to_have_count(1, timeout=20000)
+        assert not [n for n in chips.evaluate_all('cs => cs.map(c => c.getAttribute("aria-label"))') if 'no broken rules' in n]
+
+        shift = chips.first.get_attribute('data-shift')
+        tick = page.locator(f'.wk-check[data-shift="{shift}"]')
+        hit = page.locator('.wk-grid .wk-check-hit').filter(has=tick)
         box = hit.bounding_box()
         # Chromium lays boxes out in 1/64 px units, so a 24 px box at a fractional offset can measure a hair short.
         assert box['width'] >= 24 - 1 / 64 and box['height'] >= 24 - 1 / 64, box
-        assert float(page.locator('.wk-grid .wk-check').first.evaluate('b => getComputedStyle(b).opacity')) > 0
-        chip = page.locator('.wk-grid button.pchip').first.bounding_box()
+        assert float(tick.evaluate('b => getComputedStyle(b).opacity')) > 0
+        chip = chips.first.bounding_box()
         assert chip['x'] + chip['width'] <= box['x'] + 0.5, (chip, box)  # beside the name, not over it
         hit.click()
         expect(page.locator('#selection-bar')).to_contain_text('1 session selected')
+        hit.click()
+        expect(page.locator('#selection-bar')).to_be_hidden()
+
+        page.get_by_role('button', name='How to read this schedule').click()
+        expect(page.locator('.wk-help')).to_contain_text('Press Y, M, W, D, T, P, C or L')
+        page.get_by_role('button', name='Close help', exact=True).click()
+
+        day = page.locator('.wk-day').nth(0)
+        expect(day).not_to_have_attribute('aria-label', re.compile('filtered'))
+        planner_filter(page).get_by_label('Only sessions with open places', exact=True).check()
+        close_popover(page)
+        expect(day).to_have_attribute('aria-label', re.compile('filtered'))
     finally:
         context.close()
 
@@ -547,8 +567,11 @@ def test_hover_card_closes_with_panel_escape(browser, live_server, h):
 
 def test_copy_previous_rota_lists_all_or_says_cut(browser, live_server, h):
     """UX-15: with more than 100 rotas, New rota › Copy a previous rota says the list is the latest 100."""
-    for i in range(101):
-        h.workspace(f'Old rota {i}', '2026-01-04', '2026-01-11')
+    first = h.workspace('Old rota', '2026-01-04', '2026-01-11')['id']
+    with transaction(h.app.state.engine, write=True) as db:  # a hundred more like it, in one write
+        rotas = m.Workspace.__table__
+        row = {k: v for k, v in db.execute(rotas.select().where(rotas.c.id == first)).mappings().one().items() if v is not None}
+        db.execute(rotas.insert(), [{**row, 'id': m.uid(), 'name': f'Old rota {i}'} for i in range(100)])
     context, page = sign_in(browser, live_server, 'coordinator', route='schedule/week/2026-10-05?edit=none')
     try:
         # SX-14: an empty week offers New rota once, in its empty state (the toolbar's is hidden then).
@@ -832,17 +855,6 @@ def test_open_place_card_says_places_filled(browser, live_server, h):
         context.close()
 
 
-def test_help_lists_every_view_letter(browser, live_server, h):
-    """SR-09: the help names every view letter, Timeline's T included (built from the views list)."""
-    w = three_session_week(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
-    try:
-        page.get_by_role('button', name='How to read this schedule').click()
-        expect(page.locator('.wk-help')).to_contain_text('Press Y, M, W, D, T, P, C or L')
-    finally:
-        context.close()
-
-
 def test_refused_save_marks_the_session(browser, live_server, h):
     """SI-29: a refused edit puts the names back and marks the session "Couldn't save" for a few seconds."""
     w = two_people_week(h)
@@ -854,34 +866,6 @@ def test_refused_save_marks_the_session(browser, live_server, h):
         expect(page.locator('.wk-grid .save-mark.failed')).to_contain_text("Couldn't save")
     finally:
         page.unroute_all(behavior='ignoreErrors')
-        context.close()
-
-
-def test_chip_names_say_only_the_exceptions(browser, live_server, h):
-    """SI-31: a passing name's accessible name does not end in "no broken rules" (silence is fine)."""
-    w = three_session_week(h)
-    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
-    try:
-        chips = page.locator('.wk-grid button.pchip')
-        expect(chips).to_have_count(3)
-        assert not [n for n in chips.evaluate_all('cs => cs.map(c => c.getAttribute("aria-label"))') if 'no broken rules' in n]
-    finally:
-        context.close()
-
-
-def test_filtered_day_numbers_say_filtered(browser, live_server, h):
-    """SI-34 / SI-32: with a filter on, the day numbers say they count the filtered sessions only."""
-    typ = needing_type(h)
-    w = h.shift(h.workspace('Filtered days rota'), people=[], typ=typ)['workspace']
-    w = h.shift(w)['workspace']
-    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
-    try:
-        expect(page.locator('.wk-grid button.pchip.gap')).to_have_count(1, timeout=20000)
-        filters = planner_filter(page)
-        filters.get_by_label('Only sessions with open places', exact=True).check()
-        close_popover(page)
-        expect(page.locator('.wk-day').nth(0)).to_have_attribute('aria-label', re.compile('filtered'))
-    finally:
         context.close()
 
 

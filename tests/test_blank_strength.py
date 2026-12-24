@@ -90,6 +90,9 @@ def rota(name, placed=True):
     everyone = range(3) if kind in ('supervision_limit', 'maximum_participants', 'minimum_cover') else (0,)
     data = snapshot({'zone': 'Etc/UTC', 'first': WEEK['starts_on'], 'people': 3 if kind else 1, 'duties': duties, 'rules': [], 'leave': [],
                      'cover': {name: [0, None] for _, name in duties}, 'placed': [[n, p] for n in range(len(duties)) for p in everyone] if placed else []})
+    if not placed:  # every duty wants people, so that only a rule keeps a scheduler from filling it
+        for definition in (*(row['definition'] for row in data['types'].values()), *(shift['type_snapshot']['definition'] for shift in data['shifts'])):
+            definition['requirements'][0]['target'] = 3 if kind else 1
     data['locations'][OTHER_ROOM] = {**copy.deepcopy(data['locations'][ROOM]), 'id': OTHER_ROOM, 'name': 'Another synthetic room'}
     data['quota_context'] = {'start': '2027-05-01T00:00:00+00:00', 'end': '2027-08-01T00:00:00+00:00', 'complete': True}
     if name.startswith('travel'):
@@ -157,11 +160,11 @@ def test_auto_schedule_never_breaks_the_must(name, engine):
     draft = copy.deepcopy(data)
     for shift in draft['shifts']:
         shift['participants'] += [row['participant'] for row in result.get('additions', ()) if row['shift_id'] == shift['id']]
-    if LIMITS.get(name, (0, 0, ''))[2] == 'min':
-        # Too few duties exist for this minimum: only a result that says so is right.
-        assert name.startswith('travel') or not result.get('validation', {}).get('valid'), result['status']
+    count = len(result.get('additions', ()))
+    if name in LIMITS and LIMITS[name][2] == 'max':  # as many as the must allows, no more: two days, a free one and two again when they are counted in a row
+        assert (count, result['validation']['valid']) == (4 if name.startswith('days in a row') else 2, True), result['status']
     if result.get('validation', {}).get('valid'):
-        assert not found(draft, strict), (result['status'], len(result['additions']))
+        assert not found(draft, strict), (result['status'], count)
 
 
 # What the input of the check and of both schedulers holds, for every chain of two to four lines.
@@ -232,6 +235,29 @@ def test_a_blank_strength_follows_the_line_above_it_within_the_week():
     assert in_force(beside, data, person, 4) == {(3, False)}
     # With nothing above it a blank is the rule's own strength, here a must. Advice does not replace that either.
     assert in_force(rule(name, (BLANK, ADVICE), whos=(OF_RANK, ONE), values=(2, 1)), data, person) == {(0, True), (1, False)}
+
+
+@pytest.mark.parametrize('first', [MUST, ADVICE], ids=['a must until Wednesday', 'a must from Wednesday'])
+@pytest.mark.parametrize('name', ['duties a month', 'duties a period', 'hours a period', 'workload, a quota'])
+def test_a_line_above_that_changes_within_a_quota_block_never_loses_the_must(name, first):
+    """Everyone's line is a must in one part of the block and advice in the other. Five duties break each number here, and
+    whichever strengths stand below, some must is left to say so."""
+    data, unit = rota(name), 8 if name.startswith('hours') else 1
+    then = ADVICE if first == MUST else MUST
+
+    def lines(rank, one):
+        policy = rule(name, (first, then, rank, one), whos=(EVERYONE, EVERYONE, OF_RANK, ONE), values=(unit, unit, 2 * unit, 3 * unit))
+        before, after = policy['definition']['rule']['lines'][:2]
+        before['ends_on'] = after['starts_on'] = '2027-06-16'
+        return policy
+    for strengths in product((MUST, BLANK, ADVICE), repeat=2):
+        assert found(data, lines(*strengths)), strengths
+    for engine in (cp_sat, greedy):
+        empty = rota(name, placed=False)
+        result = engine({**copy.deepcopy(empty), 'policies': [lines(BLANK, ADVICE)]}, 5, deterministic=True)
+        for shift in empty['shifts']:
+            shift['participants'] += [row['participant'] for row in result['additions'] if row['shift_id'] == shift['id']]
+        assert result['validation']['valid'] and not found(empty, lines(MUST, ADVICE)), (engine.__module__, len(result['additions']))
 
 
 @pytest.mark.parametrize('name', [*LIMITS, *INPUT_ONLY])

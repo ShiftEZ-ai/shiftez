@@ -577,7 +577,7 @@ def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(
         expect(dialog).to_contain_text('4 Oct 2026 08:00–12:00')
         expect(dialog).not_to_contain_text(private_reason)
         expect(dialog.get_by_role('button', name=re.compile(r'^(Pick someone else|Remove .* from this session|Allow an exception)'))).to_have_count(0)
-        dialog.get_by_role('button', name=re.compile(r'^Open all in Fix list \(\d+\)$')).click()
+        dialog.get_by_role('region', name='In the saved draft').get_by_role('button', name='Open Fix list', exact=True).click()
         if width > 400:  # a desk keeps the rota and opens the Fix list beside it; a phone opens its page (openIssues)
             expect(page.get_by_role('region', name='Fix list', exact=True)).to_be_visible()
         else:
@@ -711,7 +711,7 @@ def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(
             assert stored.input_snapshot == recorded_input
             assert {k: v for k, v in stored.result.items() if k not in separate} == recorded_result
         if change == 'replacement':
-            dialog.get_by_role('button', name=re.compile(r'^Open all in Fix list \(\d+\)$')).click()
+            dialog.get_by_role('region', name='In the saved draft').get_by_role('button', name='Open Fix list', exact=True).click()
             if width > 600:  # a desktop opens the Fix list beside its planner (d413c4189, app.ts openIssues)
                 expect(page.get_by_role('region', name='Fix list', exact=True)).to_be_visible()
                 expect(page).not_to_have_url(re.compile(r'#schedule/issues'))

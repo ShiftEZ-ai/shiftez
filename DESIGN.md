@@ -525,8 +525,18 @@ and a desktop window narrowed below it gets the same rule at once.
   one input per time, its label, help and bounds from the contract (`GENERATION_TIME_FIELDS`), never a unit in the label.
   Who a run schedules is one short line everywhere (`conditionsSummary`: "Everyone", "9 ranks · 80 people"), the whole
   scope in its tip and the run's Review; a run still going is a Recent runs row with its stage and time, not Review. The result leads with one sentence, then four numbers (Must fix, Could improve, Open
-  places, Score), then the one next step (the top must-fix cause, the rest counted with a link to the Fix list), then
-  Discard and Apply. A rota check never takes the card: it is the footer's working item with its Cancel.
+  places, Score; one that is 0 before and after is left out, but Open places stays
+  beside a Must fix), then the one next step (the top must-fix cause, the rest
+  behind their count), then Discard and Apply. **The review reads one run** (`run_findings.ts`): every number, cause,
+  session and person is that run's own, so it adds up before Apply, after it and after a later edit of the draft, and
+  nothing in it is an action. "from 3" beside a number opens the causes the draft had **Before the run**, in place. **Changes** says what
+  the run does ("4 places filled", "1 person taken off, on leave or away"), never the problem it works on. What the run
+  relaxed stands apart from what its last check found, with one line why. The saved draft has one place of its own after
+  them, **In the saved draft** ("Changed since" when it was edited after this run was applied; before Apply the drift
+  note says it), with the only way to its
+  Fix list and, for a run without a score of its own, the draft's score. The clash card
+  keeps its choices, each naming what it acts on; when the draft changed since, a new run comes first. A run without a
+  stored Fix list says in one line that only its result is known. A rota check never takes the card: it is the footer's working item with its Cancel.
   The run's receipt (`solverReceipt`) badges the status as CP-SAT names it (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN),
   then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
   `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no

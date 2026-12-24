@@ -16,7 +16,6 @@ from apps.api.db import retry_write, transaction
 from apps.api.serialization import JOB_RESULT_VISIBILITY
 from apps.worker.main import (checkpoint_job, claim_job, finish_job, heartbeat_job, needs_more_time,
                               prepare_deferred_generation, prepare_generation_finish, process_one)
-from packages.contracts.rule_catalogue import FIX_LIST_WORDS
 from packages.contracts.schemas import GENERATION_CONFLICT_CHOICES, GENERATION_STOP_REASONS
 from packages.domain import cp_sat
 from packages.domain.rota_summary import generation_fix_lists
@@ -235,16 +234,12 @@ def _check_stopped_run_without_fix_list(browser, cp_server, h, *, has_changes):
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
         review = dialog.get_by_role('region', name='Review', exact=True)
-        sentence = review.get_by_text(FIX_LIST_WORDS['generation_fallback'], exact=True)
-        expect(sentence).to_be_visible()
-        expect(sentence).to_have_count(1)
-        expect(review.locator('.auto-outcome')).to_contain_text(FIX_LIST_WORDS['generation_fallback'])
-        expect(review).to_contain_text('Run auto-schedule again')
+        expect(review.locator('.auto-outcome')).to_have_text('Only the result is known · no Fix list')
         expect(review).not_to_contain_text('Nothing to change')
         expect(review).not_to_contain_text(re.compile('Nothing must be fixed', re.IGNORECASE))
         stats = review.get_by_role('group', name='Result')
-        expect(stats.get_by_text('Score now', exact=True)).to_be_visible()
-        expect(stats.get_by_text('Score', exact=True)).to_have_count(0)
+        expect(stats).not_to_contain_text('Score')  # the run has none of its own; the draft's is said as the draft's
+        expect(review.get_by_role('region', name='In the saved draft')).to_contain_text(re.compile(r'Score \d'))
     finally:
         context.close()
         _clean(h, w)

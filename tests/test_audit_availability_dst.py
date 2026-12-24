@@ -89,11 +89,14 @@ def test_a_weekly_time_the_clocks_skip_stops_neither_the_draft_nor_its_check(h):
         organisation = db.get(m.Organisation, db.get(m.Department, h.seed["department_id"]).organisation_id)
         organisation.timezone = ZONE
     workspace = h.workspace("Synthetic DST recurrence", day.isoformat(), (day + timedelta(days=1)).isoformat())
+    checked = h.lifecycle(workspace, "validate")["workspace"]
     h.command("coordinator", "availability_pattern.propose", {
         "person_id": person, "weekdays": [day.weekday()],
         "start_time": "02:30", "end_time": "05:00", "starts_on": day.isoformat(),
     })
-    workspace = h.shift(workspace, "2027-03-14T03:00:00-04:00", "2027-03-14T04:00:00-04:00", people=[])["workspace"]
+    # A check from before the weekly time is not current any more. With it, no check could be made, so none is stored.
+    assert h.detail(checked)["current_fingerprint"] != checked["validation"]["fingerprint"]
+    workspace = h.shift(checked, "2027-03-14T03:00:00-04:00", "2027-03-14T04:00:00-04:00", people=[])["workspace"]
     [away] = [row for row in h.snapshot(workspace)["availability"] if row["person_id"] == person and row["id"].endswith(day.isoformat())]
     assert (aware(away["start"]), aware(away["end"])) == (aware("2027-03-14T03:00:00-04:00"), aware("2027-03-14T05:00:00-04:00"))
     assert h.command("coordinator", "workspace.validate", {"reason": "Synthetic DST check"}, workspace["id"], workspace["revision"])

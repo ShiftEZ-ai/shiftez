@@ -227,9 +227,10 @@ def propose(db, actor, command):
     kinds, _ = _family(command)
     value = s.SchedulingFactInput.model_validate(command.payload)
     require(not s.duty_relative_dates(value.line), 'DUTY_RELATIVE_DATE', s.DUTY_RELATIVE_REASON, 422)
-    from .rule_catalogue import already_ended, keep_overtime_pins, with_blocks
+    from .rule_catalogue import _block_start, already_ended, keep_overtime_pins, with_blocks
     given, today = value.line.model_dump(mode='json', exclude_unset=True), independence.today(db, actor.department_id)
-    [line] = with_blocks(value.catalogue_id, {}, [given], today, value.catalogue_version)
+    first, _ = _block_start(None, {'id': value.catalogue_id, 'settings': {}, 'catalogue_version': value.catalogue_version}, given, today)
+    [line] = with_blocks(value.catalogue_id, {}, [given], today, value.catalogue_version, first)
     value.line = s.RuleLine.model_validate(line)
     require(value.kind in kinds, "FACT_KIND", "This command does not author that fact kind")
     require(db.scalar(select(m.CatalogueConversion.id).where(m.CatalogueConversion.department_id == actor.department_id,

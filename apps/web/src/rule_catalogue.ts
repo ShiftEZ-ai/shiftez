@@ -435,6 +435,14 @@ const givenDates=(l:Partial<RuleLine>):[string,string]|null=>{if(!l.id||l.ends_o
 function learnDates(lines:RuleLine[],dated:Record<string,[string|null,string|null]>={}){
   for(const l of lines){const [from,to]=dated[l.id]||[];if(from&&to&&!l.ends_on)appDates.set(l.id,{line:dateKey(l),dates:[from,to]});else appDates.delete(l.id);}
 }
+/** The same limit in a new line for these dates; the old line stays until its last day. What a conversion or an offer fixed
+ *  on that line stays with it, as do the dates of its block, in its period or in its settings. */
+export function renewedLine(line:RuleLine,dates:{starts_on:string;ends_on:string}):RuleLine{
+  const {source_bindings,source_default,overtime_pins,...again}=clone(line);
+  if(again.period?.kind==='block')again.period={kind:'block'};
+  const quota=again.settings?.block_quota as Record<string,unknown>|undefined;if(quota){delete quota.starts_on;delete quota.ends_on;}
+  return {...again,id:crypto.randomUUID(),...dates} as RuleLine;
+}
 /** Mandatory limits the app has ended and nobody has settled (the server's `ran_out` notices): they stay in the list. */
 const ranOut=new Map<string,string>();
 onSessionReset(()=>ranOut.clear());

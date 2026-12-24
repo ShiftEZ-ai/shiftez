@@ -136,7 +136,7 @@ def test_the_same_copy_by_another_planner_is_not_made_a_second_time_unseen(plann
     answered(mine)
     assert stored(h, w) == once, 'copied a second time without a second press'
     expect(dialog.get_by_text(COPIED)).to_be_in_viewport()
-    expect(dialog.get_by_role('columnheader', name='Changed fields', exact=True)).to_be_visible()  # what would be added
+    expect(dialog.locator('.fx-session').filter(has_text='New session')).to_be_visible()  # what would be added
     assert sent == [w['revision']]
     shot(mine, 'copy-notice', full_page=False)
     save.click()  # the planner's own decision

@@ -361,7 +361,7 @@ def test_the_same_exchange_open_in_a_second_tab_is_not_swapped_back(browser, liv
         show(other, f"schedule/week/2026-10-14?edit={w['id']}")
         twin = other.get_by_role('dialog', name='Exchange two assignments')
         fill_exchange(other, twin)
-        impact = twin.get_by_role('columnheader', name='Changed fields', exact=True)
+        impact = twin.locator('.fx-changes')
         expect(impact).to_be_visible()  # its own check, made while both tabs show the same rota
         save.click()
         expect(dialog).to_have_count(0)

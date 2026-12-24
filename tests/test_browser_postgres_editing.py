@@ -104,8 +104,8 @@ def test_reconcile_previews_only_later_occurrences_and_keeps_duty_ids(browser, l
         dialog.get_by_label("From", exact=True).fill(later["occurrence_on"])
         dialog.get_by_label("Change reason", exact=True).fill("Move only the later occurrence")
         dialog.get_by_role("button", name="Calculate draft impact", exact=True).click()
-        expect(dialog.get_by_text("0 added, 0 removed, 1 changed;", exact=False)).to_be_visible()
-        changes = dialog.get_by_role("row").filter(has_text="08:00").filter(has_text="09:00")
+        expect(dialog.get_by_text("Not saved yet.", exact=False)).to_be_visible()
+        changes = dialog.locator(".fx-session").filter(has_text="08:00").filter(has_text="09:00")
         expect(changes).to_have_count(1)
         expect(changes).to_contain_text("13:00")
         unchanged = h.detail(rota)
@@ -152,7 +152,7 @@ def test_segmented_presence_survives_preview_and_explicit_draft_save(browser, li
         editor = page.get_by_role("region", name=EDITOR, exact=True)
         editor.get_by_label("Session end time", exact=True).fill("12:30")
         editor.get_by_role("button", name="Calculate draft impact", exact=True).click()
-        expect(editor.get_by_text("Not saved yet:", exact=False)).to_be_visible()
+        expect(editor.get_by_text("Not saved yet.", exact=False)).to_be_visible()
         shown_change = editor.get_by_role("row").filter(has_text="12:30")
         assert h.detail(rota)["shifts"] == [original]
         assert assert_draft(h, page, rota)["revision"] == rota["revision"]
@@ -193,7 +193,7 @@ def test_staffing_choice_previews_without_saving_until_explicit_save(browser, li
         assert h.detail(rota)["shifts"] == [original]
         options.get_by_role("button", name=f"Review {candidate} in draft", exact=True).click()
         editor = page.get_by_role("region", name=EDITOR, exact=True)
-        expect(editor.get_by_text("Not saved yet:", exact=False)).to_be_visible()
+        expect(editor.get_by_text("Not saved yet.", exact=False)).to_be_visible()
         expect(editor.get_by_role("row").filter(has_text="Unassigned")).to_contain_text(candidate)
         assert h.detail(rota)["shifts"] == [original]
         assert assert_draft(h, page, rota)["revision"] == rota["revision"]

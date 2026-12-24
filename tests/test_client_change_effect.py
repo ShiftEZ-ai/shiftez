@@ -1,0 +1,139 @@
+"""What a change not saved yet does (change_effect.ts): its own issues lead, the rest of the rota's never look new or solved."""
+import pytest
+
+from tests.test_client_draft_move import run_node
+
+EFFECT = r"""
+const ce=await import(PLANNER_TOOLS.replace('planner_tools','change_effect'));
+const pt=await import(PLANNER_TOOLS);
+const ctx={me:{organisation:{timezone:'UTC',week_start:6}},catalogues:{people:[{id:'p1',display_name:'Person A'},{id:'p2',display_name:'Person B'}],
+  locations:[{id:'l1',name:'Unit 1'},{id:'l2',name:'Unit 2'}],services:[{id:'c1',name:'Clinic One'}],assignment_types:[]}};
+const f=(code,shift_id,extra={})=>({severity:'error',code,shift_id,message:code+' words',start:'2026-10-05T08:00:00Z',...extra});
+const row=(day,place,people,extra={})=>({start:`${day}T08:00:00Z`,end:`${day}T12:00:00Z`,location_id:place,service_ids:['c1'],type_snapshot:{name:'Clinic duty'},
+  participants:people.map(id=>({person_id:id})),...extra});
+const change=(id,before,after,fields=[])=>({kind:'changed',before_id:before&&id,after_id:after&&id,before,after,fields});
+const move=[change('s1',row('2026-10-04','l1',['p1']),row('2026-10-04','l1',[]),['participants']),
+  change('s2',row('2026-10-05','l2',[]),row('2026-10-05','l2',['p1']),['participants'])];
+const codes=list=>list.map(x=>x.code+'@'+(x.shift_id||'')).sort();
+const seen=e=>({compared:e.compared,added:codes(e.added),solved:codes(e.solved),near:codes(e.near),rest:codes(e.rest),words:ce.effectWords(e)});
+"""
+
+
+def show(client_modules, body):
+    got = run_node(client_modules, EFFECT + body + "\nconsole.log(JSON.stringify({got,failures}));process.exit(0);")
+    assert got['failures'] == [], got
+    return got['got']
+
+
+def test_new_solved_and_unrelated_issues_are_told_apart(client_modules):
+    got = show(client_modules, r"""
+const held={must:29,findings:[f('GAP','s2'),f('GAP','s9'),f('SURPLUS','s1',{severity:'warning'}),f('HOURS',null,{person_id:'p2',technical:'40 of 38'}),
+  f('WEEKLY_TRAINEE_ROUNDS',null),f('RANKED_FAIR_TURNS',null),f('SUPERVISION_PAIRING','s9')]};
+const after=[f('GAP','s1'),f('GAP','s9'),f('SURPLUS','s1',{severity:'warning'}),f('HOURS',null,{person_id:'p2',technical:'44 of 38'})];
+const e=ce.changeEffect(held,after,move),html=ce.effectLines(ctx,e);
+const got={...seen(e),open:html.querySelectorAll('section').map(s=>s.querySelector('h4').textContent),rest:html.querySelector('details').textContent};
+""")
+    assert got['compared'] and got['added'] == ['GAP@s1'] and got['solved'] == ['GAP@s2']
+    # More hours over the same limit is the same issue, but it got worse: it is never folded away.
+    assert got['near'] == ['HOURS@', 'SURPLUS@s1']
+    assert got['words'] == '1 new must fix · 1 solved.'
+    assert got['open'] == ['New', 'Solved', 'Still there']
+    assert got['rest'].startswith('Already in the rota · 29 must fix')  # the footer's own number
+
+
+def test_a_warning_that_becomes_a_must_fix_is_new(client_modules):
+    got = show(client_modules, "const got=seen(ce.changeEffect({findings:[f('GAP','s9',{severity:'warning'})]},[f('GAP','s9')],move));")
+    assert got['added'] == ['GAP@s9'] and got['words'] == '1 new must fix.'
+
+
+@pytest.mark.parametrize('held', ['null', 'undefined', '{findings:null,must:29}'])
+def test_without_a_current_check_nothing_is_called_new_or_solved(client_modules, held):
+    got = show(client_modules, f"const e=ce.changeEffect({held},[f('GAP','s1'),f('GAP','s9'),f('HOURS',null,{{person_id:'p1'}})],move);"
+               "const got={...seen(e),text:ce.effectLines(ctx,e).textContent};")
+    assert (got['compared'], got['added'], got['solved'], got['near'], got['rest']) == (False, [], [], ['GAP@s1', 'HOURS@'], ['GAP@s9'])
+    assert 'needs a check' in got['words'] and 'On these sessions and people' in got['text'] and 'Elsewhere in the rota' in got['text']
+
+
+def test_after_the_rota_moved_on_what_the_person_has_not_seen_leads(client_modules):
+    got = show(client_modules, "const e=ce.sinceSeen([f('GAP','s8'),f('GAP','s9')],move,x=>x.shift_id==='s8');const got={...seen(e),text:ce.effectLines(ctx,e).textContent};")
+    assert got['added'] == ['GAP@s8'] and got['rest'] == ['GAP@s9'] and got['text'].startswith('New')
+
+
+def test_a_move_is_one_line_and_an_edit_names_only_what_differs(client_modules):
+    got = show(client_modules, r"""
+const lines=(changes,links=false)=>ce.changeLines(ctx,changes,links).querySelectorAll('li').map(l=>l.textContent);
+const was=row('2026-10-04','l1',['p1','p2']),now={...row('2026-10-04','l2',['p1']),start:'2026-10-04T09:00:00Z',locked:true,service_ids:[]};
+const got={move:lines(move),edit:lines([change('s1',was,now,['start','location_id','locked','service_ids','participants'])]),
+  removed:lines([change('s1',was,null)]),added:lines([change('s1',null,was)]),closed:lines([change('s1',was,{...was,cancelled:true,cancellation_reason:'x'},['cancelled','cancellation_reason'])]),
+  unknown:lines([change('s1',was,{...was,series_modified:true},['series_modified'])]),
+  many:ce.changeLines(ctx,Array.from({length:15},(_,i)=>change('s'+i,was,null)),false).querySelector('summary').textContent};
+""")
+    assert len(got['move']) == 1
+    assert 'Person A' in got['move'][0] and 'Unit 1' in got['move'][0] and 'Unit 2' in got['move'][0] and '→' in got['move'][0]
+    edit = got['edit'][0]
+    for word in ('was Sun 4 Oct · 08:00–12:00', 'was Unit 1', 'Locked', 'Removed: Clinic One', 'Removed: Person B'):
+        assert word in edit, edit
+    assert 'Person A' not in edit
+    assert 'Session removed' in got['removed'][0] and 'New session' in got['added'][0]
+    assert 'Closed' in got['closed'][0] and 'closure reason' not in got['closed'][0]
+    assert 'Changed' in got['unknown'][0]
+    assert got['many'] == '3 more'
+
+
+def test_a_drop_that_moves_nobody_says_why(client_modules):
+    got = show(client_modules, r"""
+const s=(id,people=[],extra={})=>({id,participants:people.map((p,i)=>({id:id+'-'+i,person_id:p})),...extra});
+const data={workspace:{},shifts:[s('from',['p1']),s('full',['p2']),s('same',['p1']),s('locked',[],{locked:true}),s('closed',[],{cancelled:true}),s('other',[],{context:true})]};
+const got=Object.fromEntries([['from'],['full'],['same'],['locked'],['closed'],['other'],[]].map(ids=>[ids[0]||'none',pt.dropWords(data,'from-0',ids)]));
+""")
+    assert got == {
+        'from': '', 'full': 'No open place here. Drop on a person to exchange.', 'same': 'Already works in this session.',
+        'locked': 'This session is locked. Unlock it first.', 'closed': 'This session is closed. Reopen it first.',
+        'other': 'Not part of this draft, so nobody can be moved here.',
+        'none': 'No session here. Drop on a session with an open place, or on a person to exchange.'}
+
+
+BULK = r"""
+const asks=[],saved=[];let hold=null;
+globalThis.fetch=async(path,options)=>{const q=JSON.parse(options.body);
+  if(String(path).includes('/planner/preview')){asks.push(q);if(hold)await hold;return json({source_fingerprint:'fp',impact:{counts:{},changes:[change('s1',row('2026-10-04','l1',['p1']),null)]},validation:{valid:true,error_count:0,warning_count:0,findings:[]}});}
+  saved.push(q);return json({workspace:{id:'w1',revision:4},shifts:[]});};
+globalThis.window=Object.assign(new EventTarget(),{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0});
+const wide={...ctx,refresh:async()=>{},issuesAt:()=>({findings:[],must:0})};
+pt.bulkImpactDialog(wide,{workspace:{id:'w1',revision:3,status:'draft'},shifts:[]},['s1'],'remove',()=>{});
+const dialog=body.querySelector('dialog'),form=dialog.querySelector('form'),reason=form.querySelector('textarea');
+const submit=()=>form.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})),wait=ms=>new Promise(r=>setTimeout(r,ms));
+const ask=()=>form.querySelectorAll('button').find(b=>b.textContent==='Calculate impact');
+const type=v=>{reason.value=v;reason.dispatchEvent(new Event('input',{bubbles:true}));reason.dispatchEvent(new Event('change',{bubbles:true}));};
+"""
+
+
+def test_removing_sessions_checks_itself_and_the_reason_keeps_that_check(client_modules):
+    got = show(client_modules, BULK + r"""
+await wait(150);const shown=form.textContent,hidden=ask().hidden;
+type('Double entry');await wait(20);const kept=form.textContent.includes('No new issues');
+submit();await wait(100);
+const got={title:dialog.querySelector('h2').textContent,buttons:form.querySelectorAll('button').map(b=>b.textContent),shown,hidden,kept,asks:asks.length,saved:saved.map(q=>[q.payload.reason,q.expected_fingerprint])};
+""")
+    assert got['title'] == 'Remove 1 session' and 'Remove 1 session' in got['buttons']
+    assert 'Not saved yet. No new issues.' in got['shown'] and 'Session removed' in got['shown']
+    assert got['hidden'] and got['kept'] and got['asks'] == 1
+    assert got['saved'] == [['Double entry', 'fp']]
+
+
+def test_a_press_before_the_check_shows_it_first_and_saves_on_the_next(client_modules):
+    got = show(client_modules, BULK + r"""
+let go;hold=new Promise(r=>go=r);type('Double entry');await wait(80);submit();await wait(20);const early=saved.length;
+go();await wait(100);const first={saved:saved.length,text:form.textContent};submit();await wait(100);
+const got={early,first,saved:saved.length,asks:asks.length};
+""")
+    assert got['early'] == 0 and got['first']['saved'] == 0 and got['saved'] == 1 and got['asks'] == 1
+    assert 'Look at what this changes, then press again.' in got['first']['text']
+
+
+def test_the_page_compares_only_with_a_whole_current_check():
+    from tests.test_client_draft_move import SRC
+    source = (SRC / 'app.ts').read_text(encoding='utf-8')
+    held = source[source.index('  issuesAt:(id,revision)'):source.index('  fill:(id,s,person)')]
+    for need in ('d.workspace.revision!==revision', '!d.partial', '!d.inputs_behind', 'validation_current===true', "scope!=='command_changes'"):
+        assert need in held, need

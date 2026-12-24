@@ -251,7 +251,7 @@ def test_add_session_opens_with_configured_default_timing_and_no_refused_preview
         # initial configured default timing and succeeds with zero duration refusals.
         form.get_by_label('Continuity clinic', exact=True).check()
         form.get_by_label('Location', exact=True).select_option(h.seed['locations'][0])
-        expect(form.get_by_text(re.compile(r'Not saved yet: review what this changes'))).to_be_visible(timeout=10000)
+        expect(form.get_by_text(re.compile(r'Not saved yet.'))).to_be_visible(timeout=10000)
         expect(form.locator('.notice.error')).to_have_count(0)
         assert previews and all(status == 200 for status in previews), previews
         save_dialog(form, 'Save draft session')
@@ -348,7 +348,7 @@ def test_editing_existing_session_start_date_shifts_end_date_and_saves(
         expect_when(form, 'Session start', final_start)
         expect_when(form, 'Session end', final_end)
         expect(form.get_by_text(final_whole, exact=True)).to_be_visible()
-        expect(form.get_by_text(re.compile(r'Not saved yet: review what this changes'))).to_be_visible(timeout=10000)
+        expect(form.get_by_text(re.compile(r'Not saved yet.'))).to_be_visible(timeout=10000)
         expect(form.locator('.notice.error')).to_have_count(0)
         assert end.evaluate('i => i.checkValidity()')
 

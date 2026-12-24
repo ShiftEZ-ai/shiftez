@@ -32,17 +32,15 @@ def test_absent_participant_is_not_labelled_covered_and_closure_reason_is_visibl
         expect(details.get_by_text('Private detail never shown',exact=True)).to_have_count(0)
         session_action(page, 'Prepare automatic cover')
         dialog.get_by_label('Change reason',exact=True).fill('Keep the FM clinic open with available staff')
-        dialog.get_by_role('button',name='Calculate impact',exact=True).click()
         expect(dialog.get_by_text('Not saved yet.',exact=False)).to_be_visible(timeout=20000)
-        save_dialog(dialog,'Apply previewed draft change')
+        save_dialog(dialog,'Prepare automatic cover')
         expect(session_row(page).get_by_text('Covered',exact=True)).to_be_visible()
         assert [p['person_id'] for p in h.detail(w)['shifts'][0]['participants']]==[h.seed['people'][1]]
         open_session(page)
         session_action(page, 'Close session')
         dialog.get_by_label('Closure reason',exact=True).fill('Reviewed test clinic closure')
-        dialog.get_by_role('button',name='Calculate impact',exact=True).click()
         expect(dialog.get_by_text('Not saved yet.',exact=False)).to_be_visible(timeout=20000)
-        save_dialog(dialog,'Apply previewed draft change')
+        save_dialog(dialog,'Close 1 session')
         expect(session_row(page).get_by_text('Closed',exact=True)).to_be_visible()
         # The calendar grid shows the closed session with its reason.
         pick_view(page,'Week')
@@ -148,10 +146,9 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         expect(page.get_by_role('checkbox',name=re.compile('^Select ')).first).to_be_checked()
         page.locator('#selection-bar').get_by_role('button',name='Close sessions',exact=True).click()
         form=page.get_by_role('dialog');form.get_by_label('Closure reason',exact=True).fill('Preview one exact cancellation')
-        form.get_by_role('button',name='Calculate impact',exact=True).click()
         expect(form.get_by_text('Not saved yet.',exact=False)).to_be_visible()
         assert not any(s['cancelled'] for s in h.detail(w)['shifts'])
-        save_dialog(form,'Apply previewed draft change')
+        save_dialog(form,'Close 1 session')
         assert sum(s['cancelled'] for s in h.detail(w)['shifts'])==1
         assert h.detail(w)['workspace']['status']=='draft'
         # Only per-viewer display preferences and the sign-in page's remembered account (with its expiry timestamp) may be

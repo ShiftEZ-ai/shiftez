@@ -55,10 +55,10 @@ def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, l
           document.body.append(list);
           candidateList({result,list,search:document.createElement('input'),code:()=>'',replace:false,assign:()=>{}});
         }""", result)
-        row = page.locator('#fill-reasons-fixture .wk-blocked li').filter(has_text=name)
-        expect(row.locator('.wk-blocked-cause')).to_have_text('Scheduled participation exceeds the configured maximum')
-        expect(row.get_by_text('11 more reasons', exact=True)).to_be_visible()
-        expect(row.get_by_role('button', name=f'Break rule and assign {name}', exact=True)).to_have_count(0)
+        group = page.locator('#fill-reasons-fixture .wk-blocked-group').filter(has_text=name)
+        expect(group.locator('.wk-blocked-cause')).to_have_text('Scheduled participation exceeds the configured maximum')
+        expect(group.get_by_text('11 more reasons', exact=True)).to_be_visible()
+        expect(group.get_by_role('button', name=f'Break rule and assign {name}', exact=True)).to_have_count(0)
     finally:
         context.close()
 

@@ -1,7 +1,7 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
-import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive,FOCUS_CONTROLS,keepFocus} from './dom.js';
-import {get,keptRead,forgetInflight,ApiError,onSessionReset,sessionChanged,type KeptReadOptions} from './api.js';
+import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,menu,menuItem,menuSource,opens,type MenuEntry,notify,download,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive,FOCUS_CONTROLS,keepFocus} from './dom.js';
+import {get,keptRead,forgetInflight,downloadBlob,ApiError,onSessionReset,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
 import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,gateBusy,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {isClosed} from './planner_logic.js';
@@ -10,7 +10,7 @@ import {collectionToolbar,builtinViewItems,savedViewItems,optionMenu,readViews,c
 import {treeMatches,lineMatches} from './conditions.js';
 import type {Row} from './types.js';
 import type {Conditions,FindingFixPrefill,FixList as FixListWire,FixListCause,FixListDetail,FixListLean,FixListSummary,RotaReviewItem,RotaItemDecision} from './generated.js';
-import {FIX_ACTION_LABELS} from './generated.js';
+import {DIAGNOSTICS_EXPORT_FORMATS,FIX_ACTION_LABELS} from './generated.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ruleProblemMark,type RuleNotice} from './rule_notices.js';
 
@@ -23,6 +23,35 @@ import {ruleProblemMark,type RuleNotice} from './rule_notices.js';
  *  lines, who and since) to the fields this client reads: one place, and a renamed server field fails the build here. */
 export type FixLevel=FixListCause['level'];
 export type FixActionKind=FixListCause['action']['kind'];
+export type DiagnosticsExportFormat=(typeof DIAGNOSTICS_EXPORT_FORMATS)[number];
+export type FixListExportSort='priority'|'new';
+export interface FixListExportOptions{
+  format?:DiagnosticsExportFormat;
+  groupVersionId?:string|null;
+  level?:FixLevel|null;
+  remediationType?:FixListCause['remediation_type'];
+  sort?:FixListExportSort;
+  revision?:number|null;
+  fingerprint?:string|null;
+}
+/** Canonical server path for the full, untruncated, reconciled diagnostics export of a rota's Fix list. */
+export function fixListExportPath(workspaceId:string,opts:FixListExportOptions={}):string{
+  const params=new URLSearchParams();
+  params.set('format',opts.format||'csv');
+  if(opts.groupVersionId)params.set('group_version_id',opts.groupVersionId);
+  if(opts.level)params.set('level',opts.level);
+  if(opts.remediationType)params.set('remediation_type',opts.remediationType);
+  if(opts.sort&&opts.sort!=='priority')params.set('sort',opts.sort);
+  if(opts.revision!=null)params.set('revision',String(opts.revision));
+  if(opts.fingerprint)params.set('fingerprint',opts.fingerprint);
+  return `/api/workspaces/${encodeURIComponent(workspaceId)}/fix-list/export?${params.toString()}`;
+}
+/** Download the full reconciled diagnostics export using the shared binary download path. */
+export async function downloadFixListDiagnostics(workspaceId:string,opts:FixListExportOptions={},downloader:typeof downloadBlob=downloadBlob):Promise<void>{
+  const format=opts.format||'csv';
+  const result=await downloader(fixListExportPath(workspaceId,{...opts,format}));
+  download(result.blob,result.filename||`rota-diagnostics.${format}`);
+}
 export interface FixRuleLine{rule_id:string;line_id?:string|null;line:number|null;slot?:string|number|null;href?:string|null;
   source_kind?:'policy'|'fact';policy_revision?:number|null;comparison?:string|null;catalogue_id?:string|null;
   adjustable?:boolean|null;exception_allowed?:boolean|null;name?:string|null;person_id?:string|null}
@@ -574,8 +603,10 @@ export interface FixPageHooks extends FixHooks{
   step:FixStep;
   /** The rota's whole Fix list as the page holds it (an edit's fix_list_delta applied, no read per edit); a scheduling
    *  group's view still reads its own. Unset: read it. */
-  read?:()=>Promise<FixList>;
+  read?:(force?:boolean)=>Promise<FixList>;
   checkSummary?:(summary:FixSummary)=>FixSummary;
+  /** Optional binary downloader override for diagnostics export (defaults to api.ts downloadBlob). */
+  downloadExport?:typeof downloadBlob;
 }
 /** Whether a cause meets a view's Filter. Its plain rows (`filters`): the rule lines' population (who) names one of a
  *  property's values, or someone in the cause has one. The rest of its tree (`conditions`) is read with the shared
@@ -600,9 +631,11 @@ const rankOf=(c:FixCause,sort:FixView['sort'])=>(c.safety?0:2)+(sort?.[0]==='new
  *  Search, Filter by people, Group: Level / Rule, Sort: Checks cleared / Newest, then All checks as a built-in view),
  *  the rota-wide gate, the levels, and with a view on, "Outside this view". Read-only without `act`. Phones too (D10). */
 export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPageHooks){
-  const [list,savedOutcome]=await Promise.all([h.read&&!h.planning?.group_version_id?h.read():readFixList(workspaceId,h.planning?.group_version_id),readViews<FixView>('fix-list')]);
+  const [initialList,savedOutcome]=await Promise.all([h.read&&!h.planning?.group_version_id?h.read():readFixList(workspaceId,h.planning?.group_version_id),readViews<FixView>('fix-list')]);
+  let list=initialList;
   // maintenance: with scheduling groups, the list opens grouped by them (Mine to fix · Linked · Other groups · No group).
-  const planning=planningOf(list)||h.planning||null,grouped=!!planning&&attributed(list.causes),plain:FixView={filters:{},conditions:null,group:grouped?'scheduling':'',sort:null};
+  let planning=planningOf(list)||h.planning||null;
+  const grouped=!!planning&&attributed(list.causes),plain:FixView={filters:{},conditions:null,group:grouped?'scheduling':'',sort:null};
   let views:SavedView<FixView>[]=savedOutcome.status==='unavailable'?[]:savedOutcome.data,viewsError:unknown=savedOutcome.status==='unavailable'?savedOutcome.error:null,activeId='',view:FixView={...plain},q='';
   // The page drawn again, or reloaded, keeps this rota's Filter, Group and Sort (never the search text).
   type Kept={workspace:string;active:string;view:FixView};
@@ -666,6 +699,58 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
     for(const li of body.querySelectorAll<HTMLElement>('.fix-list>li[data-cause]'))li.hidden=!!words&&!(li.textContent||'').toLowerCase().includes(words);bar.shown(words?body.querySelectorAll('.fix-list>li[data-cause]:not([hidden])').length:h.all?.length||0,list.causes.length,['issue','issues']);};
   const take=(v:SavedView<FixView>|null)=>{activeId=v?.id||'';view=v?{filters:{...v.definition.filters},conditions:v.definition.conditions||null,group:v.definition.group||'',sort:v.definition.sort||null}:{...plain};draw();};
   const same=(d:FixView)=>JSON.stringify([d.filters||{},d.conditions||null,d.group||'',d.sort||null])===JSON.stringify([view.filters,view.conditions||null,view.group,view.sort]);
+  const exportBtn=opens(el('button',{type:'button',class:'button secondary',
+    'aria-label':'Export diagnostics','data-tip':'Download full reconciled diagnostics','data-export-diagnostics':''},
+    icon('download'),el('span',{},'Export')) as HTMLButtonElement,'menu');
+  const shownCount=()=>q.trim()?body.querySelectorAll('.fix-list>li[data-cause]:not([hidden])').length:(h.all?.length??list.causes.length);
+  const runExport=async(format:DiagnosticsExportFormat)=>{
+    if(exportBtn.disabled)return;
+    exportBtn.disabled=true;exportBtn.setAttribute('aria-busy','true');
+    try{
+      await downloadFixListDiagnostics(workspaceId,{
+        format,
+        groupVersionId:planning?.group_version_id,
+        sort:view.sort?.[0]==='new'?'new':'priority',
+        revision:list.revision,
+        fingerprint:list.fingerprint,
+      },h.downloadExport);
+    }catch(error){
+      if(sessionChanged(error))return;
+      if(error instanceof ApiError&&(error.status===409||STALE.has(error.code))){
+        forgetFixList(workspaceId,Number(list.revision??0));
+        try{
+          const fresh=await (h.read&&!planning?.group_version_id?h.read(true):readFixList(workspaceId,planning?.group_version_id));
+          if(!alive(exportBtn))return;
+          list=fresh;
+          planning=planningOf(list)||h.planning||null;
+          draw();
+          notify('The list changed. Try again.','warning');
+        }catch(refreshError){
+          if(!sessionChanged(refreshError))notify((refreshError as Error).message||'Export failed','error',undefined,refreshError);
+        }
+        return;
+      }
+      notify((error as Error).message||'Export failed','error',undefined,error);
+    }finally{
+      if(alive(exportBtn)){exportBtn.disabled=false;exportBtn.removeAttribute('aria-busy');}
+    }
+  };
+  const exportLabels:Record<DiagnosticsExportFormat,string>={csv:'CSV (.csv)',xlsx:'Excel (.xlsx)',html:'Printable HTML (.html)'};
+  const exportEntries=(close:()=>void):MenuEntry[]=>{
+    const total=list.causes.length,shown=shownCount();
+    const entries:MenuEntry[]=[{
+      group:'Export full diagnostics',
+      items:DIAGNOSTICS_EXPORT_FORMATS.map(fmt=>menuItem(
+        exportLabels[fmt],'download',()=>{close();void runExport(fmt);},{'data-export-format':fmt,'data-view-key':`export:${fmt}`})),
+    }];
+    if((narrows(view)||!!q.trim())&&shown<total){
+      entries.push(el('p',{class:'dt-col-note','data-export-scope-note':''},`All ${total} problems, not only the ${shown} shown`));
+    }
+    return entries;
+  };
+  const exportKeep=`[data-fix-rota="${typeof CSS!=='undefined'&&typeof CSS.escape==='function'?CSS.escape(workspaceId):workspaceId}"] button[data-export-diagnostics]`;
+  menuSource(exportBtn,(_a,close)=>exportEntries(close));
+  exportBtn.addEventListener('click',()=>menu(exportBtn,'Export full diagnostics',exportEntries,{placement:'below-end',keep:exportKeep}));
   const bar=collectionToolbar({label:'Fix list',key:'fix-list',
     saved:{name:()=>active()?.name||'',defaultName:()=>'Fix list',dirty:()=>!!active()&&!same(active()!.definition),
       unavailable:()=>viewsError?{error:viewsError,retry:retryViews}:null,
@@ -678,7 +763,8 @@ export async function fixListPage(target:HTMLElement,workspaceId:string,h:FixPag
       fields:()=>(h.fields||[]).filter(f=>f.choices.length).map(f=>({...f,kind:'multiple_choice' as const})),
       get:()=>stateOf(view),set:n=>{view={...view,filters:n.filters,conditions:n.conditions};draw();}}):undefined,
     group:{options:[{key:'',label:'Level'},{key:'rule',label:'Rule'},...(grouped?[{key:'scheduling',label:'Scheduling group'}]:[])],value:()=>view.group,set:k=>{view={...view,group:k as FixView['group']};draw();},active:()=>view.group!==plain.group,defaultKey:plain.group},
-    sort:{options:[{key:'new',label:'Newest'}],value:()=>view.sort,set:v=>{view={...view,sort:v?['new','desc']:null};draw();},directions:false,defaultLabel:'Checks cleared',active:()=>!!view.sort}});
+    sort:{options:[{key:'new',label:'Newest'}],value:()=>view.sort,set:v=>{view={...view,sort:v?['new','desc']:null};draw();},directions:false,defaultLabel:'Checks cleared',active:()=>!!view.sort},
+    actions:[exportBtn]});
   // The key follows the rows shown: a redraw, a view, a search that hides rows in place (dom.ts legend `follow`).
   target.append(el('div',{class:'fix-page','data-fix-rota':workspaceId},bar.root,body,key.follow([body])));
   h.redraw=draw;

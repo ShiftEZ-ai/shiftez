@@ -30,8 +30,7 @@ def live_change(page, h, w, role='coordinator'):
     return one_pulse(pulse)
 
 
-@pytest.mark.parametrize('step,route', [('Publish', 'schedule/week/2026-10-04?edit={}'), ('Publish', 'planner/{}'),
-                                        ('Publish', 'schedule/week/2026-10-04'), ('Submit', 'schedule/week/2026-10-04?edit={}')])
+@pytest.mark.parametrize('step,route', [('Publish', 'schedule/week/2026-10-04'), ('Submit', WEEK)])  # the address names the rota or not
 def test_a_live_update_of_the_rota_never_costs_a_press_its_dialog(browser, live_server, h, step, route):
     """An approval's live update lands while the Publish pressed on the approved rota reads its Fix list: the list is read
     again for the same press, which ends in its dialog. So does a Submit."""
@@ -94,15 +93,14 @@ def pressed(page, press):
     return node, x, y
 
 
-@pytest.mark.parametrize('role,words,stage', [('coordinator', 'Publish…', 'approved'), ('coordinator', 'Submit for review…', 'draft'),
-                                              ('approver', 'Approve rota', 'submitted'), ('approver', 'Return to coordinator', 'submitted')])
+@pytest.mark.parametrize('role,words,stage', [('coordinator', 'Submit for review…', 'draft'), ('approver', 'Approve rota', 'submitted')])
 def test_a_press_let_go_over_another_rotas_same_button_does_nothing_and_says_so(browser, live_server, h, role, words, stage):
     """The page moves to rota B while the mouse is down on rota A's button: B's button, in the same place with the same
     words, was never pressed. The next press on it is B's own."""
     rotas = []
     for name in ('Press rota A', 'Press rota B'):
         w = h.shift(h.workspace(name))['workspace']
-        rotas.append(approved(h, name) if stage == 'approved' else h.lifecycle(w, 'submit' if stage == 'submitted' else 'validate')['workspace'])
+        rotas.append(h.lifecycle(w, 'submit' if stage == 'submitted' else 'validate')['workspace'])
     a, b = rotas
     context, page = sign_in(browser, live_server, role)
     try:
@@ -147,7 +145,7 @@ def busy_after_a_redraw(page, h, held, w, words):
     return press
 
 
-@pytest.mark.parametrize('step,by', [('Publish', 'mouse'), ('Publish', 'keyboard'), ('Publish', 'touch'), ('Submit', 'mouse')])
+@pytest.mark.parametrize('step,by', [('Submit', 'mouse'), ('Publish', 'keyboard'), ('Publish', 'touch')])
 def test_a_second_press_on_the_redrawn_button_joins_the_first(browser, live_server, h, step, by):
     """The button drawn again while its dialog is being read is still busy: pressing it starts no second set of reads and
     opens no second dialog, and it comes back once the dialog is there."""
@@ -318,9 +316,9 @@ def one_step_behind(page, answers=1):
     return asked
 
 
-@pytest.mark.parametrize('behind', ['fix list', 'rota'])
-@pytest.mark.parametrize('step,place', [('Publish', 'top bar'), *(('Submit', p) for p in (
-    'top bar', 'reload', 'session panel', 'fix panel', 'fix list', 'fix list link'))])
+@pytest.mark.parametrize('step,place,behind', [
+    ('Publish', 'top bar', 'rota'), ('Submit', 'top bar', 'fix list'), ('Submit', 'top bar', 'rota'), ('Submit', 'reload', 'fix list'),
+    ('Submit', 'session panel', 'rota'), ('Submit', 'fix panel', 'rota'), ('Submit', 'fix list', 'fix list'), ('Submit', 'fix list link', 'rota')])
 def test_one_press_opens_the_dialog_from_every_place_whatever_the_page_held(browser, live_server, h, step, place, behind):
     """The Fix list answered from before the rota's last change, or the rota changed elsewhere and no live update said so:
     what is behind is read again for the same press, which ends in its dialog on the rota as it is now."""

@@ -1928,7 +1928,9 @@ def _write_phase(state, phase):
 
 
 @contextmanager
-def transaction(engine, write: bool = False, *, deadline=None, context=None, serialize=True):
+def transaction(engine, write: bool = False, *, deadline=None, context=None, serialize=True, snapshot=False):
+    """One transaction. ``snapshot``: a read that sees one state of the database throughout, on ``engine`` itself, so that
+    what this process keeps for the engine is found (an engine derived with other options has nothing kept)."""
     settings = engine.get_execution_options().get("rota_write_settings") or Settings()
     # Bulk imports/fixture setup use this primitive too; retry_write owns the command's total budget.
     connection = None
@@ -1949,8 +1951,10 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
     committed = quarantined = False
     try:
         cookie = request_db is not None and request_db.has_session_cookie
-        if write or cookie or deadline is not None:
+        if write or cookie or deadline is not None or snapshot:
             connection = engine.connect()
+            if snapshot and engine.dialect.name == 'postgresql':
+                connection.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
             session.bind = connection
             if not write and cookie:
                 session.info['_restart_auth_read'] = True
@@ -1964,6 +1968,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
             if engine.dialect.name == "sqlite":
                 connection.connection.driver_connection.set_progress_handler(
                     lambda: int(time.monotonic() >= deadline), 1000)
+        if snapshot and engine.dialect.name == 'sqlite':
+            session.execute(text('BEGIN'))
         if write:
             session.connection()
             log.info("write_connection_acquired", extra={**state["context"], "pool_wait_ms": round((time.monotonic() - started) * 1000, 2)})
@@ -2010,7 +2016,7 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
         with _write_phase(state, "operation") if write else nullcontext():
             yield session
         activity = session.info.get('_session_activity')
-        snapshot = engine.get_execution_options().get('isolation_level') == 'REPEATABLE READ'
+        snapshot = snapshot or engine.get_execution_options().get('isolation_level') == 'REPEATABLE READ'
         if write:
             with _write_phase(state, "flush"):
                 session.flush()

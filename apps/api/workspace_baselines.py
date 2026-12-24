@@ -17,7 +17,6 @@ from sqlalchemy.orm import defer, object_session
 from sqlalchemy.orm.attributes import set_committed_value
 
 from . import models as m
-from .db import _root_engine
 from .errors import require
 from .serialization import clear_generation_recovery_marker, generation_defaults_record, json_value, record
 from .settings import Settings
@@ -1726,7 +1725,7 @@ def _store_verified_baseline(db, row, payload, organisation_id):
         return
     if state := db.info.get('_verified_baseline_state'):
         _prune_dead_baseline_state(state)
-    engine_ref = ref(_root_engine(db.get_bind().engine))
+    engine_ref = ref(db.get_bind().engine)
     key = (engine_ref, organisation_id, *_baseline_cache_meta(row))
     with _VERIFIED_BASELINES_LOCK:
         for existing in [k for k in _VERIFIED_BASELINES
@@ -1751,7 +1750,7 @@ def latest(db, workspace_id, *, include_payload=True):
 
 def latest_for_verified(db, workspace_id, organisation_id):
     """Read the latest baseline in one query, skipping TOAST payload transfer on a process-cache hit."""
-    engine_ref = ref(_root_engine(db.get_bind().engine))
+    engine_ref = ref(db.get_bind().engine)
     cached_key, cached_payload = (_cached_baseline_entry(engine_ref, organisation_id, workspace_id)
                                   if organisation_id else (None, None))
     if cached_key is None:
@@ -1915,7 +1914,7 @@ def verify(row):
             dept = db.get(m.Department, row.department_id)
             if dept is not None:
                 organisation_id = dept.organisation_id
-                key = (ref(_root_engine(db.get_bind().engine)), organisation_id, *_baseline_cache_meta(row))
+                key = (ref(db.get_bind().engine), organisation_id, *_baseline_cache_meta(row))
                 cached = _lookup_verified_baseline(key)
                 if cached is not None:
                     return cached

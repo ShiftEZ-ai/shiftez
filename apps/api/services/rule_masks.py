@@ -11,7 +11,6 @@ from threading import Lock
 from weakref import ref
 
 from apps.api import models as m
-from apps.api.db import _root_engine
 
 LIMIT = 32  # rotas x input versions
 # Masks held across all entries. Each costs about 200 bytes, so this is about 100 MB per API process. One rota at
@@ -25,7 +24,7 @@ _LOCK = Lock()
 def rule_masks(db, workspace):
     """The `masks` store of packages.domain.rule_map.rule_map for this rota."""
     organisation_id = db.get(m.Department, workspace.department_id).organisation_id
-    scope = ref(_root_engine(db.get_bind().engine)), organisation_id, workspace.id
+    scope = ref(db.get_bind().engine), organisation_id, workspace.id
 
     def held(token):
         key = (*scope, token)

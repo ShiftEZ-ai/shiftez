@@ -244,8 +244,10 @@ def test_sessions_inspected_before_the_writer_are_not_inspected_again(h, world, 
     monkeypatch.setattr(errors, 'incompatible_supervision', inspecting)
     edit(h, w, shift, [])
     lists = [value for value in inspected if isinstance(value, list) and 'participants' in value[0]]
-    kept = [value for value in inspected if isinstance(value, dict) and 'shifts' in value]
-    assert [len(rows) for rows in lists] == [2] and [value['shifts'] for value in kept] == [None]
+    # Under the writer: the change set without them, then the receipt with the one session of the reply.
+    written = [value['shifts'] for value in inspected if isinstance(value, dict) and 'shifts' in value]
+    assert [len(rows) for rows in lists] == [2]
+    assert written[0] is None and [[row['id'] for row in rows] for rows in written[1:]] == [[shift['id']]]
     with transaction(h.app.state.engine) as db:
         change = db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == w['id'])
                             .order_by(m.ChangeSet.resulting_content_revision.desc())).first()

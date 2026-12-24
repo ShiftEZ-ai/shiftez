@@ -1570,14 +1570,10 @@ def execute(engine, settings, token, csrf, idempotency_key, command, correlation
         deadline = planning_preparation.write_deadline(engine)
     # A session edit is also read and evaluated here, before it queues for the writer: from one snapshot.
     editing, prepared_edit = command.kind == 'shift.update', None
-    reader = (engine.execution_options(isolation_level='REPEATABLE READ', postgresql_readonly=True)
-              if editing and engine.dialect.name == 'postgresql' else engine)
     try:
         # Refuse obvious forbidden roles before queuing for the department writer.
-        with transaction(reader, deadline=deadline) as db:
+        with transaction(engine, deadline=deadline, snapshot=editing) as db:
             if editing:
-                if engine.dialect.name == 'sqlite':
-                    db.execute(text('BEGIN'))
                 db.info['_request_parents'] = {}  # one snapshot: the department and organisation are read once
             require_current_schema(db)
             actor = authenticate(db, token, csrf, write=True, settings=settings)

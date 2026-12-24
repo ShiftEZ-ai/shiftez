@@ -4,7 +4,11 @@
 
 - **Trunk-based development:** `main` is the single long-lived branch and stays releasable.
 - **Pull requests:** Open focused PRs from short-lived topic branches into `main` using standard GitHub pull requests.
-- **Merge strategy:** Squash merge once required checks pass. Keep commits clean and atomic so any change is easy to review or revert.
+- **Merge strategy:** Squash merge once `ci-gate` and `review-gate` are both green, by name, on the final head commit, and have the merge match that commit (`gh pr merge --squash --match-head-commit <sha>`). The `main` ruleset requires both checks and nobody can bypass it. Keep commits clean and atomic so any change is easy to review or revert.
+- **Ordinary changes** (client only, tests only, docs, routine API reads): The author merges their own pull request.
+- **High-risk changes** (domain, solver, worker, stored jobs, migrations, auth, and anything that writes mandatory clinical safety rules): Coordinate these merges and land them one at a time. Until `ci-gate` starts a full run for these paths by itself, the final head commit also needs a full test run (the `full-ci` label or a manual run). It always needs an independent review, even where `review-gate` does not ask for one; add the `needs-review` label in that case.
+- **Red `main`:** Whoever merged last investigates first and announces that they own it. Pause further merges in the affected area until the cause is clear.
+- **Failing checks:** Never re-run a failing or flaky check until it turns green. Find the cause and fix it.
 
 ## Continuous Integration
 

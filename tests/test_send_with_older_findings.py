@@ -66,6 +66,7 @@ def test_a_replacement_is_sent_and_published_beside_another_unresolved_absence(b
     causes = [c for c in h.get('approver', f"/api/workspaces/{sent['id']}/fix-list")['causes'] if c['level'] == 'must']
     assert absent in {(row['code'], row['person_id']) for c in causes for row in c['evidence']}
     assert causes and all(c['already_published'] and not c['acknowledgement'] for c in causes)
+    assert not any((c.get('workflow_effect') or {}).get('blocks_submission') for c in causes)
     approved = h.lifecycle(sent, 'approve', 'approver')['workspace']
     latest = h.lifecycle(approved, 'publish')['publication_id']
     people = [[p['person_id'] for p in sh['participants']]

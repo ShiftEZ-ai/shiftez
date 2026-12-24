@@ -1331,7 +1331,7 @@ def planning_projection(data, groups, value, *, identity_id, selected_version_id
         classification = ('coupling' if len(responsible) > 1 or responsible and unassigned else
             'unassigned' if unassigned or not responsible else 'mine' if selected_id in responsible else 'other_pending')
         partition[classification] += 1
-        blocking = cause['level'] == 'must' and not cause.get('acknowledgement')
+        blocking = cause['level'] == 'must' and not cause.get('acknowledgement') and not cause.get('already_published')
         for gid in responsible:
             totals[gid][cause['level']] += 1
             totals[gid]['acknowledged'] += int(bool(cause.get('acknowledgement')))
@@ -1384,4 +1384,5 @@ def planning_projection(data, groups, value, *, identity_id, selected_version_id
         'groups': [{'group_id': gid, 'group_version_id': g['version_id'], 'name': g['name'],
             'filled': fill[gid]['places_filled'], 'total': fill[gid]['places_needed'],
             'is_mine': gid in editable, **totals[gid], 'ready': not any(c['level'] == 'must' and
-                not c.get('acknowledgement') and gid in c['attribution']['group_ids'] for c in causes)} for gid, g in sorted(heads.items())]}}
+                not c.get('acknowledgement') and not c.get('already_published') and gid in c['attribution']['group_ids']
+                for c in causes)} for gid, g in sorted(heads.items())]}}

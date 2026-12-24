@@ -546,7 +546,7 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 /* The long wait reviewed: nothing is drawn over a skeleton; past 15 s one quiet line in flow at its top,
    "Still loading · 0:18", its clock ticking. It takes its room from the skeleton's rows (clipped), never from below.
    Also above a page that stays while it is read again (:where: the start-up screen's own rule below stays the stronger). */
-.loading>.sk-slow,:where(#main>div)>.sk-slow{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1-5);margin:0 0 var(--space-1-5);line-height:18px;color:var(--muted);font-size:var(--text-sm)}
+.loading>.sk-slow,:where(#main,#main>div)>.sk-slow{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1-5);margin:0 0 var(--space-1-5);line-height:18px;color:var(--muted);font-size:var(--text-sm)}
 .loading:not(.sk-boot):has(>.sk-slow){overflow:hidden}
 /* Boot loading lives in @layer components after .loading>.sk-slow so its padding and negative margin win without shifting the centred heading or bar. */
 .loading.sk-boot{width:160px;padding:var(--space-1) 0 0}

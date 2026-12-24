@@ -511,9 +511,15 @@ and a desktop window narrowed below it gets the same rule at once.
   why a press on Submit for review… or Publish… opened no dialog never fades: it stays until the next press, until its
   reason is gone or until the person leaves the rota; a message stays while focus or the pointer is in it, and Esc, Undo or Dismiss hand focus back to the control it came
   from, as does an Undo that turns its message into a saving note. Not F6 (the browser's move to its address bar).
-- A failed refresh (server error or offline) never presents saved data as current: a page showing data keeps its header,
-  toolbar and data under one banner, "Couldn’t refresh · showing data from HH:MM" (with the day when it is not today; a server error adds the server's message when it is a sentence for people, its problem detail, never a bare status phrase such as "Service unavailable") with Retry inside it (app.ts
-  `showStale`); on a rota, its Fix list, a person's own schedule or a published rota the footer and an open session's panel say "May be out of date" too, "Ready" becomes "Was ready" and "All clear" "Was clear", a refusal (403, 404) takes everything of it away at once, another week, view or version that fails is an error and never the old days, and Submit, Approve and Publish wait for a read; a page that showed nothing shows `readFailed()` (above): "Couldn’t load <page>." with the same server-message rule and Retry inside it, plus Report this problem on a 5xx or lost connection. In a tab still
+- **What stays on screen.** One rule for every page (`app.ts` `drawPage`), and for a list read again in place (`dom.ts` `keptListFailed`):
+  - The same person, roles, department and address: the page stays. Another week, view, version or record is never shown under the old one.
+  - Read again: it stays until the new one is ready, not to be used while the person waits for it (`sameShown`; the Schedule's grid: `keep`).
+  - Failed (a server error, no answer, or an unreadable one): it stays with its time, "Couldn’t refresh · showing data from HH:MM"; after a 503 or no answer it is read again by itself.
+  - Refused (403, 404), or another person, role or department: everything of it goes at once, with its panels, counts and kept copies.
+- The failed notice (`showStale`) is one banner above the page's header and toolbar with Retry inside it; it names the day when that is not today, and adds the server's
+  message when it is a sentence for people, never a bare status phrase such as "Service unavailable". On the Schedule the footer and an open session's panel say "May be out
+  of date" too, "Ready" becomes "Was ready" and "All clear" "Was clear", and Submit, Approve and Publish wait for a read. A page that showed nothing shows `readFailed()`
+  (above): "Couldn’t load <page>." with Retry, plus Report this problem on a 5xx or lost connection. In a tab still
   running an older bundle than the pulse's `build`, that failure reloads once onto the new one ("Updated to the latest
   version"), or, with anything unsaved open, offers "Reload to update" instead and keeps the update bar. A
   reload waits for a save of the person's own; one that was refused or not confirmed keeps the page and its reason. An
@@ -599,8 +605,8 @@ and a desktop window narrowed below it gets the same rule at once.
   accent bar under the top bar (`topProgress`) only for a wait over 300 ms that the person started — opening a page or
   address, their Refresh or Retry, their own save — as a slow, soft sweep (2.4 s, no glow; still under reduced motion).
   Background work never shows it: live updates, polling, the automatic check, the whole-rota read;
-  a page read again at its own address (after a save made on it, Refresh, Retry) stays on screen, inert, until the new one is
-  ready, with the **Still loading line** below past 15 s (`app.ts` `sameShown`, `loading.ts` `stillLoading`);
+  a page that stays while the person waits for it to be read again (**What stays on screen**, above) has the **Still loading
+  line** over it past 15 s (`loading.ts` `stillLoading`);
   a background redraw keeps the page on screen and usable and swaps it quietly: never a placeholder over content already
   shown, and the row being read stays where it is (Home: `home.ts` `patchHome`, `holdPlace`; the Schedule's grid and
   Auto-schedule panel: `app.ts` `plannerScroll`, `autoPanelScroll`). A skeleton in the page's own layout

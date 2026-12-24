@@ -3,7 +3,7 @@ import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from 
 import {sameControl,type ControlKey} from './focus_key.js';
 import type {NotPerson,Catalogues} from './types.js';
 import type {TableViewDefaults} from './generated.js';
-import {ApiError,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
+import {ApiError,notReadable,UnavailableChange,get,onSessionReset,sessionChanged,sessionKey,takeUndo,unexpectedError,savingWords,awaitingApproval,staffingApprovalWaiting,withdrawApprovals,redoable,redoDraft,ownErrors,maybeSavedKind,savedAfterAll,ownSavesSent,SAVED_AFTER_ALL,SAVED_WITHOUT_EDITS,STILL_UNCONFIRMED,detailWords,type Undone} from './api.js';
 import {fieldRules,dateInput,dateTimeInput,timeInput,dayOf,showDay,dateController,dateValue,watchDateForm,lastIncludedDate} from './date_picker.js';
 import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,sizeMounted} from './loading.js';
 import {tableColumnMenus} from './table_menu.js';
@@ -822,6 +822,17 @@ export const failedNote=(failed:string,e:unknown,retry?:()=>void,what?:string)=>
   if(retry)n.firstChild!.after(' ',button('Retry',()=>{const host=n.parentElement;retrying(retry)();if(host)focusWhenLoaded(host,n);},'secondary small',what?{'aria-label':`Retry loading ${what}`}:{}));
   return n;
 };
+/** A page's own list read again in place (a live change, a search, Show more) failed: app.ts draws a refusal as the whole
+ *  page's, so nothing of it stays, and says over the page that a live read got no answer. True once the page says it. */
+export const pageListFailed=(e:unknown,list:HTMLElement,live=false):boolean=>typeof window.dispatchEvent==='function'
+  &&!window.dispatchEvent(new CustomEvent('page-list-failed',{cancelable:true,detail:{error:e,list,live}}));
+/** The one note above a list that keeps its rows when it could not be read again. Refused (403, 404) it keeps nothing:
+ *  the page goes (pageListFailed), or `part`, a list that is only a part of one. */
+export function keptListFailed(status:HTMLElement,name:string,e:unknown,retry:()=>void,o:{part?:HTMLElement;live?:boolean}={}){
+  if(!o.part&&pageListFailed(e,status,o.live))return;
+  if(notReadable(e)){(o.part||status.parentElement||status).replaceChildren(readFailed(name,e,retry,name));return;}
+  status.replaceChildren(readFailed(name,e,retry,name,'The list has not been updated.'));
+}
 export interface UnavailableOptions{
   /** Retry handler (omitted when the read cannot be retried). */
   retry?:()=>void;

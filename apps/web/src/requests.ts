@@ -1,4 +1,4 @@
-import {hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
+import {keptListFailed,hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
 import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 /** Requests: leave, unavailability, weekly availability, wishes, swaps and other requests in one list with one status flow
  *. Staff see their own; coordinators and approvers review everyone's, waiting
@@ -264,7 +264,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // The page is built detached (an answer can land before it is shown): gone only once replaced (dom.ts alive).
   const gone=()=>!alive(list);
   let everyStale=false;
-  const reload=async(append=false,resetScroll=!append):Promise<boolean>=>{
+  const reload=async(append=false,resetScroll=!append,live=false):Promise<boolean>=>{
     if(visit!==sessionKey()||state.loadedSession!==visit||gone())return true;
     const q=queryNow(),keep=append&&q===state.loaded&&q===requested;requested=q;
     readStatus.replaceChildren();const mine=reading=++latest;
@@ -281,10 +281,9 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
       fill();table.refresh(resetScroll&&!keep);showMore();
       if(!keep&&panel)panel.refresh(page.items.find(r=>String(r.id)===panel!.id));
       return true;
-    }catch(e){if(q===queryNow()&&!gone()&&!sessionChanged(e))readStatus.replaceChildren(
-      readFailed('requests',e,()=>void reload(append),'requests','The list has not been updated.'));return false;}
+    }catch(e){if(q===queryNow()&&!gone()&&!sessionChanged(e))keptListFailed(readStatus,'requests',e,()=>void reload(append),{part:person?list:undefined,live});return false;}
   };
-  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false,false);
+  if(!person)liveRefresh=()=>gone()?(liveRefresh=null,undefined):reload(false,false,true);
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{if(queryNow()!==requested){state.shown=SIZE;return reload();}};
   // The link's filters as chips of their own; removing one restores the saved view (nothing of the link was saved).

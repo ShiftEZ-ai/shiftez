@@ -15,7 +15,7 @@ import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,focusRedrawnMain,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
+import {keptListFailed,pageListFailed,holdOnRefusal,FOCUS_CONTROLS,returnFocus,focusRedrawnMain,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,keepPresses,holdPress,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,onlyHolders,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -390,7 +390,7 @@ let draftReadIn='';
 /** What the last Schedule draw could not read (its published sessions or calendar), else null: an export fails that set
  *  with the read's words instead of saving the read-failure note, or a draft without its published layer, as the schedule. */
 let drawFailure:{what:string;cause:unknown}|null=null;
-/** The server's last answer that a rota, or the published days on screen, are not this person's to read, or gone (403, 404). */
+/** The server's last answer that a rota, the published days or the list on screen are not this person's to read, or gone (403, 404). */
 let lostRota:unknown=null;
 /** The rota read that failed under a draw which went on with the copy held (fixPage), by its serial. */
 let unreadRota:{serial:number;error:unknown}|null=null;
@@ -2177,7 +2177,7 @@ function setLeaveCheck(mySerial:number,check:(()=>boolean|string)|null){
 function drawnGuard(serial:number,shown:boolean){if(shown)leaveCheck=pendingLeave?.serial===serial?pendingLeave.check:null;pendingLeave=null;}
 /** What drawPage's catch branch does with the page already on screen when a draw fails:
  *  - 'ignore': sessionChanged (account switch / left page) or outdated auto-reload — touch nothing.
- *  - 'stale': unreachable (0 / 5xx) with a page already on screen — keep the page under the stale banner.
+ *  - 'stale': no usable answer (api.ts notAnswered) with a page already on screen — keep the page under the stale banner.
  *  - 'keep-expired': 401 during a background redraw with unsaved edits — keep the page and guard intact underneath
  *    the resume sign-in shade (ACCESS_REVOKED already bumped renderSerial via forgetSession; another account reloads).
  *  - 'keep-notice': background redraw with unsaved edits or outdated-tab 'ask' — keep the page and its guard intact
@@ -2314,8 +2314,16 @@ function navigate(target:string,step=false){
   if((step||pageStep()!==from)&&location.hash!==to)writeAddress(to,{push:true,state:{step:++shownStep}});else writeAddress(to);
   return openPage();
 }
-/** A rota or schedule left on screen as possibly old because the server was only unavailable: the next pulse reads it again (onPulse). */
-const readAgain=(e:unknown)=>{if(view==='schedule'&&transientRead(e))redrawOwed=true;};
+/** A page left on screen as possibly old because the server was only unavailable: the next pulse reads it again (onPulse). */
+const readAgain=(e:unknown)=>{if(transientRead(e))redrawOwed=true;};
+/** The page's own list, read again in place, failed (dom.ts pageListFailed). A refusal is the page's: it is drawn as one
+ *  refused in its draw, and nothing of it stays. A live read without an answer keeps it as possibly old, from when, and
+ *  asks again. Anything else (a search that failed) the list says itself. */
+window.addEventListener('page-list-failed',ev=>{const {error,list,live}=(ev as CustomEvent<{error:unknown;list:HTMLElement;live:boolean}>).detail;
+  if(!me||!document.querySelector('#main')?.contains(list))return;
+  if(notReadable(error)){ev.preventDefault();lostRota=error;if(view==='requests')setRequestsBadge(0);void renderPage(true,undefined,error);return;}
+  if(!live||!notAnswered(error))return;
+  ev.preventDefault();drawFailure={what:failedPageName(),cause:error};refreshFailed=true;showStale(true,error);readAgain(error);});
 /** A page opened by navigation (a link, the sidebar, Back) shows what this tab last read for it at once and checks it
  *  in the background (api.ts keptReads): a changed answer redraws it quietly, as a live update does (never under an
  *  open menu, dialog or field: the redraw is then owed); a failed check marks the page out of date. */
@@ -2893,7 +2901,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     if(keptView&&!keptView.hasAttribute('data-whole-loading'))keptView.removeAttribute('aria-busy');
     main.setAttribute('data-loaded-view',view);main.setAttribute('data-loaded-tab',routeParts[0]||'');
   };
-  if(keep)main.removeAttribute('data-loaded-view');else if(!homeNow){if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
+  if(keep){main.removeAttribute('data-loaded-view');if(waited)stillLoading(main,()=>serial===renderSerial&&!main.hasAttribute('data-loaded-view'));}
+  else if(!homeNow){if(keptBanner)main.prepend(keptBanner);if(keptFailed)main.prepend(keptFailed);main.append(body);if(previous.length){body.append(...previous.filter(n=>n!==keptBanner&&n!==keptFailed));
     // (#main only now: focusing it while empty lays the page out short, and the reader's place is lost.)
     if(document.activeElement===document.body){if(active?.isConnected)active.focus({preventScroll:true});else if(pageHeld)focusRedrawnMain(main);}staleShown(body).inert=waited;restoreTableScroll(main);restoreRulesScroll(main);revealConfigNav(main,true);
     if(waited)stillLoading(body,()=>serial===renderSerial&&body.isConnected&&previous.some(n=>n.parentNode===body));}else body.append(sk!);}
@@ -3051,7 +3060,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     const lost=!!e&&e===lostRota&&(sameRota||shownBefore.length>0||!workspaceId);  // the rota or the published days themselves, not a list beside them
     const hasShown=!lost&&(keep&&!!main.querySelector('.planner-main:not([inert])')||shownBefore.length>0);
     const sessionEnded=sessionChanged(e);
-    const unreachable=!sessionEnded&&(e instanceof ApiError&&(e.status===0||e.status>=500)||view==='schedule'&&notAnswered(e));
+    const unreachable=!sessionEnded&&notAnswered(e);
     const expired=!sessionEnded&&e instanceof ApiError&&e.status===401;
     const unsaved=unsavedNow()||!!document.querySelector('dialog[open]:not(.login-resume)');
     const early=drawFailureAction({waited,hasShown,unsaved,update:'none',sessionEnded,unreachable,expired});
@@ -3079,13 +3088,13 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     }
     // Its name, steps, counts, panels and windows go with the grid; the words someone typed are given back alone.
     const typed=lost?typedWords([document]):[];
-    if(lost){const rota=checkViewDraft();dropHoverCard();closePopover();closeDialogs();closeDock();forgetRota(rota);if(!rota&&!may('schedule.read_team')&&!staffAllDuties)clearOfflineDuties();if(frame)bareFrame(frame);}
+    if(lost){const rota=checkViewDraft();dropHoverCard();closePopover();closeDialogs();closeDock();forgetRota(rota);if(view==='schedule'&&!rota&&!may('schedule.read_team')&&!staffAllDuties)clearOfflineDuties();if(frame)bareFrame(frame);}
     keptBanner?.remove();keptFailed?.remove();
     pageFailed=true;leaveCheck=null;if(keep)main.replaceChildren(body);body.inert=false;const failed=failedNotice(retryRefresh);
     body.replaceChildren(failed,
     // A rota that fails to load must not trap the planner: every rota is one step away.
     view==='schedule'&&workspaceId?el('div',{class:'actions'},button('Show the schedule without this rota',()=>{workspaceId='';draftNone=true;void renderPage();},'secondary')):'');orient();
-    if(typed.length)showTyped('That rota is no longer available to you.',typed);}}
+    if(typed.length)showTyped(view==='schedule'?'That rota is no longer available to you.':'That page is no longer available to you.',typed);}}
 }
 
 /** DL-045: a page that didn't load is named by what the person chose, short: the open tab's label, else the nav label;
@@ -13123,7 +13132,7 @@ async function inboxPage(target:HTMLElement){
     try{const r=await get<NotificationList>(path);if(path!==inboxPath(messages.length)||!target.isConnected)return;
       const have=new Set(messages.map(n=>n.id));messages.push(...r.notifications.filter(n=>!have.has(n.id)));totals=r;
       rememberTotals(unreadOnly,r,q);sayMore();table.refresh(true);}
-    catch(e){if(!sessionChanged(e)&&target.isConnected)reportError(e,couldntLoad('more notifications')+' ');}
+    catch(e){if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('more notifications')+' ');}
     finally{loadingMore=false;}};
   // Changing Unread/All or search reads from the server and refills this list in place; an older answer is dropped.
   const reload=()=>{const path=inboxPath();
@@ -13134,7 +13143,7 @@ async function inboxPage(target:HTMLElement){
       loadedPath=path;messages.splice(0,messages.length,...r.notifications);totals=r;
       rememberTotals(unreadOnly,r,q);inboxSnapshot=inboxSig(r.notifications);sayMore();table.refresh(true);},
       e=>{if(reading===mine)reading=0;if(requestedPath===path)requestedPath=loadedPath;sayMore();
-        if(!sessionChanged(e)&&target.isConnected)reportError(e,couldntLoad('notifications')+' ');return false;})
+        if(!sessionChanged(e)&&target.isConnected&&!pageListFailed(e,target))reportError(e,couldntLoad('notifications')+' ');return false;})
       .finally(()=>{if(inflight===run)inflight=null;});
     inflight=run;return run;};
   const viewCount=(unreadOnly:boolean):number|undefined=>{const q=inboxSearchQuery();
@@ -13558,8 +13567,7 @@ async function operationsPage(target:HTMLElement){
   const load=async()=>{const path=outboxQuery();readStatus.replaceChildren();
     try{const r=await read(path);if(!r||path!==outboxQuery()||!target.isConnected)return;
       rows.splice(0,rows.length,...r.outbox);kinds.splice(0,kinds.length,...r.kinds);paint(r);outbox.refresh(true);}
-    catch(e){if(path===outboxQuery()&&target.isConnected&&!sessionChanged(e))readStatus.replaceChildren(
-      readFailed('events',e,()=>void load(),'events','The list has not been updated.'));return false;}};
+    catch(e){if(path===outboxQuery()&&target.isConnected&&!sessionChanged(e))keptListFailed(readStatus,'events',e,()=>void load(),{part:readStatus.parentElement||undefined});return false;}};
   // Returns the read (false once a failure is reported), so a failed search clears the list's busy rows.
   const refilter=()=>{operationsOffset=0;return load();};
   const head=sectionHead('Notification outbox',''),pager=el('div',{class:'dt-pager'});

@@ -2005,7 +2005,7 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
     restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
-    again = cut(source, r'\n(const readAgain = \(e\) => \{.*?\};)\n')
+    again = cut(source, r'\n(const readAgain = \([^\n]*\) => \{.*?\};)\n')
     got = node(f"const {{ApiError,sessionChanged,notReadable,notAnswered,transientRead}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
 class FakeEl {
   constructor(tag='div'){this.tag=tag.toUpperCase();this.children=[];this.parentNode=null;this.className='';this.inert=false;this._attrs={};this._connected=false;}
@@ -2089,7 +2089,8 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
   const savedStatus=el('span',{},'Department');
   const frameShown=!waited&&hasShown?{title:savedTitle,actions:[savedAction],status:[savedStatus]}:null;
   topActions.replaceChildren();footStatus.replaceChildren();
-  if(hasShown){body.append(form);main.append(body);}else main.append(body);
+  const line=el('p',{class:'sk-slow'},'Still loading');body.inert=waited;
+  if(hasShown){if(waited)body.append(line);body.append(form);main.append(body);}else main.append(body);
   renderSerial=1;quietRenderSerial=1;deferredPlannerBar=null;
   leaveCheck=dirty?()=>true:null;pendingLeave=null;
   refreshFailed=false;pageFailed=false;redrawOwed=false;
@@ -2133,6 +2134,8 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
     updateCalls,
     staleCalls,
     gone,
+    usable: !main.inert && !body.inert || !main.children.includes(body),
+    loadingLine: line.parentNode === main || line.parentNode === body && main.children.includes(body),
     waiting: [opening, listening],
     frameRestored: topActions.children.includes(savedAction) && footStatus.children.includes(savedStatus),
   };
@@ -2143,6 +2146,8 @@ const out={
   notFoundUnsaved: runCase({error:new ApiError('NOT_FOUND','Record gone.',404), waited:false, hasShown:true, dirty:true}),
   outdatedUnsaved: runCase({error:new TypeError('Unexpected shape'), waited:false, hasShown:true, dirty:true, update:'ask'}),
   refusedClean: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:false}),
+  stayedThenFailed: runCase({error:new ApiError('DATABASE_UNAVAILABLE','Busy.',503), waited:true, hasShown:true, dirty:false}),
+  stayedThenRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), waited:true, hasShown:true, dirty:false}),
   refusedNav: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:true, hasShown:false, dirty:false}),
   expiredUnsaved: runCase({error:new ApiError('SESSION_EXPIRED','Session expired.',401), waited:false, hasShown:true, dirty:true}),
   sessionChangedCase: runCase({error:new ApiError('SESSION_CHANGED','Account changed.',0), waited:false, hasShown:true, dirty:true}),
@@ -2157,6 +2162,7 @@ const out={
   ownGone: runCase({error:new ApiError('NOT_FOUND','Gone.',404), dirty:true, on:'schedule', lost:true}),
   colleaguesRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, on:'schedule', lost:true, colleagues:true}),
   teamRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, on:'schedule', lost:true, reads:true}),
+  listRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, on:'requests', lost:true}),
   besideRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, on:'schedule'}),
 };
 console.log(JSON.stringify(out));""")
@@ -2210,7 +2216,17 @@ console.log(JSON.stringify(out));""")
     for case in ('scheduleUnavailable', 'scheduleNoAnswer', 'scheduleUnreadable', 'scheduleFault'):
         assert got[case]['formKept'] and got[case]['refreshFailed'] and not got[case]['gone'], case
         assert got[case]['redrawOwed'] is (case != 'scheduleFault'), case
-    assert not got['serverError']['redrawOwed'] and got['unreadableElsewhere']['bodyWiped']
+    assert not got['serverError']['redrawOwed']
+    # So does every other page, also under an answer that is not data.
+    assert got['unreadableElsewhere']['formKept'] and got['unreadableElsewhere']['staleCalls'] == [[True, 200]]
+    assert got['unreadableElsewhere']['redrawOwed']
+
+    # A page that stayed while the person waited for it to be read again: failed, it can be used, as possibly old, without the
+    # line that said it was loading; refused, nothing of it is left.
+    assert got['stayedThenFailed']['formKept'] and got['stayedThenFailed']['usable'] and not got['stayedThenFailed']['loadingLine']
+    assert got['stayedThenFailed']['staleCalls'] == [[True, 503]] and got['stayedThenFailed']['redrawOwed']
+    assert got['stayedThenRefused']['bodyWiped'] and got['stayedThenRefused']['usable'] and not got['stayedThenRefused']['loadingLine']
+    assert got['stayedThenRefused']['staleCalls'] == []
 
     # 9. Refused or gone: everything of the days on screen, whatever is unsaved; a person's own also in the phone's saved copy.
     every = ['card', 'popover', 'dialogs', 'panel', 'kept ']
@@ -2218,6 +2234,7 @@ console.log(JSON.stringify(out));""")
         assert got[case]['bodyWiped'] and not got[case]['staleCalls'], case
         assert got[case]['gone'] == every + ['offline copy'] * copy + ['frame', 'My own words'], case
     assert got['rotaRefused']['gone'] == [*every[:4], 'kept r1', 'frame', 'My own words']
+    assert got['listRefused']['bodyWiped'] and got['listRefused']['gone'] == [*every, 'frame', 'My own words']
     assert got['besideRefused']['formKept'] and got['besideRefused']['gone'] == []
 
 

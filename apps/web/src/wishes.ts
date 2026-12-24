@@ -2,7 +2,7 @@
  * wishesPanel (a month calendar with a points meter and the list with outcomes) is where programme leads and auditors,
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
-import {withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
+import {keptListFailed,withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
@@ -129,7 +129,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
       shut.size?note(closedWords([...shut].join(', '),'the days with a lock')):'',grid,list.root);
   };
   // A month or person change that fails says so instead of leaving the old month on screen.
-  const redraw=()=>void draw().catch(e=>{section.querySelector(':scope>.read-failed')?.remove();section.prepend(readFailed('the wishes',e,redraw));});
+  const redraw=()=>void draw().catch(e=>{section.querySelector(':scope>[data-unread]')?.remove();const at=el('div',{'data-unread':''});section.prepend(at);keptListFailed(at,'the wishes',e,redraw,{part:section});});
   await draw();
   return section;
 }

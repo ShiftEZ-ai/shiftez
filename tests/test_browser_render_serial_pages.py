@@ -137,6 +137,37 @@ def test_an_overtaken_auto_schedule_draw_leaves_the_guard_to_the_page_shown(brow
         context.close()
 
 
+def test_a_rule_line_link_opens_its_line_when_a_live_refresh_was_on_its_way(browser, live_server, h):
+    """A live refresh is reading the lists when the person opens a link to a rule's line: the refresh draws the rule, and
+    the person's own draw, overtaken, builds nothing any more. The line's panel opens on the page shown."""
+    from .test_browser_rule_catalogue import catalogue_rule, flag, line
+    flag(h)
+    rule = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 4, 'level': 'mandatory'}}, note='Synthetic line')])
+    link = f"rules/duties_per_week/{rule['definition']['rule']['lines'][0]['id']}"
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        someone_changed, settled = live_changes(page)
+        navigate(page, 'planner')
+        settled()
+        held = []
+        page.route(CATALOGUES, lambda route: held.append(route))
+        someone_changed('people')
+        wait_held(page, held)
+        with page.expect_response(re.compile('/api/rules/')):
+            page.evaluate('link => {location.hash = link;}', link)
+            page.evaluate(FRAMES)
+            page.unroute(CATALOGUES)
+            for route in held:
+                route.continue_()
+        expect_loaded(page, 'rules')
+        settled()
+        expect(page.locator('.rc-line-panel').get_by_role('button', name='Close panel', exact=True)).to_be_visible()
+        assert page.evaluate('location.hash') == '#' + link
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_a_background_redraw_leaves_the_guard_with_the_page_shown(browser, live_server):
     """A live change redraws Department settings in the background: the clean form stays on screen and usable while the
     new draw reads. A change typed into it meanwhile is guarded: going to People asks first. Once the new draw is ready

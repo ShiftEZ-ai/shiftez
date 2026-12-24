@@ -672,6 +672,24 @@ console.log(JSON.stringify({beforePulse,onRequests,afterFirstNav,afterSecondNav}
     }, got
 
 
+def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_modules):
+    """Two draws of one page wait for the same lists. Only the newer one may be the page being built: an older one that
+    went on took that place, and the newer page's panels, waiting to be mounted, never opened (a rule line's link)."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    build = cut(source, r'\n\s*(if \(needsDeferredCatalogues\(\) && !keepHeldCatalogues\(keepScheduleCatalogues\)\) \{.*?buildingPage\(content\);)')
+    assert node(r"""
+let renderSerial=0,quietRenderSerial=0,deferredPlannerBar=null,answer;
+const lists=new Promise(done=>{answer=done;}),built=[],stopped=[],window={removeEventListener:(_,f)=>stopped.push(f.draw)};
+const needsDeferredCatalogues=()=>true,keepHeldCatalogues=()=>false,keepScheduleCatalogues=false,ensureCatalogues=()=>lists,
+  frameShown=false,keep=false,quiet=false;
+const draw=async()=>{const serial=++renderSerial,el=()=>serial,buildingPage=page=>built.push(page),updating=Object.assign(()=>{},{draw:serial});
+""" + build + r"""
+};
+const draws=[draw(),draw()];
+answer();await Promise.all(draws);
+console.log(JSON.stringify({built,stopped}));""") == {'built': [2], 'stopped': [1]}
+
+
 def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_until_popover_closes_or_navigation(client_modules):
     """Regression for PR 3098: while a Filter popover holds a non-own catalogue pulse on the loaded Schedule, an in-place
     Schedule redraw keeps already-hydrated catalogues without reading /api/catalogues, while navigating to another route
@@ -686,7 +704,7 @@ def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_unt
     needs_fn = cut(source, r'\n(const needsDeferredCatalogues = .*?;)\n')
     keep_fn = cut(source, r'\n(const keepHeldCatalogues = .*?;)\n')
     ensure_fn = cut(source, r'\n(function ensureCatalogues\(\) \{.*?\n\})\n')
-    draw_gate = cut(source, r'\n\s*(const keepScheduleCatalogues = .*?;\n\s*try \{\n\s*if \(denied\)\n\s*throw denied;\n\s*if \(needsDeferredCatalogues\(\) && !keepHeldCatalogues\(keepScheduleCatalogues\)\)\n\s*await ensureCatalogues\(\);)')
+    draw_gate = cut(source, r'\n\s*(const keepScheduleCatalogues = .*?;\n\s*try \{\n\s*if \(denied\)\n\s*throw denied;\n\s*if \(needsDeferredCatalogues\(\) && !keepHeldCatalogues\(keepScheduleCatalogues\)\) \{\n\s*await ensureCatalogues\(\);)')
     got = node(f"const {{withoutOwnCheck,hasListChange}}=await import({json.dumps((client_modules / 'edit_delta.js').as_uri())});" + r"""
 let me={identity_id:'i',roles:['coordinator'],organisation:{input_revision:1,availability_revision:1}};
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false,redrawOwed=false,pulseOwed=false,refreshFailed=false,drawFailure=null,
@@ -712,7 +730,7 @@ function liveNeeds(c){return paths[view].live.includes(c.scope);}
 """ + merge + defer + busy + hydrated_fn + current_fn + needs_fn + keep_fn + ensure_fn + on_pulse + r"""
 async function drawCatalogues({keep,reuseFor,serial,denied}){
 """ + draw_gate + r"""
-  }catch(e){throw e;}
+  }}catch(e){throw e;}
 }
 // 1. Non-own catalogue pulse arrives while Filter popover is open: pulse is held, catalogues marked dirty.
 await onPulse({activity:6,input_revision:2,availability_revision:1,roles:['coordinator'],changes:[{scope:'catalogue',id:null}]});

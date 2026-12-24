@@ -1451,6 +1451,50 @@ def test_a_shared_test_module_can_be_the_cause_of_the_tests_that_import_it(tmp_p
     assert guard.finish("1", TESTS_RESULT="success", BROWSER_RESULT="failure") == (0, action), guard.log
 
 
+@pytest.mark.parametrize(
+    "limits,archive,message",
+    [
+        ({}, None, None),  # The same commit is reverted when its imports can be read
+        ({}, "printf 'not a tar archive'", "could not be read"),
+        ({}, "git archive --format=tar HEAD -- tests | head -c 700", "could not be read"),  # Cut off inside a file
+        ({}, "exit 3", "exit 3"),
+        ({"TEST_ARCHIVE_SECONDS": 0.2}, "exec sleep 30", "took too long"),
+        ({"MAX_TEST_ARCHIVE_BYTES": 1000}, None, "larger than 1000 bytes"),
+        ({"MAX_TEST_ARCHIVE_BYTES": 1000}, "exec cat /dev/zero", "larger than 1000 bytes"),
+        ({"MAX_TEST_FILE_BYTES": 10}, None, "larger than 10 bytes"),
+        ({"MAX_TEST_FILES_READ": 2}, None, "more than 2 test files"),
+    ],
+)
+def test_unreadable_or_oversized_test_files_end_in_an_alert(tmp_path: Path, monkeypatch, limits, archive, message):
+    repo, _ = _init_synthetic_repo(tmp_path)
+    (repo / "tests").mkdir()
+    for name, text in (("test_a", "import tests.helpers\n"), ("helpers", "import tests.test_shared\n"), ("test_shared", "")):
+        (repo / f"tests/{name}.py").write_text(text, encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "test files")
+    green = _git(repo, "rev-parse", "HEAD")
+    (repo / "tests/test_shared.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "the failed one")
+    sha = _git(repo, "rev-parse", "HEAD")
+    for name, value in limits.items():
+        monkeypatch.setattr(ci_lkgr_revert, name, value)
+    real = subprocess.Popen
+
+    def popen(command, **options):
+        return real(["bash", "-c", archive] if archive and command[1] == "archive" else command, **options)
+
+    monkeypatch.setattr(ci_lkgr_revert.subprocess, "Popen", popen)
+    decision = ci_lkgr_revert.decide_red_main_action(
+        commit_sha=sha, failed_nodeids=["tests/test_a.py::test_x"], retry_exit_code=1, cwd=repo,
+        history=ci_lkgr_revert.read_main_history(sha, _runs(**{green: "success"}), cwd=repo, main_ref="main"))
+    if message is None:
+        assert decision.action == "open_revert_pr"
+        return
+    assert (decision.action, decision.reason) == (
+        "open_rollforward_issue", "culprit_not_isolated:test_imports_unavailable")
+    assert decision.branch is None and message in str(decision.body)
+
+
 def test_a_commit_that_changes_the_failed_test_can_be_reverted(tmp_path: Path):
     guard = GuardRun(tmp_path, "tests/test_a.py")
     guard.shard("tests-1", "tests/test_a.py::test_x")

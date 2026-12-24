@@ -48,6 +48,7 @@ import subprocess
 import sys
 import tarfile
 from tempfile import NamedTemporaryFile
+from threading import Timer
 from typing import Any
 
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -77,6 +78,11 @@ REPORTED_TESTS_HEADING = "### Reported failed test nodeids"
 NO_NAMED_TESTS_BULLET = "- _(no individual pytest nodeids reported)_"
 MAX_HISTORY_COMMITS = 200
 MAX_LISTED_CANDIDATES = 50  # GitHub limits the length of an issue
+# Several times what the repository needs. Beyond any of them the guard opens an alert instead of a revert.
+MAX_TEST_ARCHIVE_BYTES = 128 * 1024 * 1024
+MAX_TEST_FILE_BYTES = 2 * 1024 * 1024
+MAX_TEST_FILES_READ = 1500
+TEST_ARCHIVE_SECONDS = 60
 PROTECTED_BRANCHES: frozenset[str] = frozenset({"main", "master"})
 
 # Strictly repository-verified labels only.
@@ -778,24 +784,47 @@ def _module_name(path: str) -> str:
     return path.rsplit("/", 1)[-1].removesuffix(".py")
 
 
+def _read_test_sources(commit_sha: str, cwd: Path | str) -> dict[str, bytes]:
+    """Every Python file under ``tests/`` at the commit, by path. One process, because there are thousands of them."""
+    try:
+        with subprocess.Popen(
+            ["git", "archive", "--format=tar", commit_sha, "--", "tests/*.py"],
+            cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as proc:
+            assert proc.stdout is not None
+            timer = Timer(TEST_ARCHIVE_SECONDS, proc.kill)
+            timer.start()
+            try:
+                data = proc.stdout.read(MAX_TEST_ARCHIVE_BYTES + 1)
+                if len(data) > MAX_TEST_ARCHIVE_BYTES:
+                    proc.kill()
+                proc.wait()
+            finally:
+                timer.cancel()
+        if len(data) > MAX_TEST_ARCHIVE_BYTES:
+            raise GitInspectionError(f"The test files are larger than {MAX_TEST_ARCHIVE_BYTES} bytes")
+        if proc.returncode != 0:
+            raise GitInspectionError(f"git archive failed or took too long (exit {proc.returncode})")
+        sources: dict[str, bytes] = {}
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
+            for member in archive:
+                if not member.isfile():
+                    continue
+                if member.size > MAX_TEST_FILE_BYTES:
+                    raise GitInspectionError(f"{member.name} is larger than {MAX_TEST_FILE_BYTES} bytes")
+                content = archive.extractfile(member)
+                sources[member.name] = content.read() if content is not None else b""
+        return sources
+    except (tarfile.TarError, OSError, subprocess.SubprocessError, UnicodeError, ValueError) as exc:
+        raise GitInspectionError(f"The test files could not be read: {exc}") from exc
+
+
 def modules_behind_tests(commit_sha: str, test_files: Iterable[str], *, cwd: Path | str) -> set[str]:
     """Names of the modules that the test files and every conftest.py import, directly or through other test modules.
 
     Many test files borrow helpers from another one, such as ``tests/test_browser.py``, and fail when it breaks.
     """
-    try:  # One process for all files: a browser test can reach a hundred of them
-        proc = subprocess.run(
-            ["git", "archive", "--format=tar", commit_sha, "--", "tests"], cwd=cwd, capture_output=True, check=False,
-        )
-    except OSError as exc:
-        raise GitInspectionError(f"Failed to invoke git archive: {exc}") from exc
-    if proc.returncode != 0:
-        raise GitInspectionError(f"git archive failed: {_single_line(proc.stderr.decode(errors='replace'))}")
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as archive:
-        sources = {
-            member.name: archive.extractfile(member).read()
-            for member in archive if member.isfile() and member.name.endswith(".py")
-        }
+    sources = _read_test_sources(commit_sha, cwd)
     files: dict[str, list[str]] = {}
     for path in sources:
         files.setdefault(_module_name(path), []).append(path)
@@ -806,10 +835,12 @@ def modules_behind_tests(commit_sha: str, test_files: Iterable[str], *, cwd: Pat
         path = waiting.pop()
         if path in read:
             continue
+        if len(read) >= MAX_TEST_FILES_READ:
+            raise GitInspectionError(f"The failed tests import more than {MAX_TEST_FILES_READ} test files")
         read.add(path)
         try:
             tree = ast.parse(sources[path])
-        except (KeyError, SyntaxError, ValueError) as exc:
+        except (KeyError, SyntaxError, ValueError, RecursionError, MemoryError) as exc:
             raise GitInspectionError(f"The imports of {path} could not be read: {exc}") from exc
         for node in ast.walk(tree):
             if not isinstance(node, (ast.Import, ast.ImportFrom)):

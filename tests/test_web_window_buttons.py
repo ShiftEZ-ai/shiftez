@@ -9,8 +9,10 @@ LABEL = r"(?:'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|[^,()'`]|\([^()]*\))+(?:,\s*'\w
 UNSAID = re.compile(rf"(?<![\w.])(?:button|iconButton)\(({LABEL}),\s*(?:async\s*)?\(\)=>(?:\{{\s*(?:close\(\);\s*)*)?(?:void |await )?{OPENER}\(")
 # The Rules pages' own files are rebuilt in #4030.
 REBUILT = {'rule_catalogue.ts', 'rule_review.ts', 'rule_simplify.ts', 'rules_tree.ts'}
-# Lines that the open rebuilds of Configuration (#4026) and Rules (#4030) change: to be said there, then taken out here.
-OPEN_WORK = {'accounts.ts': {"'Edit session settings'"}, 'app.ts': {"'Save defaults'", "'Edit'", "'Group similar rules'"}}
+# Lines that open work changes, Configuration (#4026), Rules (#4030) and the person card (#4611): to be said there, then
+# taken out here.
+OPEN_WORK = {'accounts.ts': {"'Edit session settings'"}, 'app.ts': {"'Save defaults'", "'Edit'", "'Group similar rules'"},
+             'person_card.ts': {"'Edit '+label,'edit'", "'Add contact'"}}
 
 
 def unsaid(source):

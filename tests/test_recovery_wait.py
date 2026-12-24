@@ -141,9 +141,27 @@ def test_the_recovery_never_depends_on_the_note(lost, breaks, monkeypatch, troub
 
 @ON_POSTGRES
 @pytest.mark.parametrize('holder', ['cancel', 'another worker'])
-def test_whoever_holds_the_row_goes_first_and_nothing_of_theirs_is_lost(lost, caplog, holder):  # noqa: F811
+def test_whoever_holds_the_row_goes_first_and_nothing_of_theirs_is_lost(lost, monkeypatch, holder):  # noqa: F811
     """The note never waits for the row, so a person's Cancel never waits for the note. One that waited would run out of
-    its time here, because the lock is only given back after it, and that is logged."""
+    its time here, because the lock is only given back after it."""
+    write, ended = worker.retry_write, []
+
+    def watched(engine, operation, *args, **kwargs):
+        try:
+            result = write(engine, operation, *args, **kwargs)
+        except Exception as exc:
+            ended.append(type(exc).__name__)
+            raise
+        ended.append('done')
+        return result
+
+    def committed():
+        with transaction(lost.owner) as reader:
+            return tuple(reader.execute(select(m.Job.status, m.Job.attempts, m.Job.revision, m.Job.read_metadata)
+                                        .where(m.Job.id == lost.broken)).one())
+
+    monkeypatch.setattr(worker, 'retry_write', watched)
+    before = committed()
     with transaction(lost.owner, write=True, serialize=False) as db:
         row = db.scalar(select(m.Job).where(m.Job.id == lost.broken).with_for_update())
         if holder == 'cancel':
@@ -153,7 +171,7 @@ def test_whoever_holds_the_row_goes_first_and_nothing_of_theirs_is_lost(lost, ca
         row.read_metadata = {**row.read_metadata, 'written_meanwhile': True}
         db.flush()
         worker.note_recovery_wait(lost.engine, lost.broken, 1, 60, ValueError('Synthetic failure'))
-    assert not [record for record in caplog.records if record.getMessage() == 'job_recovery_note_failed']
+        assert ended == ['done'] and committed() == before  # skipped: neither waited nor written
     worker.note_recovery_wait(lost.engine, lost.broken, 1, 60, ValueError('Synthetic failure'))  # and after them it is too late
     assert KEY not in stored(lost) and stored(lost)['written_meanwhile']
 

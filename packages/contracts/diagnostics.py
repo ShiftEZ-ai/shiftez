@@ -119,7 +119,7 @@ API_PATH_PARTS: tuple[str, ...] = tuple("""
     planning-settings policies policy preview profile programme-calendar-entries promote-adjustment properties
     protections providers publication-audience publications published-impact pulse push pwa quotas reach readiness
     ready receipts reconcile-closures reconciliation reference-imports reference-preview references refresh
-    refresh-preview relax reopen replace-preview reports requests resolve ranked-turns resolve resolve-operand resolve-operands
+    refresh-preview relax reopen replace-preview reports requests ranked-turns resolve resolve-operand resolve-operands
     resolved restoration retirement review review-delegations review-routes rotas rotation-board rotations rows
     rule-map rules rules-explained schedule scheduling-facts score score-checks score-extraction-jobs
     score-imports score-review score-settings screenshot search selection-preview self-approval series service

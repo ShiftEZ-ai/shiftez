@@ -361,8 +361,8 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
       requireSession(generation);left();answered(null,false);return sent<T>(path,options,answered,catalogueAttempt+1,replayed,onSession);}
     response=new Response(text,{status:202,headers:response.headers});}
   // A page read that came back (fresh or revalidated): the page then shows current data (app.ts clears its stale banner).
-  const read=(!options.method||options.method==='GET')&&response.ok||response.status===304;if(read&&path!=='/api/pulse')readsOk++;
-  if(response.status===304&&cached){cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
+  const came=()=>{if(((!options.method||options.method==='GET')&&response.ok||response.status===304)&&path!=='/api/pulse')readsOk++;};
+  if(response.status===304&&cached){came();cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();
@@ -370,7 +370,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const busyRead=response.status===503&&readBusy(payload?.error?.code);
   answered(busyRead?null:[502,503,504].includes(response.status));
   // maintenance: a command answered 200 with an unreadable body (a proxy's page) did not say what happened: unknown, not success.
-  const unreadable=!parsed&&response.ok&&path==='/api/commands';
+  // So with a read: a network's own sign-in page, or a reply cut off on its way, is never the page's data (#4397).
+  const unreadable=!parsed&&response.ok&&(path==='/api/commands'||reading&&response.status!==204);
+  if(!unreadable&&response.status!==304)came();
   if(!response.ok||unreadable) {
     // A 4xx without a body is a form problem; a 5xx is the server's, not the person's.
     const error=payload.error || (response.status>=500?{code:'SERVER_ERROR',message:'The service had a problem. Try again in a moment.'}:{code:'SCHEMA_INVALID',message:'Review the form values.'});
@@ -502,6 +504,9 @@ const unknownOutcome=(e:unknown)=>e instanceof ApiError&&(e.code==='NETWORK_UNCE
  *  answer discarded with the session it belonged to says nothing. A definite refusal, whatever its status, does rule it out. */
 const mayBeSaved=(e:unknown)=>e instanceof UnconfirmedSave||unknownOutcome(e)
   ||e instanceof ApiError&&(e.code==='SESSION_CHANGED'||e.status>=500&&!definiteRefusal(e.code));
+/** The server turned the request away before it looked at the command (busy, not ready, too many requests): that says
+ *  nothing about an earlier sending of the same one. */
+const turnedAway=(e:unknown)=>e instanceof ApiError&&[429,503].includes(e.status);
 const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 // The first try with no answer by COMMAND_TIMEOUT_MS is abandoned and its outcome is unknown (confirmed as above), so
 // "Saving…" never hangs. A replay of a committed command answers at once with its receipt, so each replay gets only
@@ -549,12 +554,39 @@ const committedReceipt=<T>(key:string)=>request<{status:string;result:T}>('/api/
   .then(r=>r?.status==='committed'?r:null,e=>{if(sessionChanged(e))throw e;return e instanceof ApiError&&e.code==='RECEIPT_NOT_FOUND'?null:undefined;});
 /** The operation key of a command whose outcome stayed unknown (no answer, or a server fault): the key is kept, so the
  *  same command sent again is the same operation, and its receipt says whether this exact command committed. */
-const unconfirmedErrors=new WeakMap<object,string>();
+const unconfirmedErrors=new WeakMap<object,{key:string;kind:string;confirm:(result:unknown)=>void}>();
 /** This exact command's committed receipt after an unknown outcome (`e` as sendCommand threw it): null when the
  *  server says it never committed, undefined when that cannot be known (no kept key, or the receipt is unreadable).
  *  Another person's or another tab's command with the same target is never this receipt. */
-export const committedCommand=<T>(e:unknown)=>{const key=e&&typeof e==='object'?unconfirmedErrors.get(e):undefined;
+export const committedCommand=<T>(e:unknown)=>{const key=e&&typeof e==='object'?unconfirmedErrors.get(e)?.key:undefined;
   return key?committedReceipt<T>(key):Promise.resolve(undefined);};
+/** Keys of commands refused after an unknown answer with no receipt: that settles the earlier sending too, it is not stored. */
+const refusedKeys=new Set<string>();
+/** The kind of a save that ended without an answer and may be stored all the same (`e` as it was thrown); undefined for
+ *  any other error, a refusal that rules it out included, also one that came later for the same command. */
+export const maybeSavedKind=(e:unknown)=>{const save=mayBeSaved(e)?unconfirmedErrors.get(e as object):undefined;
+  return save&&!refusedKeys.has(save.key)?save.kind:undefined;};
+/** How long a press waits for the receipt of an earlier save before it says that the save is still not confirmed. */
+export const RECEIPT_WAIT_MS=10_000;
+/** Whether that very save went through after all, from its own receipt; the page then learns of it as of any save. False
+ *  is no proof that it did not: there may be no receipt yet, or it cannot be read now. */
+export const savedAfterAll=(e:unknown):Promise<boolean>=>openQuestion(async()=>{
+  let timer=0;
+  const late=new Promise<undefined>(done=>{timer=window.setTimeout(()=>done(undefined),RECEIPT_WAIT_MS);});
+  const receipt=await Promise.race([committedCommand<unknown>(e).catch(()=>undefined),late]).finally(()=>clearTimeout(timer));
+  if(!receipt)return false;
+  unconfirmedErrors.get(e as object)!.confirm(receipt.result);
+  return true;
+});
+/** A save dropped with the session it was asked for in, before it was sent: nothing of it reached the server. */
+export const neverSent=(e:unknown)=>e instanceof ApiError&&e.code==='SESSION_CHANGED'&&!unconfirmedErrors.has(e);
+/** What a press says that sent nothing because of an earlier save from the same form. */
+export const SAVED_AFTER_ALL='Your earlier save went through after all, so nothing was saved again.';
+export const SAVED_WITHOUT_EDITS=SAVED_AFTER_ALL+' What you changed since is not in it. Close this and open it again if you still need that.';
+export const STILL_UNCONFIRMED='Couldn’t confirm whether your earlier save went through: it may be saved already. Nothing was sent now. Check before you save again.';
+/** How many of the person's own saves this page has sent: one press that sends several has no single receipt. */
+let ownSent=0;
+export const ownSavesSent=()=>ownSent;
 const bodyId=async(body:string)=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)))].map(b=>b.toString(16).padStart(2,'0')).join('');
 // Commands on their way or waiting for their turn: a live update that would redraw the page waits for them (see onPulse),
 // never for a merge's worker job (`way`), which can last as long as no worker runs.
@@ -635,7 +667,20 @@ export const unsentSaves=()=>[...pendingSaves].filter(([token,p])=>!p.way&&!sent
 /** Whether leaving the page would drop an own save: queued, on its way, retried or being confirmed. A merge's worker job
  *  (`way`) is not: it runs on the server. */
 export const openSaveNow=()=>{const jobs=[...pendingSaves.values()].filter(p=>p.way).length;return sentSaves.size>0||ownInFlight>jobs||pendingSaves.size>jobs;};
+/** The question whether an earlier save went through is open like that save (openSaveNow): a reload would drop its answer.
+ *  It is not a save of its own: however it ends, nothing counts as failed or as never sent (unsentSaves). */
+async function openQuestion<T>(ask:()=>Promise<T>):Promise<T>{
+  const question=Symbol('receipt');sentSaves.add(question);
+  try{return await ask();}
+  finally{sentSaves.delete(question);if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-receipt-answered'));}
+}
 let unsavedEnds=0;
+/** The ends counted below that still stand, by the save's key: one that turns out to be saved, by its receipt or by the
+ *  same command sent again, is no longer one of them (announceSave). */
+const standingEnds=new Map<string,number>();
+const endedUnsaved=(key?:string)=>{unsavedEnds++;standingEnds.set(key??'#'+unsavedEnds,unsavedEnds);};
+/** Whether an own save that ended after `since` (failedSaves then) is still not saved for certain. */
+export const failureStands=(since:number)=>[...standingEnds.values()].some(end=>end>since);
 /** How many own saves have ended without being saved for certain: refused, not confirmed, declined or dropped, or answered
  *  after their session, whatever the answer (the page has only a sentence about it). Counted before the save stops being
  *  open (openSaveNow), so whoever hears that it ended knows how. */
@@ -699,7 +744,7 @@ export function beginSaveHold(kind:string,rotas:string[],way?:WayOut):SaveHold{
   window.dispatchEvent(new CustomEvent('rota-saving',{detail}));
   const release=(()=>{if(!pendingSaves.delete(token))return;ownInFlight=Math.max(0,ownInFlight-1);window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));}) as SaveHold;
   release.held=()=>pendingSaves.has(token);
-  release.unconfirm=()=>{if(!pendingSaves.has(token))return;unsavedEnds++;markUnconfirmed(rotas);window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));release();};
+  release.unconfirm=()=>{if(!pendingSaves.has(token))return;endedUnsaved();markUnconfirmed(rotas);window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:'SAVE_UNCONFIRMED',message:UNCONFIRMED_CHANGE_MESSAGE}}));release();};
   return release;
 }
 function markUnconfirmed(rotas:string[],key?:string){
@@ -724,7 +769,7 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
   // The server refuses a write without a key; the live update of this one names it (ownChange), as a command's does.
   const headers=new Headers(options.headers);headers.set('Idempotency-Key',key);
   return sendRequest<T>(path,{...options,headers,signal:stop.signal}).then(result=>{sentSaves.delete(token);ownKey(key);finish();return announceSave(detail.kind,detail.payload,result,false,rota,key);},error=>{
-    unsavedEnds++;sentSaves.delete(token);
+    endedUnsaved(key);sentSaves.delete(token);
     // Signed out meanwhile: this save belongs to nobody here now, so nothing is marked or said.
     if(!pendingSaves.has(token)){saveOutlived(error);throw error;}
     const cause=timedOut?new ApiError('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.',0):error;
@@ -738,7 +783,7 @@ type SessionPendingSettlement={pending:boolean;converted:boolean};
 function settlePendingOnSessionChange(convertToUnconfirmed:boolean):SessionPendingSettlement{
   const pending=pendingSaves.size>0;
   let converted=false;
-  if(pending||ownInFlight)unsavedEnds++;
+  if(pending||ownInFlight)endedUnsaved();
   if(convertToUnconfirmed&&pending){
     for(const entry of pendingSaves.values()){
       markUnconfirmed(entry.rotas);
@@ -823,7 +868,7 @@ function countedSave<T>(kind:string,payload:Record<string,unknown>,target_id:str
   if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-pending',{detail}));
   return run(token).catch(e=>{
     // Still counted here: it ended without being sent. Its caller has the reason; the page says it if that has closed (app.ts tellSaves).
-    if(pendingSaves.has(token)){unsavedEnds++;
+    if(pendingSaves.has(token)){endedUnsaved();
       if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-unsent',{detail:{...detail,message:(e as ApiError)?.code==='SESSION_CHANGED'?'':(e as Error)?.message}}));}
     throw e;}).finally(()=>{if(pendingSaves.delete(token)&&typeof window!=='undefined')window.dispatchEvent(new CustomEvent('rota-save-settled',{detail}));});
 }
@@ -860,10 +905,11 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
   const body=JSON.stringify(value),id=await bodyId(body);
   requireSession(generation);
   if(current&&!current())throw new ApiError('PAGE_LEFT','The draft changed. Check the details and save again.',0);
-  const key=pending.get(id)||crypto.randomUUID();
+  // A key still kept: an earlier press of this very change has no answer yet, or none that settled it.
+  const unsettled=pending.has(id),key=pending.get(id)||crypto.randomUUID();
   pending.set(id,key);storePending();const release=()=>{if(pending.get(id)===key){pending.delete(id);storePending();}};
   const own=!automatic(kind,payload),blocks=isStepBlockingSave(kind,payload),rotas=commandRotas(kind,payload,target_id);
-  const unconfirmed=()=>new UnconfirmedSave(kind,async current=>{
+  const unconfirmed=()=>new UnconfirmedSave(kind,current=>openQuestion(async()=>{
     const allowed=()=>generation===sessionGeneration&&pending.get(id)===key&&current();
     if(!allowed())return;
     const receipt=await committedReceipt<Row>(key);
@@ -873,10 +919,10 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     release();
     rememberUndo(kind,payload,receipt.result);
     return announceSave(kind,payload,receipt.result,true,target_id,key);
-  });
+  }));
   inFlight++;
   // The person's save may change what any page shows: no reply kept from before it is shown as current (keptReads).
-  const wire=token??Symbol(kind);if(own){keptEpoch++;ownInFlight++;sentSaves.add(wire);}
+  const wire=token??Symbol(kind);if(own){keptEpoch++;ownInFlight++;ownSent++;sentSaves.add(wire);}
   window.dispatchEvent(new CustomEvent('rota-saving',{detail:{kind,payload,target_id,rotas}}));
   let result!:T,checking=false,replayed=false;
   try {
@@ -888,13 +934,18 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       const sent=request<T>('/api/commands',{method:'POST',body,headers:{'Idempotency-Key':key},signal:stop.signal});
       try{result=await (own?track(sent):sent);break;}
       // Abandoned at the timeout (sent() says PAGE_LEFT for an aborted request): as unknown as no answer at all.
-      catch(e){if(!stop.signal.aborted&&!unknownOutcome(e)){
+      // Once one answer for this key was unknown, being turned away cannot say "not saved" either: asked again.
+      catch(e){const unsure=checking||unsettled;if(!stop.signal.aborted&&!unknownOutcome(e)&&!(unsure&&turnedAway(e))){
           // D-139: a replay refused (STALE_REVISION: the rota moved on) may be refused BECAUSE the first try committed
           // after this replay was admitted. The receipt (GET /api/commands/{key}) is the answer: committed is saved.
-          const done=checking&&e instanceof ApiError&&e.status>=400&&e.status<500?await committedReceipt<T>(key):null;
+          // Without a receipt a conflict is final: the rota's version has moved on, so an earlier sending with the same old
+          // version can no longer be stored; had that sending moved it, its receipt would exist.
+          const done=unsure&&e instanceof ApiError&&e.status>=400?await committedReceipt<T>(key):null;
           if(done){result=done.result;break;}
-          // A replay refused after an unknown first try proves nothing unless the receipt was read: still unknown.
-          if(done===undefined)throw unconfirmed();
+          // A replay refused after an unknown first try proves nothing unless the receipt was read, and one that failed
+          // on the server proves nothing without a receipt: still unknown.
+          if(done===undefined||unsure&&(e as ApiError).status>=500)throw unconfirmed();
+          if(unsure&&(e as ApiError).status>=400)refusedKeys.add(key);
           throw e;}
         if(!checking){checking=true;deadline=Date.now()+CONFIRM_WINDOW_MS;if(own&&generation===sessionGeneration)confirming++;window.dispatchEvent(new CustomEvent('rota-save-checking',{detail:{kind,payload,target_id,rotas}}));}
         const wait=CONFIRM_DELAYS[Math.min(attempt,CONFIRM_DELAYS.length-1)];
@@ -904,7 +955,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     }
     if(kind==='bulk.apply')result=bulkSessionOutcomes(result,payload,false);
     if(checking){checking=false;if(own&&generation===sessionGeneration)confirming--;replayed=true;}release();rememberUndo(kind,payload,result);}
-  catch(caught) {if(own)unsavedEnds++;sentSaves.delete(wire);ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
+  catch(caught) {if(own)endedUnsaved(key);sentSaves.delete(wire);ownKeys.delete(key);  // a held pulse must be read if no reply could update the page
     if(changesPages(kind))keptEpoch++;  // an unknown outcome may have committed
     if(!automatic(kind,payload)&&(checking||unknownOutcome(caught)))clearKeptEntries();
     const sameSession=generation===sessionGeneration;
@@ -931,9 +982,14 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
       if(own)saveOutlived(caught);
     }
     let e=sessionRefusal(caught,kind,payload,false,!!current);
-    // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again.
-    if(e instanceof ApiError && e.status>0 && e.status<500)release();
-    else if(e&&typeof e==='object')unconfirmedErrors.set(e,key);
+    // A real refusal releases the key; an unconfirmed outcome (or a server fault) keeps it for the same command again. So a
+    // key still kept, in the tab's storage too, always means doubt: a definite "not saved" keeps none, whatever its status,
+    // unless an earlier sending of the command is in doubt.
+    if(e instanceof ApiError&&e.status>0&&(e.status<500||!checking&&!unsettled&&definiteRefusal(e.code)))release();
+    else if(e&&typeof e==='object')unconfirmedErrors.set(e,{key,kind,confirm:reply=>{
+      const saved=kind==='bulk.apply'?bulkSessionOutcomes(reply as T,payload,false):reply;
+      release();rememberUndo(kind,payload,saved);announceSave(kind,payload,saved,true,target_id,key);
+    }});
     // SW3-B-03b/21: a rota decision refused because the rota moved on (returned, reopened, approved elsewhere) reads the
     // rota again, so the refusal can say what it is now and the page can show it (details.current; dom.ts settledWords).
     if(e instanceof ApiError&&e.code==='STALE_REVISION'&&target_id&&ROTA_DECISIONS.has(kind)){const stale=e;
@@ -962,6 +1018,7 @@ function announceSave<T>(kind:string,payload:Record<string,unknown>,result:T,rep
   const rotas=commandRotas(kind,payload,target_id);
   // Only confirming the exact unconfirmed save (same Idempotency-Key / receipt) clears its unconfirmed hold;
   // another unrelated save confirming never silently dismisses an earlier unconfirmed change.
+  standingEnds.delete(key);
   if(unconfirmedKeys.has(key)){
     const cleared=unconfirmedKeys.get(key)!.rotas;
     unconfirmedKeys.delete(key);
@@ -1467,6 +1524,9 @@ export const serverChecking=(validation?:{scope?:string}|null,summary?:{checking
 /** A read failure caused by a dropped connection, timeout or transient gateway error (safe to retry). */
 export const transientRead=(e:unknown)=>e instanceof ApiError&&(e.code==='READ_UNAVAILABLE'||e.code==='READ_TIMEOUT'
   ||(e.code==='UNEXPECTED_RESPONSE'&&!(e.status>=400&&e.status<500))||[502,503,504].includes(e.status));
+/** A read the server gave no usable answer to: none at all, a fault, or one that arrived unreadable (cut off, or a
+ *  network's own sign-in page; as for a save, unknownOutcome). It says nothing about what is already on screen. */
+export const notAnswered=(e:unknown)=>!sessionChanged(e)&&e instanceof ApiError&&(e.status===0||e.status>=500||transientRead(e));
 /** #3846: a 503 the contract classes definite (UNAVAILABLE_OUTCOME: a migration pending, the database not ready, a busy
  *  catalogue): the server answered and refused before doing anything, never a lost connection. Its read timeout stays
  *  transient: asked again, the read can answer. */

@@ -242,7 +242,7 @@ def test_command_advisory_lock_times_out_without_receipt_and_reads_stay_usable(a
     assert workspaces==0
     database_logs=[row for row in json.loads(records) if row["name"]=="rota.db"]
     blockers=[holder for row in database_logs if row["msg"]=="write_lock_wait"
-              and row.get("command_kind")=="workspace.create" for holder in row["blockers"]]
+              and row.get("command_kind")=="workspace.create" for holder in row["blockers"] or ()]
     assert holder_pid in {holder["pid"] for holder in blockers}, [
         (row["msg"],row.get("phase"),row.get("error_code")) for row in database_logs]
     assert "Private synthetic lock fixture" not in records and TEST_PASSWORD not in records
@@ -508,7 +508,7 @@ def test_blocker_diagnostic_query_failure_preserves_outer_transaction(bounded,ca
     def reject_diagnostic(connection,cursor,statement,parameters,context,executemany):
         return ("SELECT 1/0",{}) if "FROM pg_locks" in statement else (statement,parameters)
     with db.transaction(engine) as session:
-        assert db._advisory_blockers(session)==[]
+        assert db._advisory_blockers(session) is None
         assert session.scalar(text("SELECT 1"))==1
     assert any(record.message=="write_lock_diagnostics_unavailable" for record in caplog.records)
 

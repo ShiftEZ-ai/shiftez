@@ -2708,26 +2708,34 @@ def create_app(settings: Settings | None = None, engine=None):
             return result if include_evidence else {
                 **result, 'causes': [{**cause, 'evidence': []} for cause in result['causes']]}
 
-    @app.get("/api/workspaces/{workspace_id}/summary", response_model=s.RotaSummary | s.RotaCauseSummary)
+    @app.get("/api/workspaces/{workspace_id}/summary", response_model=s.RotaSummary | s.RotaCauseSummary | s.WorkerSummary)
     def get_workspace_summary(workspace_id: str, request: Request, response: Response, group_version_id: s.ID | None = None,
-                              view: Literal["full", "causes"] = "full"):
+                              view: Literal["full", "causes", "worker"] = "full"):
         from .services.rota_summary import workspace_cause_summary, workspace_summary
         from .services.conditional_reads import conditional_response
-        from .services.workspace_reads import summary_etag
+        from .services.workspace_reads import summary_etag, worker_summary_etag
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            tag = summary_etag(db, actor, workspace, view, group_version_id)
+            if view == 'worker':
+                tag = worker_summary_etag(db, actor, workspace)
+            else:
+                full_view = 'causes' if view == 'causes' else 'full'
+                tag = summary_etag(db, actor, workspace, full_view, group_version_id)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
             response.headers.update(cached)
+            if view == 'worker':
+                from .services.rota_summary import workspace_worker_summary
+                return workspace_worker_summary(db, workspace)
             db.refresh(workspace, attribute_names=("validation",))
-            result = (workspace_cause_summary if view == 'causes' else workspace_summary)(
+            full_view = 'causes' if view == 'causes' else 'full'
+            result = (workspace_cause_summary if full_view == 'causes' else workspace_summary)(
                 db, actor, workspace, group_version_id=group_version_id)
-            return {key: result[key] for key in s.RotaCauseSummary.model_fields} if view == "causes" else result
+            return {key: result[key] for key in s.RotaCauseSummary.model_fields} if full_view == "causes" else result
 
     @app.post('/api/workspaces/{workspace_id}/readiness', response_model=s.PeriodReadiness)
     def workspace_readiness(workspace_id: s.ID, value: s.PlanningContextInput, request: Request):
@@ -2836,7 +2844,10 @@ def create_app(settings: Settings | None = None, engine=None):
             require(shift is not None, "NOT_FOUND", "Session not found in this rota", 404)
             validation = workspace.validation or {}
             from .services.rota_summary import saved_check_fresh
-            if validation:
+            if validation.get("scope") == "command_changes":
+                # Scoped edit evidence is never whole-rota fresh, so do not rebuild its fingerprint here.
+                fresh = False
+            elif validation:
                 checks = {workspace.id: validation}
                 current = cheap_fingerprints(db, [workspace], checks=checks, stored_ids={workspace.id}).get(workspace.id)
                 if current is None:

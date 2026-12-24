@@ -2037,7 +2037,7 @@ export type DutyRelativeDateNotice = {
   "catalogue_id"?: string | null;
   "line"?: number | null;
   "line_id"?: string | null;
-  "effect": "never" | "never_met" | "every_date" | "no_effect" | "no_number";
+  "effect": "never" | "never_met" | "every_date" | "no_effect" | "no_number" | "runs_out" | "ran_out";
   "mandatory": boolean;
   "starts_on"?: string | null;
   "ends_on"?: string | null;
@@ -8221,6 +8221,13 @@ export type WorkerSlotUsage = {
   "interactive_limit": number;
   "long_solve_limit": number;
   "cpu_cap": number;
+};
+
+export type WorkerSummary = {
+  "workspace_id": string;
+  "revision": number;
+  "worker_liveness": "running" | "not_responding" | "never_seen";
+  "worker_heartbeat_max_age_seconds": number;
 };
 
 export type WorkloadPeriod = {

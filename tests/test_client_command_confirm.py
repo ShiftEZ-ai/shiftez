@@ -15,8 +15,10 @@ PRIOR = 'prior_app'
 # A fictional server: a command is committed once per Idempotency-Key and its receipt replayed (apps/api/commands.py).
 # `answer(n,key)` returns how the n-th request is answered: 'drop' (committed, response lost), 'html502' (not reached),
 # 'html503', 'html200' (a 200 with a proxy's page), 'hang' (no answer: committed, nothing comes back until aborted),
-# 'slow' (a 200 after 12 s), 'refuse' (a JSON 422), 'stale' (a JSON 409 STALE_REVISION, nothing committed), 'busy' (the server's own 503: not saved), or 'ok'. Timers run on the
-# virtual clock (client_clock.py): an answer that does come beats every timer, however busy the machine is. `answer` may
+# 'slow' (a 200 after 12 s), 'refuse' (a JSON 422), 'stale' (a JSON 409 STALE_REVISION, nothing committed), 'busy' (the
+# server's own 503: not saved), 'limited' (a JSON 429), 'committed500' and 'fault500' (a JSON 500 after the commit, or
+# without one), or 'ok'. Timers run on the virtual clock (client_clock.py): an answer that does come beats every timer,
+# however busy the machine is. `answer` may
 # return a promise, to answer when the test says so; 'hang' and 'slow' leave the time to the virtual clock.
 # Backoff delays (`delays`) and command timeouts (`timeouts`) are recorded.
 HARNESS = """const PREFIX=%s;
@@ -39,8 +41,10 @@ globalThis.fetch=async(path,options)=>{
   if(how==='stale')return new Response(JSON.stringify({error:{code:'STALE_REVISION',message:'Another session changed this record; reload and reconcile'}}),{status:409,headers:{'Content-Type':'application/json'}});
   if(how==='refuse')return new Response(JSON.stringify({error:{code:'SCHEMA_INVALID',message:'Choose a person.'}}),{status:422});
   if(how==='busy')return new Response(JSON.stringify({error:{code:'CATALOGUE_BUSY',message:'The catalogue is busy. Try again.'}}),{status:503});
+  if(how==='limited')return new Response(JSON.stringify({error:{code:'RATE_LIMITED',message:'Too many changes in a short time; wait a minute and try again'}}),{status:429});
   if(how==='timeout503')return new Response(JSON.stringify({error:{code:'COMMAND_WRITE_TIMEOUT',message:'The system is busy, so this change was not saved. Try again.'}}),{status:503});
   if(how==='uncoded503')return new Response(JSON.stringify({error:{message:'Unavailable'}}),{status:503,headers:{'Content-Type':'application/json'}});
+  if(how==='fault500')return new Response(JSON.stringify({error:{code:'INTERNAL_ERROR',message:'Unexpected error'}}),{status:500});
   if(!committed.has(key))committed.set(key,{workspace:{id:'ws-1',revision:committed.size+2,content_revision:1}});
   if(how==='drop')throw new TypeError('Response lost after the commit');
   if(how==='committed500')return new Response(JSON.stringify({error:{code:'INTERNAL_ERROR',message:'Unexpected error'}}),
@@ -101,6 +105,61 @@ def test_an_unknown_503_is_confirmed_with_the_same_key_never_said_not_saved(clie
               "const r=await assign(m);console.log(JSON.stringify({r:!!r.ok,keys,events}));")
     assert got['r'] and len(got['keys']) == 2 and len(set(got['keys'])) == 1
     assert got['events'] == [{'t': 'rota-save-checking'}, {'t': 'rota-saved', 'replayed': True}]
+
+
+@pytest.mark.parametrize('later', ['busy', 'limited'])
+@pytest.mark.parametrize('first', ['drop', 'timeout503'])
+def test_being_turned_away_after_an_unknown_answer_is_never_said_not_saved(client_modules, first, later):
+    """The first sending may be stored ('drop') or not ('timeout503'). A replay the server turned away before it looked at
+    the command proves neither, so the page keeps asking with the same key until an answer does."""
+    got = run(client_modules, f"(n)=>n===1?'{first}':n<4?'{later}':'ok'",
+              "const r=await assign(m);console.log(JSON.stringify({r:!!r.ok,keys,writes:committed.size,events}));")
+    assert got['r'] and len(got['keys']) == 4 and len(set(got['keys'])) == 1 and got['writes'] == 1
+    assert got['events'] == [{'t': 'rota-save-checking'}, {'t': 'rota-saved', 'replayed': True}]
+
+
+@pytest.mark.parametrize('later,stored', [('committed500', True), ('fault500', False)])
+def test_a_replay_that_fails_on_the_server_is_settled_by_the_receipt_alone(client_modules, later, stored):
+    got = run(client_modules, f"(n)=>n===1?'timeout503':'{later}'",
+              "const r=await assign(m);console.log(JSON.stringify({ok:!!r.ok,code:r.code??null,keys,receipts,events}));")
+    assert (got['ok'], got['code']) == ((True, None) if stored else (False, 'SAVE_UNCONFIRMED'))
+    assert len(got['keys']) == 2 and got['receipts'] == got['keys'][:1]
+    assert got['events'][-1] == ({'t': 'rota-saved', 'replayed': True} if stored
+                                 else {'t': 'rota-save-failed', 'code': 'SAVE_UNCONFIRMED'})
+
+
+def test_a_change_pressed_again_after_an_unknown_end_is_not_said_not_saved_either(client_modules):
+    """The change is stored and every answer lost: unconfirmed. Pressed again while the server is busy, it is still the
+    same operation, so "busy" is no answer about it; one that stays so ends unconfirmed, never "not saved"."""
+    got = run(client_modules, "()=>'drop'",
+              "const first=await assign(m);answer=()=>'busy';const busy=await assign(m);let k=0;answer=()=>++k<3?'busy':'ok';"
+              "const saved=await assign(m);console.log(JSON.stringify({first:first.code,busy:busy.code,saved:!!saved.ok,"
+              "keys:[...new Set(keys)].length,writes:committed.size,failed:events.filter(e=>e.t==='rota-save-failed').map(e=>e.code)}));")
+    assert got == {'first': 'SAVE_UNCONFIRMED', 'busy': 'SAVE_UNCONFIRMED', 'saved': True, 'keys': 1, 'writes': 1,
+                   'failed': ['SAVE_UNCONFIRMED', 'SAVE_UNCONFIRMED']}
+
+
+@pytest.mark.parametrize('reloaded', [False, True])
+@pytest.mark.parametrize('answer,code', [('busy', 'CATALOGUE_BUSY'), ('limited', 'RATE_LIMITED'), ('refuse', 'SCHEMA_INVALID')])
+def test_a_change_refused_for_certain_is_no_more_in_doubt_on_the_next_press(client_modules, answer, code, reloaded):
+    """The server said that nothing was saved, and no earlier sending of it is in doubt. So the same press again is a press
+    like the first: sent once, with the same plain words, never "Checking whether it saved…", also after a reload."""
+    got = run(client_modules, f"()=>'{answer}'",
+              f"const first=await assign(m),api={'await import(url+"?reloaded")' if reloaded else 'm'};const again=await assign(api);"
+              "await new Promise(done=>setTimeout(done,240_000));"
+              "console.log(JSON.stringify({said:[first,again],sent:keys.length,receipts,delays,events,kept:[...store.values()]}));")
+    assert got['said'][0]['code'] == code and got['said'][0] == got['said'][1]
+    assert (got['sent'], got['receipts'], got['delays'], got['kept']) == (2, [], [], [])
+    assert got['events'] == [{'t': 'rota-save-failed', 'code': code}] * 2
+
+
+def test_an_earlier_sending_in_doubt_stays_so_after_a_reload(client_modules):
+    """The change may be stored: its answer never came. "Busy" is no answer about that one, in a page loaded again either."""
+    got = run(client_modules, "()=>'drop'",
+              "const first=await assign(m);answer=()=>'busy';const api=await import(url+'?reloaded'),busy=await assign(api);answer=()=>'ok';"
+              "const saved=await assign(api);console.log(JSON.stringify({said:[first.code,busy.code],saved:!!saved.ok,"
+              "keys:new Set(keys).size,writes:committed.size,kept:[...store.values()]}));")
+    assert got == {'said': ['SAVE_UNCONFIRMED'] * 2, 'saved': True, 'keys': 1, 'writes': 1, 'kept': []}
 
 
 def test_unknown_past_the_bound_is_unconfirmed_and_never_mints_a_new_key(client_modules):

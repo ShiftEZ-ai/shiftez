@@ -485,6 +485,19 @@ def workspace_summary(db, actor, workspace, *, group_version_id=None):
                               if workspace.id in (gap['before_workspace_id'], gap['after_workspace_id'])]}
 
 
+def workspace_worker_summary(db, workspace):
+    """Return the bounded worker evidence projection without building a rota snapshot."""
+    from .operations import worker_heartbeat_max_age_seconds, worker_state
+    now = m.now()
+    liveness = worker_state(db, now)
+    return {
+        'workspace_id': workspace.id,
+        'revision': workspace.revision,
+        'worker_liveness': liveness['worker_liveness'],
+        'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db),
+    }
+
+
 def fix_list_page(value, *, group_version_id=None, limit=None, cursor=None, level=None, remediation_type=None,
                   sort='priority', view='full', include_evidence=True):
     """The matching causes, one page of them when asked, with counts that reconcile over every page.

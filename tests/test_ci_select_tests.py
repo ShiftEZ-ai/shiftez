@@ -13,6 +13,7 @@ import pytest
 import yaml
 
 from scripts import ci_select_tests, ci_test_history
+from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
 from scripts.ci_shard_tests import durations, matrix, plan_shards
 
@@ -233,8 +234,8 @@ def test_required_tests_never_starve_the_changed_codes_own_and_closest_tests(sma
 
 
 @pytest.mark.parametrize("changed", [
-    ["packages/contracts/schemas.py"], ["packages/domain/conditions.py"],
-    ["packages/contracts/tenancy.py", "packages/domain/cp_sat.py", "migrations/env.py", "tests/conftest.py"]])
+    ["packages/contracts/rule_catalogue.py"], ["apps/api/services/planning.py"],
+    ["packages/contracts/rule_catalogue.py", "apps/api/services/planning.py", "apps/api/errors.py", "apps/api/main.py"]])
 def test_the_real_plan_keeps_direct_tests_beside_heavy_guards(repository, seed, tmp_path, changed):
     plan = tmp_path / "plan.json"
     subprocess.run([sys.executable, "-m", "scripts.ci_select_tests", "--history", str(tmp_path / "none"), "--plan", str(plan),
@@ -245,10 +246,9 @@ def test_the_real_plan_keeps_direct_tests_beside_heavy_guards(repository, seed, 
     cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     # Packing leaves room for start-up. Selection does not, or the guards would push these tests out.
     edited = "\n".join(repository.text[path] for path in changed if path in repository.text and not path.startswith("tests/"))
-    edited += "".join((ROOT / path).read_text(encoding="utf-8") for path in changed if path.startswith("migrations/"))
     chosen = select(changed, repository, seed, 16 * 60 * cores, edited)
     assert planned == {path for path, depth in chosen.items() if depth == "full"}
-    near = {path for path, distance in repository.distances([path for path in changed if path != "tests/conftest.py"]).items()
+    near = {path for path, distance in repository.distances(changed).items()
             if distance == 1 and path in repository.tests}
     assert len(planned & near - HEAVY - ALWAYS) >= 20
     assert len(shards) <= 16
@@ -570,7 +570,8 @@ def planned(repository, seed):
         seen, plan = {}, tmp_path / "plan.json"
         with pytest.MonkeyPatch.context() as patch:
             for name in ("CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR", "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS",
-                         "CI_ORG_CONCURRENCY", "CI_PR_BUFFER", "GH_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "EVENT_NAME", "FULL_CI"):
+                         "CI_ORG_CONCURRENCY", "CI_PR_BUFFER", "GH_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP_SUMMARY", "EVENT_NAME", "FULL_CI",
+                         "CI_MAIN_MAX_WORKERS", "CI_MAIN_TARGET_SHARD_SECONDS"):
                 patch.delenv(name, raising=False)
             for name, value in {"CI_MAX_WORKERS": "16", "CI_TARGET_SHARD_SECONDS": "60", **variables}.items():
                 patch.setenv(name, value)
@@ -643,7 +644,7 @@ def test_a_mixed_change_gets_the_web_workers_for_both_sides(planned, busy, tmp_p
     assert 0.95 * BUDGET < planned_work(plan["browser"]) <= BUDGET
 
 
-@pytest.mark.parametrize("source", ["apps/api/commands.py", "packages/contracts/schemas.py"])
+@pytest.mark.parametrize("source", ["apps/api/services/planning.py", "packages/contracts/rule_catalogue.py"])
 def test_a_backend_change_keeps_the_normal_workers_and_a_few_browser_tests(planned, tmp_path, source):
     workers, _, plan = planned(tmp_path, [source], CI_PR_WEB_MAX_WORKERS="48")
     assert workers == 16 and len(plan["tests"]) + len(plan["browser"]) <= 16
@@ -651,7 +652,7 @@ def test_a_backend_change_keeps_the_normal_workers_and_a_few_browser_tests(plann
     assert 0 < planned_work(plan["browser"]) <= BUDGET * ci_select_tests.BROWSER_FLOOR
 
 
-@pytest.mark.parametrize("source", ["README.md", "DELIVERY.md", ".github/workflows/ci.yml", "scripts/ci_shard_tests.py"])
+@pytest.mark.parametrize("source", ["README.md", "DELIVERY.md", ".github/pull_request_template.md", "scripts/ci_quality.py"])
 def test_a_docs_or_ci_change_starts_no_browser(planned, tmp_path, source):
     workers, _, plan = planned(tmp_path, [source], CI_PR_WEB_MAX_WORKERS="48", CI_PR_BROWSER_FLOOR="0.5")
     assert workers == 16 and plan["browser"] == []
@@ -782,7 +783,7 @@ def test_a_change_to_the_shared_client_runs_every_browser_test_and_the_same_pyth
 
 
 @pytest.mark.parametrize("source", [*web("src/autoschedule_live.ts", "src/rules_pack.ts", "tsconfig.json", "src/gone.ts"),
-                                    "apps/api/commands.py"])
+                                    "apps/api/services/planning.py"])
 def test_a_change_with_little_reach_keeps_the_normal_plan(planned, repository, tmp_path, api_calls, source):
     summary = tmp_path / "summary.md"
     _, _, plan = planned(tmp_path, [source], GH_TOKEN="", CI_ORG_CONCURRENCY="180", GITHUB_STEP_SUMMARY=str(summary))
@@ -849,7 +850,7 @@ def test_the_full_ci_label_runs_every_test_like_a_full_run(planned, repository, 
 
 
 @pytest.mark.parametrize("variables", [{"FULL_CI": "false"}, {"FULL_CI": ""}, {}])
-@pytest.mark.parametrize("source", ["apps/api/commands.py", *web("src/week.ts")])
+@pytest.mark.parametrize("source", ["apps/api/services/planning.py", *web("src/week.ts")])
 def test_without_the_label_a_pull_request_still_gets_its_selection(planned, repository, tmp_path, api_calls, source, variables):
     workers, _, plan = planned(tmp_path, [source], given=False, EVENT_NAME="pull_request", GH_TOKEN="",
                                CI_ORG_CONCURRENCY="180", **variables)
@@ -860,9 +861,9 @@ def test_without_the_label_a_pull_request_still_gets_its_selection(planned, repo
 
 
 def test_paths_given_by_hand_are_planned_whatever_the_label_says(planned, tmp_path):
-    _, _, labelled = planned(tmp_path, ["apps/api/commands.py"], **{**FULL_CI, "CI_MAX_WORKERS": "16"})
-    _, _, plain = planned(tmp_path, ["apps/api/commands.py"], CI_TARGET_SHARD_SECONDS="90")
-    assert labelled == plain and labelled["changed"] == ["apps/api/commands.py"]
+    _, _, labelled = planned(tmp_path, ["apps/api/services/planning.py"], **{**FULL_CI, "CI_MAX_WORKERS": "16"})
+    _, _, plain = planned(tmp_path, ["apps/api/services/planning.py"], CI_TARGET_SHARD_SECONDS="90")
+    assert labelled == plain and labelled["changed"] == ["apps/api/services/planning.py"]
 
 
 @pytest.mark.parametrize("total,buffer,most,expected", [
@@ -876,6 +877,123 @@ def test_a_labelled_pull_request_is_sized_without_asking_github(monkeypatch, cap
     assert worker_limit(ci_select_tests.full_ci()) == expected
     output = capsys.readouterr().out
     assert api_calls == [] and "::warning::" not in output and "busy" not in output
+
+
+# What ci.yml gives the plan of a pull request without the label.
+UNLABELLED = {"EVENT_NAME": "pull_request", "FULL_CI": "false", "GH_TOKEN": "", "CI_ORG_CONCURRENCY": "180",
+              "CI_MAIN_MAX_WORKERS": "120", "CI_MAIN_TARGET_SHARD_SECONDS": "90"}
+
+
+def outputs(path):
+    return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines())
+
+
+def test_every_extra_full_run_path_exists_and_none_repeats_a_critical_path():
+    extra = ci_select_tests.FULL_CI_EXTRA_PATHS
+    assert ci_select_tests.FULL_CI_PATHS == CRITICAL_PATHS + extra
+    assert len(set(extra)) == len(extra) and not names_on(CRITICAL_PATHS, extra)
+    for path in extra:
+        assert (ROOT / path).is_dir() if path.endswith("/") else (ROOT / path).is_file(), path
+
+
+@pytest.mark.parametrize("path", [
+    "packages/domain/cp_sat.py", "apps/worker/main.py", "migrations/versions/0001_synthetic.py", "tests/conftest.py",
+    "apps/api/db.py", "apps/api/auth.py", "apps/api/models.py", "apps/api/services/jobs.py",
+    "apps/api/services/approved_rules.py", ".github/workflows/ci.yml", *ci_select_tests.FULL_CI_EXTRA_PATHS])
+def test_a_critical_or_high_risk_path_escalates(path):
+    assert ci_select_tests.full_ci_escalation(["README.md", path, "apps/web/src/week.ts"]) == [path]
+
+
+@pytest.mark.parametrize("path", [
+    "apps/api/services/home.py", "apps/web/src/foo.ts", "tests/test_about.py", "README.md", "DELIVERY.md",
+    # Only the named file or directory counts, not one that is named like it.
+    "apps/api/models.py.md", "apps/workers/main.py", "tests/unit/conftest.py", "docs/packages/domain/notes.md"])
+def test_an_ordinary_path_does_not_escalate(path):
+    assert ci_select_tests.full_ci_escalation([path]) == []
+
+
+def test_the_paths_that_escalate_are_sorted_and_named_once():
+    assert ci_select_tests.full_ci_escalation(["migrations/env.py", "README.md", "apps/worker/main.py", "migrations/env.py"]) == [
+        "apps/worker/main.py", "migrations/env.py"]
+
+
+@pytest.mark.parametrize("changed,escalated", [
+    (["apps/worker/main.py"], ["apps/worker/main.py"]),
+    # app.ts alone would run every browser test on CI_PR_FULL_WEB_WORKERS.
+    (["migrations/env.py", "apps/api/auth.py", *web("src/app.ts")], ["apps/api/auth.py", "migrations/env.py"]),
+])
+def test_an_escalated_pull_request_gets_the_plan_of_a_labelled_one(
+        planned, repository, tmp_path, capsys, api_calls, changed, escalated):
+    summary, output = tmp_path / "summary.md", tmp_path / "output"
+    _, seen, plan = planned(tmp_path, changed, given=False, **UNLABELLED, GITHUB_STEP_SUMMARY=str(summary),
+                            GITHUB_OUTPUT=str(output), CI_PR_WEB_MAX_WORKERS="8", CI_PR_FULL_WEB_WORKERS="8")
+    printed = capsys.readouterr().out
+    assert not seen and files_of(plan["tests"]) | files_of(plan["browser"]) == {(path, "full") for path in repository.tests}
+    shards = len(plan["tests"]) + len(plan["browser"])
+    assert 60 < shards <= 120
+    # Far below the 30-minute job limit, which 16 workers would reach.
+    assert max(planned_work([shard]) for shard in plan["tests"] + plan["browser"]) < 4 * 10 * 60
+    assert api_calls == [] and "::warning::" not in printed
+
+    escalation = plan.pop("full_ci_escalation")
+    assert escalation["triggered"] is True and escalation["files"] == escalated
+    assert all(path in escalation["note"] for path in escalated)
+    assert printed.count(escalation["note"]) == 1 and escalation["note"] in summary.read_text(encoding="utf-8")
+    assert "web_blast_radius" not in plan and "blast-radius" not in printed
+    assert outputs(output)["full_ci"] == "true"
+    assert json.loads(outputs(output)["tests"]) == matrix(plan["tests"])
+
+    output.unlink()
+    _, _, labelled = planned(tmp_path, changed, given=False, **FULL_CI, GITHUB_OUTPUT=str(output))
+    assert outputs(output)["full_ci"] == "true"
+    assert labelled == plan  # The label needs no reason, so its plan names no files.
+
+
+@pytest.mark.parametrize("variables,workers,target", [
+    ({}, 120, 90), ({"CI_MAIN_MAX_WORKERS": "", "CI_MAIN_TARGET_SHARD_SECONDS": ""}, 120, 90),
+    ({"CI_MAIN_MAX_WORKERS": "99", "CI_MAIN_TARGET_SHARD_SECONDS": "70"}, 99, 70),
+    ({"CI_ORG_CONCURRENCY": "100"}, 84, 90), ({"CI_ORG_CONCURRENCY": "100", "CI_PR_BUFFER": "30"}, 70, 90),
+    ({"CI_ORG_CONCURRENCY": "70"}, 60, 90), ({"CI_ORG_CONCURRENCY": ""}, 120, 90),
+])
+def test_an_escalated_pull_request_is_sized_by_the_full_run_variables(
+        planned, recorded, tmp_path, monkeypatch, capsys, api_calls, variables, workers, target):
+    seen = {}
+    monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
+    planned(tmp_path, ["apps/worker/main.py"], recorded, given=False, **{**UNLABELLED, **variables})
+    assert (seen["max_workers"], seen["target"]) == (workers, target - ci_select_tests.STARTUP_SECONDS)
+    assert api_calls == [] and "::warning::" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name,value", [
+    *(("CI_MAIN_MAX_WORKERS", value) for value in ("bogus", "0", "-1", "257", "32.5", "9" * 400)),
+    *(("CI_MAIN_TARGET_SHARD_SECONDS", value) for value in ("bogus", "nan", "inf", "-inf", "0", "-5", "99999")),
+])
+def test_an_unusable_full_run_variable_falls_back_to_its_default(
+        planned, recorded, tmp_path, monkeypatch, capsys, api_calls, name, value):
+    seen = {}
+    monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
+    planned(tmp_path, ["apps/worker/main.py"], recorded, given=False, **{**UNLABELLED, name: value})
+    assert (seen["max_workers"], seen["target"]) == (120, 90 - ci_select_tests.STARTUP_SECONDS)
+    printed = capsys.readouterr().out
+    assert printed.count("::warning::") == 1 and f"::warning::{name} must be a number" in printed and api_calls == []
+    # An ordinary pull request does not use them, so it does not warn either.
+    planned(tmp_path, ["README.md"], recorded, given=False, **{**UNLABELLED, name: value})
+    assert "::warning::" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("source", ["apps/api/services/home.py", *web("src/foo.ts"), "tests/test_about.py", "README.md"])
+def test_an_ordinary_pull_request_keeps_its_selection_and_size(planned, tmp_path, capsys, api_calls, source):
+    summary, output = tmp_path / "summary.md", tmp_path / "output"
+    workers, _, plan = planned(tmp_path, [source], given=False, **UNLABELLED, GITHUB_STEP_SUMMARY=str(summary),
+                               GITHUB_OUTPUT=str(output))
+    assert workers == (32 if source.startswith("apps/web/") else 16)
+    assert len(plan["tests"]) + len(plan["browser"]) <= workers
+    assert plan["changed"] == [source] and "full_ci_escalation" not in plan and not summary.exists()
+    assert outputs(output)["full_ci"] == "false" and "Automatic full run" not in capsys.readouterr().out
+    # The variables of a full run change nothing here.
+    _, _, tuned = planned(tmp_path, [source], given=False, **{**UNLABELLED, "CI_MAIN_MAX_WORKERS": "7",
+                                                               "CI_MAIN_TARGET_SHARD_SECONDS": "7"})
+    assert tuned == plan and api_calls == []
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
@@ -927,6 +1045,11 @@ def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in
     # A pull request's own code runs in this step, so it gets no token.
     assert step["env"]["GH_TOKEN"] == "${{ github.event_name != 'pull_request' && github.token || '' }}"
     assert step["env"]["CI_ORG_CONCURRENCY"] == "${{ vars.CI_ORG_CONCURRENCY }}"
+    # A pull request that escalates is sized as the label would size it.
+    for name in ("MAX_WORKERS", "TARGET_SHARD_SECONDS"):
+        for variables in ({}, {f"CI_MAIN_{name}": "77"}, {"CI_TARGET_SHARD_SECONDS": "50"}):
+            assert evaluate(step["env"][f"CI_MAIN_{name}"], "pull_request", **variables) == evaluate(
+                workflow["env"][f"CI_{name}"], "pull_request", labels=("full-ci",), **variables)
     for name in ("CI_PR_BUFFER", "CI_PR_WEB_MAX_WORKERS", "CI_PR_BROWSER_FLOOR",
                  "CI_PR_WEB_BLAST_THRESHOLD", "CI_PR_FULL_WEB_WORKERS"):
         assert step["env"][name] == f"${{{{ vars.{name} }}}}"
@@ -1121,10 +1244,10 @@ def test_workflow_gates_every_job_with_pinned_actions():
     assert len(installs) == 2 and all(uv in run for run in installs)
 
 
-def evaluate(expression, event, ref_name="main", quality=None, labels=(), **variables):
+def evaluate(expression, event, ref_name="main", quality=None, labels=(), full_ci="", **variables):
     """Evaluate one of ci.yml's expressions for a run. && and || return an operand, as Python's and/or do."""
     ref = f"refs/pull/{ref_name}" if event == "pull_request" else f"refs/heads/{ref_name}"
-    results = SimpleNamespace(result="success", outputs=SimpleNamespace(lane="", tests="[1]", browser="[1]"))
+    results = SimpleNamespace(result="success", outputs=SimpleNamespace(lane="", tests="[1]", browser="[1]", full_ci=full_ci))
     context = {
         "github": SimpleNamespace(event_name=event, ref_name=ref_name, ref=ref, run_id=987, token="synthetic",
                                   event=SimpleNamespace(pull_request=SimpleNamespace(number=42, label_names=labels))),
@@ -1194,6 +1317,17 @@ def test_the_full_ci_label_sizes_the_plan_like_a_full_run_and_gives_it_no_token(
         ["8", "50"] if workers == "16" else ["99", "70"])
 
 
+@pytest.mark.parametrize("event,full_ci,name", [
+    ("pull_request", "false", "Core & changed tests"), ("pull_request", "true", "Full suite"),
+    *((event, "true", "Full suite") for event in ("push", "schedule", "workflow_dispatch"))])
+def test_the_job_name_says_whether_every_test_runs(event, full_ci, name):
+    plan, job = (yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"][key]
+                 for key in ("plan", "tests"))
+    assert plan["outputs"]["full_ci"] == "${{ steps.plan.outputs.full_ci }}"
+    expression, shard = re.findall(r"\$\{\{.*?\}\}", job["name"])[:2]
+    assert evaluate(expression, event, full_ci=full_ci) == name and shard == "${{ matrix.shard }}"
+
+
 @pytest.mark.parametrize("gate", ["success", "failure"])
 def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
@@ -1246,7 +1380,7 @@ def test_a_markdown_only_plan_passes_the_gate_only_for_a_pull_request(tmp_path):
                     "--history", str(tmp_path / "history.json"), "--plan", str(tmp_path / "plan.json")],
                    cwd=ROOT, env={**os.environ, "EVENT_NAME": "pull_request", "GITHUB_OUTPUT": str(output)}, check=True)
     planned = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
-    assert planned["browser"] == "[]" and planned["tests"] != "[]"
+    assert planned["full_ci"] == "false" and planned["browser"] == "[]" and planned["tests"] != "[]"
     for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
         passed = gate_passes(event, "success", "success", "success", "skipped", planned["browser"])
         assert passed == (event == "pull_request"), event

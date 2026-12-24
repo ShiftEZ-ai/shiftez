@@ -541,11 +541,23 @@ def golden_case(tmp_path_factory, database_template):
 def scenario_cache(tmp_path_factory, database_template):
     """One immutable configured seed per browser scenario/worker; each test still owns its DB and contexts."""
     _load_integration_dependencies()
+    from sqlalchemy import select, true, update
     cached = {}
     def signature(path):
         with closing(sqlite3.connect(path)) as db:
             return tuple(db.iterdump())
     pristine = signature(database_template[0])
+    def keep_ages(engine, passed):
+        """A check waits, and a worker counts as heard from, for minutes only. In a copy both are as old as when the seed
+        was built, however long ago an earlier test built it."""
+        with transaction(engine, write=True) as db:
+            for table, where, columns in (
+                    (m.Job.__table__, m.Job.status.in_(('queued', 'running')), ('created_at', 'started_at', 'heartbeat_at')),
+                    (m.WorkerHeartbeat.__table__, true(), ('started_at', 'last_seen_at'))):
+                key, = table.primary_key
+                for row in db.execute(select(table).where(where)).mappings().all():
+                    db.execute(update(table).where(key == row[key.name]).values(
+                        {name: row[name] + passed for name in columns if row[name] is not None}))
     def restore(harness, build, args=(), kw=None):
         kw = kw or {}
         url = harness.settings.database_url
@@ -560,13 +572,14 @@ def scenario_cache(tmp_path_factory, database_template):
             with closing(sqlite3.connect(url.removeprefix('sqlite:///'))) as source, closing(sqlite3.connect(path)) as destination:
                 source.backup(destination)
             auth = {role: dict(client.cookies) for role, client in harness.clients.items()}
-            cached[key] = path, copy.deepcopy(result), capture_state(harness), auth
+            cached[key] = path, copy.deepcopy(result), capture_state(harness), auth, m.now()
         else:
-            path, _, _, _ = cached[key]
+            path, *_, built = cached[key]
             harness.app.state.engine.dispose()
             with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(url.removeprefix('sqlite:///'))) as destination:
                 source.backup(destination)
-        _, result, state, auth = cached[key]
+            keep_ages(harness.app.state.engine, m.now() - built)
+        _, result, state, auth, _ = cached[key]
         restore_state(harness, state)
         harness.browser_auth = copy.deepcopy(auth)
         return copy.deepcopy(result)

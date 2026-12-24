@@ -229,7 +229,7 @@ def test_announcement_audience_and_fairness_filters_offer_tags(browser, live_ser
         condition(pop, 'Person', ['#Night_team'])
         expect(page.locator('.fx-scope')).to_contain_text('#Night_team')  # live filter; it reads the tag by name
         page.keyboard.press('Escape')
-        expect(page.get_by_role('button', name='Filter (1 active)', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Filter, 1 active', exact=True)).to_be_visible()
     finally:
         context.close()
 

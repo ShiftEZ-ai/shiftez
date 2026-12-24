@@ -68,7 +68,7 @@ def test_rules_filter_is_the_shared_builder_with_groups_saved_as_a_view(browser,
         close_popover(page)
         expect(families).to_have_text(names[:2])
         rules = main.locator('li.rt-item').all_inner_texts()
-        expect(main.get_by_role('button', name=re.compile(r'^Filter: .*\(3 active\)$'))).to_be_visible()
+        expect(main.get_by_role('button', name=re.compile(r'^Filter: .*, 3 active$'))).to_be_visible()
         save_view(main, 'Two families')
         saved = next(v for v in h.get('coordinator', '/api/table-views?table=rule-tree')['views'] if v['name'] == 'Two families')
         assert tree_has_or_group(saved['definition']['conditions']), saved['definition']
@@ -190,7 +190,7 @@ def test_rotation_board_filters_with_the_shared_builder_and_keeps_it(browser, li
         or_group(pop, 'Rotation type', types[0]['name'], types[2]['name'])
         close_popover(page)
         expect(board.locator('.tl-row')).to_have_count(2)
-        expect(page.get_by_role('button', name=re.compile(r'^Filter: .*\(3 active\)$'))).to_be_visible()
+        expect(page.get_by_role('button', name=re.compile(r'^Filter: .*, 3 active$'))).to_be_visible()
         page.reload()
         navigate(page, 'programmes/board')
         expect(board.locator('.tl-row')).to_have_count(2)

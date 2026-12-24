@@ -202,7 +202,7 @@ def test_access_tabs_share_one_read_until_a_save(browser, live_server, h):
         expect(main.locator('tbody tr').first).to_be_visible()
         assert len(reads) == 1, reads
         # A save reads it again (the new grant shows).
-        tabs.get_by_role('tab', name='People & roles', exact=True).click()
+        tabs.get_by_role('tab', name=re.compile('^People & roles')).click()
         expect(main).to_have_attribute('data-loaded-tab', 'people')
         target = staff_identity(h)
         page.get_by_role('button', name=f"More actions for {target['display_name']}", exact=True).first.click()
@@ -345,7 +345,7 @@ def test_access_people_phone_toolbar_tabs_and_saved_view_fit_without_clipping(us
         # All three tabs and the third tab's count badge fit unclipped inside the tab bar and viewport.
         tablist = page.get_by_role('tablist', name='Access & approvals')
         expect(tablist.get_by_role('tab')).to_have_count(3)
-        third_badge = tablist.get_by_role('tab', name='Role history', exact=True).locator('.tab-count')
+        third_badge = tablist.get_by_role('tab', name=re.compile('^Role history')).locator('.tab-count')
         expect(third_badge).to_be_visible()
         tab_metrics = tablist.evaluate("""list => {
             const lr = list.getBoundingClientRect();
@@ -400,7 +400,7 @@ def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_cou
         expect(main).to_have_attribute('data-loaded-tab', 'people')
         tablist = page.get_by_role('tablist', name='Access & approvals')
         expect(tablist.get_by_role('tab')).to_have_count(3)
-        history_tab = tablist.get_by_role('tab', name='Role history', exact=True)
+        history_tab = tablist.get_by_role('tab', name=re.compile('^Role history'))
         expect(history_tab.locator('.tab-count')).to_have_text('250')
         fonts_ready(page)
 
@@ -435,7 +435,7 @@ def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_cou
         # Selecting Role history brings the whole tab and its count badge cleanly inside the strip and viewport.
         navigate(page, 'access/history')
         expect(main).to_have_attribute('data-loaded-tab', 'history')
-        expect(tablist.get_by_role('tab', name='Role history', exact=True)).to_have_attribute('aria-selected', 'true')
+        expect(tablist.get_by_role('tab', name=re.compile('^Role history'))).to_have_attribute('aria-selected', 'true')
         page.wait_for_function("""() => {
             const list = document.querySelector('#main .page-tabs');
             const tab = document.querySelector('#page-tab-history');

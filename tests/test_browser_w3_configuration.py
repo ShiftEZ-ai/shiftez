@@ -199,7 +199,7 @@ def test_configuration_groups_every_setting_and_access_keeps_only_people_and_rol
         expect(main.get_by_role('button', name='Edit department settings')).to_have_count(0)
         expect(main.get_by_role('heading', name='Sign-in sessions', exact=True)).to_have_count(0)
         expect(main.locator('details')).to_have_count(0)
-        people = main.get_by_role('tab', name='People & roles', exact=True)
+        people = main.get_by_role('tab', name=re.compile('^People & roles'))
         expect(people).to_have_attribute('aria-selected', 'true')
         expect(people.locator('.tab-count')).to_have_text(re.compile(r'^\d+$'))  # the count sits beside the name
         expect(main.get_by_role('button', name='Give a role', exact=True)).to_have_count(0)  # header button replaced by the row action

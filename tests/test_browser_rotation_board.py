@@ -56,7 +56,7 @@ def test_programme_lead_reads_filters_groups_and_decides(browser, live_server, a
         page.keyboard.press("Escape")
         expect(board.locator(".tl-row")).to_have_count(1)
         expect(board.locator(".wk-tag.ext")).to_have_count(1)
-        page.get_by_role("button", name="Filter: External rotators (1 active)").click()
+        page.get_by_role("button", name="Filter: External rotators, 1 active").click()
         page.get_by_role("button", name="Clear all filters").click()
         page.keyboard.press("Escape")
         expect(board.locator(".tl-row")).to_have_count(3)

@@ -195,7 +195,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   safe-area inset sits below that row, never inside it. A view's key line on a phone is 44 px tall in the same way (still one line), so its "+N" is a full target and is never clipped.
 - **A control is named by the words it shows** (WCAG 2.2 SC 2.5.3 Label in Name): its accessible name holds them in the
   order shown, then adds what they leave out ("Saved views: Default view", "Account menu, CD, …", "2/2, 2 of 2 places
-  filled · Covered", "1 open place on …"). A grid chip's short code is the exception: its key and its full name say it.
+  filled · Covered", "1 open place on …"; `shownName` in dom.ts). Parts drawn apart have a space between them in the DOM, and a number
+  shown is not only in brackets. A grid chip's short code is the exception: its key and its full name say it.
 - **A card is never a button**: it holds controls of its own (⋯, a box, a person's name), so its first child is one
   button, `.dt-card-open`, as large as the card and behind its content, named "Open …". A tap anywhere on the card opens
   it, each inner control is its own Tab stop, and focus comes back to that button.

@@ -52,3 +52,19 @@ def test_a_split_placement_order_is_a_warning_in_the_servers_words(client_module
                               'm.checkWords(i.entry,()=>[{id:"a",numbers:{}}],names).warn(i.w)]',
               {'w': warning, 'entry': ENTRY})
     assert out == [{'text': '⚠ Split order', 'tone': 'warn'}, '', warning['message']]
+
+
+def test_lines_that_cannot_be_met_are_an_error_at_each_of_them_in_the_servers_words(client_modules):
+    warning = {'kind': 'impossible', 'line': 0, 'line_id': 'a', 'other_id': 'b', 'others': [{'line_id': 'b', 'limit': 2}, {'line_id': 'c', 'limit': 2}],
+               'message': 'Cannot be met: line 1 at least 3; lines 2, 3 at most 2'}
+    out = run(client_modules, '[m.issueMark(i.w.kind),["a","b","c","d"].map(id=>m.warnsOf(i.w,id)),m.otherLineOf(i.w,"a"),m.otherLineOf(i.w,"c"),'
+                              'm.checkWords(i.entry,()=>[{id:"a",numbers:{}},{id:"b",numbers:{}}],names).warn(i.w)]',
+              {'w': warning, 'entry': ENTRY})
+    assert out == [{'text': '⚠ Cannot be met', 'tone': 'err'}, [True, True, True, False], 'b', 'a', warning['message']]
+
+
+def test_many_lines_are_listed_shortly_in_needs_attention(client_modules):
+    script = (f"const m=await import({json.dumps((client_modules/'rules_tree.js').as_uri())});"
+              "console.log(JSON.stringify([1,2,6,8].map(n=>m.lineList(Array.from({length:n},(_,i)=>`line ${i+3}`)))));")
+    out = json.loads(subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15).stdout)
+    assert out == ['line 3', 'lines 3, 4', 'lines 3, 4, 5, 6, 7, 8', 'lines 3, 4, 5, 6, 7, 8 and 2 more']

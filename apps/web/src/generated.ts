@@ -2331,6 +2331,7 @@ export type ExceptionSpan = {
 
 export type ExplainedConflict = {
   "conflict_id": string;
+  "kind"?: "overlap" | "cannot_be_met";
   "sentence": string;
   "line_ids": Array<string>;
   "rule_ids": Array<string>;

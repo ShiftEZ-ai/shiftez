@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_announcement_receipts import notice
 from .test_browser_agenda_and_staff_dock import _publish_colliding_names
-from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, pause_clock, reads_settled, reconnect, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, pause_clock, reads_settled, reads_settled_in_press, reconnect, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_live_scopes import RECORD_PULSES, command
 from .test_browser_requests import day, leave
 
@@ -261,10 +261,11 @@ def test_the_next_try_of_a_failed_page_waits_for_a_button_held_down(browser, liv
     context, page = requests_page(browser, live_server, h)
     asked, busy = [], {'error': {'code': 'DATABASE_UNAVAILABLE', 'message': 'Synthetic failure.'}}
 
-    def seconds(n):  # the page's own time, which stands still in between
-        for _ in range(int(n * 10)):
-            page.clock.run_for(100)
-            reads_settled(page)
+    def seconds(n):  # the page's own time, which stands still while an answer is on its way
+        end = page.evaluate('Date.now()') + n * 1000
+        while page.evaluate('Date.now()') < end:
+            page.clock.run_for(40)
+            reads_settled_in_press(page)
     try:
         page.route('**/api/requests/all?for_me=1**', lambda route: (asked.append(1), route.fulfill(status=503, json=busy)))
         pause_clock(page)

@@ -158,7 +158,7 @@ TABLES = {
     "job_feasibility_results": Table(via("job_id", "jobs"), "payload"),
     "jobs": Table(DEPARTMENT,
         "input_snapshot resume_state resume_checkpoint search_control result read_metadata "
-        "result_summary progress supersedes"),
+        "result_summary progress supersedes trace_metadata"),
     "leave_balance_policies": Table(DEPARTMENT, "definition previous_definition"),
     "leave_types": Table(DEPARTMENT),
     "location_closures": Table(DEPARTMENT),
@@ -178,7 +178,7 @@ TABLES = {
     "operating_calendars": Table(DEPARTMENT, "definition"),
     "organisation_feature_flags": Table(DIRECT),
     "organisations": Table(Owner("organisation", scope="id")),
-    "outbox": Table(DEPARTMENT, "payload"),
+    "outbox": Table(DEPARTMENT, "payload trace_metadata"),
     "people": Table(DIRECT, "rota_aliases tags"),
     "person_test_classifications": Table(via("person_id", "people")),
     "person_contacts": Table(DEPARTMENT, "visibility_override"),

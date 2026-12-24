@@ -29,6 +29,9 @@ ALLOWLISTED_FAILED_JOB_KEYS = {
     "created_at",
     "started_at",
     "completed_at",
+    "phase_timings",
+    "correlation_id",
+    "trace_id",
     "attempt_history",
 }
 
@@ -51,6 +54,7 @@ FORBIDDEN_PAYLOAD_KEYS = {
     "progress",
     "error_detail",
     "read_metadata",
+    "trace_metadata",
     "workspace_id",
     "requested_by",
 }

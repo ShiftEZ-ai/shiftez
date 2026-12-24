@@ -47,6 +47,8 @@ PUBLIC_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/health/live"): "health_live",
     ("GET", "/health/ready"): "health_ready",
     ("GET", "/health/service"): "health_service",
+    # Optional Prometheus scrape endpoint (disabled by default: 404 with empty body when ROTA_METRICS_TOKEN is unset)
+    ("GET", "/metrics"): "agent_disabled_empty",
     # Public installation config & branding
     ("GET", "/auth/config"): "auth_config",
     ("GET", "/api/branding"): "branding",

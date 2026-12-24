@@ -2,13 +2,16 @@
 from collections import Counter, defaultdict
 import json
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
-from scripts import ci_test_history
+from scripts import ci_shard_tests, ci_test_history
 from scripts.ci_shard_tests import (
     MATRIX_LIMIT, NO_TESTS_COLLECTED, STACK_DUMP_SECONDS, STARTUP_SECONDS, TEST_TIMEOUT_SECONDS, allocate, commands, is_browser,
     item_names, matrix, pack, plan_shards, run_order, run_shard, shard_bucket, split_file,
@@ -264,6 +267,105 @@ def test_every_shard_run_dumps_stacks_before_its_test_timeout(bucket):
     assert 0 < STACK_DUMP_SECONDS < TEST_TIMEOUT_SECONDS[bucket]
 
 
+def living(*pids):
+    """Those of these processes that still run. A zombie has ended."""
+    states = {pid: Path(f"/proc/{pid}/stat") for pid in pids}
+    return [pid for pid, stat in states.items() if stat.exists() and stat.read_text().rpartition(")")[2].split()[0] != "Z"]
+
+
+def started_pids(file, count):
+    """The process ids that a test process writes to a file, once all of them are ready."""
+    for _ in range(600):
+        if file.exists() and len(pids := file.read_text().split()) == count:
+            return [int(pid) for pid in pids]
+        time.sleep(0.1)
+    raise AssertionError(f"{file} never listed {count} processes")
+
+
+# Writes its process id and ignores SIGTERM.
+STUBBORN = ("import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "open({file!r}, 'a').write(f'{{os.getpid()}} '); time.sleep(600)")
+
+
+def test_a_shard_at_its_limit_names_the_stuck_test_and_leaves_nothing_running(tmp_path, monkeypatch, capfd):
+    pids, failures, history = tmp_path / "pids", tmp_path / "failed.txt", tmp_path / "history"
+    (tmp_path / "test_stuck.py").write_text(
+        "import os, re, subprocess, sys\nimport pytest\n"
+        "@pytest.mark.parametrize('case', range(4))\ndef test_quick(case): pass\n"
+        "@pytest.mark.parametrize('case', ['native'])\ndef test_stuck(case):\n"
+        f"    open({str(pids)!r}, 'a').write(f'{{os.getpid()}} ')\n"
+        f"    subprocess.Popen([sys.executable, '-c', {STUBBORN.format(file=str(pids))!r}], start_new_session=True)\n"
+        "    re.match('(a+)+$', 'a' * 99 + 'b')\n", encoding="utf-8")  # Holds the interpreter lock for ages.
+    for name in ("PYTEST_TIMEOUT", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "2")
+    monkeypatch.setenv("CI_FAILED_NODEIDS", str(failures))
+    monkeypatch.setenv("CI_HISTORY_DIR", str(history))
+    monkeypatch.setenv("CI_SHARD_LIMIT_SECONDS", "15")
+    monkeypatch.setattr(ci_shard_tests, "STACK_DUMP_SECONDS", 1)
+    monkeypatch.setattr(ci_shard_tests, "STOP_SECONDS", 1)
+    path = str(tmp_path / "test_stuck.py")
+    shard = {"full": [path], "unit": [path], "full_seconds": 60, "unit_seconds": 1, "postgres": False}
+    assert run_shard({"tests": [shard]}, "tests", 1) == ci_shard_tests.TIMED_OUT
+    output, errors = capfd.readouterr()
+    assert "Still running: " in output and output.endswith("/test_stuck.py::test_stuck[native]\n")
+    assert "Timeout (" in errors and "in test_stuck" in errors  # After STACK_DUMP_SECONDS.
+    assert output.count("in test_stuck") == 1  # At the limit.
+    assert output.count("tests shard 1/1") == 1  # Nothing starts after the limit.
+    assert living(*started_pids(pids, 2)) == []
+    rows = [json.loads(line) for file in history.glob("*.jsonl") for line in file.read_text(encoding="utf-8").splitlines()]
+    assert sum(row[0] == "time" and row[2] == "test_quick" and row[-1] for row in rows) == 4
+    assert failures.read_text(encoding="utf-8") == ""  # The list is incomplete.
+
+
+def test_stopping_a_run_kills_what_ignores_sigterm_in_any_session(tmp_path):
+    pids = tmp_path / "pids"
+    child = STUBBORN.format(file=str(pids))
+    process = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time\nfor detached in (False, True):\n"
+                                f"    subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=detached)\n"
+                                "time.sleep(600)"], start_new_session=True)
+    children = started_pids(pids, 2)
+    ci_shard_tests.stop(process, 0.5)
+    assert process.returncode == -signal.SIGTERM and living(process.pid, *children) == []
+
+
+def test_a_run_that_ends_well_after_its_limit_is_still_not_green(tmp_path, capsys):
+    # Whether or not it already handles SIGTERM when the limit comes, its own exit code never counts.
+    code = "import signal, sys, time; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); time.sleep(600)"
+    for limit, message in ((1, "Still running: no test"), (0, "before all its tests had started")):
+        status = ci_shard_tests.run_limited([sys.executable, "-c", code], {}, tmp_path, time.monotonic() + limit)
+        assert status == ci_shard_tests.TIMED_OUT
+        assert message in capsys.readouterr().out
+
+
+def test_both_runs_of_a_shard_share_one_limit(monkeypatch):
+    shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 1, "unit_seconds": 1, "postgres": False}
+    monkeypatch.delenv("CI_FAILED_NODEIDS", raising=False)
+    for codes in ([0, 0], [1, ci_shard_tests.TIMED_OUT], [ci_shard_tests.TIMED_OUT]):
+        left, deadlines = list(codes), []
+        monkeypatch.setattr(ci_shard_tests, "run_limited",
+                            lambda arguments, env, cwd, deadline: deadlines.append(deadline) or left.pop(0))
+        assert run_shard({"tests": [shard]}, "tests", 1) == codes[-1]
+        assert left == [] and len(set(deadlines)) == 1
+
+
+@pytest.mark.parametrize("text, expected", [(None, 1440), ("", 1440), ("200", 200), ("0.5", 0.5), ("1440", 1440), *(
+    (bad, None) for bad in ("soon", "nan", "inf", "-inf", "-5", "0", "1441", "1e999"))])
+def test_a_shard_limit_that_makes_no_sense_falls_back_to_24_minutes(monkeypatch, capsys, text, expected):
+    monkeypatch.delenv("CI_SHARD_LIMIT_SECONDS", raising=False)
+    if text is not None:
+        monkeypatch.setenv("CI_SHARD_LIMIT_SECONDS", text)
+    assert ci_shard_tests.shard_limit() == (expected or 1440)
+    assert ("::warning::" in capsys.readouterr().out) is (expected is None)
+
+
+def test_the_shard_limit_leaves_the_job_time_to_end_by_itself():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    for bucket in ("tests", "browser"):
+        # Five minutes to set up and to upload the records.
+        assert ci_shard_tests.SHARD_LIMIT_SECONDS + ci_shard_tests.STOP_SECONDS <= (jobs[bucket]["timeout-minutes"] - 5) * 60
+
+
 def test_a_failing_run_fails_the_shard_and_an_empty_shard_passes():
     shard = {"full": ["tests/test_a.py"], "unit": ["tests/test_b.py"], "full_seconds": 1, "unit_seconds": 1,
              "postgres": False, "web": False}
@@ -342,14 +444,16 @@ def test_a_run_that_stopped_early_lists_no_failures(tmp_path, monkeypatch, code,
     assert failures.read_text(encoding="utf-8") == kept
 
 
-def test_the_failure_list_is_off_unless_asked_for(monkeypatch):
-    # Pull requests leave CI_FAILED_NODEIDS empty, so pytest does not even load the plugin.
+def test_the_failure_list_is_off_unless_asked_for(tmp_path, monkeypatch):
+    # Pull requests leave CI_FAILED_NODEIDS empty.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     monkeypatch.setenv("CI_FAILED_NODEIDS", "")
     monkeypatch.delenv("CI_HISTORY_DIR", raising=False)
     shard = {"full": ["tests/test_a.py"], "unit": [], "full_seconds": 1, "unit_seconds": 0, "postgres": False}
-    calls = []
-    assert run_shard({"tests": [shard]}, "tests", 1, call=lambda arguments, **options: calls.append(arguments) or 1) == 1
-    assert "-p" not in calls[0]
+    assert run_shard({"tests": [shard]}, "tests", 1, call=lambda *args, **options: 2) == 2
+    ci_shard_tests.pytest_runtest_logreport(SimpleNamespace(failed=True, nodeid="tests/test_a.py::test_x"))
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_case_slices_run_every_case_once(tmp_path):

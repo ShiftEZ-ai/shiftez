@@ -30,7 +30,7 @@ A browser shard restores Chromium and its system packages from the cache. When t
 
 Each shard's matrix entry says which services it needs. Only shards with `needs_web: true` install Node and build the web client. A file that runs Node or reads the web client (`WEB_REQUIRED` in `scripts/ci_select_tests.py`) always needs it, whatever its history says.
 
-A test that hangs fails by name after 600 seconds, or 400 in a browser shard (`TEST_TIMEOUT_SECONDS` in `scripts/ci_shard_tests.py`). `@pytest.mark.timeout(...)` replaces the limit for one test, `PYTEST_TIMEOUT` for a whole run. A test stuck inside native code, such as a solver call, only ends with the 30-minute job limit. Any test still running after 180 seconds (`STACK_DUMP_SECONDS`) prints the stack of every thread to the log once, which names it, and then runs on.
+A test that hangs fails by name after 600 seconds, or 400 in a browser shard (`TEST_TIMEOUT_SECONDS` in `scripts/ci_shard_tests.py`). `@pytest.mark.timeout(...)` replaces the limit for one test, `PYTEST_TIMEOUT` for a whole run. A test stuck inside native code, such as a solver call, only ends with its shard: after 24 minutes (`SHARD_LIMIT_SECONDS`, less with `CI_SHARD_LIMIT_SECONDS`) a shard names the tests that still run, prints their stacks, stops every process it started and fails, so that its log and records survive the 30-minute job limit. Any test still running after 180 seconds (`STACK_DUMP_SECONDS`) prints the stack of every thread to the log once, which names it, and then runs on.
 
 Repository or organisation variables size the runs:
 

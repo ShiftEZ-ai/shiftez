@@ -53,30 +53,9 @@ def requires_ranked_solver(snapshot):
                for policy in active_rules(snapshot)) and bool(ranked_goals(snapshot))
 
 
-def asks_for_ranked_turns(policy):
-    """Whether a rule in effect, as stored or expanded, asks for ranked turns: itself, or in the settings of a catalogue
-    rule or of one of its lines, which are not goals of their own until they are expanded.
-
-    Only a question: a rule that is switched off or replaced has no goals, and damaged settings ask for nothing. Whoever
-    expands or checks the rules says what is wrong with them."""
-    if policy.get('status', 'active') != 'active' or not policy.get('active', True):
-        return False
-    rule = policy['definition']['rule']
-    if rule.get('kind') != 'catalogue':
-        return rule.get('aim') == RANKED_TURNS
-    lines = rule.get('lines')
-    for holder in (rule, *(lines if isinstance(lines, (list, tuple)) else ())):
-        settings = holder.get('settings') if isinstance(holder, dict) else None
-        if settings and isinstance(settings, dict):
-            goal = settings.get('balance_goal')
-            if isinstance(goal, dict) and goal.get('aim') == RANKED_TURNS:
-                return True
-    return False
-
-
 def ranked_goals(data):
     """Each ranked line, split into its calendar turn periods exactly as the weighted readers split theirs."""
-    if not any(map(asks_for_ranked_turns, data['policies'])):
+    if not any(policy['definition']['rule'].get('aim') == RANKED_TURNS for policy in data['policies']):
         return []  # every check asks: a rota with no ranked line pays one pass over its lines
     return [policy for group in goal_groups(data, ranked=True) for policy in group]
 

@@ -7,6 +7,7 @@ import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
 from .test_browser import browser, holding, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held  # noqa: F401
+from .test_browser_session_address import escape_from_nowhere
 from .test_rule_templates import propose, activate
 from .rules_support import rule_action, rule_row
 
@@ -206,6 +207,28 @@ def test_a_rule_preview_ends_when_its_row_is_drawn_again(browser, live_server, h
         page.keyboard.press('Enter')
         expect(fold).to_have_attribute('aria-expanded', 'false')
         expect(page.locator('.rk-spot.locked')).to_contain_text('Review clinic hours')
+    finally:
+        context.close()
+
+
+def test_escape_clears_a_locked_rule_before_it_closes_the_session_panel(browser, live_server, h):
+    """With the focus on nothing one Escape does one thing: the rule's highlight first, then the panel."""
+    w, _ = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}")
+    try:
+        open_planner(page, w, open_first=False)
+        page.locator('#schedule-view .pchip').filter(has_text='Staff 02').click()
+        session = page.locator('.wk-panel')
+        session.get_by_role('tab', name='Rules', exact=True).click()
+        rules = session.get_by_role('list', name='Rules for this session', exact=True)
+        rule_row(rules, 'Review clinic hours').locator('.rk-row-head').click()
+        locked = page.locator('.rk-spot.locked')
+        expect(locked).to_contain_text('Review clinic hours')
+        escape_from_nowhere(page)
+        expect(locked).to_have_count(0)
+        expect(session).to_be_visible()
+        escape_from_nowhere(page)
+        expect(session).to_have_count(0)
     finally:
         context.close()
 

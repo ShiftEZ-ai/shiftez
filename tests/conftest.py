@@ -466,6 +466,13 @@ def pytest_collection_modifyitems(items):
             raise pytest.UsageError(f"{item.nodeid}: unit test uses an integration boundary")
 
 
+def pytest_collection_finish(session):
+    """The collected tests and modules live as long as the process: full collections need not walk them again."""
+    import gc
+    gc.collect()
+    gc.freeze()
+
+
 @pytest.fixture
 def score_check_enabled(h):
     """Feature tests opt in explicitly; ordinary harnesses retain the shipped off state."""

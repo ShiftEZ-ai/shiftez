@@ -96,7 +96,7 @@ const decider=(r:Row)=>r.source==='pattern'||isOvertime(r)?roleForCapability(CAP
 // A person's scheduling fact (quota, target, overtime offer, calendar protection) waiting for an independent approver.
 const FACT_FAMILY:Record<string,string>={workload:'person.workload',target:'person.workload',overtime_offer:'person.overtime',protected_time:'calendar.protection'};
 /** A person fact's numbers in the Rules' line sentence (amountWords, read aloud as words, never "≤"/"→"): "At most 3 duties
- *  per calendar week · Mandatory"; a number it clears as the Rules' None ("No maximum"). */
+ *  per calendar week · Mandatory"; a number it clears as the Rules' "No limit". */
 function factNumbers(r:Row):string{
   const e=catalogueEntryOf({kind:'catalogue',id:r.catalogue_id,catalogue_version:2})||catalogueEntryOf({kind:'catalogue',id:r.catalogue_id});
   const l={numbers:r.numbers||{},measure:r.measure??null,period:r.period??null} as RuleLine;
@@ -106,7 +106,7 @@ function factNumbers(r:Row):string{
     l.settings={balance_goal:{metric:r.goal_measure??null,period:p?.kind??null,period_days:p?.days,period_months:p?.months,
       starts_on:p?.starts_on,ends_on:p?.ends_on}};
   }
-  const cleared=Object.entries(l.numbers).filter(([k,n])=>n.value==null&&k!=='apply').map(([k])=>noNumberText(e?numberLabel(e,k,true):k));
+  const cleared=Object.entries(l.numbers).filter(([k,n])=>n.value==null&&k!=='apply').map(([k])=>noNumberText(k,e?numberLabel(e,k,true):k));
   const a=e&&(Object.values(l.numbers).some(n=>n.value!=null)||l.numbers.apply)?amountWords(e,l):null;
   const said=a?a.text.replace(/^./,c=>c.toUpperCase())+(a.level===undefined?'':' · '+levelWords(a.level)):e?'':numbersText(l);
   return [said,...cleared].filter(Boolean).join(' · ');

@@ -21,6 +21,7 @@ from apps.api.db import transaction
 from packages.contracts import schemas
 from packages.contracts.schemas import RANKED_TURNS
 from packages.domain.ranked_turns import requires_ranked_solver
+from tests.test_stored_check_after_apply import assert_check_current
 from .test_generation_superseded_apply import _superseded_apply_sqlite_pool, cp_sat_engine, h  # noqa: F401
 from .test_manual_supervision_staffing import propose
 from .unit_seed import fast_shift, fast_workspace
@@ -146,6 +147,7 @@ def test_a_real_ranked_run_applies_in_full_with_every_place_saved(cp_sat_engine,
     receipt = out['reconciliation']
     assert (receipt['status'], receipt['addition_indexes'], receipt['conflicting_placements']) == ('applied', every, [])
     assert (receipt['ranked_turns']['decision'], receipt['ranked_turns']['reason']) == ('proven', 'OPTIMAL')
+    assert_check_current(h, out['workspace'], selection_proof='ranked_turns')
     fallback_day = places['fallback']['day']
     assert placements(h, w) == {FIRST_DAY: [first], SECOND_DAY: [first], fallback_day: sorted([first, second])}
     assert h.get('coordinator', '/api/jobs/' + detail['id'])['job']['status'] == 'applied'

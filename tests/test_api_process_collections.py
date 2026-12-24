@@ -55,12 +55,13 @@ def test_a_server_process_freezes_the_loaded_program_and_collects_it_rarely(h):
 
 
 def test_an_app_in_another_process_leaves_its_collections_alone(h):
-    before = gc.get_threshold(), gc.get_freeze_count()
+    threshold, frozen = gc.get_threshold(), gc.get_freeze_count()
     app = create_app(h.settings)
     try:
         with TestClient(app, base_url=h.settings.public_origin) as client:
             assert client.get('/health/ready').json() == {'status': 'ready'}  # its start has run to the end
-            assert (gc.get_threshold(), gc.get_freeze_count()) == before
+            # Not equal: the number falls when an object frozen earlier (tests/conftest.py) is released.
+            assert gc.get_threshold() == threshold and gc.get_freeze_count() <= frozen
     finally:
         app.state.engine.dispose()
-    assert (gc.get_threshold(), gc.get_freeze_count()) == before
+    assert gc.get_threshold() == threshold and gc.get_freeze_count() <= frozen

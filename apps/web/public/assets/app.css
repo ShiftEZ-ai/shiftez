@@ -4630,6 +4630,9 @@ b.tl-more{color:var(--accent-text)}
 .rc-prop-table tr:first-child td{border-top:0}
 .rc-prop-table td>small{display:block}
 .rc-prop-was{margin-top:var(--space-0-5);color:var(--muted);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--muted) 60%,transparent)}
+.rc-prop-gone{color:var(--ink)}
+.rc-prop-gone s{color:var(--muted)}
+.rc-gone-list{margin:0;padding:0;list-style:none;display:grid;gap:var(--space-1);font-size:var(--text-sm)}
 .rc-prop-note{display:block;margin-top:var(--space-0-5);color:var(--muted);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2)}
 .rc-prop-same td{color:var(--muted)}
 .rc-prop-tools{display:flex;gap:var(--space-4);margin-top:var(--space-1)}

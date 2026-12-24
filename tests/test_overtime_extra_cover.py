@@ -16,6 +16,7 @@ from packages.domain.cp_sat import generate as cp_sat_generate
 from packages.domain.generation import allocation_settings, generate as greedy_generate
 from packages.domain.rota_summary import rota_summary
 from packages.domain.solver_control import SolverControl
+from tests.engine_runs import finished_run
 from tests.legacy_lead import version_historical_lead
 from packages.domain.validation import evaluate, finding_observations
 from .unit_seed import (
@@ -766,7 +767,7 @@ def _draft_rule_snapshots(h, draft):
 def _assert_volunteer_fills(h, draft, person):
     for data in _draft_rule_snapshots(h, draft).values():
         for engine in (greedy_generate, cp_sat_generate):
-            result = engine(copy.deepcopy(data), 2)
+            result = finished_run(engine, data)
             assert [row['participant']['person_id'] for row in result['additions']] == [person], result
 
 
@@ -776,9 +777,8 @@ def _assert_extra_cover_stays_open(h, draft):
         ids = [row['id'] for row in data['policies'] if not row.get('_v2_source_projection_only')]
         assert len(ids) == len(set(ids)), rules
         for engine in (greedy_generate, cp_sat_generate):
-            result = engine(copy.deepcopy(data), 2)
-            assert result['status'] == 'candidate_feasible', (rules, result)
-            assert result['additions'] == [] and result['validation']['valid'], (rules, result)
+            result = finished_run(engine, data, 0, case=rules)
+            assert result['validation']['valid'], (rules, result)
             assert result['summary']['open_extra_cover_places_count'] == 1
 
 

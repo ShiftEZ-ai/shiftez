@@ -261,8 +261,10 @@ export function reveal(content:Element){
 }
 /** Put `content` where a skeleton is, once settle() allows, fading in if the skeleton showed. A host that changed
  *  meanwhile (its skeleton gone) is left alone. */
-export async function swap(host:Element,...content:Node[]){
-  const sk=host.querySelector(':scope>.loading');const shown=await settle(sk);
+export const swap=(host:Element,...content:Node[])=>swapWhen(host,()=>null,...content);
+/** The same, once `free` says so too (nothing is held down that the content would move). */
+export async function swapWhen(host:Element,free:()=>Promise<void>|null,...content:Node[]){
+  const sk=host.querySelector(':scope>.loading');const shown=await settle(sk),wait=free();if(wait)await wait;
   if(sk&&!sk.isConnected)return;host.replaceChildren(...content);sizeMounted();if(shown)reveal(host);
 }
 

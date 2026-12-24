@@ -165,7 +165,7 @@ def test_fix_list_page_two_levels_one_action_each_and_evidence_behind_details(br
         expect(could.locator('.fix-row').nth(1)).not_to_contain_text('score')
         # Could improve: the top five, then the rest folded (Must fix always in full).
         expect(could.locator('.fix-row')).to_have_count(5)
-        expect(could.locator('.fix-tail')).to_contain_text('2 more')
+        expect(could.locator('.fix-tail')).to_contain_text('5 of 7')
         expect(could.locator('.fix-tail')).not_to_contain_text('checks')
         could.get_by_role('button', name='Show all 7').click()
         expect(could.locator('.fix-row')).to_have_count(7)

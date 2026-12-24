@@ -1161,6 +1161,11 @@ function roveRows(tbody:HTMLElement){
   return ()=>sync();  // rows appended later join the one Tab stop
 }
 function save(id:string,v:View){if(!tableAccount)return;try{localStorage.setItem('rota.table.'+tableAccount+id,JSON.stringify({filters:v.filters,conditions:v.conditions||null,group:v.group,then:v.then,wrap:v.wrap,order:v.order,sort:v.sort,then_sort:v.then_sort||[],timeline:v.timeline||null,layout:v.layout,hidden:v.hidden,collapsed:v.collapsed,widths:v.widths||{},group_sort:v.group_sort||[],viewId:v.viewId,chosen:v.chosen,preset:v.preset||''}));}catch{/* not persisted */}}
+/** What a page that draws its own list keeps beside the tables' states: account-scoped in memory and on this device,
+ *  and gone with them at sign-out. Null: nothing kept. */
+const pageStates=new Map<string,string>();
+export function keepPageState(id:string,state:unknown){if(!tableAccount)return;const raw=JSON.stringify(state);pageStates.set(id,raw);try{localStorage.setItem('rota.table.'+tableAccount+'page:'+id,raw);}catch{/* private mode: this visit only */}}
+export const keptPageState=<T>(id:string):T|null=>{if(!tableAccount)return null;const raw=pageStates.get(id)??(()=>{try{return localStorage.getItem('rota.table.'+tableAccount+'page:'+id);}catch{return null;}})();if(!raw)return null;try{return JSON.parse(raw) as T;}catch{return null;}};
 /** Keeps a list's whole state as it is now (in memory and on this device) and returns how to put it back exactly, as often
  *  as asked: a passing change (Print or export's Columns) never stays with the list. The same View, no second schema. */
 export function holdTableState(id:string):()=>void{
@@ -1218,7 +1223,7 @@ export const sameColumns=(id:string,c:Partial<TableColumns>|undefined)=>JSON.str
 /** The list's columns become `c`'s (none: the defaults, every column shown in its own order, one line, natural widths). */
 export function setTableColumns(id:string,c:Partial<TableColumns>|undefined){const n=columnsOf(id,c),next={...n,widths:n.widths||{}};
   const v=views.get(id);if(!v){pendingColumns.set(id,next);return;}Object.assign(v,next);save(id,v);}
-const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();};
+const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();pageStates.clear();};
 // A sign-out forgets the lists' state with the session: the next account starts with no inherited (hidden) filter.
 onSessionReset(clearTableMemory);
 /** Queries may contain private notes. Keep every local view with its canonical account and department; never adopt

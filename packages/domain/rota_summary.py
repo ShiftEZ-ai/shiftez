@@ -683,6 +683,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         'summary': {'must': len(must), 'could': len(causes) - len(must),
             'checking': bool(check.get('checking')),
             'population_note': population_note(check),
+            **({'rules_note': check['rules_note']} if check.get('rules_note') else {}),
             'since': {'at': since['at'], 'cleared': len(set(since['ids']) - ids), 'new': len(ids - set(since['ids']))} if since else None,
             'checked_at': checked_at(check),
             'places_filled': places['places_filled'], 'places_total': places['places_needed'], 'places_open': places['places_open'],

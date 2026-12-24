@@ -1,6 +1,7 @@
 """A draft save that the server carried out although its answer never reached the page. Whatever the person does next in the
 dialog, nothing is stored a second time without their knowing (real server, real browser)."""
 import re
+from contextlib import contextmanager, nullcontext
 
 import pytest
 from playwright.sync_api import expect
@@ -174,7 +175,7 @@ def test_an_exchange_answered_after_signing_in_again_is_not_swapped_back_by_an_e
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         w, dialog, save, kind, edit = open_exchange(page, h)
-        held = []
+        before, held = chosen(dialog), []
 
         def hold(route):  # only this save, not the one after it
             if route.request.post_data_json.get('kind') == kind and not held:
@@ -191,18 +192,20 @@ def test_an_exchange_answered_after_signing_in_again_is_not_swapped_back_by_an_e
         page.evaluate("window.dispatchEvent(new Event('online'))")  # the page reads its state again and finds the session ended
         shade = page.locator('dialog.login-resume')
         expect(shade.get_by_role('status')).to_be_visible()
-        identify_again(shade, 'coordinator')[1].click()
-        expect(shade).to_have_count(0)
-        expect(dialog).to_be_visible()
-        held[0].fulfill(response=answer)
-        expect(dialog.get_by_role('alert')).to_have_text(re.compile('Couldn’t confirm whether it saved. Check the rota before trying again.'))
-        expect(dialog).not_to_contain_text('discarded')
-        expect(save).to_be_enabled()
-        if reopened:
-            close_exchange(page, dialog)
-            fill_exchange(page, dialog)
-        else:
-            edit()
+        with rota_as_before(page, w):  # signed in again, the page reads the rota at once
+            identify_again(shade, 'coordinator')[1].click()
+            expect(shade).to_have_count(0)
+            expect(dialog).to_be_visible()
+            held[0].fulfill(response=answer)
+            expect(dialog.get_by_role('alert')).to_have_text(re.compile('Couldn’t confirm whether it saved. Check the rota before trying again.'))
+            expect(dialog).not_to_contain_text('discarded')
+            expect(save).to_be_enabled()
+            if reopened:
+                close_exchange(page, dialog)
+                fill_exchange(page, dialog)
+            else:
+                edit()
+        assert chosen(dialog) == before
         press_and_nothing_more_is_stored(page, h, w, dialog, save, once)
         expect(dialog).not_to_contain_text('Nothing was saved')
     finally:
@@ -270,6 +273,31 @@ def fill_exchange(page, dialog):
     dialog.get_by_label('Change reason', exact=True).fill('Second note')
 
 
+def chosen(dialog):
+    """Who is on the two chosen sessions, as the dialog shows it."""
+    return [dialog.get_by_label(label, exact=True).evaluate('s => s.selectedOptions[0].textContent')
+            for label in ('First assignment', 'Second assignment')]
+
+
+@contextmanager
+def rota_as_before(page, w):
+    """Inside, the page cannot read this rota: neither by itself, told of the save by a live update, nor when asked to.
+    Entered before the dialog is closed, or such a read lands first and the next dialog shows the exchange as made: one
+    press there is the person's own decision to exchange the two back. What was asked for goes on at the end."""
+    reads, over = [], []
+
+    def hold(route):  # the route stays: taking it away could lose a request sent at that moment
+        if over:
+            route.continue_()
+        else:
+            reads.append(route)
+    page.route(re.compile(r'/api/workspaces/' + w['id']), hold)
+    yield reads
+    over.append(True)
+    for read in reads:
+        read.continue_()
+
+
 def press_and_nothing_more_is_stored(page, h, w, dialog, save, once):
     save.click()
     page.wait_for_function("""() => {const open = document.querySelector('dialog[open]');
@@ -284,15 +312,18 @@ def test_a_dialog_opened_again_after_a_save_without_an_answer_stores_nothing_by_
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         w, dialog, save, kind, _ = open_exchange(page, h)
+        before = chosen(dialog)
         lines = re.compile(r'/api/(events|pulse|workspaces/)')
         back = []
         if not updates:
             page.route(lines, lambda route: route.continue_() if back else route.abort('failed'))
         save_without_an_answer(page, dialog, save, kind)
         once = stored(h, w)
-        close_exchange(page, dialog)
-        fill_exchange(page, dialog)
+        with rota_as_before(page, w) if updates else nullcontext():
+            close_exchange(page, dialog)
+            fill_exchange(page, dialog)
         back.append(True)
+        assert chosen(dialog) == before
         press_and_nothing_more_is_stored(page, h, w, dialog, save, once)
     finally:
         context.close()
@@ -303,24 +334,16 @@ def test_a_dialog_opened_while_the_rota_is_read_again_stores_nothing_by_itself(b
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         w, dialog, save, kind, _ = open_exchange(page, h)
+        before = chosen(dialog)
         save_without_an_answer(page, dialog, save, kind)
         once = stored(h, w)
-        close_exchange(page, dialog)
-        reads, released = [], []
-
-        def hold(route):
-            if released:
-                route.continue_()
-            else:
-                reads.append(route)
-        page.route(re.compile(r'/api/workspaces/' + w['id']), hold)
-        page.get_by_role('button', name='Check the rota', exact=True).first.click()
-        wait_held(page, reads)
-        fill_exchange(page, dialog)
-        released.append(True)
-        for read in reads:
-            read.continue_()
+        with rota_as_before(page, w) as reads:
+            close_exchange(page, dialog)
+            page.get_by_role('button', name='Check the rota', exact=True).first.click()
+            wait_held(page, reads)
+            fill_exchange(page, dialog)
         expect(page.locator('#save-state')).not_to_contain_text('Couldn’t confirm')
+        assert chosen(dialog) == before
         press_and_nothing_more_is_stored(page, h, w, dialog, save, once)
     finally:
         context.close()

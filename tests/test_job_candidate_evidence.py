@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 from alembic import command
-from sqlalchemy import event, func, insert, inspect, null, select, text, update
+from sqlalchemy import event, func, insert, inspect, null, select, update
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
@@ -493,7 +493,7 @@ def _build_abnormal_clash_continuation(h):
     ('cancel_referenced', 'cancelled', None),
     ('revoke_queued', 'failed', 'ACCESS_REVOKED'),
     ('revoke_running', 'failed', 'ACCESS_REVOKED'),
-    ('lease_exhausted', 'failed', 'WORKER_LEASE_EXPIRED'),
+    ('lease_exhausted', 'failed', 'WORKER_ATTEMPTS_USED'),
 ])
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_abnormal_clash_continuation_preserves_only_referenced_evidence(request, backend, exit_path, status, error):
@@ -666,11 +666,10 @@ def department_generation_finish(scale_harness, monkeypatch):
             for sid in sorted(data['focus_ids'])[:512] for pid in sorted(data['people'])[:150]]
     assert len(rows) == 512 * 150
 
-    preparing_candidate, renewals_paused, resume_candidate = Event(), Event(), Event()
-    storing_candidate, saved_meanwhile = Event(), Event()
+    storing_evidence, resume_evidence, storing_candidate, saved_meanwhile = Event(), Event(), Event(), Event()
     preparing_finish, resume_finish, held = Event(), Event(), local()
     writer_work, prepared_work, finish_prepared_work = [], {}, {}
-    finish_reads, timings, saves = [], [], []
+    finish_reads, timings, saves, evidence_phases = [], [], [], []
 
     @contextmanager
     def tracked(engine, write=False, **options):
@@ -728,37 +727,36 @@ def department_generation_finish(scale_harness, monkeypatch):
         if getattr(held, 'phase', None) == 'finish' and statement.lstrip().startswith('SELECT'):
             finish_reads.append(statement)
 
-    prepare_candidate, store_candidate = worker.prepare_candidate_write, worker.store_generation_candidate
-    persist_candidate, heartbeat = worker.persist_generation_candidate, worker.heartbeat
+    store_portion, persist_candidate = generation_evidence.store_evidence_portion, worker.persist_generation_candidate
+    store_candidate, insert_evidence = worker.store_generation_candidate, generation_evidence._insert_evidence
     search, generate, dumps = cp_sat._search, cp_sat.generate, worker.json.dumps
 
-    def pause_candidate(dialect, result):
-        if len(result.get('candidate_evidence', [])) == len(rows) and not preparing_candidate.is_set():
-            preparing_candidate.set()
-            assert resume_candidate.wait(30)
-        return prepare_candidate(dialect, result)
+    def pause_evidence(*args, start, **kwargs):
+        written = store_portion(*args, start=start, **kwargs)
+        if not start:  # its rows are written; its transaction stays open for a save, which must not need to wait for its end
+            storing_evidence.set()
+            resume_evidence.wait(60)
+        return written
 
-    def hold_candidate_write(*args, **kwargs):
-        stored = store_candidate(*args, **kwargs)
+    def written_evidence(*args):
+        evidence_phases.append(getattr(held, 'phase', None))
+        return insert_evidence(*args)
+
+    def candidate_write(*args, **kwargs):
         if getattr(held, 'phase', None) == 'stage_candidate':
             storing_candidate.set()
-            assert saved_meanwhile.wait(30), 'A save of another rota waited for the finished result'
-        return stored
+        return store_candidate(*args, **kwargs)
 
     def persisted_candidate(engine, claim, result, **kwargs):
         assert persist_candidate(engine, claim, result, **kwargs)
         with transaction(engine) as db:
             job = db.get(m.Job, job_id)
-            assert job.status == 'running' and job.result['candidate_evidence'] == rows
+            assert job.status == 'running' and 'candidate_evidence' not in job.result
+            assert job.result[CANDIDATE_EVIDENCE_REF]['count'] == len(rows)
             assert job.result_summary['evidence']['candidate_evidence']['all']['total'] == len(rows)
+        # The worker is another process than the API: here its computing would take the interpreter from the save.
+        assert saved_meanwhile.wait(60)
         return True
-
-    def quiet_heartbeat(*args, **kwargs):
-        # A renewal waits for the held job row while it holds the shared writer; this test measures the save alone.
-        if preparing_candidate.is_set():
-            renewals_paused.set()  # each renewal starts here, so the one before has given the writer back
-            assert saved_meanwhile.wait(60)
-        return heartbeat(*args, **kwargs)
 
     def search_with_evidence(*args, **kwargs):
         result = search(*args, **kwargs)
@@ -779,8 +777,6 @@ def department_generation_finish(scale_harness, monkeypatch):
 
     def save(start, end):
         nonlocal other
-        with engine.begin() as db:
-            assert db.scalar(text('SELECT pg_try_advisory_xact_lock(:key)'), {'key': database.WRITE_LOCK_KEY})
         payload = {'workspace_id': other['id'], 'assignment_type_id': pg.seed['type'],
                    'location_id': pg.seed['locations'][0], 'service_ids': [pg.seed['services'][0]],
                    'start': start, 'end': end, 'participants': [], 'attributes': {},
@@ -796,10 +792,12 @@ def department_generation_finish(scale_harness, monkeypatch):
 
     monkeypatch.setattr(database, 'transaction', tracked)
     monkeypatch.setattr(worker, 'GENERATION_HEARTBEAT_SECONDS', .05)
-    monkeypatch.setattr(worker, 'prepare_candidate_write', pause_candidate)
-    monkeypatch.setattr(worker, 'store_generation_candidate', hold_candidate_write)
+    for limit in ('EVIDENCE_PORTION_SECONDS', 'EVIDENCE_SECONDS'):
+        monkeypatch.setattr(worker, limit, 600)  # the first portion waits for a whole save
+    monkeypatch.setattr(generation_evidence, 'store_evidence_portion', pause_evidence)
+    monkeypatch.setattr(generation_evidence, '_insert_evidence', written_evidence)
+    monkeypatch.setattr(worker, 'store_generation_candidate', candidate_write)
     monkeypatch.setattr(worker, 'persist_generation_candidate', persisted_candidate)
-    monkeypatch.setattr(worker, 'heartbeat', quiet_heartbeat)
     monkeypatch.setattr(worker.json, 'dumps', inspect_json)
     monkeypatch.setattr(cp_sat, '_search', search_with_evidence)
     monkeypatch.setattr(cp_sat, 'generate', native)
@@ -818,18 +816,17 @@ def department_generation_finish(scale_harness, monkeypatch):
         with ThreadPoolExecutor(max_workers=1) as pool:
             run = pool.submit(worker.process_one, engine, settings=replace(pg.settings, generation_engine='cp_sat'))
             try:
-                assert preparing_candidate.wait(30)
-                # A renewal already under way still held the shared writer.
-                assert renewals_paused.wait(30), 'No lease renewal came while the result was prepared'
+                # The lease is renewed all the time, so each save meets the locks in their real order.
+                assert storing_evidence.wait(30)
                 save('2026-12-06T08:00:00+03:00', '2026-12-06T12:00:00+03:00')
-                resume_candidate.set()
-                assert storing_candidate.wait(30)
+                resume_evidence.set()
+                assert storing_candidate.wait(60)
                 save('2026-12-06T14:00:00+03:00', '2026-12-06T18:00:00+03:00')
                 saved_meanwhile.set()
                 assert preparing_finish.wait(30)
                 save('2026-12-07T08:00:00+03:00', '2026-12-07T12:00:00+03:00')
             finally:
-                resume_candidate.set()
+                resume_evidence.set()
                 saved_meanwhile.set()
                 resume_finish.set()
             assert run.result(timeout=60)
@@ -840,6 +837,8 @@ def department_generation_finish(scale_harness, monkeypatch):
           if name == phase and shared) for phase, shared, _ in timings if shared},
           'candidate row write seconds:', [seconds for _, shared, seconds in timings if not shared],
           'save journey seconds:', saves)
+    # Most of the result's size is written before the finish, which holds the writer every save needs.
+    assert evidence_phases == ['stage_evidence'] * -(-len(rows) // generation_evidence.PORTION)
     return (engine, job_id, len(rows), writer_work, prepared_work, finish_prepared_work,
             finish_reads, timings, saves)
 
@@ -851,16 +850,17 @@ def test_department_generation_finish_prepares_before_the_writer(department_gene
     assert writer_work == []
     assert all(count > 0 for count in prepared_work.values()), prepared_work
     for name in ('prepare_evidence_rows', 'review_allocation_quality', 'generation_manifest',
-                 'job_result_projection', 'refresh_job_result_projection', 'encoded_job_json',
+                 'refresh_job_result_projection', 'encoded_job_json',
                  'generation_preparation_key'):
         assert finish_prepared_work[name] > 0, (name, finish_prepared_work)
     assert len(saves) == 3
     # The lease heartbeat can commit the last checkpoint before the explicit flush.
     assert {(phase, shared) for phase, shared, _ in timings} - {('checkpoint', True)} == {
-        ('heartbeat', True), ('stage_candidate', False), ('finish', True), ('shift.create', True)}
+        ('heartbeat', True), ('stage_evidence', False), ('stage_candidate', False), ('finish', True), ('shift.create', True)}
     # Count writer phases only; durations stay in the wall benchmark below.
     phases = [phase for phase, _, _ in timings]
     assert phases.count('shift.create') >= len(saves)
+    assert phases.index('shift.create') < phases.index('stage_evidence')  # saved while a portion was being written
     assert 0 < len(finish_reads) <= 12
     assert not any(re.search(r'jobs\.(?:input_snapshot|result)\b|FROM workspace_baselines', sql)
                                     for sql in finish_reads)

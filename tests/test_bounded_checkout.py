@@ -68,8 +68,9 @@ def _held(release, seconds=HOLD_SECONDS):
         timer.join()
 
 
-def _connect_limits(monkeypatch):
-    """The time limit each connection attempt waits under, in order."""
+def _connect_limits(monkeypatch, first_attempt=lambda: None):
+    """The time limit each connection attempt waits under, in order. ``first_attempt`` runs as the first one starts,
+    before its limit is taken."""
     from psycopg import waiting
     wait_conn, limits, attempts = waiting.wait_conn, [], []
 
@@ -78,6 +79,8 @@ def _connect_limits(monkeypatch):
         # shorter of that limit and the deadline (_connect_gen).
         if attempts:
             limits.append(timeout)
+        elif not limits:
+            first_attempt()
         attempts.append(gen)
         try:
             return wait_conn(gen, interval=interval, timeout=timeout)
@@ -167,7 +170,9 @@ class _Clock:
     """The database module's clock, moved forward by the test instead of waiting; every other function is real.
 
     ``hold`` stops it and ``run`` lets it go on from there in real time: a request whose budget must end in one wait
-    then spends none of it before that wait, however slow the machine is."""
+    then spends none of it before that wait, however slow the machine is. Where that wait follows a connect or replies
+    whose own limits run in real time, the request starts with 30 s and ``offset`` takes all but the short budget away
+    at the wait."""
 
     def __init__(self):
         self.offset, self._now = 0.0, monotonic
@@ -313,11 +318,18 @@ def _silent_engine(port, connect_timeout):
 
 
 def test_a_connect_with_a_deadline_ends_at_the_deadline_first(monkeypatch):
-    limits = _connect_limits(monkeypatch)
+    clock = _controlled_clock(monkeypatch)
+
+    def spend_the_budget_here():
+        clock.offset += 29.7  # 0.3 s are left for the attempt itself
+        clock.run()
+
+    limits = _connect_limits(monkeypatch, spend_the_budget_here)
     with Silent() as port:
         engine = _silent_engine(port, connect_timeout=10)
         try:
-            deadline = monotonic() + 0.3
+            clock.hold()
+            deadline = clock.monotonic() + 30
             # Not psycopg's own refusal, which its configured ten seconds would end in.
             with pytest.raises(database.DatabaseWriteTimeout):
                 with database.transaction(engine, deadline=deadline) as db:
@@ -883,7 +895,13 @@ def test_a_multihost_connect_tries_the_next_host_only_within_the_deadline(pg, mo
     url = make_url(pg.settings.database_url)
     relay = Relay(url.host or '127.0.0.1', url.port or 5432)
     _test_names(monkeypatch, {'silent.rota.test': ['127.0.0.1'], 'db.rota.test': ['127.0.0.1']})
-    limits = _connect_limits(monkeypatch)
+    clock = _controlled_clock(monkeypatch)
+
+    def spend_the_budget_here():
+        clock.offset += 30 - budget  # the whole budget is left for the first host's attempt
+        clock.run()
+
+    limits = _connect_limits(monkeypatch, spend_the_budget_here)
     try:
         with Silent() as silent_port:
             hosts = url.set(host=None, port=None).update_query_dict(
@@ -893,7 +911,8 @@ def test_a_multihost_connect_tries_the_next_host_only_within_the_deadline(pg, mo
             engine = database.make_engine(rendered, settings=replace(
                 pg.settings, database_url=rendered, db_pool_size=1, db_max_overflow=0, db_pool_timeout_seconds=2))
             try:
-                deadline = monotonic() + budget
+                clock.hold()
+                deadline = clock.monotonic() + 30
                 if budget > 2:
                     with database.transaction(engine, deadline=deadline) as db:
                         raw = db.connection().connection.driver_connection
@@ -922,22 +941,26 @@ def test_a_multihost_connect_tries_the_next_host_only_within_the_deadline(pg, mo
 
 
 @pytest.mark.postgres
-def test_a_stalled_first_connect_initialization_ends_at_the_deadline(pg):
+def test_a_stalled_first_connect_initialization_ends_at_the_deadline(pg, monkeypatch):
     url = make_url(pg.settings.database_url)
     relay = Relay(url.host or '127.0.0.1', url.port or 5432)
     engine = _relayed_engine(pg, relay.port)
+    clock = _controlled_clock(monkeypatch)
     stalled = []
 
     def stall_after_authentication(dbapi_connection, _record):
         # psycopg has connected and authenticated; SQLAlchemy's first-connect initialization queries the server next.
         stalled.append(dbapi_connection)
         relay.forwarding.clear()
+        safety.start()
+        clock.offset += 29.7  # connecting spent nothing: 0.3 s are left for the unanswered queries
+        clock.run()
 
     event.listen(engine.pool, 'connect', stall_after_authentication, insert=True)
     safety = Timer(HOLD_SECONDS, relay.forwarding.set)
     try:
-        safety.start()
-        deadline = monotonic() + 0.3
+        clock.hold()
+        deadline = clock.monotonic() + 30
         with pytest.raises(database.DatabaseWriteTimeout):
             with database.transaction(engine, deadline=deadline) as db:
                 db.execute(text('SELECT 1'))
@@ -947,7 +970,7 @@ def test_a_stalled_first_connect_initialization_ends_at_the_deadline(pg):
         assert [connection.closed for connection in stalled] == [True]
         assert (engine.pool.checkedout(), engine.pool.checkedin()) == (0, 0)
         relay.forwarding.set()
-        with database.transaction(engine, deadline=monotonic() + 30) as db:
+        with database.transaction(engine, deadline=clock.monotonic() + 30) as db:
             assert db.scalar(text('SELECT 1')) == 1
         # Initialization ran again, in full, on the next connection.
         assert engine.dialect.default_schema_name
@@ -1005,21 +1028,25 @@ def test_a_checkout_waits_for_another_first_connect_only_until_its_deadline(h, f
 
 @pytest.mark.postgres
 @pytest.mark.parametrize('stall', ['statement', 'commit', 'rollback'])
-def test_a_server_that_stops_answering_after_checkout_ends_by_the_reply_deadline(pg, stall):
+def test_a_server_that_stops_answering_after_checkout_ends_by_the_reply_deadline(pg, monkeypatch, stall):
     url = make_url(pg.settings.database_url)
     relay = Relay(url.host or '127.0.0.1', url.port or 5432)
     engine = _relayed_engine(pg, relay.port)
     safety = Timer(HOLD_SECONDS, relay.forwarding.set)
+    clock = _controlled_clock(monkeypatch)
     stalled, original = [], RuntimeError('the work failed')
     try:
-        with database.transaction(engine, deadline=monotonic() + 30) as db:
+        with database.transaction(engine, deadline=clock.monotonic() + 30) as db:
             assert db.scalar(text('SELECT 1')) == 1  # a pooled connection, checked out without a stall below
-        safety.start()
+        clock.hold()
         with pytest.raises((database.DatabaseWriteTimeout, RuntimeError)) as refused:
-            with database.transaction(engine, deadline=monotonic() + 0.3) as db:
+            with database.transaction(engine, deadline=clock.monotonic() + 30) as db:
                 db.execute(text('SELECT 1'))
                 stalled.append(db.connection().connection.driver_connection)
                 relay.forwarding.clear()
+                safety.start()
+                clock.offset += 29.7  # the answered part spent nothing: 0.3 s are left for the unanswered one
+                clock.run()
                 if stall == 'statement':
                     db.execute(text('SELECT 2'))
                 elif stall == 'rollback':
@@ -1034,7 +1061,7 @@ def test_a_server_that_stops_answering_after_checkout_ends_by_the_reply_deadline
         assert [connection.closed for connection in stalled] == [True]
         assert engine.pool.checkedout() == 0
         relay.forwarding.set()
-        with database.transaction(engine, deadline=monotonic() + 30) as db:
+        with database.transaction(engine, deadline=clock.monotonic() + 30) as db:
             assert db.scalar(text('SELECT 1')) == 1
             assert db.connection().connection.driver_connection is not stalled[0]
     finally:
@@ -1045,29 +1072,35 @@ def test_a_server_that_stops_answering_after_checkout_ends_by_the_reply_deadline
 
 @pytest.mark.postgres
 @pytest.mark.parametrize('stall', ['statement', 'commit'])
-def test_an_unanswered_write_is_unconfirmed_only_once_its_commit_was_sent_and_never_retried(pg, stall):
+def test_an_unanswered_write_is_unconfirmed_only_once_its_commit_was_sent_and_never_retried(pg, monkeypatch, stall):
     url = make_url(pg.settings.database_url)
     relay = Relay(url.host or '127.0.0.1', url.port or 5432)
     engine = _relayed_engine(pg, relay.port)
     safety = Timer(HOLD_SECONDS, relay.forwarding.set)
+    clock = _controlled_clock(monkeypatch)
     calls = []
+
+    def stop_answering(*_):
+        relay.forwarding.clear()
+        safety.start()
+        # The answered part spent nothing: 0.3 s are left for the unanswered one, which the driver times in real time.
+        clock.offset += 29.7
 
     def write(db):
         calls.append(True)
         db.execute(text('SELECT 1'))
         if stall == 'statement':
-            relay.forwarding.clear()
+            stop_answering()
             db.execute(text('SELECT 2'))  # never answered: COMMIT is never sent, so nothing can be saved
 
     # commit: everything up to COMMIT is answered; from COMMIT on, nothing more reaches the server, so whether the
     # write committed is unknown here.
-    stop_at_commit = lambda _connection: relay.forwarding.clear()
     if stall == 'commit':
-        event.listen(engine, 'commit', stop_at_commit, once=True)
+        event.listen(engine, 'commit', stop_answering, once=True)
     try:
-        safety.start()
+        clock.hold()
         with pytest.raises(database.DatabaseWriteTimeout) as refused:
-            database.retry_write(engine, write, deadline=monotonic() + 0.3, serialize=False)
+            database.retry_write(engine, write, deadline=clock.monotonic() + 30, serialize=False)
         # It gave up on the reply; the server was still silent.
         assert not relay.forwarding.is_set()
     finally:
@@ -1451,8 +1484,9 @@ def _engine(h):
 
 
 @pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
-def test_a_read_under_a_deadline_ends_by_it_and_keeps_its_connection(h):
+def test_a_read_under_a_deadline_ends_by_it_and_keeps_its_connection(h, monkeypatch):
     engine = _engine(h)
+    clock = _controlled_clock(monkeypatch)
     postgres = engine.dialect.name == 'postgresql'
     slow = ('SELECT pg_sleep(5)' if postgres else
             'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 30000000) SELECT count(*) FROM c')
@@ -1460,9 +1494,13 @@ def test_a_read_under_a_deadline_ends_by_it_and_keeps_its_connection(h):
     try:
         with database.transaction(engine) as db:
             configured = db.execute(text(show)).one()
-        deadline = monotonic() + 0.3
+        clock.hold()
+        deadline = clock.monotonic() + 30
         with pytest.raises(OperationalError) as refused:
             with database.transaction(engine, deadline=deadline) as db:
+                clock.offset += 29.7  # the checkout spent nothing: 0.3 s are left for the statement
+                # After the module's own listener, so the statement's limits are set and it is sent next.
+                event.listen(engine, 'before_cursor_execute', lambda *_: clock.run(), once=True)
                 db.execute(text(slow))  # cancelled below, so it never ran to its end seconds later
         assert _time_ran_out(deadline)
         if postgres:

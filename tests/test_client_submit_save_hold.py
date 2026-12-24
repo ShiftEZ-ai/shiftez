@@ -982,7 +982,7 @@ const J=(o,s=200)=>new Response(JSON.stringify(o),{status:s,headers:{'Content-Ty
 let status='queued',down=false,polls=0;const sent=[];
 globalThis.fetch=async(p,o)=>{
   const b=o?.body?JSON.parse(o.body):null;if(b)sent.push(b.kind);
-  if(b?.kind==='workspace.merge.apply'){await late(LATE);status='queued';return J({job:{id:'j1',status}});}
+  if(b?.kind==='workspace.merge.apply'){await answerLate(LATE);status='queued';return J({job:{id:'j1',status}});}
   if(b?.kind==='job.cancel'){status='cancelled';return J({});}
   if(String(p).startsWith('/api/jobs/j1/status')){polls++;
     if(down)return J({error:{code:'SERVICE_UNAVAILABLE',message:'x'}},503);

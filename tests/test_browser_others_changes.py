@@ -13,7 +13,7 @@ from apps.api.db import transaction
 
 from .api_command_cases import CASES
 from .governance_support import retirement_vote
-from .test_browser import browser, close_popover, live_server, navigate, open_rota, reads_settled, route_fetch, sign_in, toolbar, wait_held  # noqa: F401
+from .test_browser import browser, close_popover, live_server, navigate, open_rota, reads_settled, reconnect, route_fetch, sign_in, toolbar, wait_held  # noqa: F401
 from .test_browser_live_scopes import command
 from .test_browser_person_profile import open_person, person
 from .test_browser_rule_catalogue import flag, rule_action
@@ -175,6 +175,234 @@ def test_a_colleagues_named_change_is_read_around_an_edit_of_ones_own(desk, orde
             d.undo()
         d.release()
     d.shows(what, checked=order in {'before_my_undo', 'during_my_undo'})
+
+
+def rota_reads(d):
+    return re.compile(r'/api/workspaces/' + d.id + r'(/parts.*|\?.*)?$')
+
+
+def refusal(status, code):
+    return {'status': status, 'json': {'error': {'code': code, 'message': 'Synthetic failure.'}}}
+
+
+ROTA_LIST = re.compile(r'/api/workspaces\?')
+
+
+def unlisted(d):
+    """The list of rotas no longer names the open one, as when it is not this person's to read any more."""
+    def reply(route):
+        answer = route_fetch(route)
+        body = answer.json()
+        route.fulfill(response=answer, json={**body, 'workspaces': [w for w in body['workspaces'] if w['id'] != d.id]})
+    d.page.route(ROTA_LIST, reply)
+
+
+def types(d):
+    d.page.get_by_role('button', name='Send feedback', exact=True).click()
+    d.page.locator('dialog[open] textarea').first.press_sequentially('My own words')
+
+
+def given_back(d):
+    """The words someone typed, and no other window."""
+    given = d.page.get_by_role('dialog', name='What you typed', exact=True)
+    expect(given.get_by_role('textbox')).to_have_value('My own words')
+    expect(d.page.locator('dialog[open]')).to_have_count(1)
+
+
+def nothing_stays(d):
+    expect(d.page.locator('#schedule-view .pchip')).to_have_count(0)
+    expect(d.page.locator('#main > .stale-banner')).to_have_count(0)
+    expect(d.page.locator('.rota-decisions [data-step]')).to_have_count(0)
+    expect(d.page.locator('.app-footer .health-pill')).to_have_count(0)
+    expect(d.page.locator('body')).not_to_contain_text('Synthetic rota')
+
+
+def unreadable(d, status, code):
+    """Every read of the open rota is refused from now on, then a colleague's change asks for one."""
+    d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(status, code)))
+    d.change(ABSENCE)
+    d.settle()
+    return lambda: d.page.unroute(rota_reads(d))
+
+
+@pytest.mark.parametrize('status,code,then', [(503, 'DATABASE_UNAVAILABLE', 'periodic_check'), (500, 'INTERNAL_ERROR', 'retry'),
+                                              (500, 'INTERNAL_ERROR', 'next_change')])
+def test_a_rota_that_cannot_be_read_again_stays_on_screen_as_possibly_old(desk, status, code, then):
+    """The rota shown stays usable under "Couldn't refresh", never an empty page beside a footer that still counts. The footer
+    says the same, and Submit waits. A server that was only unavailable is asked again by the page itself."""
+    d = desk()
+    grid = d.page.locator('#main .planner-main').element_handle()
+    chips = d.page.locator('#schedule-view .pchip').count()
+    submit, footer = d.page.locator('.rota-decisions [data-step]'), d.page.locator('.app-footer')
+    expect(submit).not_to_have_attribute('aria-disabled', 'true')
+    readable = unreadable(d, status, code)
+    banner = d.page.locator('#main > .stale-banner')
+    expect(banner).to_contain_text('Couldn’t refresh · showing data from')
+    assert grid.evaluate("g => g === document.querySelector('#main .planner-main:not([inert])')")
+    assert chips and d.page.locator('#schedule-view .pchip').count() == chips
+    expect(footer).to_contain_text('May be out of date')
+    expect(submit).to_have_attribute('aria-disabled', 'true')
+    expect(submit).to_have_attribute('data-tip', 'Couldn’t refresh this rota. Retry first.')
+    readable()
+    if then == 'periodic_check':
+        d.page.clock.run_for(61_000)
+    elif then == 'retry':
+        banner.get_by_role('button', name='Retry', exact=True).click()
+    else:
+        d.change(RULE)
+    d.shows(ABSENCE)
+    expect(banner).to_have_count(0)
+    expect(footer).not_to_contain_text('May be out of date')
+
+
+@pytest.mark.parametrize('status,code,then', [(500, 'INTERNAL_ERROR', 'retry'), (500, 'INTERNAL_ERROR', 'reconnect'),
+                                              (503, 'DATABASE_UNAVAILABLE', 'periodic_check')])
+def test_a_refresh_that_finds_nothing_new_lifts_what_the_failed_one_held(desk, status, code, then):
+    """Nobody changed anything: the page is read again all the same, and nobody stays locked out of Submit."""
+    d = desk()
+    submit, footer = d.page.locator('.rota-decisions [data-step]'), d.page.locator('.app-footer')
+    said, read = footer.locator('.page-status').inner_text(), []
+    d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(status, code)))
+    reconnect(d.page)
+    d.settle()
+    expect(footer).to_contain_text('May be out of date')
+    expect(submit).to_have_attribute('aria-disabled', 'true')
+    d.page.unroute(rota_reads(d))
+    d.page.on('response', lambda r: rota_reads(d).search(r.url) and read.append(r.status))
+    if then == 'periodic_check':
+        d.page.clock.run_for(61_000)
+    elif then == 'retry':
+        d.page.locator('#main > .stale-banner').get_by_role('button', name='Retry', exact=True).click()
+    else:
+        reconnect(d.page)
+    d.settle()
+    assert read and set(read) <= {200, 304}
+    expect(d.page.locator('#main > .stale-banner')).to_have_count(0)
+    expect(submit).not_to_have_attribute('aria-disabled', 'true')
+    expect(submit).not_to_have_attribute('data-tip', re.compile('refresh this rota'))
+    assert footer.locator('.page-status').inner_text() == said
+
+
+def test_the_fix_list_kept_after_a_failed_refresh_holds_submit_too(desk):
+    d = desk()
+    navigate(d.page, f'schedule/issues?draft={d.id}')
+    submit, footer = d.page.locator('.fix-bar [data-step]'), d.page.locator('.app-footer')
+    expect(submit).not_to_have_attribute('aria-disabled', 'true')
+    d.settle()
+    reads = re.compile(r'/api/(me|catalogues|workspaces/.*)(\?.*)?$')  # every read of the refresh
+    d.page.route(reads, lambda route: route.fulfill(**refusal(500, 'INTERNAL_ERROR')))
+    reconnect(d.page)
+    d.settle()
+    expect(footer).to_contain_text('May be out of date')
+    expect(submit).to_have_attribute('aria-disabled', 'true')
+    expect(submit).to_have_attribute('data-tip', 'Couldn’t refresh this rota. Retry first.')
+    d.page.unroute(reads)
+    d.page.locator('#main > .stale-banner').get_by_role('button', name='Retry', exact=True).click()
+    d.settle()
+    expect(d.page.locator('#main > .stale-banner')).to_have_count(0)
+    expect(submit).not_to_have_attribute('aria-disabled', 'true')
+    expect(footer).not_to_contain_text('May be out of date')
+
+
+@pytest.mark.parametrize('status,code', [(403, 'FORBIDDEN'), (404, 'NOT_FOUND')])
+@pytest.mark.parametrize('typing', [False, True], ids=['reading', 'typing'])
+def test_nothing_stays_of_a_rota_that_may_no_longer_be_read(desk, status, code, typing):
+    """Not even while someone types: the words are theirs and are given back alone, without the rota."""
+    d = desk()
+    assert d.page.locator('#schedule-view .pchip').count()
+    if typing:
+        held = []
+        d.page.route(rota_reads(d), lambda route: held.append(route))
+        d.change(ABSENCE)
+        d.page.clock.run_for(500)
+        wait_held(d.page, held)
+        types(d)
+        d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(status, code)))
+        for route in held:
+            route.fulfill(**refusal(status, code))
+        given_back(d)
+    else:
+        unreadable(d, status, code)
+    nothing_stays(d)
+
+
+def test_a_window_opened_after_the_rota_was_refused_does_not_keep_it(desk):
+    d = desk()
+    held, later = [], re.compile(r'/api/schedule/sessions')  # read after the rota
+    d.page.route(later, lambda route: held.append(route))
+    unlisted(d)
+    d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(403, 'FORBIDDEN')))
+    d.change(ABSENCE)
+    d.page.clock.run_for(500)
+    wait_held(d.page, held)
+    types(d)
+    d.page.route(later, lambda route: route.continue_())
+    for route in held:
+        route.continue_()
+    given_back(d)
+    nothing_stays(d)
+
+
+def open_again(d, way, *reads):
+    """The rota's page left and opened again: shown at once from the replies kept, which are asked for again (`reads`: held)."""
+    navigate(d.page, 'home')
+    d.settle()
+    d.page.clock.run_for(6_000)  # a reply checked in the last 5 s is shown without asking again
+    def hold(read):
+        at = []
+        d.page.route(read, lambda route: at.append(route))
+        return at
+    held = [hold(read) for read in reads]
+    if way == 'back':
+        d.page.go_back()
+    else:
+        d.page.locator('nav [data-route="schedule"]').click()
+    expect(d.page.locator('#schedule-view .pchip').first).to_be_visible()
+    for at in held:
+        wait_held(d.page, at)
+    return held
+
+
+@pytest.mark.parametrize('status,code,way,typing', [
+    (403, 'FORBIDDEN', 'link', False), (404, 'NOT_FOUND', 'back', False), (403, 'FORBIDDEN', 'back', True), (404, 'NOT_FOUND', 'link', True)])
+def test_nothing_stays_of_a_kept_rota_refused_when_its_page_opens_again(desk, status, code, way, typing):
+    """A list that fails after the refusal does not hide it, and neither Back nor a reload brings the rota again."""
+    d = desk()
+    rota, lists = open_again(d, way, rota_reads(d), ROTA_LIST)
+    if typing:
+        types(d)
+    d.page.route(rota_reads(d), lambda route: route.fulfill(**refusal(status, code)))
+    d.page.route(ROTA_LIST, lambda route: route.continue_()) if way == 'back' else unlisted(d)
+    for route in rota:
+        with d.page.expect_response(route.request.url):
+            route.fulfill(**refusal(status, code))
+    for route in lists:
+        route.fulfill(**refusal(500, 'INTERNAL_ERROR'))
+    if typing:
+        given_back(d)
+        d.page.keyboard.press('Escape')
+    nothing_stays(d)
+    navigate(d.page, 'home')
+    d.settle()
+    d.page.go_back()
+    d.settle()
+    nothing_stays(d)
+    d.page.reload()
+    d.settle()
+    nothing_stays(d)
+
+
+def test_a_list_refused_beside_a_kept_rota_is_not_the_rota(desk):
+    """The refusal is said on the page, and what someone types stays with it (#4263)."""
+    d = desk()
+    lists, = open_again(d, 'back', ROTA_LIST)
+    types(d)
+    d.page.route(ROTA_LIST, lambda route: route.fulfill(**refusal(403, 'FORBIDDEN')))
+    for route in lists:
+        route.fulfill(**refusal(403, 'FORBIDDEN'))
+    expect(d.page.locator('#main > .redraw-failed')).to_be_visible()
+    expect(d.page.locator('dialog[open] textarea').first).to_have_value('My own words')
+    assert d.page.locator('#schedule-view .pchip').count()
 
 
 @pytest.mark.parametrize('what,order', [(RULE, 'before'), (RULE, 'after'), (ABSENCE, 'before'), (DRAFT, 'after')])

@@ -40,8 +40,9 @@ def read_quality_for(value):
     return quality if quality is not None else {}
 
 
-def department_catalogue_version(policies, *, default_actor_id=None, lineage=()):
-    """Legacy catalogues require conversion; verified default replacement lineages stay exempt."""
+def older_rules(policies, *, default_actor_id=None, lineage=()):
+    """The active rules in the older form, which make a department author the first catalogue: switched off, ended or not
+    yet begun ones too, as each can still be opened and changed. Verified default replacement lineages stay exempt."""
     policies = list(policies)
     by_id = {p['id']: p for p in [*lineage, *policies]}
 
@@ -63,11 +64,14 @@ def department_catalogue_version(policies, *, default_actor_id=None, lineage=())
             policy = previous
         return False
 
-    return 1 if any(
-        p.get('status') == 'active'
-        and (p['kind'] != 'catalogue' or p['definition']['rule'].get('catalogue_version', 1) == 1)
-        and not (p['kind'] != 'catalogue' and seeded_default(p))
-        for p in policies) else 2
+    return [p for p in policies if p.get('status') == 'active'
+            and (p['kind'] != 'catalogue' or p['definition']['rule'].get('catalogue_version', 1) == 1)
+            and not (p['kind'] != 'catalogue' and seeded_default(p))]
+
+
+def department_catalogue_version(policies, *, default_actor_id=None, lineage=()):
+    """Legacy catalogues require conversion: 1 while the department has an older rule, otherwise 2."""
+    return 1 if older_rules(policies, default_actor_id=default_actor_id, lineage=lineage) else 2
 
 
 def scoring_default_id(department_id, key):

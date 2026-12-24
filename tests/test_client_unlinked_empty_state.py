@@ -364,6 +364,7 @@ const routeShift='', routeQuery=new URLSearchParams(), layerMode='edit', proposa
 const schedulingSettings={open:false}, fixPanelRota='', hasPendingRulePanel=()=>false, phoneReview='', phoneRota='', sourcePublication='';
 const draftReadIn='week', scheduleCache={drafts:new Map(),windows:new Map()};
 const ahead=null;
+let lostRota=null;
 """ + schedule_fn + r"""
 
 const runSchedule=async(roles,person_id,phone,viewMode='week',initialWorkspace='')=>{

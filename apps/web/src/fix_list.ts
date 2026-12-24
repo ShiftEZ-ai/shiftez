@@ -1,6 +1,6 @@
 import {groupSections,attributed,groupRow,groupFill,planningOf,type PlanningContext,type GroupState} from './groups_view.js';
 import {issueGlyph,issueList,dayLabels,type Issue} from './issue_marker.js';
-import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
+import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,badge,icon,plural,popover,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive} from './dom.js';
 import {get,keptRead,forgetInflight,ApiError,onSessionReset,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
 import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,gateBusy,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
@@ -431,13 +431,13 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
   }else if(timing||s.checked_at){
     statusNode=el('span',{class:'muted'},timing||checkedAgo(s.checked_at));
   }
-  const tone=blocked?'err':warning?'warn':'ok';
+  const unsure=warning||!!s.rules_note,tone=blocked?'err':unsure?'warn':'ok';
   return el('div',{class:'fix-gate '+tone,...(active&&s.checking_since?{}:{role:'status'}),
-    ...(check&&!results?{...focusKey,tabindex:'-1'}:{})},icon(blocked||warning?'alert':'check'),
+    ...(check&&!results?{...focusKey,tabindex:'-1'}:{})},icon(blocked||unsure?'alert':'check'),
     el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step&&!active&&!warning?` · ready to ${step}`:'']),
       scoped?[' · ',el('strong',{},String(scoped.count)),` in ${scoped.view}`]:'',places?` · ${places}`:'',
       // Who was checked is the server's explanation, not the verdict: contextual help beside it (FIXLIST-UX).
-      s.population_note?el('button',{type:'button',class:'icon-button bare page-info fix-population','aria-label':'Who was checked','data-help':'','data-tip':s.population_note},icon('help')):''),
+      s.population_note?el('button',{type:'button',class:'icon-button bare page-info fix-population','aria-label':'Who was checked','data-help':'','data-tip':s.population_note},icon('help')):'',s.rules_note?` · ${s.rules_note}`:''),
     since,statusNode);
 }
 export const byLevel=(l:FixList,level:FixLevel)=>l.causes.filter(c=>c.level===level);
@@ -508,7 +508,7 @@ function fixHead(list:FixList,o:{open:()=>void;close:()=>void;score?:number|null
   const body=el('div',{class:'popover-section fix-pop-body'});
   // The score shows beside this popover's pill whenever the rota has one (its own pill, capped and saying so): no
   // "score shows once…" line here reviewed.
-  if(must.length){if(s.population_note)body.append(el('p',{},s.population_note));}
+  if(must.length){if(s.population_note)body.append(el('p',{},s.population_note));if(s.rules_note)body.append(note(s.rules_note,'warning'));}
   else{body.append(fixGate({...s,checked_at:null},undefined,undefined,o.step),...ruleProblemMark(list.rule_notices,o.hooks?.openNotice&&((n,all)=>{o.close();o.hooks!.openNotice!(n,all);})));
     if(o.score!=null&&!s.submission_issue)body.append(el('p',{class:'score-line'},el('b',{},String(o.score)),el('span',{class:'muted'},'score')));}
   const shown=must.length?must:could;

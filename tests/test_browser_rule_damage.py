@@ -74,10 +74,41 @@ def test_a_rule_this_version_does_not_know_is_named_without_a_way_to_retire_it(b
         page.get_by_role('button', name='Submit for review…', exact=True).click()
         dialog = page.get_by_role('dialog', name=re.compile('^Submit'))
         first = dialog.locator('.rule-problem.error')
-        expect(first).to_have_text(f'1 rule cannot be read by this versionNight restIt is not applied. {todo}')
+        expect(first).to_have_text(f'1 rule cannot be read by this versionNight rest: It is not applied. {todo}')
         expect(first.get_by_role('button')).to_have_count(0)
         assert first.bounding_box()['y'] < dialog.locator('.publish-summary').bounding_box()['y']
         shot(page, 'unreadable-submit', full_page=False)
+    finally:
+        context.close()
+
+
+def test_beside_a_damaged_rule_each_one_that_cannot_be_read_is_named_before_what_to_do(browser, live_server, h):  # noqa: F811
+    """One is not to be retired and the other is: nobody may have to guess which."""
+    alone(h)
+    store(h, DAMAGE['unknown kind'], name='Night rest', kind=kind_of(DAMAGE['unknown kind']))
+    store(h, DAMAGE['unknown field'], name='Rest between duties', kind=kind_of(DAMAGE['unknown field']))
+    store(h, DAMAGE['weekdays of the scope as text'], name='Weekend rest')
+    made = h.lifecycle(h.shift(h.workspace())['workspace'], 'validate')['workspace']
+    todo = 'Do not retire it. Reload in a moment; if it stays, contact an administrator.'
+    lines = [f'Night rest: It is not applied. {todo}', f'Rest between duties: It may not apply as written. {todo}']
+
+    def says(box):
+        expect(box.locator('.rule-problem-do')).to_have_count(2)
+        assert sorted(box.locator('.rule-problem-do').all_inner_texts()) == lines
+        expect(box.get_by_role('button')).to_have_text(['Weekend rest'])
+        for name in ('Night rest', 'Rest between duties'):
+            expect(box.get_by_text(name)).to_have_count(1)
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    try:
+        navigate(page, 'rules')
+        open_rota(page, made['id'])
+        page.locator('.health-pill.rule-problem').click()
+        says(page.locator('.popover .rule-problem'))
+        shot(page, 'mixed-footer', full_page=False)
+        page.keyboard.press('Escape')
+        page.get_by_role('button', name='Submit for review…', exact=True).click()
+        says(page.get_by_role('dialog', name=re.compile('^Submit')).locator('.rule-problem.error'))
+        shot(page, 'mixed-submit', full_page=False)
     finally:
         context.close()
 

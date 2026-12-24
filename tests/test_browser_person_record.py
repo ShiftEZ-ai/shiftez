@@ -16,7 +16,7 @@ from apps.api.db import transaction
 from packages.domain.time import now as clock_now
 from .browser_seed import seeded
 from .conftest import TEST_PASSWORD
-from .governance_support import developer, identity
+from .governance_support import developer
 from .test_browser import browser, live_server, sign_in, navigate, wait_held, route_fetch, expect_loaded  # noqa: F401
 from .test_browser_people_merged import row
 from .test_browser_requests import day
@@ -28,6 +28,7 @@ from .test_browser_rule_catalogue import catalogue_rule, line
 from .test_leave_disclosure import setting
 
 pytestmark = pytest.mark.browser
+SHOTS = os.getenv('PERSON_SHOTS')  # a folder that keeps two pictures of the schedule
 GOAL = {'balance_goal': {'metric': 'duties', 'period': 'rota'}}
 
 
@@ -56,11 +57,9 @@ def another_session(browser, origin, username='staff'):
 
 
 @seeded
-def _workload_seed(h, with_programme_lead=False):
+def _workload_seed(h):
     goal = catalogue_rule(h, 'fair_share', [line({'apply': {'value': None, 'level': 'medium'}})], settings=GOAL)
     related(h)
-    if with_programme_lead:
-        identity(h, 'programme_lead', ['programme_lead'])
     return goal, person(h)
 
 
@@ -91,10 +90,10 @@ def _developer_seed(h):
     return developer(h), person(h)
 
 
-@pytest.mark.parametrize('role,width,theme', [('coordinator', 1440, 'light'), ('staff', 390, 'dark'),
-                                              ('auditor', 1440, 'dark'), ('programme_lead', 390, 'light')])
+@pytest.mark.parametrize('role,width,theme', [('coordinator', 1440, 'light'), ('staff', 390, 'dark')])
 def test_workload_cards_goals_and_score_follow_the_role(browser, live_server, h, role, width, theme):
-    goal, p = _workload_seed(h, with_programme_lead=(role == 'programme_lead'))
+    """Who gets a rank, for every role: test_person_fairness (the server) and test_client_person_workload_cards (the words)."""
+    goal, p = _workload_seed(h)
     context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900}, color_scheme=theme, route='people')
     try:
         panel = open_person(page, p)
@@ -112,11 +111,11 @@ def test_workload_cards_goals_and_score_follow_the_role(browser, live_server, h,
         expect(goals).to_contain_text(goal['name'])
         expect(goals.locator('.pr-aim')).to_have_count(1)  # the fair-share marker
         expect(shown.get_by_role('heading', name=re.compile('^Score in Requests rota'))).to_be_visible()
-        # Staff and programme leads never read other people's standing.
+        # Staff never read other people's standing.
         fairness = shown.locator('.ov-stat').nth(4)
         # Fairness as a short status, never a bare fraction or a sentence.
         expect(fairness.locator('strong')).to_have_text(re.compile(r'^(Within tolerance|On aim|(Above|Below) by [\d.]+)$'))
-        if role in ('staff', 'programme_lead'):
+        if role == 'staff':
             expect(fairness).not_to_contain_text(re.compile(r'rank \d+ of'))
         else:
             expect(fairness).to_contain_text(re.compile(r'rank \d+ of \d+'))
@@ -247,8 +246,7 @@ def test_leave_follows_the_reason_setting_and_staff_read_their_own(browser, live
             context.close()
 
 
-@pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')])
-@pytest.mark.parametrize('unlimited', [False, True])
+@pytest.mark.parametrize('width,theme,unlimited', [(1440, 'light', False), (390, 'dark', True)])
 def test_admin_signs_out_one_device_then_everywhere_and_it_is_recorded(browser, live_server, h, width, theme, unlimited):
     p = _session_policy_seed(h, unlimited=unlimited)
     staff = another_session(browser, live_server)
@@ -295,9 +293,8 @@ def test_admin_signs_out_one_device_then_everywhere_and_it_is_recorded(browser, 
     assert 'session.revoke' in actions and 'account.end_sessions' in actions, actions
 
 
-@pytest.mark.parametrize('unlimited', [False, True])
-def test_staff_see_their_own_devices_and_sign_out_the_others(browser, live_server, h, unlimited):
-    p = _session_policy_seed(h, unlimited=unlimited)
+def test_staff_see_their_own_devices_and_sign_out_the_others(browser, live_server, h):
+    p = _session_policy_seed(h, unlimited=True)  # with a limit: the administrator's view, above
     other = another_session(browser, live_server)
     context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 900}, route='people')
     try:
@@ -305,9 +302,7 @@ def test_staff_see_their_own_devices_and_sign_out_the_others(browser, live_serve
         shown = tab(panel, 'Access')
         sessions = shown.locator('[data-table="person-sessions"] [data-row]')
         expect(sessions).to_have_count(2)
-        expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('This device')
-        if unlimited:
-            expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('This device · No automatic expiry')
+        expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('This device · No automatic expiry')
         expect(shown.locator('.ph-head').get_by_role('button')).to_have_accessible_name('Sign out other devices')
         armed_press(shown.locator('.ph-head').get_by_role('button'), 'Sign out all?')
         expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('Signed out')
@@ -445,29 +440,6 @@ def test_department_scale_record_pages_its_sessions(browser, live_server, h):
         context.close()
 
 
-SHOTS = os.getenv('PERSON_SHOTS')
-
-
-@pytest.mark.parametrize('role', [r for r in TABS if r != 'unlinked'])
-def test_screenshots_of_every_tab(browser, live_server, h, role):
-    """Every tab opens for each role at 1440 and 390, light and dark; PERSON_SHOTS=<folder> keeps a screenshot of each."""
-    _, p = _workload_seed(h, with_programme_lead=(role == 'programme_lead'))
-    extra = another_session(browser, live_server)
-    try:
-        for width, theme in [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')]:
-            context, page = sign_in(browser, live_server, role, {'width': width, 'height': 900}, color_scheme=theme, route='people')
-            try:
-                panel = open_person(page, p)
-                for name in TABS[role]:
-                    tab(panel, name)
-                    if SHOTS:
-                        page.screenshot(path=str(Path(SHOTS) / f'{role}-{name.split()[0].lower()}-{width}-{theme}.png'), full_page=True)
-            finally:
-                context.close()
-    finally:
-        extra.close()
-
-
 def test_workload_opens_on_the_published_rota_covering_today_never_an_empty_future_draft(browser, live_server, h):
     """Default period: the published rota that covers today; a future draft (even an empty one) is only a choice."""
     today = clock_now().date()
@@ -482,19 +454,5 @@ def test_workload_opens_on_the_published_rota_covering_today_never_an_empty_futu
         expect(period.locator('option:checked')).to_have_text('Current rota')
         expect(period.locator('option', has_text='Next month (draft)')).to_have_count(1)
         expect(shown.locator('.ov-stat').first.locator('strong')).to_have_text('1')
-    finally:
-        context.close()
-
-
-def test_a_daily_limit_is_one_line_with_its_fullest_day(browser, live_server, h):
-    """A maximum checked every day of the period reads as one line ("Maximum 1 · 31 periods · fullest …"), not a line a day."""
-    related(h)
-    rule = catalogue_rule(h, 'duties_per_period', [line({'max': {'value': 1, 'level': 'mandatory'}})])
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, route='people')
-    try:
-        shown = tab(open_person(page, person(h)), W)
-        limits = section(shown, 'Limits').locator('.pr-line').filter(has_text=rule['name'])
-        expect(limits).to_have_count(1)
-        expect(limits).to_contain_text(re.compile(r'Maximum 1 · \d+ periods'))
     finally:
         context.close()

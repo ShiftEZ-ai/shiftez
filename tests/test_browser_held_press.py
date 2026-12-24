@@ -21,6 +21,8 @@ from .test_browser_panel_slot import open_session_panel
 from .test_browser_published_currency import NEWER, amending, duty, week  # noqa: F401
 from .test_browser_published_refresh import DAYS, FAILURES, my_duties, refusal as answers, settle
 from .test_browser_publish_press import EVENTS, PULSE, live_change
+from .test_browser_session_address import desk, rota  # noqa: F401
+from .test_browser_typed_session import edit_first, edit_second
 
 pytestmark = pytest.mark.browser
 
@@ -673,6 +675,33 @@ def test_a_rota_the_server_refuses_goes_at_once_whatever_is_held_down(browser, l
         expect(page.locator('.dock-panel, dialog[open], body.page-behind')).to_have_count(0)
 
 
+@pytest.mark.parametrize('pointer', INPUTS)
+def test_a_refused_rota_goes_with_the_window_over_it_whatever_is_held_down(browser, live_server, h, pointer):
+    """The window opened after the server had refused the rota, while the rest of the page was still being read. A button in
+    it is held down: the rota and the window go at once all the same."""
+    with checked(browser, live_server, h, pointer) as (page, draft):
+        unlisted(draft)
+        draft.coming()
+        draft.held.hold(DAYS)
+        page.route(rota_reads(draft), lambda route: route.fulfill(**refusal(403, 'FORBIDDEN')))
+        for route in draft.held[draft.reads]:
+            route.fulfill(**refusal(403, 'FORBIDDEN'))
+        draft.held[draft.reads].clear()
+        wait_held(page, draft.held[DAYS])  # read after the rota
+        page.evaluate("async () => (await importBundle('dom.js')).showDialog('Something else', '', body => body.append('Text'))")
+        press = Press(page, pointer, page.get_by_role('button', name='Close dialog', exact=True))
+        pause_clock(page)
+        since = page.evaluate('Date.now()')
+        draft.held.release(DAYS)
+        wait_until(page, lambda: not draft.week.evaluate('n => n.isConnected') and not page.locator('dialog[open]').count() or step_clock(page),
+                   'the refused rota stays under its window')
+        assert page.evaluate('Date.now()') - since < 2000
+        press.release()
+        page.clock.resume()
+        expect(draft.submit).to_have_count(0)
+        expect(page.locator('dialog[open], body.page-behind')).to_have_count(0)
+
+
 @contextmanager
 def published_days(browser, live_server, h, pointer):
     """A published week on screen, and `ask()`: the page reads it again while its clock stands still but for that."""
@@ -695,13 +724,20 @@ def published_days(browser, live_server, h, pointer):
 
 
 @pytest.mark.parametrize('pointer', INPUTS)
-def test_a_published_week_the_server_refuses_goes_at_once_whatever_is_held_down(browser, live_server, h, pointer):
+@pytest.mark.parametrize('where', ['the page', 'the open panel'])
+def test_a_published_week_the_server_refuses_goes_at_once_whatever_is_held_down(browser, live_server, h, where, pointer):
     with published_days(browser, live_server, h, pointer) as (page, duty, ask):
-        press = Press(page, pointer, duty)
+        button = duty
+        if where == 'the open panel':
+            duty.click()
+            button = page.locator('.dock-panel .dock-body').get_by_role('button').first
+            expect(button).to_be_visible()
+            settle(page)
+        press = Press(page, pointer, button)
         page.route(DAYS, answers(403, 'FORBIDDEN'))
         ask()
         since, shown = page.evaluate('Date.now()'), page.locator('#schedule-view [data-session]')
-        wait_until(page, lambda: not shown.count() or step_clock(page), 'the press keeps the refused week on screen')
+        wait_until(page, lambda: not shown.count() and not page.locator('.dock-panel').count() or step_clock(page), 'the press keeps the refused week on screen')
         assert page.evaluate('Date.now()') - since < 2000
         press.release()
         page.clock.resume()
@@ -1125,3 +1161,62 @@ def test_the_line_about_a_newer_version_never_moves_a_button_held_down(amending,
     page.clock.resume()
     expect(panel.locator('[data-outdated]')).to_contain_text(NEWER)
     assert page.evaluate('window.counted') == 1
+
+
+SAVES = re.compile(r'/api/commands$')
+
+
+@pytest.mark.parametrize('pointer', ['mouse', 'keyboard'])
+def test_a_held_save_counts_once_when_a_colleague_saves_another_session_of_the_rota(desk, rota, pointer):
+    """The session form reads the rota's new version again while its Save is held down (#4470). Save stays where it is, and
+    letting go saves once: both changes are in the rota."""
+    page, form = desk.page, edit_first(desk, rota)
+    form.get_by_label('Participation role', exact=True).first.select_option('supervisor')
+    expect(form).to_contain_text('Not saved yet')
+    save, sent = form.get_by_role('button', name='Save draft session', exact=True), []
+    page.on('response', lambda r: sent.append(r.status) if SAVES.search(r.url) and r.request.post_data_json['kind'] == 'shift.update' else None)
+    press, before = Press(page, pointer, save), box(save)
+    pause_clock(page)
+    now = edit_second(desk, rota, participants=[])
+    heard = "now => document.querySelector('.dock-panel form') && !document.querySelector('.dock-panel form').textContent.includes('Not saved yet')"
+    wait_until(page, lambda: page.evaluate(heard, now) or step_clock(page), 'the form never heard of the colleague')
+    reads_settled_in_press(page)
+    assert box(save) == before
+    press.release()
+    page.clock.resume()
+    expect(form).to_have_count(0, timeout=30000)
+    assert sent == [200]
+    shifts = {s['id']: s for s in desk.h.detail(rota)['shifts']}
+    assert [p['participation'] for p in shifts[rota['first']]['participants']] == ['supervisor']
+    assert shifts[rota['second']]['participants'] == []
+
+
+@pytest.mark.parametrize('pointer', ['mouse', 'keyboard'])
+@pytest.mark.parametrize('typed', [True, False], ids=['it asks', 'it opens again'])
+def test_what_a_colleague_changed_in_the_same_session_waits_for_a_held_button(desk, rota, typed, pointer):
+    """The box "Yours / Now" goes in above the form, and with nothing typed the form is opened again. Neither pushes away or
+    takes a button that is held down: it comes once that is let go, and the press counts."""
+    page, form = desk.page, edit_first(desk, rota)
+    if typed:
+        form.get_by_label('Participation role', exact=True).first.select_option('supervisor')
+        expect(form).to_contain_text('Not saved yet')
+    button = form.get_by_role('button', name=re.compile('^Remove')).first
+    button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
+    press, before, node = Press(page, pointer, button), box(button), button.element_handle()
+    pause_clock(page)
+    edit_second(desk, rota, shift=rota['first'], participants=[])
+    asks = page.get_by_role('group', name='This session changed. Nothing of yours is saved yet.', exact=True)
+    wait_until(page, lambda: asks.count() or not node.evaluate('n => n.isConnected') or form.get_by_role('button', name='Calculate draft impact', exact=True).is_disabled()
+               or step_clock(page), 'the form never heard of the colleague')
+    reads_settled_in_press(page)
+    assert node.evaluate('n => n.isConnected') and asks.count() == 0
+    assert box(button) == before
+    press.release()
+    page.clock.resume()
+    page.wait_for_function('() => window.clicks')
+    if typed:
+        expect(asks).to_be_visible()
+    else:
+        expect(page.locator('.toast').filter(has_text='This session changed meanwhile.')).to_be_visible()
+    page.wait_for_function('n => !n.isConnected', arg=node) if not typed else None
+    assert page.evaluate('window.clicks') == 1

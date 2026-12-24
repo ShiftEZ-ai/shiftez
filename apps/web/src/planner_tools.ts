@@ -1,9 +1,9 @@
 import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,legend,icon,iconButton,withIcon,badge,popover,field,area,select,button,note,empty,sectionHead,table,formDialog,formInto,showDialog,confirmAction,notify,labelOf,formatDate,formatDay,formatTime,toLocal,plural,routineReason,bidi,type Choice,type Tone,hostLegend,PAGE_WHY} from './dom.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
-import {get,command,request,sessionRefusal,UnavailableChange} from './api.js';
+import {get} from './api.js';
 import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
-import {draftImpact,stopDraftImpact,draftImpactSummary,previewFindings,refreshAfterDraftSave} from './draft_impact.js';
+import {checkShown,draftImpact} from './draft_impact.js';
 import {relationshipForm,shiftForm,type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
@@ -111,14 +111,14 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
     target.wrap.classList.add('span-2');
     const reason=area('Change reason','',2);reason.input.maxLength=500;
     const named=select('Named supervisor',[],'',true,'Choose…',false);
-    const revision=data.workspace.revision;
     let destination=target.input.value;
     // Move checks retained links at both ends. Changing the moving person's choices cannot repair them.
     const blocked=new Map<string,string[]>();
     let unmatched=false;
     const repair=el('div',{'aria-live':'polite'});
     target.wrap.append(repair);
-    const reads=supervisorReads(form,ctx,data.workspace,'move',()=>decision.available()||blocked.size>0||unmatched,()=>ordinary());
+    const reads=supervisorReads(form,ctx,data.workspace,'move',()=>decision.available()||blocked.size>0||unmatched,()=>ordinary(),
+      {opened:()=>[source,...data.shifts.filter(s=>!s.context&&s.id===target.input.value&&s.id!==source.id)]});
     onClose(reads.dispose);
     const ordinary=()=>{const shift=data.shifts.find(s=>s.id===destination);return !!shift&&unsupervised(ctx,shift.assignment_type_id,shift);};
     const needsRepair=()=>unmatched||blocked.has(source.id)||blocked.has(destination);
@@ -154,7 +154,7 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
       }
       showRepair();
     });
-    const validTarget=()=>destination===target.input.value&&revision===data.workspace.revision
+    const validTarget=()=>destination===target.input.value
       &&canDropMoveTarget(data,assignmentId,destination);
     const supervisorName=(id:string)=>{
       const target=data.shifts.find(s=>s.id===destination);
@@ -171,7 +171,7 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
     },async()=>{
       reads.requireAccess();
       if(!validTarget())throw new Error('Choose a session with an open place.');
-      return {workspace_id:data.workspace.id,expected_revision:revision,trainee_person_id:seat.person_id,
+      return {workspace_id:data.workspace.id,expected_revision:reads.revision(),trainee_person_id:seat.person_id,
         shift_id:destination,move_assignment_id:assignmentId};
     },selectSearch(named.input,()=>undefined),who=>relationshipForm(ctx,'grant',who,reads.granted),supervisorName);
     form.append(from,target.wrap,named.wrap);
@@ -182,12 +182,12 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
     decision.refresh();
     const save=draftImpact(form,ctx,async()=>{
       if(!target.input.value)throw new Error('Choose the session to move to.');
-      reads.requireAccess();
+      await reads.settled();
       if(needsRepair())throw new Error('Repair the saved supervisor link, then reopen Move.');
       await decision.check();
       reads.requireAccess();
       if(!validTarget())throw new Error('Choose a session with an open place.');
-      return {kind:'draft.move',expected_revision:revision,payload:{
+      return {kind:'draft.move',expected_revision:reads.revision(),payload:{
         workspace_id:data.workspace.id,assignment_id:assignmentId,target_shift_id:target.input.value,
         ...(!named.wrap.hidden&&named.input.value?{supervisor_person_id:named.input.value}:{}),reason:routineReason(reason.input.value),
       }};
@@ -202,35 +202,14 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
   const title=action==='cancel'?'Close sessions':action==='release_unavailable'?'Prepare automatic cover':'Preview '+action.replaceAll('_',' ');
   const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':`Review the complete impact on ${plural(unique.length,'selected session')} before saving. This is a draft change, never publication.`;
   formDialog(title,description,form=>{
-    refreshAfterDraftSave(form,ctx);
     const reason=area(action==='cancel'?'Closure reason':'Change reason','',3);reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
-    const result=el('div',{class:'span-2','aria-live':'polite'});let preview:Row|null=null,previewBody='';
-    const payload=()=>({workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value});
-    const inspect=button('Calculate impact',async()=>{
-      if(!reason.input.reportValidity())return;
-      preview=null;result.replaceChildren(note('Checking the latest rota and rules. Nothing saved yet.'));
-      const body=JSON.stringify(payload());
-      try{
-        const value=await request<Row>('/api/planner/preview',{method:'POST',question:true,body:JSON.stringify({kind:'shift.action',payload:JSON.parse(body),expected_revision:data.workspace.revision})});
-        preview=value;previewBody=body;
-        result.replaceChildren(note(draftImpactSummary(value.impact.counts,value.validation.error_count,false),value.validation.valid?'info':'warning'),impactTable(ctx,value.impact.changes));
-        if(value.validation.findings.length)result.append(previewFindings(ctx,value.validation.findings,unique));
-      }catch(error){
-        const refusal=sessionRefusal(error,'shift.action',payload(),true);
-        if(refusal instanceof UnavailableChange){stopDraftImpact(form,inspect,result,refusal.message);return;}
-        result.replaceChildren(note((error as Error).message,'error',error));throw error;
-      }
-    },'secondary');
-    reason.input.addEventListener('input',()=>{if(form.dataset.submitReason)return;preview=null;result.replaceChildren(note('The reason changed. Calculate the impact again before saving.','warning'));});
-    form.append(reason.wrap,el('div',{class:'span-2'},inspect),result,note('You can save a draft with issues, but must clear the Fix list’s Must fix before review. Changes to the rota or rules require a new preview.','warning'));
+    form.append(reason.wrap);
+    const save=draftImpact(form,ctx,()=>({kind:'shift.action',expected_revision:data.workspace.revision,
+      payload:{workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value}}),{table:changes=>impactTable(ctx,changes)},()=>unique);
+    form.append(note('You can save a draft with issues, but must clear the Fix list’s Must fix before review. When the rota or its rules change, the impact is checked again.','warning'));
     return async()=>{
-      if(!preview||previewBody!==JSON.stringify(payload()))throw new Error('Calculate the current impact before applying this bulk change.');
-      try{await command('shift.action',payload(),undefined,data.workspace.revision,preview.source_fingerprint);}
-      catch(error){
-        if(!(error instanceof UnavailableChange))throw error;
-        stopDraftImpact(form,inspect,result,error.message);throw new Error('');
-      }
-      notify('Draft changes saved and checked. Nothing published.');after();
+      if(!checkShown(form))throw new Error('Calculate the current impact before applying this bulk change.');
+      await save();notify('Draft changes saved and checked. Nothing published.');after();
     };
   },'Apply previewed draft change');
 }

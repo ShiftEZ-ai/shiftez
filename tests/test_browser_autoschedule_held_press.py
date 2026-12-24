@@ -314,6 +314,31 @@ def test_a_hold_always_ends_and_the_panel_goes_on(browser, cp_server, h, end):
         assert page.locator('dialog[open]').count() == 0  # nothing is pressed for the person
 
 
+@pytest.mark.parametrize('status,code', [(403, 'FORBIDDEN'), (404, 'NOT_FOUND')])
+@pytest.mark.parametrize('pointer', INPUTS)
+def test_a_refused_panel_is_emptied_at_once_whatever_is_held_down(browser, cp_server, h, pointer, status, code):
+    """The runs are no longer this person's to read: nothing of them stays, and no time passes on the page's clock."""
+    with finished(browser, cp_server, h, pointer) as (page, panel, w):
+        apply = panel.get_by_role('button', name='Apply 1 change', exact=True)
+        expect(apply).to_be_enabled(timeout=15000)
+        reads_settled(page)
+        reads = news(page, h, w)
+        press = Press(page, pointer, apply)
+        pause_clock(page)
+        reads.holds = False
+        for route in reads.held:
+            route.fulfill(status=status, json={'error': {'code': code, 'message': 'Synthetic failure.'}})
+        reads.held.clear()
+        wait_until(page, lambda: not apply.count(), 'the press keeps the refused run on screen')
+        expect(panel.get_by_role('region', name='Review')).to_have_count(0)
+        expect(panel).to_contain_text('Not available for your role.' if status == 403 else 'Couldn’t load auto-schedule')
+        expect(panel).not_to_contain_text('Showing the last result')
+        press.release()
+        page.clock.resume()
+        page.evaluate(FRAMES)
+        assert page.locator('dialog[open]').count() == 0
+
+
 @pytest.mark.parametrize('button', [STOP, ADD], ids=lambda b: b[0])
 @pytest.mark.parametrize('pointer', ['mouse', 'touch'])
 def test_stop_and_add_time_say_so_when_their_run_ended_during_the_press_and_leave_a_newer_run_alone(browser, cp_server, h, button, pointer):

@@ -152,7 +152,7 @@ def workspace_list_etag(db, actor, representation):
     # invalidates this ETag; scanning the full access history here was a
     # repeated 3M-row read on large departments.
     today = m.now().astimezone(ZoneInfo(organisation.timezone)).date()
-    tag = revision_etag("workspace-list-4", actor.department_id, actor.identity_id, actor.person_id,
+    tag = revision_etag("workspace-list-5", actor.department_id, actor.identity_id, actor.person_id,
                         sorted(actor.roles), representation,
                         (department.revision, department.catalogue_revision, organisation.revision,
                          organisation.input_revision, organisation.availability_revision,
@@ -195,7 +195,7 @@ def summary_etag(db, actor, workspace, view, group_version_id):
     if workspace.base_publication_id:
         base_until = db.scalar(select(m.Publication.effective_until).where(m.Publication.id == workspace.base_publication_id))
         versions += (display_contract(), workspace.base_publication_id, base_until)
-    return revision_etag("workspace-summary-v6", workspace.id, actor.organisation_id, actor.department_id,
+    return revision_etag("workspace-summary-v7", workspace.id, actor.organisation_id, actor.department_id,
                          actor.identity_id, actor.person_id, sorted(actor.roles), actor.is_test,
                          view, group_version_id, tuple(row), tuple(periods), day, *versions,
                          fingerprint_environment(db, actor, workspace), validation_job_stamp(db, workspace_id=workspace.id),

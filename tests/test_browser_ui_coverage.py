@@ -350,7 +350,7 @@ def test_inventory_discovers_new_controls_in_a_toolbar_popup(browser):
         context.close()
 
 
-def test_the_daily_walk_names_a_control_that_does_not_open_what_it_says(browser):
+def test_the_daily_walk_names_a_control_that_does_not_do_or_say_what_it_opens(browser):
     from .ui_coverage_walk import walk_popups
     context = new_context(browser, viewport(DESKTOP_WIDTH), coverage_inventory=True)
     try:
@@ -361,6 +361,11 @@ def test_the_daily_walk_names_a_control_that_does_not_open_what_it_says(browser)
             <dialog aria-label="More"><button role="menuitem" aria-haspopup="dialog">Rename</button><button role="menuitem"
             aria-haspopup="dialog" onclick="this.setAttribute('aria-expanded', 'true')">Date, in place</button></dialog>''')
         with pytest.raises(AssertionError, match=re.escape("coordinator, 1440 px, : these did not open: ['More > Rename', 'Filter']")):
+            walk_popups(browser, page, 'coordinator')
+        page.set_content('''<main id="main" data-loaded-view="example"><header class="page-actions">
+            <button onclick="document.querySelector('dialog').showModal()">New rota</button></header></main>
+            <dialog aria-label="New rota"><button>Save</button></dialog>''')
+        with pytest.raises(AssertionError, match=r"open something without aria-haspopup .*: \['New rota'\]"):
             walk_popups(browser, page, 'coordinator')
     finally:
         context.close()

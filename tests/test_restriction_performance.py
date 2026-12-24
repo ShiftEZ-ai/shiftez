@@ -222,12 +222,12 @@ def broad_restriction_preparation(request):
         from packages.domain import validation
         data = restriction_data(150, field)
         stamps, eligible = 0, []
-        original = validation.local_stamp
+        original = validation.local_clock
         def counted(*args):
             nonlocal stamps
             stamps += 1
             return original(*args)
-        monkeypatch.setattr(validation, 'local_stamp', counted)
+        monkeypatch.setattr(validation, 'local_clock', counted)
         started = time.process_time()  # CPU time: other jobs on a shared runner must not count
         for n in range(500):
             shift, _, _ = duty(n)

@@ -183,6 +183,7 @@ export interface FixHooks{
   addSession?:()=>unknown;
   act?:(c:FixCause)=>unknown;
   openLine?:(l:FixRuleLine)=>unknown;
+  /** Which rule applies? for the one person a cause is about, on its day, with its line marked. */ruleDay?:(person:string,at:string,l:FixRuleLine)=>unknown;
   ruleName?:(id:string)=>string;
   /** Opens the rule a notice is about (rule_notices). */openNotice?:(n:RuleNotice,all?:RuleNotice[])=>unknown;
   /** Names for ids inside evidence rows (person_id → the person). */
@@ -350,6 +351,8 @@ function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
     const meta=l.source_kind==='fact'?'Person fact':l.policy_revision!=null?`rev ${l.policy_revision}`:'';
     const label=[name,l.line!=null?`line ${l.line+1}`:'',slot,meta].filter(Boolean).join(' · ');
     return [...(i?[' · ']:[]),h.openLine?button(label,()=>h.openLine!(l),'link-button'):el('span',{},label)];})));
+  const people=[...new Set([...(c.person_ids||[]),...(c.action?.scope?.person_ids||[])])],at=(c.evidence||[]).find(e=>e.start)?.start||c.action?.scope?.starts_on;
+  if(h.ruleDay&&people.length===1&&at&&lines[0])parts.push(el('p',{},button('All rules for this person that day',()=>h.ruleDay!(people[0],String(at),lines[0]),'link-button')));
   return parts.length?el('div',{class:'fix-detail'},...parts):null;
 }
 /** The Safety tag, with why it matters in its tip (a safety rule is never waived: D3). */

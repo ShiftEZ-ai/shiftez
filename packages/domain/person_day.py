@@ -251,10 +251,9 @@ def session_needs(data, policies, sessions, day):
                 cell['groups'].append(holder := {'who': who, 'min': None, 'max': None})
             value = rule_number(copy['definition']['rule'])['value']
             holder[side] = value if holder[side] is None else pick(holder[side], value)
-            if line:
-                cell['lines'].append(line)
-        cell['lines'] = sorted(set(cell['lines']))
-        cell['impossible'] = any(others & set(cell['lines']) for line, others in against.items() if line in cell['lines'])
+            cell['lines'].append({'policy_id': copy['id'], 'line_id': line, 'side': side, 'value': value, 'who': who})
+        own = {row['line_id'] for row in cell['lines']}
+        cell['impossible'] = any(others & own for line, others in against.items() if line in own)
     return list(seen.values())
 
 

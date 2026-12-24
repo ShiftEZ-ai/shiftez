@@ -2162,7 +2162,7 @@ export const warnsOf=(w:Row,id:string):boolean=>w.line_id===id||w.kind==='both'&
 export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.other_id:w.line_id)||'');
 /** The check's warnings by kind, as a line's issue title. */
 const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',impossible:'Cannot be met',pool_shortfall:'Rule cannot be met',
-  split_order:'Placement order split across rules',already_ended:'Already ended',
+  split_order:'Placement order split across rules',already_ended:'Already ended',no_effect:'No effect today',
   companion_no_supervised_duty:'No supervised duty type',companion_no_qualified_supervisor:'No qualified supervisor'};
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};

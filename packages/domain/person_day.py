@@ -5,11 +5,12 @@ answer leaves a line's days and hours out on purpose, so it cannot say what hold
 """
 from datetime import datetime, time, timedelta
 from itertools import combinations, islice
+import json
 
-from .conditions import ScopeContextLimit, _requirements, absolute_values, scope_applies, selector_scopes
+from .conditions import SESSION_FIELDS, ScopeContextLimit, _requirements, absolute_values, scope_applies, selector_scopes
 from .time import LocalTimeUnresolved, aware, zone_info
 from .validation import (ancestor_ids, applicable_restriction_intervals, person_rows, policy_applies, scope_intervals,
-                         within_dates)
+                         session_scope, within_dates)
 
 CLOCK_FIELDS = ('weekdays', 'start_time', 'end_time')
 SETUP_FIELDS = ('service_ids', 'location_ids', 'assignment_type_ids')
@@ -150,3 +151,117 @@ def night_duty(data, copy, person_id, duties):
         except (ScopeContextLimit, LocalTimeUnresolved):
             return duty  # rather one line too many than one left out
     return None
+
+
+SESSION_KINDS = frozenset({'minimum_cover', 'maximum_participants', 'team_lead_requirement', 'handover_overlap', 'spread_evenly',
+                           'supervision_continuity', 'absence_closure', 'staffing_combinations'})
+_NUMBERS = frozenset({'comparison', 'amount', 'target_amount', 'target_strength', 'maximum_amount', 'starts_on', 'ends_on'})
+
+
+def _limited(policy_id, rule):
+    """What a copy's number is about: copies of one rule that count the same thing share it."""
+    from .rule_map import rule_number
+    field = (rule_number(rule) or {}).get('field')
+    return json.dumps([policy_id, {key: value for key, value in rule.items() if key not in _NUMBERS and key != field}], sort_keys=True, default=str)
+
+
+def _numbers(copy):
+    line = copy.get('template_line') or {}
+    return {(copy['id'], line.get('id'), key) for key in str(line.get('slot') or '').split('+')}
+
+
+def day_lines(data, policies, copies, person_id, applies):
+    """Every line about this person on this day, as the check reads it: `holds`; `replaced`, by the more specific lines in
+    `behind`; or `no_effect`: it applies, but the lines in `behind` always come before it (rule_no_effect.py).
+
+    `copies`: the rule copies that hold (conditions.active_rules); `applies(data, copy)` asks the same of any copy. What
+    a session needs is not about one person: `session_needs` answers that."""
+    from .conditions import catalogue_source_policy, multiple_versions
+    from .rule_lines import bound_policies, expand, outranking_by_number
+    from .rule_no_effect import without_effect
+    parents = {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()}
+    live = bound_policies(policies, data)
+    versioned, holding = multiple_versions(live), set().union(*map(_numbers, copies)) if copies else set()
+    rows = [(copy, 'holds', []) for copy in copies if not about_session(copy)]
+    for policy in live:
+        rule = policy['definition']['rule']
+        if rule['kind'] != 'catalogue':
+            continue
+        lines = rule.get('lines') or []
+        # Without precedence every line answers for itself; the ones that hold but lost a number were replaced.
+        alone = [copy for copy in expand(catalogue_source_policy(policy, versioned), outrank=False) if not about_session(copy)]
+        if not alone:
+            continue
+        asked = {**data, 'policies': alone, '_line_index_cache': {}}
+        alone = [copy for copy in alone if applies(asked, copy)]
+        reached = {(copy.get('template_line') or {}).get('id') for copy in alone}
+        winners = outranking_by_number(policy)
+        index = {line.get('_source_identity', line['id']): n for n, line in enumerate(lines)}
+        for copy in alone:
+            lost = [key for _, _, key in _numbers(copy) - holding]
+            if lost:
+                behind = [lines[w]['id'] for key in lost for w in winners.get((index.get(copy['template_line']['id']), key), ()) if lines[w]['id'] in reached]
+                rows.append((copy, 'replaced', behind))
+        idle = {lines[n]['id']: [lines[k]['id'] for ks in found.values() for k in ks] for n, found in without_effect(
+            policy, {line['id']: {person_id} if line['id'] in reached else set() for line in lines}, parents).items() if lines[n]['id'] in reached}
+        rows = [(copy, 'no_effect', idle[copy['template_line']['id']]) if state == 'holds' and copy['id'] == policy['id']
+                and (copy.get('template_line') or {}).get('id') in idle else (copy, state, behind) for copy, state, behind in rows]
+    return [{'copy': copy, 'state': state, 'behind': sorted(set(behind)), 'group': _limited(copy['id'], copy['definition']['rule'])}
+            for copy, state, behind in rows]
+
+
+def about_session(copy):
+    """Whether a copy says what a session needs or gets, whoever is asked about."""
+    rule = copy['definition']['rule']
+    return rule['kind'] in SESSION_KINDS or rule['kind'] == 'allocation_preference' and bool(rule.get('session_priority'))
+
+
+def session_needs(data, policies, sessions, day):
+    """How many people each kind of session of this day needs and holds, by the rota check's own answer: one row for each
+    duty type, clinic and place, with the needs of a rank or group beside those of everyone. `impossible`: two of its
+    lines can never be met together (rule_conflicts.py)."""
+    from .rule_conflicts import cannot_be_met
+    from .rule_map import rule_number
+    staffing = [copy for copy in data['policies'] if copy['definition']['rule']['kind'] in ('minimum_cover', 'maximum_participants')
+                and not any(key.startswith('when_') and value for key, value in copy['definition']['rule'].items())
+                and copy['definition']['severity'] == 'mandatory']
+    # A rank's need holds in the session whoever works it, so its people are left out of the question.
+    asked = {id(copy): {**copy, 'definition': {**copy['definition'], 'scope': session_scope(copy['definition']['scope'])}} for copy in staffing}
+    against = {}
+    for policy in policies:
+        if policy['definition']['rule']['kind'] == 'catalogue' and any(copy['id'] == policy['id'] for copy in staffing):
+            lines = policy['definition']['rule']['lines']
+            for found in cannot_be_met(policy, data, day):
+                against.setdefault(lines[found['line']]['id'], set()).update(lines[other['line']]['id'] for other in found['others'])
+    seen = {}
+    for row in sorted(sessions, key=lambda row: (aware(row['start']), row['assignment_type_id'])):
+        key = row['assignment_type_id'], tuple(sorted(row['service_ids'])), row['location_id']
+        if key in seen:
+            continue
+        cell = seen[key] = {'assignment_type_id': key[0], 'service_ids': list(key[1]), 'location_id': key[2], 'start': aware(row['start']).isoformat(),
+                            'min': None, 'max': None, 'groups': [], 'lines': []}
+        for copy in staffing:
+            if not policy_applies(data, asked[id(copy)], None, row, aware(row['start']), aware(row['end'])):
+                continue
+            scope, line = copy['definition']['scope'], (copy.get('template_line') or {}).get('id')
+            side, pick = ('min', max) if copy['definition']['rule']['kind'] == 'minimum_cover' else ('max', min)
+            who = person_conditions(scope)
+            holder = cell if not who else next((group for group in cell['groups'] if group['who'] == who), None)
+            if holder is None:
+                cell['groups'].append(holder := {'who': who, 'min': None, 'max': None})
+            value = rule_number(copy['definition']['rule'])['value']
+            holder[side] = value if holder[side] is None else pick(holder[side], value)
+            if line:
+                cell['lines'].append(line)
+        cell['lines'] = sorted(set(cell['lines']))
+        cell['impossible'] = any(others & set(cell['lines']) for line, others in against.items() if line in cell['lines'])
+    return list(seen.values())
+
+
+def person_conditions(scope):
+    """The conditions of a scope that pick people."""
+    return [line for line in _requirements(scope) if any(one['field'] not in SESSION_FIELDS for one in _leaves(line))]
+
+
+def _leaves(line):
+    return [one for child in line['conditions'] or () for one in _leaves(child)] if 'conditions' in line else [line]

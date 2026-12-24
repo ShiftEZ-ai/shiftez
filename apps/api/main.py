@@ -4174,13 +4174,13 @@ def create_app(settings: Settings | None = None, engine=None):
                                                       workspace_id, starts_on, ends_on))
 
     @app.get("/api/policies/applies")
-    def policy_applies_to(request: Request, person_id: str, day: s.date | None = None):
-        """Which rule applies to a person on a day, the number they get, and why."""
+    def policy_applies_to(request: Request, person_id: str, day: s.date | None = None, view: bool = False):
+        """Which rule applies to a person on a day, the number they get, and why. `view`: also what the window draws."""
         from .services import independence
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            return rules_for_person(db, actor, person_id, day or independence.today(db, actor.department_id))
+            return rules_for_person(db, actor, person_id, day or independence.today(db, actor.department_id), view=view)
 
     @app.get("/api/policies/reach")
     def policy_reach_count(request: Request, day: s.date | None = None, workspace_id: str | None = None,

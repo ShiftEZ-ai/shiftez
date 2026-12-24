@@ -1840,6 +1840,10 @@ DUTY_RELATIVE_EFFECTS = {
 DUTY_RELATIVE_UNPROTECTED = 'This rule is not protecting anyone.'
 DUTY_RELATIVE_BLOCKED = 'It is waiting for approval and cannot be approved like this.'
 DUTY_RELATIVE_FIX = 'Open the rule and choose dates, a date set or days of the week, or retire it.'
+# A mandatory limit without a number in any line (packages/domain/rule_numbers.py).
+NO_NUMBER = 'This rule has no number, so it limits nothing.'
+NO_NUMBER_FIX = 'Enter one, or retire the rule.'
+NO_NUMBER_RETURN = 'The earlier version has no number, so it would limit nothing. It does not come back.'
 
 
 def duty_relative_dates(node):
@@ -5703,7 +5707,8 @@ class RotaReviewItem(Schema):
 
 
 class DutyRelativeDateNotice(Schema):
-    """What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself."""
+    """What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory
+    limit without a number. It never blocks a rota by itself."""
     rule_id: str
     name: str | None = None
     status: str | None = None
@@ -5713,7 +5718,7 @@ class DutyRelativeDateNotice(Schema):
     catalogue_id: str | None = None
     line: int | None = Field(default=None, ge=0)
     line_id: str | None = None
-    effect: Literal[tuple(DUTY_RELATIVE_EFFECTS)]
+    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number')]
     mandatory: bool
     starts_on: date | None = None
     ends_on: date | None = None

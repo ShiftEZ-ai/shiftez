@@ -29,7 +29,7 @@ from apps.api.serialization import record
 from .policies import create_policy, grouping_proof, policies_with_status
 from .catalogue_version import catalogue_state, older_form_refusal
 from apps.api.settings import Settings
-from . import independence
+from . import independence, rule_numbers
 
 
 _catalogue_cache = OrderedDict()
@@ -1364,6 +1364,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                                                                                 if strengths is not None else {})},
                                                                          "line_specificity": found.get('line_specificity', {}),
                                                                          'relations': found.get('relations', {}),
+                                                                         'inherited': found['inherited'],
                                                                          'line_replaces': found['line_replaces']},
                         "line_specificity": {line['id']: tier(line) for line in tagged[rule['id']]['definition']['rule']['lines']} if rule else {},
                         "line_validity": {line['id']: line_validity(rule, line, day) for line in lines} if rule else {},
@@ -1518,7 +1519,7 @@ def _catalogue_stamp(db, actor):
         func.max(m.SchedulingFact.created_at)).where(m.SchedulingFact.department_id == actor.department_id)).one()
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
-    return ('rules-in-force-v12', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v13', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 
@@ -1637,8 +1638,11 @@ def _rule_notices(db, actor, day, capture=None, ended=False):
     """Rule lines that do not do what they say. Apart from `attention`, because nobody can acknowledge them away."""
     if capture is not None:
         from packages.domain.duty_relative_dates import notices, within
-        rows = [*capture.policies, *capture.inputs['scheduling_facts']]
-        return [notice for row in rows if row['status'] == 'active' for notice in notices(row) if within(notice, day)]
+        policies, facts = ([row for row in rows if row['status'] == 'active']
+                           for rows in (capture.policies, capture.inputs['scheduling_facts']))
+        numberless = rule_numbers.described(policies, facts)
+        return ([notice for row in [*policies, *facts] for notice in notices(row) if within(notice, day)]
+                + rule_numbers.true_on(numberless, day))
     from .duty_relative import department_notices
     return department_notices(db, actor.department_id, day, waiting=can_read_rules(actor), ended=ended)
 
@@ -2139,7 +2143,9 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             warnings.append({"kind": "inherits", "line": n, "line_id": lines[n]["id"], "other": source, "other_id": lines[source]["id"],
                              "numbers": bad, "inherited": {k: got[k]["value"] for k in bad},
                              "message": f"Line {n + 1} inherits " + " and ".join(f"{k} {got[k]['value']:g}" for k in bad)
-                                        + f" from line {source + 1}, which contradicts its own numbers; give it None"})
+                                        + f" from line {source + 1}, which contradicts its own numbers; choose " + " and ".join(
+                                            {'max': 'No limit', 'min': 'No minimum'}.get(k, f'No {k}') for k in bad)})
+        warnings.extend(rule_numbers.check_warnings(db, actor, definition['rule'], today, [current.id] if current else [], stored=stored))
         for k, n, count in both:
             warnings.append({"kind": "both", "line": n, "line_id": lines[n]["id"], "other": k, "other_id": lines[k]["id"], "people": count,
                              "message": f"Lines {k + 1} and {n + 1} both apply to {count} {'person' if count == 1 else 'people'} today: "
@@ -2324,6 +2330,7 @@ def propose(db, actor, command):
                    name=entry["name"], owner=current.owner if current else "Department", source=value.reason,
                    starts_on=start, ends_on=current.ends_on if current else None, active=True,
                    definition=stored_definition(definition))
+    rule_numbers.require_number(db, actor, row, merged_ids)  # its own reason comes before a weaker safety number
     if superseded:
         from .rule_family import require_safety_kept
         require_safety_kept(db, actor, current, superseded, row)

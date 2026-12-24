@@ -8,6 +8,7 @@ from packages.contracts.rule_catalogue import catalogue_entry, workload_fields
 from packages.domain import rule_family as family
 from packages.domain.rule_catalogue_migration import Kept
 from packages.domain.rule_lines import weakens_safety_rules
+from packages.domain.rule_numbers import lacks_number
 from apps.api import models as m
 from apps.api.auth import can_read_rules, require_catalogue_read
 from apps.api.errors import Problem, require
@@ -138,7 +139,8 @@ class Family:
         """(lines, notes) of the one version that takes the place of these sources."""
         rule = {**(self.live['definition']['rule'] if self.live else {}), 'kind': 'catalogue', 'id': self.entry_id,
                 'catalogue_version': self.version}
-        lines, notes = rule.get('lines') or [], []
+        # Lines that have no number from today on limit nothing: they never stand in the way of the rules that come in.
+        lines, notes = [] if lacks_number(rule, self.day) else rule.get('lines') or [], []
         for ident in idents:
             added = self.lines_of(ident)
             if added is None:

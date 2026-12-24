@@ -402,7 +402,7 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
   const unsure=warning||!!s.rules_note,tone=blocked?'err':unsure?'warn':'ok';
   return el('div',{class:'fix-gate '+tone,...(active&&s.checking_since?{}:{role:'status'}),
     ...(check&&!results?{...focusKey,tabindex:'-1'}:{})},icon(blocked||unsure?'alert':'check'),
-    el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step&&!active&&!warning?` · ready to ${step}`:'']),
+    el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step&&!active&&!warning?el('span',{class:'fix-ready'},` · ready to ${step}`):'']),
       scoped?[' · ',el('strong',{},String(scoped.count)),` in ${scoped.view}`]:'',places?` · ${places}`:'',
       // Who was checked is the server's explanation, not the verdict: contextual help beside it (FIXLIST-UX).
       s.population_note?el('button',{type:'button',class:'icon-button bare page-info fix-population','aria-label':'Who was checked','data-help':'','data-tip':s.population_note},icon('help')):'',s.rules_note?` · ${s.rules_note}`:''),

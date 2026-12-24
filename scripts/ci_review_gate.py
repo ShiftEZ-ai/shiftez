@@ -131,11 +131,16 @@ def pages(url, token):
     raise GateError(f"GitHub returned more than {MAX_PAGES} pages")
 
 
+def names_on(paths, names):
+    """The names that are one of these paths, or inside one that ends in "/"."""
+    return sorted(name for name in set(names)
+                  if any(name.startswith(path) if path.endswith("/") else name == path for path in paths))
+
+
 def critical_files(files):
     """The changed files on a critical path. A renamed file counts under its old name too."""
-    names = {name for file in files for name in (file["filename"], file.get("previous_filename")) if name}
-    return sorted(name for name in names
-                  if any(name.startswith(path) if path.endswith("/") else name == path for path in CRITICAL_PATHS))
+    return names_on(CRITICAL_PATHS, [name for file in files
+                                     for name in (file["filename"], file.get("previous_filename")) if name])
 
 
 def reviewer_check(root, token, approvers):

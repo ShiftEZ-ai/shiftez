@@ -2078,8 +2078,8 @@ def ping_app_heartbeat(engine):
         log.warning("app_heartbeat_failed", extra={"error_code": type(exc).__name__})
 
 
-def heartbeat(engine, *, deadline=None, record_worker=True):
-    """Refresh the container keep-alive, and optionally record a job-worker heartbeat."""
+def heartbeat(engine, *, deadline=None, record_worker=True, ping=True):
+    """Refresh the container keep-alive, and optionally record a job-worker heartbeat and tell the configured monitor."""
     if not record_worker:
         _touch_alive_file()
         return
@@ -2099,7 +2099,8 @@ def heartbeat(engine, *, deadline=None, record_worker=True):
         retry_write(engine, write, deadline=deadline, serialize=False)
         _beat[engine] = time.monotonic()
         _touch_alive_file()
-        ping_app_heartbeat(engine)
+        if ping:
+            ping_app_heartbeat(engine)
     except Exception as exc:  # a missing heartbeat must never stop the work itself
         log.warning("worker_heartbeat_failed", extra={"error_code": type(exc).__name__})
 
@@ -2756,18 +2757,28 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         return False
                     time.sleep(min(delay, remaining))
                     delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
-        def show_alive():
+        def show_alive(*, within=10, ping=True):
             """Write the worker's own sign once the monitor has ended and a large result still takes time to store.
 
             It needs no lock saves may hold and never prolongs the lease. The first 10 s need none (heartbeat has the same
-            interval), so a short finish does nothing here. A sign that cannot be written takes 10 s at most, and the next
-            attempt waits 30 s from its end: so time bounds what it takes from the finish, not the number of portions."""
+            interval), so a short finish does nothing here. A sign that cannot be written takes `within` seconds at most, and
+            the next attempt waits 30 s from its end: so time bounds what it takes from the finish, not the number of
+            portions."""
             nonlocal sign_again_at
             now = time.monotonic()
             if claim['kind'] == 'generation' and now - computed >= 10 and now >= sign_again_at:
-                heartbeat(engine, deadline=min(lease_deadline, now + 10))
+                heartbeat(engine, deadline=min(lease_deadline, now + within), ping=False)
                 if _beat.get(engine, -60.0) < now - 10:  # it keeps the time of the last one written
                     sign_again_at = time.monotonic() + 30
+                elif ping:  # also if the wait for the lock wrote the last sign and told nobody; at most once a minute
+                    ping_app_heartbeat(engine)
+        def wait_for_saves():
+            """While a finish try waits for the lock every save needs: nobody asks for that lock during this call.
+
+            So the sign must be quick, and nothing outside is told. It has a connection of its own, and a try that waits
+            holds nothing yet that the sign could need."""
+            _touch_alive_file()
+            show_alive(within=2, ping=False)
         def store_evidence(result, *, finishing=False):
             """Store a finished result's candidate rows, most of its size, once and in short writes; return it with their
             reference instead. Nobody reads the rows before that reference is stored in the job's row.
@@ -3316,7 +3327,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         claim['_generation_finish'] = prepared
                         prepared = None
                         show_alive()  # preparing a large result takes a while
-                    if not attempt_write(retry_write, engine, finish, deadline=lease_deadline,
+                    waiting = (engine.execution_options(rota_write_wait_callback=wait_for_saves)
+                               if claim['kind'] == 'generation' else engine)
+                    if not attempt_write(retry_write, waiting, finish, deadline=lease_deadline,
                                          context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "finish",
                                                   "lane": lane}):
                         return True  # Cancellation or a newer attempt owns the job now.

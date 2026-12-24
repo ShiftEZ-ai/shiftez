@@ -874,7 +874,7 @@ def test_exhausted_worker_recovery_keeps_saved_work_as_a_resumable_result(h, has
     if has_checkpoint:
         assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
     retry_write(engine, lambda db: expire(db, job_id, exhausted=True))
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'failed' and row.error_code == 'WORKER_ATTEMPTS_USED'
@@ -904,7 +904,7 @@ def test_recovery_returns_the_already_validated_proposal_without_another_search_
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim,
         {'key': worker.generation_preparation_key(claim['input']), 'prepared': 'kept', 'hint': [1], 'result': proposal}))
     retry_write(engine, lambda db: expire(db, job_id, exhausted=exhausted))
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.result == proposal and row.status == 'succeeded'
@@ -1467,7 +1467,7 @@ def test_first_recovery_does_not_return_an_unmatched_or_unauthorised_saved_propo
         expire(db, job_id)
         if invalid == 'permission':
             db.get(m.Identity, claim['requested_by']).disabled = True
-    next_attempt = retry_write(engine, worker.claim_job)
+    next_attempt = worker.claim_pending(engine)
     assert bool(next_attempt) == (invalid == 'fingerprint')
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
@@ -2296,7 +2296,7 @@ def test_lost_model_invalid_receipt_replays_search_after_a_confirmed_checkpoint(
 def test_generation_result_metadata_retains_immutable_manifest(h):
     job_id = generation_job(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'],
                 'additions': [], 'removals': []}
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, proposal, None))
@@ -2403,7 +2403,7 @@ def test_resume_sweep_uses_configured_ttl_without_deleting_results(h, monkeypatc
     h.clients.clear()
     job_id = _build_generation_job(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     state = {'key': 'kept', 'model': 'prepared', 'hint': []}
     assert retry_write(engine, lambda db: worker.checkpoint_job(db, claim, state))
     assert retry_write(engine, lambda db: worker.finish_job(db, claim, {'status': 'needs_more_time'}, None))
@@ -2490,7 +2490,7 @@ def test_lease_recovery_of_final_checkpoint_attaches_allocation_quality(budget_h
     job_id = h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'},
                        revision=workspace['revision'])['job']['id']
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     assert claim and claim['id'] == job_id
     worker.prepare_deferred_generation(engine, claim, h.settings)
     validation = evaluate(claim['input'])
@@ -2503,7 +2503,7 @@ def test_lease_recovery_of_final_checkpoint_attaches_allocation_quality(budget_h
         {'key': worker.generation_preparation_key(claim['input']), 'model': 'data', 'hint': [1], 'result': proposal}))
     with transaction(engine, write=True) as db:
         expire(db, job_id)
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'succeeded'
@@ -2690,7 +2690,7 @@ def recovered_continuation(budget_h, monkeypatch, diagnostic):
     assert final['generation_outcome']['candidate'] == ('with_gaps' if diagnostic else 'valid')
 
     retry_write(engine, lambda db: expire(db, job_id))
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     return previous['id'], job_id, final
 
 
@@ -2919,7 +2919,7 @@ def test_final_checkpoint_keeps_validated_proposal_after_input_invalidation(h):
         assert row.status == 'running' and row.result == proposal
         assert row.resume_state is not None and row.resume_checkpoint is not None
     retry_write(engine, lambda db: expire(db, job_id))
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'succeeded' and row.result == proposal
@@ -2929,7 +2929,7 @@ def test_revoked_final_checkpoint_preserves_proposal_if_worker_dies_before_finis
     # Keep the historical node name for the revoked-access case, which now drops the proposal.
     job_id = generation_job(h)
     engine = h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     proposal = {'status': 'candidate_feasible', 'input_fingerprint': claim['input']['fingerprint'], 'additions': [], 'removals': []}
     with transaction(engine, write=True) as db:
         db.get(m.Identity, claim['requested_by']).disabled = True
@@ -2940,7 +2940,7 @@ def test_revoked_final_checkpoint_preserves_proposal_if_worker_dies_before_finis
         assert row.result is None and row.status == 'running'
         assert row.resume_state is None and row.resume_checkpoint is None
     retry_write(engine, lambda db: expire(db, job_id))
-    assert retry_write(engine, worker.claim_job) is None
+    assert worker.claim_pending(engine) is None
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.status == 'failed' and row.error_code == 'ACCESS_REVOKED'

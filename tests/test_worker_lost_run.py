@@ -27,7 +27,7 @@ def status(h, job_id, reader='coordinator'):
 def lose(h, job_id):
     """Its worker reports no more and the lease has run out; the next claim decides what becomes of the run."""
     retry_write(h.app.state.engine, lambda db: expire(db, job_id))
-    return retry_write(h.app.state.engine, worker.claim_job)
+    return worker.claim_pending(h.app.state.engine)
 
 
 @pytest.mark.parametrize('backend', BACKENDS)
@@ -36,7 +36,7 @@ def test_a_status_answer_carries_both_signs_of_the_worker_that_holds_the_run(req
     job_id, engine = generation_job(h), h.app.state.engine
     waiting = status(h, job_id)
     assert not {'worker_seen_at', 'last_attempt'} & waiting.keys()
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     with transaction(engine, write=True) as db:  # another worker is well: it says nothing about this run
         db.add(m.WorkerHeartbeat(worker_id='another-worker', started_at=m.now(), last_seen_at=m.now()))
     first = status(h, job_id)
@@ -56,7 +56,7 @@ def test_the_page_knows_the_last_attempt_and_the_next_claim_gives_the_run_up(req
     """Three attempts: twice the run is taken up again, then it is given up, with advice that names no cause."""
     h = request.getfixturevalue(backend)
     job_id, engine = generation_job(h), h.app.state.engine
-    retry_write(engine, worker.claim_job)
+    worker.claim_pending(engine)
     for attempt in range(1, JOB_MAX_ATTEMPTS):
         told = status(h, job_id)
         assert (told['attempts'], told['last_attempt']) == (attempt, False)
@@ -79,7 +79,7 @@ def test_a_run_that_ends_with_attempts_left_was_never_promised_a_new_one(request
     used up with improvements but no saved schedule. Only the next worker looks at that, so the page foretells nothing."""
     h = request.getfixturevalue(backend)
     job_id, engine = generation_job(h), h.app.state.engine
-    claim = retry_write(engine, worker.claim_job)
+    claim = worker.claim_pending(engine)
     if why == 'scheduler':
         monkeypatch.setattr(solver_rules, 'COMPILER_VERSION', 'cp-sat-of-the-next-release')
     elif why == 'time':
@@ -147,7 +147,7 @@ def test_a_rota_check_given_up_keeps_its_own_advice(h):
         row = db.get(m.Job, job_id)
         row.status, row.attempts, row.worker_id = 'running', JOB_MAX_ATTEMPTS, 'lost'
         row.started_at = row.heartbeat_at = m.now() - timedelta(seconds=JOB_LEASE_SECONDS + 1)
-    retry_write(engine, worker.claim_job)
+    worker.claim_pending(engine)
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert (row.status, row.error_code) == ('failed', 'WORKER_LEASE_EXPIRED')

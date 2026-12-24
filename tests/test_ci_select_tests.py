@@ -1148,7 +1148,7 @@ def test_a_rebuilt_chromium_cache_replaces_the_restored_one():
     prefix = ("${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}"
               "-${{ steps.playwright.outputs.image }}")
     users = {name for name, job in jobs.items() for step in job.get("steps", []) if "playwright-debs" in str(step.get("with"))}
-    assert users == {"tests", "browser", "quality", "quality-screens"}  # The shards of tests and browser share their steps.
+    assert users == {"tests", "browser", "quality", "quality-screens", "quality-walk"}  # The shards of tests and browser share their steps.
     for name in users:
         restore, install, save = [step for step in jobs[name]["steps"] if step.get("name") == "Install Chromium"
                                   or "playwright-debs" in str(step.get("with"))]

@@ -2789,11 +2789,13 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     if written is None:
                         return result
                     stored += 1
-                    if not finishing or stored <= evidence_reached:
+                    if not finishing:
+                        continue
+                    heartbeat(engine, deadline=lease_deadline)  # the worker's own sign: it needs no lock saves may hold
+                    if stored <= evidence_reached:
                         continue
                     evidence_reached = stored
                     if time.monotonic() - renewed_at >= JOB_HEARTBEAT_SECONDS:
-                        heartbeat(engine, deadline=lease_deadline)  # as the monitor: it needs no lock saves may hold
                         try:
                             if not renew_lease():
                                 return result
@@ -3282,6 +3284,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                           job_result_projection('feasibility', result))
             delay = .1
             while time.monotonic() < lease_deadline:
+                if claim['kind'] == 'generation':
+                    heartbeat(engine, deadline=lease_deadline)  # the monitor has ended; this never prolongs the lease
                 try:
                     if feasibility_projection is not None and not staged_result:
                         attempt_write(retry_write, engine, lambda db: stage_feasibility_result(db, claim, result),
@@ -3299,6 +3303,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             return True  # The lease was lost before preparation.
                         claim['_generation_finish'] = prepared
                         prepared = None
+                        heartbeat(engine, deadline=lease_deadline)  # preparing a large result takes a while
                     if not attempt_write(retry_write, engine, finish, deadline=lease_deadline,
                                          context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "finish",
                                                   "lane": lane}):

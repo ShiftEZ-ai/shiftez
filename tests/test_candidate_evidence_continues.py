@@ -1,5 +1,6 @@
 """Candidate rows that were not all stored ahead are completed before the finish takes the lock every save needs."""
 from contextlib import ExitStack
+from dataclasses import replace
 from threading import Semaphore, get_ident
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -156,11 +157,98 @@ def test_a_finish_that_runs_out_of_time_repeats_no_row(run, monkeypatch):
     assert_delivered(run.h, run.job_id, run.rows())
 
 
+SILENT = 90  # seconds without either sign, after which the page says that the scheduler may have stopped (run_watch.ts)
+
+
+def worker_signs(run, monkeypatch):
+    """When this run's own thread has written the worker's sign: the monitor's do not count."""
+    signs, touch, owner = [], worker._touch_alive_file, get_ident()
+
+    def touched():  # only after the sign is saved
+        if get_ident() == owner:
+            signs.append(run.clock.monotonic())
+        touch()
+
+    monkeypatch.setattr(worker, '_touch_alive_file', touched)
+    return signs
+
+
+def longest_silence(signs, start, end):
+    times = [start, *(sign for sign in signs if start <= sign <= end), end]
+    return max(later - earlier for earlier, later in zip(times, times[1:]))
+
+
+@BOTH
+def test_going_through_the_same_portions_again_shows_a_living_worker_but_renews_nothing(run, monkeypatch):
+    """Reading back what is stored can take long. The worker lives, and the page may say so; the run makes no progress,
+    so its lease still ends."""
+    store, passes, signs = worker.persist_evidence_portion, [], worker_signs(run, monkeypatch)
+
+    def slow(*args, start, **kwargs):
+        if start == 2:
+            raise DatabaseWriteTimeout()
+        written = store(*args, start=start, **kwargs)
+        if passes:
+            run.offset[0] += SILENT * 2 / 3  # two of them take longer than the page waits
+        return written
+
+    batches = generation_evidence.evidence_batches
+
+    def begun(*args):
+        if finishing:
+            passes.append((run.clock.monotonic(), run.renewals.count(get_ident())))
+        return batches(*args)
+
+    persist, finishing = worker.persist_generation_candidate, []
+
+    def saved(*args, **kwargs):
+        finishing.append(True)
+        return persist(*args, **kwargs)
+
+    monkeypatch.setattr(generation_evidence, 'evidence_batches', begun)
+    monkeypatch.setattr(worker, 'persist_evidence_portion', slow)
+    monkeypatch.setattr(worker, 'persist_generation_candidate', saved)
+    monkeypatch.setattr(run.clock, 'sleep', lambda seconds: run.offset.__setitem__(0, run.offset[0] + seconds))
+    assert worker.process_one(run.engine)
+    assert len(passes) > 3 and run.finishes == []
+    assert [renewals for _, renewals in passes[1:]] == [2] * (len(passes) - 1) and run.renewals.count(get_ident()) == 2
+    assert passes[-1][0] - passes[1][0] < worker.JOB_LEASE_SECONDS
+    assert longest_silence(signs, passes[1][0], passes[-1][0]) < SILENT
+
+
+@pytest.mark.parametrize('h', [pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_finish_that_waits_for_the_lock_of_all_saves_again_and_again_shows_a_living_worker(run, monkeypatch):
+    """Each try gives up after its time. The sign needs no shared lock, and the lease is not renewed by waiting."""
+    engine = run.engine.execution_options(rota_write_settings=replace(run.h.settings, command_write_budget_ms=2000))
+    prepare, signs, tries, busy = worker.prepare_generation_finish, worker_signs(run, monkeypatch), [], ExitStack()
+
+    def prepared(*args, **kwargs):
+        ready = prepare(*args, **kwargs)
+        connection = busy.enter_context(run.engine.connect())
+        connection.execute(select(func.pg_advisory_xact_lock(database.WRITE_LOCK_KEY)))
+        tries.append(run.clock.monotonic())
+        return ready
+
+    def waited(seconds):  # after a try that did not get the lock
+        run.offset[0] += SILENT * 2 / 3
+        tries.append(run.clock.monotonic())
+        if len(tries) == 5:
+            busy.close()
+
+    monkeypatch.setattr(worker, 'prepare_generation_finish', prepared)
+    monkeypatch.setattr(run.clock, 'sleep', waited)
+    with busy:
+        assert worker.process_one(engine)
+    assert len(tries) == 5 and len(run.finishes) == 1 and get_ident() not in run.renewals
+    assert longest_silence(signs, tries[0], tries[-1]) < SILENT
+    assert_delivered(run.h, run.job_id, run.rows())
+
+
 @BOTH
 def test_a_run_whose_rows_cannot_be_stored_ends_with_its_lease(run, monkeypatch):
     """No progress, no renewal, no finish: the lock of all saves is never taken for rows that do not get in.
 
-    The page then says that the scheduler gives no sign of life, and whoever takes the run up completes its saved schedule."""
+    The worker lives on, so the page says nothing else until then; whoever takes the run up completes its saved schedule."""
     store, persist, monitored, starts = worker.persist_evidence_portion, worker.persist_generation_candidate, [], []
 
     def stuck(*args, start, **kwargs):

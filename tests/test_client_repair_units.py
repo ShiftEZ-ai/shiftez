@@ -77,7 +77,7 @@ def fix_page(client_modules, body, data):
     """fix_list.ts drawn for real over a small DOM; `i` is `data`."""
     from .test_client_fix_gate_check import GATE_DOM
     modules = {name: json.dumps((client_modules / f'{file}.js').as_uri())
-               for name, file in (('d', 'dom'), ('f', 'fix_list'), ('t', 'table_view'))}
+               for name, file in (('api', 'api'), ('d', 'dom'), ('f', 'fix_list'), ('t', 'table_view'))}
     script = ("import fs from 'node:fs';" + GATE_DOM
               + 'globalThis.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};'
               + 'const disk=globalThis.localStorage={getItem:k=>disk[k]??null,setItem(k,v){disk[k]=String(v);},'
@@ -430,3 +430,87 @@ def test_each_filter_group_sort_and_live_redraw_preserve_rows_scroll_and_view(cl
     assert got['ruleInitial'] == 100 and got['ruleAll'] == 120
     assert got['other'] == 90  # other rota starts with default scheduling grouping (50 of 80 + 40)
     assert got['account'] is None and got['signedOut'] is None
+
+
+def test_opened_cause_evidence_row_count_survives_live_redraws_and_clears_on_session_reset(client_modules):
+    def ev_rows(n):
+        return [{'person_name': f'Clinician {k}', 'rule_name': 'Minimum cover', 'detail': {'required': 2, 'scheduled': 1}}
+                for k in range(n)]
+
+    rows = [
+        {**causes(1, evidence=ev_rows(60))[0], 'id': 'must-0'},
+        {**causes(1, evidence=ev_rows(120))[0], 'id': 'must-1'},
+        {**causes(1, evidence=ev_rows(60))[0], 'id': 'must-2'},
+    ]
+    held = {'workspace_id': 'w-ev', 'revision': 1, 'fingerprint': 'x', 'causes': rows,
+            'summary': {'must': 3, 'could': 0, 'places_total': 0, 'places_filled': 0}}
+    got = fix_page(client_modules, """
+      globalThis.fetch=async()=>new Response(JSON.stringify({views:[]}),{headers:{'Content-Type':'application/json'}});
+      t.setTableAccount('person','department');
+      const main=document.createElement('div');main.id='main';body.replaceChildren(main);
+      const causeRow=(root,id)=>root.querySelectorAll('li').find(x=>x.attrs['data-cause']===id);
+      const evState=(root,id)=>{const li=causeRow(root,id);return {rows:li.querySelector('tbody').children.length,tail:tail(li)};};
+      const mount=async(target,rota)=>{
+        const list=structuredClone(i);list.workspace_id=rota;
+        const h={checks(){},step:'submit',read:async()=>list};
+        await f.fixListPage(target,rota,h);await settle();return h;};
+      const wrap1=document.createElement('div');wrap1.className='planner-main';main.append(wrap1);
+      const h=await mount(wrap1,'w-ev');
+
+      // 1. Opened cause with 60 evidence rows: starts at 50 (50 of 60), keyboard Show all 60 expands to 60 and focuses row 50.
+      press(causeRow(main,'must-0'),'Show evidence',0);
+      const beforeAll=evState(main,'must-0');
+      press(causeRow(main,'must-0'),'Show all 60',0);
+      const afterAll=evState(main,'must-0');
+      const kbFocus={tag:document.activeElement.tagName,text:document.activeElement.textContent,tab:document.activeElement.getAttribute('tabindex')};
+
+      // 2. Opened cause with 120 evidence rows: starts at 50, mouse Show 50 more expands to 100 without scroll jump.
+      press(causeRow(main,'must-1'),'Show evidence',1);
+      const beforeMore=evState(main,'must-1');
+      focusScrolls=0;wrap1.scrollTop=240;window.scrollY=90;
+      press(causeRow(main,'must-1'),'Show 50 more',1);
+      const afterMore={...evState(main,'must-1'),focusScrolls,scrollTop:wrap1.scrollTop,scrollY:window.scrollY};
+
+      // 3. Unexpanded sibling cause on the same rota stays at 50.
+      press(causeRow(main,'must-2'),'Show evidence',0);
+      const sibling=evState(main,'must-2');
+
+      // 4. In-place live redraw (pageHooks.redraw()): both expanded counts stay 60 and 100.
+      h.redraw();
+      const afterInPlace={c0:evState(main,'must-0'),c1:evState(main,'must-1'),c2:evState(main,'must-2')};
+
+      // 5. Full renderPage/drawPage redraw: both expanded counts stay 60 and 100.
+      const wrap2=document.createElement('div');wrap2.className='planner-main';
+      await mount(wrap2,'w-ev');
+      d.keepFocus(main,()=>main.replaceChildren(wrap2));
+      const afterFull={c0:evState(main,'must-0'),c1:evState(main,'must-1'),c2:evState(main,'must-2')};
+
+      // 6. Another rota with the same cause ids starts fresh at 50.
+      const otherWrap=document.createElement('div');otherWrap.className='planner-main';
+      await mount(otherWrap,'w-other');
+      const otherRota={c0:evState(otherWrap,'must-0'),c1:evState(otherWrap,'must-1')};
+
+      // 7. onSessionReset (clearSessionState) clears remembered evidence counts back to 50.
+      api.clearSessionState();
+      const wrap3=document.createElement('div');wrap3.className='planner-main';
+      await mount(wrap3,'w-ev');
+      const afterReset={c0:evState(wrap3,'must-0'),c1:evState(wrap3,'must-1')};
+      console.log(JSON.stringify({beforeAll,afterAll,kbFocus,beforeMore,afterMore,sibling,afterInPlace,afterFull,otherRota,afterReset}));""", held)
+    assert got['beforeAll'] == {'rows': 50, 'tail': ['50 of 60', 'Show all 60']}
+    assert got['afterAll'] == {'rows': 60, 'tail': None}
+    assert got['kbFocus']['tag'] == 'TR' and 'Clinician 50' in got['kbFocus']['text'] and got['kbFocus']['tab'] == '-1'
+    assert got['beforeMore'] == {'rows': 50, 'tail': ['50 of 120', 'Show 50 more', 'Show all 120']}
+    assert got['afterMore'] == {'rows': 100, 'tail': ['100 of 120', 'Show all 120'],
+                                'focusScrolls': 0, 'scrollTop': 240, 'scrollY': 90}
+    assert got['sibling'] == {'rows': 50, 'tail': ['50 of 60', 'Show all 60']}
+    assert got['afterInPlace'] == {
+        'c0': {'rows': 60, 'tail': None},
+        'c1': {'rows': 100, 'tail': ['100 of 120', 'Show all 120']},
+        'c2': {'rows': 50, 'tail': ['50 of 60', 'Show all 60']},
+    }
+    assert got['afterFull'] == got['afterInPlace']
+    assert got['otherRota'] == {
+        'c0': {'rows': 50, 'tail': ['50 of 60', 'Show all 60']},
+        'c1': {'rows': 50, 'tail': ['50 of 120', 'Show 50 more', 'Show all 120']},
+    }
+    assert got['afterReset'] == got['otherRota']

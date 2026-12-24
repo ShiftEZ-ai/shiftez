@@ -942,11 +942,15 @@ def bind_department_organisation(db, department_id):
 
 
 def retain_generation_completion(db, job, result):
-    from apps.api.workspace_baselines import verify_generation_snapshot
+    from apps.api.workspace_baselines import bind_generation_baseline_reference, verify_generation_snapshot
     from .generation_evidence import prepare_completed_candidate_evidence, persist_completed_candidate_evidence
 
     workspace = db.get(m.Workspace, job.workspace_id)
-    baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+    bound_snapshot, baseline = bind_generation_baseline_reference(db, workspace, job.input_snapshot)
+    if baseline is None:
+        baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+    elif bound_snapshot is not job.input_snapshot:
+        job.input_snapshot = bound_snapshot
     result = review_allocation_quality(job.input_snapshot, clear_generation_recovery_marker(result))
     result, manifest, evidence = prepare_completed_candidate_evidence(db, job, baseline, result)
     persist_completed_candidate_evidence(db, job, evidence)
@@ -1330,7 +1334,7 @@ def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=No
 
 def recover_job(db, old):
     """Requeue or end one lost job, so that no running job outlives its worker for ever."""
-    from apps.api.workspace_baselines import retain_terminal_generation_manifest
+    from apps.api.workspace_baselines import bind_generation_baseline_reference, retain_terminal_generation_manifest
 
     now = m.now()
     expired_release = db.scalar(select(m.WorkerHeartbeat.release).where(m.WorkerHeartbeat.worker_id == old.worker_id))
@@ -1421,6 +1425,16 @@ def recover_job(db, old):
                 old.status, old.error_code = 'failed', 'WORKER_LEASE_EXPIRED'
             if old.status == 'failed':
                 old.result = retain_checkpoint_strict_conflict(old, None)
+    if old.kind == 'generation' and old.status == 'queued' and old.input_snapshot.get('baseline'):
+        try:
+            bound_snapshot, _ = bind_generation_baseline_reference(
+                db, db.get(m.Workspace, old.workspace_id), old.input_snapshot)
+            if bound_snapshot is not old.input_snapshot:
+                old.input_snapshot = bound_snapshot
+        except DatabaseWriteTimeout:
+            raise  # it says nothing about the baseline
+        except Problem as rejected:
+            old.status, old.error_code, old.result = 'failed', rejected.code, None
     if old.status == "failed":
         old.completed_at = m.now()
         if old.kind == "swap_audience":
@@ -1715,7 +1729,8 @@ def generation_finish_context(db, job, claim, *, snapshot=..., check_policies=Fa
 
 
 def prepare_generation_result(db, job, claim, result, error, context, *, progress, error_detail, recover_checkpoint):
-    from apps.api.workspace_baselines import retain_terminal_generation_manifest, verify_generation_snapshot
+    from apps.api.workspace_baselines import (bind_generation_baseline_reference,
+                                              retain_terminal_generation_manifest, verify_generation_snapshot)
     from .generation_evidence import prepare_completed_candidate_evidence
 
     refusal, current, cache_expired = context
@@ -1779,7 +1794,11 @@ def prepare_generation_result(db, job, claim, result, error, context, *, progres
     if not error:
         try:
             workspace = db.get(m.Workspace, job.workspace_id)
-            baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+            bound_snapshot, baseline = bind_generation_baseline_reference(db, workspace, job.input_snapshot)
+            if baseline is None:
+                baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
+            elif bound_snapshot is not job.input_snapshot:
+                job.input_snapshot = bound_snapshot
         except Problem as rejected:
             error, result, job.status = rejected.code, None, 'failed'
             finish_exception = {'error_code': error, **job_exception_fields(rejected)}
@@ -2443,7 +2462,8 @@ def prepare_deferred_generation(engine, claim, settings):
     from apps.api.services.jobs import (catalogue_proof_identity, generation_request_from_snapshot,
                                         record_supersessions, require_solver_compatible)
     from apps.api.services.workspace_inputs import draft_department_settings, effective_inputs
-    from apps.api.workspace_baselines import baseline_reference, generation_manifest, verify, verify_generation_snapshot
+    from apps.api.workspace_baselines import (baseline_reference, bind_generation_baseline_reference,
+                                              generation_manifest, verify, verify_generation_snapshot)
     from apps.api.services.planning_groups import guard_generation
     from apps.api.snapshots import domain_snapshot, draft_policy_hint, has_overtime_offers
     from packages.contracts import schemas as s
@@ -2475,14 +2495,16 @@ def prepare_deferred_generation(engine, claim, settings):
         value = s.JobInput.model_validate({**requested, 'diagnostic_proposal': prior.get('diagnostic_proposal', False)})
         retained_population = prior.get('planning_population')
 
-        def accept_frozen_scope(scope):
-            require(scope.get('generation_role_bindings') == prior.get('generation_role_bindings'),
+        def accept_frozen_scope(scope, current=prior):
+            require(scope.get('generation_role_bindings') == current.get('generation_role_bindings'),
                     'STALE_INPUTS', 'Scheduling population roles changed; start a fresh run', 409)
-            if prior.get('_generation_authority_pending'):
-                job.input_snapshot = claim['input'] = {k: v for k, v in prior.items()
+            if current.get('_generation_authority_pending'):
+                job.input_snapshot = claim['input'] = {k: v for k, v in current.items()
                                                        if k != '_generation_authority_pending'}
                 clear_generation_resume(db, workspace_id=workspace.id, keep_job_id=job.id)
                 record_supersessions(db, job)
+            elif current is not prior:
+                job.input_snapshot = claim['input'] = current
 
         require(not stale_generation_compiler(prior), 'STALE_SCHEDULER',
                 'The scheduler changed; start a fresh auto-schedule run', 409)
@@ -2496,15 +2518,21 @@ def prepare_deferred_generation(engine, claim, settings):
             # A prior-version job can have current revision hints but no live cap evidence.
             if ('_overtime_observations' not in prior and not has_overtime_offers(prior)
                     and (not prior.get('baseline') or 'policies' not in prior or hints_match)):
+                current, _ = bind_generation_baseline_reference(db, workspace, prior)
                 accept_frozen_scope(guard_generation(db, actor, workspace, None, value,
-                                                     retained_population=retained_population))
+                                                     retained_population=retained_population), current)
                 return
             if prior.get('generation_engine') == 'cp_sat' and compatibility_issues(prior):
                 # Refresh must never replace an unreadable frozen rule. Leave the
                 # original job to CP-SAT's cancellation and structured refusal path.
+                current, _ = bind_generation_baseline_reference(db, workspace, prior)
+                if current is not prior:
+                    job.input_snapshot = claim['input'] = current
                 guard_generation(db, actor, workspace, None, value, retained_population=retained_population)
                 return
-        baseline = verify_generation_snapshot(db, workspace, claim['input'])
+        current, baseline = bind_generation_baseline_reference(db, workspace, claim['input'])
+        if baseline is None:
+            baseline = verify_generation_snapshot(db, workspace, claim['input'])
         defaults = s.GenerationOptions.model_validate(claim['input'].get('generation_defaults') or {})
         options = s.GenerationOptions.model_validate(claim['input'].get('generation_options') or {})
         from packages.domain.generation import effective_engine, requires_weekly_solver
@@ -2519,7 +2547,7 @@ def prepare_deferred_generation(engine, claim, settings):
                                  retained_population=retained_population)
         if not deferred:
             if snapshot['policies'] == prior['policies'] and overtime_limits_unchanged(prior, snapshot):
-                accept_frozen_scope(scope)
+                accept_frozen_scope(scope, current)
                 return
             require(snapshot['baseline']['id'] == baseline.id, 'STALE_INPUTS',
                     'The draft baseline changed; start a fresh run', 409)
@@ -2533,7 +2561,7 @@ def prepare_deferred_generation(engine, claim, settings):
             (department_settings.get('display_settings') or {}).get('autoschedule_animation') or {}).model_dump(mode='json')
         snapshot['generation_options'] = options.model_dump(mode='json')
         snapshot['generation_defaults'] = defaults.model_dump(mode='json')
-        snapshot['baseline'] = baseline_reference(baseline)
+        snapshot['baseline'] = baseline_reference(baseline, include_manifest=True)
         snapshot['effective_inputs'] = effective_inputs(workspace, baseline)
         snapshot['generation_options_overridden'] = prior.get('generation_options_overridden', False)
         if requires_weekly_solver(snapshot):

@@ -251,51 +251,32 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
         )
         db.add(future_baseline)
         db.flush()
+        # An unknown source with a known mode (valid even under current SQL check constraints), and an unknown source with
+        # an unknown mode and revision 0 (simulates stepping back from a newer schema). The digest covers them: a release
+        # that records them signs them, and rows that do not match their digest are damage, not a later version.
+        known_mode = {"source": "future_source", "entity_kind": "types", "entity_id": duty_type_id, "entity_revision": 1,
+                      "row_hash": _hash("e"), "mode": "captured", "field_scope": ["name"], "history_id": None}
+        unknown_mode = {"source": "future_mode_source", "entity_kind": "departments", "entity_id": department_id,
+                        "entity_revision": 0, "row_hash": _hash("f"), "mode": "future_mode", "field_scope": ["name"],
+                        "history_id": None}
+        evidence = [*baseline_manifest._evidence(db, earlier_manifest), known_mode, unknown_mode]
+        future_hash = baseline_manifest._evidence_hash(evidence)
         future_manifest = m.WorkspaceBaselineManifest(
             department_id=department_id,
             workspace_id=draft["id"],
             baseline_id=future_baseline.id,
             schema_version=earlier_manifest.schema_version,
-            dependency_count=base_total + 2,
+            dependency_count=len(evidence),
             source_counts={**(earlier_manifest.source_counts or {}), "future_mode": 1},
-            manifest_hash="v2-non-sha256-hash",
+            manifest_hash=future_hash,
             completeness=earlier_manifest.completeness,
         )
         db.add(future_manifest)
         db.flush()
-        db.add_all([
-            m.WorkspaceBaselineDependency(department_id=department_id, manifest_id=future_manifest.id, **item)
-            for item in baseline_manifest._evidence(db, earlier_manifest)
-        ])
-        # Row 1: unknown source with known mode (valid even under current SQL check constraints).
-        db.add(m.WorkspaceBaselineDependency(
-            department_id=department_id,
-            manifest_id=future_manifest.id,
-            source="future_source",
-            entity_kind="types",
-            entity_id=duty_type_id,
-            entity_revision=1,
-            row_hash=_hash("e"),
-            mode="captured",
-            field_scope=["name"],
-            history_id=None,
-        ))
-        db.flush()
-        # Row 2: unknown source + unknown mode + revision 0 (simulates stepping back from a newer schema).
         db.execute(text("PRAGMA ignore_check_constraints = ON"))
         try:
-            db.add(m.WorkspaceBaselineDependency(
-                department_id=department_id,
-                manifest_id=future_manifest.id,
-                source="future_mode_source",
-                entity_kind="departments",
-                entity_id=department_id,
-                entity_revision=0,
-                row_hash=_hash("f"),
-                mode="future_mode",
-                field_scope=["name"],
-                history_id=None,
-            ))
+            db.add_all([m.WorkspaceBaselineDependency(department_id=department_id, manifest_id=future_manifest.id, **item)
+                        for item in evidence])
             db.flush()
         finally:
             db.execute(text("PRAGMA ignore_check_constraints = OFF"))
@@ -305,7 +286,7 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
     assert deps_reply.status_code == 200, deps_reply.text
     deps_page = s.WorkspaceBaselineDependenciesPage.model_validate(deps_reply.json())
     assert deps_page.manifest is not None
-    assert deps_page.manifest.manifest_hash == "v2-non-sha256-hash"
+    assert deps_page.manifest.manifest_hash == future_hash
     assert deps_page.total == deps_page.manifest.dependency_count == base_total + 2
     assert deps_page.manifest.captured_count == base_captured + 1
     known_mode_sum = (
@@ -335,11 +316,11 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
     assert filtered_mode_page.total == 1
     assert [item.mode for item in filtered_mode_page.items] == ["future_mode"]
 
-    # 2. Refresh preview returns HTTP 200 with non-Sha256 manifest hash and unknown change statuses/sources/conflicts/decision_group.
+    # 2. Refresh preview returns HTTP 200 with unknown change statuses/sources/conflicts/decision_group.
     preview_reply = h.client("coordinator").get(preview_path)
     assert preview_reply.status_code == 200, preview_reply.text
     preview_data = s.BaselineRefreshPreview.model_validate(preview_reply.json())
-    assert preview_data.manifest is not None and preview_data.manifest.manifest_hash == "v2-non-sha256-hash"
+    assert preview_data.manifest is not None and preview_data.manifest.manifest_hash == future_hash
 
     raw_preview = preview_reply.json()
     unknown_preview = {
@@ -360,6 +341,7 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
         "unknown_sources": ["future_source", "future_omitted"],
         "unknown_omitted_sources": ["future_omitted"],
         "conflicts": ["future_source"],
+        "manifest": {**raw_preview["manifest"], "manifest_hash": "v2-non-sha256-hash"},
         "manifest_state": "future_state",
     }
     with monkeypatch.context() as patch:
@@ -373,12 +355,15 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
     assert parsed_unknown_preview.unknown_sources == ["future_source", "future_omitted"]
     assert parsed_unknown_preview.unknown_omitted_sources == ["future_omitted"]
     assert parsed_unknown_preview.conflicts == ["future_source"]
+    assert parsed_unknown_preview.manifest.manifest_hash == "v2-non-sha256-hash"
     assert parsed_unknown_preview.manifest_state == "future_state"
-    assert "manifest_state" not in preview_data.model_dump(mode="json")
+    assert preview_data.manifest_state == "intact"
     assert s.WorkspaceBaselineDependenciesPage.model_validate(
         {**deps_reply.json(), "manifest_state": "future_state"}
     ).manifest_state == "future_state"
-    assert "manifest_state" not in deps_page.model_dump(mode="json")
+    assert deps_page.manifest_state == "intact"
+    later_page = h.get("coordinator", f"{deps_path}?limit=1&offset=1")
+    assert later_page["items"] and "manifest_state" not in later_page  # not checked there, so not said
 
     # 3. Jobs endpoints and JobResult.generation_manifest return HTTP 200 with unknown hashes/counts preserved.
     job = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
@@ -400,8 +385,8 @@ def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
         if view_name == "list":
             assert typed.generation_manifest is not None, view_name
         if typed.generation_manifest is not None:
-            assert typed.generation_manifest.baseline.manifest.manifest_hash == "v2-non-sha256-hash", view_name
-            assert typed.generation_manifest.generation.baseline_manifest_hash == "v2-non-sha256-hash", view_name
+            assert typed.generation_manifest.baseline.manifest.manifest_hash == future_hash, view_name
+            assert typed.generation_manifest.generation.baseline_manifest_hash == future_hash, view_name
             assert typed.generation_manifest.generation.baseline_dependency_count == base_total + 2, view_name
 
     stored_future_job = s.JobResult.model_validate({

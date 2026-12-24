@@ -26,6 +26,7 @@ from .browser_seed import seeded
 from .governance_support import identity
 from .test_browser import (  # noqa: F401
     browser, live_server, sign_in, navigate, planner_tool, pick_view, view_settings, close_popover, holding, wait_held, wait_until,
+    route_fetch,
 )
 from .test_browser_pairs import paired
 from .test_browser_qa_planner import checked_rota, clinic, settled
@@ -849,7 +850,7 @@ def test_people_and_group_images_draw_leave_for_their_month(browser, live_server
                         if day.replace(day=1) == first}
             if partial:
                 def not_all(route):
-                    answer = route.fetch()
+                    answer = route_fetch(route)
                     route.fulfill(response=answer, json={**answer.json(), 'availability_partial': True})
                 page.route(re.compile(r'/api/availability\?'), not_all)
                 navigate(page, f'schedule/people/{first}?edit=none&range=month')

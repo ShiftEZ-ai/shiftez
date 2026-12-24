@@ -139,6 +139,14 @@ def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_serv
         # The selection bar never calls a staffed session "open"; Lock there is instant too.
         page.locator('.wk-check').first.check()
         expect(bar).not_to_contain_text('open')
+        # A menu of one entry is a needless step: Lock alone stands in the bar.
+        expect(bar.get_by_role('button', name='Lock', exact=True)).to_be_visible()
+        expect(bar.get_by_role('button', name='More actions', exact=True)).to_have_count(0)
+        # With a locked session picked too, Lock and Unlock share the menu.
+        page.locator(DRAFT_CHIP).nth(1).click(button='right')
+        page.get_by_role('menuitem', name=re.compile('^Lock this session')).click()
+        wait_until(page, lambda: locked(h, w) == [False, True], 'The second session must be locked')
+        page.locator('.wk-check').nth(1).check()
         # A refresh already in flight when More opens replaces its bar. The same selected session stays actionable.
         draft = re.compile(rf"/api/workspaces/{w['id']}(\?.*)?$")
         more = bar.get_by_role('button', name=re.compile('More'))
@@ -176,7 +184,7 @@ def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_serv
             > +getComputedStyle(document.getElementById('toast-tray')).zIndex""")
         item.click()
         expect(lock_mark).to_be_visible()
-        assert locked(h, w) == [True, False]
+        assert locked(h, w) == [True, True]
         expect(page.locator('dialog.dialog')).to_have_count(0)
     finally:
         context.close()

@@ -123,7 +123,7 @@ import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
-import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
+import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,WorkerSummary as GeneratedWorkerSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard} from './person_card.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
@@ -145,7 +145,7 @@ import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
 import {grantRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
-import type {WorkspaceBaselineDependenciesPage,BaselineRefreshPreview as GeneratedBaselineRefreshPreview} from './generated.js';
+import type {BaselineRefreshPreview,WorkspaceBaselineDependenciesPage} from './generated.js';
 import {integrationsPage} from './integrations.js';
 import {signInConfigPage} from './sign_in_config.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
@@ -166,7 +166,7 @@ import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
 import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
-import {SAFETY_DECIDED,UNDECIDED,EVIDENCE_SOURCES,EVIDENCE_MODES,evidenceSourceLabel,evidenceModeLabel,evidenceRow,evidenceSummary,evidenceReader,type EvidenceFilter,type EvidenceNames,type EvidenceView,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type BaselineChange,type ComparedValues} from './draft_baseline.js';
+import {SAFETY_DECIDED,UNDECIDED,EVIDENCE_SOURCES,EVIDENCE_MODES,evidenceSourceLabel,evidenceModeLabel,evidenceRow,evidenceSummary,evidenceReader,type EvidenceFilter,type EvidenceNames,type EvidenceView,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type ComparedValues} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
 import {moreWords} from './dom.js';  // the one "+N" and its words (UX › controls S9)
@@ -3584,7 +3584,7 @@ function proofLost(id:string,failed:boolean){
  *  concluded from it). A fresh read clears the older answer at once: only its own success proves anything again.
  *  The summary is also the proof that the job is not a later revision's: only a request started after the job was seen
  *  counts, never a kept reply or a read already on its way (workerEvidence). */
-type WorkerSummary=CheckWorker&Pick<RotaSummary,'workspace_id'|'revision'>;
+type WorkerSummary=GeneratedWorkerSummary;
 const jobWorkers=new Map<string,WorkerSummary|null>(),workerReads=new Map<string,Promise<void>>(),workerReadAt=new Map<string,number>();
 /** The auto-schedule run (its status and attempt) its worker was last asked for: an answer from another state is not kept. */
 let workerRun='';
@@ -3898,7 +3898,13 @@ function clearRotaWorkerTimer(id:string){const t=rotaWorkerTimers.get(id);if(t){
 // control: asked now (api.ts freshBackground), never a kept reply or a read already on its way, and not tied to the
 // page, so a joined job's proof is not lost with a page left meanwhile. Keeps no session or people data.
 function workerEvidence(w:Row){
-  return freshBackground<WorkerSummary>('/api/workspaces/'+encodeURIComponent(String(w.id))+'/summary');
+  const workerPath='/api/workspaces/'+encodeURIComponent(String(w.id))+'/summary?view=worker';
+  const fullPath='/api/workspaces/'+encodeURIComponent(String(w.id))+'/summary';
+  return freshBackground<WorkerSummary>(workerPath).catch(e=>{
+    // During a rolling deploy, an older server knows only full and causes for this endpoint.
+    if(e instanceof ApiError&&e.status===422)return freshBackground<WorkerSummary>(fullPath);
+    throw e;
+  });
 }
 function workerSummary({workspace_id,revision,worker_liveness,worker_heartbeat_max_age_seconds}:WorkerSummary){
   return {workspace_id,revision,worker_liveness,worker_heartbeat_max_age_seconds};
@@ -4263,12 +4269,20 @@ function autoCheck(data:WorkspaceData,existing?:Row){
     // A complete-check delta replaces the held validation in place. This is the
     // same authority boundary as an edit delta; missing/stale/partial deltas
     // fall back to the authoritative workspace read.
-    const patched=job&&applyCheckDelta(heldNow,job);
+    const patched=job&&applyCheckDelta(heldNow,job,inputsMoved(heldNow));
     const jobId=job?.id?String(job.id):undefined;
     if(jobId)checkSettled.set(jobId,Date.now());
     // The check changed only this rota's results: read the rota and its row again (a refresh after a job command would
     // redraw them from memory, leaving "Needs a check" up), never the account and lists.
-    if(patched){scheduleCache.drafts.set(w.id,patched);forgetWholeRead(w.id);}
+    if(patched){
+      scheduleCache.drafts.set(w.id,patched);
+      const row=plannerMemo?.page?.workspaces.find(x=>x.id===w.id);
+      if(row&&Number(row.revision)===Number(patched.workspace.revision)){
+        const list=plannerMemo!.page!.workspaces;
+        list[list.indexOf(row)]={...row,validation_current:true,health:patched.health??row.health};
+      }
+      forgetWholeRead(w.id);
+    }
     else if(checkViewDraft()===w.id)forgetSchedule();
     else{scheduleCache.drafts.delete(w.id);forgetWholeRead(w.id);}
     if(fixCache.get(w.id)?.list.summary.checking)fixCache.delete(w.id);
@@ -4386,9 +4400,6 @@ function openRotaPanel(rotaId:string,ruleId=''){
   workspaceId=rotaId;draftNone=false;void navigate(routeHash('schedule',[schedView,planDay],{edit:rotaId}).slice(1));
 }
 type RefreshPlan=ReturnType<typeof refreshPlan>;
-type BaselineRefreshPreview=Omit<GeneratedBaselineRefreshPreview,'changes'|'local_adjustments'|'target_overrides'> & {
-  changes:BaselineChange[];local_adjustments?:Row[];target_overrides?:Row[];
-};
 type BaselineDrift=RefreshPlan|{error:unknown};
 const baselineDriftCache=new Map<string,BaselineDrift|Promise<BaselineDrift>>();
 const EVIDENCE_PAGE=50;
@@ -14233,10 +14244,10 @@ window.addEventListener('live-changes',e=>void followVersion((e as CustomEvent<L
 let streamLost=false,streamResumed=false;
 /** What a connection coming back must redraw: the last refresh failed, or a check footer is left with no check running. */
 const staleAfterOutage=()=>refreshFailed||!autoChecking&&!!document.querySelector('.app-footer [data-check-line]');
-let stream:EventSource|null=null,streamSeen=0,seenGeneration:number|undefined,streamFailures=0,streamResume=0,streamTimer=0;
+let stream:EventSource|null=null,streamJobs=new Set<string>(),streamSeen=0,seenGeneration:number|undefined,streamFailures=0,streamResume=0,streamTimer=0;
 function listen(){
-  stream?.close();stream=null;if(!me||typeof EventSource==='undefined')return;
-  const query=new URLSearchParams();for(const id of watchedJobs())query.append('job_id',id);
+  stream?.close();stream=null;streamJobs=new Set();if(!me||typeof EventSource==='undefined')return;
+  const query=new URLSearchParams();for(const id of watchedJobs()){query.append('job_id',id);streamJobs.add(id);}
   // EventSource cannot send headers: the stream's unread count names the notice kinds this tab shows in its query.
   query.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);
   const renew=sessionRecovery(),source=new EventSource('/api/events?'+query);stream=source;
@@ -14263,14 +14274,15 @@ function listen(){
   // `expired` below, or a 401 from /api/me or /api/pulse (api.ts), does. Reconnect after a bounded, jittered backoff
   // (1 s doubling to 60 s); the periodic check reads the pulse meanwhile. A connection the browser is retrying is left to it.
   source.addEventListener('error',e=>{if(stream===source)streamLost=true;if(stream!==source||!(e instanceof MessageEvent)&&source.readyState!==EventSource.CLOSED)return;
-    source.close();stream=null;streamSeen=0;const wait=Math.min(60_000,1000*2**streamFailures++)*(0.5+Math.random()/2);streamResume=Date.now()+wait;
+    source.close();stream=null;streamJobs=new Set();streamSeen=0;const wait=Math.min(60_000,1000*2**streamFailures++)*(0.5+Math.random()/2);streamResume=Date.now()+wait;
     window.clearTimeout(streamTimer);streamTimer=window.setTimeout(()=>{streamTimer=0;if(me&&!stream&&document.visibilityState!=='hidden')listen();},wait);});
   source.addEventListener('expired',()=>{source.close();if(stream!==source)return;
-    void renew().then(rotated=>{if(stream!==source)return;stream=null;
+    void renew().then(rotated=>{if(stream!==source)return;stream=null;streamJobs=new Set();
       if(rotated)listen();else window.dispatchEvent(new CustomEvent('session-expired'));});});
 }
-window.addEventListener('job-subscriptions-changed',()=>{if(me)listen();});
-window.addEventListener('session-expired',()=>{clearOfflineDuties();stream?.close();stream=null;watchPanelJob('');tabPushEnabled=false;setBadge(0);});
+// Unwatching a finished job keeps the open stream and its cursor; only a newly watched job reconnects (dropping old job_ids).
+window.addEventListener('job-subscriptions-changed',()=>{if(me&&stream&&watchedJobs().some(id=>!streamJobs.has(id)))listen();});
+window.addEventListener('session-expired',()=>{clearOfflineDuties();stream?.close();stream=null;streamJobs=new Set();watchPanelJob('');tabPushEnabled=false;setBadge(0);});
 let lastPoll=0,deferredPulse:Row|null=null;
 /** The kept update came while a save was on its way: it may be that save's own, so nobody was told of it yet. */
 let heldUntold=false;

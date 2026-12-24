@@ -89,9 +89,18 @@ export interface EditDelta {
   current_fingerprint?:string;current_input_revision?:number;current_availability_revision?:number;
 }
 
+export interface CompleteCheckVerdict {
+  workspace_id:string;revision:number;content_revision:number;
+  input_revision:number;availability_revision:number;
+  fingerprint:string;matches_queued_inputs:boolean;
+}
+
 export interface CompleteCheckDelta {
   kind:'complete_check';workspace_id:string;revision:number;stale?:boolean;partial?:boolean;
   current_fingerprint?:string;current_input_revision?:number;current_availability_revision?:number;
+  checked_inputs?:CompleteCheckVerdict|null;
+  can_undo?:boolean;undo_edit?:Row|null;can_redo?:boolean;reviewer_involved?:boolean;
+  review_items?:Row[];planning_context?:Row|null;linked_summary?:Row|null;
   validation:Row;health?:WorkspaceData['health']|null;
 }
 
@@ -139,13 +148,54 @@ function finishedCheck(copy:WorkspaceData|null|undefined,reply:Row|null|undefine
     ||previous?.evaluated_at&&(!d.validation.evaluated_at||compareCheckedAt(d.validation.evaluated_at,previous.evaluated_at)<0))return null;
   return d;
 }
+/** Matches a finished check delta to `held` safely enough to apply in place (#3996): either an exact canonical
+ *  fingerprint match, or an upgrade of a pending save (`scope === 'command_changes'`) backed by the server's explicit
+ *  `checked_inputs` verdict and strict revision/input/drift guards. Any uncertainty returns null for a full reload. */
+function matchFinishedCheck(held:WorkspaceData|undefined,reply:Row|null|undefined,inputsMoved=false):CompleteCheckDelta|null{
+  const d=finishedCheck(held,reply);
+  if(!held||!d)return null;
+  if(held.current_fingerprint&&d.validation.fingerprint===held.current_fingerprint)return d;
+  if(inputsMoved||held.inputs_behind||typeof held.current_fingerprint!=='string'||held.current_fingerprint===''
+    ||held.workspace.base_publication_id||held.workspace.status!=='draft'||held.workspace.archived_at
+    ||held.workspace.validation?.scope!=='command_changes'||held.wishes?.length)return null;
+  const v=d.checked_inputs,rev=held.workspace.revision,contentRev=held.workspace.content_revision;
+  const inRev=held.current_input_revision,availRev=held.current_availability_revision;
+  if(!v||v.matches_queued_inputs!==true||String(v.workspace_id)!==String(held.workspace.id)
+    ||typeof rev!=='number'||!Number.isFinite(rev)||typeof d.revision!=='number'||d.revision!==rev||v.revision!==rev
+    ||typeof contentRev!=='number'||!Number.isFinite(contentRev)||v.content_revision!==contentRev
+    ||typeof inRev!=='number'||!Number.isFinite(inRev)||typeof availRev!=='number'||!Number.isFinite(availRev)
+    ||typeof d.current_input_revision!=='number'||typeof d.current_availability_revision!=='number'
+    ||d.current_input_revision!==inRev||d.current_availability_revision!==availRev
+    ||v.input_revision!==inRev||v.availability_revision!==availRev
+    ||typeof d.current_fingerprint!=='string'||d.current_fingerprint===''
+    ||d.validation.fingerprint!==d.current_fingerprint||v.fingerprint!==d.current_fingerprint)return null;
+  return d;
+}
 /** Applies a terminal complete-check envelope to the held full rota. A partial,
  * stale or missing envelope must use the authoritative workspace read. */
-export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|undefined):WorkspaceData|null{
-  const d=finishedCheck(held,reply);
-  if(!held||!d||d.validation.fingerprint!==held.current_fingerprint)return null;
+export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|undefined,inputsMoved=false):WorkspaceData|null{
+  const d=matchFinishedCheck(held,reply,inputsMoved);
+  if(!held||!d)return null;
   const validation={...withoutDetail(d.validation,SCHEDULE_DETAIL_FIELDS.check),coverage:scheduleCoverage(d.validation.coverage)};
-  return {...held,workspace:{...held.workspace,validation,validation_current:true},health:d.health??undefined};
+  const {undo_change_id:_undoChangeId,...baseWorkspace}=held.workspace;
+  const workspace={
+    ...baseWorkspace,
+    ...(typeof d.can_undo==='boolean'?{can_undo:d.can_undo,undo_edit:d.undo_edit??null}:{}),
+    validation,
+    validation_current:true,
+  };
+  return {
+    ...held,
+    workspace,
+    health:d.health??undefined,
+    current_fingerprint:String(d.current_fingerprint??d.validation.fingerprint),
+    ...(typeof d.current_input_revision==='number'?{current_input_revision:d.current_input_revision}:{}),
+    ...(typeof d.current_availability_revision==='number'?{current_availability_revision:d.current_availability_revision}:{}),
+    ...(typeof d.can_redo==='boolean'?{can_redo:d.can_redo}:{}),
+    ...(typeof d.reviewer_involved==='boolean'?{reviewer_involved:d.reviewer_involved}:{}),
+    ...(d.review_items!==undefined?{review_items:d.review_items}:{}),
+    ...(d.planning_context!==undefined?{planning_context:d.planning_context,linked_summary:d.linked_summary}:{}),
+  };
 }
 /** What a finished check says about the rota on screen (`shown`). Only `current` proves the screen; `newer`: the rota's
  *  inputs moved on from what is drawn. A copy drawn from this page's own save has no fingerprint of its own to compare:
@@ -252,7 +302,8 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   const behind=held.inputs_behind||([[d.current_input_revision,held.current_input_revision],[d.current_availability_revision,held.current_availability_revision]] as const)
     .some(([now,was])=>typeof now==='number'&&now!==was);
   return {...held,...(behind?{inputs_behind:true}:{}),workspace:{...held.workspace,...w,validation,...(hasCurrent?{validation_current:current}:{})},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
-    current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision};
+    current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision,
+    ...(typeof reply?.can_redo==='boolean'?{can_redo:reply.can_redo}:{})};
 }
 
 /** #3846: the reply's delta when it is the edit's own account of exactly this copy's revision: its sessions are whole (a

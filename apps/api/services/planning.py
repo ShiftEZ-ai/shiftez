@@ -21,7 +21,7 @@ from packages.domain.rule_map import (ADJUSTABLE, adjustable, adjusted_rule, adj
 from packages.domain.validation_scope import ASSIGNMENT_FIELDS
 from packages.domain.assignment_override import assignment_reason_allowed, ZERO_LIMIT_FINDING_CODES
 
-from apps.api import models as m, snapshots
+from apps.api import input_changes, models as m, snapshots
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.serialization import record, job_progress_record
@@ -194,8 +194,8 @@ def _delete_draft_data(db, workspace):
     db.flush()
     shift_ids = select(m.Shift.id).where(m.Shift.workspace_id == workspace.id)
     db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id.in_(shift_ids)))
-    db.execute(delete(m.Assignment).where(m.Assignment.shift_id.in_(shift_ids)))
-    db.execute(delete(m.Shift).where(m.Shift.workspace_id == workspace.id))
+    input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id.in_(shift_ids))
+    input_changes.bulk_delete(db, m.Shift, m.Shift.workspace_id == workspace.id)
     for cls in (m.Job, m.ChangeSet, m.WorkspaceReadProjection,
                 m.WorkspaceAccessVersion, m.WorkspaceMergeProposal, m.WorkspaceForkBase):
         if cls is m.WorkspaceMergeProposal:
@@ -1076,10 +1076,13 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         workspace_record['undo_change_id'] = change.id
     from .people import with_adjustment_names
     workspace_record = with_adjustment_names(db, actor, workspace_record)
+    can_redo = (workspace.status == 'draft' and workspace.archived_at is None
+                and bool(change.before_snapshot.get('_undo_of')) and change.actor_id == actor.identity_id)
     reply = {"workspace": workspace_record, "validation": result,
              "shifts": changed_rows, "removed_shift_ids": sorted(set(was) - {r['id'] for r in now}),
              'fix_list_delta': result['fix_list_delta'],
              "issues": issue_changes(issues_before, {issue_key(f): f for f in result['findings']}),
+             "can_redo": can_redo,
              "delta": delta}
     if pending_reply:
         prior_summary = result['fix_list_delta']['summary']
@@ -2070,7 +2073,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         links.append(m.Assignment(id=command_id(db), shift_id=row.id, **fields, **provenance))
     replaced_ids = [prior.id for prior in previous.values() if prior.id not in retained_ids]
     if replaced_ids:
-        db.execute(delete(m.Assignment).where(m.Assignment.id.in_(replaced_ids)))
+        input_changes.bulk_delete(db, m.Assignment, m.Assignment.id.in_(replaced_ids))
     if batch is None:
         db.add_all(links)
         db.flush()
@@ -2108,19 +2111,19 @@ def selected_shifts(db, workspace, ids):
 
 def remove_participants(db, pairs):
     for chunk in chunks(sorted(set(pairs))):
-        db.execute(delete(m.Assignment).where(tuple_(m.Assignment.shift_id, m.Assignment.person_id).in_(chunk)))
+        input_changes.bulk_delete(db, m.Assignment, tuple_(m.Assignment.shift_id, m.Assignment.person_id).in_(chunk))
 
 
 def clear_shift_participants(db, ids):
     for chunk in chunks(sorted(set(ids))):
-        db.execute(delete(m.Assignment).where(m.Assignment.shift_id.in_(chunk)))
+        input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id.in_(chunk))
 
 
 def remove_shifts(db, ids):
     clear_shift_participants(db, ids)
     for chunk in chunks(sorted(set(ids))):
         db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id.in_(chunk)))
-        db.execute(delete(m.Shift).where(m.Shift.id.in_(chunk)))
+        input_changes.bulk_delete(db, m.Shift, m.Shift.id.in_(chunk))
 
 
 def prime_shift_batch(db, actor, batch, references, *, saved_people=False):
@@ -3558,9 +3561,9 @@ def put_back(db, actor, workspace, snapshot, current):
     same = {r['id'] for r in current['shifts'] if before_shifts.get(r['id']) == r}
     changed_ids = [r['id'] for r in current['shifts'] if r['id'] not in same]
     for chunk in chunks(changed_ids):
-        db.execute(delete(m.Assignment).where(m.Assignment.shift_id.in_(chunk)))
+        input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id.in_(chunk))
         db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id.in_(chunk)))
-        db.execute(delete(m.Shift).where(m.Shift.id.in_(chunk)))
+        input_changes.bulk_delete(db, m.Shift, m.Shift.id.in_(chunk))
     db.flush()
     prior = snapshot['workspace']
     workspace.target_overrides = prior.get('target_overrides', [])
@@ -3937,7 +3940,7 @@ def reconcile_series(db, actor, command):
     created = updated = removed = 0
     for day, row in selected.items():
         if day not in planned:
-            db.execute(delete(m.Assignment).where(m.Assignment.shift_id == row.id))
+            input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id == row.id)
             db.execute(delete(m.ShiftService).where(m.ShiftService.shift_id == row.id))
             db.delete(row)
             removed += 1

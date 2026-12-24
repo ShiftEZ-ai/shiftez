@@ -476,7 +476,7 @@ def status_metadata(db, job_id, *, version=None):
             'input_fingerprint': fingerprint}
 
 
-def complete_validation_delta(db, job, workspace):
+def complete_validation_delta(db, job, workspace, *, actor=None):
     """Return the compact terminal-check envelope used by the planner settle path.
 
     The retained projection is the public validation result without private
@@ -496,6 +496,7 @@ def complete_validation_delta(db, job, workspace):
     if not isinstance(validation, dict) or not isinstance(validation.get('findings'), list) or not isinstance(validation.get('coverage'), list):
         return None
     from apps.api.snapshots import cheap_fingerprints
+    from packages.domain.rota_summary import normalized_check
     watermark = validation.get('fingerprint')
     current = (workspace.status == 'draft' and workspace.archived_at is None and checked_revision == workspace.revision
                and bool(watermark) and watermark == cheap_fingerprints(
@@ -520,10 +521,59 @@ def complete_validation_delta(db, job, workspace):
     inputs = db.execute(select(m.Organisation.input_revision, m.Organisation.availability_revision).join(
         m.Department, m.Department.organisation_id == m.Organisation.id).where(
         m.Department.id == workspace.department_id)).one()
+    manifest = projection.get('input_manifest')
+    dirty_hint = manifest.get('dirty_hint') if isinstance(manifest, dict) else None
+    inputs_verified = (
+        isinstance(dirty_hint, dict)
+        and dirty_hint.get('input_revision') == inputs.input_revision
+        and dirty_hint.get('availability_revision') == inputs.availability_revision
+        and dirty_hint.get('content_revision') == workspace.content_revision
+    )
+    checked_inputs = None
+    extra = {}
+    if current and not partial and summary is not None and not workspace.base_publication_id and inputs_verified:
+        from .read_projections import input_stamp
+        request_key = db.scalar(select(m.Job.input_snapshot['validation_request_key'].as_string())
+                                .where(m.Job.id == job.id))
+        checked_inputs = {
+            'workspace_id': workspace.id,
+            'revision': checked_revision,
+            'content_revision': workspace.content_revision,
+            'input_revision': inputs.input_revision,
+            'availability_revision': inputs.availability_revision,
+            'fingerprint': watermark,
+            'matches_queued_inputs': bool(request_key) and request_key == input_stamp(db, workspace),
+        }
+        if actor is not None:
+            from . import reviews
+            from .planning import edit_availability
+            from .workspace_access import access_record
+            undo, can_redo = edit_availability(db, actor, workspace)
+            extra.update(
+                can_undo=undo['can_undo'],
+                undo_edit=undo['undo_edit'],
+                can_redo=can_redo,
+                reviewer_involved=reviews.contributed(db, workspace, actor.identity_id),
+            )
+            if access_record(db, workspace)['purpose'] == 'integrated':
+                from .rota_summary import workspace_summary
+                combined = workspace_summary(db, actor, workspace)['fix_list']
+                extra.update(
+                    review_items=combined['review_items'],
+                    planning_context=combined['planning_context'],
+                    linked_summary=combined['planning_context']['held'],
+                )
+    projected_validation = {key: value for key, value in validation.items()
+                            if key not in ('checked_revision', 'submission_issue')}
+    projected_validation = without_round_evidence(normalized_check(projected_validation))
+    if actor is not None:
+        from .series_conflicts import finding_actions
+        projected_validation = finding_actions(db, actor, projected_validation)
     return {'kind': 'complete_check', 'workspace_id': workspace.id, 'revision': checked_revision,
             'current_input_revision': inputs.input_revision, 'current_availability_revision': inputs.availability_revision,
             'current_fingerprint': watermark, 'partial': partial, 'stale': not current,
-            'validation': without_round_evidence(validation), 'health': summary}
+            'checked_inputs': checked_inputs,
+            'validation': projected_validation, 'health': summary, **extra}
 
 
 def result_stale(job, projection, current_fingerprint, source_digest, *, input_fingerprint=...):

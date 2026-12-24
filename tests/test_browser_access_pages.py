@@ -7,9 +7,11 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.worker.main import process_one
 
 from .governance_support import identity, second_department
-from .test_browser import TEST_PASSWORD, browser, draft_chip, holding, live_server, navigate, planner_tool, reads_settled, sign_in, wait_held  # noqa: F401
+from .test_browser import TEST_PASSWORD, browser, draft_chip, holding, live_server, navigate, planner_tool, reads_settled, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser_be18_check import unserved_check
 from .test_browser_requests import new_request
 from .test_browser_published_currency import RELOADED, WIDE, Other, at, duty, open_export, rota, week  # noqa: F401
 
@@ -262,6 +264,20 @@ def sign_in_elsewhere(reader, origin, department):
     assert reply.ok, reply.text()
 
 
+EVENTS, PULSE = re.compile(r'/api/events(\?|$)'), '**/api/pulse'
+
+
+def without_stream(page):
+    """The live stream drops and is refused until its route goes; it tries again by itself. No pulse of this sign-in is
+    answered: only the stream can tell of another."""
+    refused, session = [], lambda route: route.request.headers.get('x-session-id')
+    asked = []
+    page.route(PULSE, lambda route: asked.append(route) if not asked or session(route) == session(asked[0]) else route.continue_())
+    page.route(EVENTS, lambda route: (refused.append(route.request), route.fulfill(status=503, body='')))
+    page.evaluate("dispatchEvent(new Event('offline')); dispatchEvent(new Event('online'))")
+    wait_until(page, lambda: refused, 'the page never asked for its live stream again')
+
+
 def started_elsewhere(page, h):
     expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=RELOADED)
     expect(page.locator('dialog[open], .dock-panel')).to_have_count(0)
@@ -288,9 +304,43 @@ def test_another_department_starts_the_page_again(browser, live_server, h, open_
     elif open_ == 'form':
         page.get_by_role('button', name='New rota', exact=True).click()
     reads_settled(page)  # a read sent with the last sign-in would be refused first (the next test)
+    # The stream really drops: a hand-fired job-subscriptions-changed connects it again only when a new job is followed.
+    without_stream(page)
     sign_in_elsewhere(reader, live_server, other)
-    page.evaluate("window.dispatchEvent(new Event('job-subscriptions-changed'))")  # the stream connects again
+    page.unroute(EVENTS)  # the stream connects again
     started_elsewhere(page, h)
+
+
+@pytest.mark.parametrize('job', ['followed', 'ended'])
+@pytest.mark.parametrize('change', ['role', 'department'])
+def test_a_page_that_followed_a_check_still_learns_of_an_access_change(browser, live_server, h, change, job):
+    """Its stream stays open when the check ends, and still belongs to this sign-in: a role lost there, or the sign-in
+    replaced by one to another department, reaches the page while it follows the check and right after."""
+    rota(h)
+    other = second_department(h)
+    reader = Reader(browser, live_server, h, 'staff', 'coordinator')
+    add_role(h, reader.who, other)
+    w, check = unserved_check(h)  # last: a check that waited for minutes is no longer followed
+    page, streams = reader.page, []
+    page.on('request', lambda r: streams.append(r.url) if EVENTS.search(r.url) else None)
+    navigate(page, 'schedule/week/2026-10-04?edit=' + w['id'])
+    wait_until(page, lambda: any(check['id'] in url for url in streams), 'the page never followed the check')
+    if job == 'ended':
+        assert process_one(h.app.state.engine)
+        expect(page.locator('.app-footer [data-check-line]')).to_have_count(0)
+    reads_settled(page)
+    if change == 'role':
+        add = page.get_by_role('button', name=re.compile('^Add session')).first
+        expect(add).to_be_visible()
+        reader.lose('coordinator')
+        expect(add).to_have_count(0, timeout=RELOADED)
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=RELOADED)
+        assert w['id'] not in page.url
+    else:
+        sign_in_elsewhere(reader, live_server, other)
+        expect(page.locator('dialog.login-resume')).to_be_visible(timeout=RELOADED)  # nothing of it can be used
+        page.evaluate("dispatchEvent(new Event('focus'))")
+        started_elsewhere(page, h)
 
 
 def test_a_form_of_other_people_gives_back_only_the_typed_words(browser, live_server, h):

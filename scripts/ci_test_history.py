@@ -35,7 +35,8 @@ def empty():
 
 
 def seconds(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < float("inf")
+    """Whether this is a usable duration. NaN fails the comparison, and the limit keeps every sum finite."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value < 1e9
 
 
 def clean(record):
@@ -235,19 +236,25 @@ def web_source(name):
     return None
 
 
+def rounded(value):
+    """To two decimals, but a test that takes any time never becomes free."""
+    return max(round(value, 2), 0.01) if value > 0 else 0.0
+
+
 def smoothed(value, earlier):
     """A new measurement averaged with the earlier duration. A test without one keeps its full measurement."""
     if earlier is None:
-        return round(value, 2)
-    return round((min(value, MAX_UPWARD_FACTOR * max(earlier, MIN_CAPPED_SECONDS)) + earlier) / 2, 2)
+        return rounded(value)
+    return rounded((min(value, MAX_UPWARD_FACTOR * max(earlier, MIN_CAPPED_SECONDS)) + earlier) / 2)
 
 
 def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_file()):
-    """Fold a run's records into the history. Tests that did not run, or failed, keep their earlier durations."""
+    """Fold a run's records into the history. Tests that did not run, failed or have a damaged duration keep
+    their earlier one."""
     from scripts.ci_shard_tests import durations
 
     times, units = defaultdict(lambda: defaultdict(float)), defaultdict(lambda: defaultdict(float))
-    failures, uses, postgres = defaultdict(set), defaultdict(set), set()
+    unusable, uses, failed, postgres = defaultdict(set), defaultdict(set), set(), set()
     cases = defaultdict(lambda: defaultdict(int))
     for record in sorted(Path(directory).rglob("*.jsonl")):
         for line in record.read_text(encoding="utf-8").splitlines():
@@ -258,37 +265,41 @@ def merge(history, directory, signature, exists=lambda path: (ROOT / path).is_fi
             if kind == "use":
                 uses[path].add(rest[0])
             else:
-                name, seconds, layer, failure, started = rest
+                name, duration, layer, failure, started = rest
+                if failure:
+                    failed.add(path)
+                # The time of a failed test says when it broke or reached its time limit, not how long it takes.
+                if failure or not seconds(duration):
+                    unusable[path].add(name)
+                    duration = 0
                 cases[path][name] += started
-                times[path][name] += seconds
+                times[path][name] += duration
                 if layer == "unit":
-                    units[path][name] += seconds
+                    units[path][name] += duration
                 elif layer == "postgres":
                     postgres.add(path)
-                if failure:
-                    failures[path].add(name)
-    expected = durations(history)
-    files = {path: record for path, record in history["files"].items() if exists(path)}
+    files = {path: record for path, record in ((path, clean(record)) for path, record in history["files"].items())
+             if record is not None and exists(path)}
+    expected = durations({"files": dict(files)})
     for path in sorted(times):
         if not exists(path):
             continue
-        current, record, failed = signature(path), files.get(path, {}), failures.get(path, set())
+        current, record, untimed = signature(path), files.get(path, {}), unusable.get(path, set())
         earlier, unchanged = record.get("items", {}), record.get("signature") == current
         # An edited file may have lost tests; an unchanged one may be missing a shard that never reported.
-        items = {name: value for name, value in earlier.items() if unchanged or name in failed}
-        # The time of a failed test says when it broke or reached its time limit, not how long it takes.
-        items.update((name, smoothed(value, items.get(name))) for name, value in times[path].items() if name not in failed)
+        items = {name: value for name, value in earlier.items() if unchanged or name in untimed}
+        items.update((name, smoothed(value, items.get(name))) for name, value in times[path].items() if name not in untimed)
         total = sum(items.values())
-        unit = sum(items.get(name, 0) if name in failed else value for name, value in units[path].items())
-        unknown = failed - items.keys()
+        unit = sum(items.get(name, 0) if name in untimed else value for name, value in units[path].items())
+        unknown = untimed - items.keys()
         if unknown:  # Without these tests the file would look too short, or even free.
             total = max(total, expected(path))
         files[path] = {
-            "seconds": round(total, 2), "unit": round(unit, 2), "items": items,
+            "seconds": rounded(total), "unit": rounded(unit), "items": items,
             "cases": {name: count for name, count in cases[path].items() if count > 1},
             "signature": current, "postgres": path in postgres,
             # A failure may mean the web build was missing, so the next run provides it.
-            "web": bool(failed) or any(name.startswith(WEB_BUILD) for name in uses[path]),
+            "web": path in failed or any(name.startswith(WEB_BUILD) for name in uses[path]),
         }
         if unknown & units[path].keys():
             if "unit" in record:
@@ -320,7 +331,7 @@ def skew_summary(directory):
                 kind, path, *rest = json.loads(line)
             except ValueError:
                 continue  # A killed server process can leave half a line.
-            if kind == "time":
+            if kind == "time" and seconds(rest[1]):
                 shards[shard][f"{path}::{rest[0]}"] += rest[1]
     lines = ["### Shard balance by test time", "", "| Tests | Shards | Max/avg | Target | Result |", "|---|---:|---:|---:|---|"]
     for bucket in sorted({shard.rpartition("-")[0] for shard in shards}):

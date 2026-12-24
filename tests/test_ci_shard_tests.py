@@ -479,6 +479,44 @@ def test_a_new_test_records_its_full_duration(tmp_path):
     assert merge_rows(tmp_path, [["test_new", 300, "", False]])["seconds"] == 300
 
 
+DAMAGED = ["bad", None, True, False, float("nan"), float("inf"), float("-inf"), -100, 10**400, [], {}]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("damaged", DAMAGED, ids=lambda value: str(value)[:9])
+def test_a_damaged_duration_is_ignored_and_the_earlier_one_kept(tmp_path, damaged, failed):
+    old = {"seconds": 15, "unit": 10, "items": {"test_x": 10, "test_y": 5}, "signature": "same", "web": False}
+    # The other rows of the same test are only part of its time, so they do not count either.
+    rows = [["test_x", damaged, "unit", failed], ["test_x", 1, "unit", False], ["test_y", 7, "", False]]
+    merged = merge_rows(tmp_path, rows, old)
+    assert merged["items"] == {"test_x": 10, "test_y": 6} and (merged["seconds"], merged["unit"]) == (16, 10)
+    assert merged["web"] is failed
+    new = merge_rows(tmp_path, rows)
+    assert new["items"] == {"test_y": 7} and new["seconds"] == 7 and "unit" not in new
+    (tmp_path / "1.jsonl").rename(tmp_path / "tests-1-9.jsonl")
+    assert "| tests | 1 | 1.00x |" in ci_test_history.skew_summary(tmp_path)
+
+
+@pytest.mark.parametrize("damaged", DAMAGED, ids=lambda value: str(value)[:9])
+def test_a_damaged_earlier_duration_never_spreads(tmp_path, damaged):
+    rows = [["test_x", 4, "unit", False], ["test_y", 600, "", True]]
+    old = {"seconds": 9, "unit": damaged, "items": {"test_x": damaged, "test_y": 5}, "signature": "same"}
+    assert merge_rows(tmp_path, rows, old)["items"] == {"test_x": 4, "test_y": 5}
+    # A file whose own time is damaged has no history, and neither has one that did not run.
+    assert merge_rows(tmp_path, rows, {**old, "seconds": damaged})["items"] == {"test_x": 4}
+    others = {"files": {"tests/test_b.py": {"seconds": damaged}, "tests/test_c.py": {"seconds": 3}}, "sources": {}}
+    merged = ci_test_history.merge(others, tmp_path, lambda path: "same", lambda path: True)
+    assert sorted(merged["files"]) == ["tests/test_a.py", "tests/test_c.py"]
+
+
+def test_a_very_short_test_never_becomes_free(tmp_path):
+    record = {"seconds": 0.001, "unit": 0.001, "items": {"test_x": 0.001}, "signature": "same"}
+    for _ in range(5):
+        record = merge_rows(tmp_path, [["test_x", 0.002, "unit", False]], record)
+        assert record["items"] == {"test_x": 0.01} and (record["seconds"], record["unit"]) == (0.01, 0.01)
+    assert merge_rows(tmp_path, [["test_x", 0, "", False]])["items"] == {"test_x": 0}
+
+
 def test_the_summary_still_names_a_test_stopped_by_its_time_limit(tmp_path):
     limit = TEST_TIMEOUT_SECONDS["tests"]
     for shard, name, seconds, failed in ((1, "test_hangs", limit, True), (2, "test_x", 60, False), (3, "test_y", 60, False)):

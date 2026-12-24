@@ -1,4 +1,4 @@
-import {bidi,el,button,note,badge,legend,type Legend,field,sectionHead,formDialog,notify,labelOf,colourOf,rankColour,dateUnits,formatDate,plural,armed,type Child,statusTone,type Tone,CAPABILITY,roleForCapability} from './dom.js';
+import {bidi,el,button,formButton,note,badge,legend,type Legend,field,sectionHead,formDialog,notify,labelOf,colourOf,rankColour,dateUnits,formatDate,plural,armed,type Child,statusTone,type Tone,CAPABILITY,roleForCapability} from './dom.js';
 import {get,command,download,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {pillList} from './table_menu.js';
@@ -37,7 +37,7 @@ export async function staffImportSection(target:HTMLElement,ctx:Context):Promise
   },'Preview');
   // Credentialers apply only the clinics and skills part (services/staff_import.apply); a coordinator applies the rest.
   target.append(sectionHead('Staff spreadsheet',canPeople(ctx)?'':'Add clinics and skills from one sheet. People, ranks and programmes are applied by a coordinator.',
-    button('Download template',()=>download('/api/staff-imports/template.csv'),'secondary'),button('Upload staff CSV',upload,'primary')));
+    button('Download template',()=>download('/api/staff-imports/template.csv'),'secondary'),formButton('Upload staff CSV',upload,'primary')));
   target.append(el('section',{class:'panel'},dataTable<Row>({id:'staff-imports',noun:['staff import','staff imports'],rows:data.batches,rowId:r=>r.id,
     searchLabel:'Search staff imports',searchPlaceholder:'Import name',empty:['No staff imports yet','Fill in the CSV template with one row per person, then upload it.'],defaults:{sort:['created','desc']},
     columns:[

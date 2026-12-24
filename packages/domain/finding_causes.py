@@ -12,6 +12,7 @@ import math
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
+from .conditions import EvaluationSnapshot
 from .time import LocalTimeUnresolved, aware, duration_hours, local_midnight, overlaps, union_hours
 from .participation import presence_intervals
 from .date_sets import DateSetRangeError
@@ -371,7 +372,8 @@ class FindingCauses:
         if coverage_availability is None:
             coverage_availability = {}
         self.coverage_availability = coverage_availability
-        self.data = {**data, '_coverage_availability_cache': self.coverage_availability}
+        private = {'_coverage_availability_cache': self.coverage_availability}
+        self.data = data.view(**private) if isinstance(data, EvaluationSnapshot) else {**data, **private}
         self.candidates = {}
         self.sessions = {}
         self.series, self.selectors = {}, {}
@@ -584,7 +586,7 @@ class FindingCauses:
 
     def capacity(self, shift, a, b):
         """Configured upper headcount, never a minimum masquerading as a maximum."""
-        from .validation import _effective_type_definition_view, session_scope, scope_matches_throughout, within_dates
+        from .validation import _effective_type_definition_view, policy_session_scope, scope_matches_throughout, within_dates
         key = shift['id'], a, b
         if key in self.capacities:
             return self.capacities[key]
@@ -600,7 +602,7 @@ class FindingCauses:
                     and policy['department_id'] == self.data['types'][shift['assignment_type_id']]['department_id']
                     and within_dates(policy, a, b, self.data['organisation']['timezone'])
                     and rule.get('aggregation', 'assignment') == 'assignment'
-                    and scope_matches_throughout(self.data, session_scope(policy['definition']['scope']), None, shift, a, b)):
+                    and scope_matches_throughout(self.data, policy_session_scope(self.data, policy), None, shift, a, b)):
                 # A person-specific ceiling cannot bound everybody's capacity.
                 from .validation import person_free
                 if person_free(policy['definition']['scope']):

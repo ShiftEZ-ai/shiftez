@@ -98,7 +98,7 @@ export interface EditSpec<T>{
   /** No "saved" message: the edit goes to a local draft that is saved later (a rule's lines). */
   quiet?:boolean;
 }
-export interface RowAction{label:string;icon:IconName;run:()=>unknown;danger?:boolean;/** Same-button confirm, only for an action that cannot be undone (D42). */armed?:boolean}
+export interface RowAction{label:string;icon:IconName;run:()=>unknown;danger?:boolean;/** Same-button confirm, only for an action that cannot be undone (D42). */armed?:boolean;/** It opens a form or another dialog. */form?:boolean}
 export interface TableSpec<T>{
   id:string;noun:[string,string];rows:T[];rowId:(row:T)=>string;columns:Column<T>[];
   /** The count's own words for every row shown (unfiltered), in place of "N <noun>". */countWords?:(rows:T[])=>string;

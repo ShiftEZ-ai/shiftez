@@ -478,6 +478,8 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .notice:is(.read-failed,.read-unavailable,.home-offline),.notice:has(>.button,>.notice-report){display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}
 .notice:is(.read-failed,.read-unavailable,.home-offline)>span,.notice:has(>.button,>.notice-report)>span{min-width:0}
 .notice>:is(.button,.notice-report){flex:none;max-width:100%}
+/* One failure, one box, one button: while Save says that a list did not load, the list's own box steps back. */
+form:has([data-not-loaded]) [data-list-failed]{display:none}
 .notice.read-unavailable.is-compact{font-size:calc((var(--text-xs) + var(--text-sm)) / 2);line-height:1.45;padding:calc(var(--space-2) - var(--space-px)) var(--space-2-5);margin-bottom:var(--space-2);gap:var(--space-1-5) var(--space-2-5)}
 .ag-what small.ag-leave.unknown{color:var(--warn-text)}
 .empty-state{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3-5);text-align:left;padding:var(--space-4) var(--space-4-5);border:1px dashed var(--line-2);background:var(--subtle);border-radius:var(--r-lg)}

@@ -289,7 +289,7 @@ def test_ending_a_permission_shows_ended_at_once(browser, live_server, h, answer
         save_dialog(form, 'End permission')
         expect(row).to_contain_text('Ended')
         wait_held(page, held)  # the page is being drawn again
-        page.wait_for_timeout(1000)  # longer than the page skeleton waits before it shows
+        page.clock.run_for(1000)  # longer than the page skeleton waits before it shows
         expect(row).to_contain_text('Ended')
         assert page.evaluate("() => [window.__shown, !!document.querySelector('#main .loading.page-sk')]") == [['as before', 'ended'], False]
         assert row.evaluate("r => !!r.closest('[inert]')"), 'an old row could be used'
@@ -335,7 +335,7 @@ def test_what_is_half_typed_on_a_page_survives_its_own_save(browser, live_server
         page.keyboard.press('ArrowLeft')
         account[0].continue_()
         wait_held(page, held)
-        page.wait_for_timeout(1000)  # longer than the page skeleton waits before it shows
+        page.clock.run_for(1000)  # longer than the page skeleton waits before it shows
         assert search.input_value(timeout=1000) == 'Cover in', 'what was typed went out of sight'
         over.append(True)
         with page.expect_response('**/api/self-approval'):

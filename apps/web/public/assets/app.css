@@ -544,8 +544,9 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
   .loading.sk-table .sk-grid .sk-item .sk:nth-child(n){width:60%;margin:0}.loading.sk-table .sk-grid .sk-item .sk:nth-child(1){width:40%;height:14px}.loading.sk-table .sk-grid .sk-item .sk:nth-child(4){display:none}
   .sk-form .sk-form-fields{grid-template-columns:1fr}.sk-rules .sk-tool-chip{display:none}}
 /* The long wait reviewed: nothing is drawn over a skeleton; past 15 s one quiet line in flow at its top,
-   "Still loading · 0:18", its clock ticking. It takes its room from the skeleton's rows (clipped), never from below. */
-.loading>.sk-slow,#main>div>.sk-slow{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1-5);margin:0 0 var(--space-1-5);line-height:18px;color:var(--muted);font-size:var(--text-sm)}
+   "Still loading · 0:18", its clock ticking. It takes its room from the skeleton's rows (clipped), never from below.
+   Also above a page that stays while it is read again (:where: the start-up screen's own rule below stays the stronger). */
+.loading>.sk-slow,:where(#main>div)>.sk-slow{display:flex;flex-wrap:wrap;align-items:center;gap:0 var(--space-1-5);margin:0 0 var(--space-1-5);line-height:18px;color:var(--muted);font-size:var(--text-sm)}
 .loading:not(.sk-boot):has(>.sk-slow){overflow:hidden}
 /* Boot loading lives in @layer components after .loading>.sk-slow so its padding and negative margin win without shifting the centred heading or bar. */
 .loading.sk-boot{width:160px;padding:var(--space-1) 0 0}

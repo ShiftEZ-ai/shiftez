@@ -3296,14 +3296,27 @@ export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close(
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
  *  runs now, before the next page reads the state). */
 export function closeDialogs(){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))closeDialog(d);}
-/** Text fields someone types in from empty: only those words are certainly their own (a field that came
- *  filled in, a pick from a list or a search may name other people). */
-const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])',typedIn=new WeakMap<Element,boolean>();
+/** Text fields someone types in, with what each held before: only the words they added are certainly their own (what a
+ *  field came filled in with, a pick from a list or a search may name other people). */
+const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])',typedIn=new WeakMap<Element,string>();
 globalThis.document?.addEventListener?.('beforeinput',e=>{const t=e.target;
-  if((t instanceof HTMLTextAreaElement||t instanceof HTMLInputElement)&&t.matches(TYPED_FIELD)&&(!t.value||!typedIn.has(t)))typedIn.set(t,!t.value);},true);
+  if((t instanceof HTMLTextAreaElement||t instanceof HTMLInputElement)&&t.matches(TYPED_FIELD)&&(!t.value||!typedIn.has(t)))typedIn.set(t,t.value);},true);
+/** The words of `value` that were not in the field when typing began: between its unchanged start and end, less any word
+ *  that stood there before. */
+export function ownWords(before:string,value:string):string{
+  if(!before)return value.trim();
+  let from=0,to=0;const most=Math.min(before.length,value.length);
+  while(from<most&&before[from]===value[from])from++;
+  while(to<most-from&&before[before.length-1-to]===value[value.length-1-to])to++;
+  const had=new Set(before.split(/\s+/));
+  // Whole words: typing may have begun or ended inside one.
+  while(from&&/\S/.test(value[from-1]))from--;
+  let end=value.length-to;while(end<value.length&&/\S/.test(value[end]))end++;
+  return value.slice(from,end).split(/(\s+)/).filter(w=>!had.has(w)||!w.trim()).join('').trim();
+}
 /** The words typed in the fields of these windows or panels, before they close without asking. */
 export const typedWords=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
-  .filter(f=>typedIn.get(f)).map(f=>f.value.trim()).filter(Boolean);
+  .filter(f=>typedIn.has(f)).map(f=>ownWords(typedIn.get(f)!,f.value)).filter(Boolean);
 /** Gives them back once the form around them had to go: the words alone. */
 export function showTyped(why:string,words:string[]){
   const {dialog}=showDialog('What you typed',why+' The form you had open was closed. Copy what you still need.',body=>

@@ -2181,8 +2181,9 @@ function drawnGuard(serial:number,shown:boolean){if(shown)leaveCheck=pendingLeav
  *  - 'keep-expired': 401 during a background redraw with unsaved edits — keep the page and guard intact underneath
  *    the resume sign-in shade (ACCESS_REVOKED already bumped renderSerial via forgetSession; another account reloads).
  *  - 'keep-notice': background redraw with unsaved edits or outdated-tab 'ask' — keep the page and its guard intact
- *    and show the refusal or reload notice above it instead of wiping the form.
- *  - 'replace': initial load, user navigation, or a clean page — show the failure/refusal page as usual. */
+ *    and show the reload notice, or the refusal of a list beside the page, above it instead of wiping the form.
+ *  - 'replace': initial load, user navigation, a clean page, or a page refused (`hasShown` is false: drawPage `lost`; what
+ *    was typed is given back) — show the failure/refusal page as usual. */
 function drawFailureAction(o:{waited:boolean;hasShown:boolean;unsaved:boolean;update:'reload'|'ask'|'none';
   sessionEnded:boolean;unreachable:boolean;expired:boolean}):'ignore'|'stale'|'keep-expired'|'keep-notice'|'replace'{
   if(o.sessionEnded)return 'ignore';
@@ -2461,6 +2462,12 @@ function refresh(quiet=false,scopes?:Set<LiveScope>,changes?:LiveChange[],retry=
 const retryRefresh=()=>refresh(false,undefined,undefined,true);
 /** The lists the app keeps in memory (/api/catalogues). After the first load only the lists that changed since are
  *  sent (`known`: the versions held), so a save reloads what it changed, whatever its side effects. */
+/** The refusals (403, 404) of the shared lists. What was refused goes from memory (loadLists); the page drawn around them
+ *  goes with them unless it certainly has its own read (listsBeside). */
+const listsRefused=new WeakSet<object>();
+/** Pages that only use the shared lists beside what they read or hold themselves: refused lists leave these. People,
+ *  Programmes, Rules and the catalogue sections are the lists, and for any other page it is not certain: refused as a whole. */
+const listsBeside=()=>!routeParts.includes('related')&&(['requests','inbox','feedback','insights'].includes(view)||view==='configuration'&&!!routeParts[0]&&isSettings(sectionOf(routeParts[0])));
 let catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,hydrating:Promise<void>|null=null;
 /** Shift catalogue references confirmed absent or inaccessible after a conditional reload, so deleted/restricted IDs
  *  never trigger repeated /api/catalogues reads. Cleared on session reset, role change, or when lists update. */
@@ -2494,16 +2501,18 @@ async function loadLists(full=false){
   const mine=++catalogueReads,session=sessionKey(),dirtyAtStart=catalogueDirty;
   if(!permits(...LIST_ROLES)){catalogueApplied=mine;catalogueClean=Math.max(catalogueClean,dirtyAtStart);catalogues={people:[]};return true;}
   const held=catalogues._versions as unknown as Record<string,string>|undefined;
+  const refusedLists=(e:unknown):never=>{if(notReadable(e)){listsRefused.add(e as object);
+    if(mine>=catalogueApplied&&session===sessionKey()){catalogues={people:[]};catalogueDirty++;}}throw e;};
   // Until the deferred lists are held, a refresh stays lean too (only what changed in the lean set).
   const lean=!full&&!hydrated()?'boot=true':'';
   const peopleScope=may('membership.create')?'people_scope=department':'';
-  const reply=await background<Catalogues>('/api/catalogues?'+[held?'known='+Object.values(held).join(','):'',lean,peopleScope].filter(Boolean).join('&'));
+  const reply=await background<Catalogues>('/api/catalogues?'+[held?'known='+Object.values(held).join(','):'',lean,peopleScope].filter(Boolean).join('&')).catch(refusedLists);
   // A role whose people catalogue withholds contacts reads them from the authorised directory, joined by id: the one
   // place every People consumer (list, panel, redraw, Ctrl K) reads. Never staff numbers, e-mail or the editable title.
   if(reply.people?.some(p=>!('work_phone' in p))){
     // Unread contacts fail the whole reply (never an empty directory): its versions are not kept, so the next refresh
     // reads the people and their contacts again.
-    const contacts=new Map((await background<DirectoryResponse>('/api/directory')).people.map(d=>[d.id,d]));
+    const contacts=new Map((await background<DirectoryResponse>('/api/directory').catch(refusedLists)).people.map(d=>[d.id,d]));
     reply.people=reply.people.map(p=>{const d=contacts.get(p.id);return d?{...p,work_phone:d.work_phone,work_extension:d.work_extension,pager:d.pager,directory_section:d.directory_section,contacts:d.contacts}:p;});
   }
   // Replies apply in the order the reads started: one that started earlier and lands later (a refresh overtaken by a
@@ -3057,7 +3066,11 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     // An export draw fails its set with this read's words: never a copy of the page kept on screen, or of the failure note.
     if(sameRota&&e instanceof Error&&e.cause instanceof ApiError&&e.cause.code!=='ROTA_CHANGED')e=e.cause;
     drawFailure={what:failedPageName(),cause:e};
-    const lost=!!e&&e===lostRota&&(sameRota||shownBefore.length>0||!workspaceId);  // the rota or the published days themselves, not a list beside them
+    // What was refused goes, and what belongs to it: the rota, the published days or the list itself; every other page as a
+    // whole, unless only the shared lists beside its own read were refused (`beside`: the page, and what is typed on it,
+    // stays with the note). Home's cards say their own.
+    const beside=!!e&&listsRefused.has(e as object)&&listsBeside();
+    const lost=!!e&&(e===lostRota&&(sameRota||shownBefore.length>0||!workspaceId)||view!=='schedule'&&!homeNow&&!beside&&shownBefore.length>0&&notReadable(e));
     const hasShown=!lost&&(keep&&!!main.querySelector('.planner-main:not([inert])')||shownBefore.length>0);
     const sessionEnded=sessionChanged(e);
     const unreachable=!sessionEnded&&notAnswered(e);
@@ -3076,7 +3089,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       if(update==='ask'&&!refused(e))failed.firstChild!.after(' ',button('Reload to update',()=>reloadToUpdate(()=>{if(!reloadFor(serverBuild))location.reload();}),'primary small'));
       return failed;
     };
-    if(drawFailureAction({waited,hasShown,unsaved,update,sessionEnded,unreachable,expired})==='keep-notice'){
+    if(beside&&hasShown||drawFailureAction({waited,hasShown,unsaved,update,sessionEnded,unreachable,expired})==='keep-notice'){
+      if(beside)closePopover();  // an open picker or filter shows those lists
       restoreShown();
       main.querySelector(':scope>.redraw-failed')?.remove();
       const failed=failedNotice(()=>{if(leaving(()=>void retryRefresh(),failedPageName()))void retryRefresh();});
@@ -3094,7 +3108,8 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     body.replaceChildren(failed,
     // A rota that fails to load must not trap the planner: every rota is one step away.
     view==='schedule'&&workspaceId?el('div',{class:'actions'},button('Show the schedule without this rota',()=>{workspaceId='';draftNone=true;void renderPage();},'secondary')):'');orient();
-    if(typed.length)showTyped(view==='schedule'?'That rota is no longer available to you.':'That page is no longer available to you.',typed);}}
+    if(typed.length)showTyped(view==='schedule'?'That rota is no longer available to you.':'That page is no longer available to you.',typed);
+    else if(lost&&unsaved)notify('That page is no longer available to you. Your unsaved changes were not saved.','warning');}}
 }
 
 /** DL-045: a page that didn't load is named by what the person chose, short: the open tab's label, else the nav label;

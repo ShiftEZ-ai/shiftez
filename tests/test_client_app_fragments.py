@@ -2005,6 +2005,7 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
     restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
+    beside = cut(source, r'\n(const listsBeside = [^\n]*)\n')
     again = cut(source, r'\n(const readAgain = \([^\n]*\) => \{.*?\};)\n')
     got = node(f"const {{ApiError,sessionChanged,notReadable,notAnswered,transientRead}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
 class FakeEl {
@@ -2073,17 +2074,18 @@ const leaving=(then,where)=>{leavingCalls.push(where);return leavingAllowed;};
 const updateAfter=failed=>{updateCalls++;return failed?updateResult:'none';};
 const dockDirty=()=>false,sheetStagedCount=()=>0;
 const unsavedNow=()=>!!leaveCheck?.()||dockDirty()||sheetStagedCount()>0;
-let view='configuration',lostRota=null,staffAllDuties=false,team=false,gone=[],frame={},rotaOpen='';
-const went=what=>()=>{gone.push(what);},dropHoverCard=went('card'),closePopover=went('popover'),closeDialogs=went('dialogs'),closeDock=went('panel'),
-  forgetRota=id=>gone.push('kept '+id),clearOfflineDuties=went('offline copy'),bareFrame=went('frame'),showTyped=(said,words)=>gone.push(...words),typedWords=()=>['My own words'],may=()=>team,checkViewDraft=()=>rotaOpen;
-""" + again + "\n" + drawn + "\n" + action + r"""
-function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, on='configuration', lost=false, reads=false, colleagues=false, rota=''}){
-  view=on;lostRota=lost?error:null;team=reads;staffAllDuties=colleagues;gone=[];rotaOpen=rota;
+let view='configuration',lostRota=null,staffAllDuties=false,team=false,gone=[],frame={},rotaOpen='',words=[];
+const notify=said=>gone.push(said),went=what=>()=>{gone.push(what);},dropHoverCard=went('card'),closePopover=went('popover'),closeDialogs=went('dialogs'),closeDock=went('panel'),
+  forgetRota=id=>gone.push('kept '+id),clearOfflineDuties=went('offline copy'),bareFrame=went('frame'),showTyped=(said,words)=>gone.push(...words),typedWords=()=>words,may=()=>team,checkViewDraft=()=>rotaOpen;
+const listsRefused=new WeakSet(),isSettings=k=>k==='department',sectionOf=k=>k;let routeParts=['department'];
+""" + beside + "\n" + again + "\n" + drawn + "\n" + action + r"""
+function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, on='configuration', lost=false, reads=false, colleagues=false, rota='', words:own=['My own words'], lists=false, parts=['department']}){
+  words=own;routeParts=parts;if(lists)listsRefused.add(error);  view=on;lostRota=lost?error:null;team=reads;staffAllDuties=colleagues;gone=[];rotaOpen=rota;
   const form=el('div',{class:'config-layout'},'form-content');
   const main=new FakeEl('main');
   const body=new FakeEl('div');
   const shownBefore=hasShown?[form]:[];
-  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,routeParts=['department'],serial=1,sameRota=false;
+  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,serial=1,sameRota=false;
   const savedTitle=el('div',{class:'page-title'},'Configuration');
   const savedAction=el('button',{},'Save');
   const savedStatus=el('span',{},'Department');
@@ -2141,9 +2143,16 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
   };
 }
 const out={
-  refusedUnsaved: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true}),
-  refusedUnsavedTwice: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, secondFail:true}),
-  notFoundUnsaved: runCase({error:new ApiError('NOT_FOUND','Record gone.',404), waited:false, hasShown:true, dirty:true}),
+  refusedUnsaved: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, on:'schedule'}),
+  ...Object.fromEntries([['configuration',['department'],true],['requests',[],true],['inbox',[],true],['feedback',[],true],['insights',['fairness'],true],
+    ['people',[],false],['programmes',[],false],['rules',[],false],['configuration',['categories'],false],['configuration',[],false],['access',[],false],['people',['related','leave'],false]]
+    .flatMap(([on,parts,stays])=>[true,false].map(dirty=>[`lists ${on} ${parts} ${dirty} ${stays}`,runCase({error:new ApiError('FORBIDDEN','No.',403), dirty, on, parts, lists:true})]))),
+  listsWaited: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, waited:true, on:'requests', parts:[], lists:true}),
+  refusedChosen: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, words:[]}),
+  refusedUnsavedElsewhere: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true}),
+  refusedUnsavedTwice: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, secondFail:true, on:'schedule'}),
+  notFoundUnsaved: runCase({error:new ApiError('NOT_FOUND','Record gone.',404), waited:false, hasShown:true, dirty:true, on:'schedule'}),
+  notFoundUnsavedElsewhere: runCase({error:new ApiError('NOT_FOUND','Record gone.',404), waited:false, hasShown:true, dirty:true}),
   outdatedUnsaved: runCase({error:new TypeError('Unexpected shape'), waited:false, hasShown:true, dirty:true, update:'ask'}),
   refusedClean: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:false}),
   stayedThenFailed: runCase({error:new ApiError('DATABASE_UNAVAILABLE','Busy.',503), waited:true, hasShown:true, dirty:false}),
@@ -2169,10 +2178,10 @@ console.log(JSON.stringify(out));""")
     # However a draw fails, the page stops counting as opening and stops listening for rules being rebuilt.
     assert {case: r['waiting'] for case, r in got.items()} == {case: [False, 0] for case in got}
 
-    # 1. Background 403 refusal with unsaved form: keeps form, guard, frame, shows refusal notice (no duplicate on repeat).
+    # 1. A list beside the Schedule's rota refused (403) with something unsaved: keeps form, guard, frame, shows refusal notice (no duplicate on repeat).
     r = got['refusedUnsaved']
     assert r['formKept'] and r['guardKept'] and not r['pageFailed'] and r['redrawOwed']
-    assert r['loadedView'] == 'configuration' and r['loadedTab'] == 'department'
+    assert r['loadedView'] == 'schedule' and r['loadedTab'] == 'department'
     assert r['frameRestored']
     assert r['noticeCount'] == 1 and r['noticeText'] == ['Not available for your role.']
     assert r['noticeRoles'] == ['status'] and r['noticeButtons'] == []
@@ -2186,6 +2195,26 @@ console.log(JSON.stringify(out));""")
     assert nf['noticeCount'] == 1 and 'Couldn’t load Configuration.' in nf['noticeText'][0]
     assert nf['noticeButtons'] == ['Retry']
     assert nf['leavingCalls'] == ['Configuration'] and nf['retryCalls'] == 0
+
+    # Every other page is drawn as refused, whatever is typed, and gives the words back (#4446).
+    for case in ('refusedUnsavedElsewhere', 'notFoundUnsavedElsewhere'):
+        assert got[case]['bodyWiped'] and got[case]['pageFailed'] and not got[case]['guardKept'] and got[case]['noticeCount'] == 0, case
+        assert got[case]['gone'] == ['card', 'popover', 'dialogs', 'panel', 'kept ', 'frame', 'My own words'], case
+
+    # The shared lists refused beside a page's own read leave the page and what is typed on it; where they are the page, or it
+    # is not certain, the page goes.
+    shared = {case.split(' ')[1]: r for case, r in got.items() if case.startswith('lists ')}
+    assert len(shared) >= 9
+    for case, r in got.items():
+        if case.startswith('lists '):
+            dirty, stays = (word == 'true' for word in case.rsplit(' ', 2)[1:])
+            assert (r['formKept'], r['bodyWiped']) == (stays, not stays), case
+            if stays:
+                assert r['guardKept'] is dirty and r['noticeText'] == ['Not available for your role.'] and r['gone'] == ['popover'], case
+    assert got['listsWaited']['formKept'] and got['listsWaited']['usable'] and not got['listsWaited']['loadingLine']  # after a save of their own
+
+    # Something chosen, nothing typed: it cannot be given back, so it is said.
+    assert got['refusedChosen']['gone'][-1] == 'That page is no longer available to you. Your unsaved changes were not saved.'
 
     # 3. Outdated tab ('ask') with unsaved form: keeps form & guard, shows notice with Reload to update.
     od = got['outdatedUnsaved']

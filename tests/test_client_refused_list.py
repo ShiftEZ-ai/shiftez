@@ -97,3 +97,64 @@ console.log(JSON.stringify({live403:tell(403,'FORBIDDEN',true),search404:tell(40
         'live403': [True, False, 'badge 0', 'refused 403 true true'], 'search404': [True, False, 'badge 0', 'refused 404 true true'],
         'live503': [True, True, 'stale 503', 'again'], 'lost': [True, True, 'stale 0', 'again'],
         'search503': [False, False], 'elsewhere': [False, False]}
+
+
+@pytest.mark.parametrize('before,value,own', [
+    ('', ' My own words ', 'My own words'),
+    ('Department A', 'Fictional department', 'Fictional department'),
+    ('Department A', 'Department A of the north', 'of the north'),
+    ('Cover by Staff 01', 'Late cover by Staff 01 please', 'Late cover please'),
+    ('Cover by Staff 01', 'Cover by nobody, not Staff 01', 'nobody, not'),
+    ('Department A', 'Departments A', 'Departments'),
+    ('Department A', 'Department', ''),
+    ('Department A', 'Department A', ''),
+])
+def test_only_the_words_someone_added_are_given_back(client_modules, before, value, own):
+    """What a field came filled in with is the page's, and goes with it."""
+    got = run(client_modules, f"const dom = await import(DOM_URL);console.log(JSON.stringify(dom.ownWords({json.dumps(before)}, {json.dumps(value)})));process.exit(0);")
+    assert ' '.join(got.split()) == own, got
+
+
+def test_shared_lists_go_from_memory_only_when_refused_and_are_asked_for_by_those_who_may_read_them(client_modules):
+    """A read this role never had changes nothing: the lists are not asked for, and refused leave types are not a failure."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    parts = [cut(source, rf'\n({name}.*?\n\}})\n') for name in (r'async function loadCatalogues\(', r'async function loadLists\(')]
+    parts.append(cut(source, r'\n(const leaveTypesRead = .*?;)\n(?:async )?function'))
+    got = node(f"const {{ApiError,notReadable}}=await import({json.dumps((client_modules / 'api.js').as_uri())});"
+               f"const {{hasAccess,CAPABILITY}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});" + r"""
+const LIST_ROLES=[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD];
+let me,catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,catalogues,retiredRules,effectiveSources,retiredVisit=0,asked,answers;
+const listsRefused=new WeakSet(),missingCatalogueIds=new Set(),permits=(...ks)=>ks.some(k=>hasAccess(me.roles,k)),sessionKey=()=>'s',hydrated=()=>true,may=()=>false;
+const setTypeColours=()=>{},setRankColours=()=>{},setLeaveTypes=()=>{};
+const background=async path=>{asked.push(path.split('?')[0]);const a=answers[path.split('?')[0]];if(a instanceof Error)throw a;return a||{people:[]};};
+""" + '\n'.join(parts) + r"""
+const refused=status=>new ApiError(status===403?'FORBIDDEN':status===404?'NOT_FOUND':'DATABASE_UNAVAILABLE','Synthetic failure.',status);
+const load=async(role,given)=>{me={roles:[role],staff_swap_access:false};asked=[];answers=given;catalogues={people:[{id:'p1',work_phone:''}],_versions:{people:'1'}};let error=null;
+  try{await loadCatalogues(true);}catch(e){error=e;}
+  return [catalogues.people.length,error?.status??null,!!error&&listsRefused.has(error),asked.includes('/api/catalogues')];};
+const out={};
+for(const role of ['coordinator','approver','programme_lead','auditor'])out[role]=[await load(role,{'/api/catalogues':refused(403)}),await load(role,{'/api/catalogues':refused(404)}),
+  await load(role,{'/api/catalogues':refused(503)}),await load(role,{'/api/leave-types':refused(403),'/api/catalogues':{_versions:{people:'1'}}})];
+out.staff=[await load('staff',{'/api/catalogues':refused(403),'/api/leave-types':refused(403)})];
+console.log(JSON.stringify(out));process.exit(0);""")
+    for role in ('coordinator', 'approver', 'programme_lead', 'auditor'):
+        assert got[role] == [[0, 403, True, True], [0, 404, True, True], [1, 503, False, True], [1, None, False, True]], (role, got[role])
+    assert got['staff'] == [[0, None, False, False]]  # never asked for, so never refused
+
+
+@pytest.mark.parametrize('status,code', [(404, 'NOT_FOUND'), (403, 'FORBIDDEN')])
+def test_one_record_that_is_gone_leaves_the_list_it_stood_in(client_modules, status, code):
+    """Its panel says it; the page's list was not refused."""
+    got = run(client_modules, "const roles = ['approver'];" + LIST.replace("list && refusal", "refusal && String(url).includes('/api/requests/all?id=')") + f"""
+const told = [];
+window.addEventListener('page-list-failed', e => told.push(e.detail.error.status));
+refusal = [{status}, '{code}'];
+document.body.replaceChildren(main);
+main.replaceChildren();
+await req.requestsPage(c, main, {{ query: new URLSearchParams('open=r1'), setQuery: () => {{}}, showDay: () => {{}} }});
+await new Promise(done => setTimeout(done, 20));
+const answered = await req.refreshRequests();
+console.log(JSON.stringify({{ before, answered, rows: rows(), told, said: document.body.textContent.includes('{'Not available for your role.' if status == 403 else 'Couldn’t load the request.'}') }}));
+process.exit(0);
+""")
+    assert got == {'before': 2, 'answered': True, 'rows': 2, 'told': [], 'said': True}, got

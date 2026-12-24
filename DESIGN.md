@@ -515,7 +515,7 @@ and a desktop window narrowed below it gets the same rule at once.
   - The same person, roles, department and address: the page stays. Another week, view, version or record is never shown under the old one.
   - Read again: it stays until the new one is ready, not to be used while the person waits for it (`sameShown`; the Schedule's grid: `keep`).
   - Failed (a server error, no answer, or an unreadable one): it stays with its time, "Couldn’t refresh · showing data from HH:MM"; after a 503 or no answer it is read again by itself.
-  - Refused (403, 404), or another person, role or department: everything of it goes at once, with its panels, counts and kept copies.
+  - Refused (403, 404), or another person, role or department: everything of it goes at once, with its panels, counts and kept copies; what was typed is given back alone. Only what was refused goes: a card, a panel or the shared lists beside a page's own read go alone, and if it is not certain whose read it was, the page goes.
 - The failed notice (`showStale`) is one banner above the page's header and toolbar with Retry inside it; it names the day when that is not today, and adds the server's
   message when it is a sentence for people, never a bare status phrase such as "Service unavailable". On the Schedule the footer and an open session's panel say "May be out
   of date" too, "Ready" becomes "Was ready" and "All clear" "Was clear", and Submit, Approve and Publish wait for a read. A page that showed nothing shows `readFailed()`

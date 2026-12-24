@@ -340,6 +340,14 @@ def _fix_list_context_stamp(data):
     )
 
 
+def evaluate_complete(data, **options):
+    """A check of the whole rota that is to be stored: with the parts later edits reuse, and its weekly rounds proven.
+
+    A stored check without them never counts as current (rota_summary.reusable_check), so Submit would wait for
+    another one."""
+    return evaluate(data, **{'session_parts': True, '_skip_rounds': False, **options})
+
+
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
@@ -399,7 +407,7 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
                    if _incremental is not None and not amendment_scope else None)
         checked['_supervision_commitments'] = supervision_commitments(data)
         validation_data = {**checked, '_partial': partial} if partial is not None else checked
-        result = evaluate(validation_data, session_parts=True, _skip_rounds=_skip_rounds)
+        result = evaluate_complete(validation_data, _skip_rounds=_skip_rounds)
         if not amendment_scope:
             result['score'] = schedule_score(checked, result, defaults)
             if preparation is not None:
@@ -4267,6 +4275,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             raise
         if approval_error is not None:
             raise approval_error
+        from .approved_rules import compare, recorded, used_rules
+        rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
         from .published_changes import change_list, draft_changes, materialize_absences, on_published
@@ -4346,6 +4356,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
                 'gap_acknowledgements': acknowledged_gaps.audit_rows(workspace),
                 'review_items': acknowledged_gaps.review_items(workspace),
                 'review_item_decisions': result.get('review_item_decisions', []),
+                'rule_changes': rule_changes,
                 "message": "Publication committed. Notifications are queued, not acknowledged."}
     workspace.revision += 1
     if workspace.status != 'draft':

@@ -6,7 +6,6 @@ import json
 import os
 import sys
 import socket
-import re
 from datetime import timedelta
 import logging
 from pathlib import Path
@@ -122,28 +121,6 @@ def _name(db, person_id):
     return person.display_name if person else "someone"
 
 
-SWAP_STEP = {"exchange": {"offered": ("Swap offered", "{a} offered a duty to {b}. {b} can offer a duty in return."),
-             "counteroffer": ("Swap: duty offered in return", "{b} offered a duty in return. Confirmation from {a} is still needed."),
-             "confirm": ("Swap agreed", "{a} and {b} agreed the pair. The published duties change only after review and publication."),
-             "prepare": ("Swap rota change in review", "The swap between {a} and {b} is waiting for approval."),
-             "prepare_refused": ("Swap needs coordinator attention", "The agreed swap between {a} and {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment."),
-             "publish_refused": ("Swap needs coordinator attention", "The swap between {a} and {b} was approved but could not be published automatically. A coordinator can read the reason; published duties have not changed."),
-             "published": ("Swap published", "The swap between {a} and {b} is now in the published rota."),
-             "withdraw": ("Swap withdrawn", "The swap between {a} and {b} was withdrawn."),
-             "reject": ("Swap declined", "The swap between {a} and {b} was closed without changes."),
-             "reopened": ("Swap step undone", "A step on the swap between {a} and {b} was undone; the swap is open again where it was before.")},
-             "give": {"offered": ("Give-away offered", "{a} offered a duty to {b}. {b} can accept without offering a duty in return."),
-             "accept": ("Give-away accepted by recipient", "{b} accepted the duty from {a}. Confirmation from {a} is still needed."),
-             "confirm": ("Give-away agreed", "{a} and {b} agreed the duty transfer. The published duty changes only after review and publication."),
-             "prepare": ("Give-away rota change in review", "The duty transfer from {a} to {b} is waiting for approval."),
-             "prepare_refused": ("Give-away needs coordinator attention", "The agreed duty transfer from {a} to {b} could not be prepared automatically. A coordinator can read the reason and arrange the amendment."),
-             "publish_refused": ("Give-away needs coordinator attention", "The duty transfer from {a} to {b} was approved but could not be published automatically. A coordinator can read the reason; the published duty has not changed."),
-             "published": ("Give-away published", "The duty transfer from {a} to {b} is now in the published rota."),
-             "withdraw": ("Give-away withdrawn", "The give-away from {a} to {b} was withdrawn."),
-             "reject": ("Give-away declined", "The give-away from {a} to {b} was closed without changes."),
-             "reopened": ("Give-away step undone", "A step on the give-away from {a} to {b} was undone; the give-away is open again where it was before.")}}
-
-
 def publication_wishes(db, publication):
     """Index the publication's in-force wish decisions once for the whole recipient batch."""
     from collections import defaultdict
@@ -238,6 +215,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
                                            or UNKNOWN_AUDIENCE_REASON)
         return 'Your swap offer needs a new duty', 'The offered duty changed in the published rota. Open Requests to choose a current duty.'
     if event.kind == "swap":
+        from apps.api.services.notification_names import swap_step, swap_text
         row = _get(db, m.SwapRequest, event.payload.get("swap_id"))
         open_step = event.payload.get("open_offer_step")
         if open_step:
@@ -249,16 +227,14 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             return f"Open {label} offer", (f"An open {label} offer is available. Eligible colleagues can {response}; "
                                           "the proposer then confirms.")
         step = event.event_key.rsplit(":", 1)[-1]
-        title, text = SWAP_STEP[row.kind if row else "exchange"].get(step, ("Swap updated", "A swap between {a} and {b} changed."))
+        title, text = swap_step(row.kind if row else "exchange", step)
         a, b = (_name(db, row.proposer_person_id), _name(db, row.recipient_person_id)) if row else ("someone", "a colleague")
         # Speak to the reader: "You offered…" rather than their own name.
         if row and identity.person_id == row.proposer_person_id:
             a = "you"
         elif row and identity.person_id == row.recipient_person_id:
             b = "you"
-        text = re.sub(r"(^|\. )you\b", lambda x: x.group(1) + "You", text.format(a=a, b=b))
-        # Two lines of it show on a phone: what the reader has to do comes first.
-        return title, text.replace("Confirmation from you is still needed.", "You need to confirm.")
+        return title, swap_text(text, a, b)
     if event.kind == "announcement":
         from apps.api.services.announcements import notification_text
         content = _get(db, m.DepartmentContent, event.payload.get("content_id"))
@@ -1034,17 +1010,16 @@ def persist_generation_candidate(engine, claim, result, *, deadline=None):
                        context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'stage_candidate'})
 
 
-def persist_evidence_portion(engine, claim, batch, *, first, deadline):
-    """One portion of a finished result's candidate rows, while this attempt still owns the run."""
+def persist_evidence_portion(engine, claim, batch, evidence, *, start, deadline):
+    """One portion of a finished result's candidate rows: whether it had to be written, or None if the run is lost."""
     from .generation_evidence import store_evidence_portion
 
     def persist(db):
         job = db.execute(select(m.Job.status, m.Job.attempts, m.Job.worker_id).where(m.Job.id == claim['id'])
                          .with_for_update(read=True, key_share=True)).first()
         if not owns_running_attempt(job, claim):
-            return False
-        store_evidence_portion(db, claim['id'], batch, first=first)
-        return True
+            return None
+        return store_evidence_portion(db, claim['id'], batch, evidence, start=start)
 
     return retry_write(engine, persist, deadline=deadline, serialize=False,
                        context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'stage_evidence'})
@@ -2075,7 +2050,8 @@ def checkpoint_job(db, claim, state, *, prepared=None, encoded_checkpoint=None, 
 WORKER_ID = os.getenv('ROTA_WORKER_ID') or f"{socket.gethostname()}:{os.getpid()}"
 JOB_HEARTBEAT_SECONDS = 3
 GENERATION_HEARTBEAT_SECONDS = 1
-# The most time for storing the evidence rows ahead of their result: one portion of them, and all of them.
+# Storing the evidence rows ahead of their result: the most time for one portion of them, and since the lease was last
+# renewed. Both together stay below the silence after which the page says that the scheduler may have stopped (run_watch.ts).
 EVIDENCE_PORTION_SECONDS, EVIDENCE_SECONDS = 10, 60
 ALIVE_FILE = os.getenv("ROTA_WORKER_ALIVE_FILE", "")
 _beat = WeakKeyDictionary()  # per database engine
@@ -2626,6 +2602,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         unconfirmed = threading.Event()
         pending_checkpoint = None
         encoded_preparation = None
+        evidence_reached = 0  # how many portions of the evidence rows the finish has found or stored
+        sign_again_at = 0  # after a sign of life that could not be written (show_alive)
 
         def attempt_write(write, *args, **kwargs):
             """Run one of this attempt's job writes, never after an unconfirmed one.
@@ -2778,36 +2756,75 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         return False
                     time.sleep(min(delay, remaining))
                     delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
-        def store_evidence(result):
+        def show_alive():
+            """Write the worker's own sign once the monitor has ended and a large result still takes time to store.
+
+            It needs no lock saves may hold and never prolongs the lease. The first 10 s need none (heartbeat has the same
+            interval), so a short finish does nothing here. A sign that cannot be written takes 10 s at most, and the next
+            attempt waits 30 s from its end: so time bounds what it takes from the finish, not the number of portions."""
+            nonlocal sign_again_at
+            now = time.monotonic()
+            if claim['kind'] == 'generation' and now - computed >= 10 and now >= sign_again_at:
+                heartbeat(engine, deadline=min(lease_deadline, now + 10))
+                if _beat.get(engine, -60.0) < now - 10:  # it keeps the time of the last one written
+                    sign_again_at = time.monotonic() + 30
+        def store_evidence(result, *, finishing=False):
             """Store a finished result's candidate rows, most of its size, once and in short writes; return it with their
             reference instead. Nobody reads the rows before that reference is stored in the job's row.
 
-            This is only an advance: it has a limit, and a portion that meets a busy row or an error is not tried again, so
-            the time to store the result stays its own. The result then keeps its rows and the finish stores both."""
-            from .generation_evidence import evidence_batches, reference_evidence
-            if not (result.get('candidate_evidence') and validated_proposal(result, claim.get('input_fingerprint'))):
+            First this is only an advance: a portion that meets a busy row or an error is not tried again, so the time to
+            store the result stays its own, and it ends once the lease was not renewed for EVIDENCE_SECONDS. The result
+            then keeps its rows, and the finish calls this again (`finishing`) before it takes the lock every save needs:
+            portions already stored stay. The monitor has ended by then, so each portion this finish had not come to before
+            renews the lease here, read back or written. Going through the same ones again does not, and so a finish that
+            makes no progress gives up when the lease ends."""
+            nonlocal evidence_reached
+            from . import generation_evidence
+            evidence = (result or {}).get('candidate_evidence')
+            if not (evidence and validated_proposal(result, claim.get('input_fingerprint'))):
                 return result
-            written, end = 0, time.monotonic() + EVIDENCE_SECONDS
+            stored = 0
             try:
-                for batch in evidence_batches(engine.dialect, claim['id'], result['candidate_evidence']):
-                    until = min(lease_deadline, end, time.monotonic() + EVIDENCE_PORTION_SECONDS)
+                for batch in generation_evidence.evidence_batches(engine.dialect, claim['id'], evidence):
+                    renewed_at = lease_deadline - (JOB_LEASE_SECONDS - lease_margin)
+                    until = min(lease_deadline, time.monotonic() + EVIDENCE_PORTION_SECONDS)
+                    if not finishing:
+                        until = min(until, renewed_at + EVIDENCE_SECONDS)
                     # A renewal waits here for the portion's end: in the database it would wait for the job's row, and
                     # by then it holds the lock every save needs.
                     if not checkpoint_write_lock.acquire(timeout=max(0, until - time.monotonic())):
                         raise DatabaseWriteTimeout()
                     try:
-                        if not attempt_write(persist_evidence_portion, engine, claim, batch, first=not written, deadline=until):
-                            return result
+                        written = attempt_write(persist_evidence_portion, engine, claim, batch, evidence,
+                                                start=stored * generation_evidence.PORTION, deadline=until)
                     finally:
                         checkpoint_write_lock.release()
-                    written += 1
+                    if written is None:
+                        return result
+                    stored += 1
+                    if not finishing:
+                        continue
+                    show_alive()
+                    if stored <= evidence_reached:
+                        continue
+                    evidence_reached = stored
+                    if time.monotonic() - renewed_at >= JOB_HEARTBEAT_SECONDS:
+                        try:
+                            if not renew_lease():
+                                return result
+                        except (DatabaseWriteDeferred, DatabaseWriteTimeout, OperationalError):
+                            pass  # as in the monitor: the next portion tries again
             except DatabaseCommitUnconfirmed:
                 raise  # it may be saved, so nothing is written after it
             except Exception as exc:
                 log.warning('generation_evidence_not_stored_ahead', extra={
-                    'job_id': claim['id'], 'portions_written': written, 'error_code': type(exc).__name__})
-                return result
-            result, claim['evidence_counts'] = reference_evidence(result)
+                    'job_id': claim['id'], 'portions_written': stored, 'error_code': type(exc).__name__})
+                if not finishing:
+                    return result
+                if isinstance(exc, OperationalError):
+                    raise DatabaseWriteTimeout() from exc  # tried again while the lease lasts, never a failed run
+                raise
+            result, claim['evidence_counts'] = generation_evidence.reference_evidence(result)
             return result
         def checkpoint_snapshot(current_progress=None):
             with checkpoint_lock:
@@ -2879,8 +2896,26 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 alive = checkpoint_job(db, claim, state, **write_options)
             controls = db.scalar(select(m.Job.search_control).where(m.Job.id == claim['id'])) if alive else None
             return time.monotonic(), alive, dict(controls or {})
-        def maintain_lease():
+        def renew_lease():
             nonlocal lease_deadline, search_controls
+            with checkpoint_write_lock:
+                with progress_lock:
+                    current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
+                snapshot = checkpoint_snapshot(current_progress)
+                renewed_at, alive, controls = attempt_write(
+                    retry_write, engine.execution_options(rota_defer_busy_writer=True),
+                    lambda db: renew(db, snapshot, current_progress), deadline=lease_deadline,
+                    context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'heartbeat'})
+                if alive and snapshot is not None:
+                    clear_checkpoint(*snapshot)
+                if alive:
+                    lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
+                    with control_lock:
+                        search_controls = controls
+                else:
+                    stopped.set()
+                return alive
+        def maintain_lease():
             while True:
                 interval = min(heartbeat_seconds, max(0, lease_deadline - time.monotonic()))
                 page_ready = False
@@ -2898,23 +2933,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 try:
                     if not page_ready:
                         heartbeat(engine, deadline=lease_deadline)
-                    with checkpoint_write_lock:
-                        with progress_lock:
-                            current_progress = elapsed_progress(progress, time.monotonic() - progress_reported_at)
-                        snapshot = checkpoint_snapshot(current_progress)
-                        renewed_at, alive, controls = attempt_write(
-                            retry_write, engine.execution_options(rota_defer_busy_writer=True),
-                            lambda db: renew(db, snapshot, current_progress), deadline=lease_deadline,
-                            context={'job_id': claim['id'], 'kind': claim['kind'], 'job_phase': 'heartbeat'})
-                        if alive and snapshot is not None:
-                            clear_checkpoint(*snapshot)
-                        if alive:
-                            lease_deadline = renewed_at + JOB_LEASE_SECONDS - lease_margin
-                            with control_lock:
-                                search_controls = controls
-                        else:
-                            stopped.set()
-                            return
+                    if not renew_lease():
+                        return
                 except DatabaseWriteDeferred:
                     continue  # Keep liveness independent of the writer without extending an unrenewed lease.
                 except DatabaseCommitUnconfirmed:
@@ -3277,6 +3297,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                           job_result_projection('feasibility', result))
             delay = .1
             while time.monotonic() < lease_deadline:
+                show_alive()
                 try:
                     if feasibility_projection is not None and not staged_result:
                         attempt_write(retry_write, engine, lambda db: stage_feasibility_result(db, claim, result),
@@ -3285,6 +3306,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                                                "job_phase": "stage_result"})
                         staged_result = True
                     if claim['kind'] == 'generation' and not interactive and '_generation_finish' not in claim:
+                        if error is None:
+                            result = store_evidence(result, finishing=True)
                         persist_checkpoint()
                         prepared = prepare_generation_finish(engine, claim, result, error, progress=progress,
                                                              error_detail=error_detail)
@@ -3292,6 +3315,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                             return True  # The lease was lost before preparation.
                         claim['_generation_finish'] = prepared
                         prepared = None
+                        show_alive()  # preparing a large result takes a while
                     if not attempt_write(retry_write, engine, finish, deadline=lease_deadline,
                                          context={"job_id": claim["id"], "kind": claim["kind"], "job_phase": "finish",
                                                   "lane": lane}):

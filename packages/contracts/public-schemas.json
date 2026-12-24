@@ -9845,7 +9845,7 @@
       },
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -9949,7 +9949,8 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number"
             ],
             "title": "Effect",
             "type": "string"
@@ -26306,6 +26307,146 @@
     "type": "object"
   },
   "WorkspaceCompactDetail": {
+    "$defs": {
+      "ChangedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "change": {
+            "enum": [
+              "changed",
+              "added",
+              "removed"
+            ],
+            "title": "Change",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name",
+          "change"
+        ],
+        "title": "ChangedRule",
+        "type": "object"
+      },
+      "ReviewedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id",
+          "revision",
+          "name"
+        ],
+        "title": "ReviewedRule",
+        "type": "object"
+      },
+      "ReviewedRuleChanges": {
+        "additionalProperties": false,
+        "description": "For whoever can publish: rules changed since the review, and rules in force that this rota's check does not use.\n`same`: compared, and nothing changed. `unknown`: what was stored cannot be compared; `changed` then lists what is known.",
+        "properties": {
+          "state": {
+            "enum": [
+              "same",
+              "changed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "changed": {
+            "items": {
+              "$ref": "#/$defs/ChangedRule"
+            },
+            "title": "Changed",
+            "type": "array"
+          },
+          "not_checked": {
+            "items": {
+              "$ref": "#/$defs/ReviewedRule"
+            },
+            "title": "Not Checked",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "changed",
+          "not_checked"
+        ],
+        "title": "ReviewedRuleChanges",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "view": {
@@ -26405,6 +26546,17 @@
         ],
         "default": null,
         "title": "Planning Context"
+      },
+      "rule_changes": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReviewedRuleChanges"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [
@@ -28808,7 +28960,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -28912,7 +29064,8 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number"
             ],
             "title": "Effect",
             "type": "string"
@@ -88784,7 +88937,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -88888,7 +89041,8 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number"
             ],
             "title": "Effect",
             "type": "string"
@@ -89826,7 +89980,7 @@
     "$defs": {
       "DutyRelativeDateNotice": {
         "additionalProperties": false,
-        "description": "What one stored rule line with a date relative to the duty does now. It never blocks a rota by itself.",
+        "description": "What a stored rule that does not do what it says does now: a line with a date relative to the duty, or a mandatory\nlimit without a number. It never blocks a rota by itself.",
         "properties": {
           "rule_id": {
             "title": "Rule Id",
@@ -89930,7 +90084,8 @@
               "never",
               "never_met",
               "every_date",
-              "no_effect"
+              "no_effect",
+              "no_number"
             ],
             "title": "Effect",
             "type": "string"

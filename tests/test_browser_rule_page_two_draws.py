@@ -230,3 +230,47 @@ def test_two_edits_after_a_refresh_that_failed_and_one_that_did_not(browser, liv
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
+
+
+@pytest.mark.parametrize('moved', ['', 'Tab', 'Menu'], ids=['waits', 'tab', 'menu'])
+def test_a_linked_lines_panel_leaves_the_focus_to_someone_who_went_on(browser, live_server, two_lines, moved):
+    """The panel comes with its page, a read after the link was opened. Only a person still waiting for it is taken into it."""
+    context, page = themed(browser, live_server, 'coordinator', width=390 if moved == 'Menu' else 1440)
+    held, over = [], []
+
+    def hold(route):
+        if over:
+            route.continue_()
+        else:
+            held.append(route)
+    try:
+        page.route(re.compile(r'/api/rules/catalogue/[^/]+/detail'), hold)
+        page.evaluate('address => {location.hash = address;}', f"rules/{ENTRY}/{two_lines[0]['id']}")
+        wait_held(page, held)
+        if moved == 'Tab':
+            page.keyboard.press('Tab')
+        elif moved == 'Menu':
+            page.get_by_role('button', name='Menu', exact=True).click()
+            expect(page.get_by_role('dialog', name='Menu', exact=True)).to_be_visible()
+        there = page.evaluate_handle('() => document.activeElement')
+        assert there.evaluate("at => !at.matches('body, #main')") is bool(moved)
+        over.append(True)
+        for route in held:
+            route.continue_()
+        panel = page.locator('.rc-line-panel')
+        expect(panel).to_be_visible()
+        if not moved:
+            expect(panel.locator(':focus')).to_have_count(1)
+            return
+        assert there.evaluate('at => at === document.activeElement'), 'the panel took the focus'
+        page.keyboard.press('Escape')
+        if moved == 'Menu':  # Escape closes the menu first, and the panel is still there
+            expect(page.locator('.sidebar')).to_be_hidden()  # it has slid away
+            expect(panel).to_be_visible()
+            panel.get_by_role('button', name='Close panel', exact=True).click()
+            expect(page.locator('#main')).to_be_focused()  # the menu it was opened from is closed
+        expect(panel).to_have_count(0)
+        assert moved == 'Menu' or there.evaluate('at => at === document.activeElement')
+        expect(page).to_have_url(re.compile(f'#rules/{ENTRY}$'))
+    finally:
+        context.close()

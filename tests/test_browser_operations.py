@@ -6,7 +6,7 @@ from playwright.sync_api import expect
 from apps.api.db import transaction
 from apps.api import models as m
 from .test_operations_observability import outbox, NOW
-from .test_browser import browser, condition, holding, live_server, sign_in, navigate, save_dialog, wait_held
+from .test_browser import browser, clock_now, condition, holding, live_server, reads_settled, sign_in, navigate, save_dialog, wait_held
 from .test_browser_operations_history_query import caption
 
 pytestmark = pytest.mark.browser
@@ -68,14 +68,18 @@ def test_operations_follows_the_worker_only_while_it_has_work(browser, live_serv
     reads = []
     page.on("requestfinished", lambda r: reads.append(r.url) if "/api/operations?" in r.url else None)
     try:
-        # A controllable clock, installed before the app starts its 10-second check, instead of real waiting.
-        page.clock.install()
+        # A controllable clock, installed before the app starts its 10-second check, instead of real waiting. It keeps
+        # the tests' time: a jump to today would make the page renew its sign-in, a request that never reads as ended.
+        page.clock.install(time=clock_now())
         page.reload()
         navigate(page,"system/operations")
         ops = lambda r: "/api/operations?" in r.url
         # A notification is waiting to go out: the page follows it.
         with page.expect_request_finished(ops):
             page.clock.run_for(25_000)
+        # Those 25 seconds ask for two reads. The second ends too before the notification goes: changed in the middle
+        # of a read, the page can show the queue's age beside a count of zero (a fault of its own, issue 4394).
+        reads_settled(page)
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Outbox, waiting).state = "available_in_app"
         # The next read finds the worker idle; from then on the page waits for the pulse instead of re-reading.
@@ -86,6 +90,7 @@ def test_operations_follows_the_worker_only_while_it_has_work(browser, live_serv
         idle = len(reads)
         page.clock.run_for(65_000)
         page.clock.run_for(500)
+        reads_settled(page)  # a read those checks asked for is counted when it ends
         assert len(reads) == idle
     finally:
         context.close()

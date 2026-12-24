@@ -52,9 +52,8 @@ OWNED = [
 ]
 # {(name, file): copies still allowed}. May only shrink.
 RATCHET = {
-    # Panel searches still hand-built: planner_week.ts candidates (wave-1 audit-words, names-c19b) and its hidden
-    # placeholder input for candidateList.
-    ('panel search', 'planner_week.ts'): 2,
+    # Still hand-built: planner_week.ts's hidden placeholder input for candidateList.
+    ('panel search', 'planner_week.ts'): 1,
     # Tab sets still hand-built: app.ts page tabs (wave-1 audit-words changes those lines); forms.ts session editor
     # (its panels live inside the form grid around the form's footer; tabs() would need a panel host first).
     ('tabs', 'app.ts'): 1, ('tabs', 'forms.ts'): 1,

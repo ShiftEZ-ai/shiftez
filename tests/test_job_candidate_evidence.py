@@ -731,11 +731,12 @@ def department_generation_finish(scale_harness, monkeypatch):
     store_candidate, insert_evidence = worker.store_generation_candidate, generation_evidence._insert_evidence
     search, generate, dumps = cp_sat._search, cp_sat.generate, worker.json.dumps
 
-    def pause_evidence(*args, first, **kwargs):
-        store_portion(*args, first=first, **kwargs)
-        if first:  # its rows are written; its transaction stays open for a save, which must not need to wait for its end
+    def pause_evidence(*args, start, **kwargs):
+        written = store_portion(*args, start=start, **kwargs)
+        if not start:  # its rows are written; its transaction stays open for a save, which must not need to wait for its end
             storing_evidence.set()
             resume_evidence.wait(60)
+        return written
 
     def written_evidence(*args):
         evidence_phases.append(getattr(held, 'phase', None))

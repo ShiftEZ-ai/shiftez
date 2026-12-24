@@ -74,7 +74,7 @@ from .services import schedule
 from .services import notifications as notification_service
 from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
-from .services import reviews, swaps, planner_tools, availability, operations as service_operations
+from .services import approved_rules, reviews, swaps, planner_tools, availability, operations as service_operations
 from .services import table_views, availability_patterns, independence, monitors
 from .services import collection_filters
 from .services import auth_configuration
@@ -2679,7 +2679,7 @@ def create_app(settings: Settings | None = None, engine=None):
                           include_evidence, cause_id, evidence_hash)
             if view != 'full':
                 tag_values += (view, revision, fingerprint)
-            tag = revision_etag("workspace-fix-list-3", *tag_values)
+            tag = revision_etag("workspace-fix-list-4", *tag_values)
             cached = conditional_response(request, tag)
             if isinstance(cached, Response):
                 return cached
@@ -3329,6 +3329,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "current_input_revision": org.input_revision, "current_availability_revision": org.availability_revision,
                     "current_fingerprint": current_fingerprint,
                     "review_progress": review_progress,
+                    "rule_changes": approved_rules.for_reader(db, actor, workspace, outdated=review_progress.get('stale_inputs')),
                     # The viewer is a contributor (any edit, swap party or alias): approving would be self-approval.
                     "reviewer_involved": reviews.contributed(db, workspace, actor.identity_id),
                     # SW3-A-10: on the period's integrated rota only its Rota Coordinator adds or removes a fixed assignment.
@@ -4217,11 +4218,12 @@ def create_app(settings: Settings | None = None, engine=None):
             require(policy.status == 'active', 'WORKFLOW_STATE', 'Only an active policy can be retired', 409)
             # The retire's own plan: what it brings back and every check it makes before a vote (personal targets,
             # catalogue conversion, the state each had before its retirement, date sets).
-            restoring, before = retirement_plan(db, actor, policy, None)
+            restoring, before, numberless = retirement_plan(db, actor, policy, None)
             back = [old for old, _ in restoring]
             # Each comes back as approved before its retirement: in force, or inactive (as the retire sets it).
             return {"brings_back": policy_version_rows(db, actor, back,
-                                                       {old.id: before[old.id].snapshot["active"] for old in back})}
+                                                       {old.id: before[old.id].snapshot["active"] for old in back}),
+                    **({"stays_retired": s.NO_NUMBER_RETURN} if numberless else {})}
 
     @app.get("/api/policies/{policy_id}/restoration")
     def restoration_read(policy_id: str, request: Request):
@@ -4515,10 +4517,11 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, 'coordinator')
-            scoped(db, m.Job, job_id, actor, options=[load_only(m.Job.id)])
+            job = scoped(db, m.Job, job_id, actor, options=[load_only(m.Job.id)])
+            from .services.former_staff import of_run
             from .services.job_reads import reconciliation_page
             receipt_id, total, rows = reconciliation_page(db, job_id, section, offset, limit)
-            return {'receipt_id': receipt_id, section: rows, 'total': total or 0, 'offset': offset, 'limit': limit,
+            return {'receipt_id': receipt_id, section: of_run(db, actor, job.id, rows), 'total': total or 0, 'offset': offset, 'limit': limit,
                     'has_more': offset + limit < (total or 0)}
 
     @app.get('/api/jobs/{job_id}/status')
@@ -4583,7 +4586,12 @@ def create_app(settings: Settings | None = None, engine=None):
                     from .services.generation_resume import attempts_left
                     value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job))
             value['delta'] = complete_validation_delta(db, job, workspace, actor=actor)
-            return {'job': disclose_leave(db, actor, json_value(value))}
+            value = disclose_leave(db, actor, json_value(value))
+            # Asked often while a job runs, and until its first result it names nobody.
+            if value['result'] or value['delta'] or (value['progress'] or {}).get('result'):
+                from .services.former_staff import of_run
+                value = of_run(db, actor, job.id, value)
+            return {'job': value}
 
     @app.get("/api/jobs/{job_id}")
     def job_detail(job_id: str, request: Request, full: bool = False):
@@ -4715,7 +4723,8 @@ def create_app(settings: Settings | None = None, engine=None):
             if job.kind == 'catalogue_proof':
                 from .services.jobs import catalogue_proof_stale
                 value['check_stale'] = catalogue_proof_stale(db, actor, job.input_snapshot)
-            return {"job": disclose_leave(db, actor, json_value(value))}
+            from .services.former_staff import of_run
+            return {"job": of_run(db, actor, job.id, disclose_leave(db, actor, json_value(value)))}
 
     @app.get("/api/jobs/{job_id}/evidence")
     def job_evidence(job_id: str, request: Request, offset: int = Query(0, ge=0),
@@ -4739,8 +4748,9 @@ def create_app(settings: Settings | None = None, engine=None):
                     'This run changed since its evidence was opened. Reopen it to review the current result.', 409)
             page.pop('diagnostic_count', None)
             from .serialization import effective_input_fingerprint
+            from .services.former_staff import of_run
             from .services.job_reads import metadata
-            return {**page, 'candidates': disclose_leave(db, actor, page['candidates']),
+            return {**page, 'candidates': of_run(db, actor, job.id, disclose_leave(db, actor, page['candidates'])),
                     'offset': offset, 'limit': limit, 'has_more': offset + limit < page['total'],
                     'input_fingerprint': effective_input_fingerprint(
                         job, projection=metadata(job, load_legacy=False)), 'job_id': job.id}

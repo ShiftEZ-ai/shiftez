@@ -3668,6 +3668,7 @@ export type Me = {
   "supervision_writes"?: boolean;
   "candidate_tier_writes"?: boolean;
   "overtime_line_limit_writes"?: boolean;
+  "client_telemetry_enabled"?: boolean;
   "identity_id": string;
   "display_name": string;
   "department": Record<string, unknown>;

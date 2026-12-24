@@ -3708,6 +3708,11 @@
         "title": "Overtime Line Limit Writes",
         "type": "boolean"
       },
+      "client_telemetry_enabled": {
+        "default": false,
+        "title": "Client Telemetry Enabled",
+        "type": "boolean"
+      },
       "identity_id": {
         "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         "title": "Identity Id",

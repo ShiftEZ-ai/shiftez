@@ -256,6 +256,10 @@ def test_needs_attention_fits_actions_without_sideways_scroll_at_1024_and_docked
 
         assert_mid_width_fit()
         shot(page, 'attention-layout-1024-light')
+        # Between a laptop and a wide screen the row is not stacked: its columns are at their tightest there.
+        for width in (1180, 1280, 1366):
+            page.set_viewport_size({'width': width, 'height': 900})
+            assert_mid_width_fit()
 
         # Docked panel at 1440 narrows the Rules pane into the mid-width range: container-based stacking keeps all actions visible.
         page.set_viewport_size({'width': 1440, 'height': 900})

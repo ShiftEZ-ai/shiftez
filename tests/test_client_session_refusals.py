@@ -461,8 +461,9 @@ bulkImpactDialog(ctx,{workspace,shifts},['from'],'release_unavailable',()=>asser
 const form=document.querySelector('form'),reason=form.querySelector('textarea');
 const save='Prepare automatic cover';
 // The change is checked as the window opens.
+if(phase==='command')change(reason,'Keep my reason');
 await tick(50);
-if(phase==='command'){await until(()=>/Not saved yet/.test(form.textContent));change(reason,'Keep my reason');buttonText(form,save).focus();submit(form);}
+if(phase==='command'){await until(()=>/Not saved yet/.test(form.textContent));buttonText(form,save).focus();submit(form);}
 await issued.promise;await settle();
 if(phase==='preview')change(reason,'Keep my reason');
 assert.equal(reason.value,'Keep my reason');if(phase==='command')focusedError(form);

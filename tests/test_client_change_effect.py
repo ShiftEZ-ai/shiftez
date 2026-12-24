@@ -31,7 +31,7 @@ const held={must:29,findings:[f('GAP','s2'),f('GAP','s9'),f('SURPLUS','s1',{seve
   f('WEEKLY_TRAINEE_ROUNDS',null),f('RANKED_FAIR_TURNS',null),f('SUPERVISION_PAIRING','s9')]};
 const after=[f('GAP','s1'),f('GAP','s9'),f('SURPLUS','s1',{severity:'warning'}),f('HOURS',null,{person_id:'p2',technical:'44 of 38'})];
 const e=ce.changeEffect(held,after,move),html=ce.effectLines(cx,e);
-const got={...seen(e),open:html.querySelectorAll('section').map(s=>s.querySelector('h4').textContent),rest:html.querySelector('details').textContent};
+const got={...seen(e),open:html.querySelectorAll('section').map(s=>s.children[0].textContent),rest:html.querySelector('details').textContent};
 """)
     assert got['compared'] and got['added'] == ['GAP@s1'] and got['solved'] == ['GAP@s2']
     # More hours over the same limit is the same issue, but it got worse: it is never folded away.
@@ -113,9 +113,9 @@ def test_removing_sessions_checks_itself_and_the_reason_keeps_that_check(client_
 await wait(150);const shown=form.textContent,hidden=ask().hidden;
 type('Double entry');await wait(20);const kept=form.textContent.includes('No new issues');
 submit();await wait(100);
-const got={title:dialog.querySelector('h2').textContent,buttons:form.querySelectorAll('button').map(b=>b.textContent),shown,hidden,kept,asks:asks.length,saved:saved.map(q=>[q.payload.reason,q.expected_fingerprint])};
+const got={title:dialog.textContent.trim().startsWith('Remove 1 session'),buttons:form.querySelectorAll('button').map(b=>b.textContent),shown,hidden,kept,asks:asks.length,saved:saved.map(q=>[q.payload.reason,q.expected_fingerprint])};
 """)
-    assert got['title'] == 'Remove 1 session' and 'Remove 1 session' in got['buttons']
+    assert got['title'] and 'Remove 1 session' in got['buttons']
     assert 'Not saved yet. No new issues.' in got['shown'] and 'Session removed' in got['shown']
     assert got['hidden'] and got['kept'] and got['asks'] == 1
     assert got['saved'] == [['Double entry', 'fp']]

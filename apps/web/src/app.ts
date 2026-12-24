@@ -23,7 +23,7 @@ import {teamView,teamProblem,rankOn} from './team_view.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate,setDateValue,shiftMonth} from './date_picker.js';
 import {storedSetup,keepSetup,addTimeStep,addTimeRoom,scopeCapability,parseGroup,type RunSetup} from './autoschedule_setup.js';
 import {peopleToSchedule,peoplePopoverKey} from './schedule_group.js';
-import {rememberedAccount,takePasswordSet,rememberAccount,forgetAccount,signingInAs,forgetDeviceMemory} from './account_memory.js';
+import {rememberedAccount,rememberAccount,forgetAccount,signingInAs,forgetDeviceMemory} from './account_memory.js';
 import {recoveryAccountKey,providerRecoveryLink,providerRecoveryStart,providerRecoveryTab,rememberProviderRecovery,providerRecoveryChannel,finishProviderRecovery,type ProviderRecoveryResult} from './signin_recovery.js';
 import {applyTheme,setTheme,theme,isDark,motionStill,setMotionStill,navPinned,setNavPinned,clearPrefs,nameMode,setNameMode,type Theme,type NameMode,setDepartmentNames,ownNameMode} from './theme.js';
 import {openPalette,compactSearch,type PaletteItem} from './palette.js';
@@ -1027,6 +1027,11 @@ const SIGNIN_ERRORS:Record<string,string>={
   config:'Institutional sign-in isn’t set up correctly. Contact an administrator.',
   failed:'Couldn’t sign you in. Try again.',
 };
+/** Come from an account link whose password was just saved: said once, and taken off the address. */
+function takePasswordSet(){
+  const url=new URL(location.href);if(!url.searchParams.has('password_set'))return false;
+  url.searchParams.delete('password_set');writeAddress(url.pathname+url.search+url.hash);return true;
+}
 function takeSigninError(){
   const url=new URL(location.href),code=url.searchParams.get('signin_error');if(code===null)return '';
   url.searchParams.delete('signin_error');writeAddress(url.pathname+url.search+url.hash);

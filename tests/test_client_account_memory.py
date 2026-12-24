@@ -65,12 +65,6 @@ def test_a_password_reset_of_the_same_account_keeps_it(client_modules):
     assert run(client_modules, steps, 'm.rememberedAccount()') == {'identity': 'op-id', 'name': 'Operator (test)', 'username': 'op1'}
 
 
-def test_sign_in_says_once_that_a_password_was_saved(client_modules):
-    steps = ("const held=new Map();Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:{getItem:k=>held.get(k)??null,"
-             "setItem:(k,v)=>held.set(k,v),removeItem:k=>held.delete(k)}});const before=m.takePasswordSet();m.passwordSet()")
-    assert run(client_modules, steps, '[before,m.takePasswordSet(),m.takePasswordSet()]') == [False, True, False]
-
-
 def test_a_or_an_follows_the_sound(client_modules):
     script = (f"const {{aOrAn}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});"
               "console.log(JSON.stringify(['username','unit','offer','duty','urgent call','unavailable day'].map(aOrAn)))")

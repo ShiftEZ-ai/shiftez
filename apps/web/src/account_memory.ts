@@ -33,10 +33,6 @@ export function accountSetUp(name:string,username:string){
   if(known&&!same)forgetDeviceMemory();
   try{localStorage.setItem(KEY,JSON.stringify({identity:same?known!.identity:'',name,username,at:Date.now()}));}catch{/* not kept */}
 }
-const PASSWORD_SET='rota.password_set';
-/** A password was saved from an account link: the sign-in page that opens next says so, once. */
-export function passwordSet(){try{sessionStorage.setItem(PASSWORD_SET,'1');}catch{/* the link's own page said it */}}
-export function takePasswordSet():boolean{try{const set=sessionStorage.getItem(PASSWORD_SET)==='1';sessionStorage.removeItem(PASSWORD_SET);return set;}catch{return false;}}
 export function forgetAccount(){try{localStorage.removeItem(KEY);}catch{/* nothing kept */}forgetDeviceMemory();}
 /** Everything else this device keeps for an account (rota.* keys: views, layouts, recent picks, panel widths), forgotten
  *  at sign-out and when another account signs in, so none of it reaches the next person (LIVE-50). The sign-out marker

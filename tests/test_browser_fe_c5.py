@@ -607,18 +607,11 @@ def test_a_run_with_nothing_to_apply_is_not_a_proposal(browser, live_server, h):
         h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'}, revision=w['revision'])
         process_one(h.app.state.engine)
     job = h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'][0]
+    assert job['result']['change_count'] == 0  # the list says it itself; the page needs no more to call it nothing to apply
     full = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     assert full['status'] == 'succeeded' and not full['result'].get('additions') and not full['result'].get('removals')
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
     try:
-        from .test_browser import route_fetch
-        def counted(route):  # maintenance wiring: history rows say how many changes a run proposes (`result.change_count`)
-            body = route_fetch(route).json()
-            for j in body.get('jobs', []):
-                if j.get('kind') == 'generation' and j.get('result') is not None:
-                    j['result'].setdefault('change_count', 0)
-            route.fulfill(json=body)
-        page.route(re.compile(rf'.*/api/jobs\?workspace_id={w["id"]}.*'), counted)
         open_rota(page, w['id'])
         expect(page.locator('.app-footer .fix-pills, .app-footer .health-pills').first).to_be_visible()
         expect(page.locator('.app-footer .proposal-pill')).to_have_count(0)

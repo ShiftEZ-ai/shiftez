@@ -87,7 +87,10 @@ FULL_CI_EXTRA_PATHS = (
 FULL_CI_PATHS = CRITICAL_PATHS + FULL_CI_EXTRA_PATHS
 # Defaults of CI_MAIN_MAX_WORKERS and CI_MAIN_TARGET_SHARD_SECONDS, which size such a pull request.
 FULL_WORKERS, FULL_TARGET_SECONDS = 120, 90.0
+# The same for any other pull request: CI_PR_MAX_WORKERS and CI_PR_TARGET_SHARD_SECONDS.
+PR_WORKERS, PR_TARGET_SECONDS = 16, 60.0
 DRAFT_WORKERS = 16  # The most shards of a draft pull request, whatever it changes. Lower limits still apply.
+MIN_TARGET_SECONDS = 1  # Far less, such as 1e-320, would ask for endless shards.
 MAX_TARGET_SECONDS = 20 * 60  # A longer shard could reach its 30-minute job limit.
 MIN_FULL_WORKERS = 60  # With fewer, a full run's shards could reach their 30-minute job limit.
 MIN_ORG_WORKERS = 16  # The same for every browser test, whatever CI_ORG_CONCURRENCY says: more shards only queue.
@@ -503,9 +506,11 @@ def worker_limit(full_pr=False, most=None):
 
     A pull request that runs every test file gets no token, so it cannot ask which runners are free. It takes the
     organisation's limit less CI_PR_BUFFER, and never more than most."""
-    fixed = min(int(most or os.environ.get("CI_MAX_WORKERS") or 16), MATRIX_LIMIT)
+    full = full_pr or os.environ.get("EVENT_NAME") in FULL_RUNS
+    # A limit above MATRIX_LIMIT is only lowered to it.
+    fixed = min(most or setting("CI_MAX_WORKERS", FULL_WORKERS if full else PR_WORKERS, int, 1, 10_000), MATRIX_LIMIT)
     total = (os.environ.get("CI_ORG_CONCURRENCY") or "").strip()
-    if not total or not (full_pr or os.environ.get("EVENT_NAME") in FULL_RUNS):
+    if not total or not full:
         return fixed
     try:
         total, buffer = int(total), int(os.environ.get("CI_PR_BUFFER") or 16)
@@ -606,15 +611,15 @@ def main():
     escalated = [] if draft else full_ci_escalation(changed or ())
     if escalated:  # ci.yml sized this run as an ordinary pull request, before anyone knew what it changes.
         fixed = worker_limit(full_pr=True, most=setting("CI_MAIN_MAX_WORKERS", FULL_WORKERS, int, 1, MATRIX_LIMIT))
-        target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, 0, MAX_TARGET_SECONDS, above_low=True)
+        target = setting("CI_MAIN_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS, float, MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
     else:
         fixed = worker_limit(labelled)
-        target = float(os.environ.get("CI_TARGET_SHARD_SECONDS") or 60)
+        full = labelled or os.environ.get("EVENT_NAME") in FULL_RUNS
+        target = setting("CI_TARGET_SHARD_SECONDS", FULL_TARGET_SECONDS if full else PR_TARGET_SECONDS, float,
+                         MIN_TARGET_SECONDS, MAX_TARGET_SECONDS)
     if draft:
         fixed = min(fixed, DRAFT_WORKERS)
     cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 4
-    if fixed < 1 or target <= 0:
-        raise SystemExit("The most workers and the target seconds of a shard must be positive")
     # The target covers the whole pytest step, so shards are packed with what is left of it after start-up. The choice
     # of tests keeps the whole target: start-up must not cost a pull request any coverage.
     packed = max(target - STARTUP_SECONDS, target / 4)

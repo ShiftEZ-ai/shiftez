@@ -1068,7 +1068,7 @@ def test_an_escalated_pull_request_is_sized_by_the_full_run_variables(
 
 @pytest.mark.parametrize("name,value", [
     *(("CI_MAIN_MAX_WORKERS", value) for value in ("bogus", "0", "-1", "257", "32.5", "9" * 400)),
-    *(("CI_MAIN_TARGET_SHARD_SECONDS", value) for value in ("bogus", "nan", "inf", "-inf", "0", "-5", "99999")),
+    *(("CI_MAIN_TARGET_SHARD_SECONDS", value) for value in ("bogus", "nan", "inf", "-inf", "0", "-5", "99999", "1e-320")),
 ])
 def test_an_unusable_full_run_variable_falls_back_to_its_default(
         planned, recorded, tmp_path, monkeypatch, capsys, api_calls, name, value):
@@ -1135,6 +1135,40 @@ def test_a_draft_keeps_a_lower_limit_and_never_takes_a_higher_one(
     monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
     workers, _, _ = planned(tmp_path, [source], recorded, given=False, **{**UNLABELLED, "PR_DRAFT": "true", **variables})
     assert workers == seen["max_workers"] == most
+
+
+MALFORMED = ("wat", "bad", "nan", "inf", "-1", "0", "1e-320")
+
+
+@pytest.mark.parametrize("source", ["apps/worker/main.py", *web("src/api.ts")])
+@pytest.mark.parametrize("name", ["CI_MAX_WORKERS", "CI_TARGET_SHARD_SECONDS"])
+@pytest.mark.parametrize("value", MALFORMED)
+def test_a_malformed_size_gives_a_draft_the_defaults_and_a_warning(
+        planned, recorded, tmp_path, monkeypatch, capsys, source, name, value):
+    seen = {}
+    monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
+    _, _, plan = planned(tmp_path, [source], recorded, given=False, **{**UNLABELLED, "PR_DRAFT": "true", name: value})
+    assert (seen["max_workers"], seen["target"]) == (16, 60 - ci_select_tests.STARTUP_SECONDS)
+    assert 0 < len(plan["tests"]) + len(plan["browser"]) <= 16
+    printed = capsys.readouterr().out
+    assert printed.count("::warning::") == 1 and f"::warning::{name} must be a number" in printed
+
+
+def test_a_draft_of_the_whole_checkout_survives_two_malformed_sizes(planned, tmp_path):
+    _, _, plan = planned(tmp_path, web("src/api.ts"), given=False, **{
+        **UNLABELLED, "PR_DRAFT": "true", "CI_MAX_WORKERS": "wat", "CI_TARGET_SHARD_SECONDS": "1e-320"})
+    assert 0 < len(plan["tests"]) + len(plan["browser"]) <= 16
+
+
+@pytest.mark.parametrize("value", MALFORMED)
+def test_a_malformed_size_gives_a_full_run_its_own_defaults(planned, recorded, tmp_path, monkeypatch, capsys, value):
+    seen = {}
+    monkeypatch.setattr(ci_select_tests, "plan_shards", lambda *args, **options: seen.update(options) or plan_shards(*args, **options))
+    for variables in (FULL_CI, {**FULL_CI, "EVENT_NAME": "push", "FULL_CI": "false", "CI_ORG_CONCURRENCY": ""}):
+        planned(tmp_path, ["README.md"], recorded, given=False,
+                **{**variables, "CI_MAX_WORKERS": value, "CI_TARGET_SHARD_SECONDS": value})
+        assert (seen["max_workers"], seen["target"]) == (120, 90 - ci_select_tests.STARTUP_SECONDS)
+        assert capsys.readouterr().out.count("::warning::") == 2
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])

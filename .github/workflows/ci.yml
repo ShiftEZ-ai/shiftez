@@ -831,7 +831,9 @@ jobs:
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
       needs.ci-gate.result == 'success'
     permissions:
-      contents: write # Only for release.yml's github-release job, which runs for version tags alone
+      # GitHub rejects this whole file unless the caller allows what every called job asks for, even one that is skipped.
+      # Only github-release asks for this, and it never runs in a call from here. The jobs that do run get contents: read.
+      contents: write
       packages: write
       id-token: write
       attestations: write

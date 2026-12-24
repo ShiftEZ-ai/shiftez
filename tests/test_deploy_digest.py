@@ -1165,6 +1165,9 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
             assert publish not in running("push", ref=f"refs/tags/{tag}", targets=targets, **stop), stop
         assert publish in running("push", ref=f"refs/tags/{tag}", targets=targets, dispatch_res="failure")
     assert publish not in running("workflow_dispatch", ref="refs/tags/v0.1.3", targets="stg")
+    # ci.yml grants the permission to its call for main and release/*, so a call must never reach this job.
+    for ref in ("refs/heads/main", "refs/heads/release/v0.1", "refs/tags/v0.1.3"):
+        assert publish not in running(**{**from_ci, "ref": ref}), ref
     for ref in ("refs/heads/main", "refs/heads/release/v0.1"):
         assert running("workflow_dispatch", ref=ref, targets="stg") == [plan, build, dispatch]
     assert running("workflow_dispatch", skip_deploy=True) == [plan, build]
@@ -1184,18 +1187,19 @@ def test_release_workflow_job_graph_conditions_dispatch_only_verified_images():
     assert record not in running(**from_ci, cancelled=True)
 
 
-def _run_github_release(tmp_path: Path, *, exists: bool = False, **overrides: str):
-    """Run the real release step with a stub gh; returns the process and the arguments of each gh call."""
+def _run_github_release(tmp_path: Path, *, view: tuple[int, str] = (1, "release not found"), **overrides: str):
+    """Run the real release step with a stub gh whose view gives this exit code and message; returns the process and the arguments of each gh call."""
     (step,) = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["github-release"]["steps"]
     case = Path(tempfile.mkdtemp(dir=tmp_path))
     calls = case / "calls"
     _write_executable(case / "gh", f"""#!/usr/bin/env bash
 printf '%s\\0' "$@" >> "{calls}"
 printf '\\n\\0' >> "{calls}"
-[[ "$2" != view ]] || exit {0 if exists else 1}
+if [[ "$2" == view ]]; then printf '%s\\n' "$VIEW_MESSAGE" >&2; exit {view[0]}; fi
 """)
     env = {**os.environ, "PATH": f"{case}{os.pathsep}{os.environ['PATH']}", "IMAGE_NAME": REPO, "TAG": "v0.1.3",
-           "DIGEST": TARGET_DIGEST, "COMMIT_SHA": COMMIT_SHA, "GH_REPO": "synthetic/repo", "GH_TOKEN": "synthetic", **overrides}
+           "DIGEST": TARGET_DIGEST, "COMMIT_SHA": COMMIT_SHA, "GH_REPO": "synthetic/repo", "GH_TOKEN": "synthetic",
+           "VIEW_MESSAGE": view[1], **overrides}
     result = subprocess.run([BASH or "bash", "-c", step["run"]], env=env, capture_output=True, text=True, check=False)
     recorded = calls.read_text(encoding="utf-8").split("\n\0")[:-1] if calls.exists() else []
     return result, [call.split("\0")[:-1] for call in recorded]
@@ -1229,8 +1233,21 @@ def test_github_release_names_the_digest_and_commit_above_the_generated_notes(tm
 
 
 def test_github_release_leaves_an_existing_release_alone(tmp_path):
-    result, calls = _run_github_release(tmp_path, exists=True)
+    result, calls = _run_github_release(tmp_path, view=(0, ""))
     assert result.returncode == 0 and calls == [["release", "view", "v0.1.3"]]
+    assert "Release v0.1.3 already exists" in result.stdout
+
+
+@pytest.mark.parametrize("code,message", [
+    (1, "non-200 OK status code: 401 Unauthorized"), (1, "HTTP 403: Resource not accessible by integration"),
+    (1, "HTTP 500: Internal Server Error"), (1, "HTTP 404: Not Found"), (1, "error connecting to api.github.com"), (1, ""),
+    (2, "release not found"), (2, ""), (4, "To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN variable"),
+    (127, "gh: command not found")])
+def test_github_release_creates_nothing_when_github_does_not_clearly_say_it_is_missing(tmp_path, code, message):
+    result, calls = _run_github_release(tmp_path, view=(code, message))
+    assert result.returncode == 1 and calls == [["release", "view", "v0.1.3"]]
+    assert f"::error::Could not tell whether release v0.1.3 exists (gh exit {code})" in result.stdout
+    assert message in result.stderr
 
 
 @pytest.mark.parametrize("name,value", [

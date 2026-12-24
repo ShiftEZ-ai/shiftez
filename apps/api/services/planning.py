@@ -3430,6 +3430,8 @@ def swap(db, actor, command):
         if row.series_id:
             row.series_modified = True
     db.flush()
+    # Both sessions' people changed; their revisions stay, so an open edit of either is not refused as stale.
+    input_changes.record_bulk_changes(db, updated=((row, ('participants',), row.revision) for row in (a, b)))
     updated_pair = {row['id']: row for row in snapshots.shift_records(db, [a, b])}
     after = {**before, 'shifts': [updated_pair.get(row['id'], row) for row in before['shifts']]}
     # Planning group and definition authority over the exchange first, so a refused group never learns which pairing

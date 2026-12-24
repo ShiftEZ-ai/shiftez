@@ -13,7 +13,7 @@ from apps.api.db import transaction
 
 from .api_command_cases import CASES
 from .governance_support import retirement_vote
-from .test_browser import browser, close_popover, live_server, navigate, open_rota, reads_settled, reconnect, route_fetch, sign_in, toolbar, wait_held  # noqa: F401
+from .test_browser import browser, close_popover, live_server, navigate, open_rota, reads_settled, reconnect, route_fetch, run_checks, sign_in, toolbar, wait_held  # noqa: F401
 from .test_browser_live_scopes import command
 from .test_browser_person_profile import open_person, person
 from .test_browser_rule_catalogue import flag, rule_action
@@ -453,19 +453,29 @@ def test_a_rule_change_nobody_names_is_read_beside_a_notice_confirmed(desk, h, o
 @pytest.mark.parametrize('what', [None, DRAFT])
 def test_a_periodic_check_answered_before_my_edit_and_heard_after_it(desk, what):
     """It is older than the page: it reads nothing again, unless it says somebody else saved before me."""
-    d, late = desk(), []
+    d, late, answers = desk(), [], []
     if what:
         d.change(what, named=False)
-    d.page.route('**/api/pulse', lambda route: route.continue_() if late else late.append((route, route_fetch(route))))
-    d.page.clock.run_for(61_000)
-    wait_held(d.page, late)
+
+    def first_is_late(route):
+        if late:
+            route.continue_()
+        else:
+            late.append(route)
+            answers.append(route_fetch(route))
+
+    d.page.route('**/api/pulse', first_is_late)
+    for _ in range(7):  # no further than that check: held for a minute, the page would give it up
+        if not late:
+            run_checks(d.page, 1, held=late)
+    wait_held(d.page, answers)
     d.undo()
-    d.settle(held=[late[0][0]])
+    d.settle(held=late)
     d.reads.clear()
-    late[0][0].fulfill(response=late[0][1])
+    late[0].fulfill(response=answers[0])
     d.settle()
     checks = d.checks
-    d.page.clock.run_for(61_000)
+    run_checks(d.page)
     d.settle()
     assert d.checks > checks
     if what:
@@ -534,7 +544,7 @@ def test_ones_own_edits_read_no_more_than_the_draft(desk):
     drawn, checks = len(d.reads), d.checks
     d.page.evaluate("""() => {const own = window.live.waiting.slice(); window.live.release(); own.reverse().forEach(window.live.app);}""")
     d.settle()
-    d.page.clock.run_for(61_000)
+    run_checks(d.page)
     d.settle()
     assert d.checks > checks  # the page asked for a pulse after them and had its answer: nothing is still to come
     print('READS two quick own edits', drawn, 'then their pulses, twice and out of order', len(d.reads) - drawn, sorted(d.reads[drawn:]))
@@ -574,8 +584,7 @@ def test_ones_own_save_on_rules_or_people_is_read_once_more_at_most(browser, liv
         assert 1 <= reads.count('/api/me') <= 2
         reads.clear()
         with page.expect_response('**/api/pulse'):
-            page.clock.run_for(61_000)
-        reads_settled(page)
+            run_checks(page)
         assert '/api/me' not in reads
     finally:
         context.close()
@@ -648,8 +657,7 @@ def test_the_update_of_ones_own_save_does_not_draw_the_page_again(browser, live_
             page.clock.run_for(500)
             reads_settled(page)
         with page.expect_response('**/api/pulse'):  # nor at the page's periodic check
-            page.clock.run_for(61_000)
-        reads_settled(page)
+            run_checks(page)
         again = page.evaluate('() => window.draws')
         print('OWN', kind, 'redraws', again, 'reads', len([r for r in reads if r != '/api/pulse']))
         assert not again and '/api/me' not in reads and '/api/catalogues' not in reads

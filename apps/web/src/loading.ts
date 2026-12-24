@@ -223,10 +223,7 @@ export function skeleton(shape:Shape,label='Loading…',o:{fill?:boolean;retry?:
     unwatch=observeSize(document.documentElement,()=>measure());addEventListener('resize',measure);requestAnimationFrame(()=>measure());}
   later(SHOW_AFTER,()=>{box.classList.remove('sk-wait');measure();if(box.isConnected)say(label);});
   // D-1, DL-045: past RETRY_AFTER one line says how long it has waited, in flow; the clock is not re-announced.
-  later(RETRY_AFTER,()=>{if(!box.isConnected)return;const born=Number(box.dataset.born),time=node('span','elapsed-time');
-    time.setAttribute('aria-hidden','true');const line=node('p','sk-slow',WAIT_WORDS.slow+' · ');line.append(time);
-    const tick=()=>{if(!box.isConnected||!box.getAttribute('aria-busy')){clearInterval(timer);return;}time.textContent=clock(now()-born);};
-    const timer=setInterval(tick,1000);tick();
+  later(RETRY_AFTER,()=>{if(!box.isConnected)return;const line=slowLine(Number(box.dataset.born),()=>box.isConnected&&!!box.getAttribute('aria-busy'));
     const again=o.retry;
     if(again&&shape!=='boot'){const run=retrying(again),b=node('button','link-button','Retry') as HTMLButtonElement;b.type='button';
       b.addEventListener('click',()=>{const hadFocus=document.activeElement===b,parent=box.parentElement;b.disabled=true;
@@ -237,6 +234,19 @@ export function skeleton(shape:Shape,label='Loading…',o:{fill?:boolean;retry?:
     say(WAIT_WORDS.slow);});
   return box;
 }
+/** "Still loading · 0:18", its clock ticking while `waits`. */
+function slowLine(born:number,waits:()=>boolean):HTMLElement{
+  const line=node('p','sk-slow',WAIT_WORDS.slow+' · '),time=node('span','elapsed-time');time.setAttribute('aria-hidden','true');line.append(time);
+  const tick=()=>{if(!waits()){clearInterval(timer);return;}time.textContent=clock(now()-born);};
+  const timer=setInterval(tick,1000);tick();return line;}
+let endLast=()=>{};
+/** The same line over content that stays on screen while it is read again: it is not said to be current meanwhile. The
+ *  content can outlast the wait (a newer read that failed gives it back), so the line goes with its own wait: at once when
+ *  the next one starts, else at its next tick. */
+export function stillLoading(host:HTMLElement,waits:()=>boolean){
+  endLast();const born=now();let line:HTMLElement|undefined;
+  const end=()=>{clearTimeout(timer);line?.remove();line=undefined;};endLast=end;
+  const timer=setTimeout(()=>{if(!waits())return;line=slowLine(born,()=>waits()||(end(),false));host.prepend(line);say(WAIT_WORDS.slow);},RETRY_AFTER);}
 /** When the skeleton may give way: at once if it never showed (false), else once it has been shown 400 ms (true). */
 export function settle(sk:Element|null):Promise<boolean>{
   const age=sk instanceof HTMLElement&&sk.dataset.born?now()-Number(sk.dataset.born):0;

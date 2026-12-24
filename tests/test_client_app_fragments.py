@@ -20,7 +20,17 @@ def live_state(source):
     """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
     names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard',
              'let heldUntold')
-    return '\n'.join(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names) + '\n'
+    return AGAIN + '\n'.join([*(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names), read_again(source)]) + '\n'
+
+
+# The pause before the page is read again (read_again.ts), without its clock: `AGAIN_RUNS()` is the pause running out.
+AGAIN = 'let againOn=false;const again={failed(){againOn=true;},paused:()=>againOn,anew(){againOn=false;},shown(){}};'
+
+
+def read_again(source):
+    """What a failed read owes, and what ends it, as compiled."""
+    return '\n'.join([cut(source, r'\n(let againAll = [^\n]*;)\n'), cut(source, r'\n(const readAgain = .*? \};)\n'), cut(source, r'\n(const againAnew = [^\n]*;)\n'),
+                      'const AGAIN_RUNS=' + cut(source, r'\nconst again = readAgainAfter\((\(\) => \{.*?\n\})\);\n').replace('() => {', '() => {againOn=false;', 1) + ';'])
 
 
 def node(script):
@@ -920,7 +930,7 @@ let me={}, bootAttempt=0, drops=0, refreshForeground=null, refreshScopes, refres
 const savedKinds=new Set(), routeParts=[], toasts=[];
 const pageStep=()=>'people/', sessionKey=()=>1, view='people';
 const refused=e=>e.status===403, failedPageName=()=>'People';
-const forgetReads=()=>{}, readAfresh=()=>{}, applyDisplay=()=>{}, showConnection=()=>{}, loadNavBadges=()=>{};
+const forgetReads=()=>{}, readAfresh=()=>{}, applyDisplay=()=>{}, showConnection=()=>{}, loadNavBadges=()=>{}, transientRead=()=>true;
 const ME_SCOPES=[], LIST_SCOPES=[], loadCatalogues=async()=>{}, readerBusy=()=>false, renderPage=async()=>{};
 const background=async()=>{throw new Error('Connection lost.');};
 const sessionChanged=()=>false, document={querySelector:()=>banner};
@@ -1343,7 +1353,7 @@ let footerLeft=true,dropping=true,server={activity:6,input_revision:1,availabili
 const document={visibilityState:'visible',querySelector:s=>s==='.app-footer [data-check-line]'&&footerLeft?{}:null,querySelectorAll:()=>[]};
 const asked=[],refreshes=[],refresh=async(_,scopes)=>{asked.push(scopes?[...scopes]:null);refreshes.push(seenActivity);redrawOwed=false;
   if(dropping){refreshFailed=true;drawFailure={what:'the rota',cause:new ApiError('READ_UNAVAILABLE','Connection lost.',0)};}
-  else{refreshFailed=false;footerLeft=false;}};
+  else{refreshFailed=false;footerLeft=false;againAnew();}},booting=false;globalThis.resuming=()=>false;
 let session=1,background=async()=>({...server}),freshBackground=path=>background(path);
 const nothing=()=>{},sessionKey=()=>session,sessionChanged=()=>false;
 const unreadCounts=[],inboxPulse=async count=>{unreadCounts.push(count);};
@@ -1599,17 +1609,20 @@ def test_a_refresh_a_dropped_read_failed_leaves_its_pulse_owed_until_the_connect
     """Issue 3287: the live stream reopened after the check's wait and its opening pulse (changes null, a newer
     activity) refreshed the page while /api/workspaces still dropped. The failed refresh had counted that activity as
     seen and paid the owed redraw, so when the browser came back online nothing looked moved or owed and the footer
-    stayed on "Checking the rota" with Submit disabled. The failed refresh now pays nothing; the next pulse reads again,
-    once per pulse (never in a loop of its own), and the first one after the read answers settles the footer."""
+    stayed on "Checking the rota" with Submit disabled. The failed refresh pays nothing. A pulse meanwhile reads nothing
+    either (#4473): the page is read again when its pause runs out, and at once when the connection returns."""
     got = reconnect_pulse(client_modules, r"""
 await onPulse({activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null});await settle();
 const opened=state();
-await onPulse();await settle();const periodic=state();     // still dropping: one more read, and it is still owed
+await onPulse();await onPulse({activity:7,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null});await settle();
+const paused=[state(),again.paused(),againAll];            // still dropping, and somebody changed something: owed, not read yet
+AGAIN_RUNS();await settle();await settle();const ranOut=[state(),again.paused()];  // one more read, and it is still owed
 dropping=false;await online();const back=state();         // the connection returns
 await onPulse();await settle();const after=state();       // the periodic check after it reads nothing
-console.log(JSON.stringify({opened,periodic,back,after}));""")
-    assert got['opened'] == {'seenActivity': 5, 'redrawOwed': True, 'refreshes': 1, 'footerLeft': True}, got
-    assert got['periodic'] == {'seenActivity': 5, 'redrawOwed': True, 'refreshes': 2, 'footerLeft': True}, got
+console.log(JSON.stringify({opened,paused,ranOut,back,after}));""")
+    assert got['opened'] == {'seenActivity': 5, 'redrawOwed': False, 'refreshes': 1, 'footerLeft': True}, got
+    assert got['paused'] == [got['opened'], True, True], got
+    assert got['ranOut'] == [{**got['opened'], 'refreshes': 2}, True], got
     assert got['back'] == {'seenActivity': 6, 'redrawOwed': False, 'refreshes': 3, 'footerLeft': False}, got
     assert got['after'] == got['back'], got
 
@@ -2006,7 +2019,7 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
     restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
     beside = cut(source, r'\n(const listsBeside = [^\n]*)\n')
-    again = cut(source, r'\n(const readAgain = \([^\n]*\) => \{.*?\};)\n')
+    again = AGAIN + read_again(source)
     got = node(f"const {{ApiError,sessionChanged,notReadable,notAnswered,transientRead}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
 class FakeEl {
   constructor(tag='div'){this.tag=tag.toUpperCase();this.children=[];this.parentNode=null;this.className='';this.inert=false;this._attrs={};this._connected=false;}
@@ -2095,7 +2108,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
   if(hasShown){if(waited)body.append(line);body.append(form);main.append(body);}else main.append(body);
   renderSerial=1;quietRenderSerial=1;deferredPlannerBar=null;
   leaveCheck=dirty?()=>true:null;pendingLeave=null;
-  refreshFailed=false;pageFailed=false;redrawOwed=false;
+  refreshFailed=false;pageFailed=false;redrawOwed=false;again.anew();
   updateCalls=0;updateResult=update;staleCalls=[];orientCalls=0;leavingAllowed=false;leavingCalls=[];retryCalls=0;reloaded=0;
   """ + restore_frame + "\n" + restore_shown + r"""
   listening=0;
@@ -2125,6 +2138,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
     pageFailed,
     refreshFailed,
     redrawOwed,
+    readAgain: again.paused(),
     loadedView: main.getAttribute('data-loaded-view'),
     loadedTab: main.getAttribute('data-loaded-tab'),
     noticeCount: notices.length,
@@ -2253,16 +2267,16 @@ console.log(JSON.stringify(out));""")
     # 8. A schedule keeps its days whenever the server gave no usable answer (#4397), and asks again when it was only unavailable.
     for case in ('scheduleUnavailable', 'scheduleNoAnswer', 'scheduleUnreadable', 'scheduleFault'):
         assert got[case]['formKept'] and got[case]['refreshFailed'] and not got[case]['gone'], case
-        assert got[case]['redrawOwed'] is (case != 'scheduleFault'), case
-    assert not got['serverError']['redrawOwed']
+        assert got[case]['readAgain'] is (case != 'scheduleFault'), case
+    assert not got['serverError']['readAgain']
     # So does every other page, also under an answer that is not data.
     assert got['unreadableElsewhere']['formKept'] and got['unreadableElsewhere']['staleCalls'] == [[True, 200]]
-    assert got['unreadableElsewhere']['redrawOwed']
+    assert got['unreadableElsewhere']['readAgain']
 
     # A page that stayed while the person waited for it to be read again: failed, it can be used, as possibly old, without the
     # line that said it was loading; refused, nothing of it is left.
     assert got['stayedThenFailed']['formKept'] and got['stayedThenFailed']['usable'] and not got['stayedThenFailed']['loadingLine']
-    assert got['stayedThenFailed']['staleCalls'] == [[True, 503]] and got['stayedThenFailed']['redrawOwed']
+    assert got['stayedThenFailed']['staleCalls'] == [[True, 503]] and got['stayedThenFailed']['readAgain']
     assert got['stayedThenRefused']['bodyWiped'] and got['stayedThenRefused']['usable'] and not got['stayedThenRefused']['loadingLine']
     assert got['stayedThenRefused']['staleCalls'] == []
 

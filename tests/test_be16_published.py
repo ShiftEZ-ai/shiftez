@@ -323,7 +323,7 @@ def test_single_absence_reports_only_current_change_causes_and_the_actual_open_p
         assert set(cause['action']['scope']['shift_ids']) <= {session['id']}
         assert '2 sessions' not in cause['sentence']
     assert summary['summary']['places_open'] == 1
-    assert {c['id'] for c in result['fix_list_delta']['causes']} <= {c['id'] for c in summary['causes']}
+    assert set(result['fix_list_delta']['lean_patch']['rows']) <= {c['id'] for c in summary['causes']}
 
 
 def test_amendment_notice_reaches_removed_person_with_own_before_after(h):

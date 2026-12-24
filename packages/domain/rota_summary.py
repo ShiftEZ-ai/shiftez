@@ -4,6 +4,7 @@ from .recurrence import inactive
 from datetime import date, timedelta
 import hashlib
 import json
+from .fix_list_delta import fix_list_delta, lean_patch
 from .quotas import QUOTA_DEVIATION_CODES, rounding_words
 from .time import DEFAULT_TIME_ZONE, aware
 
@@ -687,22 +688,6 @@ def checked_at(check):
     return aware(check['evaluated_at']).isoformat().replace('+00:00', 'Z') if check.get('evaluated_at') else None
 
 
-def fix_list_delta(before, after):
-    """Compact upserts from the existing scoped evidence, with stable decision IDs."""
-    def compact(cause):
-        return {**cause, 'evidence': []}
-    old = {c['id']: c for c in (before or {}).get('causes', [])}
-    new = {c['id']: c for c in (after or {}).get('causes', [])}
-    common = old.keys() & new.keys()
-    changed = sorted(cid for cid in common if
-        {k: v for k, v in compact(old[cid]).items() if k != 'new'} !=
-        {k: v for k, v in compact(new[cid]).items() if k != 'new'})
-    added = sorted(new.keys() - old.keys())
-    return {'cleared': sorted(old.keys() - new.keys()), 'new': added, 'changed': changed,
-            'causes': [compact(new[cid]) for cid in sorted(set(added + changed))],
-            'summary': (after or {}).get('summary')}
-
-
 def fix_list_effect_projection(before_data, before_validation, after_data, after_validation):
     """Owned presentation hook for the shared D6/rota-adjustment effect service."""
     phases = []
@@ -734,7 +719,7 @@ def remember_fix_list(previous, current, *, submitted=False, accepted_issues=(),
                                  **settled_assignment_limits(previous or {}, current)}
     # Reset needs a second pass so the stored delta carries the state-aware `since` receipt.
     after = rota_summary(current, accepted_issues=accepted_issues, compact=True, cache=summary_cache)['fix_list']
-    current['fix_list_delta'] = fix_list_delta(before, after)
+    current['fix_list_delta'] = {**fix_list_delta(before, after), 'lean_patch': lean_patch(before, after)}
     return current
 
 

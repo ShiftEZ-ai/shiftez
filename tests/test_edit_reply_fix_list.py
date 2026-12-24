@@ -10,10 +10,9 @@ from sqlalchemy import event, select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import BulkApplyResult
+from tests.fix_list_pages import assert_every_edit_is_a_reload, visit
 from tests.test_be18_command_latency import edit
 from tests.test_bulk_draft_session_creation import creation
-from tests.test_client_draft_edit_lifecycle import app_fn
-from tests.test_client_read_recovery import run
 from tests.test_scoped_job_inputs import apply, proposal
 
 DATABASES = ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)]
@@ -63,7 +62,7 @@ def test_an_edit_its_retry_and_its_undo_carry_the_delta_and_no_whole_list(h):
     after = whole_list(h, workspace)
     assert 'fix_list' not in reply
     delta = reply['fix_list_delta']
-    assert {'cleared', 'new', 'changed', 'causes', 'summary'} <= delta.keys()
+    assert {'cleared', 'new', 'new_marks', 'changed', 'lean_patch', 'summary'} == delta.keys()
     assert delta['cleared'] or delta['new'] or delta['changed']
     assert (delta['summary']['must'], delta['summary']['could']) == (after['summary']['must'], after['summary']['could'])
     assert reply['health']['checked'] and reply['delta'] and reply['issues'] and reply['shifts']
@@ -151,34 +150,15 @@ def test_an_applied_auto_schedule_and_a_check_still_carry_the_whole_list(h):
     assert [c['id'] for c in checked['fix_list']['causes']] == [c['id'] for c in listed['causes']]
 
 
-def test_a_page_open_since_before_this_change_draws_the_same_list_from_the_reply(h, client_modules):
-    """The page's code did not change, so this is the released page too: a real reply, as sent now and as sent before."""
+def test_a_whole_list_beside_the_delta_changes_nothing_on_the_page(h, client_modules, tmp_path):
+    """A stored reply from the release before has both. A page from that release takes a delta only with `causes`, so it
+    reads the list after a reply without them."""
     workspace = drafted(h)
-    held = whole_list(h, workspace, 'lean')
+    states = [{view: whole_list(h, workspace, view) for view in ('lean', 'full')}]
     reply = fill(h, workspace)
-    undone = h.command('coordinator', 'workspace.undo', {'reason': 'Take the person off again'}, target=workspace['id'],
-                       revision=reply['workspace']['revision'], hydrate_validation=False)
-    full = whole_list(h, workspace)
-    source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    run(client_modules, app_fn(source, 'forgetDraftFixes') + app_fn(source, 'applyFixReply') + app_fn(source, 'settleDone')
-        + f"const held={json.dumps(held)},replies={json.dumps([reply, undone])},full={json.dumps(full)};" + r"""
-const {applyFixDelta,fixDeltaOf,agrees,deltaWords,lastFixList,forgetFixList}=await mod('fix_list.js');
-const causeShifts=c=>[...new Set([...(c.shift_ids||[]),...(c.action?.scope?.shift_ids||[])])];
-const fixKey=(revision,v)=>JSON.stringify([revision,v?.evaluated_at??null,v?.scope??null]);
-const fixReading=new Map(),fixInputs=new WeakMap(),scheduleCache={drafts:new Map()},id=replies[0].workspace.id;
-let fixCache,fixFocus,fixPanelRota='',fixDraws=0;
-const draw=shape=>{
-  fixCache=new Map([[id,{key:'held',list:structuredClone(held)}]]);fixFocus={rota:id,done:new Map()};
-  return replies.map(r=>{const seen=shape(structuredClone(r));applyFixReply(seen);
-    assert.ok(fixCache.has(id),'the list held is kept and brought up to date, not dropped');
-    return structuredClone({words:deltaWords(seen),entry:fixCache.get(id),done:[...fixFocus.done]});});
-};
-const now=draw(r=>r),before=draw(r=>({...r,fix_list:full}));
-assert.ok(replies.every(r=>!('fix_list' in r)));
-assert.deepEqual(now,before);
-assert.equal(now[0].entry.list.revision,replies[0].workspace.revision);
-assert.equal(now[0].entry.list.summary.must,replies[0].fix_list_delta.summary.must);
-assert.ok(now[0].done.length,'the session just filled is ticked off');
-assert.equal(now[1].done.length,0);
-assert.equal(now[1].entry.list.summary.must,held.summary.must);
-""")
+    states.append({view: whole_list(h, workspace, view) for view in ('lean', 'full')})
+    assert 'causes' not in reply['fix_list_delta']
+    now, before = (visit(client_modules, tmp_path, states, [{'name': 'assign', 'reply': shown}])
+                   for shown in (reply, {**reply, 'fix_list': states[0]['full']}))
+    assert_every_edit_is_a_reload(now)
+    assert now == before

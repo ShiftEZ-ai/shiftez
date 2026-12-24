@@ -324,6 +324,7 @@ class LiveChange(Schema):
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
     fix_list_delta: dict[str, Any] | None = None
+    workspace_reread_required: bool = False
     # The write's Idempotency-Key is delivered only to its authenticated writer. The sending page can skip a
     # change it has already received in the write reply.
     command: str | None = None
@@ -5669,6 +5670,8 @@ class FixListLeanCause(Schema):
     exception_allowed: bool | None = None
     acknowledgement: dict[str, Any] | None = None
     attribution: FixListLeanAttribution | None = None
+    summary: str | None = None
+    evidence_hash: str | None = None
 
 
 class FixListLeanSummary(Schema):
@@ -5787,11 +5790,23 @@ class FixList(Schema):
     rule_notices: list[DutyRelativeDateNotice] = Field(default_factory=list)
 
 
+class FixListLeanPatch(Schema):
+    """How the lean Fix list before an edit becomes the one after it (packages/domain/fix_list_delta.py). It applies only
+    to the list whose digest is `base`, and only when the result has the digest `result`; otherwise read the list."""
+    base: str | None = None
+    result: str
+    rows: dict[str, dict[str, Any]]  # each new or changed cause by ID: the difference from its row before
+    place: list[list[int | str]]  # [index, id] of each new or moved cause; the others keep their order
+    review_items: str | None = None  # the digest of the list's review items after the edit
+
+
 class FixListDelta(Schema):
     cleared: list[str]
     new: list[str]
+    new_marks: list[str] = Field(default_factory=list)
     changed: list[str]
-    causes: list[FixListCause]
+    wire_version: int | None = Field(default=None, ge=2)
+    lean_patch: FixListLeanPatch | None = None  # absent: read the list again
     summary: FixListSummary | None = None
 
 

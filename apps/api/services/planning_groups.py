@@ -625,10 +625,9 @@ def review_projection(db, workspace, fix_list, *, data, versions):
     context = fix_list['planning_context']
     resolver = GroupResolver(data, versions)
     causes = {c['id']: c for c in fix_list['causes']}
-    items = []
-    for item in fix_list['review_items']:
-        source = item['source']
-        ids = []
+
+    def group_ids(item):
+        source, ids = item['source'], []
         if versions and source.get('person_id'):
             interval = {'id': 'review', '_date_projection': True,
                 'start': local_midnight(date.fromisoformat(str(source.get('starts_on') or workspace.starts_on)), data['organisation']['timezone']),
@@ -637,13 +636,8 @@ def review_projection(db, workspace, fix_list, *, data, versions):
             ids = [primary['group_id']] if primary else []
         elif item['id'] in causes:
             ids = causes[item['id']]['attribution']['group_ids']
-        items.append({**item, 'group_ids': ids, 'author_identity_id': source.get('by'),
-            'at': source.get('at'), 'sentence': source.get('sentence') or item.get('name') or item['kind'],
-            'rule_id': source.get('policy_id')})
-    names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
-        m.Identity.id.in_({item['author_identity_id'] for item in items} - {None}))).all()) if items else {}
-    for item in items:
-        item['author_name'] = names.get(item['author_identity_id'])
+        return ids
+    items = authored_review_items(db, fix_list['review_items'], group_ids)
     owners = owner_names(db, versions)
     last = last_group_changes(db, workspace, group_ids={g['group_id'] for g in context['groups']})
     active = set(db.scalars(select(m.Job.read_metadata['input_snapshot']['planning_group_id'].as_string()).where(
@@ -653,6 +647,17 @@ def review_projection(db, workspace, fix_list, *, data, versions):
         'groups': [{**g, 'adjustments': sum(g['group_id'] in item['group_ids'] for item in items
             if item['kind'] != 'acknowledged_gap'), **owners[g['group_version_id']],
             'last_change': last.get(g['group_id']), 'active_run': g['group_id'] in active} for g in context['groups']]}}
+
+
+def authored_review_items(db, review_items, group_ids=lambda item: []):
+    """The Fix list's review items with their authors and groups; a department without scheduling groups has none."""
+    items = [{**item, 'group_ids': group_ids(item), 'author_identity_id': item['source'].get('by'),
+              'at': item['source'].get('at'),
+              'sentence': item['source'].get('sentence') or item.get('name') or item['kind'],
+              'rule_id': item['source'].get('policy_id')} for item in review_items]
+    names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
+        m.Identity.id.in_({item['author_identity_id'] for item in items} - {None}))).all()) if items else {}
+    return [{**item, 'author_name': names.get(item['author_identity_id'])} for item in items]
 
 
 def owner_names(db, versions):

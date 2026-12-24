@@ -2746,8 +2746,10 @@ export type FixListCause = {
 export type FixListDelta = {
   "cleared": Array<string>;
   "new": Array<string>;
+  "new_marks"?: Array<string>;
   "changed": Array<string>;
-  "causes": Array<FixListCause>;
+  "wire_version"?: number | null;
+  "lean_patch"?: FixListLeanPatch | null;
   "summary"?: FixListSummary | null;
 };
 
@@ -2832,6 +2834,16 @@ export type FixListLeanCause = {
   "exception_allowed"?: boolean | null;
   "acknowledgement"?: Record<string, unknown> | null;
   "attribution"?: FixListLeanAttribution | null;
+  "summary"?: string | null;
+  "evidence_hash"?: string | null;
+};
+
+export type FixListLeanPatch = {
+  "base"?: string | null;
+  "result": string;
+  "rows": Record<string, Record<string, unknown>>;
+  "place": Array<Array<number | string>>;
+  "review_items"?: string | null;
 };
 
 export type FixListLeanSummary = {
@@ -3519,6 +3531,7 @@ export type LiveChange = {
   "validation"?: Record<string, unknown> | null;
   "health"?: Record<string, unknown> | null;
   "fix_list_delta"?: Record<string, unknown> | null;
+  "workspace_reread_required"?: boolean;
   "command"?: string | null;
 };
 

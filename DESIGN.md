@@ -349,6 +349,8 @@ and a desktop window narrowed below it gets the same rule at once.
   Phones keep the page with the same rows and Assign (the phone exception for this flow); `#schedule/issues` stays the
   full collection (saved views, Group, Sort, All checks).
   - **After an Assign:** the edit's own `fix_list_delta` updates the panel and the phone page in place, with no read.
+    It applies only when its digests prove the result is the list a reload shows (`fix_delta.ts`); otherwise, and always
+    with scheduling groups, the page reads the list again.
     The session it fixed becomes ✓ who, the focus stays on a session that is still open or moves on, and the counts are
     the delta's ("Checking…" until the complete check lands, which is the next read). One source: the footer,
     its Rota health popover and the panel all read that delta, then the next full read; no surface keeps a count of its

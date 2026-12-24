@@ -90,7 +90,9 @@ def test_edit_queues_coalesced_check_and_worker_stores_exact_complete_result(h, 
     assert result['health']['checked'] is False and 'fix_list' not in result
     assert result['health']['summary']['fix_list']['summary']['stale'] is True
     assert not result['delta'].get('summary_counts')
-    assert not result['fix_list_delta']['causes']
+    # Its check is still to run: the page keeps the list it has.
+    patch = result['fix_list_delta']['lean_patch']
+    assert patch['base'] == patch['result'] and not patch['rows'] and not patch['place']
     assert queued == [w['id']]
     w = result['workspace']
     refused = h.command('coordinator', 'workspace.submit', {'reason': 'Submit draft'}, w['id'], w['revision'], status=409)

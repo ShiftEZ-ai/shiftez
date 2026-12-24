@@ -208,7 +208,9 @@ def test_a_long_announcement_wraps_and_keeps_its_lines_its_list_and_its_link(bro
         expect(read).to_be_visible()
         assert page.evaluate(wide) == [0, 0, 0]
         box, title = second.bounding_box(), second.locator("strong").bounding_box()
-        assert title["x"] + title["width"] <= box["x"] + box["width"] + 1 and title["height"] > 30  # wrapped, inside its card
+        assert title["x"] + title["width"] <= box["x"] + box["width"] + 1  # inside its card, nothing cut away
+        assert second.locator("strong").evaluate("n => n.scrollWidth - n.clientWidth") == 0
+        assert size[0] > 390 or title["height"] > 30  # the wide card has room for 65 letters on one line, the phone has not
         expect(second.get_by_role("button", name=re.compile("^Read"))).to_have_count(0)  # nothing more to read
         assert text.bounding_box()["height"] < 100
         first.scroll_into_view_if_needed()

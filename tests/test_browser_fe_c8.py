@@ -317,6 +317,40 @@ def test_ending_a_permission_shows_ended_at_once(browser, live_server, h, answer
         context.close()
 
 
+def test_what_is_half_typed_on_a_page_survives_its_own_save(browser, live_server, h):
+    """The dialog has closed and the person types in a search box of the page, before the page is read again after their
+    save. The text stays in sight for the whole wait, and the new page has it, with the caret where it was."""
+    self_approval(h, 'coordinator', 'approver')
+    context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='access/routes')
+    account, held, over = [], [], []
+    try:
+        row, form = end_permission(page, h, 'Fictional both')
+        page.route('**/api/self-approval', lambda route: route.continue_() if over else held.append(route))
+        page.route('**/api/me', lambda route: route.continue_() if over or account else account.append(route))
+        save_dialog(form, 'End permission')
+        wait_held(page, account)  # read before the page is drawn again
+        search = page.get_by_role('searchbox', name='Search permissions', exact=True)
+        search.click()
+        page.keyboard.type('Cover in')
+        page.keyboard.press('ArrowLeft')
+        account[0].continue_()
+        wait_held(page, held)
+        page.wait_for_timeout(1000)  # longer than the page skeleton waits before it shows
+        assert search.input_value(timeout=1000) == 'Cover in', 'what was typed went out of sight'
+        over.append(True)
+        with page.expect_response('**/api/self-approval'):
+            held[0].continue_()
+        expect(page.locator('#main [inert]')).to_have_count(0)
+        expect(search).to_be_focused()
+        expect(search).to_have_value('Cover in')
+        assert search.evaluate('box => box.selectionStart') == 7
+        page.keyboard.type('X')
+        expect(search).to_have_value('Cover iXn')
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_a_page_read_again_after_a_save_goes_with_the_right_to_it(browser, live_server, h):
     """The person's own role ends while their save is on its way, and the page hears of it only from its next read of the
     account. Nothing of the page may stay while the rest is still being read."""

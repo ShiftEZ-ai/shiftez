@@ -5,9 +5,10 @@ import pytest
 from playwright.sync_api import expect, Error as PlaywrightError
 from .browser_acceptance_support import shot
 from .browser_seed import seeded
-from .test_browser import reads_settled, wait_held, session_action, browser, live_server, sign_in, navigate, save_dialog, open_scheduling, pick_view, session_row, open_session, planner_filter, filter_pick, toolbar, close_popover
+from .test_browser import reads_settled, wait_held, session_action, browser, live_server, sign_in, navigate, save_dialog, open_scheduling, pick_view, session_row, open_session, planner_filter, filter_pick, toolbar, close_popover, planner_tool
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
+from .test_browser_session_address import escape_from_nowhere
 pytestmark=pytest.mark.browser
 
 
@@ -280,6 +281,179 @@ def test_assign_anyway_labels_distinguish_strength(browser, live_server, h, sche
         with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST'):
             blocked.locator('button.armed').click()
         assert [p['override_reason'] for p in h.detail(w)['shifts'][0]['participants']] == ['Only cover available this morning']
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('way', ['nowhere', 'field', 'grid', 'button'])
+def test_a_typed_reason_is_asked_about_before_the_session_panel_closes(browser, live_server, h, way):
+    """Every way to close the panel asks once a reason is typed; an empty one, or none, closes at once."""
+    w = _two_strengths_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        opener = page.locator('.wk-grid button.pchip.empty, .wk-grid button.pchip.gap').first
+        opener.click()
+        panel = page.locator('.wk-panel')
+        breaking = panel.get_by_role('button', name=re.compile(r'^Break rule and assign ')).first
+        breaking.click()
+        reason = panel.get_by_role('textbox', name=re.compile(r'^Reason to assign .+ against the rule$'))
+
+        def close():
+            if way == 'button':
+                panel.get_by_role('button', name='Close panel', exact=True).click()
+                return
+            if way == 'nowhere':
+                escape_from_nowhere(page)
+                return
+            (reason if way == 'field' else opener).focus()
+            page.keyboard.press('Escape')
+
+        reason.fill('Only cover this morning')
+        close()
+        expect(panel.get_by_role('alert').filter(has_text='Not saved.')).to_be_visible()
+        panel.get_by_role('button', name='Keep editing', exact=True).click()
+        expect(reason).to_have_value('Only cover this morning')
+        close()
+        panel.get_by_role('button', name='Discard changes', exact=True).click()
+        expect(panel).to_have_count(0)
+        assert not h.detail(w)['shifts'][0]['participants']
+        opener.click()
+        breaking.click()
+        expect(reason).to_be_visible()
+        close()  # nothing typed
+        expect(panel).to_have_count(0)
+    finally:
+        context.close()
+
+
+def _typed_reason(page, name='Only cover this morning'):
+    """The panel's fill list with a reason typed under "Break rule and assign", for the first open place of the week."""
+    page.locator('.wk-grid button.pchip.empty, .wk-grid button.pchip.gap').first.click()
+    panel = page.locator('.wk-panel')
+    panel.get_by_role('button', name=re.compile(r'^Break rule and assign ')).first.click()
+    reason = panel.get_by_role('textbox', name=re.compile(r'^Reason to assign .+ against the rule$'))
+    reason.fill(name)
+    return panel, reason
+
+
+@pytest.mark.parametrize('to', ['whole', 'next', 'other', 'help', 'auto', 'rules', 'editor'])
+def test_a_typed_reason_is_asked_about_before_another_panel_takes_its_place(browser, live_server, h, to):
+    w = h.shift(_two_strengths_rota(h), '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        panel, reason = _typed_reason(page)
+        head = panel.locator('.wk-panel-head')
+        fill = reason.locator('xpath=ancestor::form')
+        go, there = {
+            'whole': (lambda: panel.get_by_role('button', name='Whole session', exact=True).click(), panel.locator('.wk-session')),
+            'next': (lambda: head.get_by_role('button', name='Next session').click(), head.get_by_text('Session 2 of 2')),
+            'other': (lambda: page.locator('.wk-grid button.pchip.empty, .wk-grid button.pchip.gap').last.click(), head.get_by_text('Session 2 of 2')),
+            'help': (lambda: page.get_by_role('button', name='How to read this schedule', exact=True).click(),
+                     page.get_by_role('heading', name='How to read this schedule', exact=True)),
+            'auto': (lambda: page.get_by_role('button', name='Auto-schedule', exact=True).click(), page.locator('#auto-panel')),
+            'rules': (lambda: planner_tool(page, 'Rules in this rota'), page.get_by_role('dialog', name='Rules in this rota')),
+            'editor': (lambda: page.get_by_role('button', name='Add session', exact=True).click(),
+                       page.locator('.dock-panel').get_by_role('heading', name='Add session')),
+        }[to]
+        go()
+        question = panel.get_by_role('alert').filter(has_text='Not saved.')
+        expect(question).to_be_visible()
+        expect(there).to_be_hidden()
+        panel.get_by_role('button', name='Keep editing', exact=True).click()
+        expect(question).to_have_count(0)
+        expect(reason).to_have_value('Only cover this morning')
+        go()
+        panel.get_by_role('button', name='Discard changes', exact=True).click()
+        expect(there).to_be_visible()
+        expect(fill).to_have_count(0)
+        assert not any(s['participants'] for s in h.detail(w)['shifts'])
+    finally:
+        context.close()
+
+
+def test_a_second_escape_keeps_the_question_about_a_typed_reason(browser, live_server, h):
+    w = _two_strengths_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        panel, reason = _typed_reason(page)
+        question = panel.get_by_role('alert').filter(has_text='Not saved.')
+        escape_from_nowhere(page)
+        expect(question).to_be_visible()
+        page.keyboard.press('Escape')  # on "Keep editing"
+        expect(question).to_be_visible()
+        escape_from_nowhere(page)
+        expect(question).to_be_visible()
+        expect(reason).to_have_value('Only cover this morning')
+    finally:
+        context.close()
+
+
+def test_a_saved_reason_is_not_asked_about(browser, live_server, h):
+    w = _two_strengths_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        panel, reason = _typed_reason(page)
+        form = panel.locator('form.wk-override')
+        form.get_by_role('button', name='Break rule and assign', exact=True).click()
+        asked = []
+        page.expose_function('asked_', lambda words: asked.append(words))
+        page.evaluate("""() => new MutationObserver(() => {if (document.querySelector('.wk-panel [role=alert]')?.textContent.includes('Not saved.')) asked_('asked');})
+            .observe(document.body, {childList: true, subtree: true})""")
+        with page.expect_response(lambda r: r.url.endswith('/api/commands') and r.request.method == 'POST') as reply:
+            panel.locator('button.armed').click()
+        assert reply.value.ok
+        expect(reason).to_have_count(0)
+        reads_settled(page)
+        assert not asked
+        assert h.detail(w)['shifts'][0]['participants']
+    finally:
+        context.close()
+
+
+def test_escape_empties_the_panels_search_before_it_closes_the_panel(browser, live_server, h):
+    """As every search field: the text goes first."""
+    w = _two_strengths_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        page.locator('.wk-grid button.pchip.empty, .wk-grid button.pchip.gap').first.click()
+        panel = page.locator('.wk-panel')
+        search = panel.get_by_role('searchbox', name='Find a person', exact=True)
+        search.fill('Staff')
+        search.press('Escape')
+        expect(search).to_have_value('')
+        expect(search).to_be_focused()
+        search.press('Escape')
+        expect(panel).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('shown', ['session', 'hidden'])
+def test_escape_from_nowhere_leaves_the_focus_where_the_panel_was(browser, live_server, h, shown):
+    """What opened the panel is gone: the session it showed gets the focus, or the grid once that is hidden; keys go on from there."""
+    w = h.shift(h.workspace('Two people rota'))['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[h.seed['people'][1]])['workspace']
+    first = min(h.detail(w)['shifts'], key=lambda s: s['start'])['id']
+    context, page = sign_in(browser, live_server, 'coordinator',
+                            route=f"schedule/week/2026-10-04?edit={w['id']}&shift={first}&panel=session")
+    try:
+        panel = page.locator('.wk-panel')
+        expect(panel).to_be_visible()
+        reads_settled(page)
+        if shown == 'hidden':
+            page.get_by_role('searchbox', name='Search sessions', exact=True).fill('Staff 02')
+            expect(page.locator(f'.wk-grid button.pchip[data-shift="{first}"]')).to_have_count(0)
+        expect(panel).to_be_visible()
+        escape_from_nowhere(page)
+        expect(panel).to_have_count(0)
+        focused = page.locator('.wk-grid :focus')
+        expect(focused).to_have_count(1)
+        if shown == 'session':
+            expect(focused).to_have_attribute('data-shift', first)
+        before = focused.evaluate('n => {window.before_ = n; return n.outerHTML}')
+        page.keyboard.press('ArrowRight')
+        page.wait_for_function('() => document.activeElement !== window.before_ && document.activeElement.closest(".wk-grid")')
+        assert before
     finally:
         context.close()
 

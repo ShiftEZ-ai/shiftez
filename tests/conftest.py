@@ -1,9 +1,11 @@
 """Real migrated database fixtures. Expected results are asserted independently."""
 from contextlib import closing, contextmanager, ExitStack
 import copy
+import importlib
 import inspect
 import json
 import os
+import pkgutil
 import re
 import sqlite3
 import shutil
@@ -47,7 +49,21 @@ def _load_integration_dependencies():
     make_engine, transaction, m = _make_engine, _transaction, _models
     migrate, demo_data = _migrate, _demo_data
     capture_state, restore_state = _capture_state, _restore_state
+    _load_late_modules()
     _INTEGRATION_LOADED = True
+
+
+def _load_late_modules():
+    """Import every product module now, also those the product imports only when a request needs them.
+
+    Such a module copies names as it is first imported (``from ... import name``). If a test had replaced one of them
+    at that moment, the module would keep the stand-in for the rest of the process, after monkeypatch's undo."""
+    import apps
+    import packages
+    for package in (apps, packages):
+        for module in pkgutil.walk_packages(package.__path__, package.__name__ + "."):
+            importlib.import_module(module.name)
+
 
 TEST_PASSWORD = 'obviously-fake-test-password-123!'
 LISTED_PASSWORD = "synthetic straße password 45!"
@@ -448,6 +464,13 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.integration if _uses_boundary(item) else pytest.mark.unit)
         elif layers == ['unit'] and _uses_boundary(item):
             raise pytest.UsageError(f"{item.nodeid}: unit test uses an integration boundary")
+
+
+def pytest_collection_finish(session):
+    """The collected tests and modules live as long as the process: full collections need not walk them again."""
+    import gc
+    gc.collect()
+    gc.freeze()
 
 
 @pytest.fixture

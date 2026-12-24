@@ -14,6 +14,7 @@ from packages.domain.solver_control import SolverControl
 from packages.domain.solver_resume import prepared_state, resume_key
 from tests.test_organisation_isolation import second_organisation
 from tests.test_solver_diagnostic_continuation import shortfall
+from tests.test_stored_check_after_apply import assert_check_current
 
 
 def linked(h, count=2, *, with_fixed=False, private_terminal=False):
@@ -83,6 +84,7 @@ def test_three_linked_drafts_use_saved_receipts_and_per_apply_undo(cp_sat_engine
         work(h)  # The sequence checks and applies the retained proposal.
         step = detail(h, sequence)['steps'][index]
         assert step['status'] == 'applied'
+        assert_check_current(h, draft)
         saved = h.detail(draft)
         assert step['saved_content_revision'] == saved['workspace']['content_revision']
         assert {p['id'] for shift in saved['shifts'] for p in shift['participants'] if p['fixed']} == fixed_ids[index]
@@ -135,6 +137,7 @@ def test_undo_while_next_step_waits_stops_the_sequence(cp_sat_engine, after_free
     ('unknown', 'inconclusive'), ('stale', 'stale'), ('stale-conflict', 'stale'), ('stale-unknown', 'stale'),
     ('held', 'held'), ('cancel', 'cancelled'), ('cancel-running', 'cancelled'), ('coverage', 'failed'), ('access', 'failed'),
     ('revoked-during-conflict', 'failed'), ('proposal-changed-during-unknown', 'stale'),
+    ('proposal-replaced-in-place', 'stale'),
 ])
 def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, outcome, expected):
     stale_proofs = {
@@ -201,13 +204,16 @@ def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, ou
                 revoke()
             else:
                 monkeypatch.setattr(generation_reconciliation, 'solve_continuation', revoke)
-        elif outcome == 'proposal-changed-during-unknown':
+        elif outcome in {'proposal-changed-during-unknown', 'proposal-replaced-in-place'}:
             def replace_proposal(*_args, **_kw):
                 with transaction(h.app.state.engine, write=True) as db:
                     row = db.get(m.Job, job.id)
                     row.result = {**row.result, 'optimality_proven': False}
-                    row.revision += 1
-                return 'inconclusive', 'UNKNOWN'
+                    if outcome == 'proposal-changed-during-unknown':
+                        row.revision += 1
+                        return 'inconclusive', 'UNKNOWN'
+                # The later draft can still be scheduled, so the sequence goes on to apply what it judged.
+                return 'feasible', 'FEASIBLE'
             monkeypatch.setattr(generation_reconciliation, 'solve_continuation', replace_proposal)
     if outcome in {'access', 'revoked-during-conflict'}:
         worker.process_one(h.app.state.engine, settings=h.settings, solver_workers=1)
@@ -223,6 +229,9 @@ def test_step_refusals_never_queue_the_next_draft(cp_sat_engine, monkeypatch, ou
             assert stopped['error_code'] == 'STALE_REVISION'
         if outcome == 'proposal-changed-during-unknown':
             assert stopped['error_code'] == 'STALE_INPUTS'
+        if outcome == 'proposal-replaced-in-place':
+            # Same run revision and changes: only the identity of the result the sequence judged refuses it (3851).
+            assert stopped['error_code'] == 'PROPOSAL_CHANGED'
         if expected == 'stale':
             assert stopped['solver_status'] is None
             assert 'apply_receipt_id' not in stopped['steps'][0]

@@ -4,7 +4,7 @@ import {onlyRotaCoordinator} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
-import {sidePanel,claimSlot,panelHead,panelResizeButton} from './side_panel.js';
+import {sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
 import {select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,knownRevision,onSessionReset,ownErrors,rotaMeta,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import type {Context} from './forms.js';
@@ -31,6 +31,7 @@ import {clashMark,clashNote,clashTag,clashesOf} from './double_booking.js';
 import {scheduleEmpty,SCHED_VIEWS} from './schedule.js';
 import {wishWords} from './wishes.js';
 import {menu as openMenu,menuSource,alive,whenPageMounts} from './dom.js';  // the shared menu (UX › controls S2b)
+import {guard,panelSearch} from './dom.js';
 import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -87,6 +88,8 @@ export interface WeekHooks {
   onPanel?:(show:()=>void)=>void;
   /** The actual session after a panel opens, changes or closes, for an explicit detail-link address. */
   onPanelChange?:(shift:string|null)=>void;
+  /** The person closes the panel: a link still about to open its session gives way. */
+  onPanelClose?:()=>void;
   /** Open the fill panel for a session from another view (switches to the week that contains it). */
   fill?:(shift:Row)=>void;
   /** The schedule toolbar's first action, named when a period is empty: Add session (a draft) or New draft (planners, no draft). */
@@ -242,7 +245,19 @@ const searched=(s:Row)=>((s.participants||[]) as Row[]).some(p=>weekView.matchPe
 const cellKey=(r:{type:string;place:string;time:string},day:string)=>`${r.type}|${r.place}|${r.time}|${day}`;
 let panel:Panel|null=null;
 /** The panel owner of the planner view on screen: every view opens a session in the one session panel (S-09). */
-let openCurrent:{open:(next:Omit<Panel,'workspace'>)=>void;root:HTMLElement}|null=null;
+let openCurrent:{open:(next:Omit<Panel,'workspace'>)=>void;close:()=>void;leave:Leave;root:HTMLElement}|null=null;
+/** Esc with the focus on nothing closes it too, as it does a docked panel (side_panel.ts). On the window, and only from
+ *  the first planner view drawn (these modules import each other: at load, its turn among the listeners is not certain),
+ *  so whatever is in front has had the key: a menu, a docked panel, a drag, a selection, a locked rule. */
+let escapeHeard=false;
+function hearEscape(){
+  if(escapeHeard)return;escapeHeard=true;
+  window.addEventListener('keydown',e=>{
+    if(e.key!=='Escape'||e.defaultPrevented||e.target!==document.body||!panel||!openCurrent?.root.isConnected||document.querySelector('dialog[open],.popover,.hovercard,.side-panel.resizing'))return;
+    e.preventDefault();openCurrent.close();});
+}
+/** Runs `next`, which puts something else in the session panel's place: at once, or after a reason typed in it is given up. */
+export function leaveWeekPanel(next:()=>void){if(openCurrent?.root.isConnected)openCurrent.leave(next);else next();}
 /** Opens the session panel beside the planner view shown (any layout); false when no planner view is shown (the
  *  published schedule opens the same content read-only in a docked panel instead). */
 export function openSession(shift:Row):boolean{
@@ -766,6 +781,9 @@ let drawn:{workspace:string;shifts:Map<string,string>}|null=null;
 /** The grid is redrawn on every change: a control is found again by its class and name. */
 const focusKey=(n:HTMLElement)=>n.getAttribute('aria-label')||n.className+'|'+(n.textContent||'').trim();
 let panelOpener='';
+/** A session's own button in the view: its first name or open place, else whatever stands for it. */
+function sessionButton(root:HTMLElement,id:string){const q=CSS.escape(id);
+  return root.querySelector<HTMLElement>(`button.pchip[data-shift="${q}"]`)||root.querySelector<HTMLElement>(`button[data-session~="${q}"],[data-session~="${q}"] button`);}
 /** One panel, cache and Resolve lifecycle for the planner's calendar and collection renderers. */
 export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks:WeekHooks,nav:HTMLElement,layout:HTMLElement,build?:()=>HTMLElement){
   const root=el('div',{class:'wk'},nav,layout),w=data.workspace,zone=ctx.me.organisation.timezone,days=period.days;
@@ -776,7 +794,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   const placeName=(s:Row)=>shiftPlace(ctx,s);
   // A panel opening, closing or changing leaves the grid as it is (it does not depend on the panel; the ring is
   // panelHighlight): only the panels are drawn again (perf PL-02). Anything else draws the view again.
-  const redraw=(opener?:string,panelOnly=false)=>{if(!root.isConnected)return;
+  const redraw=(opener?:string,panelOnly=false,lost?:{shown:string})=>{if(!root.isConnected)return;
     const had=document.activeElement instanceof HTMLElement&&root.contains(document.activeElement)?document.activeElement:null;
     const active=document.activeElement instanceof HTMLElement?document.activeElement:null;
     if(opener)panelOpener=opener;else if(panel&&active&&active!==document.body&&!active.closest('.wk-panel'))panelOpener=focusKey(active);
@@ -788,26 +806,34 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     // or else to the same control in the new grid.
     // A panel drawn beside the kept grid takes the focus from the control that opened it.
     const into=panelOnly&&!!panel&&!active?.closest('.wk-panel')?.isConnected;
-    if((had&&!had.isConnected)||(panel&&active&&!next.contains(active))||into){
+    if((had&&!had.isConnected)||(panel&&active&&!next.contains(active))||into||lost){
       const same=(key:string)=>[...next.querySelectorAll<HTMLElement>('button,[tabindex]')].find(n=>focusKey(n)===key);
       // ↑ ↓ in the panel head keep the focus on the arrow pressed; otherwise Close.
       const head=panel?next.querySelector<HTMLElement>('.wk-panel-head'):null,pressed=active?.closest('.wk-panel-head')?focusKey(active):'';
-      const to=head?[...head.querySelectorAll<HTMLElement>('button')].find(n=>pressed&&focusKey(n)===pressed&&!(n as HTMLButtonElement).disabled)||head.querySelector<HTMLElement>('button[aria-label^="Close"]'):panel?null:same(panelOpener)||[...document.querySelectorAll<HTMLElement>('button')].find(n=>focusKey(n)===panelOpener)||(had?same(focusKey(had)):null);
+      const to=head?[...head.querySelectorAll<HTMLElement>('button')].find(n=>pressed&&focusKey(n)===pressed&&!(n as HTMLButtonElement).disabled)||head.querySelector<HTMLElement>('button[aria-label^="Close"]'):panel?null:same(panelOpener)||[...document.querySelectorAll<HTMLElement>('button')].find(n=>focusKey(n)===panelOpener)||(had?same(focusKey(had)):null)||(lost?sessionButton(next,lost.shown)||next.querySelector<HTMLElement>('[role=grid] [tabindex="0"]'):null);
       if(!panel)panelOpener='';
       if(to){if(panel)to.focus({preventScroll:true});else focusQuietly(to);}
     }};
+  // A reason typed under "Break rule and assign" and not being saved: the person is asked before anything takes its place.
+  let panelGuard:ReturnType<typeof guard>|null=null;
+  const typed=()=>[...layout.querySelectorAll<HTMLFormElement>('.wk-panel .wk-cands:not([aria-busy=true]) form.wk-override')].filter(f=>f.querySelector('input')?.value.trim());
+  const leave:Leave=next=>{if(typed().length)panelGuard!.tryCloseThen(()=>{typed().forEach(f=>f.remove());next();});else next();};
   // Published renderers keep their read-only opener and never consume planner panel state.
   if(hooks.open)return {root,redraw,openPanel,rulesFor};
-  openCurrent={open:openPanel,root};setSessionOpener(openSession);
+  openCurrent={open:openPanel,close:leavePanel,leave,root};hearEscape();setSessionOpener(openSession);
   if(panel&&panel.workspace!==w.id){panel=null;panelOpener='';}
   function rulesFor(s:Row){
     const key=`${w.id}:${held().workspace.revision}:${s.id}`;
     if(!ruleCache.has(key))ruleCache.set(key,get<Row>(`/api/workspaces/${w.id}/shifts/${s.id}/rules`).catch(e=>{ruleCache.delete(key);throw e;}));
     return ruleCache.get(key)!;
   }
-  function openPanel(next:Omit<Panel,'workspace'>){claimSlot();const active=document.activeElement,from=active instanceof HTMLElement&&active!==document.body&&!active.closest('.wk-panel')?focusKey(active):'';
-    const show=()=>{panel={workspace:w.id,...next};redrawCurrent?.(from,true);};if(hooks.onPanel)hooks.onPanel(show);else show();}
-  function closePanel(){stopAsking('panel');panel=null;resolve.active=false;redraw(undefined,true);}
+  function openPanel(next:Omit<Panel,'workspace'>){const active=document.activeElement,from=active instanceof HTMLElement&&active!==document.body&&!active.closest('.wk-panel')?focusKey(active):'';
+    const show=()=>{panel={workspace:w.id,...next};redrawCurrent?.(from,true);};leave(()=>{claimSlot();if(hooks.onPanel)hooks.onPanel(show);else show();});}
+  /** `byPerson` with the focus on nothing: it goes back to what opened the panel, else to the session it showed, else to the grid. */
+  function closePanel(byPerson=false){const lost=byPerson&&document.activeElement===document.body,shown=panel?.shift||'';
+    stopAsking('panel');hooks.onPanelClose?.();panel=null;resolve.active=false;redraw(undefined,true,lost?{shown}:undefined);}
+  /** The person closes it (Esc, ×). */
+  function leavePanel(){leave(()=>closePanel(true));}
   function drawPanels(){
     layout.querySelectorAll(':scope>.wk-panel').forEach(n=>n.remove());
     // Resolve mode: the next issue opens by itself; the person can still move around inside its panel.
@@ -822,26 +848,26 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
 
     // A published session around the draft (context) is not in the draft: it is the one drawn.
     const shift=panel?.shift?now.shifts.find(s=>s.id===panel!.shift)||data.shifts.find(s=>s.context&&s.id===panel!.shift):undefined;
-    if(panel?.kind==='help')layout.append(helpPanel(closePanel));
+    if(panel?.kind==='help')layout.append(helpPanel(()=>closePanel(true)));
     else if(panel&&shift){
       const cover=coverOf(now);
       // ↑ ↓ step through the sessions the view shows (its filters), each as held now; one gone since is skipped.
       const byId=new Map(now.shifts.map(s=>[s.id,s]));
       const range=data.shifts.filter(s=>!s.context&&days.includes(dayOf(s))).map(s=>now===data?s:byId.get(s.id)).filter(s=>s!==undefined)
         .sort((a,b)=>String(a.start).localeCompare(String(b.start))||String(a.id).localeCompare(String(b.id)));
-      const aside=sessionPanel(ctx,now,shift,panel,hooks,{when:formatDutySpan(shift.start,shift.end,zone,{weekday:true,sameDaySep:' · '}),place:placeName(shift),cover:cover.get(shift.id),rulesFor,close:closePanel,open:openPanel,range,highlight:()=>highlightFocus(root,w.id)});
+      const aside=sessionPanel(ctx,now,shift,panel,hooks,{when:formatDutySpan(shift.start,shift.end,zone,{weekday:true,sameDaySep:' · '}),place:placeName(shift),cover:cover.get(shift.id),rulesFor,close:()=>closePanel(),leave,closeAsked:leavePanel,open:openPanel,range,highlight:()=>highlightFocus(root,w.id)});
       if(resolve.active&&queue.length){
         const cur=queue[0];
-        const skip=button('Skip',()=>{resolve.skipped.add(cur.key);redraw();},'ghost small'),stop=button('Stop',()=>{resolve.active=false;panel=null;redraw();},'ghost small');
+        const skip=button('Skip',()=>leave(()=>{resolve.skipped.add(cur.key);redraw();}),'ghost small'),stop=button('Stop',()=>leave(()=>{resolve.active=false;panel=null;redraw();}),'ghost small');
         const open=queue.filter(i=>i.kind==='fill').length;
         aside.querySelector('.wk-panel-head')?.after(el('div',{class:'resolve-bar',role:'status'},el('span',{class:'resolve-count'},`${queue.length} to resolve`),el('span',{class:'resolve-what truncate'},cur.kind==='fill'?'Open place: pick someone below':'Rule problem: '+cur.label),skip,stop),
           // Many open places: one auto-schedule run fills them faster than going one by one. It runs on the open
           // sessions only, so rule problems elsewhere are reported with the result instead of stopping the run.
           ...(open>20&&hooks.autoSchedule?[el('div',{class:'resolve-tip'},
             el('span',{},`${open} open places: auto-schedule can fill them in one go, then Resolve what is left.`),
-            button('Auto-schedule',()=>{resolve.active=false;panel=null;hooks.autoSchedule!('open');},'primary small'))]:[]));
+            button('Auto-schedule',()=>leave(()=>{resolve.active=false;panel=null;hooks.autoSchedule!('open');}),'primary small'))]:[]));
       }
-      layout.append(aside);
+      layout.append(aside);panelGuard=guard(aside,closePanel,true);
     }
     // maintenance: the session's panel closed before its save's check landed (the person moved on): its result is no toast,
     // which would arrive late and out of context. The footer's rota health already shows the counts; it is said politely.
@@ -1602,7 +1628,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // session panel (SI-12).
   let anchor='';
   grid.addEventListener('keydown',e=>{
-    if(e.key==='Escape'){if(!e.defaultPrevented&&!hooks.selected.size&&panel){e.preventDefault();closeWeekPanel();}return;}
+    if(e.key==='Escape'){if(!e.defaultPrevented&&!hooks.selected.size&&panel){e.preventDefault();openCurrent?.close();}return;}
     if(e.key.toLowerCase()!=='x'||e.ctrlKey||e.metaKey||e.altKey)return;
     const t=e.target as HTMLElement;let id=t.dataset.shift||'';
     if(!id)try{id=String(JSON.parse(t.closest<HTMLElement>('[data-rk]')?.dataset.rk||'{}').shift||'');}catch{id='';}
@@ -2053,7 +2079,7 @@ async function removeFromPanel(hooks:WeekHooks,w:Row,shift:Row,assignment:string
 }
 /** What a save's reply says of the whole rota: nothing when it checked only the edit (the complete check follows). */
 const rotaWords=(issues:number|null)=>issues===null?'':' '+(issues?mustWords(issues)+' left in the rota.':'Rota check passed.');
-interface PanelInfo{when:string;place:string;cover:Cover|undefined;rulesFor:(s:Row)=>Promise<Row>;close:()=>void;open:(p:Omit<Panel,'workspace'>)=>void;range:Row[];
+interface PanelInfo{when:string;place:string;cover:Cover|undefined;rulesFor:(s:Row)=>Promise<Row>;close:()=>void;/** Asks about a typed reason first, then goes on. */leave:Leave;/** × and Esc. */closeAsked:()=>void;open:(p:Omit<Panel,'workspace'>)=>void;range:Row[];
   /** Moves the schedule's ring to what the panel now explains, without drawing anything again (SI-40). */highlight:()=>void}
 function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks:WeekHooks,info:PanelInfo){
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
@@ -2081,7 +2107,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   // The shared panel head (SI-38): "Session 3 of 12" with ↑ ↓ through the sessions in view, in time order.
   const at=info.range.findIndex(s=>s.id===shift.id);
   // No hue tile beside the title: the title names the session, and its hue is on its people's pills, in the panel's key.
-  const head=panelHead({title,sub:when,subId:'wk-panel-sub',id:'wk-panel-title',close:info.close,
+  const head=panelHead({title,sub:when,subId:'wk-panel-sub',id:'wk-panel-title',close:info.closeAsked,
     position:at<0?undefined:{index:at,total:info.range.length,noun:'session',go:i=>{const next=info.range[i];if(next)info.open({kind:'session',shift:next.id,tab:state.tab,why:state.why});}}});
   head.classList.add('wk-panel-head');
   const aside=el('aside',{class:'wk-panel',role:'dialog','aria-modal':'false','aria-labelledby':'wk-panel-title wk-panel-sub'},
@@ -2092,7 +2118,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
         {'aria-pressed':String(!!shift.locked),...(hooks.sessionsHeld?{'aria-disabled':'true','data-tip':onlyRotaCoordinator('lock')}
           :{'data-tip':shift.locked?'Locked: auto-schedule keeps it as it is. Unlock to change it.':'Lock it so auto-schedule keeps it as it is'})}),'lock'):null,more||'',
       acts&&hooks.sessionsHeld?el('p',{class:'hint sessions-held'},onlyRotaCoordinator('add')):null));
-  aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();info.close();}});sidePanel(aside,{key:'schedule',dismiss:info.close});
+  aside.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();info.closeAsked();}});sidePanel(aside,{key:'schedule',dismiss:info.close,leave:info.leave});
   // A saved result survives the check at its revision. The next edit ends it.
   const saved=state.flashRev!==undefined,own=saved&&w.revision<=state.flashRev!;
   const flash=state.flash&&(own||!saved)?el('div',{class:'wk-flash',role:'status'},icon('check'),state.flash):null;
@@ -2229,7 +2255,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   const askBody=(finding:string,supervisor='')=>({workspace_id:w.id,shift_id:shift.id,expected_revision:w.revision,...(state.replace?{replace_assignment_id:state.replace}:{}),...(finding?{finding_key:finding}:{}),...(supervisor?{supervisor_person_id:supervisor}:{})});
   const held=asks.held('panel',key,f=>askBody(f),findingKey);
   const list=el('div',{class:'wk-cands','aria-live':'polite'},elapsed('Finding who can work it',held.started));
-  const search=el('input',{type:'search',class:'wk-search','aria-label':'Find a person',placeholder:'Search',value:state.q||''}) as HTMLInputElement;
+  const search=panelSearch('Find a person','Search',undefined,'wk-search');search.value=state.q||'';
   body.append(search,list);
   // While this panel saves, a press on its held controls does nothing (capture: before their own handlers).
   list.addEventListener('click',e=>{if(list.getAttribute('aria-busy')==='true'&&(e.target as Element).closest('button')){e.preventDefault();e.stopPropagation();}},true);

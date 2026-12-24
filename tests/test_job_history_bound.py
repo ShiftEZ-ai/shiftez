@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import re
 from hashlib import sha256
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event, func, insert, select
@@ -10,6 +11,7 @@ from apps.api import models as m
 from tests.test_approval_completeness import JOB_BLOB_LOAD, assert_projection_cost
 from apps.api.db import transaction
 from apps.api.services.conditional_reads import revision_etag
+from apps.api.services.job_reads import currency_stamp
 from apps.api.services.job_slots import expired_validation
 from apps.api.version import build
 from apps.worker.main import process_one
@@ -76,8 +78,12 @@ def test_jobs_history_keeps_the_latest_hundred_runs_without_loading_proposals(h)
         (workspace['revision'], workspace['status']),
         (department.revision, organisation.revision, organisation.input_revision,
          organisation.availability_revision, h.settings.generation_engine, build()['release'], tuple(stamp)))
-    expected_tag = revision_etag('jobs-page', expected_tag,
-        [(job['id'], job['revision'], job['attempts'], *digests) for job in jobs])
+    with transaction(h.app.state.engine) as db:
+        actor = SimpleNamespace(department_id=department.id, organisation_id=organisation.id)
+        currency = currency_stamp(db, actor, {workspace['id']})
+        assert [row[0] for row in currency[1:]] == [workspace['id']]
+    expected_tag = revision_etag('jobs-page-2', expected_tag,
+        [(job['id'], job['revision'], job['attempts'], *digests) for job in jobs], currency)
     assert response.headers['etag'] == expected_tag
 
     cached_statements = []

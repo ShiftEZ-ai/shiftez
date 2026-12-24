@@ -1,6 +1,8 @@
 name: CI
 
 on:
+  # Never add labeled or unlabeled: any label would then cancel the running checks, and a run that skips ci-gate for an
+  # unrelated label would satisfy the required check. The full-ci label is read when the next normal run starts.
   pull_request:
   push:
     branches: [main, 'release/*'] # Hotfix branches get the same full verification as main
@@ -28,8 +30,9 @@ env:
   NODE_VERSION: '22'
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
   # Repository variables tune these without a code change. The main default leaves runners free for pull requests.
-  CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
-  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
+  # A pull request labelled full-ci runs every test, so it is sized like a full run.
+  CI_MAX_WORKERS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && (vars.CI_PR_MAX_WORKERS || '16') || (vars.CI_MAIN_MAX_WORKERS || '120') }}
+  CI_TARGET_SHARD_SECONDS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && (vars.CI_PR_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '60') || (vars.CI_MAIN_TARGET_SHARD_SECONDS || vars.CI_TARGET_SHARD_SECONDS || '90') }}
 
 jobs:
   static:
@@ -125,6 +128,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          FULL_CI: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           # With CI_ORG_CONCURRENCY set, a full run takes the runners that are free now instead of CI_MAIN_MAX_WORKERS.
           CI_ORG_CONCURRENCY: ${{ vars.CI_ORG_CONCURRENCY }}
           CI_PR_BUFFER: ${{ vars.CI_PR_BUFFER }}
@@ -143,9 +147,9 @@ jobs:
           retention-days: 7
           overwrite: true
 
-  # Pull requests run the planned selection. Every other event runs every test file.
+  # Pull requests run the planned selection. Every other event, and the full-ci label, runs every test file.
   tests:
-    name: ${{ github.event_name == 'pull_request' && 'Core & changed tests' || 'Full suite' }} (${{ matrix.shard }}/${{ strategy.job-total }})
+    name: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'Core & changed tests' || 'Full suite' }} (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: plan
     if: needs.plan.outputs.tests != '[]'
     runs-on: ubuntu-24.04
@@ -229,27 +233,52 @@ jobs:
           echo "version=$(sed -nE 's/^playwright==([0-9.]+).*/\1/p' requirements/test.lock)" >> "$GITHUB_OUTPUT"
           echo "image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Every run has its own key, so a rebuilt cache replaces a broken one: the newest entry with this prefix is restored.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: chromium_cache
         if: github.job == 'browser'
         with: &chromium_cache_options
-          path: |
+          path: &chromium_cache_path |
             ~/.cache/ms-playwright
             ~/.cache/playwright-debs
-          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
+          key: &chromium_cache_key playwright-chromium-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            playwright-chromium-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}-
+            playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}-${{ steps.playwright.outputs.image }}
 
       # The Ubuntu mirror sometimes stalls for minutes, so the system packages Chromium needs are cached for this exact
-      # runner image. Anything unexpected falls back to downloading them.
+      # runner image. Anything unexpected falls back to downloading them, within a time limit.
       - name: Install Chromium
+        id: install_chromium
         if: github.job == 'browser'
-        env: &chromium_cache_hit
-          CHROMIUM_CACHE_HIT: ${{ steps.chromium_cache.outputs.cache-hit }}
+        env: &chromium_cache_matched
+          CHROMIUM_CACHE_MATCHED_KEY: ${{ steps.chromium_cache.outputs.cache-matched-key }}
         run: &install_chromium |
           debs="$HOME/.cache/playwright-debs"
+          packages=()
+          # Playwright runs apt-get itself, so the limits are in apt's own configuration.
+          printf '%s\n' 'Acquire::http::Timeout "30";' 'Acquire::https::Timeout "30";' 'Acquire::Retries "2";' |
+            sudo tee /etc/apt/apt.conf.d/99ci-timeouts > /dev/null
+          # For downloads only, never for tests. All tries together must end before the job's or step's own time limit.
+          download() {
+            local attempt session seconds="${CHROMIUM_ATTEMPT_SECONDS:-180}" attempts="${CHROMIUM_MAX_ATTEMPTS:-3}"
+            for (( attempt = 1; attempt <= attempts; attempt++ )); do
+              setsid timeout --kill-after=15 "$seconds" "$@" &
+              session=$!
+              if wait "$session"; then return 0; fi
+              echo "::warning::Try $attempt of $attempts failed or took over $seconds seconds: $*"
+              # An apt-get started through sudo outlives the time limit and would keep its lock from the next try. Each
+              # try has its own session, so only what this try started is stopped.
+              sudo pkill -KILL -s "$session" || true
+              sleep "$(( attempt < attempts ? attempt * 10 - 5 : 1 ))"
+              sudo dpkg --configure -a || true
+            done
+            return 1
+          }
           # The cache key names the exact Playwright version, so a complete cached browser is the right one.
           browser_cached() {
             local browsers="$HOME/.cache/ms-playwright" pattern program folder
-            [[ "$CHROMIUM_CACHE_HIT" == true ]] || return 1
+            [[ -n "$CHROMIUM_CACHE_MATCHED_KEY" ]] || return 1
             for pattern in 'chromium-*/chrome-linux*/chrome' \
               'chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell' 'ffmpeg-*/ffmpeg-linux'; do
               program=$(compgen -G "$browsers/$pattern" | head -n 1)
@@ -258,23 +287,53 @@ jobs:
             done
           }
           if compgen -G "$debs/*.deb" > /dev/null; then
-            if sudo dpkg -i --refuse-downgrade --skip-same-version "$debs"/*.deb; then
+            # Two packages that must be upgraded together break each other's old version, which dpkg only allows when it
+            # may deconfigure one of them for a moment.
+            if sudo dpkg -i --auto-deconfigure --refuse-downgrade --skip-same-version "$debs"/*.deb; then
               if browser_cached; then
                 echo "Chromium is already in the cache, so nothing is downloaded"
+                echo "save_cache=false" >> "$GITHUB_OUTPUT"
               else
-                python -m playwright install chromium
+                download python -m playwright install chromium
+                echo "save_cache=true" >> "$GITHUB_OUTPUT"
               fi
               exit 0
             fi
             echo "::warning::The cached Chromium packages did not install, so they are downloaded again"
+            for deb in "$debs"/*.deb; do
+              deb="${deb##*/}"
+              packages+=("${deb%%_*}")
+            done
             rm -rf "$debs"
+            sudo apt-get clean
             # Finish or remove half-installed packages, which would block every later apt-get install.
-            sudo apt-get update && sudo apt-get install -f -y
+            download sudo sh -c 'apt-get update && apt-get install -f -y'
+          else
+            sudo apt-get clean
           fi
-          sudo apt-get clean
-          python -m playwright install --with-deps chromium
+          download python -m playwright install --with-deps chromium
+          save_cache=true
+          if (( ${#packages[@]} )); then
+            # Some cached packages did install, so apt had no reason to download them. The new cache needs them all.
+            # It is optional, so it gets less time: a shard must not reach its 30-minute limit here.
+            CHROMIUM_ATTEMPT_SECONDS=60 CHROMIUM_MAX_ATTEMPTS=2 \
+              download sudo apt-get install --reinstall --download-only -y "${packages[@]}" || save_cache=false
+          fi
           mkdir -p "$debs"
-          cp /var/cache/apt/archives/*.deb "$debs/" || true
+          cp /var/cache/apt/archives/*.deb "$debs/" || save_cache=false
+          for package in "${packages[@]}"; do
+            compgen -G "$debs/${package}_*.deb" > /dev/null || save_cache=false
+          done
+          echo "save_cache=$save_cache" >> "$GITHUB_OUTPUT"
+
+      # Shards that rebuild the cache at the same time share one key. The first one saves it.
+      - name: Save the rebuilt Chromium cache
+        if: github.job == 'browser' && steps.install_chromium.outputs.save_cache == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &chromium_cache_save_options
+          path: *chromium_cache_path
+          key: *chromium_cache_key
 
       - name: Make the base branch available to the golden coverage ratchet
         env:
@@ -511,7 +570,11 @@ jobs:
 
       - name: Install Chromium
         if: steps.failed.outputs.browser == 'true'
-        run: python -m playwright install --with-deps chromium
+        timeout-minutes: 5 # Leaves this job time for the retry and the alert. Both tries fit in it.
+        env:
+          CHROMIUM_ATTEMPT_SECONDS: '100'
+          CHROMIUM_MAX_ATTEMPTS: '2'
+        run: *install_chromium
 
       - name: Retry the failed tests once
         id: retry
@@ -622,12 +685,16 @@ jobs:
               ;;
           esac
 
-  # Calling release.yml here releases exactly the commit this run verified, however far main has moved since. ci-gate
-  # never waits for it. These permissions are only a ceiling: each job in release.yml asks for the ones it needs.
+  # Calling release.yml here releases exactly the commit this run verified, however far its branch has moved since. A
+  # release/* hotfix is only built, scanned and attested: it requests no deploy and never moves main's LKGR. ci-gate
+  # never waits for this job. These permissions are only a ceiling: each job in release.yml asks for the ones it needs.
   release:
-    name: Release (verified main)
+    name: Release (verified push)
     needs: [ci-gate]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-gate.result == 'success'
+    if: >-
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')) &&
+      needs.ci-gate.result == 'success'
     permissions:
       contents: read
       packages: write
@@ -736,14 +803,22 @@ jobs:
         run: *playwright_version
 
       - &quality_chromium_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: chromium_cache
         with: *chromium_cache_options
 
       - &quality_chromium
         name: Install Chromium
-        env: *chromium_cache_hit
+        id: install_chromium
+        env: *chromium_cache_matched
         run: *install_chromium
+
+      - &quality_chromium_save
+        name: Save the rebuilt Chromium cache
+        if: steps.install_chromium.outputs.save_cache == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *chromium_cache_save_options
 
       # One test at a time and no retries. The step's limit is below the job's, so a stuck shard still leaves its records.
       - name: Run the tests one at a time
@@ -910,6 +985,7 @@ jobs:
       - *quality_playwright_version
       - *quality_chromium_cache
       - *quality_chromium
+      - *quality_chromium_save
 
       - name: Capture every screen and compare with the last good run
         timeout-minutes: 75

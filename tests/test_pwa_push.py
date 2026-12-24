@@ -524,6 +524,52 @@ def test_explicit_email_choice_queues_through_existing_transport_without_push(re
         assert '/n/' in message.get_body(preferencelist=('plain',)).get_content() and not db.scalar(select(m.PushDelivery))
 
 
+def test_a_run_that_could_not_finish_says_what_to_do_by_its_code(h):
+    from .test_autoschedule_budget_worker import expire, generation_job
+
+    engine = h.app.state.engine
+    for code in ('WORKER_ATTEMPTS_USED', 'WORKER_LEASE_EXPIRED', 'STALE_SCHEDULER', 'RuntimeError', None):
+        lost = code == 'WORKER_ATTEMPTS_USED'
+        job_id = generation_job(h)
+        claim = retry_write(engine, worker.claim_job)
+        assert claim['id'] == job_id
+        if lost:
+            retry_write(engine, lambda db: expire(db, job_id, exhausted=True))
+            assert retry_write(engine, worker.claim_job) is None
+        else:
+            assert retry_write(engine, lambda db: worker.finish_job(db, claim, None, code or 'RuntimeError'))
+        if code is None:  # an event written before its code was kept
+            with transaction(engine, write=True) as db:
+                event, = [e for e in db.scalars(select(m.Outbox)) if e.payload.get('job_id') == job_id]
+                event.payload = {k: v for k, v in event.payload.items() if k != 'stop_code'}
+        retry_write(engine, worker.dispatch_batch)
+        assert retry_write(engine, worker.claim_job) is None  # a worker that looks again says nothing more
+        retry_write(engine, worker.dispatch_batch)
+        workspace_id = h.get('coordinator', '/api/jobs/' + job_id)['job']['workspace_id']
+        note, = [n for n in h.get('coordinator', '/api/notifications')['notifications']
+                 if n['link'].get('workspace_id') == workspace_id]
+        assert (note['title'], note['message']) == ('Auto-schedule could not finish',
+            s.job_stop('generation', code)['message'] if code else 'Open Auto-schedule to review the run.')
+
+
+@pytest.mark.parametrize('error,status', [('DATABASE_UNAVAILABLE', 'implementation_error'),
+                                          ('WORKER_LEASE_EXPIRED', 'translation_error'), (None, 'unsupported_rules')])
+def test_the_message_and_the_page_give_a_run_whose_result_names_its_fault_the_same_advice(h, error, status):
+    """The search named a fault that repeats, and then its result could not be saved: the fault decides, everywhere."""
+    from .test_autoschedule_budget_worker import generation_job
+
+    engine = h.app.state.engine
+    job_id = generation_job(h)
+    claim = retry_write(engine, worker.claim_job)
+    result = {'status': status, 'solver_status': 'UNKNOWN', 'additions': [], 'removals': []}
+    assert retry_write(engine, lambda db: worker.finish_job(db, claim, result, error))
+    retry_write(engine, worker.dispatch_batch)
+    job = h.get('coordinator', '/api/jobs/' + job_id)['job']
+    assert (job['error_code'], job['result']['status']) == (error, status)
+    note, = h.get('coordinator', '/api/notifications')['notifications']
+    assert note['message'] == job['recovery']['message'] == s.job_stop('generation', status)['message']
+
+
 def test_auto_schedule_outcomes_reach_only_the_requester_and_push_is_opt_in(ready):
     from .test_autoschedule_budget_worker import generation_job
 

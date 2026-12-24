@@ -18,8 +18,8 @@ from packages.domain import conditions
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
-from . import bulk_selection, leave_types, training
-from .leave_disclosure import leave_wording
+from . import bulk_selection, former_staff, leave_types, training
+from .leave_disclosure import availability_kind, leave_wording
 from .schedule_view import staff_rows, staff_safe_findings
 
 
@@ -233,8 +233,7 @@ def _stored_findings(db, actor, start, end, ids, zone):
     publications = current_publications(db, [actor.department_id], start, end, light=True)
     revisions = dict(db.execute(select(m.Workspace.id, m.Workspace.content_revision).where(
         m.Workspace.id.in_([p.workspace_id for p in publications]))).all()) if publications else {}
-    checks = dict(db.execute(select(m.Publication.id, m.Publication.validation).where(
-        m.Publication.id.in_([p.id for p in publications]))).all()) if publications else {}
+    checks = former_staff.publication_checks(db, [p.id for p in publications])
     findings = []
     for publication in publications:
         check = checks[publication.id] or {}
@@ -567,7 +566,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             wording = leave_wording(department, actor, SimpleNamespace(**row), row["leave_type_name"])
             wording.pop("note", None)
             label = "Protected time" if kind == "protected_time" else wording.pop("label")
-            append(row, kind, "availability", label, "recorded", {"availability_kind": row["kind"],
+            append(row, kind, "availability", label, "recorded", {"availability_kind": availability_kind(department, actor, row["person_id"], row["kind"]),
                 "counts_as_unavailable": row["counts_as_unavailable"], **wording})
         if "time_away" in layers:
             for row in data["availability"]:
@@ -653,7 +652,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         append(row, "pending", "requests", "Leave request" if row["kind"] == "leave" else
             row["kind"].replace("_", " ").capitalize(), "submitted",
             {"request_kind": row["kind"], "rotation_id": row.get("rotation_id"),
-             **({"availability_kind": row["details"]["availability_kind"]} if (row.get("details") or {}).get("availability_kind") else {})})
+             **({"availability_kind": availability_kind(department, actor, row["person_id"], row["details"]["availability_kind"])} if (row.get("details") or {}).get("availability_kind") else {})})
 
     density = defaultdict(Counter)
     if "duty_density" in layers:

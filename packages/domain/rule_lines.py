@@ -21,7 +21,7 @@ from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
-from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RuleLine, _canonical_tree, safety_rule
+from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
@@ -40,8 +40,9 @@ def read_quality_for(value):
     return quality if quality is not None else {}
 
 
-def department_catalogue_version(policies, *, default_actor_id=None, lineage=()):
-    """Legacy catalogues require conversion; verified default replacement lineages stay exempt."""
+def older_rules(policies, *, default_actor_id=None, lineage=()):
+    """The active rules in the older form, which make a department author the first catalogue: switched off, ended or not
+    yet begun ones too, as each can still be opened and changed. Verified default replacement lineages stay exempt."""
     policies = list(policies)
     by_id = {p['id']: p for p in [*lineage, *policies]}
 
@@ -63,11 +64,14 @@ def department_catalogue_version(policies, *, default_actor_id=None, lineage=())
             policy = previous
         return False
 
-    return 1 if any(
-        p.get('status') == 'active'
-        and (p['kind'] != 'catalogue' or p['definition']['rule'].get('catalogue_version', 1) == 1)
-        and not (p['kind'] != 'catalogue' and seeded_default(p))
-        for p in policies) else 2
+    return [p for p in policies if p.get('status') == 'active'
+            and (p['kind'] != 'catalogue' or p['definition']['rule'].get('catalogue_version', 1) == 1)
+            and not (p['kind'] != 'catalogue' and seeded_default(p))]
+
+
+def department_catalogue_version(policies, *, default_actor_id=None, lineage=()):
+    """Legacy catalogues require conversion: 1 while the department has an older rule, otherwise 2."""
+    return 1 if older_rules(policies, default_actor_id=default_actor_id, lineage=lineage) else 2
 
 
 def scoring_default_id(department_id, key):
@@ -2345,6 +2349,11 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         body.pop('count', None)
     if not stored_goal and body.get('trainee_place') is not None and level == 'mandatory':
         raise ValueError('Ranked trainee rounds are scored in order. Choose an advisory strength.')
+    if kind == 'balance_goal' and body.get('aim') == RANKED_TURNS:
+        # A strict order has no strength: any level it inherits becomes the order itself, never a weighted score.
+        if level == 'off':
+            raise ValueError('Ranked fair turns are a strict order and cannot be turned off by strength')
+        level = 'mandatory'
     starts_on, ends_on = _later(policy.get('starts_on'), line.get('starts_on')), _earlier(policy.get('ends_on'), line.get('ends_on'))
     if kind == 'block_quota':
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.

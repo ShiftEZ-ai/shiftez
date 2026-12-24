@@ -15,7 +15,7 @@ from packages.domain.recurrence import expand, stored_series_definition, MAX_PRE
 from packages.domain.time import aware, local_midnight, now
 from packages.domain.whereabouts import DAY, project, short_label
 from . import schedule
-from .leave_disclosure import leave_wording
+from .leave_disclosure import availability_kind, leave_wording
 from .workspace_access import shared_clause
 
 
@@ -179,7 +179,7 @@ def spans(db, actor, ids, data, start, end, hidden, hidden_leave):
                 'kind': 'protected' if protected else 'leave', 'label': label, 'short_label': short,
                 'leave_type_id': identifier, 'leave_type': wording.get('leave_type_name'),
                 'leave_short_name': short if identifier else None, 'leave_colour': leave.colour or None if leave else None,
-                'status': 'approved' if row['kind'] == 'approved_leave' else 'recorded'})
+                'status': 'approved' if availability_kind(department, actor, row['person_id'], row['kind']) == 'approved_leave' else 'recorded'})
     if 'rotation' not in hidden:
         for row in data['rotations']:
             if row['person_id'] not in ids:

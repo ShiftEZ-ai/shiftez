@@ -12,6 +12,13 @@ import subprocess
 from tests.test_client_department_general_save import DEPT_DOM, _run_department_page
 
 AGENT_DOM = DEPT_DOM + r"""
+// What a test waits for, never a fixed time: a busy machine answers late.
+const until = async (never, there) => {
+  for (const end = performance.now() + 20000; !there();) {
+    if (performance.now() > end) throw new Error(never);
+    await new Promise(r => setTimeout(r, 1));
+  }
+};
 if (typeof globalThis.Element === 'undefined') globalThis.Element = Node;
 if (!Object.getOwnPropertyDescriptor(Node.prototype, 'placeholder')) {
   Object.defineProperty(Node.prototype, 'placeholder', {
@@ -162,7 +169,7 @@ if (!agentIdle || !agentMax) throw new Error('missing agent session inputs');
 // 1. Unchanged inherited values send null to preserve deployment inheritance.
 const form = dlg.querySelector('form');
 form.dispatchEvent(new Event('submit', {{bubbles: true, cancelable: true}}));
-await new Promise(r => setTimeout(r, 20));
+await until('the first save never ended', () => savedCount === 1);
 const inheritedPayload = sentCommands.at(-1)?.payload;
 
 // 2. Re-open and test invalid ordering (agent_idle_days > agent_max_days) is rejected client-side.
@@ -174,7 +181,7 @@ idle2.value = '100';
 max2.value = '30';
 const beforeInvalid = sentCommands.length;
 dlg2.querySelector('form').dispatchEvent(new Event('submit', {{bubbles: true, cancelable: true}}));
-await new Promise(r => setTimeout(r, 20));
+await until('the refusal was never said', () => dlg2.textContent.includes('cannot be longer than') && !dlg2.querySelector('button[type=submit]').disabled);
 const invalidSent = sentCommands.length - beforeInvalid;
 const invalidError = dlg2.textContent;
 
@@ -182,7 +189,7 @@ const invalidError = dlg2.textContent;
 idle2.value = '21';
 max2.value = '95';
 dlg2.querySelector('form').dispatchEvent(new Event('submit', {{bubbles: true, cancelable: true}}));
-await new Promise(r => setTimeout(r, 20));
+await until('the second save never ended', () => savedCount === 2);
 const customPayload = sentCommands.at(-1)?.payload;
 
 console.log(JSON.stringify({{
@@ -552,7 +559,7 @@ const cmdsAfterEscape = sentCommands.length;
 currentGrants = [currentGrants[1]];
 revokeBtn.click();
 revokeBtn.click();
-await new Promise(r => setTimeout(r, 30));
+await until('the revoke was never said', () => document.body.querySelector('#toast-tray')?.textContent);
 const revokeCmd = sentCommands.at(-1);
 const toastTray = document.body.querySelector('#toast-tray');
 const toastText = toastTray?.textContent || '';

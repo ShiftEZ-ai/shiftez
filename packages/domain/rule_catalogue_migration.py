@@ -94,7 +94,9 @@ def _fields(tree):
 
 def numbers_of(entry, rule, d, field):
     """A line's numbers and its own settings (by old kind) from the old rule it checks."""
-    kind, level = rule['kind'], 'mandatory' if d['severity'] == 'mandatory' else d.get('strength') or 'medium'
+    # A ranked line is a strict order without a strength of its own: rule_lines makes it mandatory again.
+    ranked = rule.get('aim') == schemas.RANKED_TURNS
+    kind, level = rule['kind'], 'mandatory' if d['severity'] == 'mandatory' and not ranked else d.get('strength') or 'medium'
     numbers, used = {}, {'kind'}
     if kind == 'block_quota':
         comparison = rule['comparison']
@@ -243,14 +245,15 @@ def catalogue_row(entry_id, members, previous=None, department_id=None, row_id='
     return payload, {**payload, 'id': row_id, 'kind': 'catalogue', 'status': 'active', 'revision': 1, 'department_id': department_id}
 
 
-def held_reasons(policies, exceptions=(), adjusted=(), targets=()):
-    """Rules that stay as they are whatever their shape: {rule id: reason code}."""
+def held_reasons(policies, exceptions=(), adjusted=(), targets=(), *, rota_only=True):
+    """Rules that stay as they are whatever their shape: {rule id: reason code}. `rota_only` False: a rota-only rule is
+    held only for the other reasons (a family consolidation takes it over; the department migration never does)."""
     out = {}
     overridden = {t for p in policies if p['status'] == 'active' for t in p['definition'].get('overrides') or []}
     waiting = {i for p in policies if p['status'] == 'proposed' for i in p['definition'].get('merged_ids') or []}
     for p in policies:
         d = p['definition']
-        code = ('rota_only' if d.get('workspace_id') else 'replaces_rule' if d.get('overrides')
+        code = ('rota_only' if rota_only and d.get('workspace_id') else 'replaces_rule' if d.get('overrides')
                 else 'replaced_rule' if p['id'] in overridden
                 else 'person_exceptions' if p['id'] in set(exceptions)
                 else 'rota_adjustment' if p['id'] in set(adjusted)

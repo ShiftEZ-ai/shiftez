@@ -30,6 +30,7 @@ import logging
 import os
 from pathlib import Path
 import random
+import re
 import statistics
 import sys
 from tempfile import TemporaryDirectory
@@ -43,6 +44,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from scripts import machine_speed
 from scripts.performance_load_200 import RateGate, SafetyRefusal, percentile, write_receipt
 
 LOOPBACK = "127.0.0.1"
@@ -52,6 +54,7 @@ LIVE_DUTIES = 6  # Duties each writer keeps, so a long run does not grow the rot
 SLOT_HOURS = (6, 10, 14, 18)
 SIGN_IN_SECONDS = 900  # The most that everybody together may take to sign in
 RUN_WAIT_SECONDS = 900
+LOCK_LIMIT_MS = 3000  # The product's command_lock_timeout_ms
 GROWTH_PERCENT = 20
 SLOW_REQUEST_MS = 3000  # A slower request stays in the log that a failed run leaves.
 REASON = "Synthetic load run"
@@ -688,6 +691,54 @@ def process_memory(roots):
     return totals
 
 
+LOCK_WAITS = """
+SELECT waiting.pid, held.locktype, waiting.query,
+       extract(epoch FROM clock_timestamp() - held.waitstart) * 1000 AS waited_ms,
+       extract(epoch FROM clock_timestamp() - holder.xact_start) * 1000 AS holder_ms,
+       EXISTS (SELECT 1 FROM pg_locks own WHERE own.pid = holder.pid AND own.locktype = 'advisory' AND own.granted) AS holder_writes
+FROM pg_stat_activity waiting
+JOIN pg_locks held ON held.pid = waiting.pid AND NOT held.granted AND held.waitstart IS NOT NULL
+CROSS JOIN LATERAL unnest(pg_blocking_pids(waiting.pid)) AS blocking(pid)
+JOIN pg_stat_activity holder ON holder.pid = blocking.pid
+WHERE waiting.datname = current_database()"""
+
+
+def waited_for(locktype, query):
+    """The lock in plain words. Everything that changes a rota first updates its row in `workspaces`."""
+    if locktype == "advisory":
+        return "the write lock"
+    table = re.search(r"\b(?:UPDATE|INTO|FROM)\s+(\w+)", query, re.IGNORECASE)
+    return "the same rota" if table and table[1].lower() == "workspaces" else f"a row of {table[1] if table else 'another table'}"
+
+
+def lock_waits(db):
+    """Who waits for whom in the database at this moment."""
+    from sqlalchemy import text
+    return [{"at": time.time(), "pid": row["pid"], "for": waited_for(row["locktype"], row["query"]), "waited_ms": round(row["waited_ms"]),
+             "holder_ms": round(row["holder_ms"] or 0), "holder_writes": row["holder_writes"]} for row in db.execute(text(LOCK_WAITS)).mappings()]
+
+
+def explain_timeouts(commands, waits, since, until):
+    """What each command that gave up on a lock was waiting for. The log gives the moment and how far the command had come,
+    the samples show who waited then. A sample does not name its command, so only a wait that fits is taken: not the write
+    lock while the command was still preparing, and no wait that had already lasted longer than a lock may take. Without
+    exactly one that fits, the report says so."""
+    found = []
+    for command in commands:
+        if "gave_up" not in command or not since <= command["gave_up"] <= until:
+            continue
+        asked = "prepared" in command and not command.get("locked")  # It had asked for the write lock and not got it.
+        last = {}
+        for wait in waits:
+            left = (command["gave_up"] - wait["at"]) * 1000
+            if -100 <= left <= 1500 and (wait["for"] == "the write lock") == asked and 1000 <= wait["waited_ms"] + left <= LOCK_LIMIT_MS + 300:
+                last[wait["pid"]] = wait
+        wait = next(iter(last.values())) if len(last) == 1 else None
+        found.append({"command": command["kind"], **({"for": "not seen" if not last else "not clear: several waited"} if wait is None else {
+            key: wait[key] for key in ("for", "waited_ms", "holder_ms", "holder_writes")})})
+    return found
+
+
 class Sampler(threading.Thread):
     """Read memory, database connections and queue depth once a second, outside the load's event loop."""
 
@@ -695,7 +746,7 @@ class Sampler(threading.Thread):
         super().__init__(daemon=True)
         self.roots = dict(zip(("api_memory_mb", "worker_memory_mb"), (process.pid for process in instance.processes), strict=True))
         self.database_url, self.finished = database_url, threading.Event()
-        self.samples, self.error = [], None
+        self.samples, self.waits, self.error = [], [], None
 
     def run(self):
         from sqlalchemy import create_engine, text
@@ -709,6 +760,7 @@ class Sampler(threading.Thread):
                         " (SELECT count(*) FROM jobs WHERE status = 'queued') AS queued_jobs,"
                         " (SELECT count(*) FROM outbox WHERE state = 'queued') AS queued_notices")).mappings().one()
                     self.samples.append({"at": time.time(), **process_memory(self.roots), **row})
+                    self.waits += lock_waits(db)
         except Exception as error:
             self.error = type(error).__name__
         finally:
@@ -721,15 +773,6 @@ class Sampler(threading.Thread):
     def __exit__(self, *_):
         self.finished.set()
         self.join()
-
-
-def processor():
-    """The model of the processor. Hosted runners differ enough to change the result of a run."""
-    try:
-        lines = Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return "unknown"
-    return next((line.partition(":")[2].strip() for line in lines if line.startswith("model name")), "unknown")
 
 
 def growth(values):
@@ -802,6 +845,8 @@ def command_times(path):
             elif message in ("write_phase_completed", "write_phase_failed") and row["phase"] in ("operation", "flush", "commit"):
                 if command.get("locked"):  # Small writes beside the command take no write lock.
                     command["lock_held_ms"] += row["phase_wait_ms"]
+            elif message == "database_wait_timeout":
+                command["gave_up"] = instant(row)
             elif message == "http_request":
                 command.update(status=row["status"], total_ms=row["duration_ms"], at=instant(row))
                 command["prepare_ms"] = max(0.0, (command.get("prepared", instant(row)) - command["handled"]) * 1000)
@@ -873,7 +918,7 @@ def correctness(run):
             "duties_checked": sum(len(ledger.duties) for ledger in run.ledgers.values()), "swaps_checked": len(run.swaps)}
 
 
-def build_report(name, profile, runs, sampler, commands):
+def build_report(name, profile, runs, sampler, commands, machine):
     """The normal day at the top level, and each search for a limit under its own name."""
     run = runs["normal_day"]
     grouped, seconds = defaultdict(list), run.steady_until - run.steady_from
@@ -908,13 +953,13 @@ def build_report(name, profile, runs, sampler, commands):
     server = {key: {"peak": max(row[key] for row in samples),
                     **({"steady": growth([row[key] for row in steady])} if profile.watch_growth else {})} for key in measures}
     return {
-        "schema": "shiftez.performance.self.v3", "profile": name, "passed": not failures, "failures": failures,
+        "schema": "shiftez.performance.self.v4", "profile": name, "passed": not failures, "failures": failures,
         "reported_only": dict(run.limits), "normal_day": asdict(profile.day), "load_seconds": round(seconds, 1), "requests": requests,
         "requests_per_second": round(requests / seconds, 2), "endpoints": endpoints, "server": server,
         "saves": save_times(commands, run.steady_from, run.steady_until), "jobs": run.jobs, "correctness": correctness(run),
         "spells": [{"spell": spell, "asked": size, **step_report(run, commands, since, until)}
                    for spell, (size, since, until) in zip(SPELLS, run.steps)], **parts,
-        "revision": os.environ.get("GITHUB_SHA"), "processors": os.cpu_count(), "processor": processor(), "load_average": [round(n, 1) for n in os.getloadavg()],
+        "revision": os.environ.get("GITHUB_SHA"), "machine": machine, "timeouts": explain_timeouts(commands, sampler.waits, run.steady_from, run.steady_until), "load_average": [round(n, 1) for n in os.getloadavg()],
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -965,18 +1010,38 @@ def checked(part):
             f"and {found['swaps_checked']} swaps.")
 
 
+def verdict(report):
+    """The machine is a remark. It never turns a failure into a pass."""
+    if report["passed"]:
+        return "passed"
+    return "ShiftEZ FAILED" + (" on a slow machine" if machine_speed.is_slow(report["machine"]) else "")
+
+
+def timeout_table(timeouts):
+    if not timeouts:
+        return []
+    ms = lambda value: "-" if value is None else f"{value / 1000:.1f}"
+    does = {True: "writing, with the write lock", False: "preparing, without the write lock", None: "-"}
+    return ["**What the commands that gave up on a lock waited for** (PostgreSQL, asked once a second)", "",
+            "| Command | Waited for | Seconds waited | The holder was | Its transaction, seconds |", "|---|---|--:|---|--:|",
+            *(f"| {row['command']} | {row['for']} | {ms(row.get('waited_ms'))} | {does[row.get('holder_writes')]} | {ms(row.get('holder_ms'))} |"
+              for row in timeouts), ""]
+
+
 def markdown(report):
     day, breaking, full = report["normal_day"], report["breaking_point"], report["saturation"]
     pause = lambda pair: f"{pair[0]:g} to {pair[1]:g} s"
-    lines = [f"### Load test: {report['profile']} ({'passed' if report['passed'] else 'FAILED'})", "",
+    lines = [f"### Load test: {report['profile']}: {verdict(report)}", "",
              "#### Normal day (decides pass or fail)", "",
              f"{day['staff']} staff open a page about every {day['page_seconds']:g} s, and about every {day['busy_page_seconds']:g} s in one busy "
              f"spell of {day['busy_seconds']:g} s. About {day['swaps_per_minute']:g} swap steps a minute. {day['shared_planners']} planners share a "
              f"rota and {day['own_planners']} have their own; each saves every {pause(day['save_seconds'])}. A rota check runs every "
              f"{pause(day['check_seconds'])}, beside an auto-schedule run. {report['requests']} requests in {report['load_seconds']} s "
              f"({report['requests_per_second']}/s) after everybody had signed in. Times are reported, not judged. "
-             f"Machine: {report['processors']} x {report['processor']}.", "",
-             *listed("Failures", report["failures"]), *listed("Out of time (does not fail this profile)", report["reported_only"]), *step_table("Pages asked/s", report["spells"])]
+             f"Machine: {report['machine']['processors']} x {report['machine']['processor']}, "
+             f"{machine_speed.note(report['machine'])} for the fixed work of `scripts/machine_speed.py`.", "",
+             *listed("Failures", report["failures"]), *listed("Out of time (does not fail this profile)", report["reported_only"]), *step_table("Pages asked/s", report["spells"]),
+             *timeout_table(report["timeouts"])]
     lines += ["| Endpoint | Requests | p50 ms | p95 ms | p99 ms | Errors | Expected refusals | Req/s |", "|---|--:|--:|--:|--:|--:|--:|--:|"]
     lines += [f"| {name} | {row['requests']} | {row['p50_ms']:.0f} | {row['p95_ms']:.0f} | {row['p99_ms']:.0f} | "
               f"{row['error_rate']:.1%} | {row['expected_refusals']} | {row['requests_per_second']} |" for name, row in report["endpoints"].items()]
@@ -1131,12 +1196,12 @@ def run_profile(name, out):
     pin_clock(datetime.now(timezone.utc))
     os.environ.setdefault("ROTA_SOLVER_WORKERS", "1")  # The production default (DELIVERY.md), so the solver leaves the API a core.
     logging.disable(logging.INFO)  # The seeding helpers log every write; the server keeps its own log file.
-    profile, seeded = PROFILES[name], {}
+    profile, seeded, machine = PROFILES[name], {}, machine_speed.measure()
     out.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory() as hidden:  # The full log is large, and `out` becomes a public artifact.
         source, kept, secrets, report = Path(hidden) / "server.log", out / "failed" / "server.log", set(), None
         try:
-            report = measure(name, profile, seeded, source, secrets)
+            report = measure(name, profile, seeded, source, secrets, machine)
         finally:
             clean = not source.exists() or shorten_log(source, kept, secrets)
             if report and report["passed"]:
@@ -1147,7 +1212,7 @@ def run_profile(name, out):
     return report
 
 
-def measure(name, profile, seeded, source, secrets):
+def measure(name, profile, seeded, source, secrets, machine):
     """Start an instance, run the profile against it, remove it, and build the report. The server's log goes to `source`."""
     from scripts.verify import disposable_target
     with ExitStack() as stack:
@@ -1163,7 +1228,7 @@ def measure(name, profile, seeded, source, secrets):
         with Sampler(instance, harness.database_url) as sampler:
             runs = asyncio.run(drive(instance, profile, data, secrets))
         step("Removing the instance")
-    return build_report(name, profile, runs, sampler, command_times(source))
+    return build_report(name, profile, runs, sampler, command_times(source), machine)
 
 
 def main(argv=None):

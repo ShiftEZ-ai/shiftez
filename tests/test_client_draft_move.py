@@ -12,7 +12,7 @@ from apps.api.db import transaction
 from tests.test_client_form_answers import FORM_DOM
 from tests.test_client_read_recovery import run
 from tests.test_client_supervisor_options import ACCOUNT, MOVE
-from tests.test_client_toast_save import CLOCK
+from tests.client_clock import RUNNING_CLOCK
 
 SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
 CSS = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'public' / 'assets' / 'app.css'
@@ -244,7 +244,7 @@ console.log(JSON.stringify({
 
 
 def test_move_dialog_preview_findings_refusal_submit_and_single_undo(client_modules):
-    script = FORM_DOM + FAKE_EXT + CLOCK + f"""
+    script = FORM_DOM + FAKE_EXT + RUNNING_CLOCK + f"""
 globalThis.window=globalThis;const ev=new EventTarget();
 window.addEventListener=ev.addEventListener.bind(ev);window.removeEventListener=ev.removeEventListener.bind(ev);window.dispatchEvent=ev.dispatchEvent.bind(ev);
 const calls=[];
@@ -309,7 +309,7 @@ const dlg1=body.querySelector('dialog');
 const refusedText=dlg1.textContent;
 const callsBeforeResubmit=calls.length;
 dlg1.querySelector('form').dispatchEvent(new Event('submit',{{bubbles:true,cancelable:true}}));
-await new Promise(r=>realSetTimeout(r,40));
+await new Promise(r=>setTimeout(r,1000));  // a second passes on the virtual clock: nothing is sent
 const callsAfterResubmit=calls.length;
 dlg1.remove();
 
@@ -446,6 +446,21 @@ if(mode==='unchanged'){
   };
   check();submit(form);await settle();calculate(form);await settle();await tick(50);await tick(900);check();
 }
+""")
+
+
+@pytest.mark.parametrize('kind', ['shift.update', 'draft.move'])
+def test_an_open_form_never_takes_the_revision_of_another_planners_change(client_modules, kind):
+    """The page reads the rota as another planner left it while the form still shows the sessions from before. Sent with
+    that revision, the server would take the form for an answer to the change and replace it."""
+    run(client_modules, f"const kind='{kind}',mode='read';" + REVISION + r"""
+const others=globalThis.fetch;
+globalThis.fetch=async(path,opts)=>path==='/api/workspaces/w1'?json({workspace:{...workspace,revision:5},shifts:[]}):others(path,opts);
+await api.get('/api/workspaces/w1',{fresh:true});assert.equal(api.knownRevision('w1'),5);
+submit(form);await settle();await tick(50);await settle();
+assert.deepEqual(writes,[]);
+assert.equal(form.isConnected,true);assert.equal(typed(),before);
+assert.match(form.textContent,/rota changed.*reopen/i);
 """)
 
 

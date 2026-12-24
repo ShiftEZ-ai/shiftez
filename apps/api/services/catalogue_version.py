@@ -1,19 +1,41 @@
 """Resolve a department's catalogue version with verified maintenance provenance."""
 from sqlalchemy import select
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from apps.api import models as m
+from apps.api.auth import can_read_rules
 from apps.api.serialization import record
-from packages.domain.rule_lines import SCORING_DEFAULT_SOURCE, department_catalogue_version
+from packages.domain.rule_lines import SCORING_DEFAULT_SOURCE, older_rules
 from scripts.system_command import MAINTENANCE_ISSUER, MAINTENANCE_SUBJECT
 
 
+class CatalogueState(NamedTuple):
+    version: int
+    native: set  # entry IDs of the native rules that already preclude a department conversion
+    older: list  # the rules in the older form that make the version 1
+
+
 def department_version(db, department_id, policies=None):
-    return catalogue_state(db, department_id, policies)[0]
+    return catalogue_state(db, department_id, policies).version
+
+
+def older_form_refusal(db, actor, rules):
+    """Why a new version 2 rule must wait for these older rules, and the next step. Only rule readers are told a name.
+    The reviewed department conversion is offered only where its own preview takes every one of the rules along."""
+    from .rule_catalogue_v2 import plan
+    preview = plan(db, actor)
+    movable = not preview['blocked'] and {p['id'] for p in rules} <= {row['source_policy_id'] for row in preview['bindings']}
+    more, named = len(rules) - 1, can_read_rules(actor)
+    subject = (f'"{min(p["name"] for p in rules)}"' + (f' and {more} more rule{"s" if more > 1 else ""}' if more else '')
+               if named else 'A rule of this department')
+    verb, them = ('are', 'them') if named and more else ('is', 'it')
+    step = f'Move {them} into the catalogue or retire {them}' if movable else f'Retire {them}'
+    return f'{subject} {verb} stored in the older form. {step}, then propose this rule again.'
 
 
 def catalogue_state(db, department_id, policies=None):
-    """Department version and IDs of native entries that already preclude conversion."""
+    """The department's catalogue version, and the rules that decide it."""
     from packages.domain.rule_catalogue_migration import native_default
 
     default_actor_id = db.scalar(select(m.Identity.id).where(m.Identity.issuer == MAINTENANCE_ISSUER,
@@ -48,4 +70,5 @@ def catalogue_state(db, department_id, policies=None):
     native = {rule['id'] for p in policies if p['status'] == 'active' and p['kind'] == 'catalogue'
               and (rule := p['definition']['rule']).get('catalogue_version') == 2
               and rule['id'] != 'team_leads' and not native_default(p, default_actor_id)}
-    return department_catalogue_version(policies, default_actor_id=default_actor_id, lineage=lineage), native
+    older = older_rules(policies, default_actor_id=default_actor_id, lineage=lineage)
+    return CatalogueState(1 if older else 2, native, older)

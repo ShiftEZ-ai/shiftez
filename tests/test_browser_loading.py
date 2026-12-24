@@ -2,11 +2,12 @@
 slow start, page skeletons giving way to content, busy buttons that cannot be pressed twice, reduced motion, and the
 same on a phone in dark mode. Also: optimistic batches that save, fail, revert and retry, and long-job progress."""
 import json
+import os
 import re
 import pytest
 from playwright.sync_api import expect
 from .conftest import TEST_PASSWORD
-from .test_browser import browser, live_server, sign_in, new_context, open_app, navigate, open_rota, pause_clock  # noqa: F401
+from .test_browser import browser, live_server, sign_in, new_context, open_app, navigate, open_rota, pause_clock, holding, wait_held, wait_until  # noqa: F401
 from .test_browser_operator_footer import wait_for_held_route
 
 pytestmark = pytest.mark.browser
@@ -390,5 +391,176 @@ def test_enter_submits_each_sign_in_step(browser, live_server, width, scheme):
         with page.expect_request(lambda r: r.method == 'POST' and r.url.endswith('/auth/login')):
             password.press('Enter')
         expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible()
+    finally:
+        context.close()
+
+
+# The words of the page nobody could read: under an ancestor that is nearly invisible.
+UNSEEN = """() => {const main=document.querySelector('#main'),walk=document.createTreeWalker(main,NodeFilter.SHOW_TEXT);let seen=0,faded=0;
+  while(walk.nextNode()){if(!walk.currentNode.textContent.trim())continue;let n=walk.currentNode.parentElement;
+    if(!n.checkVisibility())continue;for(;n&&Number(getComputedStyle(n).opacity)>.35;n=n.parentElement);n?faded++:seen++;}
+  return {seen,faded};}"""
+
+
+PRINTED = os.getenv('PRINTED_PDF')  # keeps the printed page for a look
+
+
+def hold_frames(page):
+    """No animation gets past its first frame, as when a busy browser goes on painting it."""
+    page.emulate_media(reduced_motion='no-preference')
+    session = page.context.new_cdp_session(page)
+    session.send('Animation.enable')
+    session.send('Animation.setPlaybackRate', {'playbackRate': 0})
+
+
+def open_after_skeleton(page, route, read):
+    """The page reloads and draws itself after a skeleton that showed, so it fades in."""
+    with holding(page) as held:
+        held.hold(read)
+        page.reload()
+        wait_held(page, held[read])
+        expect(page.locator('#main .loading.page-sk:not(.sk-wait)')).to_be_visible()
+        held.release(read)
+    expect(page.locator(f'#main[data-loaded-view={route}]')).to_have_count(1)
+    expect(page.locator('#main .fade-in').first).to_be_attached()
+
+
+@pytest.mark.parametrize('route,read', [('people', '**/api/catalogues*'), ('requests', '**/api/requests/all*'), ('schedule', '**/api/workspaces?*')])
+def test_a_page_is_seen_even_when_its_fade_never_runs(browser, live_server, h, route, read):
+    """The page faded in from opacity 0: painted at its first frame, it was blank beside a full footer."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, route)
+        hold_frames(page)
+        open_after_skeleton(page, route, read)
+        read_now = page.evaluate(UNSEEN)
+        assert read_now['faded'] == 0 and read_now['seen'] > 5, read_now
+    finally:
+        context.close()
+
+
+def test_a_page_does_not_fade_with_reduced_motion(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        page.emulate_media(reduced_motion='reduce')
+        open_after_skeleton(page, 'people', '**/api/catalogues*')
+        assert page.evaluate("() => document.getAnimations().length") == 0
+    finally:
+        context.close()
+
+
+def test_the_next_week_is_seen_even_when_its_fade_never_runs(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator', route='schedule')
+    try:
+        hold_frames(page)
+        page.get_by_role('button', name=re.compile('^Next ')).first.click()
+        expect(page.locator('.pv-next').first).to_be_attached()  # it slides in
+        assert page.evaluate(UNSEEN)['faded'] == 0
+    finally:
+        context.close()
+
+
+def test_a_rota_printed_while_it_comes_in_is_printed_in_full(browser, live_server, h):
+    """Printed from the Schedule page itself with the entrance at its first frame: nothing on paper is pale or moved."""
+    w = h.shift(h.workspace('Printed rota', '2026-10-04', '2026-10-11'))['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator')
+    entering = """() => {const all=[...document.querySelectorAll('#main .fade-in,#main .pv-enter')];
+      return {n:all.length,pale:all.filter(n=>getComputedStyle(n).opacity!=='1').length,moved:all.filter(n=>getComputedStyle(n).transform!=='none').length};}"""
+    try:
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
+        hold_frames(page)
+        open_after_skeleton(page, 'schedule', '**/api/workspaces?*')
+        expect(page.locator('.wk-grid .pchip').first).to_be_visible()
+        assert page.evaluate(entering)['pale'] > 0
+        page.emulate_media(media='print', reduced_motion='no-preference')
+        on_paper = page.evaluate(entering)
+        assert on_paper['n'] > 0 and on_paper['pale'] == on_paper['moved'] == 0, on_paper
+        if PRINTED:
+            page.pdf(path=PRINTED, landscape=True, print_background=True)
+        page.emulate_media(media='screen')
+    finally:
+        context.close()
+
+
+def test_the_page_that_cannot_be_reached_is_seen_even_when_its_fade_never_runs(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        hold_frames(page)
+        page.route('**/api/me*', lambda r: r.abort())
+        page.reload()
+        failed = page.locator('#main.boot-failed')
+        expect(failed).to_contain_text('can’t be reached')
+        assert failed.evaluate('n=>getComputedStyle(n).opacity') == '1'
+        expect(failed.get_by_role('button', name='Retry', exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+START = "() => {const m=document.querySelector('#main.boot');return m&&{opacity:getComputedStyle(m).opacity,words:m.querySelector('h1').textContent,moving:m.getAnimations().length};}"
+
+
+@pytest.mark.parametrize('lost', [('app.js',), ('app.js', 'startup.js'), ()])
+def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(browser, live_server, lost):
+    """Its first 300 ms show only the background. A timer ends them, never an animation; with no script it shows at once."""
+    context = new_context(browser)
+    page = context.new_page()
+    hold_frames(page)
+    # The start screen's 300 ms end only after the first look, however long a busy machine takes to get there.
+    page.add_init_script("""const later = setTimeout; window.setTimeout = (run, ms, ...rest) => {
+      if (ms !== 300 || window.__first) return later(run, ms, ...rest);
+      window.__waits = true; return later(function due() {window.__first ? run() : later(due, 10);}, ms);};""")
+    # The first look: the page's own reading as its body is parsed.
+    page.add_init_script("new MutationObserver((_, o) => {const m=document.querySelector('#main.boot h1');if(m){window.__first=(" + START + ")();o.disconnect();}}).observe(document, {childList: true, subtree: true})")
+    for name in lost:
+        page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?' + re.escape(name) + '$'), lambda route: route.abort())
+    page.route('**/api/me*', lambda route: None)  # never answers: the screen stays
+    page.route('**/auth/config*', lambda route: None)
+    try:
+        page.goto(live_server, wait_until='commit')
+        page.wait_for_function('() => window.__first')
+        first = page.evaluate('() => window.__first')
+        assert first['opacity'] == ('1' if 'startup.js' in lost else '0') and first['moving'] == 0, first
+        assert bool(page.evaluate('() => window.__waits')) == ('startup.js' not in lost)  # the wait is 300 ms, by a timer
+        wait_until(page, lambda: page.evaluate(START)['opacity'] == '1', 'the start screen stayed blank', 10)
+        # Printed during those 300 ms (the wait set again by hand), it is on the paper.
+        page.evaluate("() => document.documentElement.classList.add('starting')")
+        assert page.evaluate(START)['opacity'] == '0'
+        page.emulate_media(media='print')
+        assert page.evaluate(START)['opacity'] == '1'
+    finally:
+        context.close()
+
+
+def test_a_failed_start_never_names_the_default_brand_first(browser, live_server):
+    """No name until the deployment's own is known."""
+    context = new_context(browser)
+    page = context.new_page()
+    page.add_init_script("""window.__seen=[];new MutationObserver(()=>{const m=document.querySelector('#main.boot'),t=m?.querySelector('h1')?.textContent;
+      if(m&&getComputedStyle(m).opacity!=='0'&&__seen.at(-1)!==t)__seen.push(t);}).observe(document,{childList:true,subtree:true,characterData:true,attributes:true});""")
+    page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?app\.js$'), lambda route: route.fulfill(status=502, body=''))
+    page.route('**/api/branding', lambda route: route.fulfill(json={'short_name': 'Cedar', 'app_name': 'Cedar clinical rota'}))
+    try:
+        page.goto(live_server, wait_until='commit')
+        expect(page.get_by_role('heading', name='Cedar can’t be reached', exact=True)).to_be_visible()
+        wait_until(page, lambda: page.evaluate('() => __seen.length') > 0, 'the failure was never seen', 10)
+        seen = page.evaluate('() => __seen')
+        assert seen[-1] == 'Cedar can’t be reached' and not [t for t in seen if t.startswith('Rota can')], seen
+    finally:
+        context.close()
+
+
+def test_a_shown_skeleton_does_not_dip_when_it_moves_and_a_menu_keeps_its_arrow(browser, live_server, h):
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        hold_frames(page)
+        dip = page.evaluate("""() => {const main=document.querySelector('#main'),n=document.createElement('div');n.className='loading';main.append(n);
+          n.getBoundingClientRect();n.remove();main.prepend(n);const o=getComputedStyle(n).opacity;n.remove();return o;}""")
+        assert dip == '1'
+        page.get_by_role('button', name=re.compile('^Sort')).first.click()
+        gap = page.evaluate("""() => {const a=document.querySelector('.pop-arrow'),p=a.previousElementSibling,r=a.getBoundingClientRect(),b=p.getBoundingClientRect(),y=r.top+r.height/2;
+          return {gap:a.classList.contains('top')?y-b.top:y-b.bottom,opacity:getComputedStyle(a).opacity,moving:[a,p].map(n=>getComputedStyle(n).animationDuration)};}""")
+        assert abs(gap['gap']) <= 1 and gap['opacity'] == '1' and gap['moving'][0] == gap['moving'][1], gap  # one move, together
     finally:
         context.close()

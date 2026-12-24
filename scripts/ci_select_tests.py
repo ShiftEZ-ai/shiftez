@@ -2,7 +2,8 @@
 
 Push, nightly and manual runs always get every test file. A pull request gets the invariant tests, the test files it
 changes, and then the browser and Python tests closest to its changed code until its workers are full. A change to a
-web file that much of the client depends on gets every browser test. main runs everything after merge.
+web file that much of the client depends on gets every browser test. The full-ci label gives a pull request every test
+file. main runs everything after merge.
 """
 import argparse
 import ast
@@ -418,23 +419,34 @@ def busy_jobs():
         return sum(job["status"] in active for found in jobs for job in found)
 
 
-def worker_limit():
-    """CI_MAX_WORKERS, or for a full run what is free now of the organisation's CI_ORG_CONCURRENCY runners."""
+def full_ci():
+    """Whether this is a pull request with the full-ci label, which runs every test file."""
+    return os.environ.get("EVENT_NAME") == "pull_request" and os.environ.get("FULL_CI") == "true"
+
+
+def worker_limit(labelled=False):
+    """CI_MAX_WORKERS, or for a full run what is free now of the organisation's CI_ORG_CONCURRENCY runners.
+
+    A pull request labelled full-ci gets no token, so it cannot ask which runners are free. It takes the organisation's
+    limit less CI_PR_BUFFER, and never more than CI_MAX_WORKERS."""
     fixed = min(int(os.environ.get("CI_MAX_WORKERS") or 16), MATRIX_LIMIT)
     total = (os.environ.get("CI_ORG_CONCURRENCY") or "").strip()
-    if not total or os.environ.get("EVENT_NAME") not in FULL_RUNS:
+    if not total or not (labelled or os.environ.get("EVENT_NAME") in FULL_RUNS):
         return fixed
     try:
         total, buffer = int(total), int(os.environ.get("CI_PR_BUFFER") or 16)
+        if os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF", "").startswith("refs/heads/release/"):
+            buffer = 0  # An emergency hotfix takes every free runner. Running pull requests keep theirs.
         if total < 1 or buffer < 0:
             raise ValueError("CI_ORG_CONCURRENCY must be positive and CI_PR_BUFFER not negative")
-        busy = busy_jobs()
+        busy = 0 if labelled else busy_jobs()
     except Exception as error:  # Sizing is an optimisation: whatever goes wrong here must not fail the run.
         print(f"::warning::Using {fixed} workers, because the free runners are unknown: {type(error).__name__}")
         return fixed
-    most = min(total, MATRIX_LIMIT)
+    most = min(total, MATRIX_LIMIT, fixed) if labelled else min(total, MATRIX_LIMIT)
     workers = max(min(MIN_FULL_WORKERS, most), min(total - busy - buffer, most))
-    print(f"{workers} workers: {total} runners, {busy} busy or queued jobs, {buffer} kept for pull requests")
+    known = "" if labelled else f"{busy} busy or queued jobs, "
+    print(f"{workers} workers: {total} runners, {known}{buffer} kept for pull requests")
     return workers
 
 
@@ -498,7 +510,8 @@ def main():
         for branch in dict.fromkeys(filter(None, options.prepare_base)):
             print(f"origin/{branch} merge base: {prepare_base(branch)}")
         return
-    fixed = worker_limit()
+    labelled = options.changed is None and full_ci()
+    fixed = worker_limit(labelled)
     target = float(os.environ.get("CI_TARGET_SHARD_SECONDS") or 60)
     cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 4
     if fixed < 1 or target <= 0:
@@ -510,7 +523,9 @@ def main():
     # Without a comparison, every line of the given files counts as changed.
     edited = "\n".join((ROOT / path).read_text(encoding="utf-8") for path in changed or ()
                        if path.endswith(CODE_FILES) and not path.startswith("tests/") and (ROOT / path).is_file())
-    if changed is None and os.environ.get("EVENT_NAME") == "pull_request":
+    if labelled:
+        print("The full-ci label is set: every test file runs")
+    elif changed is None and os.environ.get("EVENT_NAME") == "pull_request":
         base = prepare_base(os.environ["BASE_REF"])
         changed = list(filter(None, git("-c", "core.quotepath=false", "diff", "--name-only",
                                         "--no-renames", "-z", base, "HEAD").split("\0")))

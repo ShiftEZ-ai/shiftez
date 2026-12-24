@@ -1,5 +1,5 @@
 import {brand} from './brand.js';
-import {skeleton,swap,sizeMounted,SLOW_AFTER} from './loading.js';
+import {skeleton,swapWhen,sizeMounted,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
@@ -29,6 +29,7 @@ import {offerRow,offerAlertsAfterReport} from './pwa.js';
 import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
 import {menu,opens,opensForm,formButton} from './dom.js';  // the shared menu (UX › controls S2b)
+import {whenPressEnds} from './dom.js';  // a button held down keeps its place
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
 import {about,ruleProblemWords,rulesOf,type RuleNotice,runsOut,whatToDo} from './rule_notices.js';
@@ -75,10 +76,13 @@ type Need={tone:BadgeTone;count:number;title:string;context:string;renderContext
 type NeedItem={context:string;renderContext?:()=>Child[];action:string;go:()=>void};
 const joinNodes=(parts:(Child|Child[]|null|undefined|false)[]):Child[]=>parts.filter((p):p is Child|Child[]=>p!==null&&p!==undefined&&p!==false&&p!=='').flatMap((p,i)=>[...(i?[' · ']:[]),...(Array.isArray(p)?p:[p])]);
 
+/** What a card draws moves what is below it: now, or once no button of the page is held down. */
+const whenFree=(run:()=>void)=>{const main=document.querySelector('#main');if(main)whenPressEnds(main,run);else run();};
+const unpressed=()=>new Promise<void>(whenFree);
 /** Whatever arrives while Home is still off-screen is kept; a visible skeleton settles first (loading.ts); content already
  *  read stays under an open menu, then gives way in place. `now`: a refused read's content never waits, menu or not. */
 const put=(host:HTMLElement,content:Node[],now=false)=>!host.isConnected?host.replaceChildren(...content)
-  :host.querySelector(':scope>.loading')?swap(host,...content):now?redraw(host,content):menuClosed(host).then(()=>redraw(host,content));
+  :host.querySelector(':scope>.loading')?swapWhen(host,()=>now?null:unpressed(),...content):now?redraw(host,content):menuClosed(host).then(unpressed).then(()=>redraw(host,content));
 const menuClosed=async(host:HTMLElement)=>{while(host.isConnected&&host.querySelector('.is-open'))await new Promise(done=>setTimeout(done,250));};
 /** New content for a card on screen: the reader's place and focus stay. */
 const redraw=(host:HTMLElement,content:Node[])=>{holdPlace(()=>keepFocus(host,()=>host.replaceChildren(...content)));sizeMounted();closeOrphanPopover();};
@@ -94,7 +98,7 @@ const waiting=(node:HTMLElement,answer:Promise<unknown>)=>{node.dataset.waiting=
 /** A place kept for a card drawn only once there is something to say. `answer`: that card, or nothing. */
 function slot(part:string,answer:Promise<HTMLElement|null>){
   const node=el('div',{class:'home-slot','data-part':part});
-  waiting(node,answer.then(card=>holdPlace(()=>{const old=node.nextElementSibling;if(old&&partOf(old)===part)old.remove();if(card)node.replaceWith(card);}),()=>{}));
+  waiting(node,answer.then(async card=>{if(card)await unpressed();holdPlace(()=>{const old=node.nextElementSibling;if(old&&partOf(old)===part)old.remove();if(card)node.replaceWith(card);});},()=>{}));
   return node;
 }
 const PARTS=['setup-card','ov-recent','home-offline','home-grid','home-main','home-side','home-hero'];
@@ -306,7 +310,7 @@ let offlineError:Error|null=null;  // a second failure that came before Home's g
 // Home's own page: app.ts attaches it to #main only after its skeleton settles, so lookups never go through the document.
 let homeRoot:HTMLElement|null=null;
 /** A read that failed loaded again: once none is left failing, the page-wide line goes too. */
-function recovered(key:string){offline.delete(key);if(!offline.size)homeRoot?.querySelector('.home-offline')?.remove();}
+function recovered(key:string){offline.delete(key);whenFree(()=>{if(!offline.size)homeRoot?.querySelector('.home-offline')?.remove();});}
 function showOffline(e:Error){
   const grid=homeRoot?.querySelector<HTMLElement>('.home-grid, .home-main');if(offline.size<2)return;
   if(!grid){offlineError=e;return;}
@@ -315,7 +319,7 @@ function showOffline(e:Error){
   // A lost connection has nothing to report; a server fault keeps "Report this problem".
   const lost=e instanceof ApiError&&e.status===0,line=note(lost?'Can’t reach the server.':couldntLoad('parts of Home'),'error',lost?undefined:e);line.classList.add('home-offline');
   line.firstChild!.after(' ',button('Retry',()=>{line.remove();const all=[...offline.values()];offline.clear();all.forEach(run=>run());},'secondary small'));
-  grid.before(line);
+  whenFree(()=>{if(offline.size&&!homeRoot?.querySelector('.home-offline'))grid.before(line);});
 }
 
 // ---- Needs you ----
@@ -499,7 +503,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
   const node=el('section',{class:'panel home-card home-needs','aria-labelledby':'home-needs-title'},el('div',{class:'home-head'},heading,el('span',{class:'home-aside home-links'},extra||'')),body);
   // away: items a phone leaves to a desktop; they still count, so a phone never says All clear while one waits.
   let rows:Need[]|null=null,acks:Need[]=[],away:Need[]=[];
-  const draw=()=>{if(!rows)return;const all=[...acks,...rows];
+  const draw=()=>whenFree(paint),paint=()=>{if(!rows)return;const all=[...acks,...rows];
     // D-021 (ruling 10 Nov, reverses H-05): the rows and "N items need a desktop" are on the card; the footer never
     // repeats their count, nor All clear (ME-17).
     // maintenance: it names them ("1 item needs a desktop: Rule change"), so a phone never hides what waits behind a count.
@@ -821,7 +825,7 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
     });
     if(hooks.phone&&ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
     const next=duties[0];
-    if(hero){await menuClosed(hero);if(!alive(list))return [];if(!next)hero.hidden=true;}
+    if(hero){await menuClosed(hero);await unpressed();if(!alive(list))return [];if(!next)hero.hidden=true;}
     if(hero&&next){holdPlace(()=>keepFocus(hero,()=>drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next))));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     if(list.isConnected)restoreHomeSubscription(hooks.subscription);

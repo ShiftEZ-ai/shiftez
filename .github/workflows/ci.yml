@@ -610,6 +610,7 @@ jobs:
           auth=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
           if ! timeout 60 git "${auth[@]}" fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main; then
             echo "::warning::Could not fetch current main, so the failed tests are not checked there"
+            git update-ref -d refs/remotes/origin/main # A stale main would look like one without newer commits
             exit 0
           fi
           sha=$(git rev-parse refs/remotes/origin/main)

@@ -35,15 +35,18 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import ast
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
 from tempfile import NamedTemporaryFile
 from typing import Any
 
@@ -673,7 +676,7 @@ class CandidateCommit:
 
 @dataclass(frozen=True, slots=True)
 class MainHistory:
-    """What ``main``'s runs say about a failed commit. ``error`` means that nothing here can be relied on."""
+    """What ``main``'s runs say about a failed commit. With an ``error`` it is incomplete, so nothing is reverted."""
 
     last_green_sha: str | None = None
     candidates: tuple[CandidateCommit, ...] = ()  # Newest first, starting with the failed commit
@@ -735,25 +738,35 @@ def read_main_history(
         else:
             candidates.append(CandidateCommit(sha, subject, states.get(sha, "missing")))
 
+    error: str | None = None
+    newer: list[str] = []
     try:
-        newer = _git_lines(["rev-list", "--first-parent", f"{commit_sha}..{main_ref}"], cwd)
-        # A later commit counts only if it still contains the failed one.
-        newer = newer if _is_ancestor(commit_sha, main_ref, cwd=cwd) else []
-    except GitInspectionError:
-        newer = []  # No current main to compare with, so nothing speaks against the normal decision.
+        if _is_ancestor(commit_sha, main_ref, cwd=cwd):
+            newer = _git_lines(["rev-list", "--first-parent", f"{commit_sha}..{main_ref}"], cwd)
+        else:
+            error = "current main does not contain the failed commit"
+    except GitInspectionError as exc:
+        error = str(exc)  # Not the same as "no newer commits": current main is unknown.
     newer_green = next((sha for sha in newer if states.get(sha) == "success"), None)
     return MainHistory(
         last_green_sha=last_green,
         candidates=tuple(candidates),
         newer_green_sha=newer_green,
         newer_green_url=urls.get(newer_green or "") or None,
+        error=error,
     )
 
 
 def _is_ancestor(ancestor: str, descendant: str, *, cwd: Path | str) -> bool:
-    proc = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", ancestor, descendant], cwd=cwd, capture_output=True, check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+            cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", check=False,
+        )
+    except OSError as exc:
+        raise GitInspectionError(f"Failed to invoke git merge-base: {exc}") from exc
+    if proc.returncode not in (0, 1):  # 1 is a clear no; anything else is no answer
+        raise GitInspectionError(f"git merge-base failed: {_single_line(proc.stderr) or proc.returncode}")
     return proc.returncode == 0
 
 
@@ -761,9 +774,60 @@ def _is_test_module(path: str) -> bool:
     return path.startswith("tests/") and path.rsplit("/", 1)[-1].startswith("test_") and path.endswith(".py")
 
 
+def _module_name(path: str) -> str:
+    return path.rsplit("/", 1)[-1].removesuffix(".py")
+
+
+def modules_behind_tests(commit_sha: str, test_files: Iterable[str], *, cwd: Path | str) -> set[str]:
+    """Names of the modules that the test files and every conftest.py import, directly or through other test modules.
+
+    Many test files borrow helpers from another one, such as ``tests/test_browser.py``, and fail when it breaks.
+    """
+    try:  # One process for all files: a browser test can reach a hundred of them
+        proc = subprocess.run(
+            ["git", "archive", "--format=tar", commit_sha, "--", "tests"], cwd=cwd, capture_output=True, check=False,
+        )
+    except OSError as exc:
+        raise GitInspectionError(f"Failed to invoke git archive: {exc}") from exc
+    if proc.returncode != 0:
+        raise GitInspectionError(f"git archive failed: {_single_line(proc.stderr.decode(errors='replace'))}")
+    with tarfile.open(fileobj=io.BytesIO(proc.stdout)) as archive:
+        sources = {
+            member.name: archive.extractfile(member).read()
+            for member in archive if member.isfile() and member.name.endswith(".py")
+        }
+    files: dict[str, list[str]] = {}
+    for path in sources:
+        files.setdefault(_module_name(path), []).append(path)
+    waiting = [*test_files, *files.get("conftest", [])]
+    names: set[str] = set()
+    read: set[str] = set()
+    while waiting:
+        path = waiting.pop()
+        if path in read:
+            continue
+        read.add(path)
+        try:
+            tree = ast.parse(sources[path])
+        except (KeyError, SyntaxError, ValueError) as exc:
+            raise GitInspectionError(f"The imports of {path} could not be read: {exc}") from exc
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            imported = [alias.name for alias in node.names]
+            if isinstance(node, ast.ImportFrom) and node.module:
+                imported.append(node.module)
+            for name in {part for dotted in imported for part in dotted.split(".")} - names:
+                names.add(name)
+                waiting.extend(files.get(name, []))
+    return names
+
+
 def why_no_single_culprit(
     history: MainHistory | None,
     *,
+    commit_sha: str,
+    cwd: Path | str,
     changed_files: Sequence[str],
     failed_nodeids: Sequence[str],
 ) -> tuple[str, str] | None:
@@ -771,7 +835,8 @@ def why_no_single_culprit(
     if history is None or history.error is not None:
         detail = f" (`{_code_text(history.error)}`)" if history is not None and history.error else ""
         return "main_history_unavailable", (
-            f"The earlier `main` runs could not be read{detail}, so other commits may have caused this failure."
+            f"The git history or the runs of `main` could not be verified{detail}, so this commit is not proven to be "
+            "the cause."
         )
     if history.last_green_sha is None:
         return "no_green_main_run_found", (
@@ -784,10 +849,19 @@ def why_no_single_culprit(
             "completed `main` run, so this commit is not proven to be the cause."
         )
     failed_files = {nodeid.partition("::")[0] for nodeid in failed_nodeids}
-    if changed_files and all(_is_test_module(path) for path in changed_files) and not failed_files & set(changed_files):
+    if not changed_files or not all(map(_is_test_module, changed_files)) or failed_files & set(changed_files):
+        return None
+    try:
+        behind = modules_behind_tests(commit_sha, failed_files, cwd=cwd)
+    except GitInspectionError as exc:
+        return "test_imports_unavailable", (
+            f"This commit changes only other test files, and whether the failed tests use them could not be verified "
+            f"(`{_code_text(str(exc))}`)."
+        )
+    if not behind & set(map(_module_name, changed_files)):
         return "commit_changes_only_other_tests", (
-            "This commit changes only test files, and none of the failed tests is in them, so it is unlikely to be the "
-            "cause. The failure may be older, or it may come and go."
+            "This commit changes only test files, and the failed tests neither are in them nor import them, so it is "
+            "unlikely to be the cause. The failure may be older, or it may come and go."
         )
     return None
 
@@ -799,7 +873,7 @@ def _code_text(text: str) -> str:
 
 def _format_candidates(commit_sha: str, history: MainHistory | None) -> list[str]:
     lines = ["### Candidate commits since the last green `main` run"]
-    if history is None or history.error is not None:
+    if history is None or not history.candidates:
         return [*lines, f"- {commit_sha} (the earlier `main` runs could not be read, so this list is incomplete)", ""]
     for candidate in history.candidates[:MAX_LISTED_CANDIDATES]:
         state = {
@@ -849,8 +923,13 @@ def alerts_cleared_by_green_main(
             continue
         if not str(issue.get("title") or "").startswith(f"{ROLLFORWARD_TITLE_PREFIX}{markers[0][:12]}"):
             continue
-        if named_failed_tests(body) == () and _is_ancestor(markers[0], commit_sha, cwd=cwd):
-            cleared.append(number)
+        if named_failed_tests(body) != ():
+            continue
+        try:
+            if _is_ancestor(markers[0], commit_sha, cwd=cwd):
+                cleared.append(number)
+        except GitInspectionError:
+            continue  # Not known to be older, so it stays open
     return tuple(cleared)
 
 
@@ -1334,7 +1413,9 @@ def decide_red_main_action(
             duplicate=True,
         )
 
-    not_isolated = why_no_single_culprit(history, changed_files=normalized_files, failed_nodeids=cleaned_nodeids)
+    not_isolated = why_no_single_culprit(
+        history, commit_sha=commit_sha, cwd=cwd, changed_files=normalized_files, failed_nodeids=cleaned_nodeids,
+    )
     if not_isolated is not None:
         reason, explanation = not_isolated
         return _rollforward_or_duplicate(

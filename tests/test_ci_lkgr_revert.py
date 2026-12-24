@@ -935,6 +935,7 @@ def test_red_main_revert_conflict_restores_ref_deletes_branch_and_emits_rollforw
             "--retry-exit-code", "1",
             "--failed-nodeid", "tests/test_sample.py::test_conflict",
             "--main-runs-json", _runs(**{base_sha: "success"}),
+            "--main-ref", "main",
             "--cwd", str(repo),
             "--execute-revert",
             "--github-output", str(gh_out),
@@ -1041,6 +1042,7 @@ def test_red_main_cli_flake_execute_revert_and_bad_idempotency_json(tmp_path: Pa
             "--existing-prs-json", "[]",
             "--existing-issues-json", "[]",
             "--main-runs-json", _runs(**{base_sha: "success"}),
+            "--main-ref", "main",
             "--cwd", str(repo),
             "--execute-revert",
         ],
@@ -1075,9 +1077,20 @@ esac
 class GuardRun:
     """One red main: a synthetic origin, its checkout at the failed commit, and the guard's own step scripts."""
 
-    def __init__(self, tmp_path: Path, changed: str, earlier: tuple[tuple[str, str | None], ...] = ()):
-        """``earlier`` holds the subject and the run's conclusion of the commits before the failed one, oldest first."""
+    def __init__(self, tmp_path: Path, changed: str, earlier: tuple[tuple[str, str | None], ...] = (),
+                 files: dict[str, str] | None = None):
+        """``earlier`` holds the subject and the run's conclusion of the commits before the failed one, oldest first.
+
+        ``files`` are on main before all of them.
+        """
         self.repo, base = _init_synthetic_repo(tmp_path)
+        for path, text in (files or {}).items():
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text(text, encoding="utf-8")
+        if files:
+            _git(self.repo, "add", ".")
+            _git(self.repo, "commit", "-m", "test files")
+            base = _git(self.repo, "rev-parse", "HEAD")
         self.conclusions: dict[str, str | None] = {base: "success"}
         for subject, conclusion in earlier:
             _git(self.repo, "commit", "--allow-empty", "-m", subject)
@@ -1329,7 +1342,10 @@ REAL_RED_RUNS = {
 @pytest.mark.parametrize("run_id", REAL_RED_RUNS)
 def test_real_red_runs_open_an_alert_with_every_candidate_and_never_a_revert(tmp_path: Path, run_id, retry_exit_code):
     run = REAL_RED_RUNS[run_id]
-    guard = GuardRun(tmp_path, run["changed"], run["earlier"])
+    # Every changed file is borrowed from by some test file, but not by the failed one.
+    guard = GuardRun(tmp_path, run["changed"], run["earlier"], {
+        run["failed"].partition("::")[0]: "from .test_browser import sign_in\n", "tests/test_browser.py": "",
+        "tests/test_browser_other.py": f"from .{Path(run['changed']).stem} import helper\n"})
     shard, = [int(re.search(r"\((\d+)/", name)[1]) for name, result in run["jobs"].items()
               if name.startswith("Browser tests") and result == "failure"]
     guard.shard(f"browser-{shard}", run["failed"])
@@ -1339,6 +1355,10 @@ def test_real_red_runs_open_an_alert_with_every_candidate_and_never_a_revert(tmp
     # One failed shard leaves one artifact, which used to look like a failure outside a test and skip the retry.
     assert guard.step("Collect failed tests", **results)[1] == {"count": "1", "retry": "true", "browser": "true"}
     assert guard.finish(retry_exit_code, **results) == (0, "open_rollforward_issue"), guard.log
+    reason = json.loads((guard.temp / "decision.json").read_text(encoding="utf-8"))["reason"]
+    assert reason == ("unconfirmed_retry_fail_closed:missing_retry_exit_code" if not retry_exit_code
+                      else "culprit_not_isolated:several_candidate_commits" if len(run["earlier"]) > 1
+                      else "culprit_not_isolated:commit_changes_only_other_tests")
 
     assert [line.split(" --")[0] for line in guard.created] == ["issue create"] and set(guard.branches) == {"main"}
     assert ci_lkgr_revert.named_failed_tests(guard.body) == (run["failed"],)
@@ -1369,6 +1389,66 @@ def test_guard_reverts_nothing_unless_one_commit_can_be_the_cause(tmp_path: Path
     decision = json.loads((guard.temp / "decision.json").read_text(encoding="utf-8"))
     assert decision["reason"] == f"culprit_not_isolated:{reason}"
     assert guard.sha in guard.body.partition("### Candidate commits")[2] and set(guard.branches) == {"main"}
+
+
+def test_guard_reverts_nothing_when_current_main_cannot_be_fetched(tmp_path: Path):
+    guard = GuardRun(tmp_path, "apps/sample.py")
+    guard.shard("tests-1", "tests/test_a.py::test_x")
+    _git(guard.repo, "update-ref", "refs/remotes/origin/main", guard.sha)  # As the checkout leaves it
+    _git(guard.repo, "remote", "set-url", "origin", str(tmp_path / "missing"))
+    assert guard.finish("1") == (0, "open_rollforward_issue"), guard.log
+    assert "could not be verified" in guard.body and f"- {guard.sha} `offending commit`" in guard.body
+    assert [line.split(" --")[0] for line in guard.created] == ["issue create"] and set(guard.branches) == {"main"}
+
+
+@pytest.mark.parametrize("fails", ["rev-list", "merge-base", "main moved off the commit"])
+def test_a_single_candidate_is_not_reverted_when_git_history_cannot_be_verified(tmp_path: Path, monkeypatch, fails):
+    repo, green = _init_synthetic_repo(tmp_path)
+    (repo / "apps/sample.py").write_text("VALUE = 2\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "the failed one")
+    sha, runs = _git(repo, "rev-parse", "HEAD"), _runs(**{green: "success"})
+    ref = green if fails.startswith("main") else "main"
+
+    def decide(main_ref: str) -> ci_lkgr_revert.RedMainDecision:
+        return ci_lkgr_revert.decide_red_main_action(
+            commit_sha=sha, failed_nodeids=["tests/test_a.py::test_x"], retry_exit_code=1, cwd=repo,
+            history=ci_lkgr_revert.read_main_history(sha, runs, cwd=repo, main_ref=main_ref))
+
+    assert decide("main").action == "open_revert_pr"  # Checked, and no newer commits
+    real = subprocess.run
+
+    def run(command, **options):
+        if command[1] == fails:
+            command = ["git", fails, "--synthetic-bad-option"]
+        return real(command, **options)
+
+    monkeypatch.setattr(ci_lkgr_revert.subprocess, "run", run)
+    decision = decide(ref)
+    assert (decision.action, decision.reason) == (
+        "open_rollforward_issue", "culprit_not_isolated:main_history_unavailable")
+    assert decision.branch is None and "git history or the runs of `main` could not be verified" in str(decision.body)
+    assert f"- {sha} `the failed one`" in str(decision.body) and f"Last green `main` run: {green}" in str(decision.body)
+
+
+@pytest.mark.parametrize(
+    "files,action",
+    [
+        ({"tests/test_browser_some_feature.py": "from .test_browser import sign_in\n"}, "open_revert_pr"),
+        ({"tests/test_browser_some_feature.py": "def test_x():\n    from tests import test_browser\n"}, "open_revert_pr"),
+        # Through another module, and through conftest.py, which every test loads.
+        ({"tests/test_browser_some_feature.py": "import tests.helpers\n",
+          "tests/helpers.py": "from tests.test_browser import (\n    sign_in,\n)\n"}, "open_revert_pr"),
+        ({"tests/test_browser_some_feature.py": "", "tests/conftest.py": "import tests.test_browser\n"}, "open_revert_pr"),
+        ({"tests/test_browser_some_feature.py": "import json\n"}, "open_rollforward_issue"),
+        # The imports cannot be read, so nothing is known.
+        ({"tests/test_browser_some_feature.py": "from .test_browser import (\n"}, "open_rollforward_issue"),
+        ({}, "open_rollforward_issue"),
+    ],
+)
+def test_a_shared_test_module_can_be_the_cause_of_the_tests_that_import_it(tmp_path: Path, files, action):
+    guard = GuardRun(tmp_path, "tests/test_browser.py", files=files)
+    guard.shard("browser-1", "tests/test_browser_some_feature.py::test_x")
+    assert guard.finish("1", TESTS_RESULT="success", BROWSER_RESULT="failure") == (0, action), guard.log
 
 
 def test_a_commit_that_changes_the_failed_test_can_be_reverted(tmp_path: Path):
@@ -1433,6 +1513,7 @@ def test_guard_checks_current_main_only_when_it_moved_and_the_retry_failed(tmp_p
     assert guard.step("Fetch current main", RETRY_EXIT_CODE="1") == (0, {"sha": current})
     _git(guard.repo, "remote", "set-url", "origin", str(tmp_path / "missing"))
     assert guard.step("Fetch current main", RETRY_EXIT_CODE="1") == (0, {}) and "::warning::" in guard.log
+    assert _git(guard.repo, "for-each-ref", "refs/remotes/origin/main") == ""
 
 
 def test_guard_checks_current_main_within_the_jobs_time_and_without_the_write_token():

@@ -347,9 +347,10 @@ def test_command_menu_jumps_to_configuration_sections(browser, live_server, h):
         context.close()
 
 
-@pytest.mark.parametrize('role,found', [('admin', ['Leave types']), ('coordinator', ['New request', 'Record leave']), ('staff', ['New request']), ('auditor', [])])
+@pytest.mark.parametrize('role,found', [('admin', ['Leave types', 'New request', 'Record leave']), ('coordinator', ['New request', 'Record leave']), ('staff', ['New request']), ('auditor', [])])
 def test_the_search_finds_leave_for_whoever_has_it(browser, live_server, h, role, found):
-    """A person who types "leave" finds the action and the page that has it, as far as their role goes."""
+    """A person who types "leave" finds the action and the page that has it, as far as their role goes. An administrator
+    holds a coordinator's powers too, so they find all three."""
     context, page = sign_in(browser, live_server, role)
     try:
         page.keyboard.press('Control+k')
@@ -360,8 +361,7 @@ def test_the_search_finds_leave_for_whoever_has_it(browser, live_server, h, role
                 expect(menu.get_by_role('option', name=re.compile(f'^{name}'))).to_have_count(0)
         if found:
             menu.get_by_role('option', name=re.compile(f'^{found[-1]}')).first.click()
-            opened = page.locator('.config-pane[data-kind=leave_types]') if role == 'admin' else page.get_by_role('dialog', name=found[-1], exact=True)
-            expect(opened).to_be_visible()
+            expect(page.get_by_role('dialog', name=found[-1], exact=True)).to_be_visible()
     finally:
         context.close()
 

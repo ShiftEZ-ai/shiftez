@@ -1,6 +1,6 @@
 """Large stored values use the faster compression where the server has it, and are read whichever way they were stored."""
 import pytest
-from sqlalchemy import make_url, text
+from sqlalchemy import create_engine, make_url, text
 
 from apps.api.db import make_engine, transaction
 
@@ -43,6 +43,27 @@ def test_every_connection_uses_the_faster_method_if_the_server_has_it(engines):
         assert [db.scalar(METHOD) for db in (first, second)] == [expected] * 2
         first.rollback()
         assert first.scalar(METHOD) == expected  # it belongs to the connection, not to one transaction
+
+
+def test_the_method_belongs_to_our_connection_alone(engines, postgres_worker_url):
+    """Nothing is stored for the server, the database or a role, and a connection beside ours keeps the server's own."""
+    engine = engines()
+    plain = create_engine(postgres_worker_url)
+    try:
+        with plain.connect() as before:
+            own = before.scalar(METHOD)
+            with engine.connect() as ours, plain.connect() as after:
+                assert ours.scalar(METHOD) == usual(engine)
+                assert ours.scalar(text('SELECT current_user')) == after.scalar(text('SELECT current_user'))
+                assert before.scalar(METHOD) == after.scalar(METHOD) == own
+                kept = "SELECT count(*) FROM pg_db_role_setting WHERE setconfig::text LIKE '%default_toast_compression%'"
+                assert ours.scalar(text(kept)) == 0
+                assert ours.scalar(text("SELECT source FROM pg_settings WHERE name = 'default_toast_compression'")) in ('session', 'default')
+        engine.dispose()
+        with plain.connect() as later:
+            assert later.scalar(METHOD) == own
+    finally:
+        plain.dispose()
 
 
 def test_a_method_chosen_for_the_server_stays(engines):

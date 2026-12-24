@@ -84,6 +84,12 @@ DAMAGE = {
     'negative weight beside incomplete advice': catalogue('fair_share', goal({}), goal({'metric': 'duties'}, 2), version=2, balance_goal={'weight': -5}),
     'unknown field of an offer': catalogue('overtime_offers', line(key='apply', value=None, level='medium', bogus=1)),
 }
+# Of these this version does not know the kind, the entry of the catalogue or a field: a newer version may have written them.
+KIND, ENTRY, FIELD = 'It is not applied.', 'A rota beside it cannot be checked.', 'It may not apply as written.'
+UNKNOWN = {'unknown kind': KIND, 'unknown rule of the catalogue': ENTRY, **dict.fromkeys((
+    'unknown field of the rule', 'unknown field', 'unknown field of the scope', 'condition that is a date', 'unknown listed number', 'unknown field of a line',
+    'unknown condition', 'unknown field of an offer'), FIELD)}
+CANNOT_READ = 'This version cannot read this rule. '
 DATES = [{'starts_on': start, 'ends_on': end} for start, end in (('2026-10-01', None), ('2026-10-01', '2027-10-01'), ('2028-10-01', None), ('2028-10-01', '2029-10-01'))]
 NOTED = {'_source_identity': uid(50)}
 TIERS = {'balance_goal': {'metric': 'duties', 'aim': 'tiered_turns', 'tiers': [PEOPLE]}}
@@ -233,8 +239,8 @@ def kind_of(body):
 
 # Beside these the app behaves as before this notice, and nothing here repairs it (#4233): what a person finds.
 NO_START = {'empty', 'a list'}  # the app itself does not start
-NO_LINK = NO_START | {'no rule', 'rule is null', 'counting block without its end', 'line is null', 'a null line beside a good one', 'lines are a word',
-                      'switched off with a null line', 'line begins on no date'}  # its sheet cannot be drawn: the notice stands without a link
+NO_LINK = NO_START | set(UNKNOWN) | {'no rule', 'rule is null', 'counting block without its end', 'line is null', 'a null line beside a good one', 'lines are a word',
+                      'switched off with a null line', 'line begins on no date'}  # its sheet cannot be drawn, or nobody is to retire it: the notice stands without a link
 NO_RETIRE = NO_START | {'line is null', 'a null line beside a good one', 'lines are a word', 'switched off with a null line', 'word for a listed number',
                         'negative listed number', 'unknown listed number', 'unknown condition'}
 NO_RULES_PAGE = NO_START | {'no rule', 'rule is null', 'scope is null', 'conditions of the scope are a word', 'condition that is a date', 'advice to spread without a scope',
@@ -268,7 +274,8 @@ def test_beside_every_damage_home_and_the_rota_list_name_it_and_what_a_person_ca
         change(h, ident, body, kind=kind_of(body), status='active', active=True)
         [said] = problems(h)
         assert (said['rule_id'], said['name'], said['effect'], said['message'], said['correction']) == (
-            ident, 'Stored rule', 'damaged', 'This rule is damaged and may not apply as written.', 'Retire it, then add it again.'), name
+            ident, 'Stored rule', *(('unreadable', CANNOT_READ + UNKNOWN[name], 'Do not retire it. Reload in a moment; if it stays, contact an administrator.') if name in UNKNOWN
+                                    else ('damaged', 'This rule is damaged and may not apply as written.', 'Retire it, then add it again.'))), name
         [listed] = [one for one in h.get('approver', '/api/workspaces')['workspaces'] if one['id'] == made['id']]
         assert [one['rule_id'] for one in listed['rule_notices']] == [ident], name
         for version in (1, 2):
@@ -296,7 +303,7 @@ def test_beside_every_damage_home_and_the_rota_list_name_it_and_what_a_person_ca
     page = NO_RULES_PAGE | {'lines are null', 'unknown field of an offer'}
     assert {key: names ^ expected for (key, names), expected in zip(found.items(), (NO_START, NO_LINK, NO_RETIRE, page), strict=True)} == dict.fromkeys(found, set())
     assert found == {'start': NO_START, 'link': NO_LINK, 'retire': NO_RETIRE, 'page': NO_RULES_PAGE | {'lines are null', 'unknown field of an offer'}}
-    assert len(stopped) > 20
+    assert len(stopped) > 20 and 'unknown rule of the catalogue' in stopped and 'unknown kind' not in stopped
 
 
 # One of each way a page or the check can fail beside a damage, and some where none does.
@@ -359,12 +366,64 @@ def test_a_damaged_personal_limit_is_named_too(h):
               'line begins on no date': but(FACT, 'line', starts_on='not-a-date'), 'no line': but(FACT, line=None), 'unknown entry': but(FACT, catalogue_id='moon'),
               'empty': None, 'a list': [1], 'exception as text': {**FACT, 'exception_allowed': 'false'}, 'cap as text': {**FACT, 'overtime_duty_cap': '2'},
               'turned dates behind a note': but(FACT, 'line', starts_on='2026-11-01', ends_on='2026-10-01', **NOTED)}
+    unknown = {'unknown entry': ENTRY, 'later version of the catalogue': ENTRY, 'later version of the contract': FIELD, 'unknown field': FIELD, 'unknown field of the line': FIELD, 'unknown condition': FIELD}
+    broken |= {'later version of the catalogue': but(FACT, catalogue_version=3), 'later version of the contract': but(FACT, schema_version=2), 'unknown condition': but(FACT, 'line', who=MOON)}
     for name, data in broken.items():
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.SchedulingFact, healthy).data = data
             db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
         [said] = problems(h)
-        assert (said['rule_id'], said['person_id'], said['effect'], said['source_kind']) == (healthy, person, 'damaged', 'fact'), name
+        assert (said['rule_id'], said['person_id'], said['effect'], said['source_kind']) == (healthy, person, 'unreadable' if name in unknown else 'damaged', 'fact'), name
+        assert name not in unknown or (said['message'], said['mandatory'], said['opens']) == (CANNOT_READ + unknown[name], True, False), name
+
+
+def said_of(body, **columns):
+    [said] = notices(row(body, kind=kind_of(body), **columns))
+    assert (said['effect'], said['mandatory'], said['opens']) in (('unreadable', True, False), ('damaged', said['mandatory'], said['opens']))
+    return said['message'].removeprefix(CANNOT_READ) if said['effect'] == 'unreadable' else 'damaged'
+
+
+def test_what_this_version_does_not_know_is_never_called_damaged():
+    """Also beside a damage: nobody is told to retire what a newer version may have written."""
+    assert {name: said_of(body) for name, body in DAMAGE.items()} == {name: UNKNOWN.get(name, 'damaged') for name in DAMAGE}
+    assert {name: said_of(body) for name, body in HIDDEN.items()} == dict.fromkeys(HIDDEN, 'damaged')
+    unknown = {
+        'later version of the catalogue': (but(LISTED, 'rule', catalogue_version=3), ENTRY), 'later version of the contract': (but(REST, schema_version=2), FIELD),
+        'later version without a rule': (but(REST, schema_version=2, rule=None), FIELD), 'unknown kind of a later version': (but(but(REST, schema_version=2), 'rule', kind='moon'), KIND),
+        'unknown field beside a damage': (but(but(REST, 'rule', hours='20'), moon=1), FIELD), 'unknown field beside a null line': (but(but(LISTED, 'rule', lines=[None]), moon=1), FIELD),
+        'unknown settings of the rule': (catalogue('rest_between_duties', line(), moon={'a': 1}), FIELD), 'unknown settings of a line': (but(LISTED, *ONE, settings={'moon': {}}), FIELD),
+        'unknown field of a setting': (catalogue('fair_share', goal({'metric': 'duties', 'moon': 1}), version=2), FIELD),
+        'unknown field of a number': (but(LISTED, *NUMBER, moon=1), FIELD), 'unknown field of a condition': (but(LISTED, *ONE, who={'match': 'all', 'conditions': [{**PEOPLE['conditions'][0], 'moon': 1}]}), FIELD),
+    }
+    assert {name: said_of(body) for name, (body, _) in unknown.items()} == {name: words for name, (_, words) in unknown.items()}
+    known = {
+        'version of the catalogue as text': but(LISTED, 'rule', catalogue_version='3'), 'version zero': but(LISTED, 'rule', catalogue_version=0), 'version of the contract as text': but(REST, schema_version='2'),
+        'no kind': but(REST, 'rule', kind=...), 'kind is a number': but(REST, 'rule', kind=5), 'values of a condition are a number': but(LISTED, *ONE, who={'match': 'all', 'conditions': [{**PEOPLE['conditions'][0], 'values': 7}]}),
+    }
+    assert {name: said_of(body) for name, body in known.items()} == dict.fromkeys(known, 'damaged')
+
+
+def test_what_is_said_of_the_check_beside_an_unknown_rule_is_true(h):
+    """Two duties four hours apart: a rest of 48 hours is found broken, also of a later version; of an unknown kind nobody checks it."""
+    alone(h)
+    older = h.shift(h.workspace())['workspace']  # without the rule
+    ident, client = store(h, REST), h.client('coordinator')
+    client._transport.raise_server_exceptions = False
+
+    def found(body):
+        """In a rota made beside it: a rota is checked with the rules it began with."""
+        change(h, ident, body)
+        first = h.shift(h.workspace())['workspace']
+        made = h.shift(first, start='2026-10-04T16:00:00+02:00', end='2026-10-04T20:00:00+02:00')['workspace']
+        reply = client.get(f"/api/workspaces/{made['id']}/fix-list")
+        return reply.status_code, 'MIN_REST|' + ident in reply.text
+    long = but(REST, 'rule', hours=48)
+    assert [found(body) for body in (long, but(long, schema_version=2), but(long, 'rule', kind='moon'))] == [(200, True), (200, True), (200, False)]
+    for body in (but(LISTED, 'rule', id='moon'), but(LISTED, 'rule', catalogue_version=3)):
+        change(h, ident, body, kind='catalogue')
+        made = client.post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())}, json={'kind': 'workspace.create', 'payload': {
+            'name': 'Another rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'base_publication_id': None, 'purpose': 'sandbox'}})
+        assert (client.get(f"/api/workspaces/{older['id']}/fix-list").status_code, made.status_code) == (500, 500)
 
 
 def test_staff_see_nothing_and_the_rule_of_a_private_draft_is_its_owners(h):
@@ -388,6 +447,6 @@ def test_a_rule_that_is_damaged_only_in_the_copy_of_a_rota_has_no_notice(h):
 
 def test_only_what_protects_someone_or_may_comes_first():
     first = {name for name, body in DAMAGE.items() for said in notices(row(body, kind=kind_of(body))) if said['mandatory']}
-    assert {'empty', 'hours as text', 'line is null', 'a null line beside a good one', 'lines are null', 'unknown rule of the catalogue'} <= first
+    assert {'empty', 'hours as text', 'line is null', 'a null line beside a good one', 'lines are null', *UNKNOWN} <= first
     assert not first & {'duties as text', 'overtime as text', 'advice to spread without a scope', 'weight is a word'}
     assert notices(row(None, active=False)) == []  # switched off, it applies to nothing

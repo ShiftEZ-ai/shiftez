@@ -5271,6 +5271,8 @@ p.rc-balance .hint{flex-basis:100%;color:var(--muted)}
 @media(max-width:720px){.feedback-button{display:none}}
 .notice.error.rule-problem{color:var(--err-text)}
 .notice.rule-problem>.icon{flex:none}
+.notice.rule-problem:has(>.rule-problem-do){flex-wrap:wrap}
+.notice.rule-problem>.rule-problem-do{flex-basis:100%;font-weight:400}
 .notice.rule-problem-details>ul{list-style:none;margin:var(--space-2) 0;padding:0;display:grid;gap:var(--space-1-5)}
 .notice.rule-problem-details li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5) var(--space-3)}
 .notice .notice-report{color:inherit;text-decoration:underline;font-size:inherit;padding:0}

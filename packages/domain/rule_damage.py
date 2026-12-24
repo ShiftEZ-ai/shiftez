@@ -1,4 +1,4 @@
-"""Whether a stored rule or personal limit still matches the contract: yes or no, for its notice alone.
+"""Whether a stored rule or personal limit still matches the contract, and if not, whether this version knows it at all.
 
 It says nothing about what the rota check does with a damaged one, changes no list, check or decision, and never raises."""
 from datetime import date
@@ -8,8 +8,9 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, NEVER_OVERRIDDEN, PRIMITIVE_MODELS, RULE_DAMAGED, RULE_DAMAGED_FIX, PolicyDefinition,
-                                        RuleLine, SchedulingFactInput)
+from packages.contracts.schemas import (ALWAYS_MANDATORY_KINDS, CONDITION_FIELDS, NEVER_OVERRIDDEN, PRIMITIVE_MODELS, RULE_DAMAGED, RULE_DAMAGED_FIX,
+                                        RULE_UNREADABLE, RULE_UNREADABLE_CHECK, RULE_UNREADABLE_FIX, SCHEDULING_FACT_CATALOGUES, Condition, Conditions,
+                                        PolicyDefinition, RuleLine, SchedulingFactInput)
 
 from .rule_serialization import stored_definition
 
@@ -21,23 +22,30 @@ _FACT_KEYS = frozenset({'catalogue_id', 'catalogue_version', 'line', 'overtime_d
 
 
 def damaged(record):
-    """What the app notes for itself (`_`) is no part of the rule. It goes before the judge looks, or it would hide a damage."""
+    return _verdict(record) is not None
+
+
+def _verdict(record):
+    """None: healthy. 'damaged', or what this version does not know of it (`_unknown`).
+
+    What the app notes for itself (`_`) is no part of the rule. It goes before the judge looks, or it would hide a damage."""
     body = 'definition' if 'definition' in record else 'data'
     try:
-        return _damaged(json.dumps([body, stored_definition(record.get(body)), {key: record.get(key) for key in (
+        return _judged(json.dumps([body, stored_definition(record.get(body)), {key: record.get(key) for key in (
             'kind', 'person_id', 'calendar_entry_id', 'event_occurrence_id', 'starts_on', 'ends_on')}], default=str))
     except _UNREAD:
-        return True
+        return 'damaged'
 
 
 @lru_cache(maxsize=8192)
-def _damaged(text):
+def _judged(text):
     key, body, record = json.loads(text)
     record = {**record, 'id': _ANY, 'department_id': _ANY, 'name': '', 'revision': 1, 'status': 'active', key: body}
     try:
-        return _rule_differs(record) if key == 'definition' else _fact_differs(record)
+        differs = _rule_differs(record) if key == 'definition' else _fact_differs(record)
     except _UNREAD:
-        return True
+        differs = True
+    return (_unknown(record) or 'damaged') if differs else None
 
 
 def _rule_differs(record):
@@ -66,10 +74,14 @@ def _rule_differs(record):
 
 
 def _settings_differ(*parts):
+    return bool(_setting_issues(*parts))
+
+
+def _setting_issues(*parts):
     """The settings of a catalogue rule and its lines are parts of the older single rules: read by those, types and names.
     A weight stored as text counts as its number in all the app does, so its type alone is no damage; `_values` reads it."""
-    return any(issue['loc'] != ('weight',) or not isinstance(block['weight'], str) for part in parts for kind, block in (part.get('settings') or {}).items() if kind in _MODELS
-               for issue in _types(_MODELS[kind], {**block, 'kind': kind}))
+    return [issue for part in parts for kind, block in (part.get('settings') or {}).items() if kind in _MODELS
+            for issue in _types(_MODELS[kind], {**block, 'kind': kind}) if issue['loc'] != ('weight',) or not isinstance(block['weight'], str)]
 
 
 def _fact_differs(record):
@@ -105,6 +117,81 @@ def _values(read):
     return [issue for issue in _errors(read) if not (issue['type'] == 'missing' and 'balance_goal' in issue['loc'])]
 
 
+def _unknown(record):
+    """What of a rule or personal limit that does not match the contract this version does not know: its 'kind', its entry or
+    version in the 'catalogue', or a 'field'. A newer version may have written it. None: only what is known is damaged."""
+    from packages.contracts.rule_catalogue import catalogue_entry
+    from .rule_lines import fact_catalogue_version
+    try:
+        policy = 'definition' in record
+        body = record['definition'] if policy else record['data']
+        rule = body['rule'] if policy else {'kind': 'catalogue', 'id': body['catalogue_id'], 'catalogue_version': fact_catalogue_version(body)}
+        if isinstance(rule['kind'], str) and rule['kind'] not in (*_MODELS, 'catalogue'):
+            return 'kind'
+        if not policy and record['kind'] not in SCHEDULING_FACT_CATALOGUES:
+            return 'catalogue'
+        ident, version = rule.get('id'), rule.get('catalogue_version', 1)
+        if rule['kind'] == 'catalogue' and isinstance(ident, str) and type(version) is int and version > 0 and catalogue_entry(ident, version) is None:
+            return 'catalogue'
+    except _UNREAD:
+        pass  # beside a damage that hides which rule it is, a field may still be one of a newer version
+    return 'field' if any(_quiet(look, record) for look in (_newer, _forbidden, _unknown_names)) else None
+
+
+def _quiet(look, record):
+    try:
+        return look(record)
+    except _UNREAD:
+        return False
+
+
+def _newer(record):
+    version = record['definition' if 'definition' in record else 'data']['schema_version']
+    return type(version) is int and version > PolicyDefinition.model_fields['schema_version'].default
+
+
+def _forbidden(record):
+    """A field the contract does not have. Of a condition it answers as if it might also be a group: those names are known."""
+    if 'definition' in record:
+        parts = [(PolicyDefinition, {key: value for key, value in record['definition'].items() if key not in ('authoring_set_id', 'authoring_replaces')})]
+    elif record['data'].keys() - _FACT_KEYS:
+        return True
+    else:
+        parts = [(RuleLine, record['data']['line'])]
+    known = {*Condition.model_fields, *Conditions.model_fields}
+    return any(issue['type'] == 'extra_forbidden' and not (issue['loc'][-1] in known and 'conditions' in issue['loc'][:-1])
+               for model, stored in parts for issue in _types(model, stored))
+
+
+def _unknown_names(record):
+    """The names no model holds: the numbers and settings of a line, and the fields of a condition."""
+    from packages.contracts.rule_catalogue import catalogue_entry, entry_kinds
+    from .rule_lines import fact_catalogue_version
+    policy = 'definition' in record
+    body = record['definition'] if policy else record['data']
+    rule = body['rule'] if policy else {'kind': 'catalogue', 'id': body['catalogue_id'], 'catalogue_version': fact_catalogue_version(body), 'lines': [body['line']]}
+    if any(field not in CONDITION_FIELDS for field in _condition_fields(body)):
+        return True
+    if rule['kind'] != 'catalogue':
+        return False
+    entry, lines = catalogue_entry(rule['id'], rule.get('catalogue_version', 1)), [line for line in rule.get('lines') or () if isinstance(line, dict)]
+    return any(set(part) - set(names) for names, parts in (
+        (entry['numbers'], [line.get('numbers') for line in lines]),
+        (entry_kinds(entry), [part.get('settings') for part in (rule, *lines)])) for part in parts if isinstance(part, dict)) or any(
+        issue['type'] == 'extra_forbidden' for issue in _setting_issues(rule, *lines))
+
+
+def _condition_fields(part):
+    """The field of every condition anywhere in it."""
+    if isinstance(part, list):
+        return [field for item in part for field in _condition_fields(item)]
+    if not isinstance(part, dict):
+        return []
+    group = part.get('conditions')
+    return [item['field'] for item in (group if isinstance(group, list) else ()) if isinstance(item, dict) and isinstance(item.get('field'), str)] + [
+        field for item in part.values() for field in _condition_fields(item)]
+
+
 def _protects(record):
     """Whether it is, or may be, a rule that protects someone. For the order of the notices alone."""
     from packages.contracts.rule_catalogue import catalogue_entry
@@ -133,13 +220,17 @@ def _opens(record):
 
 
 def notices(record):
-    """The notice of one stored rule or personal limit that is damaged. One switched off applies to nothing and has none."""
+    """The notice of one stored rule or personal limit that is damaged, or that this version does not know. One switched off
+    applies to nothing and has none. Nobody can say whether an unknown one protects someone, so it counts as if it did."""
     policy = 'definition' in record
-    if record.get('active' if policy else 'on', True) is False or not damaged(record):
+    if record.get('active' if policy else 'on', True) is False or (verdict := _verdict(record)) is None:
         return []
     body = record['definition'] if policy and isinstance(record['definition'], dict) else {}
+    unknown = verdict != 'damaged'
     return [{'rule_id': str(record.get('id') or ''), 'name': record.get('name'), 'status': record.get('status'), 'source_kind': 'policy' if policy else 'fact',
             'person_id': record.get('person_id'), 'workspace_id': body.get('workspace_id') if isinstance(body.get('workspace_id'), str) else None,
-            'catalogue_id': None, 'line': None, 'line_id': None, 'effect': 'damaged', 'mandatory': _protects(record), 'opens': _opens(record),
+            'catalogue_id': None, 'line': None, 'line_id': None, 'effect': 'unreadable' if unknown else 'damaged',
+            'mandatory': unknown or _protects(record), 'opens': not unknown and _opens(record),
             'starts_on': record.get('starts_on') and str(record['starts_on']), 'ends_on': record.get('ends_on') and str(record['ends_on']),
-            'message': RULE_DAMAGED, 'correction': RULE_DAMAGED_FIX}]
+            'message': f'{RULE_UNREADABLE} {RULE_UNREADABLE_CHECK[verdict]}' if unknown else RULE_DAMAGED,
+            'correction': RULE_UNREADABLE_FIX if unknown else RULE_DAMAGED_FIX}]

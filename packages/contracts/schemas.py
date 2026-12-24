@@ -1851,6 +1851,11 @@ LIMIT_RUN_OUT_FIX = 'Under Needs attention, renew it for a year or let it end.'
 # A stored rule that does not match the contract (packages/domain/rule_damage.py): one sentence, true of every damage.
 RULE_DAMAGED = 'This rule is damaged and may not apply as written.'
 RULE_DAMAGED_FIX = 'Retire it, then add it again.'
+# One of which this version does not know the kind, the entry of the catalogue or a field: a newer one may have written it, so nobody may be told to retire it. The second
+# sentence is what the rota check does beside it.
+RULE_UNREADABLE = 'This version cannot read this rule.'
+RULE_UNREADABLE_CHECK = {'kind': 'It is not applied.', 'catalogue': 'A rota beside it cannot be checked.', 'field': 'It may not apply as written.'}
+RULE_UNREADABLE_FIX = 'Do not retire it. Reload in a moment; if it stays, contact an administrator.'
 NO_NUMBER_RETURN = 'The earlier version has no number, so it would limit nothing. It does not come back.'
 
 
@@ -5726,8 +5731,8 @@ class DutyRelativeDateNotice(Schema):
     catalogue_id: str | None = None
     line: int | None = Field(default=None, ge=0)
     line_id: str | None = None
-    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number', 'runs_out', 'ran_out', 'damaged')]
-    opens: bool | None = Field(default=None, exclude_if=lambda value: value is None)  # of a damaged rule: whether its page can be opened
+    effect: Literal[(*DUTY_RELATIVE_EFFECTS, 'no_number', 'runs_out', 'ran_out', 'damaged', 'unreadable')]
+    opens: bool | None = Field(default=None, exclude_if=lambda value: value is None)  # of a damaged or unreadable rule: whether its page can be opened from here
     mandatory: bool
     starts_on: date | None = None
     ends_on: date | None = None

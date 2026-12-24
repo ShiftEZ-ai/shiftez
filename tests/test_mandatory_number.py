@@ -447,7 +447,7 @@ def test_a_damaged_rule_does_not_stop_the_pages_that_name_the_others(h, before, 
     # A rule whose number can still be read is named, whatever else is damaged.
     named = [rows[0]['id']] if 'settings' in str(damage) else []
     assert sorted((said['rule_id'], said['effect']) for said in found) == sorted([
-        *((ident, 'no_number') for ident in (*named, rows[1]['id'])), (rows[0]['id'], 'damaged')])
+        *((ident, 'no_number') for ident in (*named, rows[1]['id'])), (rows[0]['id'], 'unreadable' if damage == {'id': 'unknown'} else 'damaged')])
 
 
 # From the review ------

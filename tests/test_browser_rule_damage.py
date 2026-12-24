@@ -52,6 +52,36 @@ def test_from_home_it_opens_and_is_retired_also_where_the_rules_page_does_not_op
         context.close()
 
 
+def test_a_rule_this_version_does_not_know_is_named_without_a_way_to_retire_it(browser, live_server, h):  # noqa: F811
+    alone(h)
+    ident = store(h, DAMAGE['unknown kind'], name='Night rest')
+    made = h.lifecycle(h.shift(h.workspace())['workspace'], 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', WIDE)
+    needs, todo = page.locator('.home-needs'), 'Do not retire it. Reload in a moment; if it stays, contact an administrator.'
+    try:
+        for name, words in (('unknown rule of the catalogue', 'A rota beside it cannot be checked.'), ('unknown kind', 'It is not applied.')):
+            change(h, ident, DAMAGE[name], kind=kind_of(DAMAGE[name]))
+            navigate(page, 'home')
+            page.reload()
+            expect(needs, name).to_contain_text('1 rule cannot be read by this version')
+            expect(needs, name).to_contain_text(f'Night rest · {words} {todo}')
+            expect(needs.get_by_role('button', name='Open rule'), name).to_have_count(0)
+        shot(page, 'unreadable-home', full_page=False)
+        navigate(page, 'rules')
+        open_rota(page, made['id'])
+        expect(page.locator('.health-pill.rule-problem')).to_have_text('1 rule cannot be read by this version')
+        shot(page, 'unreadable-footer', full_page=False)
+        page.get_by_role('button', name='Submit for review…', exact=True).click()
+        dialog = page.get_by_role('dialog', name=re.compile('^Submit'))
+        first = dialog.locator('.rule-problem.error')
+        expect(first).to_have_text(f'1 rule cannot be read by this versionNight restIt is not applied. {todo}')
+        expect(first.get_by_role('button')).to_have_count(0)
+        assert first.bounding_box()['y'] < dialog.locator('.publish-summary').bounding_box()['y']
+        shot(page, 'unreadable-submit', full_page=False)
+    finally:
+        context.close()
+
+
 def test_a_damaged_safety_rule_is_the_first_thing_in_the_submit_dialog_and_does_not_block(browser, live_server, h):  # noqa: F811
     alone(h)
     store(h, DAMAGE['weekdays of the scope as text'], name='Night rest')

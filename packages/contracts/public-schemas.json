@@ -10089,7 +10089,8 @@
               "no_number",
               "runs_out",
               "ran_out",
-              "damaged"
+              "damaged",
+              "unreadable"
             ],
             "title": "Effect",
             "type": "string"
@@ -29616,7 +29617,8 @@
               "no_number",
               "runs_out",
               "ran_out",
-              "damaged"
+              "damaged",
+              "unreadable"
             ],
             "title": "Effect",
             "type": "string"
@@ -91213,7 +91215,8 @@
               "no_number",
               "runs_out",
               "ran_out",
-              "damaged"
+              "damaged",
+              "unreadable"
             ],
             "title": "Effect",
             "type": "string"
@@ -92271,7 +92274,8 @@
               "no_number",
               "runs_out",
               "ran_out",
-              "damaged"
+              "damaged",
+              "unreadable"
             ],
             "title": "Effect",
             "type": "string"

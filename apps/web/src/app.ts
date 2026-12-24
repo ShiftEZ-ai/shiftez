@@ -102,7 +102,7 @@ import {ruleReview} from './rule_review.js';
 import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypes,issueKind,findingNumbers,alsoShort,LEAVE_DISPLAY_CHOICES,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
 import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
-import {ATTENTION_LINK,damagedSafety,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
+import {ATTENTION_LINK,damagedRule,damagedSafety,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
 import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
 import {scoreReview} from './score_review.js';
 import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,stillToFix,changesByCause,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
@@ -7697,7 +7697,7 @@ function otherFixes(c:FixCause,data:WorkspaceData|null):HTMLElement[]{
 }
 // A cause with sessions is shown in focus (R3); one about people only (a quota) marks them in the People view.
 // A damaged rule opens in its own sheet: the page of its kind may not open beside it.
-const openNotice=(n:RuleNotice,notices:RuleNotice[]=[n])=>runsOut(n)?void navigate(ATTENTION_LINK):void openRuleSource(n.rule_id,{sheet:n.effect==='damaged',personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind,notices}).catch(reportError);
+const openNotice=(n:RuleNotice,notices:RuleNotice[]=[n])=>runsOut(n)?void navigate(ATTENTION_LINK):void openRuleSource(n.rule_id,{sheet:damagedRule(n),personId:n.person_id??undefined,lineId:n.status==='proposed'?undefined:n.line_id??undefined,sourceKind:n.source_kind,notices}).catch(reportError);
 /** The rule of a Fix list cause, with what this rota already says about it. */
 const openCauseRule=(rota:string,l:FixRuleLine,person?:string)=>void openRuleSource(l.rule_id,{personId:l.person_id||person||undefined,lineId:l.line_id,line:l.line,sourceKind:l.source_kind,revision:l.policy_revision,notices:rotaNotices(rota)?.filter(n=>n.rule_id===l.rule_id)}).catch(reportError);
 /** The rules that do not do what they say on these rotas' days, from the list held or the rota list. */
@@ -9782,7 +9782,7 @@ function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,posit
     const panel=el('div',{class:'rule-detail-content rl-sheet-body'});
     // A date compared with the duty itself: what the rule does now, in the server's words (read only where one is stored
     // and the page it was opened from does not know it: the Rules pages leave out an ended rule and one of a single rota).
-    if(policy.status!=='retired'&&(notices?.some(n=>n.effect==='damaged')||/"token":"(?:duty_|days_\w+_duty")/.test(JSON.stringify(definition)))){const said=el('div');panel.append(said);
+    if(policy.status!=='retired'&&(notices?.some(damagedRule)||/"token":"(?:duty_|days_\w+_duty")/.test(JSON.stringify(definition)))){const said=el('div');panel.append(said);
       const read=()=>{said.replaceChildren();void readRuleCatalogue(ctx()).then(c=>said.replaceChildren(...ruleProblemDetails(c.rule_notices?.filter(n=>n.rule_id===policy.id))))
         .catch(e=>{if(alive(said)&&!sessionChanged(e))said.replaceChildren(readFailed('what its dates do',e,read));});};
       if(notices?.length)said.append(...ruleProblemDetails(notices));else read();}

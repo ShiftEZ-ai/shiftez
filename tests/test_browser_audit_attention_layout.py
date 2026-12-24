@@ -7,9 +7,11 @@ from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line, shot
+from .test_browser_rule_catalogue_v2 import v2_rule
 from .test_browser_rules_column_menus import column
 from .test_browser_rules_database import UNCLIPPED
 from .test_browser_toolbar_layout import GEOMETRY
+from .test_rule_catalogue_conflicts import tag_people
 
 pytestmark = pytest.mark.browser
 
@@ -59,7 +61,7 @@ def assert_line_facts_are_separate(page):
       let facts=0;
       for (const [index,line] of lines.entries()) {
         const owner=line.closest('td'),row=line.closest('tr.rt-issue'),cell=owner.getBoundingClientRect();
-        const stacked=!!row&&getComputedStyle(row).display==='grid';
+        const stacked=!!row&&getComputedStyle(row).display==='grid'||line.classList.contains('rt-iline-card');
         const slots=[...line.children].map(n=>n.getBoundingClientRect());
         if(slots.some((r,i)=>i&&r.left<slots[i-1].right-1&&!(stacked&&r.top>=slots[i-1].bottom-1)))
           failures.push({line:index,reason:'line facts no longer scan in separate columns'});
@@ -270,5 +272,33 @@ def test_needs_attention_fits_actions_without_sideways_scroll_at_1024_and_docked
         assert 720 < pane_width <= 1080, pane_width
         assert_mid_width_fit()
         shot(page, 'attention-layout-1440-docked-light')
+    finally:
+        context.close()
+
+
+def test_two_lines_side_by_side_and_the_numbers_of_a_safety_line_stay_readable(browser, live_server, h):
+    """Short numbers left the lines no width of their own, and a fixed strength left the number none."""
+    flag(h, legacy=False)
+    who = lambda field, value: {'conditions': [{'field': field, 'values': [value]}]}  # noqa: E731
+    week = {'measure': 'duties', 'period': {'kind': 'calendar_week'}}
+    tag = tag_people(h, 'exceptional_trainee', [h.seed['people'][0]])
+    v2_rule(h, 'workload_limit', [line({'max': {'value': 4, 'level': 'mandatory'}}, who=who('category_ids', h.seed['category']), **week),
+                                  line({'max': {'value': 5, 'level': 'mandatory'}}, who=who('person_ids', tag), **week)])
+    staffing = v2_rule(h, 'people_per_session', [line({'min': {'value': 3, 'level': 'mandatory'}}, where=who('service_ids', h.seed['services'][0]))])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'rules')
+        view(page, 'Needs attention')
+        cards = page.locator('.rt-ilines-side .rt-iline-card')
+        expect(cards).to_have_count(2)
+        assert_line_facts_are_separate(page)
+        assert min(cards.evaluate_all('nodes => nodes.map(n => n.getBoundingClientRect().width)')) >= 160
+        navigate(page, 'rules/people_per_session/' + staffing['definition']['rule']['lines'][0]['id'])
+        minimum = page.locator('.rc-line-panel').get_by_label('Minimum', exact=True)
+        expect(minimum).to_have_value('3')
+        boxes = page.locator('.rc-lp-numbers').evaluate("""box => [...box.querySelectorAll('.rc-lp-num')].map(cell => {
+            const of = node => node.getBoundingClientRect(), field = cell.querySelector('input[type=number]');
+            return {room: field ? of(field).width : null, over: [...cell.querySelectorAll('*')].some(n => of(n).right > of(cell).right + 1)};})""")
+        assert [one for one in boxes if one['over'] or one['room'] is not None and one['room'] < 80] == [], boxes
     finally:
         context.close()

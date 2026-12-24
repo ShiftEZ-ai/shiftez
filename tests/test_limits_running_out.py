@@ -288,6 +288,6 @@ def test_a_new_mandatory_limit_with_an_end_that_has_passed_says_so_before_it_is_
     assert [one['line_id'] for one in entry['proposed']['check']['warnings'] if one['kind'] == 'already_ended'] == [new['id']]
     live = approve(h, proposed)
     assert ended(live['definition']['rule']['lines']) == []
-    # Its strength left out, it is the one of the broader line it narrows.
-    narrower = {**limit(**over, who=PERSON), 'numbers': {'max': {'value': 3}}, 'who': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [h.seed['people'][1]]}]}}
-    assert ended([limit(), narrower]) == [(narrower['id'], 'Already ended on 30 Jun 2026')]
+    # Its strength left blank, with no broader line to take one from, it is mandatory.
+    narrower = {**limit(**over, who=PERSON), 'numbers': {'max': {'value': 3, 'level': None}}, 'who': {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': [h.seed['people'][1]]}]}}
+    assert ended([narrower]) == ended([limit(), narrower]) == [(narrower['id'], 'Already ended on 30 Jun 2026')]

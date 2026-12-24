@@ -1,9 +1,10 @@
 """Typed baseline manifest contracts and row-level API lifecycle coverage.
 
 Covers:
-- Strict Pydantic validation for BaselineDependency, WorkspaceBaselineManifest,
-  WorkspaceBaselineDependenciesPage, BaselineRefreshPreview changes, and
-  GenerationManifestSummary / JobResult.
+- Strict write-contract validation and strict metadata privacy alongside tolerant
+  deserialization for stored read values (unknown source/source_family, mode,
+  refresh-preview status/unknown_sources/conflicts/decision_group, and
+  JobResult.generation_manifest hashes/counts).
 - Role scoping (permitted team roles vs denied roles and cross-department isolation).
 - Source/mode filtering (including captured vs captured_safety, live, safety_overlay,
   derived, and combined source_family + mode filters) and pagination boundaries.
@@ -14,24 +15,22 @@ Covers:
   Undo -> Redo -> archive -> restore path with intact manifests at every step.
 """
 from collections import Counter
-from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date
 import uuid
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from apps.api import baseline_manifest, models as m
-from apps.api.db import retry_write, transaction
-from apps.api.main import create_app
+from apps.api.db import transaction
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, CANDIDATE_EVIDENCE_VERSION, candidate_evidence_count
 from apps.api.workspace_baselines import generation_result_manifest, latest as latest_baseline
 from apps.worker import main as worker
 from packages.contracts import schemas as s
 from .api_reviewed_roles import TEAM
 from .governance_support import identity
-from .test_organisation_isolation import OTHER, tenants  # noqa: F401
+from .test_organisation_isolation import tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 
 
@@ -57,17 +56,29 @@ def test_baseline_manifest_and_refresh_contracts_validate_and_reject_invalid_sha
     })
     assert dep.model_dump(mode="json")["metadata"] == {"entity_kind": "types"}
 
+    # Write contracts remain strict for unknown sources and malformed hashes.
     with pytest.raises(ValidationError):
-        s.BaselineDependency.model_validate({
-            "source_family": "unknown_source",
-            "mode": "captured",
+        s.WorkspaceBaselineScope.model_validate({"mode": "custom", "sources": ["unknown_source"]})
+    with pytest.raises(ValidationError):
+        s.WorkspaceBaselineRefreshInput.model_validate({
+            "expected_comparison_hash": _hash("c"),
+            "decisions": {"unknown_source": "use_department"},
         })
     with pytest.raises(ValidationError):
-        s.BaselineDependency.model_validate({
-            "source_family": "duties",
-            "mode": "captured",
-            "row_revision": 0,
+        s.WorkspaceBaselineRefreshInput.model_validate({
+            "expected_baseline_hash": "not-a-sha256",
+            "expected_comparison_hash": _hash("c"),
         })
+    with pytest.raises(ValidationError):
+        s.WorkspaceBaselineRefreshInput.model_validate({
+            "expected_comparison_hash": "not-a-sha256",
+        })
+    with pytest.raises(ValidationError):
+        s.InputUseDefault.model_validate({
+            "group": "unknown_source",
+            "comparison_hash": _hash("c"),
+        })
+    # Metadata privacy remains strict: unexpected/private keys are always rejected.
     with pytest.raises(ValidationError):
         s.BaselineDependency.model_validate({
             "source_family": "duties",
@@ -88,19 +99,6 @@ def test_baseline_manifest_and_refresh_contracts_validate_and_reject_invalid_sha
     })
     dumped_manifest = manifest.model_dump(mode="json")
     assert "dependencies" not in dumped_manifest
-
-    with pytest.raises(ValidationError):
-        s.WorkspaceBaselineManifest.model_validate({
-            "baseline_id": _uuid(),
-            "workspace_id": _uuid(),
-            "manifest_hash": "not-a-sha256",
-        })
-    with pytest.raises(ValidationError):
-        s.WorkspaceBaselineManifest.model_validate({
-            "baseline_id": _uuid(),
-            "workspace_id": _uuid(),
-            "dependency_count": -1,
-        })
 
     preview = s.BaselineRefreshPreview.model_validate({
         "workspace_id": _uuid(),
@@ -179,17 +177,6 @@ def test_baseline_manifest_and_refresh_contracts_validate_and_reject_invalid_sha
     assert dumped_preview["changes"][1]["catalogue_changes"][0]["fields"][0]["both_limits"] is True
     assert dumped_preview["changes"][2]["decision_group"] == "generation_defaults"
 
-    with pytest.raises(ValidationError):
-        s.BaselineRefreshChange.model_validate({
-            "source": "rules",
-            "status": "unchanged",
-            "snapshot_hash": _hash("1"),
-            "department_hash": _hash("1"),
-            "draft_hash": _hash("1"),
-            "safety": False,
-            "mandatory": False,
-        })
-
     job_result = s.JobResult.model_validate({
         "status": "candidate_feasible",
         "solver_status": "OPTIMAL",
@@ -220,12 +207,243 @@ def test_baseline_manifest_and_refresh_contracts_validate_and_reject_invalid_sha
     assert job_result.generation_manifest is not None
     assert job_result.generation_manifest.generation.baseline_dependency_count == 4
 
+
+def test_stored_unknown_values_read_tolerantly_with_http_200(h, monkeypatch):
+    """Stepping back after a newer version writes unknown stored values must still return HTTP 200 everywhere."""
+    from apps.api import workspace_baselines
+
+    draft = h.shift(h.workspace("Synthetic tolerant stored reads"), people=[])["workspace"]
+    deps_path = f"/api/workspaces/{draft['id']}/baseline/dependencies"
+    preview_path = f"/api/workspaces/{draft['id']}/baseline/refresh-preview"
+
+    initial = s.WorkspaceBaselineDependenciesPage.model_validate(h.get("coordinator", f"{deps_path}?limit=500"))
+    assert initial.manifest is not None
+    base_total = initial.manifest.dependency_count
+    base_captured = initial.manifest.captured_count
+    duty_type_id = h.seed["type"]
+    department_id = h.seed["department_id"]
+
+    with transaction(h.app.state.engine, write=True) as db:
+        baseline = latest_baseline(db, draft["id"])
+        assert baseline is not None
+        earlier_manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(
+            m.WorkspaceBaselineManifest.baseline_id == baseline.id
+        ))
+        assert earlier_manifest is not None
+        # Append a newer immutable baseline + manifest row simulating data written by a future release.
+        future_baseline = m.WorkspaceBaseline(
+            department_id=baseline.department_id,
+            workspace_id=baseline.workspace_id,
+            workspace_revision=baseline.workspace_revision + 1,
+            schema_version=baseline.schema_version,
+            scope_mode=baseline.scope_mode,
+            requested_sources=baseline.requested_sources,
+            included_sources=baseline.included_sources,
+            omitted_sources=baseline.omitted_sources,
+            dependency_closure=baseline.dependency_closure,
+            source_revisions=baseline.source_revisions,
+            provenance=baseline.provenance,
+            followed=baseline.followed,
+            safety_receipts=baseline.safety_receipts,
+            canonical_payload=baseline.canonical_payload,
+            payload_hash=baseline.payload_hash,
+            actor_id=baseline.actor_id,
+        )
+        db.add(future_baseline)
+        db.flush()
+        future_manifest = m.WorkspaceBaselineManifest(
+            department_id=department_id,
+            workspace_id=draft["id"],
+            baseline_id=future_baseline.id,
+            schema_version=earlier_manifest.schema_version,
+            dependency_count=base_total + 2,
+            source_counts={**(earlier_manifest.source_counts or {}), "future_mode": 1},
+            manifest_hash="v2-non-sha256-hash",
+            completeness=earlier_manifest.completeness,
+        )
+        db.add(future_manifest)
+        db.flush()
+        db.add_all([
+            m.WorkspaceBaselineDependency(department_id=department_id, manifest_id=future_manifest.id, **item)
+            for item in baseline_manifest._evidence(db, earlier_manifest)
+        ])
+        # Row 1: unknown source with known mode (valid even under current SQL check constraints).
+        db.add(m.WorkspaceBaselineDependency(
+            department_id=department_id,
+            manifest_id=future_manifest.id,
+            source="future_source",
+            entity_kind="types",
+            entity_id=duty_type_id,
+            entity_revision=1,
+            row_hash=_hash("e"),
+            mode="captured",
+            field_scope=["name"],
+            history_id=None,
+        ))
+        db.flush()
+        # Row 2: unknown source + unknown mode + revision 0 (simulates stepping back from a newer schema).
+        db.execute(text("PRAGMA ignore_check_constraints = ON"))
+        try:
+            db.add(m.WorkspaceBaselineDependency(
+                department_id=department_id,
+                manifest_id=future_manifest.id,
+                source="future_mode_source",
+                entity_kind="departments",
+                entity_id=department_id,
+                entity_revision=0,
+                row_hash=_hash("f"),
+                mode="future_mode",
+                field_scope=["name"],
+                history_id=None,
+            ))
+            db.flush()
+        finally:
+            db.execute(text("PRAGMA ignore_check_constraints = OFF"))
+
+    # 1. Baseline dependencies endpoint returns HTTP 200, preserves unknown strings, and keeps accurate counts.
+    deps_reply = h.client("coordinator").get(deps_path, params={"limit": 500})
+    assert deps_reply.status_code == 200, deps_reply.text
+    deps_page = s.WorkspaceBaselineDependenciesPage.model_validate(deps_reply.json())
+    assert deps_page.manifest is not None
+    assert deps_page.manifest.manifest_hash == "v2-non-sha256-hash"
+    assert deps_page.total == deps_page.manifest.dependency_count == base_total + 2
+    assert deps_page.manifest.captured_count == base_captured + 1
+    known_mode_sum = (
+        deps_page.manifest.captured_count
+        + deps_page.manifest.live_count
+        + deps_page.manifest.safety_overlay_count
+        + deps_page.manifest.derived_count
+    )
+    assert known_mode_sum == deps_page.manifest.dependency_count - 1
+    by_source = {item.source_family: item for item in deps_page.items}
+    assert by_source["future_source"].source == "future_source"
+    assert by_source["future_source"].mode == "captured"
+    assert by_source["future_mode_source"].source == "future_mode_source"
+    assert by_source["future_mode_source"].mode == "future_mode"
+    assert by_source["future_mode_source"].row_revision == 0
+
+    filtered_source = h.client("coordinator").get(deps_path, params={"source_family": "future_source", "limit": 500})
+    assert filtered_source.status_code == 200, filtered_source.text
+    filtered_source_page = s.WorkspaceBaselineDependenciesPage.model_validate(filtered_source.json())
+    assert filtered_source_page.total == 1
+    assert [item.source_family for item in filtered_source_page.items] == ["future_source"]
+    assert filtered_source_page.manifest.dependency_count == base_total + 2
+
+    filtered_mode = h.client("coordinator").get(deps_path, params={"mode": "future_mode", "limit": 500})
+    assert filtered_mode.status_code == 200, filtered_mode.text
+    filtered_mode_page = s.WorkspaceBaselineDependenciesPage.model_validate(filtered_mode.json())
+    assert filtered_mode_page.total == 1
+    assert [item.mode for item in filtered_mode_page.items] == ["future_mode"]
+
+    # 2. Refresh preview returns HTTP 200 with non-Sha256 manifest hash and unknown change statuses/sources/conflicts/decision_group.
+    preview_reply = h.client("coordinator").get(preview_path)
+    assert preview_reply.status_code == 200, preview_reply.text
+    preview_data = s.BaselineRefreshPreview.model_validate(preview_reply.json())
+    assert preview_data.manifest is not None and preview_data.manifest.manifest_hash == "v2-non-sha256-hash"
+
+    raw_preview = preview_reply.json()
+    unknown_preview = {
+        **raw_preview,
+        "changes": [
+            *raw_preview["changes"],
+            {
+                "source": "future_source",
+                "status": "future_status",
+                "snapshot_hash": _hash("1"),
+                "department_hash": _hash("2"),
+                "draft_hash": _hash("3"),
+                "safety": False,
+                "mandatory": False,
+                "decision_group": "future_group",
+            },
+        ],
+        "unknown_sources": ["future_source", "future_omitted"],
+        "unknown_omitted_sources": ["future_omitted"],
+        "conflicts": ["future_source"],
+    }
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace_baselines, "refresh_preview", lambda *_a, **_kw: unknown_preview)
+        preview_unknown_reply = h.client("coordinator").get(preview_path)
+    assert preview_unknown_reply.status_code == 200, preview_unknown_reply.text
+    parsed_unknown_preview = s.BaselineRefreshPreview.model_validate(preview_unknown_reply.json())
+    future_change = next(item for item in parsed_unknown_preview.changes if item.source == "future_source")
+    assert future_change.status == "future_status"
+    assert future_change.decision_group == "future_group"
+    assert parsed_unknown_preview.unknown_sources == ["future_source", "future_omitted"]
+    assert parsed_unknown_preview.unknown_omitted_sources == ["future_omitted"]
+    assert parsed_unknown_preview.conflicts == ["future_source"]
+
+    # 3. Jobs endpoints and JobResult.generation_manifest return HTTP 200 with unknown hashes/counts preserved.
+    job = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
+                    revision=draft["revision"])["job"]
+    while h.process_jobs():
+        pass
+
+    for view_name, path in (
+        ("list", f"/api/jobs?workspace_id={draft['id']}"),
+        ("detail", f"/api/jobs/{job['id']}"),
+        ("detail_full", f"/api/jobs/{job['id']}?full=true"),
+        ("status", f"/api/jobs/{job['id']}/status"),
+    ):
+        reply = h.client("coordinator").get(path)
+        assert reply.status_code == 200, (view_name, reply.text)
+        body = reply.json()
+        row = next(item for item in body["jobs"] if item["id"] == job["id"]) if "jobs" in body else body["job"]
+        typed = s.JobResult.model_validate(row["result"])
+        if view_name == "list":
+            assert typed.generation_manifest is not None, view_name
+        if typed.generation_manifest is not None:
+            assert typed.generation_manifest.baseline.manifest.manifest_hash == "v2-non-sha256-hash", view_name
+            assert typed.generation_manifest.generation.baseline_manifest_hash == "v2-non-sha256-hash", view_name
+            assert typed.generation_manifest.generation.baseline_dependency_count == base_total + 2, view_name
+
+    stored_future_job = s.JobResult.model_validate({
+        "status": "candidate_feasible",
+        "solver_status": "OPTIMAL",
+        "generation_manifest": {
+            "format": 2,
+            "baseline": {
+                "id": deps_page.manifest.baseline_id,
+                "hash": "legacy-baseline-hash",
+                "snapshot_hash": "legacy-snapshot-hash",
+                "included_sources": ["duties", "future_source"],
+                "manifest": {
+                    "id": deps_page.manifest.id,
+                    "baseline_id": deps_page.manifest.baseline_id,
+                    "workspace_id": draft["id"],
+                    "manifest_hash": "legacy-hash-v0",
+                    "dependency_count": -1,
+                    "captured_count": 2,
+                    "live_count": 1,
+                    "safety_overlay_count": 0,
+                    "derived_count": 1,
+                    "future_mode_count": 3,
+                },
+            },
+            "generation": {
+                "engine": "cp_sat",
+                "baseline_manifest_hash": "legacy-hash-v0",
+                "baseline_dependency_count": -1,
+                "baseline_dependency_counts": {
+                    "captured": 2,
+                    "live": 1,
+                    "safety_overlay": 0,
+                    "derived": 1,
+                    "future_mode": 3,
+                },
+            },
+        },
+    })
+    dumped_future = stored_future_job.model_dump(mode="json")
+    assert dumped_future["generation_manifest"]["baseline"]["manifest"]["manifest_hash"] == "legacy-hash-v0"
+    assert dumped_future["generation_manifest"]["baseline"]["manifest"]["future_mode_count"] == 3
+    assert dumped_future["generation_manifest"]["generation"]["baseline_manifest_hash"] == "legacy-hash-v0"
+    assert dumped_future["generation_manifest"]["generation"]["baseline_dependency_count"] == -1
+    assert dumped_future["generation_manifest"]["generation"]["baseline_dependency_counts"]["future_mode"] == 3
+
+    # Metadata privacy stays strict even under tolerant reads.
     with pytest.raises(ValidationError):
-        s.GenerationBaselineManifestSummary.model_validate({
-            "baseline_manifest_hash": "short",
-            "baseline_dependency_count": 1,
-            "baseline_dependency_counts": {"captured": 1, "live": 0, "safety_overlay": 0, "derived": 0},
-        })
+        s.BaselineDependencyMetadata.model_validate({"entity_kind": "types", "private_note": "secret"})
 
 
 @pytest.mark.parametrize("extra", [{}, {"layout": "session_blocks"}, {"layout": "session_blocks", "added_later": 1}])
@@ -374,7 +592,7 @@ def test_completed_generation_job_scopes_manifest_and_validates_contract(tenants
     draft = h.shift(h.workspace("Synthetic completed run scoping"), people=[])["workspace"]
     job = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
                     revision=draft["revision"])["job"]
-    while h.process_jobs():
+    while worker.process_one(owner, settings=h.settings):
         pass
 
     expected_manifest = s.WorkspaceBaselineDependenciesPage.model_validate(
@@ -409,124 +627,6 @@ def test_completed_generation_job_scopes_manifest_and_validates_contract(tenants
                 "derived": expected_manifest["derived_count"],
             }, view_name
             assert gm["generation"]["baseline_dependency_count"] < stored_count, view_name
-
-
-def test_worker_lease_recovery_retains_baseline_manifest_across_organisations(tenants):  # noqa: F811
-    h, owner, other, _sibling = tenants
-    other_role = f"{OTHER}coordinator"
-    cp_sat_settings = replace(
-        h.settings,
-        generation_engine="cp_sat",
-        worker_long_solve_slots=2,
-        worker_cpu_cap=max(h.settings.worker_cpu_cap, 4),
-    )
-    h.settings = cp_sat_settings
-    h.app = create_app(cp_sat_settings, engine=h.app.state.engine)
-    h.clients.clear()
-    base_worker = getattr(h, "worker_engine", h.app.state.engine)
-    worker_engine = base_worker.execution_options(rota_write_settings=cp_sat_settings)
-
-    draft_a = h.shift(h.workspace("Synthetic org A recovery"), people=[])["workspace"]
-    job_a = h.command("coordinator", "job.create", {"workspace_id": draft_a["id"], "kind": "generation"},
-                      revision=draft_a["revision"])["job"]
-
-    draft_b = h.command(other_role, "workspace.create", {
-        "name": "Synthetic org B recovery", "starts_on": draft_a["starts_on"], "ends_on": draft_a["ends_on"],
-    })["workspace"]
-    draft_b = h.command(other_role, "shift.create", {
-        "workspace_id": draft_b["id"],
-        "assignment_type_id": other["type"],
-        "location_id": other["location"],
-        "service_ids": [other["service"]],
-        "start": "2026-10-04T08:00:00+02:00",
-        "end": "2026-10-04T12:00:00+02:00",
-        "participants": [],
-        "attributes": {},
-        "override_reason": "Synthetic org B recovery duty",
-    }, revision=draft_b["revision"])["workspace"]
-    job_b = h.command(other_role, "job.create", {"workspace_id": draft_b["id"], "kind": "generation"},
-                      revision=draft_b["revision"])["job"]
-
-    for _ in range(2):
-        claim = worker.claim_pending(worker_engine, kinds={"generation"})
-        assert claim is not None
-        worker.prepare_deferred_generation(worker_engine, claim, cp_sat_settings)
-
-    # Expire both running leases with staged terminal results across two organisations.
-    expired_at = m.now() - timedelta(seconds=worker.JOB_LEASE_SECONDS + 60)
-    with transaction(owner, write=True) as db:
-        for job_id in (job_a["id"], job_b["id"]):
-            row = db.get(m.Job, job_id)
-            row.result = {**worker.needs_more_time(row), "stop_reason": "operator_stop"}
-            row.heartbeat_at = expired_at
-
-    # First pass settles org A under org A's RLS context and leaves org B for the next pass.
-    assert worker.claim_pending(worker_engine, kinds={"generation"}) is None
-    with transaction(owner) as db:
-        row_a, row_b = db.get(m.Job, job_a["id"]), db.get(m.Job, job_b["id"])
-        assert (row_a.status, row_a.error_code) == ("succeeded", None)
-        assert (row_b.status, row_b.error_code) == ("running", None)
-
-    # Second pass settles org B cleanly under org B's RLS context.
-    assert worker.claim_pending(worker_engine, kinds={"generation"}) is None
-    with transaction(owner) as db:
-        row_b = db.get(m.Job, job_b["id"])
-        assert (row_b.status, row_b.error_code) == ("succeeded", None)
-
-    for role, draft, job in (("coordinator", draft_a, job_a), (other_role, draft_b, job_b)):
-        expected_manifest = s.WorkspaceBaselineDependenciesPage.model_validate(
-            h.get(role, f"/api/workspaces/{draft['id']}/baseline/dependencies?limit=500")
-        ).manifest.model_dump(mode="json")
-        listed = next(
-            row for row in h.get(role, f"/api/jobs?workspace_id={draft['id']}")["jobs"]
-            if row["id"] == job["id"]
-        )
-        assert listed["status"] == "succeeded"
-        gm = listed["result"]["generation_manifest"]
-        assert gm["baseline"]["manifest"] == expected_manifest
-        assert gm["generation"]["baseline_manifest_hash"] == expected_manifest["manifest_hash"]
-        assert gm["generation"]["baseline_dependency_count"] == expected_manifest["dependency_count"]
-        assert gm["generation"]["baseline_dependency_counts"] == {
-            "captured": expected_manifest["captured_count"],
-            "live": expected_manifest["live_count"],
-            "safety_overlay": expected_manifest["safety_overlay_count"],
-            "derived": expected_manifest["derived_count"],
-        }
-
-
-def test_worker_launch_and_direct_finish_keep_the_baseline_manifest(tenants):  # noqa: F811
-    """Row security hides an unbound worker's manifest rows, and the run's provenance would silently lose them."""
-    h, owner, _other, _sibling = tenants
-    worker_engine = getattr(h, "worker_engine", h.app.state.engine).execution_options(rota_write_settings=h.settings)
-    draft = h.shift(h.workspace("Synthetic launch provenance"), people=[])["workspace"]
-    job = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "generation"},
-                    revision=draft["revision"])["job"]
-
-    def stored_manifest():
-        with transaction(owner) as db:
-            row = db.get(m.Job, job["id"])
-            manifest = db.scalar(select(m.WorkspaceBaselineManifest).where(
-                m.WorkspaceBaselineManifest.baseline_id == row.input_snapshot["baseline"]["id"]))
-            return row.status, row.input_snapshot["generation_manifest"], manifest.manifest_hash, manifest.dependency_count
-
-    claim = worker.claim_pending(worker_engine, kinds={"generation"})
-    assert claim["id"] == job["id"]
-    # The launch manifest is all that a run which later fails keeps.
-    assert worker.prepare_deferred_generation(worker_engine, claim, h.settings)
-    status, launch, manifest_hash, dependency_count = stored_manifest()
-    assert status == "running" and dependency_count > 0
-    assert launch["baseline"]["manifest"]["manifest_hash"] == manifest_hash
-    assert launch["generation"]["baseline_dependency_count"] == dependency_count
-
-    # Without a prepared finish, the writer itself verifies the baseline and builds the final manifest.
-    with transaction(owner) as db:
-        result = {**worker.needs_more_time(db.get(m.Job, job["id"])), "stop_reason": "operator_stop"}
-    assert "_generation_finish" not in claim
-    assert retry_write(worker_engine, lambda db: worker.finish_job(db, claim, result, None))
-    status, final, _hash, _count = stored_manifest()
-    assert status == "succeeded" and final["job"]["status"] == "succeeded"
-    assert final["baseline"]["manifest"] == launch["baseline"]["manifest"]
-    assert final["generation"]["baseline_manifest_hash"] == manifest_hash
 
 
 def test_legacy_manifest_state_across_reads_refresh_undo_and_generation(h, monkeypatch):

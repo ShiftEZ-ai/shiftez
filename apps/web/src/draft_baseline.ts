@@ -1,6 +1,7 @@
 /** Draft Snapshot words and order, one place for New rota and Refresh draft baseline. Pure, for Node tests. */
 import type {
   BaselineDependency,
+  BaselineDependencyMode,
   BaselineDependencySource,
   BaselineRefreshChange,
   BaselineRefreshFieldChange,
@@ -43,7 +44,7 @@ export function reviewGroups(changes:BaselineChange[]){
   return [...groups.values()].map(items=>{
     const first=items[0],required=items.some(c=>c.safety||c.keep_available===false||c.settings_changes?.some(s=>!s.baseline_known));
     const conflict=items.some(c=>c.status==='conflict');
-    return {items,source:first.source,name:first.decision_group?'score and auto-schedule defaults':baselineSourceLabel(first.source),
+    return {items,source:first.source,name:first.decision_group==='generation_defaults'?'score and auto-schedule defaults':baselineSourceLabel(first.decision_group||first.source),
       required,conflict,hasDecision:required||conflict||!!first.decision_group||items.some(c=>c.keep_available||c.settings_changes?.length)};
   });
 }
@@ -68,9 +69,9 @@ export const EVIDENCE_SOURCES:readonly [BaselineDependencySource,string][]=[...B
   ...(['people','calendars'] satisfies BaselineSource[]).map((s):[BaselineDependencySource,string]=>[s,baselineSourceLabel(s)]),['derived','Derived inputs']];
 export const evidenceSourceLabel=(source:string)=>EVIDENCE_SOURCES.find(s=>s[0]===source)?.[1]||baselineSourceLabel(source);
 /** Every mode in the contract: a new one fails the type check here. */
-const MODES:Record<BaselineDependency['mode'],string>={captured:'Captured',captured_safety:'Captured safety',live:'Live',
+const MODES:Record<BaselineDependencyMode,string>={captured:'Captured',captured_safety:'Captured safety',live:'Live',
   safety_overlay:'Safety overlay',derived:'Derived'};
-export const evidenceModeLabel=(mode:BaselineDependency['mode'])=>MODES[mode];
+export const evidenceModeLabel=(mode:string)=>MODES[mode as BaselineDependencyMode]||mode;
 /** The server's `captured` filter takes the captured safety rows with it, as its captured count does. */
 export const EVIDENCE_MODES:readonly {value:string;label:string;hint?:string}[]=Object.entries(MODES)
   .map(([value,label])=>value==='captured'?{value,label,hint:'Includes captured safety'}:{value,label});
@@ -102,8 +103,10 @@ export function evidenceRow(row:BaselineDependency,{record,named,singular}:Evide
 /** The panel's two counts: the rows the filters match out of all of them, then all of them by mode. */
 export function evidenceSummary({total,manifest}:Pick<WorkspaceBaselineDependenciesPage,'total'|'manifest'>,filtered:boolean){
   const all=manifest?.dependency_count??total,rows=`${all} ${all===1?'row':'rows'}`;
+  const known=(manifest?.captured_count??0)+(manifest?.live_count??0)+(manifest?.safety_overlay_count??0)+(manifest?.derived_count??0);
+  const other=manifest?Math.max(0,all-known):0;
   const modes:[number|undefined,string][]=[[manifest?.captured_count,'captured'],[manifest?.live_count,'live'],
-    [manifest?.safety_overlay_count,'safety overlay'],[manifest?.derived_count,'derived']];
+    [manifest?.safety_overlay_count,'safety overlay'],[manifest?.derived_count,'derived'],[other,'other']];
   const split=modes.filter(([n])=>n).map(([n,word])=>`${n} ${word}`).join(' · ');
   return {count:filtered?`${total} of ${rows}`:rows,split:split&&`All rows: ${split}`};
 }

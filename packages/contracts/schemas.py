@@ -6332,26 +6332,27 @@ class BaselineDependencyMetadata(Schema):
 
 class BaselineDependency(Schema):
     id: ID | None = None
-    source_family: BaselineDependencySource
-    source: BaselineDependencySource | None = None
+    source_family: str
+    source: str | None = None
     row_id: ID | None = None
-    row_revision: int | None = Field(default=None, ge=1)
-    mode: BaselineDependencyMode
+    row_revision: int | None = None
+    mode: str
     field_scope: list[str] = Field(default_factory=list)
     definition_history_id: ID | None = None
     metadata: BaselineDependencyMetadata = Field(default_factory=BaselineDependencyMetadata)
 
 
-class WorkspaceBaselineManifest(Schema):
+class WorkspaceBaselineManifest(BaseModel):
+    model_config = ConfigDict(extra="allow")
     id: ID | None = None
     baseline_id: ID
     workspace_id: ID
-    manifest_hash: Sha256 | None = None
-    dependency_count: int = Field(default=0, ge=0)
-    captured_count: int = Field(default=0, ge=0)
-    live_count: int = Field(default=0, ge=0)
-    safety_overlay_count: int = Field(default=0, ge=0)
-    derived_count: int = Field(default=0, ge=0)
+    manifest_hash: str | None = None
+    dependency_count: int = 0
+    captured_count: int = 0
+    live_count: int = 0
+    safety_overlay_count: int = 0
+    derived_count: int = 0
     dependencies: list[BaselineDependency] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
@@ -6392,8 +6393,8 @@ class BaselineCatalogueChange(Schema):
 
 
 class BaselineRefreshChange(Schema):
-    source: BaselineSourceName
-    status: BaselineRefreshChangeStatus
+    source: str
+    status: str
     snapshot_hash: str
     department_hash: str
     draft_hash: str
@@ -6403,7 +6404,7 @@ class BaselineRefreshChange(Schema):
     settings_changes: list[BaselineRefreshFieldChange] | None = Field(default=None, exclude_if=lambda value: value is None)
     catalogue_changes: list[BaselineCatalogueChange] | None = Field(default=None, exclude_if=lambda value: value is None)
     keep_available: bool | None = Field(default=None, exclude_if=lambda value: value is None)
-    decision_group: BaselineRefreshDecisionGroup | None = Field(default=None, exclude_if=lambda value: value is None)
+    decision_group: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BaselineRefreshPreview(Schema):
@@ -6414,9 +6415,9 @@ class BaselineRefreshPreview(Schema):
     baseline_hash: str | None = None
     comparison_hash: str
     changes: list[BaselineRefreshChange] = Field(default_factory=list)
-    unknown_sources: list[BaselineSourceName] = Field(default_factory=list)
-    unknown_omitted_sources: list[BaselineSourceName] = Field(default_factory=list)
-    conflicts: list[BaselineSourceName] = Field(default_factory=list)
+    unknown_sources: list[str] = Field(default_factory=list)
+    unknown_omitted_sources: list[str] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
     ready: bool = True
     captured_initial: bool | None = None
     local_adjustments: list[dict[str, Any]] = Field(default_factory=list)
@@ -6424,17 +6425,19 @@ class BaselineRefreshPreview(Schema):
     manifest: WorkspaceBaselineManifest | None = None
 
 
-class GenerationBaselineDependencyCounts(Schema):
-    captured: int = Field(default=0, ge=0)
-    live: int = Field(default=0, ge=0)
-    safety_overlay: int = Field(default=0, ge=0)
-    derived: int = Field(default=0, ge=0)
+class GenerationBaselineDependencyCounts(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    captured: int = 0
+    live: int = 0
+    safety_overlay: int = 0
+    derived: int = 0
 
 
-class GenerationBaselineManifestSummary(Schema):
+class GenerationBaselineManifestSummary(BaseModel):
     """Caller-scoped row-level manifest totals attached to a generation run."""
-    baseline_manifest_hash: Sha256 | None = None
-    baseline_dependency_count: int = Field(default=0, ge=0)
+    model_config = ConfigDict(extra="allow")
+    baseline_manifest_hash: str | None = None
+    baseline_dependency_count: int | None = 0
     baseline_dependency_counts: GenerationBaselineDependencyCounts = Field(
         default_factory=GenerationBaselineDependencyCounts
     )
@@ -6464,8 +6467,8 @@ class GenerationManifestGenerationSummary(BaseModel):
     compiler: str | None = None
     source_digest: str | None = None
     build_digest: str | None = None
-    baseline_manifest_hash: Sha256 | None = Field(default=None, exclude_if=lambda value: value is None)
-    baseline_dependency_count: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    baseline_manifest_hash: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    baseline_dependency_count: int | None = Field(default=None, exclude_if=lambda value: value is None)
     baseline_dependency_counts: GenerationBaselineDependencyCounts | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

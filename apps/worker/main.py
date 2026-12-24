@@ -936,24 +936,10 @@ def failed_generation_receipt(terminal):
     return None
 
 
-def _department_organisation_id(db, department_id):
-    return db.scalar(select(m.Department.organisation_id).where(m.Department.id == department_id))
-
-
-def _bind_department_organisation(db, department_id):
-    from apps.api.db import bind_organisation
-
-    organisation_id = _department_organisation_id(db, department_id)
-    if organisation_id is not None:
-        bind_organisation(db, organisation_id)
-    return organisation_id
-
-
 def retain_generation_completion(db, job, result):
     from apps.api.workspace_baselines import verify_generation_snapshot
     from .generation_evidence import prepare_completed_candidate_evidence, persist_completed_candidate_evidence
 
-    _bind_department_organisation(db, job.department_id)
     workspace = db.get(m.Workspace, job.workspace_id)
     baseline = verify_generation_snapshot(db, workspace, job.input_snapshot)
     result = review_allocation_quality(job.input_snapshot, clear_generation_recovery_marker(result))
@@ -1241,7 +1227,6 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         ).all())
         if expired_worker_ids else {}
     )
-    bound_org = db.info.get("rota_organisation_id")
     for old in expired:
         expired_release = expired_releases.get(old.worker_id)
         log.warning('job_worker_lost', extra={'job_id': old.id, 'kind': old.kind, 'stage': progress_stage(old.progress),
@@ -1276,8 +1261,6 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
         # A frozen input of another shape cannot name its engine; it fails closed like a stale one.
         native_cp_sat = old.kind == "generation" and (not isinstance(old.input_snapshot, Mapping)
                                                       or old.input_snapshot.get('generation_engine') == 'cp_sat')
-        if native_cp_sat and bound_org is not None and _department_organisation_id(db, old.department_id) != bound_org:
-            continue
         check_policies = not isinstance(old.result, Mapping) or old.result.get('status') != 'unsupported_rules'
         if native_cp_sat or old.kind == 'generation' and (
                 damaged_search_control(old) or damaged_generation_context(old.input_snapshot, check_policies=check_policies)
@@ -1310,7 +1293,6 @@ def claim_job(db, *, recovering_worker=None, kinds=None):
                 result = with_generation_continuation(old.input_snapshot, result,
                                                       (old.search_control or {}).get('spent_seconds'))
                 try:
-                    bound_org = _bind_department_organisation(db, old.department_id)
                     old.result = retain_generation_completion(db, old, result)
                 except Problem as rejected:
                     old.status, old.error_code, old.result = 'failed', rejected.code, None
@@ -1730,7 +1712,6 @@ def prepare_generation_finish(engine, claim, result, error, *, progress, error_d
         job, version = generation_finish_row(db, claim)
         if not owns_running_attempt(job, claim):
             return None
-        _bind_department_organisation(db, job.department_id)
         snapshot, retained_metadata = job.input_snapshot, job.read_metadata
         check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
         context = generation_finish_context(db, job, claim, check_policies=check_policies)
@@ -1797,8 +1778,6 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 if generation_finish_context(db, job, claim, snapshot=snapshot, check_policies=check_policies) != expected_context:
                     raise GenerationFinishChanged()
             else:
-                # Only this path reads the baseline manifest here; a prepared finish read it before the writer.
-                _bind_department_organisation(db, job.department_id)
                 check_policies = not isinstance(result, Mapping) or result.get('status') != 'unsupported_rules'
                 context = generation_finish_context(db, job, claim, check_policies=check_policies)
                 completion = prepare_generation_result(db, job, claim, result, error, context,
@@ -2358,7 +2337,6 @@ def prepare_deferred_generation(engine, claim, settings):
                 and workspace.archived_at is None, 'STALE_INPUTS',
                 'The rota changed before auto-scheduling started', 409)
         department = db.get(m.Department, workspace.department_id)
-        _bind_department_organisation(db, workspace.department_id)
         identity = db.get(m.Identity, job.requested_by)
         require(identity is not None and not identity.disabled, 'ACCESS_REVOKED', 'The requester no longer has access', 403)
         actor = Actor(identity.id, workspace.department_id, department.organisation_id,

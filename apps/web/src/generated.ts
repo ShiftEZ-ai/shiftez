@@ -640,11 +640,11 @@ export type BaselineCatalogueChange = {
 
 export type BaselineDependency = {
   "id"?: string | null;
-  "source_family": "people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display" | "derived";
-  "source"?: "people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display" | "derived" | null;
+  "source_family": string;
+  "source"?: string | null;
   "row_id"?: string | null;
   "row_revision"?: number | null;
-  "mode": "captured" | "captured_safety" | "live" | "safety_overlay" | "derived";
+  "mode": string;
   "field_scope"?: Array<string>;
   "definition_history_id"?: string | null;
   "metadata"?: BaselineDependencyMetadata;
@@ -661,8 +661,8 @@ export type BaselineDependencyMode = "captured" | "captured_safety" | "live" | "
 export type BaselineDependencySource = "people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display" | "derived";
 
 export type BaselineRefreshChange = {
-  "source": "people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display";
-  "status": "department" | "draft" | "same" | "conflict";
+  "source": string;
+  "status": string;
   "snapshot_hash": string;
   "department_hash": string;
   "draft_hash": string;
@@ -672,7 +672,7 @@ export type BaselineRefreshChange = {
   "settings_changes"?: Array<BaselineRefreshFieldChange> | null;
   "catalogue_changes"?: Array<BaselineCatalogueChange> | null;
   "keep_available"?: boolean | null;
-  "decision_group"?: "generation_defaults" | null;
+  "decision_group"?: string | null;
 };
 
 export type BaselineRefreshChangeStatus = "department" | "draft" | "same" | "conflict";
@@ -695,9 +695,9 @@ export type BaselineRefreshPreview = {
   "baseline_hash"?: string | null;
   "comparison_hash": string;
   "changes"?: Array<BaselineRefreshChange>;
-  "unknown_sources"?: Array<"people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display">;
-  "unknown_omitted_sources"?: Array<"people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display">;
-  "conflicts"?: Array<"people" | "duties" | "calendars" | "rules" | "score" | "auto" | "receipts" | "display">;
+  "unknown_sources"?: Array<string>;
+  "unknown_omitted_sources"?: Array<string>;
+  "conflicts"?: Array<string>;
   "ready"?: boolean;
   "captured_initial"?: boolean | null;
   "local_adjustments"?: Array<Record<string, unknown>>;
@@ -2989,7 +2989,7 @@ export type GenerationBaselineDependencyCounts = {
 
 export type GenerationBaselineManifestSummary = {
   "baseline_manifest_hash"?: string | null;
-  "baseline_dependency_count"?: number;
+  "baseline_dependency_count"?: number | null;
   "baseline_dependency_counts"?: GenerationBaselineDependencyCounts;
 };
 

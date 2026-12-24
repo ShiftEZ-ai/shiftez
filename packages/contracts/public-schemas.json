@@ -9253,34 +9253,12 @@
             "title": "Id"
           },
           "source_family": {
-            "enum": [
-              "people",
-              "duties",
-              "calendars",
-              "rules",
-              "score",
-              "auto",
-              "receipts",
-              "display",
-              "derived"
-            ],
             "title": "Source Family",
             "type": "string"
           },
           "source": {
             "anyOf": [
               {
-                "enum": [
-                  "people",
-                  "duties",
-                  "calendars",
-                  "rules",
-                  "score",
-                  "auto",
-                  "receipts",
-                  "display",
-                  "derived"
-                ],
                 "type": "string"
               },
               {
@@ -9306,7 +9284,6 @@
           "row_revision": {
             "anyOf": [
               {
-                "minimum": 1,
                 "type": "integer"
               },
               {
@@ -9317,13 +9294,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -10916,29 +10886,25 @@
         "type": "object"
       },
       "GenerationBaselineDependencyCounts": {
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "captured": {
             "default": 0,
-            "minimum": 0,
             "title": "Captured",
             "type": "integer"
           },
           "live": {
             "default": 0,
-            "minimum": 0,
             "title": "Live",
             "type": "integer"
           },
           "safety_overlay": {
             "default": 0,
-            "minimum": 0,
             "title": "Safety Overlay",
             "type": "integer"
           },
           "derived": {
             "default": 0,
-            "minimum": 0,
             "title": "Derived",
             "type": "integer"
           }
@@ -11120,7 +11086,6 @@
           "baseline_manifest_hash": {
             "anyOf": [
               {
-                "pattern": "^[a-f0-9]{64}$",
                 "type": "string"
               },
               {
@@ -11133,7 +11098,6 @@
           "baseline_dependency_count": {
             "anyOf": [
               {
-                "minimum": 0,
                 "type": "integer"
               },
               {
@@ -14321,7 +14285,7 @@
         "type": "object"
       },
       "WorkspaceBaselineManifest": {
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "id": {
             "anyOf": [
@@ -14349,7 +14313,6 @@
           "manifest_hash": {
             "anyOf": [
               {
-                "pattern": "^[a-f0-9]{64}$",
                 "type": "string"
               },
               {
@@ -14361,31 +14324,26 @@
           },
           "dependency_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Dependency Count",
             "type": "integer"
           },
           "captured_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Captured Count",
             "type": "integer"
           },
           "live_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Live Count",
             "type": "integer"
           },
           "safety_overlay_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Safety Overlay Count",
             "type": "integer"
           },
           "derived_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Derived Count",
             "type": "integer"
           },
@@ -34093,34 +34051,12 @@
         "title": "Id"
       },
       "source_family": {
-        "enum": [
-          "people",
-          "duties",
-          "calendars",
-          "rules",
-          "score",
-          "auto",
-          "receipts",
-          "display",
-          "derived"
-        ],
         "title": "Source Family",
         "type": "string"
       },
       "source": {
         "anyOf": [
           {
-            "enum": [
-              "people",
-              "duties",
-              "calendars",
-              "rules",
-              "score",
-              "auto",
-              "receipts",
-              "display",
-              "derived"
-            ],
             "type": "string"
           },
           {
@@ -34146,7 +34082,6 @@
       "row_revision": {
         "anyOf": [
           {
-            "minimum": 1,
             "type": "integer"
           },
           {
@@ -34157,13 +34092,6 @@
         "title": "Row Revision"
       },
       "mode": {
-        "enum": [
-          "captured",
-          "captured_safety",
-          "live",
-          "safety_overlay",
-          "derived"
-        ],
         "title": "Mode",
         "type": "string"
       },
@@ -34217,34 +34145,12 @@
             "title": "Id"
           },
           "source_family": {
-            "enum": [
-              "people",
-              "duties",
-              "calendars",
-              "rules",
-              "score",
-              "auto",
-              "receipts",
-              "display",
-              "derived"
-            ],
             "title": "Source Family",
             "type": "string"
           },
           "source": {
             "anyOf": [
               {
-                "enum": [
-                  "people",
-                  "duties",
-                  "calendars",
-                  "rules",
-                  "score",
-                  "auto",
-                  "receipts",
-                  "display",
-                  "derived"
-                ],
                 "type": "string"
               },
               {
@@ -34270,7 +34176,6 @@
           "row_revision": {
             "anyOf": [
               {
-                "minimum": 1,
                 "type": "integer"
               },
               {
@@ -34281,13 +34186,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -34367,7 +34265,7 @@
         "type": "object"
       }
     },
-    "additionalProperties": false,
+    "additionalProperties": true,
     "properties": {
       "id": {
         "anyOf": [
@@ -34395,7 +34293,6 @@
       "manifest_hash": {
         "anyOf": [
           {
-            "pattern": "^[a-f0-9]{64}$",
             "type": "string"
           },
           {
@@ -34407,31 +34304,26 @@
       },
       "dependency_count": {
         "default": 0,
-        "minimum": 0,
         "title": "Dependency Count",
         "type": "integer"
       },
       "captured_count": {
         "default": 0,
-        "minimum": 0,
         "title": "Captured Count",
         "type": "integer"
       },
       "live_count": {
         "default": 0,
-        "minimum": 0,
         "title": "Live Count",
         "type": "integer"
       },
       "safety_overlay_count": {
         "default": 0,
-        "minimum": 0,
         "title": "Safety Overlay Count",
         "type": "integer"
       },
       "derived_count": {
         "default": 0,
-        "minimum": 0,
         "title": "Derived Count",
         "type": "integer"
       },
@@ -34469,34 +34361,12 @@
             "title": "Id"
           },
           "source_family": {
-            "enum": [
-              "people",
-              "duties",
-              "calendars",
-              "rules",
-              "score",
-              "auto",
-              "receipts",
-              "display",
-              "derived"
-            ],
             "title": "Source Family",
             "type": "string"
           },
           "source": {
             "anyOf": [
               {
-                "enum": [
-                  "people",
-                  "duties",
-                  "calendars",
-                  "rules",
-                  "score",
-                  "auto",
-                  "receipts",
-                  "display",
-                  "derived"
-                ],
                 "type": "string"
               },
               {
@@ -34522,7 +34392,6 @@
           "row_revision": {
             "anyOf": [
               {
-                "minimum": 1,
                 "type": "integer"
               },
               {
@@ -34533,13 +34402,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -34619,7 +34481,7 @@
         "type": "object"
       },
       "WorkspaceBaselineManifest": {
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "id": {
             "anyOf": [
@@ -34647,7 +34509,6 @@
           "manifest_hash": {
             "anyOf": [
               {
-                "pattern": "^[a-f0-9]{64}$",
                 "type": "string"
               },
               {
@@ -34659,31 +34520,26 @@
           },
           "dependency_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Dependency Count",
             "type": "integer"
           },
           "captured_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Captured Count",
             "type": "integer"
           },
           "live_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Live Count",
             "type": "integer"
           },
           "safety_overlay_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Safety Overlay Count",
             "type": "integer"
           },
           "derived_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Derived Count",
             "type": "integer"
           },
@@ -35116,26 +34972,10 @@
     "additionalProperties": false,
     "properties": {
       "source": {
-        "enum": [
-          "people",
-          "duties",
-          "calendars",
-          "rules",
-          "score",
-          "auto",
-          "receipts",
-          "display"
-        ],
         "title": "Source",
         "type": "string"
       },
       "status": {
-        "enum": [
-          "department",
-          "draft",
-          "same",
-          "conflict"
-        ],
         "title": "Status",
         "type": "string"
       },
@@ -35219,7 +35059,6 @@
       "decision_group": {
         "anyOf": [
           {
-            "const": "generation_defaults",
             "type": "string"
           },
           {
@@ -35298,34 +35137,12 @@
             "title": "Id"
           },
           "source_family": {
-            "enum": [
-              "people",
-              "duties",
-              "calendars",
-              "rules",
-              "score",
-              "auto",
-              "receipts",
-              "display",
-              "derived"
-            ],
             "title": "Source Family",
             "type": "string"
           },
           "source": {
             "anyOf": [
               {
-                "enum": [
-                  "people",
-                  "duties",
-                  "calendars",
-                  "rules",
-                  "score",
-                  "auto",
-                  "receipts",
-                  "display",
-                  "derived"
-                ],
                 "type": "string"
               },
               {
@@ -35351,7 +35168,6 @@
           "row_revision": {
             "anyOf": [
               {
-                "minimum": 1,
                 "type": "integer"
               },
               {
@@ -35362,13 +35178,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -35451,26 +35260,10 @@
         "additionalProperties": false,
         "properties": {
           "source": {
-            "enum": [
-              "people",
-              "duties",
-              "calendars",
-              "rules",
-              "score",
-              "auto",
-              "receipts",
-              "display"
-            ],
             "title": "Source",
             "type": "string"
           },
           "status": {
-            "enum": [
-              "department",
-              "draft",
-              "same",
-              "conflict"
-            ],
             "title": "Status",
             "type": "string"
           },
@@ -35554,7 +35347,6 @@
           "decision_group": {
             "anyOf": [
               {
-                "const": "generation_defaults",
                 "type": "string"
               },
               {
@@ -35695,7 +35487,7 @@
         "type": "object"
       },
       "WorkspaceBaselineManifest": {
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "id": {
             "anyOf": [
@@ -35723,7 +35515,6 @@
           "manifest_hash": {
             "anyOf": [
               {
-                "pattern": "^[a-f0-9]{64}$",
                 "type": "string"
               },
               {
@@ -35735,31 +35526,26 @@
           },
           "dependency_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Dependency Count",
             "type": "integer"
           },
           "captured_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Captured Count",
             "type": "integer"
           },
           "live_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Live Count",
             "type": "integer"
           },
           "safety_overlay_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Safety Overlay Count",
             "type": "integer"
           },
           "derived_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Derived Count",
             "type": "integer"
           },
@@ -35994,16 +35780,6 @@
       },
       "unknown_sources": {
         "items": {
-          "enum": [
-            "people",
-            "duties",
-            "calendars",
-            "rules",
-            "score",
-            "auto",
-            "receipts",
-            "display"
-          ],
           "type": "string"
         },
         "title": "Unknown Sources",
@@ -36011,16 +35787,6 @@
       },
       "unknown_omitted_sources": {
         "items": {
-          "enum": [
-            "people",
-            "duties",
-            "calendars",
-            "rules",
-            "score",
-            "auto",
-            "receipts",
-            "display"
-          ],
           "type": "string"
         },
         "title": "Unknown Omitted Sources",
@@ -36028,16 +35794,6 @@
       },
       "conflicts": {
         "items": {
-          "enum": [
-            "people",
-            "duties",
-            "calendars",
-            "rules",
-            "score",
-            "auto",
-            "receipts",
-            "display"
-          ],
           "type": "string"
         },
         "title": "Conflicts",
@@ -36096,29 +35852,25 @@
     "type": "object"
   },
   "GenerationBaselineDependencyCounts": {
-    "additionalProperties": false,
+    "additionalProperties": true,
     "properties": {
       "captured": {
         "default": 0,
-        "minimum": 0,
         "title": "Captured",
         "type": "integer"
       },
       "live": {
         "default": 0,
-        "minimum": 0,
         "title": "Live",
         "type": "integer"
       },
       "safety_overlay": {
         "default": 0,
-        "minimum": 0,
         "title": "Safety Overlay",
         "type": "integer"
       },
       "derived": {
         "default": 0,
-        "minimum": 0,
         "title": "Derived",
         "type": "integer"
       }
@@ -36129,29 +35881,25 @@
   "GenerationBaselineManifestSummary": {
     "$defs": {
       "GenerationBaselineDependencyCounts": {
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "captured": {
             "default": 0,
-            "minimum": 0,
             "title": "Captured",
             "type": "integer"
           },
           "live": {
             "default": 0,
-            "minimum": 0,
             "title": "Live",
             "type": "integer"
           },
           "safety_overlay": {
             "default": 0,
-            "minimum": 0,
             "title": "Safety Overlay",
             "type": "integer"
           },
           "derived": {
             "default": 0,
-            "minimum": 0,
             "title": "Derived",
             "type": "integer"
           }
@@ -36160,13 +35908,12 @@
         "type": "object"
       }
     },
-    "additionalProperties": false,
+    "additionalProperties": true,
     "description": "Caller-scoped row-level manifest totals attached to a generation run.",
     "properties": {
       "baseline_manifest_hash": {
         "anyOf": [
           {
-            "pattern": "^[a-f0-9]{64}$",
             "type": "string"
           },
           {
@@ -36177,10 +35924,16 @@
         "title": "Baseline Manifest Hash"
       },
       "baseline_dependency_count": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
         "default": 0,
-        "minimum": 0,
-        "title": "Baseline Dependency Count",
-        "type": "integer"
+        "title": "Baseline Dependency Count"
       },
       "baseline_dependency_counts": {
         "$ref": "#/$defs/GenerationBaselineDependencyCounts"
@@ -36208,34 +35961,12 @@
             "title": "Id"
           },
           "source_family": {
-            "enum": [
-              "people",
-              "duties",
-              "calendars",
-              "rules",
-              "score",
-              "auto",
-              "receipts",
-              "display",
-              "derived"
-            ],
             "title": "Source Family",
             "type": "string"
           },
           "source": {
             "anyOf": [
               {
-                "enum": [
-                  "people",
-                  "duties",
-                  "calendars",
-                  "rules",
-                  "score",
-                  "auto",
-                  "receipts",
-                  "display",
-                  "derived"
-                ],
                 "type": "string"
               },
               {
@@ -36261,7 +35992,6 @@
           "row_revision": {
             "anyOf": [
               {
-                "minimum": 1,
                 "type": "integer"
               },
               {
@@ -36272,13 +36002,6 @@
             "title": "Row Revision"
           },
           "mode": {
-            "enum": [
-              "captured",
-              "captured_safety",
-              "live",
-              "safety_overlay",
-              "derived"
-            ],
             "title": "Mode",
             "type": "string"
           },
@@ -36358,29 +36081,25 @@
         "type": "object"
       },
       "GenerationBaselineDependencyCounts": {
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "captured": {
             "default": 0,
-            "minimum": 0,
             "title": "Captured",
             "type": "integer"
           },
           "live": {
             "default": 0,
-            "minimum": 0,
             "title": "Live",
             "type": "integer"
           },
           "safety_overlay": {
             "default": 0,
-            "minimum": 0,
             "title": "Safety Overlay",
             "type": "integer"
           },
           "derived": {
             "default": 0,
-            "minimum": 0,
             "title": "Derived",
             "type": "integer"
           }
@@ -36528,7 +36247,6 @@
           "baseline_manifest_hash": {
             "anyOf": [
               {
-                "pattern": "^[a-f0-9]{64}$",
                 "type": "string"
               },
               {
@@ -36541,7 +36259,6 @@
           "baseline_dependency_count": {
             "anyOf": [
               {
-                "minimum": 0,
                 "type": "integer"
               },
               {
@@ -36595,7 +36312,7 @@
         "type": "object"
       },
       "WorkspaceBaselineManifest": {
-        "additionalProperties": false,
+        "additionalProperties": true,
         "properties": {
           "id": {
             "anyOf": [
@@ -36623,7 +36340,6 @@
           "manifest_hash": {
             "anyOf": [
               {
-                "pattern": "^[a-f0-9]{64}$",
                 "type": "string"
               },
               {
@@ -36635,31 +36351,26 @@
           },
           "dependency_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Dependency Count",
             "type": "integer"
           },
           "captured_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Captured Count",
             "type": "integer"
           },
           "live_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Live Count",
             "type": "integer"
           },
           "safety_overlay_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Safety Overlay Count",
             "type": "integer"
           },
           "derived_count": {
             "default": 0,
-            "minimum": 0,
             "title": "Derived Count",
             "type": "integer"
           },

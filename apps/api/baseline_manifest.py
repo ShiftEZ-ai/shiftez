@@ -254,14 +254,15 @@ def generation_manifest_fields(manifest_summary):
     """Canonical generation-section manifest fields shared by launch records and scoped reads."""
     if not isinstance(manifest_summary, dict):
         return {}
+    count = lambda key: 0 if manifest_summary.get(key) is None else manifest_summary[key]
     return s.GenerationBaselineManifestSummary(
         baseline_manifest_hash=manifest_summary.get("manifest_hash"),
-        baseline_dependency_count=manifest_summary.get("dependency_count", 0),
+        baseline_dependency_count=count("dependency_count"),
         baseline_dependency_counts=s.GenerationBaselineDependencyCounts(
-            captured=manifest_summary.get("captured_count", 0),
-            live=manifest_summary.get("live_count", 0),
-            safety_overlay=manifest_summary.get("safety_overlay_count", 0),
-            derived=manifest_summary.get("derived_count", 0),
+            captured=count("captured_count"),
+            live=count("live_count"),
+            safety_overlay=count("safety_overlay_count"),
+            derived=count("derived_count"),
         ),
     ).model_dump(mode="json")
 

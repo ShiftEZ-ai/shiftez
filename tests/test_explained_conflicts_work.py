@@ -1,0 +1,275 @@
+"""Why conflicts: the session count asks only people both lines could match, and says exactly what a full scan says."""
+from copy import deepcopy
+from datetime import date, timedelta
+import json
+import random
+import uuid
+
+import pytest
+
+from apps.api.services import rule_catalogue
+from packages.domain import conditions
+from packages.domain.rule_lines import catalogue_display_policies, scope_of
+from packages.domain.time import local_midnight
+from packages.domain.validation import within_dates
+
+
+def U(name):
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, 'why-work:' + name))
+
+
+def P(n):
+    return f'00000000-0000-4000-8000-{n:012}'  # in reading order
+
+
+ZONE, FIRST, LAST, DAY = 'Etc/GMT-2', date(2026, 10, 1), date(2026, 10, 29), timedelta(days=1)
+SERVICES, TYPES = (U('clinic-a'), U('clinic-b')), (U('ward'), U('on-call'))
+LOCATIONS = WING, ROOM, ANNEX = U('wing'), U('room'), U('annex')
+JUNIOR, SENIOR, TRIAGE, TRAINING, BLOCK, COHORT = map(U, ('junior', 'senior', 'triage', 'training', 'block', 'cohort'))
+
+
+def full_scan(data, *, starts_on=None, ends_on=None, rule_ids=None):
+    """The projection as it was before #4541: every overlapping pair asks every person about every session."""
+    data = {**data, 'policies': catalogue_display_policies(data.get('policies') or [], data)}
+    workspace = data.get('workspace') or {}
+    zone = data['organisation']['timezone']
+    first = starts_on or date.fromisoformat(str(workspace['starts_on']))
+    last = ends_on or date.fromisoformat(str(workspace['ends_on']))
+    a, b = local_midnight(first, zone), local_midnight(last, zone)
+    rows = [row for row in data.get('policies') or ()
+            if (rule_ids is None or row['id'] in rule_ids)
+            and (not workspace.get('department_id') or row.get('department_id') == workspace['department_id'])
+            and row.get('status') == 'active' and row.get('active', True)
+            and row.get('definition', {}).get('rule', {}).get('kind') == 'catalogue'
+            and row.get('definition', {}).get('rule', {}).get('lines')]
+    if not rows:
+        return []
+    tagged = rule_catalogue._tagged(data, rows)
+    would, _ = rule_catalogue._reach(data, tagged, a, b, include_held=False)
+    focus = set(data.get('focus_ids') or ())
+    people = tuple(sorted(data.get('people') or {}))
+    conflicts = []
+    for row in sorted(tagged, key=lambda item: item['id']):
+        lines = row['definition']['rule'].get('lines') or []
+        for left, right, _ in rule_catalogue._both(row, would, include_safety=True):
+            first_line, second_line = lines[left], lines[right]
+            line_ids = [first_line['id'], second_line['id']]
+            sessions = 0
+            for shift in sorted(data.get('shifts') or (), key=lambda item: (item.get('start', ''), item['id'])):
+                if focus and shift['id'] not in focus:
+                    continue
+                if shift.get('cancelled') or not within_dates(shift, a, b, zone):
+                    continue
+                if any(conditions.scope_applies(data, scope_of(first_line), person_id, shift, a, b)
+                       and conditions.scope_applies(data, scope_of(second_line), person_id, shift, a, b)
+                       for person_id in people):
+                    sessions += 1
+            conflicts.append({
+                'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL,
+                                              'fmuc:why-conflict:' + ':'.join([row['id'], *line_ids]))),
+                'sentence': f"{row.get('name') or 'This rule'} has overlapping lines that apply together.",
+                'line_ids': line_ids, 'rule_ids': [row['id'], row['id']], 'line_refs': [left + 1, right + 1],
+                'reach': {'sessions_count': sessions},
+            })
+    return conflicts
+
+
+def when(field, *values, op='any'):
+    return {'field': field, 'op': op, 'values': list(values)}
+
+
+def tree(*lines, match='all'):
+    return {'match': match, 'conditions': list(lines)}
+
+
+def rota(people, sessions):
+    """A synthetic department. Ranks change on 15 Oct for every third person; skills are held at one clinic or at all."""
+    ids = [P(n) for n in range(people)]
+    active = {'active': True, 'starts_on': '2020-01-01', 'ends_on': None}
+    own = {'department_id': 'd', **active}
+    return {
+        'organisation': {'timezone': ZONE, 'week_start': 0},
+        'workspace': {'id': 'rota', 'department_id': 'd', 'starts_on': str(FIRST), 'ends_on': str(LAST)},
+        'people': {pid: {'display_name': pid, 'tags': ['night'] if n % 4 == 0 else []} for n, pid in enumerate(ids)},
+        'categories': {JUNIOR: own, SENIOR: own}, 'capabilities': {TRIAGE: own}, 'programmes': {TRAINING: own},
+        'rotation_types': {BLOCK: own}, 'cohorts': {COHORT: own}, 'date_sets': {},
+        'services': {s: own for s in SERVICES},
+        'types': {t: {**own, 'definition': {'purpose': 'staffed'}} for t in TYPES},
+        'locations': {WING: {**own, 'parent_id': None}, ROOM: {**own, 'parent_id': WING}, ANNEX: {**own, 'parent_id': None}},
+        'memberships': [row for n, pid in enumerate(ids) for row in (
+            [{**own, 'person_id': pid, 'category_id': JUNIOR, 'ends_on': '2026-10-15'},
+             {**own, 'person_id': pid, 'category_id': SENIOR, 'starts_on': '2026-10-15'}] if n % 3 == 0 else
+            [{**own, 'person_id': pid, 'category_id': (JUNIOR, SENIOR)[n % 2]}])],
+        'grants': [{**own, 'person_id': pid, 'capability_id': TRIAGE, 'revoked': False,
+                    'service_id': SERVICES[0] if n % 2 else None} for n, pid in enumerate(ids) if n % 5 < 2],
+        'programme_memberships': [{**own, 'person_id': pid, 'programme_id': TRAINING, 'starts_on': '2026-10-08', 'ends_on': '2027-01-01'}
+                                  for n, pid in enumerate(ids) if n % 4 == 1],
+        'rotations': [{**own, 'person_id': pid, 'rotation_type_id': BLOCK, 'cohort_id': COHORT, 'ends_on': '2026-10-12'}
+                      for n, pid in enumerate(ids) if n % 6 == 2],
+        'eligibilities': [{**own, 'person_id': pid, 'service_id': SERVICES[n % 2]} for n, pid in enumerate(ids)],
+        'shifts': [{'id': f'session-{n:03}', 'service_ids': [SERVICES[n % 2]], 'location_id': LOCATIONS[n % 3],
+                    'assignment_type_id': TYPES[n // 2 % 2], 'cancelled': n % 11 == 10,
+                    'start': f'{FIRST + (n % 28) * DAY}T08:00:00+02:00', 'end': f'{FIRST + (n % 28) * DAY}T12:00:00+02:00'}
+                   for n in reversed(range(sessions))],
+        'policies': [],
+    }
+
+
+def rule(lines, name='weekly', kind='duties_per_week', **more):
+    return {'id': str(uuid.uuid5(uuid.NAMESPACE_URL, name)), 'name': name, 'department_id': 'd', 'revision': 1,
+            'status': 'active', 'active': True, 'starts_on': '2020-01-01', 'ends_on': None,
+            'definition': {'rule': {'kind': 'catalogue', 'id': kind, 'settings': {}, 'lines': lines},
+                           'scope': {}, 'severity': 'mandatory'}, **more}
+
+
+def most(ident, value=3, **fields):
+    return {'id': ident, 'numbers': {'max': {'value': value}}, **fields}
+
+
+def rest(ident, hours=11, **fields):
+    return {'id': ident, 'numbers': {'min': {'value': hours}}, **fields}
+
+
+def same(data, **window):
+    """Both projections agree byte for byte and leave the caller's snapshot alone; the conflicts."""
+    before = deepcopy(data)
+    found = rule_catalogue.explained_conflicts(data, **window)
+    assert json.dumps(found) == json.dumps(full_scan(data, **window))
+    assert data == before
+    return found
+
+
+def counts(conflicts):
+    return {tuple(c['line_refs']): c['reach']['sessions_count'] for c in conflicts}
+
+
+AUDIENCES = {
+    'everyone': None,
+    'person': tree(when('person_ids', P(0), P(3))),
+    'other person': tree(when('person_ids', P(1))),
+    'all but one': tree(when('person_ids', P(0), op='none')),
+    'nobody here': tree(when('person_ids', P(999))),
+    'dated rank': tree(when('category_ids', JUNIOR)),
+    'not a rank': tree(when('category_ids', JUNIOR, op='none')),
+    'tag': tree(when('tags', 'night')),
+    'programme': tree(when('programme_ids', TRAINING)),
+    'rotation': tree(when('rotation_type_ids', BLOCK)),
+    'cohort': tree(when('cohort_ids', COHORT)),
+    'eligible': tree(when('eligible_service_ids', SERVICES[0])),
+    'skill': tree(when('capability_ids', TRIAGE)),
+    'every skill': tree(when('capability_ids', TRIAGE, op='all')),
+    'no skill': tree(when('capability_ids', TRIAGE, op='none')),
+    'either': tree(when('category_ids', SENIOR), when('tags', 'night'), match='any'),
+    'nested': tree(when('category_ids', SENIOR),
+                   tree(when('programme_ids', TRAINING), when('capability_ids', TRIAGE, op='none'), match='any')),
+}
+PLACES = {
+    'anywhere': {}, 'clinic': {'where': tree(when('service_ids', SERVICES[0]))},
+    'not the clinic': {'where': tree(when('service_ids', SERVICES[0], op='none'))},
+    'place': {'where': tree(when('location_ids', WING))}, 'type': {'where': tree(when('assignment_type_ids', TYPES[1]))},
+    'days': {'weekdays': [0, 1]}, 'hours': {'start_time': '09:00', 'end_time': '10:00'},
+    'early': {'ends_on': '2026-10-10'}, 'late': {'starts_on': '2026-10-20'},
+}
+
+
+@pytest.mark.parametrize('kind,make', [('duties_per_week', most), ('rest_between_duties', rest)], ids=['workload', 'safety'])
+def test_every_audience_pair_reads_as_the_full_scan_does(kind, make):
+    data = rota(12, 24)
+    lines = [make(f'line-{n:02}', n + 1, **({'who': who} if who else {})) for n, who in enumerate(AUDIENCES.values())]
+    data['policies'] = [rule(lines, kind=kind)]
+    found = counts(same(data))
+    assert any(found.values())
+    if kind == 'rest_between_duties':  # safety lines meet across tiers, so nearly every audience meets another
+        assert len(found) > 90
+        assert not all(n == max(found.values()) for n in found.values())
+
+
+@pytest.mark.parametrize('seed', range(4))
+def test_scaled_rota_reads_as_the_full_scan_does(seed):
+    pick = random.Random(seed)
+    data = rota(40, 60)
+    data['policies'] = [
+        rule([make(f'{name}-{n}', n + 1, **{**({'who': who} if who else {}), **place})
+              for n in range(9)
+              for who, place in [(pick.choice(list(AUDIENCES.values())), pick.choice(list(PLACES.values())))]], name, kind)
+        for name, kind, make in (('weekly', 'duties_per_week', most), ('rest', 'rest_between_duties', rest))]
+    data['policies'] += [{**data['policies'][0], 'id': 'waiting', 'status': 'proposed'},
+                         {**data['policies'][1], 'id': 'other-department', 'department_id': 'e'}]
+    assert any(counts(same(data)).values())
+    same(data, starts_on=date(2026, 10, 14), ends_on=date(2026, 10, 15))
+    same(data, rule_ids={data['policies'][1]['id']})
+    same({**data, 'focus_ids': [shift['id'] for shift in data['shifts'][:7]]})
+    same({**data, 'shifts': []})
+
+
+def test_people_who_match_outside_a_lines_own_dates_still_count():
+    """Rule reach stops at each line's dates; the session count reads the whole rota, so reach alone may not narrow it."""
+    data = rota(3, 4)
+    a, b, _ = data['people']
+    own = {'department_id': 'd', 'active': True}
+    data['memberships'] = [{**own, 'person_id': a, 'category_id': JUNIOR, 'starts_on': '2020-01-01', 'ends_on': '2026-10-10'},
+                           {**own, 'person_id': b, 'category_id': JUNIOR, 'starts_on': '2026-10-20', 'ends_on': None}]
+    data['grants'] = [{**own, 'person_id': person, 'capability_id': TRIAGE, 'service_id': clinic, 'revoked': False,
+                       'starts_on': '2020-01-01', 'ends_on': None} for person, clinic in ((a, SERVICES[0]), (b, SERVICES[1]))]
+    data['policies'] = [rule([rest('dated', who=tree(when('category_ids', JUNIOR)), starts_on='2026-10-20'),
+                              rest('skilled', 12, who=AUDIENCES['skill'])], kind='rest_between_duties')]
+    first, last = local_midnight(FIRST, ZONE), local_midnight(LAST, ZONE)
+    would, _ = rule_catalogue._reach(data, data['policies'], first, last)
+    assert would == {'dated': {b}, 'skilled': {a, b}}
+    # Sessions at the first clinic count through a, whom reach leaves out of the dated line.
+    assert counts(same(data)) == {(1, 2): 4}
+
+
+def test_a_skill_held_at_one_clinic_is_lacking_at_the_other():
+    data = rota(1, 4)
+    data['grants'] = [{'person_id': P(0), 'department_id': 'd', 'capability_id': TRIAGE, 'revoked': False,
+                       'service_id': SERVICES[0], 'starts_on': '2020-01-01', 'ends_on': None}]
+    data['policies'] = [rule([rest('all'), rest('unskilled', 12, who=AUDIENCES['no skill'])], kind='rest_between_duties')]
+    assert counts(same(data)) == {(1, 2): 2}
+
+
+@pytest.fixture
+def session_checks(monkeypatch):
+    """(person, session) for every scope check that names a session."""
+    asked, original = [], conditions.scope_applies
+
+    def counted(data, scope, person_id, shift, a, b):
+        if shift is not None:
+            asked.append((person_id, shift['id']))
+        return original(data, scope, person_id, shift, a, b)
+
+    for module in (conditions, rule_catalogue):
+        monkeypatch.setattr(module, 'scope_applies', counted)
+
+    def work(read, data):
+        asked.clear()
+        read(data)
+        return len(asked), {person_id for person_id, _ in asked}
+    return work
+
+
+def test_lines_without_a_shared_person_never_read_a_session(session_checks):
+    data = rota(40, 60)
+    data['policies'] = [rule([rest(f'own-{n}', who=tree(when('person_ids', P(n)))) for n in range(10)],
+                             kind='rest_between_duties')]
+    assert rule_catalogue.explained_conflicts(data) == []
+    assert session_checks(rule_catalogue.explained_conflicts, data) == (0, set())
+
+
+def test_the_session_count_asks_only_people_both_lines_share(session_checks):
+    data = rota(40, 24)
+    held = [shift for shift in data['shifts'] if not shift['cancelled']]
+    shared = P(39)
+    for pid in data['people']:
+        data['people'][pid]['tags'] = ['night'] if pid == shared else []
+    # Ten lines each naming a separate group plus one shared person, at a place no session uses: nothing ends a scan early.
+    groups = [[P(n) for n in range(k * 3, k * 3 + 3)] + [shared] for k in range(10)]
+    data['policies'] = [rule([rest(f'group-{k}', who=tree(when('person_ids', *people)), where=tree(when('location_ids', U('closed'))))
+                              for k, people in enumerate(groups)], kind='rest_between_duties')]
+    data['locations'][U('closed')] = {**data['locations'][ANNEX]}
+    assert set(counts(same(data)).values()) == {0}
+    pairs = 45
+    before, everyone = session_checks(full_scan, data)
+    after, asked = session_checks(rule_catalogue.explained_conflicts, data)
+    assert (before, everyone) == (pairs * len(held) * 40, set(data['people']))
+    assert (after, asked) == (pairs * len(held), {shared})

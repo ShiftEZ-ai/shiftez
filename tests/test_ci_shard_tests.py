@@ -1,7 +1,9 @@
 """CI shards run every planned test exactly once, in balanced time."""
 from collections import Counter, defaultdict
 import json
+import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -273,18 +275,9 @@ def living(*pids):
     return [pid for pid, stat in states.items() if stat.exists() and stat.read_text().rpartition(")")[2].split()[0] != "Z"]
 
 
-def started_pids(file, count):
-    """The process ids that a test process writes to a file, once all of them are ready."""
-    for _ in range(600):
-        if file.exists() and len(pids := file.read_text().split()) == count:
-            return [int(pid) for pid in pids]
-        time.sleep(0.1)
-    raise AssertionError(f"{file} never listed {count} processes")
-
-
-# Writes its process id and ignores SIGTERM.
-STUBBORN = ("import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
-            "open({file!r}, 'a').write(f'{{os.getpid()}} '); time.sleep(600)")
+# Prints its process id and ignores SIGTERM.
+STUBBORN = ("import os, signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); print(os.getpid(), flush=True)\n"
+            "while True: signal.pause()")
 
 
 def test_a_shard_at_its_limit_names_the_stuck_test_and_leaves_nothing_running(tmp_path, monkeypatch, capfd):
@@ -293,8 +286,8 @@ def test_a_shard_at_its_limit_names_the_stuck_test_and_leaves_nothing_running(tm
         "import os, re, subprocess, sys\nimport pytest\n"
         "@pytest.mark.parametrize('case', range(4))\ndef test_quick(case): pass\n"
         "@pytest.mark.parametrize('case', ['native'])\ndef test_stuck(case):\n"
-        f"    open({str(pids)!r}, 'a').write(f'{{os.getpid()}} ')\n"
-        f"    subprocess.Popen([sys.executable, '-c', {STUBBORN.format(file=str(pids))!r}], start_new_session=True)\n"
+        f"    file = open({str(pids)!r}, 'a')\n    print(os.getpid(), file=file, flush=True)\n"
+        f"    subprocess.Popen([sys.executable, '-c', {STUBBORN!r}], stdout=file, start_new_session=True)\n"
         "    re.match('(a+)+$', 'a' * 99 + 'b')\n", encoding="utf-8")  # Holds the interpreter lock for ages.
     for name in ("PYTEST_TIMEOUT", "PYTEST_ADDOPTS", "PYTEST_XDIST_WORKER"):
         monkeypatch.delenv(name, raising=False)
@@ -308,30 +301,88 @@ def test_a_shard_at_its_limit_names_the_stuck_test_and_leaves_nothing_running(tm
     shard = {"full": [path], "unit": [path], "full_seconds": 60, "unit_seconds": 1, "postgres": False}
     assert run_shard({"tests": [shard]}, "tests", 1) == ci_shard_tests.TIMED_OUT
     output, errors = capfd.readouterr()
-    assert "Still running: " in output and output.endswith("/test_stuck.py::test_stuck[native]\n")
+    # The directory before the file name depends on where pytest finds its root.
+    assert re.search(r"Still running: (\S+/)?test_stuck\.py::test_stuck\[native\]\n$", output), output
     assert "Timeout (" in errors and "in test_stuck" in errors  # After STACK_DUMP_SECONDS.
     assert output.count("in test_stuck") == 1  # At the limit.
     assert output.count("tests shard 1/1") == 1  # Nothing starts after the limit.
-    assert living(*started_pids(pids, 2)) == []
+    worker, detached = map(int, pids.read_text(encoding="utf-8").split())
+    assert living(worker, detached) == []
     rows = [json.loads(line) for file in history.glob("*.jsonl") for line in file.read_text(encoding="utf-8").splitlines()]
     assert sum(row[0] == "time" and row[2] == "test_quick" and row[-1] for row in rows) == 4
     assert failures.read_text(encoding="utf-8") == ""  # The list is incomplete.
 
 
-def test_stopping_a_run_kills_what_ignores_sigterm_in_any_session(tmp_path):
-    pids = tmp_path / "pids"
-    child = STUBBORN.format(file=str(pids))
-    process = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time\nfor detached in (False, True):\n"
-                                f"    subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=detached)\n"
-                                "time.sleep(600)"], start_new_session=True)
-    children = started_pids(pids, 2)
-    ci_shard_tests.stop(process, 0.5)
+def test_stopping_a_run_kills_what_ignores_sigterm_in_any_session():
+    code = ("import signal, subprocess, sys\nfor detached in (False, True):\n"
+            f"    subprocess.Popen([sys.executable, '-c', {STUBBORN!r}], start_new_session=detached)\nsignal.pause()")
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
+        children = [int(process.stdout.readline()) for _ in range(2)]
+        ci_shard_tests.stop(process, 0.5)
     assert process.returncode == -signal.SIGTERM and living(process.pid, *children) == []
+
+
+@pytest.fixture
+def stubborn():
+    """A process that only SIGKILL ends."""
+    with subprocess.Popen([sys.executable, "-c", STUBBORN], stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
+        assert int(process.stdout.readline()) == process.pid
+        yield process
+        process.kill()
+
+
+def test_a_process_that_took_over_an_id_is_never_signalled(stubborn):
+    now = ci_shard_tests.process_table()[stubborn.pid]
+    earlier = now._replace(start=now.start - 1)
+    assert stubborn.pid in ci_shard_tests.family(-1, {stubborn.pid: now})
+    assert ci_shard_tests.family(-1, {stubborn.pid: earlier}) == {}
+    ci_shard_tests.send(stubborn.pid, earlier.start, signal.SIGKILL)
+    assert living(stubborn.pid) == [stubborn.pid] and stubborn.poll() is None
+    ci_shard_tests.send(stubborn.pid, now.start, signal.SIGKILL)
+    assert stubborn.wait(60) == -signal.SIGKILL
+
+
+def test_stopping_never_reaches_this_process_its_parents_or_its_group(stubborn):
+    table = ci_shard_tests.process_table()
+    own = {pid: table[pid] for pid in (1, os.getppid(), os.getpid()) if pid in table}
+    found = ci_shard_tests.family(os.getsid(0), {**own, stubborn.pid: table[stubborn.pid]})
+    assert stubborn.pid in found and not own.keys() & found.keys()
+    assert os.getpgrp() not in {process.group for process in found.values()}
+
+
+@pytest.mark.parametrize("error", [PermissionError, ProcessLookupError, OSError])
+def test_a_shard_that_cannot_stop_its_tests_still_ends_as_timed_out(tmp_path, monkeypatch, capsys, error):
+    def refuse(*_):
+        raise error
+
+    started, popen = [], subprocess.Popen
+    with monkeypatch.context() as patch:
+        patch.setattr(ci_shard_tests.subprocess, "Popen", lambda *args, **options: started.append(popen(*args, **options)) or started[0])
+        patch.setattr(ci_shard_tests.os, "killpg", refuse)
+        patch.setattr(ci_shard_tests.signal, "pidfd_send_signal", refuse)
+        patch.setattr(ci_shard_tests, "STOP_SECONDS", 0.1)
+        patch.setattr(ci_shard_tests, "KILL_SECONDS", 0.1)
+        patch.setenv("CI_SHARD_LIMIT_SECONDS", "1")
+        patch.setattr(ci_shard_tests, "commands", lambda *_: [(["-c", "import signal; signal.pause()"], {}, False)])
+        status = run_shard({"tests": [{}]}, "tests", 1)
+    process, = started
+    process.kill()
+    process.wait()
+    assert status == ci_shard_tests.TIMED_OUT
+    assert f"could not be stopped: [{process.pid}]" in capsys.readouterr().out
+
+
+def test_a_failed_report_never_hides_the_time_limit(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ci_shard_tests, "report_running", lambda *_: 1 / 0)
+    code = "import signal; signal.pause()"
+    status = ci_shard_tests.run_limited([sys.executable, "-c", code], {}, tmp_path, time.monotonic() + 1)
+    assert status == ci_shard_tests.TIMED_OUT
+    assert "Its tests are unknown: ZeroDivisionError" in capsys.readouterr().out
 
 
 def test_a_run_that_ends_well_after_its_limit_is_still_not_green(tmp_path, capsys):
     # Whether or not it already handles SIGTERM when the limit comes, its own exit code never counts.
-    code = "import signal, sys, time; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); time.sleep(600)"
+    code = "import signal, sys; signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); signal.pause()"
     for limit, message in ((1, "Still running: no test"), (0, "before all its tests had started")):
         status = ci_shard_tests.run_limited([sys.executable, "-c", code], {}, tmp_path, time.monotonic() + limit)
         assert status == ci_shard_tests.TIMED_OUT
@@ -349,8 +400,8 @@ def test_both_runs_of_a_shard_share_one_limit(monkeypatch):
         assert left == [] and len(set(deadlines)) == 1
 
 
-@pytest.mark.parametrize("text, expected", [(None, 1440), ("", 1440), ("200", 200), ("0.5", 0.5), ("1440", 1440), *(
-    (bad, None) for bad in ("soon", "nan", "inf", "-inf", "-5", "0", "1441", "1e999"))])
+@pytest.mark.parametrize("text, expected", [(None, 1440), ("", 1440), ("200", 200), ("1", 1), ("1440", 1440), *(
+    (bad, None) for bad in ("soon", "nan", "inf", "-inf", "-5", "0", "1e-320", "0.99", "1441", "1e999"))])
 def test_a_shard_limit_that_makes_no_sense_falls_back_to_24_minutes(monkeypatch, capsys, text, expected):
     monkeypatch.delenv("CI_SHARD_LIMIT_SECONDS", raising=False)
     if text is not None:

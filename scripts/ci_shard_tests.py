@@ -13,7 +13,7 @@ so that the job ends by itself: GitHub discards the log of a job that it has to 
 """
 import argparse
 import ast
-from collections import defaultdict
+from collections import defaultdict, namedtuple
 from contextlib import suppress
 import faulthandler
 from functools import partial
@@ -46,6 +46,7 @@ STACK_DUMP_SECONDS = 180
 # to set up, stop the tests and upload its records.
 SHARD_LIMIT_SECONDS = 24 * 60
 STOP_SECONDS = 15  # What tests get to end after SIGTERM, before SIGKILL.
+KILL_SECONDS = 5  # What the system gets to end them after that.
 TIMED_OUT = 124  # As timeout(1) reports it. Pytest never uses this code.
 # Starlette marks its TestClient __test__ = False, so importing it adds nothing to what a file collects.
 NOT_COLLECTED = {(module, "TestClient") for module in ("fastapi.testclient", "starlette.testclient")}
@@ -341,55 +342,83 @@ def shard_limit():
     text = (os.environ.get("CI_SHARD_LIMIT_SECONDS") or "").strip()
     try:
         value = float(text) if text else SHARD_LIMIT_SECONDS
-        if 0 < value <= SHARD_LIMIT_SECONDS:
+        if 1 <= value <= SHARD_LIMIT_SECONDS:
             return value
     except ValueError:
         pass
-    print(f"::warning::CI_SHARD_LIMIT_SECONDS must be above 0 and up to {SHARD_LIMIT_SECONDS}; using {SHARD_LIMIT_SECONDS}",
+    print(f"::warning::CI_SHARD_LIMIT_SECONDS must be from 1 to {SHARD_LIMIT_SECONDS}; using {SHARD_LIMIT_SECONDS}",
           flush=True)
     return SHARD_LIMIT_SECONDS
 
 
+Process = namedtuple("Process", "parent group session start")
+
+
+def process_table():
+    """Every living process by its id. Its start time tells it from a later process with the same id."""
+    table = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with suppress(OSError, ValueError, IndexError):  # It ended meanwhile.
+            state, *fields = stat.read_text(errors="replace").rpartition(")")[2].split()
+            if state != "Z":
+                table[int(stat.parent.name)] = Process(*map(int, fields[:3]), int(fields[18]))
+    return table
+
+
 def family(leader, known=()):
-    """The living processes of a session, those known before, and all their descendants, as {process: process group}.
+    """The living processes of a session, those known before, and all their descendants, by process id.
 
     A browser runs in a session of its own, so its parents are what ties it to the tests."""
-    living, children = {}, defaultdict(list)
-    for stat in Path("/proc").glob("[0-9]*/stat"):
-        with suppress(OSError):  # It ended meanwhile.
-            state, parent, group, session = stat.read_text(errors="replace").rpartition(")")[2].split()[:4]
-            if state != "Z":
-                pid = int(stat.parent.name)
-                living[pid] = int(group), int(session)
-                children[int(parent)].append(pid)
-    pending = [pid for pid, (_, session) in living.items() if session == leader or pid in known]
+    table, children = process_table(), defaultdict(list)
+    for pid, process in table.items():
+        children[process.parent].append(pid)
+    spared, pid = {0, 1}, os.getpid()  # Never this process, those that started it, or its process group.
+    while pid not in spared:
+        spared.add(pid)
+        pid = table[pid].parent if pid in table else 0
+    known = dict(known)
+    pending = [pid for pid, process in table.items() if process.session == leader
+               or pid in known and known[pid].start == process.start]
     found = {}
     while pending:
         pid = pending.pop()
-        if pid not in found:
-            found[pid] = living[pid][0]
+        if pid not in found and pid not in spared and table[pid].group != os.getpgrp():
+            found[pid] = table[pid]
             pending += children[pid]
     return found
 
 
-def stop(process, grace):
-    """End a process that leads its own session, and everything it started."""
-    def send(number):
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, number)
-        for pid, group in found.items():
-            if group != process.pid:
-                with suppress(ProcessLookupError):
-                    os.kill(pid, number)
+def send(pid, start, number):
+    """Signal a process unless it has ended, even when another one has its id by now."""
+    with suppress(OSError):  # Also when it has just ended, or belongs to someone else.
+        handle = os.pidfd_open(pid)
+        try:
+            # The handle stays with one process, so what is checked here is what gets the signal.
+            fields = Path(f"/proc/{pid}/stat").read_text(errors="replace").rpartition(")")[2].split()
+            if int(fields[19]) == start:
+                signal.pidfd_send_signal(handle, number)
+        finally:
+            os.close(handle)
 
+
+def stop(process, grace):
+    """End a process that leads its own session, and everything it started. Never raises for what it cannot stop."""
     found = family(process.pid)
-    for number, seconds in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
-        send(number)
+    for number, seconds in ((signal.SIGTERM, grace), (signal.SIGKILL, KILL_SECONDS)):
+        # Until wait() below collects the leader, no other process or group can get its id.
+        grouped = False
+        if process.returncode is None and process.pid != os.getpgrp():
+            with suppress(OSError):
+                os.killpg(process.pid, number)
+                grouped = True
+        for pid, member in found.items():
+            if not grouped or member.group != process.pid:
+                send(pid, member.start, number)
         deadline = time.monotonic() + seconds
         while (found := family(process.pid, found)) and time.monotonic() < deadline:
-            process.poll()  # Collects its exit code, so that it does not stay behind as a zombie.
             time.sleep(0.05)
-    process.wait()
+    with suppress(subprocess.TimeoutExpired):
+        process.wait(KILL_SECONDS)
     if found:
         print(f"::warning::Processes that could not be stopped: {sorted(found)}", flush=True)
 
@@ -401,8 +430,7 @@ def report_running(process, directory):
              if file.name.isdigit() and int(file.name) in alive}
     tests = {file: name for file, name in tests.items() if name} or tests
     for file in tests:
-        with suppress(ProcessLookupError):
-            os.kill(int(file.name), signal.SIGUSR1)
+        send(int(file.name), alive[int(file.name)].start, signal.SIGUSR1)
     time.sleep(1)  # Writing the stacks takes a moment.
     for file, name in tests.items():
         stacks = Path(f"{file}.stacks").read_text(encoding="utf-8", errors="replace")
@@ -417,14 +445,17 @@ def run_limited(arguments, env, cwd, deadline):
     if time.monotonic() >= deadline:
         print("::error::The shard reached its time limit before all its tests had started", flush=True)
         return TIMED_OUT
-    with tempfile.TemporaryDirectory(prefix="ci-running-") as directory:
+    with tempfile.TemporaryDirectory(prefix="ci-running-", ignore_cleanup_errors=True) as directory:
         process = subprocess.Popen(arguments, env={**env, "CI_RUNNING_TESTS": directory}, cwd=cwd, start_new_session=True)
         grace = min(STOP_SECONDS, 5)  # A cancelled job is killed soon after its first signal.
         try:
             return process.wait(max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             grace = STOP_SECONDS
-            report_running(process, directory)
+            try:
+                report_running(process, directory)
+            except Exception as error:  # Whatever goes wrong here, the shard still has to end by itself.
+                print(f"::error::The shard reached its time limit. Its tests are unknown: {type(error).__name__}", flush=True)
             return TIMED_OUT
         finally:
             if process.returncode is None:

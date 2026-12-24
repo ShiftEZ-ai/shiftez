@@ -6143,6 +6143,7 @@ button.tl-ag-item{cursor:pointer}
 .export-body :is(.truncate,.pchip-name,.pchip-text,.pchip-with,.pchip-sub,.rp,.chip-text,.tl-nm b,.tl-nm small,.tl-gtoggle strong,.tl-lbl,.sd-bar time){white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
 .export-body .clamp-2{display:block;-webkit-line-clamp:unset;line-clamp:unset;white-space:normal;overflow:visible;text-overflow:clip;max-width:none}
 .export-body .sp-duty-pill.clamp-2{display:inline-block}
+.export-body .sp-week :is(.wk-rowhead-in,.sp-group-title) :is(.clamp-2,small){overflow-wrap:anywhere;min-width:0}  /* the headings' column has one width: a word longer than it breaks, never over the first day */
 .export-body .rp{height:auto;line-height:1.35}
 .export-body .dt-table td:not(.dt-wrap) :is(.ct-name>small,.note-msg){display:block;-webkit-line-clamp:unset;line-clamp:unset;overflow:visible;text-overflow:clip;max-width:none}
 .export-body table:not(.dt-table) :is(th,td).dt-sized{overflow:visible;text-overflow:clip}

@@ -1335,7 +1335,7 @@ def selector_scopes(policies, scopes, cache=None):
 
 def _inherited_level(data, value, person, a, b, *, shift=None):
     from .recurrence import usual_assignee_ids
-    from .rule_lines import LEVELS
+    from .rule_lines import LEVELS, strength_of
     from .validation import valid_dates
     key, number, wanted, window = level_selector(value)
     entry, zone = source_index(data.get('policies', []), data.get('_line_index_cache')), data['organisation']['timezone']
@@ -1380,7 +1380,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
         matched = [s for s in sources if valid_dates(s, lo, hi, zone)
                     and scope_matches_throughout(data, s['definition']['scope'], person, duty, lo, hi)]
         nearest = max((s['tier'] for s in matched), default=0)
-        resolved = max((s['numbers'][number].get('level', 'mandatory') for s in matched if s['tier'] == nearest),
+        resolved = max((strength_of(s['numbers'][number]) for s in matched if s['tier'] == nearest),
                        key=LEVELS.index, default=setting['fallback'])
         timeline[1][interval] = resolved
         return resolved
